@@ -1,10 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
-import { setTimeout as sleep } from "node:timers/promises";
 
-import type { PoolClient } from "pg";
-
-import type { Connectable, TransactionQuerier } from "../../lib/db-result.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { upsertAnalysis } from "../analyses.js";
@@ -13,6 +9,7 @@ import { upsertPlan } from "../plans.js";
 import { insertRetryAttempt, readRetryAttempt, reopenRetryAttemptRun, type RetryAttemptRequest } from "../retry-attempts.js";
 import {
     claimRun,
+    DISPATCH_FENCE_STEP,
     failRunDispatch,
     insertRun,
     ORPHANED_RUN_GRACE_MS,
@@ -22,6 +19,7 @@ import {
     setRunMandate,
 } from "../runs.js";
 import { forgetMigrationsFrom } from "./migration-replay.js";
+import { holdThenRace, inTransactionOf, waitUntilBlockedBy } from "./row-lock-race.js";
 
 // failRunDispatch reads the real `dbos.workflow_status`, thus the cases run against a launched engine. Each case uses
 // its own analysis, so the rows of one case never reach another.
@@ -216,7 +214,7 @@ describe("the dispatch token of a run", () => {
             );
 
             const failure = failRunDispatch(rig.pool, { runId, dispatchToken: tokenA, reason: "start failed" });
-            await waitUntilBlockedBy(holderPid);
+            await waitUntilBlockedBy(rig.pool, holderPid);
             await holder.query("COMMIT");
 
             expect((await failure)._unsafeUnwrap()).toBe(false);
@@ -248,18 +246,6 @@ describe("the dispatch token of a run", () => {
         await rig.pool.query({ text: "INSERT INTO dbos.workflow_status (workflow_uuid, status) VALUES ($1, $2)", values: [runId, status] });
     }
 
-    /**
-     * A pool for `claimRun` whose one connection is the open transaction of `holder`. It drops the BEGIN and the COMMIT of
-     * the claim, thus the claim and its row lock last until the holder commits.
-     */
-    function inTransactionOf(holder: PoolClient): Connectable {
-        const query: TransactionQuerier["query"] = async (text, values) => {
-            if (text === "BEGIN" || text === "COMMIT") return { rows: [], rowCount: null };
-            return await holder.query(text, values);
-        };
-        return { connect: () => Promise.resolve({ query, release: () => undefined }) };
-    }
-
     /** A run that a retry attempt binds, old enough for a reopen. */
     async function seedRetryRun(dispatchToken: string): Promise<{ runId: string; analysisId: string; planId: string; attemptRequest: RetryAttemptRequest }> {
         const run = await seedRun(dispatchToken);
@@ -278,29 +264,20 @@ describe("the dispatch token of a run", () => {
         return { ...run, attemptRequest };
     }
 
-    /**
-     * Run `hold` on a connection whose transaction stays open, start `race` on the pool, and commit when `race` waits on
-     * the lock of the holder. A wait that never starts fails the case, thus a pass proves the order of the two writes.
-     */
-    async function holdThenRace<T>(hold: (client: PoolClient) => Promise<void>, race: () => PromiseLike<T>): Promise<T> {
-        const holder = await rig.pool.connect();
-        try {
-            await holder.query("BEGIN");
-            const { rows } = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
-            await hold(holder);
-            let early: { value: T } | undefined;
-            const pending = Promise.resolve(race()).then((value) => {
-                early = { value };
-                return value;
-            });
-            await waitUntilBlockedBy(rows[0]?.pid, () => early);
-            await holder.query("COMMIT");
-            return await pending;
-        } finally {
-            // A failed wait leaves the transaction open, and the pool must not get it back.
-            await holder.query("ROLLBACK");
-            holder.release();
-        }
+    /** Claim the run under `dispatchToken` while a reopen of its retry attempt holds the run lock. */
+    function claimWhileReopening(
+        run: { runId: string; analysisId: string; planId: string },
+        dispatchToken: string,
+    ): Promise<Awaited<ReturnType<typeof claimRun>>> {
+        const { runId, analysisId, planId } = run;
+        return holdThenRace(
+            rig.pool,
+            async (client) => {
+                const reopening = await reopenRetryAttemptRun(client, { runId, analysisId, planId, now: Date.now(), dispatchToken: randomUUID() });
+                expect(reopening._unsafeUnwrap().type).toBe("reopened");
+            },
+            () => claimRun(rig.pool, { runId, dispatchToken }),
+        );
     }
 
     it("holds the claim for the current token, and holds it again for the same token", async () => {
@@ -368,6 +345,7 @@ describe("the dispatch token of a run", () => {
         const { runId, analysisId, planId } = await seedRun(tokenA);
 
         const claim = await holdThenRace(
+            rig.pool,
             async (client) => {
                 expect(
                     (await renewDispatchToken(client, { runId, analysisId, planId, userId: null, dispatchToken: randomUUID() }))._unsafeUnwrap().renewed,
@@ -385,6 +363,7 @@ describe("the dispatch token of a run", () => {
         const { runId } = await seedRun(tokenA);
 
         const claim = await holdThenRace(
+            rig.pool,
             async (client) => {
                 expect((await failRunDispatch(client, { runId, dispatchToken: tokenA, reason: "start failed" }))._unsafeUnwrap()).toBe(true);
             },
@@ -397,17 +376,10 @@ describe("the dispatch token of a run", () => {
 
     it("gives superseded to a claim that waits while the reopen of a retry attempt replaces its token", async () => {
         const tokenA = randomUUID();
-        const { runId, analysisId, planId } = await seedRetryRun(tokenA);
+        const run = await seedRetryRun(tokenA);
+        const { runId } = run;
 
-        const claim = await holdThenRace(
-            async (client) => {
-                const reopening = (
-                    await reopenRetryAttemptRun(client, { runId, analysisId, planId, now: Date.now(), dispatchToken: randomUUID() })
-                )._unsafeUnwrap();
-                expect(reopening.type).toBe("reopened");
-            },
-            () => claimRun(rig.pool, { runId, dispatchToken: tokenA }),
-        );
+        const claim = await claimWhileReopening(run, tokenA);
 
         expect(claim._unsafeUnwrap()).toEqual({ kind: "superseded" });
         expect((await columnsOf(runId)).claimed_token).toBeNull();
@@ -415,18 +387,11 @@ describe("the dispatch token of a run", () => {
 
     it("gives superseded to a claim that waits while a reopen makes a failed run running again", async () => {
         const tokenA = randomUUID();
-        const { runId, analysisId, planId } = await seedRetryRun(tokenA);
+        const run = await seedRetryRun(tokenA);
+        const { runId } = run;
         expect((await failRunDispatch(rig.pool, { runId, dispatchToken: tokenA, reason: "start failed" }))._unsafeUnwrap()).toBe(true);
 
-        const claim = await holdThenRace(
-            async (client) => {
-                const reopening = (
-                    await reopenRetryAttemptRun(client, { runId, analysisId, planId, now: Date.now(), dispatchToken: randomUUID() })
-                )._unsafeUnwrap();
-                expect(reopening.type).toBe("reopened");
-            },
-            () => claimRun(rig.pool, { runId, dispatchToken: tokenA }),
-        );
+        const claim = await claimWhileReopening(run, tokenA);
 
         expect(claim._unsafeUnwrap()).toEqual({ kind: "superseded" });
         expect((await columnsOf(runId)).claimed_token).toBeNull();
@@ -438,6 +403,7 @@ describe("the dispatch token of a run", () => {
         const { runId, analysisId, planId } = await seedRun(tokenA);
 
         const renewal = await holdThenRace(
+            rig.pool,
             async (client) => {
                 expect((await claimRun(inTransactionOf(client), { runId, dispatchToken: tokenA }))._unsafeUnwrap()).toEqual({ kind: "held" });
             },
@@ -457,6 +423,7 @@ describe("the dispatch token of a run", () => {
         const { runId } = await seedRun(tokenA);
 
         const failure = await holdThenRace(
+            rig.pool,
             async (client) => {
                 expect((await claimRun(inTransactionOf(client), { runId, dispatchToken: tokenA }))._unsafeUnwrap()).toEqual({ kind: "held" });
             },
@@ -472,6 +439,7 @@ describe("the dispatch token of a run", () => {
         const { runId, analysisId, planId } = await seedRetryRun(tokenA);
 
         const reopening = await holdThenRace(
+            rig.pool,
             async (client) => {
                 expect((await claimRun(inTransactionOf(client), { runId, dispatchToken: tokenA }))._unsafeUnwrap()).toEqual({ kind: "held" });
             },
@@ -488,6 +456,7 @@ describe("the dispatch token of a run", () => {
         await ageRun(runId);
 
         const reset = await holdThenRace(
+            rig.pool,
             async (client) => {
                 expect((await claimRun(inTransactionOf(client), { runId, dispatchToken: tokenA }))._unsafeUnwrap()).toEqual({ kind: "held" });
             },
@@ -504,6 +473,7 @@ describe("the dispatch token of a run", () => {
         await ageRun(runId);
 
         const reset = await holdThenRace(
+            rig.pool,
             async (client) => {
                 expect(
                     (await renewDispatchToken(client, { runId, analysisId, planId, userId: null, dispatchToken: randomUUID() }))._unsafeUnwrap().renewed,
@@ -534,12 +504,16 @@ describe("the dispatch token of a run", () => {
         }
     });
 
-    it("keeps a claimed run whose workflow ended", async () => {
+    it("keeps a run whose workflow recorded its claim and ended", async () => {
         const tokenA = randomUUID();
         const { runId } = await seedRun(tokenA);
         await ageRun(runId);
         (await claimRun(rig.pool, { runId, dispatchToken: tokenA }))._unsafeUnwrap();
         await seedWorkflow(runId, "ERROR");
+        await rig.pool.query({
+            text: "INSERT INTO dbos.operation_outputs (workflow_uuid, function_id, function_name) VALUES ($1, 1, $2)",
+            values: [runId, DISPATCH_FENCE_STEP],
+        });
 
         expect((await reconcileOrphanedRuns(rig.pool))._unsafeUnwrap()).not.toContain(runId);
         expect(await rowOf(runId)).toMatchObject({ status: "running", error: null });
@@ -605,6 +579,7 @@ describe("the dispatch token of a run", () => {
         const { runId, analysisId, planId } = await seedRun(tokenA);
 
         const renewal = await holdThenRace(
+            rig.pool,
             async (client) => {
                 expect((await setRunMandate(client, { runId, mandateId: "mandate-late", dispatchToken: tokenA }))._unsafeUnwrap()).toBe(true);
             },
@@ -663,25 +638,6 @@ describe("the dispatch token of a run", () => {
         expect((await rowOf(runId)).status).toBe("running");
         expect((await rowOf(stale.runId)).error).toBe("The workflow of the run never started.");
     });
-
-    /**
-     * The concurrent case must know that the failure reached the row lock before the renewal commits. A
-     * `pg_blocking_pids` read is that signal, thus a slow machine cannot turn the case into a pass that never waited.
-     */
-    async function waitUntilBlockedBy(holderPid: number | undefined, answered: () => unknown = () => undefined): Promise<void> {
-        if (holderPid === undefined) throw new Error("the holder connection has no backend pid");
-        for (let attempt = 0; attempt < 500; attempt += 1) {
-            const { rows } = await rig.pool.query<{ waiting: number }>({
-                text: "SELECT COUNT(*)::int AS waiting FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))",
-                values: [holderPid],
-            });
-            if ((rows[0]?.waiting ?? 0) > 0) return;
-            const early = answered();
-            if (early !== undefined) throw new Error(`the statement answered with no wait on the run lock: ${JSON.stringify(early)}`);
-            await sleep(10);
-        }
-        throw new Error("the statement never blocked on the run lock");
-    }
 });
 
 describe("the migration that adds the dispatch token to the run", () => {
@@ -730,7 +686,8 @@ describe("the migration that adds the dispatch token to the run", () => {
             expect(checks).toEqual([{ conname: "cortex_runs_claimed_token_check", convalidated: false }]);
             const { rows: columns } = await pool.query<{ table_name: string; is_nullable: string }>(
                 `SELECT table_name, is_nullable FROM information_schema.columns
-                  WHERE table_schema = current_schema() AND column_name = 'dispatch_token' ORDER BY table_name`,
+                  WHERE table_schema = current_schema() AND column_name = 'dispatch_token'
+                    AND table_name IN ('cortex_retry_attempts', 'cortex_runs') ORDER BY table_name`,
             );
             expect(columns).toEqual([
                 { table_name: "cortex_retry_attempts", is_nullable: "YES" },
@@ -761,7 +718,8 @@ describe("the migration that adds the dispatch token to the run", () => {
 
             const { rows } = await pool.query<{ table_name: string }>(
                 `SELECT table_name FROM information_schema.columns
-                  WHERE table_schema = current_schema() AND column_name = 'dispatch_token' ORDER BY table_name`,
+                  WHERE table_schema = current_schema() AND column_name = 'dispatch_token'
+                    AND table_name IN ('cortex_retry_attempts', 'cortex_runs') ORDER BY table_name`,
             );
             expect(rows).toEqual([{ table_name: "cortex_runs" }]);
         } finally {

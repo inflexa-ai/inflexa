@@ -314,7 +314,7 @@ describe("retryRun", () => {
         expect(d.revokedMandates).toEqual(["mandate-first"]);
         expect((await queryRun(pool, runId))._unsafeUnwrap()).toMatchObject({ status: "running", mandateId: "mandate-new" });
         gate.resolve(undefined);
-        // The stalled dispatch starts the workflow under its stale token, and the claim of that workflow ends the run.
+        // The launcher of this test has no intents. The DBOS launcher refuses the stale token of the stalled dispatch.
         expect((await first)._unsafeUnwrap().runId).toBe(runId);
     });
 

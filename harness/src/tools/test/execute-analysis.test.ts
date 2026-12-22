@@ -50,6 +50,7 @@ function launchedInput(stored: unknown): {
 
 import type { RequestSession, RunSession } from "../../auth/types.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
+import { createDbosRunLauncher } from "../../execution/dbos-run-launcher.js";
 import type { AuthorizeRunInput, RunAuthorizer } from "../../execution/run-authorizer.js";
 import { buildCustomTemplateVersion } from "../../catalog/template-files.js";
 import type { GateFailure } from "../../lib/hooks.js";
@@ -60,7 +61,16 @@ import { awaitOk } from "../../lib/test/result-assert.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { runAgentHandleOf } from "../../agents/run-agent.js";
 import { runAgentOfRun, runAgentThreadIdOf } from "../../state/agent-instances.js";
-import { RunDedupCollisionError, insertRun, queryNewestPlanRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
+import {
+    ORPHANED_RUN_GRACE_MS,
+    RunDedupCollisionError,
+    insertRun,
+    queryNewestPlanRun,
+    reconcileOrphanedRuns,
+    updateRunStatus,
+    upsertAnalysis,
+    upsertPlan,
+} from "../../state/index.js";
 import {
     PlanAgentUnavailableError,
     PlanMalformedError,
@@ -1342,6 +1352,42 @@ describe("the launch of a stored plan, over a real database", () => {
     }
 
     const session = () => fakeContext().session;
+
+    it("M12: starts no workflow and revokes the session when the repair fails the run during a slow authorization", async () => {
+        await seedPlan(validPlan);
+        const runId = crypto.randomUUID();
+        const recorded = recordingAuthorizer();
+        const repaired: string[][] = [];
+        const revoked: string[] = [];
+        const runAuthorizer: RunAuthorizer = {
+            ...recorded.authorizer,
+            // The timer of the host runs the repair while the host still answers the authorization, past the grace.
+            authorize: (input) =>
+                reconcileOrphanedRuns(pool, { now: Date.now() + ORPHANED_RUN_GRACE_MS + 1000 })
+                    .mapErr((error) => ({ reason: error.type, suspend: false }))
+                    .andThen((runIds) => {
+                        repaired.push(runIds);
+                        return recorded.authorizer.authorize(input);
+                    }),
+            revoke: (_runSession, reason) => {
+                revoked.push(reason);
+                return okAsync(undefined);
+            },
+        };
+
+        const launch = await launchPlanRun(deps({ runAuthorizer, runLauncher: createDbosRunLauncher({ pool }) }), {
+            session: session(),
+            planId: PLAN_ID,
+            runId,
+        });
+
+        expect(repaired).toEqual([[runId]]);
+        expect(launch._unsafeUnwrapErr()).toMatchObject({ type: "launch_failed" });
+        expect(revoked).toEqual(["workflow-start-failed"]);
+        expect(await runRows()).toMatchObject([{ run_id: runId, status: "failed", error: "The workflow of the run never started." }]);
+        expect((await pool.query("SELECT 1 FROM dbos.workflow_status WHERE workflow_uuid = $1", [runId])).rowCount).toBe(0);
+        expect((await pool.query("SELECT 1 FROM cortex_launch_intents")).rowCount).toBe(0);
+    });
 
     describe("launchPlanRun", () => {
         it("starts the run of a valid plan and records the plan id and the thread id on the run row", async () => {

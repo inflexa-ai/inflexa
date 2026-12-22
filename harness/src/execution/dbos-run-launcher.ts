@@ -13,6 +13,9 @@
  * that fails while a workflow of its run id exists resolves, because the run is
  * durably started.
  *
+ * A launch with a dispatch token stores a launch intent before the start and deletes it after the start. A process that
+ * stops between the two leaves the intent, and `startIntendedRuns` starts the run at the next boot of the executor.
+ *
  * A launch detaches the run from the caller's trace. The DBOS workflow span
  * takes the active context as its parent, and the caller is a chat request
  * (or another short-lived operation) whose span ends in milliseconds while the
@@ -30,8 +33,10 @@ import type { Pool } from "pg";
 
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
+import { unwrapOrThrow } from "../lib/result.js";
+import { deleteLaunchIntent, storeLaunchIntent } from "../state/launch-intents.js";
 import { dbosClientFor } from "./dbos-workflow-purger.js";
-import type { LaunchOptions, RunLauncher } from "./run-launcher.js";
+import { LaunchRefusedError, type LaunchOptions, type RunLauncher } from "./run-launcher.js";
 
 /** Attribute carrying the run id on the originating span and on the run's root span. */
 export const ATTR_INFLEXA_RUN_ID = "inflexa.run_id";
@@ -87,6 +92,18 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
         }
     };
 
+    // The store is outside `orExisting`, because a refused dispatch must revoke its session also when a newer dispatch started the run.
+    const withIntent = async (opts: LaunchOptions, input: unknown, start: () => Promise<void>): Promise<void> => {
+        const { workflowId: runId, dispatchToken } = opts;
+        if (dispatchToken === undefined) return start();
+        const stored = unwrapOrThrow(await storeLaunchIntent(deps.pool, { runId, dispatchToken, executorId: DBOS.executorID, input }));
+        if (!stored) throw new LaunchRefusedError(runId);
+        await start();
+        // An intent that stays costs one read of the next boot, which finds the workflow and deletes the intent.
+        const deleted = await deleteLaunchIntent(deps.pool, { runId, dispatchToken });
+        if (deleted.isErr()) logger.warn("the launch intent of a started run was not deleted", { runId, ...logger.errorFields(deleted.error) });
+    };
+
     return {
         async launch<I>(workflow: (input: I) => Promise<unknown>, opts: LaunchOptions, input: I): Promise<void> {
             const originating = trace.getSpan(context.active());
@@ -100,11 +117,15 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
                 if (DBOS.isWithinWorkflow()) {
                     // An enqueue in the body makes a child of the caller, and an enqueue in a step makes none. The read of
                     // the status is in the step too, because in the body its checkpoint would hold the input of the run.
-                    await DBOS.runStep(() => orExisting(opts.workflowId, workflow.name, () => enqueue(workflow, opts, input)), { name: "run.launch" });
+                    await DBOS.runStep(() => withIntent(opts, input, () => orExisting(opts.workflowId, workflow.name, () => enqueue(workflow, opts, input))), {
+                        name: "run.launch",
+                    });
                     return;
                 }
-                await orExisting(opts.workflowId, workflow.name, () =>
-                    context.with(trace.setSpan(ROOT_CONTEXT, root), () => DBOS.startWorkflow(workflow, { workflowID: opts.workflowId })(input)),
+                await withIntent(opts, input, () =>
+                    orExisting(opts.workflowId, workflow.name, () =>
+                        context.with(trace.setSpan(ROOT_CONTEXT, root), () => DBOS.startWorkflow(workflow, { workflowID: opts.workflowId })(input)),
+                    ),
                 );
             } finally {
                 root.end();

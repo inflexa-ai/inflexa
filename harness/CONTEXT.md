@@ -480,6 +480,18 @@ again, DBOS recovery can reclaim the in-flight workflows of its predecessor. The
 harness gives no HTTP recovery route. Any operator-facing recovery control belongs
 to the host.
 
+A **launch intent** (`cortex_launch_intents`) covers the time before the workflow
+exists. The launcher stores the workflow input, the dispatch token, and the executor
+id before it starts the workflow of a run, and it deletes the row after the start.
+The next boot of the same executor claims and starts each run whose intent stayed
+(`execution/start-intended-runs.ts`). If the start fails, the boot fails the run and
+revokes its session. A different executor never changes that run. Thus the run of an
+executor id that never returns stays `running` until a person cancels it. Refer to
+[run-launch-recovery](openspec/specs/run-launch-recovery/spec.md).
+
+A run that has no intent and no workflow fails after a grace of 5 minutes
+(`reconcileOrphanedRuns`), at the boot and on the sweep timer.
+
 ### Sandbox exec
 
 Refer to [harness-sandbox-exec](openspec/specs/harness-sandbox-exec/spec.md) for

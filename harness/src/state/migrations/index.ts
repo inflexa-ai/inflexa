@@ -68,6 +68,7 @@ import { runDispatchToken } from "./20261221120000_run_dispatch_token.js";
 import { reportView } from "./20261222120000_report_view.js";
 import { recordTheDownloads } from "./20261222130000_record_the_downloads.js";
 import { clearTheOldDataProfiles } from "./20261222140000_clear_the_old_data_profiles.js";
+import { launchIntents } from "./20261222150000_launch_intents.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -142,5 +143,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261222120000_report_view": reportView,
         "20261222130000_record_the_downloads": recordTheDownloads,
         "20261222140000_clear_the_old_data_profiles": clearTheOldDataProfiles,
+        "20261222150000_launch_intents": launchIntents,
     };
 }

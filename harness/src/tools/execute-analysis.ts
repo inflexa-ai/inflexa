@@ -26,7 +26,7 @@ import { insertRetryAttempt, readRetryAttempt, reopenRetryAttemptRun, type Retry
 import { subscribeThread } from "../state/run-subscriptions.js";
 import { insertRunAgent } from "../state/agent-instances.js";
 import { defaultRunnerBrief, runAgentHandleOf } from "../agents/run-agent.js";
-import type { RunLauncher } from "../execution/run-launcher.js";
+import { LaunchRefusedError, type RunLauncher } from "../execution/run-launcher.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { deliverNotice, passGate } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
@@ -717,12 +717,13 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
         dispatchToken,
     });
     try {
-        await deps.runLauncher.launch(deps.executeAnalysisWorkflow, { workflowId: runId }, wfInput);
+        await deps.runLauncher.launch(deps.executeAnalysisWorkflow, { workflowId: runId, dispatchToken }, wfInput);
     } catch (cause) {
         // The launcher can throw after DBOS committed the workflow. Then the run started, and it keeps its mandate; a
         // retry replay resolves the start by the workflow ID. With no workflow, the run fails here, and its plan slot is
-        // free with no restart of the host. A write that fails leaves the run to the boot repair (`reconcileOrphanedRuns`).
-        if (!(await failRun("workflow start failed"))) {
+        // free with no restart of the host. A write that fails leaves the run to its launch intent (`startIntendedRuns`).
+        // A refused launch started nothing, and its run is not of this dispatch, thus only its mandate must end.
+        if (!(cause instanceof LaunchRefusedError) && !(await failRun("workflow start failed"))) {
             logger.warn("the start of a run is unresolved", { runId, ...logger.errorFields(cause) });
             return err({ type: "launch_failed", cause });
         }

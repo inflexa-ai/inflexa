@@ -110,6 +110,7 @@ import {
     queryActiveRun,
     queryRun,
     claimRun,
+    DISPATCH_FENCE_STEP,
     queryStepArtifactPaths,
     queryStepsByRun,
     seedStepExecutions,
@@ -1497,8 +1498,8 @@ type DispatchFence = RunClaim | { readonly kind: "unclaimed" };
  * The workflow id is the run id, thus a dispatch that a newer dispatch replaced can still start the one workflow of the
  * run. The first step claims the run row in one statement under the token of its dispatch. A dispatch write that is in
  * flight holds the row lock, thus the claim waits for its commit and reads the token and the status that it wrote. After
- * the claim, no dispatch write and no boot repair changes the run. A run that ended before the start (a failed start that
- * DBOS committed late, a cancel) gets no work. A run of a newer dispatch gets no work either: the newer dispatch cannot
+ * the recorded claim, no dispatch write and no boot repair changes the run. A run that ended before the start (a failed
+ * start that DBOS committed late, a cancel) gets no work. A run of a newer dispatch gets no work either: the newer dispatch cannot
  * start a second workflow under the same id, thus this workflow ends the run. A claim that fails each attempt also ends
  * the run, because no other workflow can start it.
  */
@@ -1507,7 +1508,7 @@ async function claimDispatch(input: ExecuteAnalysisInput, runId: string, deps: E
     if (dispatchToken === undefined || (DBOS.isInWorkflow() && !(await DBOS.patch(DISPATCH_FENCE_PATCH)))) return { kind: "held" };
     try {
         return await DBOS.runStep(async () => unwrapOrThrow(await claimRun(deps.pool, { runId, dispatchToken })), {
-            name: "dispatch-fence",
+            name: DISPATCH_FENCE_STEP,
             ...FINAL_STATUS_WRITE_RETRY,
         });
     } catch (cause) {

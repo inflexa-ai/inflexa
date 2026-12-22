@@ -29,6 +29,7 @@ import {
     ORPHANED_RUN_GRACE_MS,
     queryRun,
     queryStepsByRun,
+    reconcileOrphanedRuns,
     renewDispatchToken,
     upsertAnalysis,
     upsertPlan,
@@ -192,6 +193,9 @@ describe("the dispatch fence of a run", () => {
         while (!actsOf(runId).includes("open") && Date.now() < deadline) await sleep(25);
         expect(actsOf(runId)[0]).toBe("open");
         await DBOS.cancelWorkflow(runId);
+
+        expect((await reconcileOrphanedRuns(rig.pool))._unsafeUnwrap()).not.toContain(runId);
+        expect((await queryRun(rig.pool, runId))._unsafeUnwrap()).toMatchObject({ status: "running" });
     });
 });
 

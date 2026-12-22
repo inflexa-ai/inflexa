@@ -22,9 +22,13 @@
  *      legacy-workflow reap, an agent-switch install). Runs after registration
  *      so it may close over the registered callables.
  *   6. `launchDbos(...)` — the last registration-dependent step.
- *   7. `reconcileOrphanedRuns(pool)` — fails each `running` run whose workflow never started. It runs
- *      after launch, thus a workflow that recovery re-queued counts as started. A failure is logged and does
- *      not stop the boot, because the repair only frees the slot of a plan.
+ *   7. `startIntendedRuns(...)` — starts or fails each run whose launch an earlier stop of this executor
+ *      interrupted. It runs after launch, because it starts workflows.
+ *   8. `reconcileOrphanedRuns(pool)` — fails each `running` run whose workflow never started. It runs
+ *      after launch, thus a workflow that recovery re-queued counts as started. It runs again on the sweep timer,
+ *      because a run that an earlier process reserved just before its stop is still inside the grace at the boot.
+ *
+ * A failure of step 7 or 8 is logged and does not stop the boot.
  *
  * No step reads the agent catalog or checks a skill: a defect of the built-in content fails a CI test, and the
  * content of a host never stops the boot. The citation resolver reads its two keys from the catalog one time here.
@@ -45,6 +49,7 @@ import type { Pool } from "pg";
 
 import type { Querier } from "../state/db.js";
 import type { Logger } from "../lib/logger.js";
+import { startIntendedRuns } from "../execution/start-intended-runs.js";
 import { initCortexState } from "../state/init.js";
 import { reconcileOrphanedRuns } from "../state/runs.js";
 import { assembleCoreRuntime, type CoreRuntime, type CoreRuntimeDeps } from "./assemble.js";
@@ -88,7 +93,7 @@ export type BootHarnessDeps = {
      * rest `interrupted`. It must fit the grace period of the process manager. Absent: 20 s.
      */
     readonly backgroundDrainMs?: number;
-    /** The interval of the sweep of the background calls whose lease expired. Absent: the lease of a call. */
+    /** The interval of the sweep of the background calls whose lease expired, and of the repair of the orphaned runs. Absent: the lease of a call. */
     readonly backgroundSweepMs?: number;
     /** HTTP drain at shutdown. Default no-op — a library host owns no server. */
     readonly closeHttpServer?: () => Promise<void>;
@@ -119,12 +124,22 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
     await launchDbos({ config: deps.dbos, logger });
 
     const bootLog = logger.named("boot");
-    (await reconcileOrphanedRuns(pool)).match(
-        (runIds) => {
-            if (runIds.length > 0) bootLog.warn("failed the runs whose workflow never started", { runIds });
-        },
-        (error) => bootLog.warn("the repair of the orphaned runs failed", bootLog.errorFields(error)),
-    );
+    const { runLauncher, runAuthorizer } = deps.core.conversation;
+    await startIntendedRuns({
+        pool,
+        runLauncher,
+        runAuthorizer,
+        workflow: runtime.workflows.executeAnalysis,
+        logger: bootLog,
+    });
+    const repairOrphanedRuns = async (): Promise<void> =>
+        (await reconcileOrphanedRuns(pool)).match(
+            (runIds) => {
+                if (runIds.length > 0) bootLog.warn("failed the runs whose workflow never started", { runIds });
+            },
+            (error) => bootLog.warn("the repair of the orphaned runs failed", bootLog.errorFields(error)),
+        );
+    await repairOrphanedRuns();
 
     // A call of an earlier incarnation of this executor has no process. A call of a process that never comes back
     // loses its lease, and the timer finds it.
@@ -145,6 +160,7 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
             await runtime.backgroundCalls
                 .sweep()
                 .catch((error: unknown) => bootLog.warn("the sweep of the background calls failed", bootLog.errorFields(error)));
+            await repairOrphanedRuns();
         }
     })();
 

@@ -14,7 +14,24 @@
 export type LaunchOptions = {
     /** Caller-chosen durable workflow id (e.g. the runId). */
     readonly workflowId: string;
+    /**
+     * The token of the dispatch, for a launch of a run row. The launch then keeps a launch intent until the workflow
+     * exists, and the next boot of this executor starts the run when the process stops before that. Work with no run
+     * row, for example a data profile, gives none.
+     */
+    readonly dispatchToken?: string;
 };
+
+/**
+ * The run row refused the launch: the run is not `running`, or a newer dispatch holds it. This dispatch started no
+ * workflow and never will, thus the caller must revoke the session that it holds.
+ */
+export class LaunchRefusedError extends Error {
+    constructor(runId: string) {
+        super(`the dispatch no longer holds the run ${runId}`);
+        this.name = "LaunchRefusedError";
+    }
+}
 
 export type RunLauncher = {
     /** Fire-and-forget: resolves once the run is durably started. */

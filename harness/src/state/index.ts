@@ -46,6 +46,7 @@ export {
     renewDispatchToken,
     failRunDispatch,
     claimRun,
+    DISPATCH_FENCE_STEP,
     RunDedupCollisionError,
     RunIdentityCollisionError,
     updateRunStatus,
@@ -66,6 +67,9 @@ export {
     queryNewestPlanRun,
 } from "./runs.js";
 export type { DispatchRenewal, InsertRunInput, RunClaim, RunPage, RunReservation } from "./runs.js";
+
+export { storeLaunchIntent, listLaunchIntents, claimLaunchIntent, failClaimedLaunch, deleteLaunchIntent } from "./launch-intents.js";
+export type { LaunchDispatch } from "./launch-intents.js";
 
 export {
     insertStepExecution,

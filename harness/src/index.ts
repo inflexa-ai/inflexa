@@ -227,6 +227,7 @@ export type { ProvenanceSeam, RunProvenanceEvent, SessionProvenanceEvent } from 
 
 // Run launching.
 export { createDbosRunLauncher } from "./execution/dbos-run-launcher.js";
+export { LaunchRefusedError } from "./execution/run-launcher.js";
 export type { RunLauncher, LaunchOptions } from "./execution/run-launcher.js";
 
 // Seam: workflow-ledger reclamation — cancels and deletes an analysis's rows in
@@ -988,6 +989,7 @@ export type { UpsertPlanInput, PlanRecord, PlanPage, PlanPageEntry } from "./sta
 export {
     insertRun,
     reserveRunById,
+    failRunDispatch,
     queryActiveRun,
     queryActiveRunsByAnalysis,
     updateRunStatus,

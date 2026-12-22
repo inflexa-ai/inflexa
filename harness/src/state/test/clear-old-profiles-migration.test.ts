@@ -37,6 +37,7 @@ import {
 } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
 import { cortexMigrations } from "../migrations/index.js";
+import { forgetMigrationsFrom } from "./migration-replay.js";
 
 const PREVIOUS = "20261222130000_record_the_downloads";
 const MIGRATION = "20261222140000_clear_the_old_data_profiles";
@@ -416,8 +417,7 @@ describe("the migration that clears the stored data profiles (scenario: a profil
         await initCortexState(pool);
         const first = await snapshot(pool);
 
-        const forgotten = await pool.query("DELETE FROM cortex_migration WHERE name = $1", [MIGRATION]);
-        expect(forgotten.rowCount).toBe(1);
+        await forgetMigrationsFrom(pool, MIGRATION);
         await initCortexState(pool);
 
         expect(await snapshot(pool)).toEqual(first);

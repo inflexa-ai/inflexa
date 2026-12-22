@@ -262,51 +262,85 @@ export function queryActiveRunsByAnalysis(pool: Querier, analysisId: string | un
 export const ORPHANED_RUN_GRACE_MS = 5 * 60 * 1000;
 
 /**
- * Fail each `running` run that no workflow can settle, and give the ids of the runs that it failed. Such a run has no
- * claim, and either it has no DBOS workflow row and its `started_at` is older than the grace, or it holds a dispatch
- * token and its workflow is in a terminal status.
+ * The name of the step in which the workflow of a run claims it. DBOS records the step under this name, and
+ * {@link reconcileOrphanedRuns} reads that record, thus a new name makes each recorded claim invisible to the repair.
+ */
+export const DISPATCH_FENCE_STEP = "dispatch-fence";
+
+/**
+ * The runs that {@link reconcileOrphanedRuns} fails. A run whose `started_at` is before `$1` is outside the grace. The
+ * condition selects no launch inside its grace, thus the repair takes no lock on such a run. DBOS records a step that
+ * succeeded with a NULL `error`.
  *
- * A launch reserves the run row, then starts the workflow. A host that dies between the two, or a start that throws
- * while the following status write also fails, leaves a `running` row that no workflow will ever settle. That row
- * holds the active-plan slot, thus each later launch of the plan answers `started: false` for a run that never
- * started. Recovery cannot help, because no workflow row exists to recover.
+ * The read of the step is a scalar lookup, because the planner can hash a `NOT EXISTS`, and one ended run that stays then
+ * makes each pass read the complete step index.
+ */
+const ORPHANED_RUN = `r.status = 'running'
+    AND ((r.claimed_token IS NULL AND r.started_at < $1::text
+          AND NOT EXISTS (SELECT 1 FROM dbos.workflow_status ws WHERE ws.workflow_uuid = r.run_id)
+          AND NOT EXISTS (SELECT 1 FROM cortex_launch_intents i WHERE i.run_id = r.run_id AND i.dispatch_token = r.dispatch_token))
+         OR (r.dispatch_token IS NOT NULL
+             AND EXISTS (SELECT 1 FROM dbos.workflow_status ws
+                         WHERE ws.workflow_uuid = r.run_id
+                           AND ws.status IN ('SUCCESS', 'ERROR', 'CANCELLED', 'MAX_RECOVERY_ATTEMPTS_EXCEEDED'))
+             AND (r.claimed_token IS NULL
+                  OR (SELECT 1 FROM dbos.operation_outputs o
+                      WHERE o.workflow_uuid = r.run_id AND o.function_name = '${DISPATCH_FENCE_STEP}' AND o.error IS NULL
+                      LIMIT 1) IS NULL)))`;
+
+/**
+ * Fail each `running` run that nothing can settle, and give the ids of the runs that it failed. Such a run is one of these:
+ * - a run with no DBOS workflow row, no claim, and no current launch intent, whose `started_at` is older than the grace
+ * - a run with a dispatch token whose workflow is in a terminal status and did not claim the run.
+ *
+ * A launch reserves the run row, stores its launch intent, then starts the workflow. A host that dies before the intent
+ * leaves a `running` row that no workflow will ever settle. That row holds the active-plan slot, thus each later launch
+ * of the plan answers `started: false` for a run that never started. Recovery cannot help, because no workflow row
+ * exists to recover.
+ *
+ * An intent is current when it holds the dispatch token of its run. The next boot of the executor that wrote it starts
+ * or fails the run, thus the repair of each executor leaves the run. The intent of a replaced dispatch keeps nothing. An
+ * intent starts nothing after the workflow row exists, thus it keeps no run whose workflow ended.
  *
  * A workflow that ended with no claim did no work, and no other workflow can start under its id, thus that case has no
- * grace. A claimed run stays, also with a terminal workflow: the run canceler has its recorded end. A run with no token
- * is from an older release, which claims nothing, thus a workflow row of any status keeps it.
+ * grace. The boot also writes `claimed_token`, before the workflow exists, thus the column does not prove a claim of the
+ * workflow. The proof is the recorded {@link DISPATCH_FENCE_STEP} of the workflow. A run with that proof stays, also with
+ * a terminal workflow: the run canceler has its recorded end. A run with no token is from an older release, which claims
+ * nothing, thus a workflow row of any status keeps it.
  *
- * The claim test and the `started_at` test run under the row lock, thus a claim or a renewal that commits while this
- * statement waits keeps its run. Call it after `DBOS.launch()`, thus a recovered workflow is visible to the predicate.
+ * The first statement locks the runs, and the second one decides again with the same condition. A statement that waits
+ * for a row lock keeps its view of the other tables from before the wait, thus one statement alone would fail the run of
+ * an intent that `storeLaunchIntent` commits during that wait. A store that comes second finds a `failed` run and takes
+ * no row. The order of the ids keeps two repairs that run at the same time from a deadlock.
+ *
+ * Call it after `DBOS.launch()`, thus a recovered workflow is visible to the condition.
  */
-export function reconcileOrphanedRuns(pool: Querier, opts: { now?: number; graceMs?: number } = {}): ResultAsync<string[], DbError> {
+export function reconcileOrphanedRuns(pool: Connectable, opts: { now?: number; graceMs?: number } = {}): ResultAsync<string[], DbError> {
     const now = opts.now ?? Date.now();
     const before = new Date(now - (opts.graceMs ?? ORPHANED_RUN_GRACE_MS)).toISOString();
-    return tryMutation("runs.reconcileOrphanedRuns", async () => {
-        const result = await pool.query<{ run_id: string }>({
-            text: `WITH target AS MATERIALIZED (
-                SELECT r.run_id, ws.workflow_uuid IS NOT NULL AS ended
-                FROM cortex_runs r
-                LEFT JOIN dbos.workflow_status ws ON ws.workflow_uuid = r.run_id
-                WHERE r.status = 'running' AND r.claimed_token IS NULL
-                  AND (ws.workflow_uuid IS NULL
-                       OR (r.dispatch_token IS NOT NULL
-                           AND ws.status IN ('SUCCESS', 'ERROR', 'CANCELLED', 'MAX_RECOVERY_ATTEMPTS_EXCEEDED')))
-            )
-            UPDATE cortex_runs r
-            SET status = 'failed',
-                error = CASE WHEN t.ended THEN 'The workflow of the run ended before it claimed the run.'
-                             ELSE 'The workflow of the run never started.' END,
-                completed_at = $1
-            FROM target t
-            WHERE r.run_id = t.run_id
-              AND r.status = 'running'
-              AND r.claimed_token IS NULL
-              AND (t.ended OR r.started_at < $2)
-            RETURNING r.run_id`,
-            values: [new Date(now).toISOString(), before],
-        });
-        return result.rows.map((row) => row.run_id);
-    });
+    return withTransaction(pool, "runs.reconcileOrphanedRuns", (client) =>
+        tryMutation("runs.reconcileOrphanedRuns", async () => {
+            // The planner prices the subqueries for each running run, and that estimate alone starts JIT on each pass.
+            await client.query("SET LOCAL jit = off");
+            const locked = await client.query<{ run_id: string }>(
+                `SELECT r.run_id FROM cortex_runs r WHERE ${ORPHANED_RUN} ORDER BY r.run_id FOR NO KEY UPDATE OF r`,
+                [before],
+            );
+            if (locked.rows.length === 0) return [];
+            const failed = await client.query<{ run_id: string }>(
+                `UPDATE cortex_runs r
+                 SET status = 'failed',
+                     error = CASE WHEN EXISTS (SELECT 1 FROM dbos.workflow_status ws WHERE ws.workflow_uuid = r.run_id)
+                                  THEN 'The workflow of the run ended before it claimed the run.'
+                                  ELSE 'The workflow of the run never started.' END,
+                     completed_at = $2
+                 WHERE r.run_id = ANY($3::text[]) AND ${ORPHANED_RUN}
+                 RETURNING r.run_id`,
+                [before, new Date(now).toISOString(), locked.rows.map((row) => row.run_id)],
+            );
+            return failed.rows.map((row) => row.run_id);
+        }),
+    );
 }
 
 /**
@@ -382,9 +416,10 @@ export type RunClaim = { kind: "held" } | { kind: "superseded" } | { kind: "ende
  * then it reads the locked row. A condition in the locking statement would skip, with no wait, a row that its snapshot
  * reads as `failed` while a reopen makes the row `running` again. `held` needs a `running` run whose dispatch token is
  * the given one. A second call with the same token holds again, thus a DBOS retry of the claiming step is safe. After
- * the claim, {@link renewDispatchToken}, {@link failRunDispatch}, the reopen of a retry attempt, and
- * {@link reconcileOrphanedRuns} refuse the run. A run that is no longer `running` gives `ended`, and a newer token gives
- * `superseded`. The workflow of a run always has its row, thus an absent run is an error.
+ * the claim, {@link renewDispatchToken}, {@link failRunDispatch}, and the reopen of a retry attempt refuse the run, and
+ * {@link reconcileOrphanedRuns} fails it only when its workflow ended before DBOS recorded the claiming step. A run that
+ * is no longer `running` gives `ended`, and a newer token gives `superseded`. The workflow of a run always has its row,
+ * thus an absent run is an error.
  */
 export function claimRun(pool: Connectable, args: { runId: string; dispatchToken: string }): ResultAsync<RunClaim, DbError> {
     return withTransaction(pool, "runs.claimRun", (client) =>
