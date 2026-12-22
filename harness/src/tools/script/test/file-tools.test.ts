@@ -1,6 +1,6 @@
 import { buildInflatingPdf, buildPdf } from "../../../lib/test/pdf-fixture.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -176,6 +176,30 @@ describe("read_table", () => {
         expect(format._unsafeUnwrapErr().error).toContain("has no table format that a script reads");
         expect(missing._unsafeUnwrapErr().error).toContain("does not exist");
         expect(foreign._unsafeUnwrapErr().error).toContain("is outside this analysis");
+    });
+
+    test("reads a parquet table with zstd pages", async () => {
+        copyFileSync(new URL("../../../report-model/__fixtures__/zstd.parquet", import.meta.url), join(root, "runs/r1/s1/output/zstd.parquet"));
+
+        const result = (await tool("read_table").execute({ path: "runs/r1/s1/output/zstd.parquet" }, ctx()))._unsafeUnwrap();
+
+        expect(result).toMatchObject({
+            columns: ["gene", "score", "rank"],
+            rows: [
+                { gene: "TP53", score: 0.5, rank: 1 },
+                { gene: "KRAS", score: 1.25, rank: 2 },
+                { gene: "EGFR", rank: 3 },
+            ],
+        });
+    });
+
+    test.each(["lz4", "big-page"])("names the pages that it reads when %s.parquet does not parse", async (name) => {
+        const path = `runs/r1/s1/output/${name}.parquet`;
+        copyFileSync(new URL(`../../../report-model/__fixtures__/${name}.parquet`, import.meta.url), join(root, path));
+
+        const refusal = await tool("read_table").execute({ path }, ctx());
+
+        expect(refusal._unsafeUnwrapErr().error).toContain("a page is over 64 MiB, or its compression is not snappy, gzip, brotli, or zstd");
     });
 
     test("reads a .tab and a .txt table as TSV", async () => {

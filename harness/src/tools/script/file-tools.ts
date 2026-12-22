@@ -263,7 +263,11 @@ export async function readTableRows(args: {
             return err(entryRefusal(path, archive?.entry ?? name, TABLE_READ_CAP_BYTES, table.refusal, args.tooLarge));
         case "unparsable":
             recordReadRefusal("unparsable");
-            return err(`${name} did not parse as ${format}: a ragged row, a repeated header, or a nested JSON value`);
+            return err(
+                format === "parquet"
+                    ? `${name} did not parse as parquet: the file is damaged, a page is over 64 MiB, or its compression is not snappy, gzip, brotli, or zstd`
+                    : `${name} did not parse as ${format}: a ragged row, a repeated header, or a nested JSON value`,
+            );
         case "missing_columns":
             return err(`${path} has no column ${table.missing.join(", ")}; its columns are ${table.columns.join(", ")}`);
         case "over_budget":
