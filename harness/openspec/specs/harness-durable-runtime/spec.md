@@ -350,12 +350,6 @@ its plan. A run whose workflow row exists, also a terminal one, MUST stay with
 its workflow. The grace keeps a launch that is between its reservation and its
 workflow start from being failed.
 
-#### Scenario: A run whose workflow never started is failed at boot
-
-- **GIVEN** a `running` run that started 10 minutes ago and has no workflow row
-- **WHEN** the harness boots
-- **THEN** the run is `failed`, and a new launch of its plan can reserve a run
-
 #### Scenario: Skills are validated before launch
 
 - **GIVEN** a built-in pack with no readable `SKILL.md`

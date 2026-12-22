@@ -117,7 +117,7 @@ A failed store read or write gives `store_failed`. The function emits no chat pa
 - **WHEN** a host launches the plan
 - **THEN** the result is the refusal `template_not_shared` with the name `my-de` and the owner `Ada Lovelace`, and no run row exists
 
-#### Scenario: A refused authorization ends the reserved run
+#### Scenario: A refused authorization leaves no run
 
 - **GIVEN** a run authorizer that refuses the run with a reason that is not a suspension
 - **WHEN** a host launches the plan
@@ -138,7 +138,7 @@ A failed store read or write gives `store_failed`. The function emits no chat pa
 - **THEN** the result is the refusal `not_authorized` with the kind `credential` and the reason `credential_expired`
 - **AND** the run row is `failed`
 
-#### Scenario: A refused authorization with a suspension ends the reserved run
+#### Scenario: A refused authorization with a suspension leaves no run
 
 - **GIVEN** a run authorizer that refuses the run with the reason `payment_required` and the suspend flag
 - **WHEN** a host launches the plan

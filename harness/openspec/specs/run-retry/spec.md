@@ -53,7 +53,7 @@ A versioned migration MUST add a nullable `retried_from_run_id TEXT REFERENCES c
 - **THEN** a new run starts linked to `r-1` with `threadId: null`
 - **AND** `t-1` receives no subscription
 
-#### Scenario: Authorization refusal fails the reserved run cleanly
+#### Scenario: Authorization refusal leaves no run
 
 - **GIVEN** a `RunAuthorizer` that refuses authorization
 - **WHEN** a person calls `retryRun` on a failed run `r-1`
