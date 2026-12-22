@@ -161,13 +161,13 @@ inflexa new lung-cancer
 Type these requests in the chat, one at a time:
 
 ```text
-Download the GEO series GSE4115 and add it as an input.
+Download the GEO series GSE4115.
 What is this dataset about?
 Plan a differential expression analysis of cancer versus no cancer.
 Run the plan.
 ```
 
-Inflexa asks before it downloads. To see the scripts, the data, and the figures, run `inflexa open lung-cancer`.
+The files go into the folder `downloads` of `lung-cancer`. To see the scripts, the data, and the figures, run `inflexa open lung-cancer`.
 
 For your own data, go to the data folder and run `inflexa`. The full guide is at [inflexa.ai/docs](https://inflexa.ai/docs).
 
