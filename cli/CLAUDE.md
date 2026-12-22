@@ -767,7 +767,7 @@ spec is the contract.
 - **The command kinds.** `registerAction(command, kind, policy, handler)` takes a
   `CommandKind`. An `instance` command connects to the server, or starts one,
   before its action runs. A `machine` command and a `standalone` command run with
-  no server. A cloud job runs the `store`, `sandbox`, and `refs` commands with no
+  no server. A cloud job runs the `store` and `sandbox` commands with no
   server, thus they stay `machine` or `standalone`.
 - **The tests.** The test preload sets `INFLEXA_SERVER_FILE`, thus a test never
   starts a real server. For an e2e test of an `instance` command, call

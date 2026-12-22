@@ -74,23 +74,17 @@ Analyses run inside the one runtime image, `sandbox-base`. It carries the langua
 - **The agent asks per package** — after the plan, the conversation agent marks each missing package and asks for it through the `run_inflexa` approval flow. A refusal returns as guidance, with an invitation to swap the package.
 - **Managed deployments** mount the same store from a shared volume, and the refresher fetches it with this CLI.
 
-## Reference data
+## Project files and downloads
 
-The reference store is a folder on the host. Its default path is `~/.local/share/inflexa/refs`. Each sandbox mounts the store read-only at `/mnt/refs` when the folder exists.
+An analysis reads each file of its project folder with no add step. The project folder is the folder where you start the first analysis of the project. A path that has a part with a dot at its start, for example `.env`, stays hidden from the agents. If you start in your home folder, no file of it shows. To add a folder or a file from a different place, use `inflexa source add <path>`.
 
-To put the store on a different disk, set `refs.dir` in `config.json`, for example `"refs": { "dir": "/Volumes/lab-drive/refs" }`. The value is an absolute path, or a path that starts with `~/`. If the value is a different relative path, the server does not boot.
+An agent gets files from the internet with the `download` tool. The tool takes a URL, a GEO accession, a folder of a GitHub repository, or the name of a curated reference dataset. A download is a normal file of the project, and each analysis of the project can read it. A download from a host that is not on the list of known hosts asks you first. To add hosts to that list, set `downloads.autoApproveHosts` in `config.json`, for example `"downloads": { "autoApproveHosts": ["data.mylab.org"] }`. An entry also matches each subdomain of the host.
 
-An agent downloads a missing reference with the `download_ref` tool. The tool writes into the store, and it makes the folder at the first download. A download from a host that is not on the auto-approve list asks the user first. To add hosts to that list, set `refs.autoApproveHosts`, for example `"refs": { "autoApproveHosts": ["data.mylab.org"] }`. An entry also matches each subdomain of the host.
-
-You can put your own reference files in the store. Agents find them with the `list_available_refs` tool.
-
-The `inflexa refs` commands manage the datasets of the reference-data catalog of the CLI. A person or a cloud job runs them. An agent cannot run them, because an agent uses the `download_ref` tool.
+The downloads go into the folder `downloads` of the project folder. Each project has its own setting:
 
 | Command | Does |
 |-|-|
-| `inflexa refs list` | List the catalog datasets with their sources, licenses, and local state |
-| `inflexa refs download [ids...]` | Download the selected datasets from their upstream publishers, then make them active |
-| `inflexa refs verify [ids...]` | Compare the installed files with the checksums recorded at install |
-| `inflexa refs path` | Print the path of the store, and do not make the folder |
+| `inflexa project downloads show` | Print the download folder of the project, and do not make the folder |
+| `inflexa project downloads set <folder>` | Set the download folder to an existing folder, for example on a different disk |
 
-Each command uses the store that `refs.dir` sets. If `refs.dir` is a relative path, the command stops with an error.
+If a disk cannot link the files, the chat asks one time before it copies them.

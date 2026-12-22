@@ -56,7 +56,7 @@ Number.prototype.formatBytes = function (this: number): string {
         if (Number(scaled.toFixed(1)) < 1024) return `${scaled.toFixed(1)} ${unit}`;
         scaled /= 1024;
     }
-    // GB is deliberately the top unit: a terabyte-scale readout would be a reference store gone wrong,
+    // GB is deliberately the top unit: a terabyte-scale readout would be a store gone wrong,
     // and "1536.0 GB" stays honest where a TB step would quietly make it look ordinary.
     return `${scaled.toFixed(1)} GB`;
 };

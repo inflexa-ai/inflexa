@@ -677,7 +677,7 @@ describe("the thread stream drives the adapter", () => {
                     type: "tool-started",
                     source: ROOT,
                     toolUseId: "t1",
-                    name: "download_ref",
+                    name: "download",
                 });
                 void emit({
                     type: "data-tool-progress",
@@ -1397,7 +1397,7 @@ describe("send() handles data-ask parts: reconcile-by-id + the pending-asks stor
                 data: {
                     id: "ask-1",
                     title: "Run refs",
-                    command: "inflexa refs list",
+                    command: "inflexa store ls",
                     status: "pending",
                 },
             });
@@ -1407,7 +1407,7 @@ describe("send() handles data-ask parts: reconcile-by-id + the pending-asks stor
                 data: {
                     id: "ask-1",
                     title: "Run refs",
-                    command: "inflexa refs list",
+                    command: "inflexa store ls",
                     status: "resolved",
                 },
             });
@@ -1417,7 +1417,7 @@ describe("send() handles data-ask parts: reconcile-by-id + the pending-asks stor
         const cards = askCards();
         expect(cards.length).toBe(1);
         expect(cards[0]?.id).toBe("ask-1");
-        expect(cards[0]?.command).toBe("inflexa refs list");
+        expect(cards[0]?.command).toBe("inflexa store ls");
         expect(cards[0]?.status).toBe("resolved");
     });
 
