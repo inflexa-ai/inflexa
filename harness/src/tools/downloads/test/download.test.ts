@@ -734,7 +734,7 @@ test("a call with two files reports each one with its place, under one id", asyn
     serve("ftp.ensembl.org/a.txt", "a");
     serve("ftp.ensembl.org/b.txt", "bb");
     const { ctx, emitted } = contextOf();
-    await toolWith().execute({ source: urls("https://ftp.ensembl.org/a.txt", "https://ftp.ensembl.org/b.txt") }, ctx);
+    (await toolWith().execute({ source: urls("https://ftp.ensembl.org/a.txt", "https://ftp.ensembl.org/b.txt") }, ctx))._unsafeUnwrap();
     const text = JSON.stringify(emitted);
     expect(text).toContain("a.txt: 0 B of 1 B, file 1 of 2");
     expect(text).toContain("b.txt: 0 B of 2 B, file 2 of 2");

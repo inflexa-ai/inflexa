@@ -130,6 +130,7 @@ export {
     reclaimIndexRootProfile,
     reconcileOrphanedIndexRootProfiles,
     requestIndexRootProfile,
+    updateIndexRootFacts,
     INDEX_ROOT_PROFILE_CLAIM_GRACE_MS,
 } from "./index-root-profiles.js";
 export type { BoundedIndexRootProfile, IndexRootProfile, IndexRootProfileLifecycleStatus, IndexRootProfileTerminalWrite } from "./index-root-profiles.js";
