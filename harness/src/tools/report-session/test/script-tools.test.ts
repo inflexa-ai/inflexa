@@ -182,6 +182,15 @@ describe("the script tools of a report session", () => {
         expect(changed.error).toContain("changed after the session pinned it");
     });
 
+    test("write_derived gives a name with no extension the .csv format, and a second table of the name is refused", async () => {
+        const write = (name: string): string => `return await tools.write_derived({ name: "${name}", rows: [{ a: 1 }], inputs: ["${PINNED}"] });`;
+        const path = `${reportSessionDerivedDir(THREAD)}/headline_summary.csv`;
+
+        expect(await run(write("headline_summary"))).toMatchObject({ ok: true, value: { path } });
+        expect(readFileSync(join(root, path), "utf8")).toBe("a\n1\n");
+        expect((await run(write("headline_summary.csv"), "call-2")).error).toContain(`already holds ${path}`);
+    });
+
     test("write_derived refuses an input that is not pinned, and a call from outside a script", async () => {
         const input = await run(`return await tools.write_derived({ name: "x.csv", rows: [{ a: 1 }], inputs: ["runs/none.csv"] });`);
         const direct = await tools()[1]?.execute({ name: "x.csv", rows: [{ a: 1 }], inputs: [PINNED] }, ctx());

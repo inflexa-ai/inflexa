@@ -436,6 +436,13 @@ describe("write_derived", () => {
         expect(readFileSync(join(root, DERIVED, "notes.md"), "utf8")).toBe("one");
     });
 
+    test("rows under a name with no extension land as a .csv file", async () => {
+        const result = (await tool("write_derived").execute({ name: "top_genes", rows: [{ gene: "TP53" }] }, ctx()))._unsafeUnwrap();
+
+        expect(result).toMatchObject({ path: `${DERIVED}/top_genes.csv` });
+        expect(readFileSync(join(root, DERIVED, "top_genes.csv"), "utf8")).toBe("gene\nTP53\n");
+    });
+
     test("refuses a name with a directory, rows under a name that names no table format, and both content and rows", async () => {
         const nested = await tool("write_derived").execute({ name: "../x.csv", content: "a" }, ctx());
         const format = await tool("write_derived").execute({ name: "x.txt", rows: [{ a: 1 }] }, ctx());

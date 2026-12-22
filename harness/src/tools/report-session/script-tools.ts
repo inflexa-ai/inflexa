@@ -28,7 +28,7 @@ import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { isSafeId, reportSessionDerivedDir, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { openReportThread, type ReportSessionStateGateway } from "../report-authoring/authoring-tools.js";
-import { ReadTableOutputSchema, readTableRows, rowsText, TABLE_CELL_BUDGET, type ScriptFileEffect } from "../script/file-tools.js";
+import { ReadTableOutputSchema, readTableRows, rowsText, TABLE_CELL_BUDGET, tableFileName, type ScriptFileEffect } from "../script/file-tools.js";
 import { DERIVED_FILE_CAP_BYTES } from "../script/scratch.js";
 import { confinedWrite } from "../workspace/mutator.js";
 import { syncWrittenFile, type SyncSessionFile } from "../../workspace/session-files.js";
@@ -107,7 +107,9 @@ const writeDerivedInput = z.object({
     name: z
         .string()
         .min(1)
-        .describe("The file name of the table, with no directory, for example 'yield_by_group.csv'. The extension picks the format: .csv, .tsv, or .json."),
+        .describe(
+            "The file name of the table, with no directory, for example 'yield_by_group.csv'. The extension picks the format: .csv, .tsv, or .json. No extension gives .csv.",
+        ),
     rows: z
         .array(z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])))
         .describe("The rows of the table, each an object keyed by column."),
@@ -160,7 +162,8 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
         view: "none",
         describeCall: ({ name }) => name,
         describeResult: (_input, result) => result.path,
-        execute: async ({ name, rows, inputs }, ctx): Promise<Result<DerivedOutput, ToolError>> => {
+        execute: async ({ name: givenName, rows, inputs }, ctx): Promise<Result<DerivedOutput, ToolError>> => {
+            const name = tableFileName(givenName);
             if (ctx.script === undefined) return refused("write_derived runs inside a script only");
             const opened = await openReportThread(deps.gateway, ctx.session.scope);
             if (opened.isErr()) return refused(opened.error.detail);
