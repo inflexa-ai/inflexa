@@ -480,8 +480,8 @@ The adapter's own bracket cannot measure a call. The harness emits every `tool-s
 ### Requirement: A chat turn append names the person who sent it
 
 The shared turn engine MUST stamp the author of the turn on the append. The author is the
-email of the signed-in identity of the cli. One identity rule answers "who is the user" for
-the cli, thus a transcript and a provenance document name the same person.
+email of the signed-in identity of the cli. A provenance document is signed and shared, thus it
+names the same person by an opaque id and not by this email.
 
 The engine MUST read the identity when the turn OPENS, before the agent loop. The author is
 who sent the message, thus the value comes from the moment of the message. A sign-out during
