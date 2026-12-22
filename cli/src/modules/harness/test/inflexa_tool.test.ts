@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { normalizeDetail, type AskRequest, type ToolContext } from "@inflexa-ai/harness";
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, onTestFinished, spyOn, test } from "bun:test";
 import { z } from "zod";
 
 import type { AgentPolicy } from "../../../cli/agent_policy.ts";
@@ -23,6 +23,7 @@ import { runAfter } from "../../../lib/timer.ts";
 import { withoutPrefix } from "../../../lib/text.ts";
 import { countOccurrences } from "../../../test_support/text_shapes.ts";
 import { awaitOk } from "../../../test_support/result.ts";
+import { runPastLimit } from "../../../test_support/until.ts";
 
 // A canned subprocess outcome; overridden per-test for the timeout/cancel/truncation cases.
 const OK_RESULT: SubprocessResult = { exitCode: 0, stdout: "hello", stderr: "", endedBy: "exit" };
@@ -581,9 +582,17 @@ describe("spawnInflexa — process bounds", () => {
     });
 
     test("a SIGTERM-trapping child is SIGKILLed, so the deadline is a real bound", async () => {
-        const script = 'process.on("SIGTERM", () => {}); process.stdout.write("trapped"); setTimeout(() => {}, 30000);';
+        const dir = mkdtempSync(join(tmpdir(), "inflexa-trapped-"));
+        onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+        const ready = join(dir, "ready");
+        const script = `process.on("SIGTERM", () => {}); process.stdout.write("trapped"); require("node:fs").writeFileSync(${JSON.stringify(ready)}, ""); setTimeout(() => {}, 30000);`;
         const started = performance.now();
-        const r = await spawnInflexa([bun, "-e", script], live(), { timeoutMs: 300, flushGraceMs: FLUSH_GRACE, killGraceMs: 400 });
+        // The limit of the run arms the SIGKILL, thus the fake clock passes the two.
+        const r = await runPastLimit(
+            () => spawnInflexa([bun, "-e", script], live(), { timeoutMs: 300, flushGraceMs: FLUSH_GRACE, killGraceMs: 400 }),
+            300 + 400,
+            () => existsSync(ready),
+        );
         const elapsed = performance.now() - started;
 
         expect(r.endedBy).toBe("timeout");

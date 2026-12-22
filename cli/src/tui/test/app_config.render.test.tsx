@@ -18,6 +18,7 @@ import { dialogClear, dialogIsOpen } from "../components/dialog/dialog_host.tsx"
 import { present } from "../../lib/present.ts";
 import { parsedJson } from "../../test_support/json.ts";
 import { requestBodyText } from "../../test_support/request_body.ts";
+import { makeSettle, renderUntil } from "../../test_support/tui.ts";
 
 // The embedding-backend wiring drives the REAL ConfigApp (standalone: it installs its own keymap root
 // and DialogOverlay) through the keyboard bus, against a local server in this process (the settings and the
@@ -83,13 +84,19 @@ function stubOutsideServer(stub: typeof globalThis.fetch): void {
 
 type Setup = Awaited<ReturnType<typeof testRender>>;
 
-// A lone ESC byte is an ambiguous escape-sequence prefix (opentui's StdinParser holds it ~20ms before
-// flushing), and the api-key probe resolves across microtasks — settle on a real clock, then render twice,
-// matching the dialog-host render tests.
-async function settle(setup: Setup): Promise<void> {
-    await Promise.sleep(35);
-    await setup.renderOnce();
-    await setup.renderOnce();
+// Below the 5 s of a test, thus a mark that never came is what the failure names.
+const STEP_LIMIT_MS = 4_000;
+
+/**
+ * Wait for `shows`, then settle. A step that calls the server or reads a folder has no fixed duration, thus it names the
+ * text or the condition that marks its end. The settle itself covers the key handling: opentui holds a lone ESC ~20ms.
+ */
+async function settle(setup: Setup, shows?: string | (() => boolean)): Promise<void> {
+    if (shows !== undefined) {
+        const held = await renderUntil(setup, typeof shows === "string" ? () => frame(setup).includes(shows) : shows, STEP_LIMIT_MS);
+        if (!held) throw new Error(`the step never showed ${String(shows)}, and the screen is:\n${frame(setup)}`);
+    }
+    await makeSettle(setup, 35)();
 }
 
 function frame(setup: Setup): string {
@@ -155,11 +162,11 @@ async function replaceAndSubmit(setup: Setup, seededLength: number, next: string
 async function browseToFixtureGguf(setup: Setup, fixtureName: string): Promise<void> {
     setup.mockInput.pressKey("i"); // focus the filter (INSERT)
     await setup.mockInput.typeText(fixtureName); // narrow the home listing to the fixture dir alone
-    await settle(setup);
+    await settle(setup, `${fixtureName}/`);
     setup.mockInput.pressEscape(); // blur to NORMAL (filter text persists; the dir stays the sole match)
     await settle(setup);
     setup.mockInput.pressArrow("right"); // descend into the fixture dir (resets the filter)
-    await settle(setup);
+    await settle(setup, "my-model.gguf");
     setup.mockInput.pressArrow("down"); // .. → my-model.gguf
     setup.mockInput.pressKey(" "); // select the file
     setup.mockInput.pressEnter(); // confirm the batch
@@ -180,6 +187,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             expect(frame(setup)).toContain("embedding.apiKey");
 
             await submitKeyAndDefaultBaseUrl(setup, "sk-test-123");
+            await settle(setup, "Embedding model");
 
             // The listing resolved into the model picker, embedding-only and sorted; the chat model dropped.
             expect(frame(setup)).toContain("Embedding model");
@@ -197,7 +205,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             expect(frame(setup)).toContain("embedding: api-key — text-embedding-3-large (1536-dim)");
 
             setup.mockInput.pressKey("s"); // save
-            await settle(setup);
+            await settle(setup, "Saved.");
             // Item A: at the 1536 default the key is omitted, exactly as the local branches drop 384.
             expect(persistedEmbedding()).toEqual({
                 mode: "api-key",
@@ -218,6 +226,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             await focusEmbeddingSection(setup);
             await chooseBackend(setup, API_KEY_CHOICE);
             await submitKeyAndDefaultBaseUrl(setup, "sk-abc");
+            await settle(setup, "Embedding model");
 
             expect(frame(setup)).toContain("Embedding model");
             setup.mockInput.pressEnter(); // the sole embedding id
@@ -229,7 +238,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             expect(frame(setup)).toContain("embedding: api-key — text-embedding-3-small (3072-dim)");
 
             setup.mockInput.pressKey("s");
-            await settle(setup);
+            await settle(setup, "Saved.");
             expect(persistedEmbedding()).toEqual({
                 mode: "api-key",
                 apiKey: "sk-abc",
@@ -250,6 +259,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             await focusEmbeddingSection(setup);
             await chooseBackend(setup, API_KEY_CHOICE);
             await submitKeyAndDefaultBaseUrl(setup, "sk-x");
+            await settle(setup, "Could not list models");
 
             // Every listing failure degrades identically: a warn notice, then a free-text prompt — NOT the
             // SelectDialog. `embedding.model` (the prompt title) is distinct from `Embedding model` (the picker).
@@ -266,7 +276,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             await settle(setup);
 
             setup.mockInput.pressKey("s");
-            await settle(setup);
+            await settle(setup, "Saved.");
             expect(persistedEmbedding()).toEqual({
                 mode: "api-key",
                 apiKey: "sk-x",
@@ -297,13 +307,13 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             await chooseBackend(setup, CUSTOM_GGUF_CHOICE);
             expect(frame(setup)).toContain("Select input files"); // the FilePicker title
             await browseToFixtureGguf(setup, fixtureName);
-            await settle(setup);
+            await settle(setup, "Vector dimensions");
             expect(frame(setup)).toContain("Vector dimensions");
 
             setup.mockInput.pressEnter(); // accept the seeded 384 default
             await settle(setup);
             setup.mockInput.pressKey("s");
-            await settle(setup);
+            await settle(setup, "Saved.");
             const at384 = persistedEmbedding();
             expect(at384).toEqual({ mode: "local", modelPath });
             expect(at384.dimensions).toBeUndefined();
@@ -311,12 +321,13 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             // --- a non-384 width → dimensions recorded ---
             await chooseBackend(setup, CUSTOM_GGUF_CHOICE);
             await browseToFixtureGguf(setup, fixtureName);
-            await settle(setup);
+            await settle(setup, "Vector dimensions");
             expect(frame(setup)).toContain("Vector dimensions");
 
             await replaceAndSubmit(setup, "384".length, "768");
             setup.mockInput.pressKey("s");
-            await settle(setup);
+            // "Saved." of the first save can still show, thus the file marks this one.
+            await settle(setup, () => persistedEmbedding().dimensions === 768);
             expect(persistedEmbedding()).toEqual({ mode: "local", modelPath, dimensions: 768 });
         } finally {
             rmSync(fixture, { recursive: true, force: true });
@@ -335,6 +346,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             // no model picker yet.
             await chooseBackend(setup, API_KEY_CHOICE);
             await submitKeyAndDefaultBaseUrl(setup, "sk-one");
+            await settle(setup, () => calls.length === 1);
             expect(calls.length).toBe(1);
             expect(frame(setup)).toContain("Fetching models");
             expect(dialogIsOpen()).toBe(false);
@@ -343,6 +355,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             // over the tracked controller.
             await chooseBackend(setup, API_KEY_CHOICE);
             await submitKeyAndDefaultBaseUrl(setup, "sk-two");
+            await settle(setup, () => calls.length === 2);
             expect(calls.length).toBe(2);
 
             // The stale probe resolves LATE. Its continuation sees the controller mismatch and runs nothing —
@@ -355,7 +368,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
 
             // The live probe still completes normally — the guard did not break the happy path.
             present(calls[1]).resolve({ data: [{ id: "text-embedding-3-large" }] });
-            await settle(setup);
+            await settle(setup, "Embedding model");
             expect(dialogIsOpen()).toBe(true);
             expect(frame(setup)).toContain("Embedding model");
             expect(frame(setup)).toContain("text-embedding-3-large");
@@ -398,7 +411,7 @@ describe("ConfigApp secrets (rendered, real keyboard bus)", () => {
             setup.mockInput.pressEnter();
             await settle(setup);
             setup.mockInput.pressKey("s");
-            await settle(setup);
+            await settle(setup, "Saved.");
 
             // The config file is validated JSON that the server just wrote.
             const persisted: unknown = parsedJson(readFileSync(env.configPath, "utf8"), z.json());
@@ -429,7 +442,7 @@ describe("ConfigApp secrets (rendered, real keyboard bus)", () => {
             expect(frame(setup)).toContain("embedding: api-key — text-embedding-3-large (1536-dim), key set");
 
             setup.mockInput.pressKey("s");
-            await settle(setup);
+            await settle(setup, "Saved.");
             expect(calls).toEqual([]);
             expect(persistedEmbedding()).toEqual({
                 mode: "api-key",
@@ -453,7 +466,7 @@ describe("ConfigApp save (rendered, real keyboard bus)", () => {
             setup.mockInput.pressArrow("right"); // the next theme
             await settle(setup);
             setup.mockInput.pressKey("s");
-            await settle(setup);
+            await settle(setup, "Saved.");
 
             expect(frame(setup)).toContain("Saved.");
             expect(patchBodies).toEqual([]);
@@ -470,7 +483,7 @@ describe("ConfigApp save (rendered, real keyboard bus)", () => {
             setup.mockInput.pressArrow("right"); // telemetry on
             await settle(setup);
             setup.mockInput.pressKey("s");
-            await settle(setup);
+            await settle(setup, "Saved.");
 
             expect(patchBodies).toHaveLength(1);
             const sent: unknown = parsedJson(patchBodies[0] ?? "", z.json());
@@ -490,7 +503,7 @@ describe("ConfigApp save (rendered, real keyboard bus)", () => {
             setup.mockInput.pressArrow("right"); // the next runtime
             await settle(setup);
             setup.mockInput.pressKey("s");
-            await settle(setup);
+            await settle(setup, "Saved.");
 
             expect(patchBodies).toHaveLength(1);
             const sent: unknown = parsedJson(patchBodies[0] ?? "", z.json());
@@ -511,7 +524,7 @@ describe("ConfigApp save (rendered, real keyboard bus)", () => {
             setup.mockInput.pressArrow("right"); // the next runtime
             await settle(setup);
             setup.mockInput.pressKey("s");
-            await settle(setup);
+            await settle(setup, "Failed to save:");
 
             expect(frame(setup)).toContain("Failed to save: The engine, the Postgres");
             expect(existsSync(env.configPath)).toBe(false);
@@ -534,7 +547,7 @@ describe("ConfigApp save (rendered, real keyboard bus)", () => {
             setup.mockInput.pressEnter();
             await settle(setup);
             setup.mockInput.pressKey("s");
-            await settle(setup);
+            await settle(setup, "Saved.");
 
             expect(patchBodies).toHaveLength(1);
             const sent: unknown = parsedJson(patchBodies[0] ?? "", z.json());
@@ -556,12 +569,13 @@ describe("ConfigApp save (rendered, real keyboard bus)", () => {
             await focusEmbeddingSection(setup);
             await chooseBackend(setup, API_KEY_CHOICE);
             await submitKeyAndDefaultBaseUrl(setup, "sk-patch");
+            await settle(setup, "Embedding model");
             setup.mockInput.pressEnter(); // the sole embedding id
             await settle(setup);
             setup.mockInput.pressEnter(); // accept the seeded 1536 default
             await settle(setup);
             setup.mockInput.pressKey("s");
-            await settle(setup);
+            await settle(setup, "Saved.");
 
             expect(patchBodies).toHaveLength(1);
             const sent: unknown = parsedJson(patchBodies[0] ?? "", z.json());

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, onTestFinished, test } from "bun:test";
 import { randomInt } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,11 +8,13 @@ import { err, ok, type Result } from "neverthrow";
 
 import { noUpdateNoticeVar, processEnv, updateNoticeSuppressed } from "../../../lib/env.ts";
 import { __setCompiledBinaryForTest } from "../../../lib/install_context.ts";
+import { isPidAlive } from "../../../lib/lock.ts";
 import { clearEnvVars } from "../../../test_support/env_vars.ts";
 import { fetchInputUrl } from "../../../test_support/fake_fetch.ts";
 import { manualTimer } from "../../../test_support/license.ts";
+import { pidIn, scriptExited, watchNextPipe, writePid } from "../../../test_support/processes.ts";
 import { awaitOk } from "../../../test_support/result.ts";
-import { until } from "../../../test_support/until.ts";
+import { runPastLimit, until } from "../../../test_support/until.ts";
 import { fakeRelease, scriptBinary, writeScript } from "../../../test_support/updates.ts";
 import type { GateState, StagedBundle } from "../../license/gate.ts";
 import { createUpdateService, readLatestCli, stageCli, type CliStageOpts, type StagedCli, type UpdateOpts, type UpdateService } from "../service.ts";
@@ -582,21 +584,6 @@ describe("stageCli", () => {
         return { execPath, currentVersion: CURRENT, installTimeoutMs: 10_000, versionTimeoutMs: 10_000, ...over };
     }
 
-    /** The result of `install()`, or `still installing` when it does not settle within 4 s. */
-    function installWithin(staged: StagedCli): Promise<Result<string, string> | "still installing"> {
-        return Promise.race([staged.install(), Promise.sleep(4_000).then(() => "still installing" as const)]);
-    }
-
-    /** True while a process with `pid` exists. A process that ended and that its parent reaped gives an error to `kill`. */
-    function running(pid: number): boolean {
-        try {
-            process.kill(pid, 0);
-            return true;
-        } catch {
-            return false;
-        }
-    }
-
     /** Kill each process whose command line holds `dir` when the test ends, thus a child that a failed test leaves ends too. */
     function killAtEnd(dir: string): void {
         onTestFinished(() => void Bun.spawnSync(["pkill", "-KILL", "-f", dir]));
@@ -703,38 +690,57 @@ describe("stageCli", () => {
             __setCompiledBinaryForTest(true);
             const { dir, binary } = installerBinary();
             killAtEnd(dir);
-            const release = fakeRelease(`#!/bin/sh\ntrap '' TERM\necho $$ > "${dir}/version-pid"\nwhile :; do sleep 0.1; done\n`);
+            const pidFile = join(dir, "version-pid");
+            const release = fakeRelease(`#!/bin/sh\ntrap '' TERM\n${writePid("$$", pidFile)}while :; do sleep 0.1; done\n`);
             const staged = await awaitOk(stageCli(NEWER, stageOpts(binary, { fetch: release.fetch, versionTimeoutMs: 500 })));
 
-            const installed = await installWithin(staged);
+            const installed = await runPastLimit(
+                () => staged.install(),
+                500,
+                () => existsSync(pidFile),
+            );
 
-            expect(installed === "still installing" ? installed : installed._unsafeUnwrapErr()).toBe(
+            expect(installed._unsafeUnwrapErr()).toBe(
                 `The new Inflexa does not start: ${binary} --version did not end within 0.5 s. Inflexa put back the binary that ran before.`,
             );
             expect(readFileSync(binary, "utf8")).toBe(scriptBinary(CURRENT));
-            expect(running(Number(readFileSync(join(dir, "version-pid"), "utf8")))).toBe(false);
+            expect(isPidAlive(pidIn(pidFile))).toBe(false);
         });
 
         /**
-         * A `--version` body that leaves a child on its output, then ends with `end`. The run sends no signal after the exit
-         * of its child, thus the child outlives the run and dies when the test ends. A unique duration names this child only.
+         * A `--version` body that leaves a child on its output, prints `NEWER`, then ends with `end`. The run sends no signal
+         * after the exit of its child, thus the child outlives the run and dies when the test ends.
          */
-        function leavesChild(end: string): string {
+        function leavesChild(dir: string, end: string): { body: string; childPid: () => number; exited: () => boolean } {
+            const childFile = join(dir, "child-pid");
+            const ownFile = join(dir, "version-pid");
             const duration = `5.${randomInt(100_000)}`;
             onTestFinished(() => void Bun.spawnSync(["pkill", "-KILL", "-f", `sleep ${duration}`]));
-            return `#!/bin/sh\nsleep ${duration} &\necho ${NEWER}\n${end}\n`;
+            return {
+                body: `#!/bin/sh\nsleep ${duration} &\n${writePid("$!", childFile)}echo ${NEWER}\n${writePid("$$", ownFile)}${end}\n`,
+                childPid: () => pidIn(childFile),
+                exited: () => scriptExited(ownFile),
+            };
         }
 
         test("a new binary that exits 0 and leaves a child on its output gives the version that it printed before the limit", async () => {
             __setCompiledBinaryForTest(true);
-            const { binary } = installerBinary();
-            const body = leavesChild("exit 0");
-            const staged = await awaitOk(stageCli(NEWER, stageOpts(binary, { fetch: fakeRelease(body).fetch, versionTimeoutMs: 500 })));
-            const started = Date.now();
+            const { dir, binary } = installerBinary();
+            const script = leavesChild(dir, "exit 0");
+            const staged = await awaitOk(stageCli(NEWER, stageOpts(binary, { fetch: fakeRelease(script.body).fetch, versionTimeoutMs: 500 })));
 
-            expect(await awaitOk(staged.install())).toBe(NEWER);
-            expect(Date.now() - started).toBeLessThan(4_000);
-            expect(readFileSync(binary, "utf8")).toBe(body);
+            const stdout = watchNextPipe("stdout");
+
+            const installed = await runPastLimit(
+                () => staged.install(),
+                500,
+                () => stdout() === `${NEWER}\n` && script.exited(),
+            );
+
+            expect(installed._unsafeUnwrap()).toBe(NEWER);
+            // The run ended at its limit, and it did not wait for the end of the child.
+            expect(isPidAlive(script.childPid())).toBe(true);
+            expect(readFileSync(binary, "utf8")).toBe(script.body);
         });
 
         test.each([
@@ -742,10 +748,13 @@ describe("stageCli", () => {
             ["a signal ends", "kill -9 $$", "ended with SIGKILL."],
         ])("a new binary that leaves a child on its output and %s fails with that reason, and the old binary goes back", async (_name, end, reason) => {
             __setCompiledBinaryForTest(true);
-            const { binary } = installerBinary();
-            const staged = await awaitOk(stageCli(NEWER, stageOpts(binary, { fetch: fakeRelease(leavesChild(end)).fetch, versionTimeoutMs: 500 })));
+            const { dir, binary } = installerBinary();
+            const script = leavesChild(dir, end);
+            const staged = await awaitOk(stageCli(NEWER, stageOpts(binary, { fetch: fakeRelease(script.body).fetch, versionTimeoutMs: 500 })));
 
-            expect((await staged.install())._unsafeUnwrapErr()).toBe(
+            const installed = await runPastLimit(() => staged.install(), 500, script.exited);
+
+            expect(installed._unsafeUnwrapErr()).toBe(
                 `The new Inflexa does not start: ${binary} --version ${reason} Inflexa put back the binary that ran before.`,
             );
             expect(readFileSync(binary, "utf8")).toBe(scriptBinary(CURRENT));
@@ -836,18 +845,20 @@ describe("stageCli", () => {
 
         test("a brew that ignores SIGTERM ends at its limit with each of its children", async () => {
             __setCompiledBinaryForTest(true);
-            const { prefix, execPath } = homebrew((at) => `trap '' TERM\nsleep 30 &\necho $! > "${at}/child-pid"\nwait\n`);
+            const { prefix, execPath } = homebrew((at) => `trap '' TERM\nsleep 30 &\n${writePid("$!", join(at, "child-pid"))}wait\n`);
             killAtEnd(prefix);
             const staged = await awaitOk(stageCli(NEWER, stageOpts(execPath, { installTimeoutMs: 500 })));
 
-            const installed = await installWithin(staged);
-
-            expect(installed === "still installing" ? installed : installed._unsafeUnwrapErr()).toStartWith(
-                `${join(prefix, "bin", "brew")} upgrade did not end within 0.5 s. The server log `,
+            const installed = await runPastLimit(
+                () => staged.install(),
+                500,
+                () => existsSync(join(prefix, "child-pid")),
             );
-            const child = Number(readFileSync(join(prefix, "child-pid"), "utf8"));
-            await until(() => !running(child));
-            expect(running(child)).toBe(false);
+
+            expect(installed._unsafeUnwrapErr()).toStartWith(`${join(prefix, "bin", "brew")} upgrade did not end within 0.5 s. The server log `);
+            const child = pidIn(join(prefix, "child-pid"));
+            await until(() => !isPidAlive(child));
+            expect(isPidAlive(child)).toBe(false);
         });
 
         test("a brew upgrade that fails names the server log", async () => {

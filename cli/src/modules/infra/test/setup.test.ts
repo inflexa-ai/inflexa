@@ -1,18 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, onTestFinished, spyOn, test } from "bun:test";
-import {
-    chmodSync,
-    existsSync,
-    mkdirSync,
-    mkdtempSync,
-    readdirSync,
-    readFileSync,
-    rmSync,
-    statSync,
-    symlinkSync,
-    watch,
-    writeFileSync,
-    type StatsFs,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, type StatsFs } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
@@ -115,7 +102,7 @@ import { parsedJson } from "../../../test_support/json.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { describeCause } from "../../../lib/cause.ts";
-import { until } from "../../../test_support/until.ts";
+import { until, untilUnderFakeClock } from "../../../test_support/until.ts";
 import { COUNTED_BODY_CHUNK, countedBody, faultyBody } from "../../../test_support/stream.ts";
 import { endlessLoop } from "../../../test_support/endless_loop.ts";
 import { HELPER_SECRET_PARTS, helperSecretFile } from "../../../test_support/helper_secret.ts";
@@ -134,20 +121,6 @@ function snapshot(overrides: Partial<ProviderEnvSnapshot> = {}): ProviderEnvSnap
 function seedConfig(value: Record<string, unknown>): void {
     mkdirSync(dirname(env.configPath), { recursive: true });
     writeFileSync(env.configPath, JSON.stringify(value));
-}
-
-/**
- * Settles when `file` exists. A test with a fake clock cannot poll: `jest.useFakeTimers()` also stops `Bun.sleep`. Thus a
- * watch of the folder of the file wakes the check, and the event of the file system needs no timer.
- */
-function whenExists(file: string): Promise<void> {
-    const { promise, resolve } = Promise.withResolvers<undefined>();
-    const watcher = watch(dirname(file), () => {
-        if (existsSync(file)) resolve(undefined);
-    });
-    onTestFinished(() => watcher.close());
-    if (existsSync(file)) resolve(undefined);
-    return promise.finally(() => watcher.close());
 }
 
 // generateApiKey + proxyConfig live in proxy_config.ts alongside writeProxyConfig; their unit tests
@@ -2035,7 +2008,7 @@ describe("writeProbedDirectConnection", () => {
             doFetch,
             store: memoryStore().store,
         });
-        await whenExists(join(folder, "started"));
+        await untilUnderFakeClock(() => existsSync(join(folder, "started")));
         // Below the limit of 60 s of the command.
         jest.advanceTimersByTime(59_000);
         writeFileSync(join(folder, "go"), "");
@@ -2388,7 +2361,7 @@ describe("loginProvider and signInProvider", () => {
      */
     function engine(script: EngineScript): ContainerRuntime {
         const bin = join(dir, "docker");
-        // The call that hangs writes its pid, then the file that `whenExists` waits for.
+        // The call that hangs writes its pid, then the file that the test waits for.
         const hang = `echo $$ > '${dir}/hang.pid'; : > '${dir}/hang.started'; exec sleep 60`;
         writeFileSync(
             bin,
@@ -3103,7 +3076,7 @@ esac
             settled.value = true;
         });
 
-        await whenExists(join(dir, "hang.started"));
+        await untilUnderFakeClock(() => existsSync(join(dir, "hang.started")));
         jest.advanceTimersByTime(container.ENGINE_QUERY_TIMEOUT_MS - 1);
         await drainMicrotasks();
         expect(settled.value).toBe(false);
@@ -3135,7 +3108,7 @@ esac
             settled.value = true;
         });
 
-        await whenExists(join(dir, "hang.started"));
+        await untilUnderFakeClock(() => existsSync(join(dir, "hang.started")));
         jest.advanceTimersByTime(59_999);
         await drainMicrotasks();
         expect(settled.value).toBe(false);

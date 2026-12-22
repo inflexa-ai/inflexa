@@ -8,7 +8,8 @@ import { endlessLoop } from "../../test_support/endless_loop.ts";
 import { awaitOk } from "../../test_support/result.ts";
 import { faultyBody } from "../../test_support/stream.ts";
 import { processesOf } from "../../test_support/processes.ts";
-import { until } from "../../test_support/until.ts";
+import { scriptExited, writePid } from "../../test_support/processes.ts";
+import { runPastLimit, until } from "../../test_support/until.ts";
 import { createCredentialSource, credentialErrorMessage, type CredentialError, type CredentialSourceOpts } from "../credential.ts";
 
 /** The store of a source whose kind reads no store, for a token that goes into a header. */
@@ -497,7 +498,7 @@ describe("createCredentialSource — the reads of a command end with the call", 
      * closed pipe fails with EPIPE on each platform, and the child lives to record it. The paths are unique, thus `pkill -f`
      * at the end of the test ends this child only.
      */
-    function lateWriter(): { child: string; go: () => void; failedWrites: () => string[] } {
+    function lateWriter(): { child: string; shellPid: string; go: () => void; failedWrites: () => string[] } {
         const dir = mkdtempSync(join(tmpdir(), "cred-late-writer-"));
         const go = join(dir, "go");
         const report = join(dir, "report");
@@ -507,6 +508,7 @@ describe("createCredentialSource — the reads of a command end with the call", 
         });
         return {
             child: `(trap '' PIPE; while [ ! -e '${go}' ]; do sleep 0.02; done; echo late || echo stdout-write-failed >> '${report}'; echo late >&2 || echo stderr-write-failed >> '${report}') &`,
+            shellPid: join(dir, "shell-pid"),
             go: () => writeFileSync(go, ""),
             // A builtin `echo` of bash keeps the text of a write that failed, and gives it to its next write, thus the
             // report can hold `late` lines too.
@@ -521,11 +523,15 @@ describe("createCredentialSource — the reads of a command end with the call", 
 
     test("scenario: no read outlives the call — a call that ends at the limit closes each pipe, and the next write of a child that holds the pipes fails", async () => {
         const writer = lateWriter();
-        const command = `${writer.child} echo tok`;
+        // The limit must find the shell ended: the end of a run kills the group, the child too, while the shell lives.
+        const command = `${writer.child} echo tok\n${writePid("$$", writer.shellPid)}`;
 
-        const e = (
-            await createCredentialSource({ kind: "command", command, scheme: "bearer" }, { ...NO_STORE, commandTimeoutMs: 300 }).get()
-        )._unsafeUnwrapErr();
+        const result = await runPastLimit(
+            () => createCredentialSource({ kind: "command", command, scheme: "bearer" }, { ...NO_STORE, commandTimeoutMs: 300 }).get(),
+            300,
+            () => scriptExited(writer.shellPid),
+        );
+        const e = result._unsafeUnwrapErr();
         writer.go();
 
         expect(e).toEqual({ type: "command_timed_out", command, timeoutMs: 300 });
