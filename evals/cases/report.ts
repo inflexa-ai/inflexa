@@ -223,6 +223,7 @@ const DRAFTED = [
 
 /** The rows of the finished table: the genes with the smallest adjusted p-values. */
 const TOP_ROWS = DE_ROWS.slice(0, 10);
+const TOP_LABELS = { gene_id: "Ensembl ID", symbol: "Gene", log2FoldChange: "log2 fold change", padj: "Adjusted p-value" };
 
 /** The blocks of a finished draft. Each statement holds for the evidence, thus nothing is left to repair. */
 const FINISHED_SECTIONS: readonly SectionBlock[] = [
@@ -234,14 +235,20 @@ const FINISHED_SECTIONS: readonly SectionBlock[] = [
     ]),
     section("s-methods", "Methods", [prose("t-methods", "DESeq2 on the counts of six samples, treated against control, with three replicates in each group.")]),
     section("s-results", "Differential expression", [
-        prose("t-direction", "The bar chart counts the significant genes in each direction."),
+        prose("t-direction", "At an adjusted p-value below 0.05, 610 genes change: 412 go up and 198 go down. The bar chart counts them in each direction."),
         DIRECTION,
         prose("t-top", "The table lists the genes with the smallest adjusted p-values. The three named genes at the top all go up."),
         {
             kind: "table",
             id: "tb-top",
             title: "Genes with the smallest adjusted p-values",
-            binding: { kind: "artifact-table", path: DE_TABLE, hash: "sha256:0", rowBound: { column: "padj", count: TOP_ROWS.length, order: "asc" } },
+            binding: {
+                kind: "artifact-table",
+                path: DE_TABLE,
+                hash: "sha256:0",
+                columnLabels: TOP_LABELS,
+                rowBound: { column: "padj", count: TOP_ROWS.length, order: "asc" },
+            },
         },
     ]),
     section("s-limits", "Limitations", [
@@ -278,7 +285,7 @@ const FINISHED_RENDERED = rendered(
         id: "tb-top",
         kind: "table",
         status: `${TOP_ROWS.length} rows`,
-        columns: COLUMNS,
+        columns: Object.values(TOP_LABELS),
         rows: TOP_ROWS.map((row) => [row.gene_id, row.symbol, row.log2FoldChange.toFixed(2), row.padj.toExponential(1)]),
     },
 );
