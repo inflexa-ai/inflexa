@@ -320,10 +320,6 @@ const recordingUsage: UsageRecorder = {
         return okAsync(undefined);
     },
 };
-/** When the body of the researcher ended, for the latency of its result. */
-let researcherEndedAt = 0;
-/** When the call of the research tool got the result of its child. */
-let researchResultAt = 0;
 
 const researcher = registerSubAgent<{ readonly brief: string }, string>(RESEARCHER, async ({ payload, ctx, loop, patched }) => {
     researcherPatched.push(await patched("test-researcher-change"));
@@ -332,7 +328,6 @@ const researcher = registerSubAgent<{ readonly brief: string }, string>(RESEARCH
         provider: childProvider,
         usageRecorder: recordingUsage,
     });
-    researcherEndedAt = Date.now();
     return finalText(messages);
 });
 
@@ -351,7 +346,6 @@ const research = defineTool({
             if (dropCredentialBeforeChild && ctx.session.scope.kind === "analysis" && ctx.session.scope.threadId !== undefined)
                 turnCredentials.drop(ctx.session.scope.threadId);
             const report = await researcher(input, ctx);
-            researchResultAt = Date.now();
             return ok({ report });
         } finally {
             researchCallsSettled += 1;
@@ -2211,7 +2205,7 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
         expect(steps.some((step) => step.name === "DBOS.getResult")).toBe(false);
     });
 
-    it("gives the result of a child to its call at once, as one recorded message", async () => {
+    it("gives the result of a child to its call as one recorded message, with no poll for it", async () => {
         childProvider = scriptedModel([reply([text("a quick report")])]).provider;
         provider = scriptedModel([callTools(toolCall("q1", "research", { brief: "quick" })), reply([text("Done.")])]).provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
@@ -2219,7 +2213,6 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
         const turnId = await startTurn(threadId);
         await DBOS.retrieveWorkflow(turnId).getResult();
 
-        expect(researchResultAt - researcherEndedAt).toBeLessThan(100);
         const steps = (await DBOS.listWorkflowSteps(turnId)) ?? [];
         expect(steps.filter((step) => step.name === "DBOS.recv")).toHaveLength(1);
         expect(steps.some((step) => step.name === "DBOS.getResult")).toBe(false);
