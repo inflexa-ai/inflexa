@@ -227,7 +227,7 @@ After the stamp passes, the preview tool MUST give the trimmed title of the rend
 ### Requirement: The read-only roster holds no sandbox tool
 The roster of the agent MUST hold: the workspace read tools (`read_file`, `list_files`, `file_stat`, and `grep`), the workspace search, `inspect_run`, `inspect_data_profile`, the authoring tools, the pinned-artifact listing tool, and the render-and-preview tool. The roster MUST NOT hold a planner, a run launcher, a working-memory write, or a sandbox mutate surface. Thus no tool starts a run, no tool changes an analysis, and no tool starts a sandbox.
 
-With no input, the listing tool MUST give the pinned artifacts in a deterministic order: the path and the file type of each artifact. For a `.csv` or a `.tsv` artifact, the entry also gives the count of the header columns, from a bounded read of the header. The listing MUST also give the pinned citation ids. The listing is bounded, and a truncated listing MUST carry the total count and a truncation marker.
+With no input, the listing tool MUST give the pinned artifacts in a deterministic order: the path and the file type of each artifact. For a `.csv`, a `.tsv`, or a `.parquet` artifact, the entry also gives the count of the header columns, from a bounded read of the header. The header of a parquet file is its footer, and it MUST decode in a decode worker. One listing MUST hold at most one decode slot. The names of one artifact MUST hold at most 16 KiB of JSON, and the count MUST count each column. The listing MUST also give the pinned citation ids. The listing is bounded, and a truncated listing MUST carry the total count and a truncation marker.
 
 The listing MUST NOT give a hash, because a reference names the path alone and the session stamps the hash. The listing MUST NOT give the names of the columns. A wide table can have hundreds of columns, and the listing stays in the context of each later request.
 
@@ -270,6 +270,21 @@ The listing MUST give each pinned citation as its key with the short citation be
 #### Scenario: The roster holds no sandbox tool
 - **WHEN** the assembled agent lists its tools
 - **THEN** no tool runs a command in a sandbox, and `derive_table` is not present
+
+#### Scenario: A parquet table gives its columns
+
+- **WHEN** the agent calls the listing tool with the path of a pinned parquet artifact
+- **THEN** the outcome is `artifact`, with the count of its columns and their names
+
+#### Scenario: A listing of parquet tables holds one decode slot
+
+- **WHEN** the agent lists a session that pins some parquet artifacts
+- **THEN** their headers decode one at a time
+
+#### Scenario: A table with very long column names
+
+- **WHEN** the agent gives the path of a table whose column names pass 16 KiB of JSON
+- **THEN** `columns` gives the first names that fit, and the count counts each column
 
 ### Requirement: The prompt obligations of report composition
 The prompt of the agent MUST name its tools and their mechanisms, and it MUST NOT name a dataset, a path, or a format. The prompt MUST carry an explicit "Do NOT" list with the failure modes of report composition. The prompt MUST state that the agent grounds each claim through a reference, and that it does not transcribe a number from memory.

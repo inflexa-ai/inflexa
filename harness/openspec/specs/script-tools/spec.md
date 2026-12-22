@@ -219,7 +219,7 @@ Inside a workflow, a `run_script` call MUST be one durable step of the loop, the
 
 ### Requirement: A script reads a table through read_table
 
-`read_table` MUST read one table through the guarded read of the workspace, thus a path outside the read view and a symbolic link are refused. A `/project/...` path MUST read a file of the project. It MUST read CSV, TSV, a JSON array of flat objects, and parquet, up to 16 MiB. A `.txt` or `.tab` file MUST read as TSV, because public data portals such as GEO publish their count tables under those names. It MUST give each row as an object keyed by column. A plain decimal number MUST read as a number, and a cell with a leading zero MUST stay text. A larger table and a format with no parser MUST be an error that names an analysis run.
+`read_table` MUST read one table through the guarded read of the workspace, thus a path outside the read view and a symbolic link are refused. A `/project/...` path MUST read a file of the project. It MUST read CSV, TSV, a JSON array of flat objects, and parquet, up to 16 MiB. It MUST read a parquet file whose pages are uncompressed or use snappy, gzip, brotli, or zstd, and the refusal of another parquet file MUST name the compressions. A page that declares more than 64 MiB MUST NOT decode. A `.txt` or `.tab` file MUST read as TSV, because public data portals such as GEO publish their count tables under those names. It MUST give each row as an object keyed by column. A plain decimal number MUST read as a number, and a cell with a leading zero MUST stay text. A larger table and a format with no parser MUST be an error that names an analysis run.
 
 `read_table` MUST take `columns`, `offset`, and `limit`. It MUST give only the named columns and only the rows from `offset`, up to `limit` rows. `rowCount` MUST give the rows of the read, and `totalRows` the rows of the whole table. A parquet read MUST decode only the named columns and rows. A read whose cells pass 500,000 MUST give the first rows of its range that fit the budget, and its `note` MUST name the cut, the offset of the next row, the columns of the read, and the ways to read less. The call of the read in the result of `run_script` MUST carry the note. A parquet read MUST decode only the rows that fit.
 
@@ -258,6 +258,24 @@ Inside a workflow, a `run_script` call MUST be one durable step of the loop, the
 
 - **WHEN** a script reads a CSV of 1,000 rows with `offset: 100` and `limit: 50`
 - **THEN** the rows are the rows 101 to 150 of the table, `rowCount` is 50, and `totalRows` is 1,000
+
+#### Scenario: A parquet table with zstd pages
+
+- **GIVEN** a parquet file that a different tool wrote with zstd pages
+- **WHEN** a script reads it with `read_table`
+- **THEN** the call gives its rows
+
+#### Scenario: A parquet table with another compression
+
+- **GIVEN** a parquet file with LZ4 pages
+- **WHEN** a script reads it with `read_table`
+- **THEN** the call is an error that names the compressions that `read_table` reads
+
+#### Scenario: A parquet page over the page limit
+
+- **GIVEN** a parquet file of a few KiB with a page that declares 80 MiB
+- **WHEN** a script reads it with `read_table`
+- **THEN** the call is an error that names the limit of 64 MiB
 
 ### Requirement: A script writes only derived files of its session
 
