@@ -887,6 +887,10 @@ function resolveQuickPath(
     labels: ColumnLabels,
     orientation: ChartOrientation,
 ): Result<{ block: ResolvedChartBlock; rows: readonly ChartRow[] }, RenderProblem> {
+    if (BAR_FORMS.has(chartType) && encoding.y !== undefined) {
+        const empty = emptyBarFault(blockId, encoding.y, rows, columns);
+        if (empty !== undefined) return err(empty);
+    }
     const resolved: Partial<Record<Channel, string>> = {};
     const derived: Array<{ column: string; name: string; transform: ChartTransform }> = [];
     for (const channel of CHANNELS) {
@@ -1043,6 +1047,29 @@ function deriveBar(
         yAxis: { ...valueAxis, ...yAxisName(axisTitle(block.labels, y)) },
         series,
     });
+}
+
+/**
+ * The refusal of a bar whose value channel gives no number, or `undefined`. Such a chart draws its axes and no bar,
+ * and nothing else tells the author. An absent column has its own refusal.
+ */
+function emptyBarFault(blockId: string, channel: ChartChannel, rows: readonly ChartRow[], columns: readonly string[] | undefined): RenderProblem | undefined {
+    const column = channelColumn(channel);
+    if (rows.length === 0 || !columnPresent(column, rows, columns)) return undefined;
+    if (!rows.some((row) => toNumber(row[column]) !== null)) {
+        return problem(
+            blockId,
+            `The column "${column}" holds no number, thus no bar has a length. In each orientation \`x\` names the category column and \`y\` names the value column. ` +
+                "If `x` holds the values, exchange the two channels.",
+        );
+    }
+    const transform = channelTransform(channel);
+    if (transform === undefined || transformColumn(rows, column, transform).some((value) => value !== null)) return undefined;
+    return problem(
+        blockId,
+        `The transform \`${transform}\` gives no value for any row of the column "${column}", thus no bar has a length. ` +
+            "Plot the column with no transform, or give a column with positive values.",
+    );
 }
 
 /**
@@ -2764,6 +2791,13 @@ function resolveSeries(
     if (x.isErr()) return err(x.error);
     const y = resolveChannel(blockId, declared.encoding.y, rows, columns);
     if (y.isErr()) return err(y.error);
+    if (declared.form === "bar") {
+        const empty = emptyBarFault(blockId, declared.encoding.y, rows, columns);
+        if (empty !== undefined) return err(empty);
+        // A bar measures a number, thus a cell with none, for example `NA`, draws no bar and never names a category.
+        y.value.values = y.value.values.map((cell) => (cell === null ? null : toNumber(cell)));
+        y.value.numeric = true;
+    }
     const resolved: ResolvedSeries = { declared, x: x.value, y: y.value };
 
     const declaredY0 = declared.encoding.y0;
@@ -3437,7 +3471,7 @@ function compositionAxis(
     const base =
         declared?.scale === "log"
             ? { type: "log", ...axisNameFields(axis, titles.value) }
-            : channel.transformed
+            : channel.transformed || channel.numeric === true
               ? { type: "value", scale: true, ...axisNameFields(axis, titles.value) }
               : inferAxis(context.rows, channel.name, axis, titles, namesCategories(context.meanings, channel.column));
     if (channel.order === undefined) {

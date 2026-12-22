@@ -310,6 +310,58 @@ describe("the bar orientation", () => {
         expect(asObj(option.yAxis).name).toBe("Pathway");
     });
 
+    // The rows of an enrichment table. Each block below gives the counts as `x` and the names as `y`.
+    const exchangedRows: ChartRow[] = [
+        { pathway: "Hypoxia", genes: 41, arm: "up" },
+        { pathway: "Complement", genes: 11, arm: "up" },
+    ];
+    const exchanged = { x: "genes", y: "pathway" };
+    it.each([
+        ["a horizontal bar", chartBlock("bar", exchanged, { orientation: "horizontal" })],
+        ["a vertical bar", chartBlock("bar", exchanged)],
+        ["a bar with a transform", chartBlock("bar", { x: { column: "genes", transform: "log10" }, y: "pathway" }, { orientation: "horizontal" })],
+        ["a stacked bar", chartBlock("stacked-bar", { ...exchanged, group: "arm" }, { orientation: "horizontal" })],
+        ["a normalized bar", chartBlock("normalized-bar", { ...exchanged, group: "arm" })],
+        ["a composition", composedBlock({ series: [{ form: "bar", orientation: "horizontal", encoding: exchanged }] })],
+    ])("refuses the exchanged axes of %s", (_name, block) => {
+        expect(deriveChartOption(block, exchangedRows)._unsafeUnwrapErr()).toMatchObject({
+            kind: "invalid-chart-input",
+            detail:
+                'The column "pathway" holds no number, thus no bar has a length. In each orientation `x` names the category column and `y` names the value column. ' +
+                "If `x` holds the values, exchange the two channels.",
+        });
+    });
+
+    it.each([
+        ["a bar", chartBlock("bar", { x: "pathway", y: { column: "change", transform: "log10" } })],
+        ["a stacked bar", chartBlock("stacked-bar", { x: "pathway", y: { column: "change", transform: "log10" }, group: "arm" })],
+        ["a composition", composedBlock({ series: [{ form: "bar", encoding: { x: "pathway", y: { column: "change", transform: "log10" } } }] })],
+    ])("refuses %s whose transform leaves no value", (_name, block) => {
+        const rows: ChartRow[] = [
+            { pathway: "Hypoxia", change: 0, arm: "up" },
+            { pathway: "Complement", change: -1, arm: "up" },
+        ];
+        expect(deriveChartOption(block, rows)._unsafeUnwrapErr()).toMatchObject({
+            kind: "invalid-chart-input",
+            detail: 'The transform `log10` gives no value for any row of the column "change", thus no bar has a length. Plot the column with no transform, or give a column with positive values.',
+        });
+    });
+
+    // One cell of the value column holds no number. Its bar has no length, and each other bar draws.
+    it.each([
+        ["a composed bar", "vertical" as const, "yAxis", ["Hypoxia", 41]],
+        ["a composed horizontal bar", "horizontal" as const, "xAxis", [41, "Hypoxia"]],
+    ])("draws %s on a value axis when one cell holds no number", (_name, orientation, valueAxis, bar) => {
+        const rows: ChartRow[] = [
+            { pathway: "Hypoxia", genes: 41 },
+            { pathway: "Complement", genes: "NA" },
+        ];
+        const option = derive(composedBlock({ series: [{ form: "bar", orientation, encoding: { x: "pathway", y: "genes" } }] }), rows);
+        expect(asObj(option[valueAxis]).type).toBe("value");
+        const [first] = asArr(asObj(asArr(option.series)[0]).data);
+        expect(asObj(first).value).toEqual(bar);
+    });
+
     it("refuses a grid that mixes a horizontal bar with another series", () => {
         const block = composedBlock(
             {
