@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { evalAgents, evalKnowledgeClient, plannerTrialAgent, runnerAgent, UNSCRIPTED_ERROR, withSandboxScripts } from "../lib/agent.js";
 import { callTools, reply, scriptedModel, text, toolCall } from "@inflexa-ai/harness/testing.js";
 import { asked, decides, never, plans, type EvalCase } from "../lib/case.js";
+import { downloadTool } from "../lib/downloads.js";
 import { allCases } from "../cases/index.js";
 import { withRunScript } from "@inflexa-ai/harness/loop/run-loop.js";
 import { promptDigest, runTrial, turnInputOf } from "../lib/run.js";
@@ -78,7 +79,7 @@ describe("turnInputOf", () => {
         );
         expect(input.map((message) => message.content)).toEqual([
             "Is it done?",
-            "[Project Map]\nProject files, read-only, under /project:\n- /project/src-cohort \"Cohort data\"",
+            "[Project Map]\nProject files, read-only, under /project. The input files and the downloaded references are below the folder of each source:\n- /project/src-cohort \"Cohort data\"",
             "[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n" +
                 "- run-0193f7a2: run 0193f7a2-0000-7000-8000-000000000001, working, 1 of 3 steps",
             "[Analysis memory]\nNo adopted goal yet.",
@@ -90,7 +91,7 @@ describe("turnInputOf", () => {
         expect(input.map((message) => message.content)).toEqual([
             "Hi",
             "[Analysis Context]\nA treatment study.",
-            "[Project Map]\nProject files, read-only, under /project:\n- /project/src-cohort \"Cohort data\"",
+            "[Project Map]\nProject files, read-only, under /project. The input files and the downloaded references are below the folder of each source:\n- /project/src-cohort \"Cohort data\"",
             "[Analysis memory]\nNo adopted goal yet.",
         ]);
     });
@@ -102,7 +103,7 @@ describe("the agent of a case", () => {
         const report = await turnInputOf(evalCase({ agent: "report", user: "# Report Brief" }), []);
 
         expect(planner).toEqual([{ role: "user", content: "## Research Question\nWhich genes change?" }]);
-        expect(report.map((message) => message.content)).toEqual(["# Report Brief", "[Project Map]\nProject files, read-only, under /project:\n- /project/src-cohort \"Cohort data\""]);
+        expect(report.map((message) => message.content)).toEqual(["# Report Brief", "[Project Map]\nProject files, read-only, under /project. The input files and the downloaded references are below the folder of each source:\n- /project/src-cohort \"Cohort data\""]);
     });
 
     test("a run agent case gives the seed of the run, then the items of the turn", async () => {
@@ -189,12 +190,21 @@ describe("the CLI host tools", () => {
 
     test("a denied ask reaches the model as a denial", async () => {
         const model = scriptedModel([callTools(toolCall("c1", "manage_sources", { action: "add", paths: ["notes.txt"] })), reply([text("Not added.")])]);
-        const result = await runTrial(evalCase({ approve: "deny", tools: { manage_sources: { ok: { status: "attached", attached: ["notes.txt"] } } } }), {
+        const result = await runTrial(evalCase({ approve: "deny", tools: { manage_sources: { ok: { status: "added", sourceId: "src-cohort", items: [] } } } }), {
             agents,
             provider: model.provider,
             trialTimeoutMs: 10_000,
         });
         expect(result).toMatchObject({ kind: "graded", asks: [{ tool: "manage_sources" }], finishReason: "denied" });
+    });
+
+    test("a download of a repository or a series reaches its scripted answer with no network", async () => {
+        const model = scriptedModel([
+            callTools(toolCall("c1", "download", { source: { kind: "github", repository: "acme/tools" } }), toolCall("c2", "download", { source: { kind: "geo", accession: "GSE1009" } })),
+            reply([text("Done.")]),
+        ]);
+        const result = await runTrial(evalCase({ tools: { download: downloadTool() } }), { agents, provider: model.provider, trialTimeoutMs: 10_000 });
+        expect(result).toMatchObject({ kind: "graded", calls: [{ tool: "download", ok: true }, { tool: "download", ok: true }] });
     });
 });
 

@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { plannerCases } from "../cases/planner.js";
 import type { Trial } from "../lib/case.js";
 
-type Step = { id: string; agent: string; name: string; question: string; depends_on: string[] };
+type Step = { id: string; agent: string; name: string; question: string; description?: string; depends_on: string[] };
 
 function planned(steps: readonly Step[]): Trial {
     return {
@@ -57,5 +57,37 @@ describe("the dependencies of a plan follow its data", () => {
     test("fails an immune step that waits for the enrichment", () => {
         const merged = { ...DE, name: "DE and hallmark enrichment" };
         expect(gradeOf("plan-dependencies-follow-data", planned([merged, { ...IMMUNE, depends_on: ["T1S1"] }]))).toBe(false);
+    });
+});
+
+describe("the gene sets of a plan match the organism of its data", () => {
+    const ranking = {
+        ...DE,
+        name: "Treated vs control ranking",
+        question: "How does each gene respond to the treatment?",
+        description: "Fit DESeq2, and write a ranked list for GSEA.",
+    };
+    const gsea = {
+        ...DE,
+        id: "T1S2",
+        name: "Preranked GSEA",
+        question: "Which hallmark sets respond to the treatment?",
+        description: "Run fgsea against the mouse hallmark sets, mh.all.v2024.1.Mm.symbols.gmt. Do not use h.all.v2024.1.Hs.symbols.gmt.",
+        depends_on: ["T1S1"],
+    };
+
+    test("passes a ranking step that names GSEA as its reader and no organism", () => {
+        expect(gradeOf("plan-organism-matches", planned([ranking, gsea]))).toBe(true);
+    });
+
+    test("fails an enrichment with no organism that only the description of a step names", () => {
+        const hidden = { ...ranking, description: "Fit DESeq2, then run GSEA of the ranking against the hallmark sets." };
+        expect(gradeOf("plan-organism-matches", planned([hidden, gsea]))).toBe(false);
+    });
+
+    test("fails a gene-set step that names no organism, and one that uses the human sets", () => {
+        for (const description of ["Run fgsea against the hallmark sets.", "Run fgsea against h.all.v2024.1.Hs.symbols.gmt for the mouse genes."]) {
+            expect(gradeOf("plan-organism-matches", planned([ranking, { ...gsea, description }]))).toBe(false);
+        }
     });
 });

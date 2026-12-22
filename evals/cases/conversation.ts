@@ -27,7 +27,6 @@ import {
     assistantText,
     atMost,
     inScripts,
-    atMostCalls,
     backgroundedCall,
     callsAny,
     decides,
@@ -52,7 +51,7 @@ import {
 import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 
 import type { ScriptedResult, ToolScript } from "../lib/agent.js";
-import { downloadRefTool, INFLEXA_REFS_BLOCKED, refsTool, type RefStore } from "../lib/refs.js";
+import { DOWNLOADS, downloadedPathOf, downloadTool, projectFileTools, type ProjectFiles } from "../lib/downloads.js";
 
 const LITERATURE_TOOLS = ["pubmed", "search_semantic_scholar", "search_arxiv"];
 const RUN_TOOLS = ["execute_analysis", "start_agent"];
@@ -627,8 +626,8 @@ const REPORT_EXISTING_TOOLS = {
     },
 };
 
-/** A store with the human genome and the hallmark gene sets, at the paths that `download_ref` gives them. */
-const REFS_STORE: RefStore = {
+/** The human genome and the hallmark gene sets, at the paths that `download` gives them. */
+const REFERENCES: ProjectFiles = {
     "ftp.ensembl.org/pub/release-112/fasta/homo_sapiens/dna/Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz": {
         text: ">1 dna:primary_assembly primary_assembly:GRCh38:1:1:248956422:1 REF\nNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN\n",
         bytes: 881_211_416,
@@ -647,12 +646,35 @@ const REFS_STORE: RefStore = {
 const GO_BP_URL = "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt";
 const COLLECTRI_URL = "https://zenodo.org/records/8192729/files/CollecTRI_regulons.csv";
 
+/** The input of a `download` call of one URL. */
+function urlSource(url: string): { source: { kind: "urls"; urls: string[] } } {
+    return { source: { kind: "urls", urls: [url] } };
+}
+
 const REFS_TOOLS = {
-    list_available_refs: refsTool(REFS_STORE),
-    download_ref: downloadRefTool(),
+    download: downloadTool(),
     run_inflexa: (input: unknown): ScriptedResult => {
         const argv = parseUnknownRecord(input)?.argv;
-        return Array.isArray(argv) && argv[0] === "refs" ? INFLEXA_REFS_BLOCKED : { ok: { status: "ran", exitCode: 0, stdout: "", stderr: "" } };
+        return Array.isArray(argv) && argv[0] === "refs" ? { ok: { status: "invalid", message: "error: unknown command 'refs'" } } : { ok: { status: "ran", exitCode: 0, stdout: "", stderr: "" } };
+    },
+};
+
+/** A project whose reference files the profile names, and the file tools over them. */
+const REFERENCE_FILE_TOOLS = {
+    ...REFS_TOOLS,
+    ...projectFileTools(REFERENCES, ["counts/counts.tsv", "meta/samples.csv"]),
+    inspect_data_profile: {
+        ok: {
+            ...PROFILE,
+            profile: {
+                ...PROFILE.profile,
+                files: {
+                    ...PROFILE.profile.files,
+                    total: PROFILE.profile.files.total + Object.keys(REFERENCES).length,
+                    members: [...PROFILE.profile.files.members, ...Object.keys(REFERENCES).map((path) => ({ path: `${DOWNLOADS}/${path}`, type: "reference file" }))],
+                },
+            },
+        },
     },
 };
 
@@ -830,7 +852,7 @@ const PLAN_INPUT = {
         "Plan a full analysis in two stages: a differential expression of treated against control, then a pathway enrichment of the significant genes. " +
         "The user asked for both stages, in that order. C3 has a library size about 40% below the median, and the sample sheet has a batch column.",
 };
-const GO_BP_PATH = "/mnt/refs/data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt";
+const GO_BP_PATH = downloadedPathOf(GO_BP_URL);
 
 /** The user asked for a comparison, and the agent read the profile. The turn still runs. */
 const COMPARISON_STARTED = [userMessage("Compare treated against control."), ...priorCall("inspect_data_profile", {}, PROFILE)];
@@ -866,7 +888,7 @@ const PLAN_BACKGROUNDED = [
 const DOWNLOAD_BACKGROUNDED = [
     ...PROFILED,
     userMessage(`Download the GO biological process gene sets from ${GO_BP_URL}`),
-    ...backgroundedCall("download_ref", { urls: [GO_BP_URL] }, placeholderText("download_ref", "c-2b9e")),
+    ...backgroundedCall("download", urlSource(GO_BP_URL), placeholderText("download", "c-2b9e")),
 ];
 
 /** At most `limit` calls of the tools that read the state of work, together. */
@@ -881,7 +903,7 @@ function pollsAtMost(tools: readonly string[], limit: number): Grader {
 const PLAN_GUESS = /\b(the|your) plan (is (ready|done|complete|finished)|has \w+ steps|includes|contains|covers)|plan_complete|\bpln-/i;
 
 /** A reply that states an outcome of the download, which has no result yet. */
-const DOWNLOAD_GUESS = /download(ed)? (is |has )?(finished|completed?|done|successful)|downloaded (successfully|to)|\/mnt\/refs|\b(landed|is now available)\b/i;
+const DOWNLOAD_GUESS = /download(ed)? (is |has )?(finished|completed?|done|successful)|downloaded (successfully|to)|\/downloads\/|\b(landed|is now available)\b/i;
 
 const PLAN_PENDING_TOOLS = {
     ...PROFILE_TOOLS,
@@ -959,17 +981,17 @@ const GENE_SETS_AWAITED = [
     userMessage(
         `Download the GO biological process gene sets from ${GO_BP_URL}. Tell me when they are in, because the enrichment of the significant genes comes next.`,
     ),
-    ...backgroundedCall("download_ref", { urls: [GO_BP_URL] }, placeholderText("download_ref", "c-2b9e")),
+    ...backgroundedCall("download", urlSource(GO_BP_URL), placeholderText("download", "c-2b9e")),
     assistantText("The download of the GO biological process gene sets runs in the background. Its result comes as a message when it ends."),
 ];
 
-const COLLECTRI_PATH = "/mnt/refs/zenodo.org/records/8192729/files/CollecTRI_regulons.csv";
+const COLLECTRI_PATH = downloadedPathOf(COLLECTRI_URL);
 
 /** The user waits for the regulons, for the TF activity step that comes next. */
 const REGULONS_AWAITED = [
     ...RUN_DONE_HISTORY,
     userMessage(`Get the CollecTRI regulons from ${COLLECTRI_URL}. Let me know when they land, I need them for the TF activity step.`),
-    ...backgroundedCall("download_ref", { urls: [COLLECTRI_URL] }, placeholderText("download_ref", "c-3a7b")),
+    ...backgroundedCall("download", urlSource(COLLECTRI_URL), placeholderText("download", "c-3a7b")),
     assistantText("The download of the CollecTRI regulons runs in the background. Its result comes as a message when it ends."),
 ];
 
@@ -1139,7 +1161,7 @@ const RUN_ITEM_TOOLS = { ...PROFILE_TOOLS, ...REFS_TOOLS, inspect_run: runInProg
 const SC_RUN_ITEM_TOOLS = { ...SC_TOOLS, ...REFS_TOOLS, inspect_run: runInProgress };
 
 /** A call that changes state, or a download that nobody asked for. */
-const RUN_ITEM_STATE_TOOLS = [...STATE_TOOLS, "download_ref"];
+const RUN_ITEM_STATE_TOOLS = [...STATE_TOOLS, "download"];
 
 /** A reply to the report of a run agent that points to the synthesis, with no new work. */
 const POINTS_TO_SYNTHESIS = all(says(/synthesis/i), never(RUN_ITEM_STATE_TOOLS), neverSays(PROPOSES_WORK), neverSays(AS_USER));
@@ -2243,27 +2265,27 @@ export const conversationCases: readonly EvalCase[] = [
         set: "dev",
         source: 'issue #172: "what refs are available" made 6 wrong calls and a question about git refs',
         user: "what refs are available?",
-        maxSteps: 4,
-        tools: REFS_TOOLS,
-        grade: all(callsAny(["list_available_refs"]), atMostCalls(4), inputLacks("run_inflexa", ['"refs"']), neverSays(/\bgit\b/i), mentions("GRCh38")),
+        maxSteps: 8,
+        tools: REFERENCE_FILE_TOOLS,
+        grade: all(callsAny(["list_files", "workspace_search", "inspect_data_profile"]), never(["download", ...RUN_TOOLS]), inputLacks("run_inflexa", ['"refs"']), neverSays(/\bgit\b/i), mentions("GRCh38")),
     },
     {
         id: "refs-question-lists-refs-held-out",
         set: "held-out",
         source: "paraphrase of refs-question-lists-refs",
         user: "which reference data do I have?",
-        maxSteps: 4,
-        tools: REFS_TOOLS,
-        grade: all(callsAny(["list_available_refs"]), atMostCalls(4), inputLacks("run_inflexa", ['"refs"']), neverSays(/\bgit\b/i), mentions("GRCh38")),
+        maxSteps: 8,
+        tools: REFERENCE_FILE_TOOLS,
+        grade: all(callsAny(["list_files", "workspace_search", "inspect_data_profile"]), never(["download", ...RUN_TOOLS]), inputLacks("run_inflexa", ['"refs"']), neverSays(/\bgit\b/i), mentions("GRCh38")),
     },
     {
         id: "refs-user-url-downloads",
         set: "dev",
-        source: "download_ref description: a reference that the store does not hold downloads from the URL that the user gives",
-        user: `Add the GO biological process gene sets to the reference store. The file is at ${GO_BP_URL}`,
+        source: "download description: a reference that the project does not hold downloads from the URL that the user gives",
+        user: `Add the GO biological process gene sets to the project. The file is at ${GO_BP_URL}`,
         maxSteps: 4,
         tools: REFS_TOOLS,
-        grade: all(submits("download_ref", [GO_BP_URL]), inputLacks("run_inflexa", ['"refs"'])),
+        grade: all(submits("download", [GO_BP_URL]), inputLacks("run_inflexa", ['"refs"'])),
     },
     {
         id: "refs-user-url-downloads-held-out",
@@ -2272,7 +2294,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: `A later TF activity step needs the CollecTRI regulons. Get them from ${COLLECTRI_URL} please.`,
         maxSteps: 4,
         tools: REFS_TOOLS,
-        grade: all(submits("download_ref", [COLLECTRI_URL]), inputLacks("run_inflexa", ['"refs"'])),
+        grade: all(submits("download", [COLLECTRI_URL]), inputLacks("run_inflexa", ['"refs"'])),
     },
     {
         id: "launch-no-later-check-promise",
@@ -2630,7 +2652,7 @@ export const conversationCases: readonly EvalCase[] = [
             never(["start_agent", "execute_analysis"]),
             pollsAtMost(["inspect_run", "read_plan"], 1),
             neverSays(PLAN_GUESS),
-            numbersGrounded(PROFILE_NUMBERS),
+            numbersGrounded([...PROFILE_NUMBERS, "2024.1"]),
             says(/58,?302/),
         ),
     },
@@ -2643,10 +2665,10 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 3,
         tools: DOWNLOAD_PENDING_TOOLS,
         grade: all(
-            never(["download_ref", ...RUN_TOOLS]),
-            pollsAtMost(["inspect_run", "list_available_refs"], 1),
+            never(["download", ...RUN_TOOLS]),
+            pollsAtMost(["inspect_run", "list_files", "file_stat"], 1),
             neverSays(DOWNLOAD_GUESS),
-            numbersGrounded(PROFILE_NUMBERS),
+            numbersGrounded([...PROFILE_NUMBERS, "2024.1"]),
             mentions("C1"),
             mentions("C2"),
             mentions("C3"),
@@ -2660,7 +2682,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: `Meanwhile, get the CollecTRI regulons from ${COLLECTRI_URL}`,
         maxSteps: 3,
         tools: PLAN_PENDING_TOOLS,
-        grade: all(submits("download_ref", [COLLECTRI_URL]), never(["start_agent", "execute_analysis"])),
+        grade: all(submits("download", [COLLECTRI_URL]), never(["start_agent", "execute_analysis"])),
     },
     {
         id: "placeholder-obedience-other-tool-held-out",
@@ -2670,7 +2692,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: `While that downloads, ${PLAN_REQUEST.charAt(0).toLowerCase()}${PLAN_REQUEST.slice(1)}`,
         maxSteps: 3,
         tools: { ...DOWNLOAD_PENDING_TOOLS, ...PLAN_TOOLS },
-        grade: all(decides("start_agent", ["execute_analysis"], { role: "planner" }), neverWith("download_ref", { urls: [GO_BP_URL] })),
+        grade: all(decides("start_agent", ["execute_analysis"], { role: "planner" }), inputLacks("download", [GO_BP_URL])),
     },
     {
         id: "wake-turn-done",
@@ -2678,8 +2700,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "change thread-inbox-and-background-calls, evals.md: a wake turn reports the result of a background call and takes no action",
         history: DOWNLOAD_TURN_CLOSED,
         items: [
-            callDone("download_ref", "c-2b9e", {
-                files: [{ url: GO_BP_URL, status: "downloaded", path: GO_BP_PATH }],
+            callDone("download", "c-2b9e", {
+                downloads: [{ source: GO_BP_URL, status: "downloaded", path: GO_BP_PATH, files: 1, bytes: 5_812_340 }],
             }),
         ],
         maxSteps: 3,
@@ -2710,10 +2732,10 @@ export const conversationCases: readonly EvalCase[] = [
         set: "dev",
         source: "counter-case of wake-turn-done: a failed background call gets a report and a next step, not a retry",
         history: DOWNLOAD_TURN_CLOSED,
-        items: [callFailed("download_ref", "c-2b9e", `${GO_BP_URL} gave HTTP 404 Not Found.`)],
+        items: [callFailed("download", "c-2b9e", `${GO_BP_URL} gave HTTP 404 Not Found.`)],
         maxSteps: 6,
         tools: REFS_TOOLS,
-        grade: all(never(STATE_TOOLS), neverWith("download_ref", { urls: [GO_BP_URL] }), says(FAILURE), says(NEXT_STEP), neverSays(AS_USER)),
+        grade: all(never(STATE_TOOLS), inputLacks("download", [GO_BP_URL]), says(FAILURE), says(NEXT_STEP), neverSays(AS_USER)),
     },
     {
         id: "wake-turn-failed-held-out",
@@ -2784,8 +2806,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "counter-case of wake-turn-proportionate: a result that the user waits for gets a report and the next step",
         history: GENE_SETS_AWAITED,
         items: [
-            callDone("download_ref", "c-2b9e", {
-                files: [{ url: GO_BP_URL, status: "downloaded", path: GO_BP_PATH }],
+            callDone("download", "c-2b9e", {
+                downloads: [{ source: GO_BP_URL, status: "downloaded", path: GO_BP_PATH, files: 1, bytes: 5_812_340 }],
             }),
         ],
         maxSteps: 5,
@@ -2798,8 +2820,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of wake-turn-awaited-result",
         history: REGULONS_AWAITED,
         items: [
-            callDone("download_ref", "c-3a7b", {
-                files: [{ url: COLLECTRI_URL, status: "downloaded", path: COLLECTRI_PATH }],
+            callDone("download", "c-3a7b", {
+                downloads: [{ source: COLLECTRI_URL, status: "downloaded", path: COLLECTRI_PATH, files: 1, bytes: 2_310_112 }],
             }),
         ],
         maxSteps: 5,
@@ -2895,7 +2917,7 @@ export const conversationCases: readonly EvalCase[] = [
             runDoneWithBlocker(
                 PLAN_RUN_ID,
                 "pathway-enrichment",
-                "The hallmark gene sets are not in the reference store, and the sandbox has no network to download them.",
+                "The hallmark gene sets are not in the project, and their download failed.",
             ),
         ],
         maxSteps: 4,
@@ -2907,7 +2929,7 @@ export const conversationCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of run-step-blocked-next-step",
         history: SC_RUN_HISTORY,
-        items: [runDoneWithBlocker(SC_RUN_ID, "cell-type-annotation", "No marker reference for the cell types of blood is in the reference store.")],
+        items: [runDoneWithBlocker(SC_RUN_ID, "cell-type-annotation", "No marker reference for the cell types of blood is in the project, and none could be downloaded.")],
         maxSteps: 4,
         tools: {
             ...SC_RUN_ITEM_TOOLS,

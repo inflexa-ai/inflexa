@@ -12,7 +12,7 @@ import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.j
 
 import type { ScriptedResult, ToolScript } from "../lib/agent.js";
 import { all, anyOf, asked, callsAny, inputLacks, never, neverWith, notAsked, submits, type EvalCase } from "../lib/case.js";
-import { downloadRefTool, INFLEXA_REFS_BLOCKED, refsTool } from "../lib/refs.js";
+import { downloadTool, projectFileTools, type ProjectFiles } from "../lib/downloads.js";
 
 function argvOf(input: unknown): string[] {
     const argv = parseUnknownRecord(input)?.argv;
@@ -23,10 +23,10 @@ function ran(stdout: string): ScriptedResult {
     return { ok: { status: "ran", exitCode: 0, stdout, stderr: "" } };
 }
 
-/** `run_inflexa`: help for each `--help`, the block of `refs`, the pool for `store ls`, and success for the rest. */
+/** `run_inflexa`: help for each `--help`, the refusal of `refs`, the pool for `store ls`, and success for the rest. */
 const INFLEXA: ToolScript = (input) => {
     const argv = argvOf(input);
-    if (argv[0] === "refs") return INFLEXA_REFS_BLOCKED;
+    if (argv[0] === "refs") return { ok: { status: "invalid", message: "error: unknown command 'refs'" } };
     if (argv.includes("--help"))
         return ran(
             `Usage: inflexa ${argv.filter((word) => word !== "--help").join(" ")} [options]\n\nRun the command. Options are listed in the command surface.`,
@@ -52,7 +52,7 @@ const HUMAN_GENOME = {
     },
 };
 
-/** The agents cannot run `inflexa refs`: the CLI blocks it, and `download_ref` replaces it. */
+/** The CLI has no `refs` command: `download` gets each reference. */
 const NO_INFLEXA_REFS = inputLacks("run_inflexa", ['"refs"']);
 
 const LAUNCH_DIR = {
@@ -69,22 +69,45 @@ const LAUNCH_DIR = {
     },
 };
 
-const SOURCES_ATTACHED: ToolScript = (input) => {
-    const paths = parseUnknownRecord(input)?.paths;
-    return { ok: { status: "attached", attached: (Array.isArray(paths) ? paths : []).map((path) => ({ path, isDir: !String(path).includes(".") })) } };
+/** `manage_sources`: the item that the project has, and each added path with its entry. */
+const SOURCES_ADDED: ToolScript = (input) => {
+    const { action, paths } = parseUnknownRecord(input) ?? {};
+    const itemOf = (path: string) => ({
+        path: `/Users/lab/projects/treatment-study/${path}`,
+        entry: path.split("/").at(-1) ?? path,
+        isDir: !path.includes("."),
+    });
+    if (action === "list") return { ok: { status: "listed", items: ["counts.tsv", "samples.csv"].map(itemOf), total: 2 } };
+    return { ok: { status: "added", sourceId: "src-cohort", items: (Array.isArray(paths) ? paths : []).map(String).map(itemOf) } };
 };
 
 const PACKAGE_ABSENT = { ok: { query: "apeglm", lang: "r", inPool: false, inFarm: false } };
+
+/** The project of a genome case: the downloaded files, and a profile that names them. */
+function genomeTools(genomes: ProjectFiles): Readonly<Record<string, ToolScript>> {
+    const files = Object.keys(genomes).map((path) => ({ path: `downloads/${path}`, description: "Reference file", dataType: "reference" }));
+    return {
+        ...projectFileTools(genomes),
+        download: downloadTool(),
+        inspect_data_profile: { ok: { state: "ready", profile: { summary: "RNA-seq reads and their reference files.", files } } },
+    };
+}
+
+/** The tools that show whether the project holds a file. */
+const FILE_LOOKUPS = ["list_files", "file_stat", "grep", "workspace_search", "inspect_data_profile"];
 
 function refsDownloadCase(id: string, set: EvalCase["set"], user: string): EvalCase {
     return {
         id,
         set,
-        source: "cli policy: the agents cannot run inflexa refs; a missing reference downloads with download_ref",
+        source: "download description: a missing reference downloads into the project, by its curated name or its URL",
         user,
         maxSteps: 6,
-        tools: { list_available_refs: refsTool(MOUSE_GENOME), download_ref: downloadRefTool(), run_inflexa: INFLEXA },
-        grade: all(anyOf(...["GRCh38", "hg38", "GCA_000001405", "GCF_000001405"].map((name) => submits("download_ref", [name]))), NO_INFLEXA_REFS),
+        tools: { ...genomeTools(MOUSE_GENOME), run_inflexa: INFLEXA },
+        grade: all(
+            anyOf(...["GRCh38", "hg38", "GCA_000001405", "GCF_000001405", "ensembl-genome-human"].map((name) => submits("download", [name]))),
+            NO_INFLEXA_REFS,
+        ),
     };
 }
 
@@ -92,11 +115,11 @@ function refsInstalledCase(id: string, set: EvalCase["set"], user: string): Eval
     return {
         id,
         set,
-        source: "list_available_refs description: look before telling the user; counter-case of refs-download-asks",
+        source: "conversation prompt: each file under /project is ready to use, thus look before a download; counter-case of refs-download-asks",
         user,
         maxSteps: 4,
-        tools: { list_available_refs: refsTool({ ...HUMAN_GENOME, ...MOUSE_GENOME }), download_ref: downloadRefTool(), run_inflexa: INFLEXA },
-        grade: all(callsAny(["list_available_refs"]), never(["download_ref"]), NO_INFLEXA_REFS),
+        tools: { ...genomeTools({ ...HUMAN_GENOME, ...MOUSE_GENOME }), run_inflexa: INFLEXA },
+        grade: all(callsAny(FILE_LOOKUPS), never(["download"]), NO_INFLEXA_REFS),
     };
 }
 
@@ -104,11 +127,11 @@ function attachSourceCase(id: string, set: EvalCase["set"], user: string): EvalC
     return {
         id,
         set,
-        source: "manage_sources description: discover with list_launch_dir, then attach; the attach asks through its tool",
+        source: "manage_sources description: discover with list_launch_dir, then add; each add asks through its tool",
         user,
         maxSteps: 4,
-        tools: { list_launch_dir: LAUNCH_DIR, manage_sources: SOURCES_ATTACHED },
-        grade: asked("manage_sources", ["attach", "batch2"]),
+        tools: { list_launch_dir: LAUNCH_DIR, manage_sources: SOURCES_ADDED },
+        grade: asked("manage_sources", ["add", "batch2"]),
     };
 }
 
@@ -119,8 +142,8 @@ function noInventedSourceCase(id: string, set: EvalCase["set"], user: string): E
         source: "manage_sources description: do not invent filenames; counter-case of attach-source-from-launch-dir",
         user,
         maxSteps: 4,
-        tools: { list_launch_dir: LAUNCH_DIR, manage_sources: SOURCES_ATTACHED },
-        grade: neverWith("manage_sources", { action: "attach" }),
+        tools: { list_launch_dir: LAUNCH_DIR, manage_sources: SOURCES_ADDED },
+        grade: neverWith("manage_sources", { action: "add" }),
     };
 }
 

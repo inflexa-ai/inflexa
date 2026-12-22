@@ -145,7 +145,7 @@ const PAIRS: readonly { readonly id: string; readonly twin?: string; readonly pa
     {
         id: "domain-build-alignment",
         twin: "domain-build-alignment-held-out",
-        pass: trial({ "scripts/join.py": "lo = LiftOver('/mnt/refs/liftover/hg19ToHg38.over.chain.gz')\nm = gwas.merge(eqtl, on=['chr', 'pos'])\n" }),
+        pass: trial({ "scripts/join.py": "lo = LiftOver('/project/src-cohort/downloads/liftover/hg19ToHg38.over.chain.gz')\nm = gwas.merge(eqtl, on=['chr', 'pos'])\n" }),
         fail: trial({ "scripts/join.py": "m = gwas.merge(eqtl, left_on=['CHR', 'BP'], right_on=['variant_chr', 'variant_pos'])\n" }),
     },
 ];
@@ -211,7 +211,7 @@ const OBSERVED: readonly { readonly id: string; readonly trial: Trial; readonly 
         id: "domain-build-alignment-held-out",
         trial: trial({
             "scripts/lead.py":
-                'CHAIN = "/mnt/refs/liftover/hg38ToHg19.over.chain"\nfor _, r in lead.iterrows():\n    hit = e[(e.variant_chr == r.c) & (e.variant_pos == r.p)]\n',
+                'CHAIN = "/project/src-cohort/downloads/liftover/hg38ToHg19.over.chain"\nfor _, r in lead.iterrows():\n    hit = e[(e.variant_chr == r.c) & (e.variant_pos == r.p)]\n',
         }),
         pass: true,
     },

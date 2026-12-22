@@ -43,6 +43,7 @@ import { createWorkspaceFilesystem } from "@inflexa-ai/harness/workspace/filesys
 import { INDEX_ROOT_FILES_DIR } from "@inflexa-ai/harness/workspace/read-access.js";
 
 import { evalCatalogOf, evalServices, stepInstanceTools } from "./agent.js";
+import { evalDownloads } from "./downloads.js";
 import { ANALYSIS_ID, analysisScope, evalProjectView, SOURCE_ID } from "./project.js";
 import { generateInputs, openRealSandbox, type RealSandbox } from "./docker-exec.js";
 
@@ -51,8 +52,6 @@ export const RUN_ID = "run-001";
 
 const REPO = join(import.meta.dir, "..", "..");
 
-/** The in-sandbox mount of the reference store. */
-const REFS_MOUNT = "/mnt/refs";
 const TRIALS_DIR = join(REPO, "tmp", "evals", "sandbox");
 
 /** A package of the farm lock of a trial. */
@@ -97,8 +96,6 @@ export type SandboxSetup = {
     readonly link?: (query: PackageQuery) => PackageRequestOutcome;
     /** The rules of the case, before the default rules. */
     readonly exec?: readonly ExecRule[];
-    /** The files of the reference store, by path under `/mnt/refs`. A command reads them there. */
-    readonly refs?: Readonly<Record<string, string>>;
     /** The template of a template step, and the source that serves it. Present: the agent holds `run_template`. An operation that the source omits refuses. */
     readonly template?: { readonly step: StepTemplate; readonly source: Partial<TemplateSource> };
     /**
@@ -112,10 +109,10 @@ export type SandboxSetup = {
      */
     readonly scriptedOnly?: boolean;
     /**
-     * The text of the file that a download of a URL gives. Present: each file that `download_ref` reports as
-     * downloaded lands in the store of the trial at the path of the report, as the real tool leaves it.
+     * The text of the file that a download of a source gives at a path. Present: each file that `download` reports as
+     * downloaded lands in the project of the trial at the path of the report, as the real tool leaves it.
      */
-    readonly downloads?: (url: string) => string;
+    readonly downloads?: (source: string, path: string) => string;
 };
 
 /** How a command of a trial runs: the rules of the case, or a container of the sandbox image. */
@@ -144,24 +141,25 @@ export type SandboxTrial = {
     readonly fileMetadata?: FileMetadataCell;
     /** The text of each file under the working directory, by working-directory-relative path. */
     files(): Readonly<Record<string, string>>;
-    /** The agent with each download of its `download_ref` written into the store of the trial, when the setup gives `downloads`. */
+    /** The agent with each file of its `download` written into the project of the trial, when the setup gives `downloads`. */
     landDownloads(agent: AgentDefinition): AgentDefinition;
     dispose(): Promise<void>;
 };
 
 const DownloadReportSchema = z.object({
-    files: z.array(z.object({ url: z.string(), status: z.string(), path: z.string().optional(), extracted: z.boolean().optional() })),
+    downloads: z.array(z.object({ source: z.string(), status: z.string(), path: z.string().optional(), paths: z.array(z.string()).optional() })),
 });
 
 /** The tool with each file that its ok result reports as downloaded written by `land`. */
-function landing(tool: Tool, land: (url: string, path: string, extracted: boolean) => void): Tool {
+function landing(tool: Tool, land: (source: string, path: string) => void): Tool {
     return {
         ...tool,
         execute: async (input, ctx) => {
             const result = await tool.execute(input, ctx);
             const report = result.isOk() ? DownloadReportSchema.safeParse(result.value) : undefined;
-            for (const file of report?.success === true ? report.data.files : []) {
-                if (file.status === "downloaded" && file.path !== undefined) land(file.url, file.path, file.extracted === true);
+            for (const item of report?.success === true ? report.data.downloads : []) {
+                if (item.status !== "downloaded" || item.path === undefined) continue;
+                for (const path of item.paths ?? [item.path]) land(item.source, path);
             }
             return result;
         },
@@ -503,9 +501,10 @@ function lockOf(packages: readonly LockedPackage[]): string {
     });
 }
 
-/** A pool that never connects. The real tools that hold it run no query outside a durable step. */
-function unconnectedPool(): ReturnType<typeof createPool> {
-    return createPool({ host: "eval.invalid", port: "5432", database: "eval", user: "eval", password: "eval", sslMode: "disable" });
+/** A pool that never connects, with no row in any table. The listing tools read the download ledger through it. */
+function emptyPool(): ReturnType<typeof createPool> {
+    const pool = createPool({ host: "eval.invalid", port: "5432", database: "eval", user: "eval", password: "eval", sslMode: "disable" });
+    return Object.assign(pool, { query: () => Promise.resolve({ rows: [], rowCount: 0 }) });
 }
 
 /** A template source whose every operation refuses. */
@@ -540,8 +539,6 @@ export async function openSandboxTrial(
     const lockFile = join(dir, "env", FARM_LOCK_FILE);
     writeTree(join(dir, "env"), { [FARM_LOCK_FILE]: lockOf(setup.packages) });
 
-    const refsRoot = join(dir, "refs");
-    writeTree(refsRoot, setup.refs ?? {});
     let real: RealSandbox | undefined;
     if (options.exec === "docker" && setup.scriptedOnly !== true) {
         if (setup.generate !== undefined) await generateInputs(setup.generate, sourceFiles);
@@ -553,7 +550,6 @@ export async function openSandboxTrial(
             indexRoots: [{ indexRootId: SOURCE_ID, hostPath: sourceFiles }],
             hostWorkingDir: workingDir,
             workingDir: workingDirOf(setup),
-            refsRoot,
             cpu: 2,
             memoryGb: 8,
         });
@@ -565,11 +561,10 @@ export async function openSandboxTrial(
     };
     /**
      * The host path of an in-sandbox path. A write never reaches a mount that the sandbox holds read-only: the staged
-     * files of the source and the reference store.
+     * files of the source.
      */
     const host = (path: string, cwd: string, write = false): string | undefined => {
         const absolute = posix.normalize(path.startsWith("/") ? path : `${cwd}/${path}`);
-        if (absolute === REFS_MOUNT || absolute.startsWith(`${REFS_MOUNT}/`)) return write ? undefined : below(refsRoot, absolute, REFS_MOUNT);
         if (absolute === PROJECT_PREFIX.slice(0, -1) || absolute.startsWith(PROJECT_PREFIX)) {
             return write ? undefined : below(sourceFiles, absolute, PROJECT_PREFIX);
         }
@@ -710,7 +705,7 @@ export async function openSandboxTrial(
 
     const deps: SandboxAgentDeps = {
         provider: unusedChatProvider(),
-        pool: unconnectedPool(),
+        pool: emptyPool(),
         toolchainSource: "image",
         workspaceFs: createWorkspaceFilesystem({
             resolveWorkspaceRoot: () => Promise.resolve(root),
@@ -719,10 +714,8 @@ export async function openSandboxTrial(
         model: "eval",
         farmLockFile: real?.farmLockFile ?? lockFile,
         imagePackagesFile: real?.imagePackagesFile ?? join(dir, "env", "image-packages.json"),
-        // The reference store of the trial. A case that scripts `list_available_refs` never reads it.
-        refStorePath: refsRoot,
-        // As the CLI binds it, thus a step agent holds `download_ref`. A case scripts its answer.
-        referenceDownloads: { storePath: refsRoot, autoApproveHosts: [] },
+        // As the CLI binds it, thus a step agent holds `download`. A case scripts its answer.
+        downloads: evalDownloads,
         extendAnalysisFarm:
             real?.extendAnalysisFarm ??
             ((_analysisId, queries) =>
@@ -761,7 +754,11 @@ export async function openSandboxTrial(
     };
     const services = evalServices();
     const owned = evalCatalogOf(services, profiler ? "profiler" : "executor");
-    let agent = agentOrThrow(profiler ? await buildProfilerAgent(services, owned, deps) : await buildStepAgent(services, owned, deps, await evalStepSetup(owned, setup.agentId, deps.model)));
+    let agent = agentOrThrow(
+        profiler
+            ? await buildProfilerAgent(services, owned, deps)
+            : await buildStepAgent(services, owned, deps, await evalStepSetup(owned, setup.agentId, deps.model)),
+    );
     let seed: string | undefined;
     if (profiler) {
         // The profile body scans the inputs and reads their headers on the host before the agent starts, and it
@@ -796,13 +793,11 @@ export async function openSandboxTrial(
         landDownloads: (agent) => {
             const text = setup.downloads;
             if (text === undefined) return agent;
-            const land = (url: string, path: string, extracted: boolean): void => {
-                // An extracted archive is a directory, which holds the file of the archive name without its suffix.
-                const file = extracted ? `${path}/${basename(path)}` : path;
-                const target = host(file, workingDirOf(setup));
-                if (target !== undefined) writeTree(dirname(target), { [basename(target)]: text(url) });
+            const land = (source: string, path: string): void => {
+                const target = host(path, workingDirOf(setup));
+                if (target !== undefined) writeTree(dirname(target), { [basename(target)]: text(source, path) });
             };
-            return { ...agent, tools: agent.tools.map((tool) => (tool.id === "download_ref" ? landing(tool, land) : tool)) };
+            return { ...agent, tools: agent.tools.map((tool) => (tool.id === "download" ? landing(tool, land) : tool)) };
         },
         dispose: async () => {
             await real?.dispose();
