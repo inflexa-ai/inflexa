@@ -50,6 +50,8 @@
         "typecheck": "inflexa-typecheck"
     },
     "dependencies": {
+        "@inflexa-ai/tlog": "0.1.0",
+        "@noble/curves": "2.5.0",
         "@noble/hashes": "^2.3.0",
         "neverthrow": "^8.2.0",
         "zod": "^4.4.3"

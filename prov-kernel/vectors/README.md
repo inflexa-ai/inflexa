@@ -5,9 +5,21 @@ These files are the contract between the implementations of the provenance log f
 | File | Content |
 | --- | --- |
 | `dsse.json` | The DSSE envelope of a log entry |
+| `predicates.json` | The payload of an entry: the Statement and the predicate of each kind |
+| `keys.json` | The public keys |
 | `leaf-record.json` | The leaf record that the log commits |
 
 A published vector does not change. A change of a format gets a new version and new vectors. The review of a pull request is the control of this rule.
+
+## The text
+
+The envelope and the payload are each JSON text in its canonical form: RFC 8785, the JSON Canonicalization Scheme. A reader makes the canonical form of the value, and it refuses a text that is not equal to it. Thus one value has one text, and two readers cannot see two values in one text.
+
+- The rule refuses two fields of one name, another order of the fields, white space, a byte order mark, another escape, and another form of a number.
+- It refuses a number that a double does not hold, for example 2^53 + 1. A canonical number is the shortest text that gives the same double.
+- The text is UTF-8. A string is well-formed Unicode: an escape such as `\ud800` alone is refused. RFC 8785 demands this, but some code for it does not do the check.
+- **Maximum depth.** A text has at most 64 levels of objects and arrays. The outermost object is level 1. A `delta` starts at level 3 of its payload.
+- A field name is exact: a name in another case is another field.
 
 ## The leaf record format
 
@@ -26,90 +38,241 @@ inflexa.ai/prov/leaf/v1
 - **Lines.** A record has these lines and no other line. Only a line feed ends a line. A carriage return is a character of its line.
 - **Header.** The first line is the exact text above. A different format gets a different first line.
 - **Kind.** A word of the letters `a` to `z` and hyphens. The first and the last character is a letter. The maximum length is 64 characters.
-  - The known kinds are `entry`, `snapshot`, `gap`, `key`, `install-head`, `legacy`, `redact`, and `operator`.
+  - The known kinds are `entry`, `snapshot`, `gap`, `key`, `redact`, and `operator`.
   - A reader accepts a kind that it does not know, and it marks the kind as unknown. Thus an old reader can read a log that has a new kind.
   - A writer writes only a known kind. The log service refuses an entry whose kind does not match its predicate.
-- **Subject key.** `SHA-256(salt || subject id)`. The salt is 32 raw bytes. The subject id is its exact UTF-8 bytes, with no change of the case or of the Unicode normal form. An empty subject id is not permitted. Text that is not well-formed Unicode has no UTF-8 bytes, thus it is not a subject id.
+- **Subject key.** `SHA-256(tag || salt || subject id)`. The tag is `inflexa.ai/prov/subject/v1` and one line feed. The salt is 32 raw bytes. The subject id is its exact UTF-8 bytes, with no change of the case or of the Unicode normal form. An empty subject id is not permitted. Text that is not well-formed Unicode has no UTF-8 bytes, thus it is not a subject id.
   - The salt is a random value from a secure generator. All leaves of one subject have the same salt. The salt is not in the leaf.
-  - The vectors use an analysis id. The subject id of a `key`, an `operator`, and an `install-head` leaf is not defined yet.
+  - The subject id of each kind is in "The subject id of a leaf".
 - **Numbers.** `subjectSeq` is the count of the earlier leaves of the subject. `prevLeafIndex` is the index of the last of these leaves in the log, or `-1`. A number is a decimal with the digits `0` to `9` and no leading zero. The maximum is 2^53 - 1.
 - **Hashes.** SHA-256 as 64 lowercase hex digits. `prevLeafHash` is the leaf hash of the leaf at `prevLeafIndex`, or 64 zeros.
 - **Fields that agree.** For the first leaf of a subject, `subjectSeq` is `0`, `prevLeafIndex` is `-1`, and `prevLeafHash` is 64 zeros. No other leaf has one of these values. `subjectSeq` is not more than `prevLeafIndex + 1`.
-- **Commitment.** `SHA-256(nonce || envelope)`. The nonce is 32 raw bytes. The envelope is the exact bytes of the DSSE envelope.
+- **Commitment.** `SHA-256(tag || nonce || envelope)`. The tag is `inflexa.ai/prov/commitment/v1` and one line feed. The nonce is 32 raw bytes. The envelope is the exact bytes of the DSSE envelope.
   - The nonce is a new random value from a secure generator for each envelope. The nonce is not in the leaf. The salts and the nonces of the vectors are for tests only.
+- **The two tags.** No tag is the start of the other, and a leaf hash starts with the byte 0. Thus a value of one of these hashes is not a value of another one.
 - **Chain.** Each leaf names the last earlier leaf of its subject: `subjectSeq` is one more than in that leaf, `prevLeafIndex` is its index, and `prevLeafHash` is its leaf hash. A reader of a full log makes sure of this for each leaf.
+  - A `redact` is the last leaf of its chain, and it is not the first one. A reader refuses a leaf after a `redact`, and also a second `redact`.
 - **Leaf hash.** `SHA-256(0x00 || record)`, from RFC 6962 section 2.1.
 
-## The DSSE profile
+## The envelope
 
 An entry is a DSSE v1.0.2 JSON envelope around an in-toto Statement v1. The signature algorithm is Ed25519 (RFC 8032). Where DSSE gives a choice, the profile has these rules:
 
-- **base64.** A reader accepts the standard alphabet and the URL-safe alphabet. One text does not mix the two alphabets. The padding is necessary, the pad bits are zero, and no other character is permitted.
-- **keyid.** One valid signature of a trusted key is sufficient. A `keyid` with a value selects each trusted key with that id. If no trusted key has that id, the reader skips the signature. If the `keyid` is absent or empty, the reader tries each trusted key. A `null` is not permitted.
+- **Fields.** The envelope has `payload`, `payloadType`, and `signatures`. A signature has `keyid` and `sig`. Each field is necessary, and no other field is permitted. A `null` is refused. The envelope obeys the rules of "The text".
+- **base64.** Only the standard alphabet. The padding is necessary, the pad bits are zero, and no other character is permitted. DSSE lets a reader accept the URL-safe alphabet also. This profile does not, thus one content has one text.
+- **keyid.** The key id of the key that signed. Refer to "The keys". It is not empty. A signature counts only for the trusted key with that id. If no trusted key has that id, the reader skips the signature. One valid signature of a trusted key is sufficient.
 - **payloadType.** Only `application/vnd.in-toto+json`.
-- **JSON text.** The envelope and the Statement are UTF-8 with no byte order mark. A field name is exact: a name in another case is an unknown field. A reader ignores an unknown field.
-- **Statement.** A reader does a check of these fields:
-  - `_type` is `https://in-toto.io/Statement/v1`.
-  - `subject` is an array of objects. The `digest` of each one is an object with one or more fields, and each value is a string. An empty `subject` and the encoding of a digest value are open inputs.
-  - `predicateType` is a string. The reader compares it with the predicate types that it knows in a later step.
-  - `predicate` is absent or an object. A `null` is an open input.
+- **Limits.** An envelope has a maximum of 1.5 MiB and of 8 signatures. The payload has a maximum of 1 MiB before base64. A reader refuses more.
+- **Order of the steps.** A reader reads the full envelope, then it does the checks of the signatures, and then it reads the payload. A malformed envelope is refused also when one of its signatures is valid. Thus a reader decodes each signature before it stops at a valid one.
 
-A malformed envelope is refused also when one of its signatures is valid. Thus a reader decodes each signature before it stops at a valid one. Malformed means one of these:
+A signature covers the payload and the payload type only. Each person who moves an envelope can add a signature that no trusted key made. The log commits the exact bytes of the envelope.
 
-- text that is not JSON
-- a field of the envelope (`payloadType`, `payload`, `signatures`, `keyid`, or `sig`) that is `null` or has another type
-- `payloadType`, `payload`, `signatures`, or `sig` that is absent
-- base64 that breaks a rule
+## The Statement
 
-### The open inputs
+The payload is an in-toto Statement v1. It obeys the rules of "The text". It has these four fields, and no other field:
 
-The vectors cover the rules of this file that a test with fixed inputs can show, and no other input. A test that passes does not show these rules:
+- `_type` is `https://in-toto.io/Statement/v1`.
+- `subject` is an array with one object. The object has a `name`, which is a *text*, and a `digest` with the one field `sha256`, which is a *hash*.
+  - A writer gives the kind as the `name`. The `sha256` is the field `sha256` of the predicate, or the SHA-256 of the canonical text of the predicate if there is no such field.
+  - A reader takes no fact from `subject`, and it does not compare the values.
+- `predicateType` is a string. It gives the kind.
+- `predicate` is an object.
 
-- The salt and the nonce come from a secure generator. The nonce is new for each envelope, and all leaves of one subject have the same salt.
-- A subject id is well-formed Unicode.
-- A `keyid` selects each trusted key with that id. The names of the keys in the vectors are unique.
-- A writer writes only a known kind, and the log service refuses a kind that does not match its predicate.
+**Kind.** The predicate type is `https://inflexa.ai/prov/<kind>/v1`, with a known kind. A reader does not guess the kind of another predicate type: it gives the reason `kind`. Thus a reader can tell a record that it does not know from a record that is wrong.
 
-These inputs are open: two correct readers can give different results. A writer must not make them.
+## The predicates
 
-- **Two JSON fields with one name.** RFC 8259 does not define the result. The signature does not cover the text of the envelope, thus each person who moves an envelope can add such a field. The log service must refuse it before it commits the envelope.
-- **An empty `subject`, or `"predicate": null`.** The in-toto specification does not define the result. The rules of the predicates will define it.
-- **A digest value that does not have the encoding of its algorithm.** The in-toto specification defines the encoding for each algorithm, and the set of algorithms is open. The rules of the predicates will define the digest that they use.
-- **Another field of the in-toto specification with a wrong type,** for example a `name` that is a number. This profile does not use the field. A decoder with a fixed type for it refuses the Statement, and another decoder ignores it.
-- **An Ed25519 signature on which verifiers differ.** RFC 8032 section 5.1.7 permits an equation with the cofactor and one without it, and some verifiers refuse an R of small order. Only the holder of the key can make such a signature.
-- **A trusted public key of small order.** Each person can sign for such a key. The rules of the trusted keys must refuse it.
+| Kind | Who signs it |
+| --- | --- |
+| `entry`, `snapshot`, `gap` | a recorder |
+| `key`, `redact`, `operator` | the operator of the log |
+
+A valid signature does not show that its key can sign the kind. The caller of a reader compares the keys that signed with this table.
+
+These rules apply to each predicate, and to each object in it that has a table or a list of fields here:
+
+- **No other field.** A reader and a writer refuse a field that the kind does not have. A field of another `action` or of another `type` is such a field. A new field needs a new version of the kind, for example `https://inflexa.ai/prov/entry/v2`. An old reader then says that it does not know the record. The one exception is an `operator` with an unknown type.
+- A field with a `?` can be absent. A `null` is not an absent field, and it is refused.
+- A *count* is an integer from 0 to 2^53 - 1. A *hash* is a SHA-256 as 64 lowercase hex digits.
+- A *text* has 1 to 256 bytes of UTF-8 and no control character (the Unicode category Cc: U+0000 to U+001F, and U+007F to U+009F).
+- A *reason* is a word of 1 to 64 lowercase letters and hyphens, as a kind is. Its first and its last character is a letter. The set of the reasons is open.
+- An *origin* is the first line of the checkpoints of a log. It has 1 to 255 printable ASCII characters (U+0021 to U+007E) and no `+`. A correct origin does not show that a log is trusted: the trust file decides that.
+- A *public key* is a JWK with the members `kty` = `OKP`, `crv` = `Ed25519`, and `x`, and with no other member. Refer to "The keys".
+
+`entry`: one event of an analysis, or one part of it.
+
+| Field | Value |
+| --- | --- |
+| `origin` | the origin of the log |
+| `analysisId` | a UUID: 8, 4, 4, 4, and 12 lowercase hex digits with a hyphen between two groups. Each version and each variant is correct |
+| `eventId` | a text from durable state. A retry makes the same value |
+| `scope` | a text: the run or the chat session of the event |
+| `order` | a count: the place of the event in its scope. The parts of one event have one `order` |
+| `part`? | `i/n` in decimal with no leading zero, `1` <= `i` <= `n`, and `2` <= `n` <= `999`. An event with one part has no `part`, thus `1/1` is refused |
+| `writer`? | a text: the recorder that wrote the entry, for a diagnosis only |
+| `delta` | an object: one PROV-JSON chunk. A reader of the entry does not do a check of the PROV-JSON |
+
+`snapshot`: the digest of a document that is the fold of the log up to one leaf.
+
+| Field | Value |
+| --- | --- |
+| `origin`, `analysisId`, `eventId` | as in `entry` |
+| `sha256` | a hash: the exact bytes of the document |
+| `throughSeq` | a count: the `subjectSeq` of the last leaf that the document holds |
+| `throughLeafHash` | a hash: the leaf hash of that leaf. Thus the signature of the snapshot covers the chain to that leaf |
+| `fold` | a text: the name of the fold version |
+| `dialect` | a text: the version of the PROV dialect |
+| `transform` | `none` or `deidentify` |
+
+`gap`: events that the recorder did not record.
+
+| Field | Value |
+| --- | --- |
+| `origin`, `analysisId` | as in `entry` |
+| `eventId` | the `eventId` of the event, for a gap about one event. A gap about more events has its own, from durable state |
+| `reason` | a reason, for example `replay-differs` or `too-large` |
+| `eventIds`? | an array of one or more texts, each one different: the lost events. If it has one text, that text is the `eventId` of the gap. If it has more, none of them is the `eventId` of the gap |
+| `count`? | a count of 1 or more: the number of the lost events. A gap has `eventIds` or `count`, and not the two |
+| `scope`? | as in `entry` |
+| `orders`? | an array of one or more counts, each one different: the `order` numbers of `scope` that have no entry because of this loss, at most one for each lost event. It needs `scope` |
+
+`key`: a key of an author starts or stops.
+
+| Field | Value |
+| --- | --- |
+| `action` | `bind` or `revoke` |
+| `publicKey` | a public key. The key id is not a field: a reader computes it |
+| `role` | only for `bind`: `cortex` or `cli` |
+| `owner`? | only for `bind`: a hash, the salted reference to the owner |
+| `reason` | only for `revoke`: a reason. `compromise` means that another person can have the key |
+| `untrusted`? | only for `revoke`: `{"origin", "fromLeaf"}`, an origin and a count. The first leaf of that log that nobody must trust. For `compromise` with no `untrusted`, no leaf of the key is trusted |
+
+A `key` predicate with no `untrusted` names no log, thus one envelope serves each log of an environment.
+
+An `untrusted` that names another log has in this log the effect of an absent `untrusted`. This rule is for each `reason`. Thus for `compromise`, no leaf of the key in this log is trusted.
+
+A `bind` after a `revoke` of the same key has no effect. A new start needs a new key.
+
+`redact`: the payloads of one analysis go away.
+
+| Field | Value |
+| --- | --- |
+| `origin` | the origin of the log |
+| `subjectKey` | a hash: the subject key of the leaves. The predicate does not hold the subject id, because the id goes away also |
+| `throughSeq` | a count: the `subjectSeq` of the last leaf before the `redact` |
+| `throughLeafHash` | a hash: the leaf hash of that leaf |
+| `reason` | a reason |
+
+A `redact` covers each earlier leaf of its chain, and it is the last leaf of the chain. Thus `throughSeq` is the `subjectSeq` of its own leaf minus 1, and `throughLeafHash` is the `prevLeafHash` of its own leaf. Refer to "Open until the verifier". After a `redact`, a new record of that analysis is not possible.
+
+`operator`: an act of the operator of the log. Each one has `origin`, and `type` gives the other fields. `type` is a word, as a kind is.
+
+| `type` | Fields |
+| --- | --- |
+| `recovery` | `restoredTo` (a UTC time), `sizeBefore` and `sizeAfter` (counts: the size before and after the replay), `incident` (a text) |
+| `incident` | `incident` (a text) |
+| `rotation` | `publicKey`: the next key of the log |
+| `close` | `lost`? : `{"first", "last"}`, two counts, `first` <= `last`: the leaves that nobody can recover |
+| `successor` | `retired`: `{"origin", "size", "root"}`, an origin, a count, and a hash: the log that this log replaces |
+
+A *UTC time* is `YYYY-MM-DDThh:mm:ss`, then a point and one or more digits if there is a part of a second, then `Z`. The date must exist. The hour is `00` to `23`, the minute is `00` to `59`, and the second is `00` to `59`, thus a leap second is refused.
+
+**An unknown type.** A reader accepts an `operator` with a `type` that is not in the table, and it marks the type as unknown. Then it does a check of `origin`, of the form of `type`, and of "The text", and of no other field. Thus an old reader can read a log that has a new act of the operator. A known type with a wrong field is refused, not marked. A writer writes only a known type.
+
+### The subject id of a leaf
+
+| Kind | The subject id |
+| --- | --- |
+| `entry`, `snapshot`, `gap` | `analysis:<analysisId>` |
+| `redact` | the subject id of the leaves that it covers. The predicate holds their subject key only |
+| `key` | `key:<key id>`, with the key id of `publicKey` |
+| `operator` | `log:<origin>` |
+
+The log service appends the `redact` leaf before it removes the salt of the subject, because it cannot compute the subject key after that.
+
+Thus the leaves about one analysis, one key, or the log itself are one chain. The prefix keeps the ids of two kinds of subject apart.
+
+### One record for each event
+
+This section is for the kinds `entry`, `snapshot`, and `gap`. The log holds one leaf for each analysis, kind, `eventId`, and part. The other kinds have no `eventId`, thus the operator of the log decides if a record is there already.
+
+- Two records are the same when the canonical texts of their predicates are equal after the field `writer` goes away. Thus the same `eventId` with another `order` or `scope` is another content. The values must depend on the event only.
+- The `subject` of the Statement has no effect.
+- A log does not compare the `order` or the `scope` of two parts of one event. The writer gives each part the same values.
+- An event with another content, or with another count of parts, is a conflict. The recorder then writes a `gap`. A `gap` that is a conflict is in the log already.
+
+## The keys
+
+- **Key id.** The `keyid` of an Inflexa key is its JWK thumbprint URI (RFC 9278 with SHA-256, and RFC 8037 for the members): `urn:ietf:params:oauth:jwk-thumbprint:sha-256:<thumbprint>`.
+- **Members.** A reader needs `kty`, `crv`, and `x`. In a predicate, no other member is permitted. In each other place, a reader ignores the other members.
+- **Text of `x`.** `x` is the base64url of the 32 bytes with no padding, and its pad bits are zero.
+- **Point.** The 32 bytes are the canonical encoding of a point on the curve, as RFC 8032 section 5.1.3 demands. Thus the `y` in these bytes is less than 2^255 - 19. One key has one text and one key id.
+- **Small order.** A public key of small order is refused, in each encoding of its point. Each person can sign for such a key, and some runtimes accept the signature. A point that is the sum of a usual point and a point of small order is accepted, because only the holder of its private key can sign.
+
+## The trust file
+
+The trust file lists the log keys of one environment. A release of a verifier holds it. A verifier takes no other key for a checkpoint of the log service.
+
+```json
+{
+  "format": "inflexa.ai/prov/trust/v1",
+  "logKeys": [
+    { "publicKey": { "kty": "OKP", "crv": "Ed25519", "x": "..." }, "status": "active", "since": "2026-12-22", "custody": "kms" }
+  ]
+}
+```
+
+- `logKeys` has one or more keys, the oldest one first. A key is in the list one time. A key does not leave the list.
+- `status` is `active`, `retired`, `lost`, or `compromised`. `since` is the date of that status, as `YYYY-MM-DD`. It is a claim of the author of the file.
+- `custody` is `kms` or `software`: where the private key is.
+- A reader refuses a file that breaks a rule, or that has another `format`. It ignores a field that it does not know. The file is usual JSON, and the rules of "The text" do not apply. No signature covers it: its source is the release that holds it.
+- **Verifier key.** The verifier key of a log is the signed-note key with the origin of the log as its name and the public key of the list. Thus each log has its own verifier key, and the list has no line for a log.
+- The status is part of the result. A checkpoint under a `compromised` key is not sufficient alone.
 
 ## The files
 
 - A field with a name that ends in `Hex` holds bytes as lowercase hex.
-- `envelope` and `record` are JSON strings. Their UTF-8 bytes are the input. A vector with an envelope that is not UTF-8 has `envelopeHex` in place of `envelope`.
-- `rule` names the source of the rule. `Leaf record format` and `Inflexa DSSE profile` are the sections above.
+- `envelope`, `payload`, and `record` are JSON strings. Their UTF-8 bytes are the input. A vector with an input that is not UTF-8 has `envelopeHex` or `payloadHex` in its place.
+- `rule` names the source of the rule. A name with no RFC and no specification is a section or a rule of this file.
 - An `accept` vector holds the inputs and each intermediate value.
 - A `refuse` vector holds an input that a reader must refuse, and the `reason`.
+- A name such as `snapshot, throughSeq: a fraction` gives the kind, the field, and the form of the value. Each field has a vector for each wrong form of its type.
 
 `dsse.json`:
 
-- `keys`: the test keys of RFC 8032. Ed25519 is deterministic, thus a writer can make each `sig` again from the seed. `trustedKeys`, `signedBy`, and `keyid` hold their names. The format of a real key id is not part of these vectors.
+- `keys`: the test keys of RFC 8032, each with its key id. Ed25519 is deterministic, thus a writer can make each `sig` again from the seed. `trustedKeys`, `signedBy`, and `keyid` hold key ids.
 - `pae`: the bytes that a signer signs.
-- `accept` and `refuse`: envelopes, with the keys that the reader trusts. `signedBy` is the set of the trusted keys with a valid signature. A test of the vectors collects each one. Other code can stop at the first valid signature, after it decodes each signature. `predicateType` is the value that the reader takes from the Statement.
+- `accept` and `refuse`: envelopes, with the keys that the reader trusts. `signedBy` is the set of the trusted keys with a valid signature. A test of the vectors collects each one. Other code can stop at the first valid signature. The step does not read the payload, thus some payloads are not a Statement.
+
+`predicates.json`:
+
+- `accept`: payloads, each with its `kind`, with `typeKnown` (false only for an `operator` with an unknown type), and with the subject id of its leaf. The subject id is `null` for a `redact`.
+- `refuse`: payloads with one wrong thing. `field` is the path of the wrong field, and it is absent when more than one field is wrong. An implementation does not have to give it.
+- `retries`: two payloads for one log, one after the other. The `result` is `same` (no new leaf), `conflict`, or `new` (a second leaf).
+
+`keys.json`: public keys, each with its bytes and its key id. The only reason is `public-key`.
 
 `leaf-record.json`:
 
 - `subjectKeys` and `commitments`: the two salted digests.
 - `chains`: full logs from index 0. A `refuse` vector holds only the records. Each record is correct alone.
-  - In the first `accept` vector, the leaves of two subjects interleave. The second one has a leaf of an unknown kind. `key-1` of `dsse.json` signs each envelope.
-  - The envelopes have an example predicate, thus the kind does not match the predicate. These vectors are for the leaf layer only. The rule of a verifier for the kind and the predicate comes with the predicates.
+  - The envelopes hold correct Statements, except that of the kind `witness-note`, which no reader knows. `key-1` of `dsse.json` signs each `key`, `redact`, and `operator`, and `key-2` signs each other envelope.
 - `records`: single records. `kindKnown` is false for a kind that the reader accepts and marks as unknown.
 
 An implementation can use its own error codes. Its test must map each code to a reason and compare the two, because some inputs break more than one rule. A reader does the checks in the order of this table, and it gives the first reason that applies.
 
 | Input | Reason | The input breaks |
 | --- | --- | --- |
-| Envelope | `envelope` | the JSON text, or the presence or the type of a field that the profile defines |
+| Envelope | `size` | the limit of the envelope |
+| | `envelope` | "The text", or the fields, or the limit of the signatures |
 | | `base64` | the base64 of the payload or of a signature |
+| | `size` | the limit of the payload |
 | | `signature` | the rule of one valid signature |
 | | `payload-type` | the payload type |
-| | `statement` | the Statement in the payload |
+| Payload | `statement` | "The text", or the fields of the Statement |
+| | `kind` | the predicate type of a known kind |
+| | `predicate` | a rule of the predicate |
+| Public key | `public-key` | a rule of "The keys" |
 | Record | `lines` | the count or the end of the lines |
 | | `header` | the first line |
 | | `kind` | the form of the kind |
@@ -120,12 +283,46 @@ An implementation can use its own error codes. Its test must map each code to a 
 | Subject key | `salt`, `subject-id` | the length of the salt, the empty id |
 | Commitment | `nonce` | the length of the nonce |
 
+### The rules with no vector
+
+A test that passes does not show these rules. Each implementation needs its own test of the sizes:
+
+- The maximum size of an envelope and of a payload.
+- A text with very many levels, for example 200,000. A reader must refuse it and must not stop.
+- The salt and the nonce come from a secure generator. The nonce is new for each envelope, and all leaves of one subject have the same salt.
+- A subject id is well-formed Unicode.
+- A writer writes only a known kind, and the log service refuses a leaf kind that does not match the predicate.
+- A leaf record is UTF-8. A reader that decodes its bytes keeps a byte order mark, thus the header is then wrong.
+- If an input breaks two rules, a reader gives the first reason of the table.
+- The caller of a reader compares the keys that signed with the kind.
+- The rules of a `revoke`, and of a `bind` after it. These need the chain of the key.
+- The trust file.
+
+### Open until the verifier
+
+The verifier of a bundle (#1104) defines these relations between a leaf, its envelope, and the keys, with a reason and with vectors. Until then, a reader of one record does not do a check of them:
+
+- The kind of a leaf, and the kind of its envelope.
+- The subject key of a leaf, and the subject id of its predicate.
+- The `origin` of a predicate, and the log that holds it.
+- The `subjectKey`, the `throughSeq`, and the `throughLeafHash` of a `redact`, and its own leaf.
+- The `throughSeq` and the `throughLeafHash` of a `snapshot`, and the leaf that they name. This includes a `snapshot` that names no earlier leaf.
+- The key that can sign a `key`, a `redact`, or an `operator`, and the `bind` that a recorder needs before its first record.
+- A second `revoke` of one key, for example first with the reason `retired` and then with `compromise`.
+- The effect of a `revoke` with no `untrusted` and with another reason than `compromise`.
+
+### The open inputs
+
+These inputs stay open: two correct readers can give different results.
+
+- **Two fields of one name in a trust file.** Some JSON readers take the last value, some refuse the file, and some do not see the difference between two names in different cases. The author of a trust file must not write one.
+
+- **An Ed25519 signature on which verifiers differ.** RFC 8032 section 5.1.7 permits an equation with the cofactor and one without it, and some verifiers refuse an R of small order. Only the holder of the key can make such a signature.
+
 ## The use from Go
 
-Copy the two JSON files from one commit of this repository into the `testdata` directory of the Go module, with no change. Write that commit in a file beside them.
+Copy the JSON files from one commit of this repository into the `testdata` directory of the Go module, with no change. Write that commit in a file beside them.
 
-The standard library of Go does not obey these rules by default:
-
-- When `encoding/json` decodes into a struct, it accepts a field name in another case. An absent field and a `null` give an empty string and no error.
-- `encoding/json` replaces invalid UTF-8 with U+FFFD and gives no error.
+- `jsontext.Value.Canonicalize` of `encoding/json/jsontext` makes the canonical form, and it refuses two fields of one name and a surrogate alone. It has a limit of 10,000 levels. Thus the reader counts the levels with a `jsontext.Decoder`.
 - `encoding/base64` ignores a line break, also in the strict mode.
+- `crypto/ed25519` does not refuse a key of small order. `SetBytes` of `filippo.io/edwards25519` accepts an encoding that is not canonical. Compare the result of `Bytes` with the input.

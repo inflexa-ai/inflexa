@@ -22,6 +22,13 @@ Inflexa PROV dialect, and nothing else:
   file-entity lookup — the one read-side interpretation every consumer shares
 - verification and the signed attestation (`src/verify.ts`)
 - the actor and ref value types the builders accept (`src/types.ts`)
+- the formats of the provenance log: the leaf record (`src/leaf_record.ts`),
+  the canonical text (`src/canonical.ts`), the DSSE envelope (`src/dsse.ts`),
+  the predicates (`src/predicates.ts`), the public keys (`src/public_key.ts`),
+  and the trust file (`src/trust_file.ts`).
+  `@inflexa-ai/tlog` owns the tree hashes, the note, and the checkpoint
+- the in-memory log for tests (`src/memory_log.ts`), which the front door does
+  not export
 
 The kernel obeys the three-layer rule: the harness observes, the kernel
 represents, hosts decide. Thus the package must NOT contain a recorder
@@ -35,12 +42,15 @@ QName derivations, and tsprov interop. The package has no dependency on
 If you change a derivation, an identifier scheme, the chain rule, or the
 attestation shape, change `SPEC.md` in the same commit, and expect the golden
 fixture test to fail until you regenerate the fixture on purpose.
+[`vectors/README.md`](vectors/README.md) is the contract of the log formats. If
+you change a rule of a log format, change it there in the same commit.
 
 ### Public interface
 
 `src/index.ts` is the curated front door. It re-exports the document model,
 the lineage read model, the signing primitives, the verification functions,
-the attestation schema, and the value types. `package.json` declares `type: "module"` and the `exports`
+the attestation schema, the formats of the provenance log, and the value types.
+`package.json` declares `type: "module"` and the `exports`
 map: `.` goes to `dist/index.js`, and `./*` and `./*.js` go to `dist/*.js`.
 
 ## Commands
@@ -52,7 +62,7 @@ tsc -p tsconfig.build.json    # Build: emit dist/ from src/ (also `bun run build
 bun test                # Unit tests (in src/test/)
 bun run typecheck       # the type check command over tsconfig.json (covers the test files)
 bun run lint            # oxlint (oxlint.config.ts)
-bun run smoke           # load dist/ under Node, one QName + one sign/verify roundtrip
+bun run smoke           # load dist/ under Node, one QName, one sign/verify roundtrip, one log entry
 ```
 
 **Runtime**: browser and server. A module in `src/` must not import a
@@ -127,9 +137,9 @@ fixture and record the change in `SPEC.md`.
 
 - **Wire format**: [`SPEC.md`](SPEC.md) — the contract for an independent
   implementation.
-- **Log formats**: [`vectors/README.md`](vectors/README.md) — the leaf record, the
-  DSSE profile, and the vectors that the Go implementation shares. A published
-  vector does not change.
+- **Log formats**: [`vectors/README.md`](vectors/README.md) — the rules of the leaf
+  record, the DSSE profile, the predicates, the keys, and the trust file, and the
+  vectors that the Go implementation shares. A published vector does not change.
 - **Specs**: [`openspec/specs/`](openspec/specs/) — the feature
   specifications, and the source of truth for the design decisions.
 - **Package README**: [`README.md`](README.md) — the surface a consumer faces.

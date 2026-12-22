@@ -82,3 +82,28 @@ export type { ProvAttestation } from "./verify.js";
 
 export { auditProvPhi, deidentifyProvDocument, formatPhiAuditReport } from "./phi_audit.js";
 export type { DeidentifyProvError, DeidentifyProvOptions, PhiAuditError, PhiAuditFinding, PhiAuditOptions, PhiAuditReport, PhiAuditRule } from "./phi_audit.js";
+
+// The formats of the provenance log. The in-memory log for tests is at `@inflexa-ai/prov-kernel/memory_log`.
+export {
+    advanceHead,
+    computeCommitment,
+    computeSubjectKey,
+    formatLeafRecord,
+    LEAF_KINDS,
+    leafRecordHash,
+    nextLeafRecord,
+    parseLeafRecord,
+} from "./leaf_record.js";
+export type { LeafKind, LeafRecord, LeafRecordError, SubjectHead } from "./leaf_record.js";
+
+export { MAX_ENTRY_PAYLOAD } from "./dsse.js";
+export type { EnvelopeError, SignEnvelopeError } from "./dsse.js";
+
+export { openStatement, readStatement, signStatement, subjectIdOf } from "./predicates.js";
+export type { JsonObject, OpenedStatement, ProvStatement, ReadStatement, SignStatementError, StatementError } from "./predicates.js";
+
+export { keyIdOf, publicKeySchema, trustedKey } from "./public_key.js";
+export type { Ed25519PublicJwk, PublicKeyError, TrustedKey } from "./public_key.js";
+
+export { logKeysOf, parseTrustFile } from "./trust_file.js";
+export type { LogKey, TrustFile, TrustFileError } from "./trust_file.js";

@@ -1,0 +1,516 @@
+{
+  "accept": [
+    {
+      "name": "the example of RFC 8037",
+      "rule": "RFC 8037 appendix A.3; RFC 9278",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "publicKeyHex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "keyId": "urn:ietf:params:oauth:jwk-thumbprint:sha-256:kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+    },
+    {
+      "name": "the key of RFC 8032 TEST 2",
+      "rule": "RFC 8032 section 7.1; RFC 9278",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+      },
+      "publicKeyHex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "keyId": "urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk"
+    },
+    {
+      "name": "the key of RFC 8032 TEST 3",
+      "rule": "RFC 8032 section 7.1; RFC 9278",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU"
+      },
+      "publicKeyHex": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+      "keyId": "urn:ietf:params:oauth:jwk-thumbprint:sha-256:FVV5umTuau890q59V-4Ga_R6qWb7ON_ivJc4EjvCwTM"
+    },
+    {
+      "name": "the point with y = 3",
+      "rule": "The keys, point",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "AwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "publicKeyHex": "0300000000000000000000000000000000000000000000000000000000000000",
+      "keyId": "urn:ietf:params:oauth:jwk-thumbprint:sha-256:YylfxD3da9YvzzIu_BUO6Xkwjc8qeCPrbj9rTfcjp0E"
+    },
+    {
+      "name": "the point with y = 3 and the other sign",
+      "rule": "The keys, point",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "AwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA"
+      },
+      "publicKeyHex": "0300000000000000000000000000000000000000000000000000000000000080",
+      "keyId": "urn:ietf:params:oauth:jwk-thumbprint:sha-256:-rovJMFE8PqD2Ro4iKnxLU_IeQTaAIUbNXcOrizcwdk"
+    },
+    {
+      "name": "a point that is the sum of a usual point and a point of small order",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "O1tHXEuC3RVyeZ_FRvTGwD5HjGZUqkx_lFs0fqMq9g0"
+      },
+      "publicKeyHex": "3b5b475c4b82dd1572799fc546f4c6c03e478c6654aa4c7f945b347ea32af60d",
+      "keyId": "urn:ietf:params:oauth:jwk-thumbprint:sha-256:9z9zXv8jdYKPInPBODn5XMMq40K2-QUgiPRxeVVNX2I"
+    },
+    {
+      "name": "other members of the JWK are not part of the key",
+      "rule": "The keys, key id",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+        "kid": "a name",
+        "use": "sig",
+        "ext": true,
+        "key_ops": [
+          "verify"
+        ]
+      },
+      "publicKeyHex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "keyId": "urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk"
+    }
+  ],
+  "refuse": [
+    {
+      "name": "small order: y = 0",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: y = 0, with the sign bit",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: y = 1",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: y = 1, with the sign bit",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: y = -1",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "7P_______________________________________38"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: y = -1, with the sign bit",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "7P________________________________________8"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: the first point of order 8",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "JuiVj8KyJ7BFw_SJ8u-Y8NXfrAXTxjM5sTgCiG1T_AU"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: the first point of order 8, with the sign bit",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "JuiVj8KyJ7BFw_SJ8u-Y8NXfrAXTxjM5sTgCiG1T_IU"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: the second point of order 8",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "xxdqcD1N2E-6PAt2DRBnDyogU_osOczGTsf9d5KsA3o"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: the second point of order 8, with the sign bit",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "xxdqcD1N2E-6PAt2DRBnDyogU_osOczGTsf9d5KsA_o"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: y = 0 written as p",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "7f_______________________________________38"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: y = 0 written as p, with the sign bit",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "7f________________________________________8"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: y = 1 written as p + 1",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "7v_______________________________________38"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "small order: y = 1 written as p + 1, with the sign bit",
+      "rule": "The keys, small order",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "7v________________________________________8"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "y = 2 is not on the curve",
+      "rule": "The keys, point",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "y = 2 is not on the curve, with the sign bit",
+      "rule": "The keys, point",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "y = 3 written as p + 3",
+      "rule": "The keys, point",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "8P_______________________________________38"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "y = 3 written as p + 3, with the sign bit",
+      "rule": "The keys, point",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "8P________________________________________8"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "padding",
+      "rule": "The keys, text of x",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "a pad bit that is not zero",
+      "rule": "The keys, text of x",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURp"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "the standard alphabet",
+      "rule": "The keys, text of x",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "a line feed at the end",
+      "rule": "The keys, text of x",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\n"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "a space at the start",
+      "rule": "The keys, text of x",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": " 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "31 bytes",
+      "rule": "The keys, text of x",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "WpgBgrEKt9VL_tPJZAc6DuFy89qmIyWvAhpo9wdRGg"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "33 bytes",
+      "rule": "The keys, text of x",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURoA"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "no bytes",
+      "rule": "The keys, text of x",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": ""
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "kty: absent",
+      "rule": "The keys, members",
+      "publicKey": {
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "kty: null",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": null,
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "kty: another word",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "other",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "kty: no character",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "kty: a number",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": 7,
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "kty: another value",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "EC",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "kty: lowercase",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "okp",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "crv: absent",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "OKP",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "crv: null",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": null,
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "crv: another word",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "other",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "crv: no character",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "crv: a number",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": 7,
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "crv: another value",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "X25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "crv: lowercase",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "x: absent",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519"
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "x: null",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": null
+      },
+      "reason": "public-key"
+    },
+    {
+      "name": "x: a number",
+      "rule": "The keys, members",
+      "publicKey": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": 7
+      },
+      "reason": "public-key"
+    }
+  ]
+}

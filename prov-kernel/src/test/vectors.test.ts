@@ -1,14 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { createHash, createPrivateKey, createPublicKey, verify } from "node:crypto";
+import { createPrivateKey, createPublicKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { z } from "zod";
 
-// This file reads the shared vectors with no kernel code: the vectors come before the codec.
-// The rules are in vectors/README.md.
+import { canonicalText } from "../canonical.js";
+import { openEnvelope, pae, signEnvelope } from "../dsse.js";
+import { advanceHead, computeCommitment, computeSubjectKey, formatLeafRecord, leafRecordHash, parseLeafRecord, type SubjectHead } from "../leaf_record.js";
+import { createMemoryLog } from "../memory_log.js";
+import { type JsonObject, openStatement, type ProvStatement, readStatement, signStatement, subjectIdOf } from "../predicates.js";
+import { keyIdOf, publicKeyBytes, publicKeySchema, trustedKey, type TrustedKey } from "../public_key.js";
+import { ANALYSIS_ID, makeAuthor, noSigner, ORIGIN, utf8 } from "./log_entries.js";
 
-const PAYLOAD_TYPE = "application/vnd.in-toto+json";
-const KNOWN_KINDS = new Set(["entry", "snapshot", "gap", "key", "install-head", "legacy", "redact", "operator"]);
+// The rules are in vectors/README.md. The kernel uses the reasons of the vectors as its error types.
+
 const ZEROS = "0".repeat(64);
 
 const vector = { name: z.string().min(1), rule: z.string().min(1) };
@@ -23,7 +28,7 @@ const leafFields = {
 };
 
 const dsseFile = z.strictObject({
-    keys: z.array(z.strictObject({ ...vector, seedHex: z.string(), publicKeyHex: z.string() })).min(1),
+    keys: z.array(z.strictObject({ ...vector, seedHex: z.string(), publicKeyHex: z.string(), keyId: z.string() })).min(1),
     pae: z.array(z.strictObject({ ...vector, payloadType: z.string(), payloadHex: z.string(), paeHex: z.string() })).min(1),
     accept: z
         .array(
@@ -34,7 +39,6 @@ const dsseFile = z.strictObject({
                 payloadHex: z.string(),
                 paeHex: z.string(),
                 signedBy: z.array(z.string()),
-                predicateType: z.string(),
             }),
         )
         .min(1),
@@ -87,123 +91,47 @@ const leafFile = z.strictObject({
     }),
 });
 
+const predicateFile = z.strictObject({
+    accept: z.array(z.strictObject({ ...vector, payload: z.string(), kind: z.string(), typeKnown: z.boolean(), subjectId: z.string().nullable() })).min(1),
+    refuse: z
+        .array(
+            z.union([
+                z.strictObject({ ...refusal, payload: z.string(), field: z.string().optional() }),
+                z.strictObject({ ...refusal, payloadHex: z.string(), field: z.string().optional() }),
+            ]),
+        )
+        .min(1),
+    retries: z.array(z.strictObject({ ...vector, first: z.string(), second: z.string(), result: z.enum(["same", "conflict", "new"]) })).min(1),
+});
+
+const keyFile = z.strictObject({
+    accept: z.array(z.strictObject({ ...vector, publicKey: z.looseObject({}), publicKeyHex: z.string(), keyId: z.string() })).min(1),
+    refuse: z.array(z.strictObject({ ...refusal, publicKey: z.looseObject({}) })).min(1),
+});
+
 const load = (file: string): unknown => JSON.parse(readFileSync(new URL(`../../vectors/${file}`, import.meta.url), "utf8"));
 const dsse = dsseFile.parse(load("dsse.json"));
 const leaf = leafFile.parse(load("leaf-record.json"));
+const predicates = predicateFile.parse(load("predicates.json"));
+const publicKeys = keyFile.parse(load("keys.json"));
 
-const sha256 = (...parts: (Uint8Array | string)[]): string => {
-    const hash = createHash("sha256");
-    for (const part of parts) hash.update(part);
-    return hash.digest("hex");
-};
-const bytes = (hex: string): Buffer => Buffer.from(hex, "hex");
+const bytes = (hex: string): Uint8Array<ArrayBuffer> => new Uint8Array(Buffer.from(hex, "hex"));
 
-function pae(payloadType: string, payload: Uint8Array): Buffer {
-    return Buffer.concat([Buffer.from(`DSSEv1 ${Buffer.byteLength(payloadType)} ${payloadType} ${payload.length} `), payload]);
+const keys = new Map<string, TrustedKey>();
+for (const { publicKeyHex } of dsse.keys) {
+    const key = (await trustedKey({ kty: "OKP", crv: "Ed25519", x: Buffer.from(publicKeyHex, "hex").toString("base64url") }))._unsafeUnwrap();
+    keys.set(key.id, key);
 }
+const trusted = (ids: string[]): TrustedKey[] => [...keys.values()].filter((key) => ids.includes(key.id));
 
-function decodeBase64(text: string): Buffer | null {
-    const decoded = Buffer.from(text, "base64");
-    const standard = decoded.toString("base64");
-    return text === standard || text === standard.replaceAll("+", "-").replaceAll("/", "_") ? decoded : null;
-}
-
-const envelopeSchema = z.object({
-    payloadType: z.string(),
-    payload: z.string(),
-    signatures: z.array(z.object({ keyid: z.string().optional(), sig: z.string() })),
-});
-const statementSchema = z.object({
-    _type: z.literal("https://in-toto.io/Statement/v1"),
-    subject: z.array(z.object({ digest: z.record(z.string(), z.string()).refine((digest) => Object.keys(digest).length > 0) })),
-    predicateType: z.string(),
-    predicate: z.looseObject({}).optional(),
-});
-
-function parseJson(data: Uint8Array): unknown {
-    try {
-        return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data));
-    } catch {
-        return undefined;
-    }
-}
-
-function verifies(keyName: string, message: Uint8Array, signature: Uint8Array): boolean {
-    const key = dsse.keys.find((candidate) => candidate.name === keyName);
-    if (!key) throw new Error(`no key ${keyName}`);
-    const jwk = { kty: "OKP", crv: "Ed25519", x: bytes(key.publicKeyHex).toString("base64url") };
-    return verify(null, message, createPublicKey({ key: jwk, format: "jwk" }), signature);
-}
-
-type Opened = { payloadHex: string; paeHex: string; signedBy: Set<string>; predicateType: string };
-
-function openEnvelope(data: Uint8Array, trustedKeys: string[]): Opened | string {
-    const envelope = envelopeSchema.safeParse(parseJson(data));
-    if (!envelope.success) return "envelope";
-    const payload = decodeBase64(envelope.data.payload);
-    if (!payload) return "base64";
-    const message = pae(envelope.data.payloadType, payload);
-    const signedBy = new Set<string>();
-    for (const { keyid, sig } of envelope.data.signatures) {
-        const signature = decodeBase64(sig);
-        if (!signature) return "base64";
-        for (const name of trustedKeys) {
-            if ((!keyid || keyid === name) && verifies(name, message, signature)) signedBy.add(name);
-        }
-    }
-    if (signedBy.size === 0) return "signature";
-    if (envelope.data.payloadType !== PAYLOAD_TYPE) return "payload-type";
-    const statement = statementSchema.safeParse(parseJson(payload));
-    if (!statement.success) return "statement";
-    return { payloadHex: payload.toString("hex"), paeHex: message.toString("hex"), signedBy, predicateType: statement.data.predicateType };
-}
-
-function subjectKey(salt: Uint8Array, subjectId: string): { digest: string } | string {
-    if (salt.length !== 32) return "salt";
-    if (subjectId === "") return "subject-id";
-    return { digest: sha256(salt, subjectId) };
-}
-
-function commitment(nonce: Uint8Array, envelope: string): { digest: string } | string {
-    return nonce.length === 32 ? { digest: sha256(nonce, envelope) } : "nonce";
-}
-
-type LeafFields = { kind: string; subjectKey: string; subjectSeq: number; prevLeafIndex: number; prevLeafHash: string; commitment: string };
-
-const leafRecord = (l: LeafFields): string =>
-    `inflexa.ai/prov/leaf/v1\n${l.kind}\n${l.subjectKey}\n${l.subjectSeq}\n${l.prevLeafIndex}\n${l.prevLeafHash}\n${l.commitment}\n`;
-
-function parseCount(text: string): number | null {
-    const value = Number(text);
-    return /^(0|[1-9][0-9]*)$/.test(text) && Number.isSafeInteger(value) ? value : null;
-}
-
-function parseLeaf(record: string): (LeafFields & { kindKnown: boolean }) | string {
-    const lines = record.split("\n");
-    if (lines.length !== 8 || lines[7] !== "") return "lines";
-    const [header, kind, subject, seqText, indexText, prevLeafHash, commit] = lines;
-    if (header !== "inflexa.ai/prov/leaf/v1") return "header";
-    if (kind.length > 64 || !/^[a-z]([a-z-]*[a-z])?$/.test(kind)) return "kind";
-    const subjectSeq = parseCount(seqText);
-    const prevLeafIndex = indexText === "-1" ? -1 : parseCount(indexText);
-    if (subjectSeq === null || prevLeafIndex === null) return "number";
-    if (![subject, prevLeafHash, commit].every((hash) => /^[0-9a-f]{64}$/.test(hash))) return "hash";
-    const first = subjectSeq === 0;
-    if (first !== (prevLeafIndex === -1) || first !== (prevLeafHash === ZEROS) || subjectSeq > prevLeafIndex + 1) return "fields";
-    return { kind, subjectKey: subject, subjectSeq, prevLeafIndex, prevLeafHash, commitment: commit, kindKnown: KNOWN_KINDS.has(kind) };
-}
-
-type Head = { seq: number; index: number; hash: string };
-const NO_LEAF: Head = { seq: -1, index: -1, hash: ZEROS };
-
-function checkChain(records: string[]): string {
-    const heads = new Map<string, Head>();
+/** Reads a full log from index 0. */
+function readLog(records: string[]): string {
+    const heads = new Map<string, SubjectHead>();
     for (const [index, record] of records.entries()) {
-        const l = parseLeaf(record);
-        if (typeof l === "string") return "record";
-        const head = heads.get(l.subjectKey) ?? NO_LEAF;
-        if (l.subjectSeq !== head.seq + 1 || l.prevLeafIndex !== head.index || l.prevLeafHash !== head.hash) return "chain";
-        heads.set(l.subjectKey, { seq: l.subjectSeq, index, hash: sha256(Uint8Array.of(0), record) });
+        const { subjectKey } = parseLeafRecord(record)._unsafeUnwrap();
+        const head = advanceHead(heads.get(subjectKey) ?? null, index, record);
+        if (head.isErr()) return head.error.type;
+        heads.set(subjectKey, head.value);
     }
     return "ok";
 }
@@ -211,72 +139,148 @@ function checkChain(records: string[]): string {
 describe("dsse.json", () => {
     test.each(dsse.keys)("the seed gives the public key: $name", (v) => {
         // The fixed PKCS #8 prefix of an Ed25519 private key (RFC 8410): node:crypto does not import a raw seed.
-        const der = Buffer.concat([bytes("302e020100300506032b657004220420"), bytes(v.seedHex)]);
+        const der = Buffer.from(`302e020100300506032b657004220420${v.seedHex}`, "hex");
         const { x } = createPublicKey(createPrivateKey({ key: der, format: "der", type: "pkcs8" })).export({ format: "jwk" });
-        expect(x).toBe(bytes(v.publicKeyHex).toString("base64url"));
+        expect(x).toBe(Buffer.from(v.publicKeyHex, "hex").toString("base64url"));
+        expect(keys.has(v.keyId)).toBe(true);
     });
 
     test.each(dsse.pae)("PAE: $name", (v) => {
-        expect(pae(v.payloadType, bytes(v.payloadHex)).toString("hex")).toBe(v.paeHex);
+        expect(pae(v.payloadType, bytes(v.payloadHex))).toEqual(bytes(v.paeHex));
     });
 
-    test.each(dsse.accept)("accepts: $name", (v) => {
-        expect(openEnvelope(Buffer.from(v.envelope), v.trustedKeys)).toEqual({
-            payloadHex: v.payloadHex,
-            paeHex: v.paeHex,
-            signedBy: new Set(v.signedBy),
-            predicateType: v.predicateType,
-        });
+    test.each(dsse.accept)("accepts: $name", async (v) => {
+        const opened = (await openEnvelope(utf8(v.envelope), trusted(v.trustedKeys)))._unsafeUnwrap();
+        expect(opened.payload).toEqual(bytes(v.payloadHex));
+        expect(pae("application/vnd.in-toto+json", bytes(v.payloadHex))).toEqual(bytes(v.paeHex));
+        expect(new Set(opened.signedBy.map((key) => key.id))).toEqual(new Set(v.signedBy));
     });
 
-    test.each(dsse.refuse)("refuses: $name", (v) => {
-        expect(openEnvelope("envelope" in v ? Buffer.from(v.envelope) : bytes(v.envelopeHex), v.trustedKeys)).toBe(v.reason);
+    test.each(dsse.refuse)("refuses: $name", async (v) => {
+        const opened = await openEnvelope("envelope" in v ? utf8(v.envelope) : bytes(v.envelopeHex), trusted(v.trustedKeys));
+        expect<string>(opened._unsafeUnwrapErr().type).toBe(v.reason);
     });
 });
 
 describe("leaf-record.json", () => {
     test.each(leaf.subjectKeys.accept)("subject key: $name", (v) => {
-        expect(subjectKey(bytes(v.saltHex), v.subjectId)).toEqual({ digest: v.subjectKey });
+        expect(computeSubjectKey(bytes(v.saltHex), v.subjectId)._unsafeUnwrap()).toBe(v.subjectKey);
     });
 
     test.each(leaf.subjectKeys.refuse)("refuses a subject key: $name", (v) => {
-        expect(subjectKey(bytes(v.saltHex), v.subjectId)).toBe(v.reason);
+        expect<string>(computeSubjectKey(bytes(v.saltHex), v.subjectId)._unsafeUnwrapErr().type).toBe(v.reason);
     });
 
     test.each(leaf.commitments.accept)("commitment: $name", (v) => {
-        expect(commitment(bytes(v.nonceHex), v.envelope)).toEqual({ digest: v.commitment });
+        expect(computeCommitment(bytes(v.nonceHex), utf8(v.envelope))._unsafeUnwrap()).toBe(v.commitment);
     });
 
     test.each(leaf.commitments.refuse)("refuses a commitment: $name", (v) => {
-        expect(commitment(bytes(v.nonceHex), v.envelope)).toBe(v.reason);
+        expect<string>(computeCommitment(bytes(v.nonceHex), utf8(v.envelope))._unsafeUnwrapErr().type).toBe(v.reason);
     });
 
-    test.each(leaf.chains.accept)("accepts a chain: $name", ({ leaves }) => {
+    test.each(leaf.chains.accept)("accepts a chain: $name", async ({ leaves }) => {
         for (const [index, v] of leaves.entries()) {
             const { kind, subjectSeq, prevLeafIndex, prevLeafHash } = v;
-            const digests = { subjectKey: sha256(bytes(v.saltHex), v.subjectId), commitment: sha256(bytes(v.nonceHex), v.envelope) };
-            const fields = { kind, subjectSeq, prevLeafIndex, prevLeafHash, ...digests };
-            expect(v).toMatchObject({ leafIndex: index, ...digests, record: leafRecord(fields), leafHash: sha256(Uint8Array.of(0), v.record) });
-            const opened = openEnvelope(Buffer.from(v.envelope), ["key-1"]);
-            expect(typeof opened === "string" ? opened : opened.signedBy).toEqual(new Set(["key-1"]));
+            const subjectKey = computeSubjectKey(bytes(v.saltHex), v.subjectId)._unsafeUnwrap();
+            const commitment = computeCommitment(bytes(v.nonceHex), utf8(v.envelope))._unsafeUnwrap();
+            expect(v).toMatchObject({ leafIndex: index, subjectKey, commitment, leafHash: leafRecordHash(v.record) });
+            expect(parseLeafRecord(v.record)._unsafeUnwrap()).toMatchObject({ kind, subjectKey, subjectSeq, prevLeafIndex, prevLeafHash, commitment });
+            const statement = await openStatement(utf8(v.envelope), [...keys.values()]);
+            if (statement.isErr()) {
+                expect<string>(statement.error.type).toBe("kind");
+                expect(parseLeafRecord(v.record)._unsafeUnwrap().kindKnown).toBe(false);
+                continue;
+            }
+            expect<string>(statement.value.kind).toBe(kind);
+            expect(subjectIdOf(statement.value) ?? v.subjectId).toBe(v.subjectId);
+            const { predicate } = statement.value;
+            if ("subjectKey" in predicate) expect(predicate.subjectKey).toBe(subjectKey);
+            if ("throughLeafHash" in predicate) expect(predicate).toMatchObject({ throughSeq: subjectSeq - 1, throughLeafHash: prevLeafHash });
         }
-        expect(checkChain(leaves.map((v) => v.record))).toBe("ok");
+        expect(readLog(leaves.map((v) => v.record))).toBe("ok");
     });
 
     test.each(leaf.chains.refuse)("refuses a chain: $name", (v) => {
-        const hashes = new Set(v.records.map((record) => sha256(Uint8Array.of(0), record)));
+        const hashes = new Set(v.records.map(leafRecordHash));
         expect(hashes.size).toBe(v.records.length);
         for (const record of v.records) expect([ZEROS, ...hashes]).toContain(record.split("\n")[5]);
-        expect(checkChain(v.records)).toBe(v.reason);
+        expect(readLog(v.records)).toBe(v.reason);
     });
 
     test.each(leaf.records.accept)("accepts: $name", ({ name: _name, rule: _rule, record, leafHash, ...fields }) => {
-        expect(parseLeaf(record)).toEqual(fields);
-        expect(leafRecord(fields)).toBe(record);
-        expect(sha256(Uint8Array.of(0), record)).toBe(leafHash);
+        expect(parseLeafRecord(record)._unsafeUnwrap()).toEqual(fields);
+        expect(leafRecordHash(record)).toBe(leafHash);
+        const written = formatLeafRecord(fields);
+        // A writer writes only a known kind.
+        expect(written.isOk() ? written.value : written.error.type).toBe(fields.kindKnown ? record : "kind");
     });
 
     test.each(leaf.records.refuse)("refuses: $name", (v) => {
-        expect(parseLeaf(v.record)).toBe(v.reason);
+        expect<string>(parseLeafRecord(v.record)._unsafeUnwrapErr().type).toBe(v.reason);
+    });
+});
+
+const payloadBytes = (v: { payload: string } | { payloadHex: string }): Uint8Array => ("payload" in v ? utf8(v.payload) : bytes(v.payloadHex));
+const anyObject = z.looseObject({});
+const payloadSchema = z.object({ predicateType: z.string(), predicate: z.custom<JsonObject>((value) => anyObject.safeParse(value).success) });
+const jsonOf = (payload: string): z.infer<typeof payloadSchema> => payloadSchema.parse(JSON.parse(payload));
+const { signer, key } = await makeAuthor();
+
+describe("predicates.json", () => {
+    const log = () => createMemoryLog({ origin: ORIGIN, authorKeys: [key] });
+    const sign = async (payload: Uint8Array): Promise<string> => (await signEnvelope(signer, payload))._unsafeUnwrap();
+    const append = async (to: ReturnType<typeof log>, payload: Uint8Array): Promise<string> => {
+        const appended = await to.append(ANALYSIS_ID, [await sign(payload)]);
+        if (appended.isErr()) return appended.error.type;
+        return appended.value.results[0].duplicate ? "same" : "new";
+    };
+
+    test.each(predicates.accept)("accepts: $name", async (v) => {
+        const statement = readStatement(utf8(v.payload))._unsafeUnwrap();
+        expect(statement).toMatchObject({ kind: v.kind, typeKnown: v.typeKnown });
+        expect(canonicalText(statement.predicate)).toBe(canonicalText(jsonOf(v.payload).predicate));
+        expect(subjectIdOf(statement)).toBe(v.subjectId);
+        const { kind } = statement;
+        const isRecorder = kind === "entry" || kind === "snapshot" || kind === "gap";
+        const isTarget = isRecorder && statement.predicate.origin === ORIGIN && statement.predicate.analysisId === ANALYSIS_ID;
+        expect(await append(log(), utf8(v.payload))).toBe(isTarget ? "new" : isRecorder ? "wrong_target" : "bad_entry");
+        // A writer writes only a known type.
+        if (statement.typeKnown) {
+            const written = readStatement((await openEnvelope(utf8((await signStatement(signer, statement))._unsafeUnwrap()), [key]))._unsafeUnwrap().payload);
+            expect(written._unsafeUnwrap()).toEqual(statement);
+        }
+    });
+
+    test.each(predicates.refuse)("refuses: $name", async (v) => {
+        const error = readStatement(payloadBytes(v))._unsafeUnwrapErr();
+        expect<string>(error.type).toBe(v.reason);
+        if (v.field !== undefined) expect(error).toEqual({ type: "predicate", field: v.field });
+        expect(await append(log(), payloadBytes(v))).toBe("bad_entry");
+        if (error.type !== "predicate" || !("payload" in v)) return;
+        const { predicateType, predicate } = jsonOf(v.payload);
+        // SAFETY: the predicate is wrong on purpose, and the writer must refuse it at runtime.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- no correct type holds a wrong predicate (see SAFETY)
+        const wrong = { kind: predicateType.split("/").at(-2), predicate } as ProvStatement;
+        expect((await signStatement(noSigner, wrong))._unsafeUnwrapErr()).toEqual(error);
+    });
+
+    test.each(predicates.retries)("a second record: $name", async (v) => {
+        const target = log();
+        expect(await append(target, utf8(v.first))).toBe("new");
+        expect(await append(target, utf8(v.second))).toBe(v.result === "conflict" ? "event_conflict" : v.result);
+        expect(target.size()).toBe(v.result === "new" ? 2 : 1);
+    });
+});
+
+describe("keys.json", () => {
+    test.each(publicKeys.accept)("accepts: $name", (v) => {
+        const key = publicKeySchema.parse(v.publicKey);
+        expect(publicKeyBytes(key)).toEqual(bytes(v.publicKeyHex));
+        expect(keyIdOf(key)).toBe(v.keyId);
+    });
+
+    test.each(publicKeys.refuse)("refuses: $name", (v) => {
+        expect(publicKeySchema.safeParse(v.publicKey).success).toBe(false);
     });
 });
