@@ -76,14 +76,13 @@ const config = typescript({
     //   one"), and a structural lookalike must not pass, so the check must see
     //   the class.
     instanceofErrorAllowIn: ["src/lib/result.ts", "src/lib/logger.ts", "src/lib/thrown.ts"],
-    // tsprov is a page-asset dependency: the report page ships its browser
-    // bundle as bytes, and the manifest names it by a string specifier. An
-    // API import would make the harness a provenance reader, which the
-    // prov-harness-bridge contract of the cli forbids.
+    // The harness emits plain provenance events, and the host builds the PROV
+    // document. An API import would make the harness a provenance reader, which
+    // the prov-harness-bridge contract of the cli forbids.
     restrictedImports: [
         {
             group: ["@inflexa-ai/tsprov", "@inflexa-ai/tsprov/*"],
-            message: "tsprov rides the report page as a static asset only — never import its API in the harness.",
+            message: "The harness emits plain provenance events and never reads or writes PROV — the host owns tsprov.",
         },
     ],
     overrides: [
