@@ -61,6 +61,11 @@ const LIBS_VOLUME_NAME = "libs";
 const SHADOW_VOLUME_NAME = "shadow";
 
 const SANDBOX_SERVER_PORT = 8765;
+/**
+ * Karpenter drains no node by choice, for example for a new machine image, while a pod with this annotation runs on it.
+ * The Job makes no new pod after an eviction (`backoffLimit` 0), thus a drain loses the step.
+ */
+const DO_NOT_DISRUPT_KEY = "karpenter.sh/do-not-disrupt";
 const POD_READY_TIMEOUT_MS = 5 * 60_000;
 const POD_POLL_INTERVAL_MS = 1_000;
 /**
@@ -404,6 +409,9 @@ function buildJobSpec(
             ttlSecondsAfterFinished: 60,
             template: {
                 metadata: {
+                    annotations: {
+                        [DO_NOT_DISRUPT_KEY]: "true",
+                    },
                     labels,
                 },
                 spec: podSpec,
