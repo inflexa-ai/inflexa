@@ -2,9 +2,9 @@ name: DCO
 
 # Enforces the Developer Certificate of Origin via KineticCafe/actions-dco:
 # every commit in a PR must carry a `Signed-off-by:` trailer matching its
-# author (see CONTRIBUTING.md). The action skips merge commits automatically,
-# and the bot allowlist exempts Dependabot, whose commits cannot carry a
-# sign-off trailer. Because the job always runs, it reports a real
+# author or its committer (see CONTRIBUTING.md). The action skips a merge commit
+# that has no sign-off, and `bots.allow` exempts Dependabot only, whose sign-off
+# does not match its author email. Because the job always runs, it reports a real
 # success/failure and so works correctly as a required status check.
 on:
   pull_request:
@@ -17,9 +17,9 @@ jobs:
   dco:
     runs-on: ubuntu-latest
     steps:
-      - uses: KineticCafe/actions-dco@5f160e3ee086af8fc0fb567b8add0937d074123e # v3.2.0
+      - uses: KineticCafe/actions-dco@e4595310c8e9871bea33cdf1c9ef9b2cdb9cb3d6 # v4.0.1
         with:
           config: |
-            [bot]
-            policy = "allowlist"
+            [bots]
+            policy = "none"
             allow = ["dependabot[bot]"]
