@@ -1,4 +1,17 @@
-import { constants, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import {
+    closeSync,
+    constants,
+    fsyncSync,
+    mkdirSync,
+    openSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    statSync,
+    unlinkSync,
+    writeFileSync,
+    type Stats,
+} from "node:fs";
 import { access, mkdir, open, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
 import { type Result, ResultAsync, ok, err } from "neverthrow";
 import PQueue from "p-queue";
@@ -67,6 +80,19 @@ export function writeFileDurableResultAsync(path: string, data: string, op: stri
         })(),
         (cause): FsError => ({ type: "io_failed", op, cause }),
     );
+}
+
+/** Writes the entries of the folder `dir` to the disk, thus a rename in it outlives a power loss. It throws when the folder does not open or does not sync. */
+export function syncFolder(dir: string): void {
+    // Windows gives no sync of a folder handle: `fsyncSync` calls `FlushFileBuffers`, which needs write access, and the
+    // folder opens for read only, thus the sync fails with EPERM.
+    if (process.platform === "win32") return;
+    const fd = openSync(dir, "r");
+    try {
+        fsyncSync(fd);
+    } finally {
+        closeSync(fd);
+    }
 }
 
 /** Create directories recursively, wrapping `mkdirSync` throws into `Result`. */

@@ -4,6 +4,7 @@ import { ConsolePosition } from "@opentui/core";
 import { warmGrammars } from "./grammars/register.ts";
 import { resolveNewTarget, resolveResumeTarget, resolveDefaultTarget, type ChatTarget, type ContextFlags } from "../client/commands/analyses.ts";
 import { setClientSurface } from "../client/api.ts";
+import { fetchProvenanceVerification } from "../client/provenance.ts";
 import { requireInteractiveTerminal } from "../lib/cli.ts";
 import { readConfig } from "../lib/config.ts";
 import type { IdOrName } from "../lib/types.ts";
@@ -65,11 +66,28 @@ function renderChat(target: ChatTarget): void {
     // once it does.
     void offerUpdate();
 
+    // The server records the provenance, and a damaged key stops only that, with a line in its log. The person who
+    // could repair the key sees the chat, not the log.
+    void warnDamagedKey(target.analysis.id);
+
     // Read the boot phase of the server AFTER render() has the terminal (fire-and-forget, the same
     // territory as warmGrammars): the server can still be booting (Postgres, DBOS, the composition root),
     // so the read runs behind the boot animation with the input gated — hooks/boot.ts drives the
     // boot-state store the App reads.
     void watchServerBoot();
+}
+
+/**
+ * Tell the person one time that the server refuses the signing key. The verdict `verify-error` carries the file and the
+ * remedy. The other verdicts, and a failed request, are for the person who asks for a verification.
+ */
+async function warnDamagedKey(analysisId: string): Promise<void> {
+    (await fetchProvenanceVerification(analysisId)).match(
+        (result) => {
+            if (result.status === "verify-error") notify({ kind: "warn", text: result.detail }, 15_000, { queue: true });
+        },
+        () => undefined,
+    );
 }
 
 /**

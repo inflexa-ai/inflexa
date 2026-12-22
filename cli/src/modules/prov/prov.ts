@@ -12,7 +12,7 @@ import { getLogger } from "../../lib/log.ts";
 import { findAnalysesByRef, findAnalysesByRefWithAnchor, getAnalysisIntegrity } from "../../db/primary_query.ts";
 import { updateAnalysisProvenance } from "../../db/primary_mutation.ts";
 import { provModel, provSubject } from "./document.ts";
-import { loadOrGenerateKeypair } from "./signing.ts";
+import { damagedKeyMessage, loadOrGenerateKeypair } from "./signing.ts";
 import { currentUserEmail } from "../auth/whoami.ts";
 import pkg from "../../../package.json";
 import { WaitGroup } from "@/lib/wg.ts";
@@ -303,7 +303,9 @@ async function runFlush(): Promise<void> {
 async function persistSnapshot(analysisId: string, json: string, snapshotRevision: number): Promise<void> {
     const kpResult = await loadOrGenerateKeypair();
     if (kpResult.isErr()) {
-        log.error({ analysisId, err: kpResult.error.type }, "signing key unavailable; provenance not persisted");
+        const { error } = kpResult;
+        const reason = error.type === "keypair_corrupt" ? damagedKeyMessage(error) : undefined;
+        log.error({ analysisId, err: error.type, reason }, "signing key unavailable; provenance not persisted");
         return;
     }
     const kp = kpResult.value;

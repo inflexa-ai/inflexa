@@ -89,7 +89,7 @@ export function updateAnalysis(
     return request<UpdateAnalysisResponse>("PATCH", analysisPath(analysisId), { body }, opts);
 }
 
-/** `DELETE {A}`: the ordered delete of the analysis. 409 `busy` while work holds the folder. */
+/** `DELETE {A}`: the ordered delete of the analysis. 409 `busy` while work holds the folder, and 409 `conflict` for an export with a damaged signing key. */
 export function deleteAnalysis(
     analysisId: string,
     query: { workspace: WorkspaceDisposalMode; export: DeleteExportFormat },

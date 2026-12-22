@@ -11,6 +11,7 @@ import { isMember } from "../../lib/types.ts";
 import { DEFAULT_EXPORT_PROVENANCE_OPTS, exportAnalysisProvenance } from "../../modules/prov/export.ts";
 import { walkAnalysisLineage } from "../../modules/prov/lineage.ts";
 import { flushProvenanceAsync } from "../../modules/prov/prov.ts";
+import { damagedKeyMessage } from "../../modules/prov/signing.ts";
 import { verifyAnalysisIntegrity } from "../../modules/prov/verify.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import { apiError, internalError, readBody, type ServerEnv } from "../http.ts";
@@ -32,7 +33,7 @@ const LINEAGE_FORMATS = ["tree", "json", "dot", "mermaid"] as const satisfies re
 
 /**
  * The routes under `{A}/provenance` (draft 2.5). They read the signed chain from SQLite and the signing
- * key from disk, thus they need no runtime. The export and the lineage flush the recorder first, thus they
+ * key from disk, thus they need no runtime. Each one flushes the recorder first, thus they
  * include the appends that this process holds in memory.
  */
 export function provenanceRoutes(): Hono<ServerEnv> {
@@ -63,9 +64,11 @@ export function provenanceRoutes(): Hono<ServerEnv> {
                             : internalError(c, e.error, "de-identify the provenance document");
                     // A 500 with the signing failure named, not the generic text: the person must know that
                     // nothing was written, because provenance is never exported unsigned.
-                    case "signing":
+                    case "signing": {
                         getLogger("server").error({ err: e.error }, "could not sign a provenance export");
-                        return apiError(c, "internal_error", `Signing failed (${e.error.type}) — provenance is never exported unsigned.`);
+                        const remedy = e.error.type === "keypair_corrupt" ? ` ${damagedKeyMessage(e.error)}` : "";
+                        return apiError(c, "internal_error", `Signing failed (${e.error.type}) — provenance is never exported unsigned.${remedy}`);
+                    }
                     case "serialize":
                         return internalError(c, e.error, "build the provenance document");
                     case "write":
@@ -84,6 +87,7 @@ export function provenanceRoutes(): Hono<ServerEnv> {
     routes.get("/verify", async (c) => {
         const analysis = analysisOf(c);
         if (analysis.isErr()) return analysis.error;
+        await flushRecorder();
         // `null` is the miss of the analysis row, which the lookup above excludes, or a failed read of the
         // integrity columns, which `verifyAnalysisIntegrity` logs.
         const result = await verifyAnalysisIntegrity(analysis.value.id);

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Buffer } from "node:buffer";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUIDv7 } from "bun";
@@ -37,6 +37,7 @@ import { updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
 import { currentUserActor, initProvenanceRecording, flushProvenanceAsync, resetProvenanceRecorderForTests, resolveAnalysisForProv } from "../prov.ts";
 import { getAnalysisIntegrity } from "../../../db/primary_query.ts";
 import { resetSigningForTests, loadOrGenerateKeypair } from "../signing.ts";
+import { verifyAnalysisIntegrity } from "../verify.ts";
 import { present } from "../../../lib/present.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { countOccurrences, literalWithHoles, WORD, WORD_DASH } from "../../../test_support/text_shapes.ts";
@@ -755,6 +756,34 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
         rmSync(tmpDir, { recursive: true, force: true });
     });
 
+    test("a damaged key file writes nothing, and its repair in the same process saves the full history", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "prov-damaged-key-"));
+        const key = join(dir, "prov_key.json");
+        resetSigningForTests(key);
+        (await loadOrGenerateKeypair())._unsafeUnwrap();
+        const good = readFileSync(key, "utf8");
+        resetSigningForTests(key);
+        writeFileSync(key, good.slice(0, 100));
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+
+        Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
+        await flushProvenanceAsync();
+
+        expect(getAnalysisIntegrity("a1")._unsafeUnwrap()).toMatchObject({ provenance: null, chainHash: null, signature: null });
+        expect(readFileSync(key, "utf8")).toBe(good.slice(0, 100));
+
+        writeFileSync(key, good);
+        await flushProvenanceAsync();
+
+        expect(present(getAnalysisProvenance("a1")._unsafeUnwrap())).toContain("CreateAnalysis");
+        expect(await verifyAnalysisIntegrity("a1")).toEqual({ status: "valid" });
+        expect(readFileSync(key, "utf8")).toBe(good);
+
+        resetSigningForTests(null);
+        rmSync(dir, { recursive: true, force: true });
+    });
+
     test("async flush signs provenance and the signature verifies against the chain hash", async () => {
         const { mkdirSync, rmSync } = await import("node:fs");
         const { join } = await import("node:path");
@@ -943,7 +972,7 @@ describe("verifyProvenance end-to-end (bus → flush → verify)", () => {
 
         const integrity = getAnalysisIntegrity("a1")._unsafeUnwrap();
         const { loadPublicKey } = await import("../signing.ts");
-        const pubKey = await loadPublicKey();
+        const pubKey = (await loadPublicKey())._unsafeUnwrap();
         const result = await verifyProvenance(
             present(integrity).provenance,
             present(integrity).prevChainHash,

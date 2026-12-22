@@ -177,7 +177,7 @@ export type WorkspaceDisposalView = { kind: "archived"; path: string } | { kind:
  * - `none` — no export was asked for, or no workspace folder existed to hold one.
  * - `written` — the document and its attestation are in the kept folder.
  * - `written_unflushed` — written, but the recorder flush before it failed, thus the last activity can be missing.
- * - `failed` — nothing was written. The delete continued.
+ * - `failed` — nothing was written. The delete continued. A damaged signing key does not give it: the delete then refuses with 409 `conflict`.
  */
 export type DeleteExportOutcome = "none" | "written" | "written_unflushed" | "failed";
 

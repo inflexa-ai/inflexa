@@ -14,7 +14,7 @@ import type { VerifyResult } from "../../types/prov.ts";
 import { getAnalysisIntegrity } from "../../db/primary_query.ts";
 import { readFileResult } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
-import { loadOrGenerateKeypair, loadPublicKey } from "./signing.ts";
+import { damagedKeyMessage, loadOrGenerateKeypair, loadPublicKey } from "./signing.ts";
 import { fail } from "../../lib/cli.ts";
 import { verifyExportFile } from "./verify_file.ts";
 
@@ -42,7 +42,9 @@ export async function verifyAnalysisIntegrity(analysisId: string): Promise<Verif
     if (!integrity) return null;
 
     const publicKey = await loadPublicKey();
-    return verifyProvenance(integrity.provenance, integrity.prevChainHash, integrity.chainHash, integrity.signature, publicKey);
+    // Before the kernel sees the chain: a damaged key also stops the record, thus "empty" or "unsigned" would hide the cause.
+    if (publicKey.isErr()) return { status: "verify-error", detail: damagedKeyMessage(publicKey.error) };
+    return verifyProvenance(integrity.provenance, integrity.prevChainHash, integrity.chainHash, integrity.signature, publicKey.value);
 }
 
 /**
