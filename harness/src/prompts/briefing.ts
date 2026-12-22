@@ -515,28 +515,6 @@ export function renderTurnCap(maxRequests: number): string {
     return section("Turn budget", `One turn has ${maxRequests} model requests. At the cap, the loop ends the turn.`);
 }
 
-// ── (2b) Resources ────────────────────────────────────────────────────
-
-/**
- * The cpu and memory budget of the step, with the one rule that keeps a
- * parallel workload inside it. The mounted cpu files make `detectCores()` and
- * `os.cpu_count()` report the quota, thus the fork count is right by default.
- * The thread pools default to one thread (see `sandbox/thread-env.ts`), and
- * only the agent knows when a step is thread-parallel. Thus the briefing names
- * the budget and the rule with its number. The thread defaults and the way to
- * raise a pool are in the system prompt, because they are the same for each step.
- */
-export function renderResources(resources: ResourceSpec | undefined): string {
-    if (!resources) return "";
-    const cores = Math.max(1, Math.floor(resources.cpu));
-    const items = [
-        `CPU: ${resources.cpu} ${resources.cpu === 1 ? "core" : "cores"} (hard quota). Memory: ${resources.memoryGb} GB (hard limit — exceeding it kills the process).`,
-        `The one rule: workers × threads-per-worker must stay ≤ ${cores}. A mix is fine while the product holds.`,
-    ];
-    if (resources.gpu) items.push(`GPU: ${resources.gpu.count}.`);
-    return section("Resources (hard limits)", bullets(items));
-}
-
 // ── (3) Data orientation ──────────────────────────────────────────────
 
 /**

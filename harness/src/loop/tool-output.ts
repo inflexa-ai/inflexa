@@ -5,7 +5,6 @@
 
 import { createHash } from "node:crypto";
 
-import type { ToolResultPart } from "ai";
 import type { ResultAsync } from "neverthrow";
 
 import type { DomainError } from "../lib/result.js";
@@ -49,22 +48,6 @@ export function toolOutputRef(key: string): string {
     return `to_${createHash("sha256").update(key).digest("hex").slice(0, 20)}`;
 }
 
-/** The text that the model reads for a result, or `undefined` for a denial, which is never cut. */
-export function resultTextOf(output: ToolResultPart["output"]): string | undefined {
-    switch (output.type) {
-        case "json":
-        case "error-json":
-            return JSON.stringify(output.value);
-        case "text":
-        case "error-text":
-            return output.value;
-        case "content":
-            return output.value.map((part) => ("text" in part ? part.text : "")).join("");
-        case "execution-denied":
-            return undefined;
-    }
-}
-
 /** Move `index` by one unit toward `direction` when it falls between the two halves of a surrogate pair. */
 export function pairSafeIndex(text: string, index: number, direction: -1 | 1): number {
     if (index <= 0 || index >= text.length) return index;
@@ -94,21 +77,4 @@ export function excerptOf(text: string, kept: { readonly ref: string; readonly k
     }
     lines.push(text.slice(0, headEnd), `[... ${tailStart - headEnd} characters not shown ...]`, text.slice(tailStart));
     return lines.join("\n");
-}
-
-/** The result with `excerpt` in place of its text. A part of a JSON text is not valid JSON, thus a JSON result becomes text. */
-export function withExcerpt(part: ToolResultPart, excerpt: string): ToolResultPart {
-    const { output } = part;
-    switch (output.type) {
-        case "json":
-        case "text":
-            return { ...part, output: { type: "text", value: excerpt } };
-        case "error-json":
-        case "error-text":
-            return { ...part, output: { type: "error-text", value: excerpt } };
-        case "content":
-            return { ...part, output: { type: "content", value: [{ type: "text", text: excerpt }, ...output.value.filter((p) => !("text" in p))] } };
-        case "execution-denied":
-            return part;
-    }
 }

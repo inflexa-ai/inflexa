@@ -27,10 +27,6 @@
         "capturedAt": "2026-08-28",
         "ignorePaths": ["page_meta"]
     },
-    "molecule-detail-trastuzumab.json": {
-        "url": "https://www.ebi.ac.uk/chembl/api/data/molecule/CHEMBL1201585.json",
-        "capturedAt": "2026-08-28"
-    },
     "molecule-pref-name-isnull.json": {
         "url": "https://www.ebi.ac.uk/chembl/api/data/molecule.json",
         "params": {

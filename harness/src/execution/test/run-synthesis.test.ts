@@ -5,7 +5,7 @@
  *   1. The checks of a submitted synthesis — `checkSynthesis` gives back the semantic issues, and the method sources of
  *      the run decide each method reference. The PMID record of the lookups (`pmidsIn`).
  *   2. Disk + persistence helpers — `loadStepSummaries` reads from the on-disk layout, `persistSynthesis`
- *      writes the JSON, and `buildRunSynthesisPart` emits the chat data part shape.
+ *      writes the JSON, and `readRunSynthesis` gives the record as a chat data part.
  *
  * The `submit` and the `report` of the run agent, which run these checks, are in `agents/test/run-agent.test.ts`.
  */
@@ -18,7 +18,6 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import {
-    buildRunSynthesisPart,
     checkSynthesis,
     formatSynthesisEmbeddingText,
     loadStepSummaries,
@@ -28,7 +27,6 @@ import {
     readRunSynthesis,
     type FinishedWorkReader,
 } from "../run-synthesis.js";
-import { flattenDataPart } from "../../contracts/chat-frame.js";
 import { RunSynthesisPartSchema } from "../../contracts/schemas/chat-parts.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
@@ -264,20 +262,7 @@ describe("persistSynthesis", () => {
     });
 });
 
-describe("buildRunSynthesisPart + formatSynthesisEmbeddingText", () => {
-    it("emits a data-run-synthesis chat part with the synthesis fields", () => {
-        const synthesis: RunSynthesis = {
-            runId: RUN_ID,
-            findings: [],
-            limitations: [],
-        };
-        const part = buildRunSynthesisPart(RUN_ID, synthesis);
-        expect(part.type).toBe("data-run-synthesis");
-        const data = parseUnknownRecord(part.data);
-        expect(data?.id).toBe(`synthesis-${RUN_ID}`);
-        expect(data?.runId).toBe(RUN_ID);
-    });
-
+describe("formatSynthesisEmbeddingText", () => {
     it("formats the embedding text with the expected sections", () => {
         const text = formatSynthesisEmbeddingText({
             runId: RUN_ID,
@@ -339,14 +324,19 @@ describe("readRunSynthesis", () => {
         await writeFile(join(dir, "synthesis.json"), text, "utf8");
     }
 
-    it("gives the part that the synthesis sink writes for the same record, and the part passes RunSynthesisPartSchema", async () => {
+    it("gives the persisted record as a part that passes RunSynthesisPartSchema", async () => {
         await persistSynthesis({ workspaceRoot: root, runId: RUN_ID, synthesis });
 
         const part = (await readRunSynthesis({ ...readerOver(root), runId: RUN_ID }))._unsafeUnwrap();
 
         if (part === null) throw new Error("the synthesis record is on disk, so the read gives the part");
-        expect(flattenDataPart(buildRunSynthesisPart(RUN_ID, synthesis))).toEqual(part);
-        expect(part).toMatchObject({ type: "data-run-synthesis", id: `synthesis-${RUN_ID}` });
+        expect(part).toEqual({
+            type: "data-run-synthesis",
+            id: `synthesis-${RUN_ID}`,
+            runId: RUN_ID,
+            findings: synthesis.findings,
+            limitations: synthesis.limitations,
+        });
         expect(RunSynthesisPartSchema.safeParse(part).success).toBe(true);
         expect(part.findings[0]?.references).toEqual(presentAt(synthesis.findings, 0).references);
     });

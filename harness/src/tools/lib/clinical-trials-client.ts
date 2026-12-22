@@ -8,7 +8,6 @@
 
 import { z } from "zod";
 
-import { withHost } from "../../lib/host-concurrency.js";
 import { apiFetchValidated, describeApiError } from "./api-utils.js";
 import { CT_BASE, CT_HEADERS } from "./clinicaltrials-config.js";
 
@@ -301,62 +300,6 @@ export async function searchTrials(query: string, options: SearchOptions = {}): 
     const selected = phase ? studies.filter((study) => studyHasPhase(study, phase)) : studies;
     const trials = selected.slice(0, limit).map(mapClinicalTrialStudy);
     return { totalFound: res.value.totalCount ?? trials.length, trials };
-}
-
-/** Search trials whose intervention or condition mentions the gene/target. */
-export async function searchTrialsForTarget(symbol: string, options: SearchOptions = {}): Promise<{ totalFound: number; trials: ClinicalTrial[] }> {
-    return searchTrials(symbol, options);
-}
-
-/** Search terminated/withdrawn/suspended trials for a target — used for §2.5 failed trials. */
-export async function searchFailedTrials(symbol: string, limit = 50): Promise<{ trials: ClinicalTrial[] }> {
-    const [terminated, withdrawn, suspended] = await Promise.all([
-        searchTrials(symbol, { status: "TERMINATED", limit }),
-        searchTrials(symbol, { status: "WITHDRAWN", limit }),
-        searchTrials(symbol, { status: "SUSPENDED", limit }),
-    ]);
-    const seen = new Set<string>();
-    const trials: ClinicalTrial[] = [];
-    for (const t of [...terminated.trials, ...withdrawn.trials, ...suspended.trials]) {
-        if (t.nctId && !seen.has(t.nctId)) {
-            seen.add(t.nctId);
-            trials.push(t);
-        }
-    }
-    return { trials };
-}
-
-/**
- * Search terminated/withdrawn/suspended trials whose intervention list
- * contains any of the supplied drug names. Per-drug failures are isolated
- * (one drug returning nothing or throwing does not affect the others) and
- * results are deduplicated by NCT ID. Used to supplement the gene-symbol-
- * keyed failed-trials list with terminated trials of in-class drugs whose
- * sponsor code or brand name isn't surfaced by the gene-symbol query.
- */
-export async function searchFailedTrialsForDrugNames(drugNames: string[], options: { perDrugLimit?: number } = {}): Promise<{ trials: ClinicalTrial[] }> {
-    if (drugNames.length === 0) return { trials: [] };
-    const perDrugLimit = options.perDrugLimit ?? 25;
-    const perDrug = await Promise.all(
-        drugNames.map(async (name) => {
-            try {
-                const result = await withHost("ctgov", () => searchFailedTrials(name, perDrugLimit));
-                const needle = name.toLowerCase();
-                return result.trials.filter((t) => t.interventions.some((iv) => iv.toLowerCase().includes(needle)));
-            } catch {
-                return [];
-            }
-        }),
-    );
-    const seen = new Set<string>();
-    const trials: ClinicalTrial[] = [];
-    for (const t of perDrug.flat()) {
-        if (t.nctId && !seen.has(t.nctId)) {
-            seen.add(t.nctId);
-            trials.push(t);
-        }
-    }
-    return { trials };
 }
 
 /**

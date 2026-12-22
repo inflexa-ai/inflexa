@@ -44,7 +44,6 @@ export type Pathway = {
     source: PathwaySource;
     description?: string;
     genes?: string[];
-    entity_uniprots?: string[]; // Reactome only — UniProt accessions of physical entities in the pathway
     url?: string;
 };
 
@@ -71,13 +70,6 @@ const ReactomeEntrySchema = z.object({
     displayName: z.string().optional(),
     summation: z.array(z.object({ text: z.string().optional() })).optional(),
 });
-
-/** Participant list — `getPathwayMemberships` reads `refEntities` per participant. */
-export const ReactomeParticipantEntitiesSchema = z.array(
-    z.object({
-        refEntities: z.array(z.object({ schemaClass: z.string().optional(), identifier: z.string().optional() })).optional(),
-    }),
-);
 
 export type PathwaySearchOptions = {
     source?: "kegg" | "reactome" | "both";
@@ -111,81 +103,6 @@ export async function searchKegg(query: string, organism: string, maxResults: nu
         }
     }
     return pathways;
-}
-
-/**
- * Read the KEGG gene identifier of a symbol, for example `hsa:7157` for `TP53`.
- *
- * `find/{organism}/{symbol}` searches the gene names of one organism, and it
- * ranks a partial name match above an exact one. A query for `TP53` puts
- * `TP53BP2` first. Thus the caller matches the symbol against the alias list of
- * each row, and it never takes the first row.
- */
-export function selectKeggGeneId(rows: string[][], symbol: string): string | null {
-    const wanted = symbol.trim().toUpperCase();
-    for (const cols of rows) {
-        const id = (cols[0] ?? "").trim();
-        // Column two is `ALIAS1, ALIAS2; definition`.
-        const aliases = (cols[1] ?? "").split(";")[0] ?? "";
-        for (const alias of aliases.split(",")) {
-            if (alias.trim().toUpperCase() === wanted) return id;
-        }
-    }
-    return null;
-}
-
-/** The pathway identifiers of a `link/pathway/{geneId}` answer, without the `path:` prefix. */
-export function parseKeggPathwayLinks(rows: string[][]): string[] {
-    const ids: string[] = [];
-    for (const cols of rows) {
-        const id = (cols[1] ?? "").replace("path:", "").trim();
-        if (id) ids.push(id);
-    }
-    return ids;
-}
-
-/**
- * The pathways that hold one gene, from KEGG.
- *
- * `find/pathway/{query}` matches a pathway NAME only, thus a gene symbol gives
- * an empty body there. The membership path is a gene resolution, then
- * `link/pathway/{geneId}`, then one `list/pathway/{organism}` call for the
- * names. The one list call costs about 22 kB and names every pathway of the
- * organism, thus it replaces one `get/{id}` call for each membership.
- */
-export async function keggPathwaysForGene(geneSymbol: string, organism: string, maxResults: number): Promise<Pathway[]> {
-    const geneRes = await apiFetchText(`${KEGG_BASE}/find/${organism}/${encodeURIComponent(geneSymbol)}`);
-    if (geneRes.isErr()) return [];
-
-    const geneId = selectKeggGeneId(parseTSV(geneRes.value), geneSymbol);
-    if (!geneId) return [];
-
-    const linkRes = await apiFetchText(`${KEGG_BASE}/link/pathway/${encodeURIComponent(geneId)}`);
-    if (linkRes.isErr()) return [];
-
-    const pathwayIds = parseKeggPathwayLinks(parseTSV(linkRes.value)).slice(0, maxResults);
-    if (pathwayIds.length === 0) return [];
-
-    const names = await keggPathwayNames(organism);
-    return pathwayIds.map((id) => ({
-        id,
-        name: names.get(id) ?? id,
-        source: "kegg" as const,
-        url: `https://www.kegg.jp/pathway/${id}`,
-    }));
-}
-
-/** The pathway vocabulary of one organism, keyed by the pathway identifier. */
-async function keggPathwayNames(organism: string): Promise<Map<string, string>> {
-    const names = new Map<string, string>();
-    const res = await apiFetchText(`${KEGG_BASE}/list/pathway/${encodeURIComponent(organism)}`);
-    if (res.isErr()) return names;
-    for (const cols of parseTSV(res.value)) {
-        const id = (cols[0] ?? "").trim();
-        const name = (cols[1] ?? "").trim();
-        if (id && name) names.set(id, name);
-    }
-    return names;
 }
 
 export async function searchReactome(query: string, species: string, maxResults: number, includeGenes: boolean): Promise<Pathway[]> {
@@ -307,32 +224,4 @@ export async function getPathwayById(id: string): Promise<Pathway | null> {
     if (REACTOME_ID_RE.test(trimmed)) return getReactomePathway(trimmed);
     if (KEGG_ID_RE.test(trimmed)) return getKeggPathway(trimmed);
     return null;
-}
-
-/** Pathway memberships for a gene symbol — used directly by §3.7 collector. */
-export async function getPathwayMemberships(geneSymbol: string): Promise<Pathway[]> {
-    const [kegg, reactome] = await Promise.all([keggPathwaysForGene(geneSymbol, "hsa", 25), searchReactome(geneSymbol, "Homo sapiens", 25, false)]);
-    // For Reactome pathways, fetch participant UniProts (bounded to avoid rate limits).
-    await Promise.all(
-        reactome.slice(0, 50).map(async (pw) => {
-            try {
-                const partRes = await apiFetchValidated(`${REACTOME_BASE}/data/participants/${pw.id}`, ReactomeParticipantEntitiesSchema, {
-                    headers: { Accept: "application/json" },
-                });
-                if (partRes.isErr()) return;
-                const accs = new Set<string>();
-                for (const entity of partRes.value) {
-                    for (const ref of entity.refEntities ?? []) {
-                        if (ref.schemaClass === "ReferenceGeneProduct" && ref.identifier) {
-                            accs.add(ref.identifier);
-                        }
-                    }
-                }
-                pw.entity_uniprots = [...accs].sort();
-            } catch {
-                // Leave entity_uniprots undefined on fetch failure — graceful fallback in dedup
-            }
-        }),
-    );
-    return [...kegg, ...reactome];
 }

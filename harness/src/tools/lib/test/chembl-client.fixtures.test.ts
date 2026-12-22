@@ -7,7 +7,6 @@ import {
     DrugIndicationsResponseSchema,
     MechanismsResponseSchema,
     MoleculeSearchResponseSchema,
-    MoleculeStructuresResponseSchema,
     TargetSearchResponseSchema,
 } from "../chembl-client.js";
 
@@ -111,16 +110,6 @@ runFixtureSuite("chembl golden fixtures", [
             expect(indication?.molecule_chembl_id).toBe("CHEMBL1229517");
             // `max_phase_for_ind` is a decimal, thus the wire value is the string "4.0".
             expect(indication?.max_phase_for_ind).toBe(4);
-        },
-    }),
-    fixtureCase({
-        name: "MoleculeStructuresResponseSchema — an antibody with no structures",
-        provider: "chembl",
-        fixture: "molecule-detail-trastuzumab.json",
-        drift: "molecule-detail-trastuzumab.drift.json",
-        schema: MoleculeStructuresResponseSchema,
-        assertOutput: (response) => {
-            expect(response.molecule_structures).toBeNull();
         },
     }),
 ]);

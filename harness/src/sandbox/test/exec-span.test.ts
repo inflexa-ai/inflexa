@@ -8,21 +8,15 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { context, propagation, trace } from "@opentelemetry/api";
 import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
-import {
-    ATTR_ERROR_TYPE,
-    ATTR_INFLEXA_EXEC_ID,
-    ATTR_INFLEXA_SANDBOX_ID,
-    createHarnessSampler,
-    DbosSpanProcessor,
-    HarnessTracerProvider,
-} from "../../lib/otel-spans.js";
+import { ATTR_ERROR_TYPE, ATTR_INFLEXA_EXEC_ID, ATTR_INFLEXA_SANDBOX_ID, createHarnessSampler, DbosSpanProcessor } from "../../lib/otel-spans.js";
 import { createSandboxClient } from "../create-sandbox.js";
 
 let rig: DbosTestRig;
 let exporter: InMemorySpanExporter;
-let provider: HarnessTracerProvider;
+let provider: NodeTracerProvider;
 
 // The first database test of a run starts the Postgres container, which can take longer than the default hook limit.
 beforeAll(async () => {
@@ -36,7 +30,7 @@ afterAll(async () => {
 
 beforeEach(() => {
     exporter = new InMemorySpanExporter();
-    provider = new HarnessTracerProvider({ sampler: createHarnessSampler(), spanProcessors: [new DbosSpanProcessor(new SimpleSpanProcessor(exporter))] });
+    provider = new NodeTracerProvider({ sampler: createHarnessSampler(), spanProcessors: [new DbosSpanProcessor(new SimpleSpanProcessor(exporter))] });
     provider.register();
 });
 
