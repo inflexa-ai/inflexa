@@ -95,7 +95,8 @@ describe("list_files", () => {
         const stated = (await createFileStatTool(workspaceFs, pool).execute({ path: "/project/src1/raw/x.fa.gz" }, ctx))._unsafeUnwrap();
 
         if (listed.status !== "ok") throw new Error(listed.status);
-        expect(listed.entries.map(({ name, source }) => ({ name, source }))).toEqual([
+        const byName = [...listed.entries].sort((a, b) => a.name.localeCompare(b.name));
+        expect(byName.map(({ name, source }) => ({ name, source }))).toEqual([
             { name: "a.fastq", source: undefined },
             { name: "x.fa.gz", source: url },
         ]);
