@@ -16,6 +16,9 @@ export const START_REFUSED: DbError = { type: "mutation_failed", op: "runLaunche
 /** A commit whose answer did not arrive. The server can complete it. */
 export const COMMIT_UNANSWERED: DbError = { type: "connection_failed", op: "test.launchWith:commit", cause: new Error("the connection closed") };
 
+/** The `endDeadRun` of a launch whose plan has no dead run. */
+export const noDeadRun = (): Promise<boolean> => Promise.resolve(false);
+
 export type RecordingLauncher = { readonly runLauncher: RunLauncher; readonly launches: RecordedLaunch[] };
 
 /**

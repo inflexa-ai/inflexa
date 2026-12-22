@@ -14,6 +14,12 @@ The launch of a run MUST insert the run row, the row of its run agent, and the s
 - **GIVEN** a launch that fails after the insert of the row and before the commit
 - **THEN** no run row and no workflow exist, the authorization of the launch is revoked, and the plan is free
 
+#### Scenario: A host dies before the commit
+
+- **GIVEN** a host that gets SIGKILL in the transaction of a launch, after the insert of the row
+- **THEN** no run row and no workflow exist, and the plan is free
+- **AND** a second launch with the same run id starts one run
+
 #### Scenario: A host dies directly after the commit
 
 - **GIVEN** a host that gets SIGKILL directly after the commit of a launch
@@ -40,6 +46,16 @@ The transaction of a launch MUST lock the row of the plan before it reads the ne
 - **GIVEN** a launch whose caller saw no run of the plan
 - **WHEN** a different run of the plan starts and ends before the transaction of the launch commits
 - **THEN** the launch starts nothing, and its result names that run with `started: false`
+
+### Requirement: A dead run does not hold its plan
+
+When a launch finds an active run of its plan, it MUST make sure that the workflow of that run is active. When the workflow ended, the launch MUST end that run (see the `run-cancellation` capability), and then it MUST start its own run. When that end fails, the launch MUST give the active run with `started: false`.
+
+#### Scenario: DBOS gave up the active run of a plan
+
+- **GIVEN** a plan whose active run has the workflow status `MAX_RECOVERY_ATTEMPTS_EXCEEDED`
+- **WHEN** a person launches the plan
+- **THEN** the dead run is `failed`, and the result names a new run with `started: true`
 
 ### Requirement: A lost answer of a commit does not stop a run
 

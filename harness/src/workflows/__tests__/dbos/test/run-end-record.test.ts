@@ -15,7 +15,7 @@ import { okAsync } from "neverthrow";
 
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
 import { silentLogger } from "../../../../__tests__/setup/logger.js";
-import type { AgentSession } from "../../../../auth/types.js";
+import type { AgentSession, RunSession } from "../../../../auth/types.js";
 import type { RunCharge } from "../../../../billing/run-charge.js";
 import { dbosClientFor } from "../../../../execution/dbos-workflow-purger.js";
 import type { RunAuthorizer } from "../../../../execution/run-authorizer.js";
@@ -39,7 +39,7 @@ const session: AgentSession = {
 const RECORDED: RecordedRunEnd = { status: "failed", error: "synthesis failed", closed: true, revoked: false };
 
 const recordsRunEnd = DBOS.registerWorkflow(
-    async (): Promise<void> => {
+    async (_input?: { readonly runSession: RunSession }): Promise<void> => {
         await DBOS.runStep(() => Promise.resolve(undefined), { name: "run-end-record.work" });
         await DBOS.setEvent(RUN_END_EVENT_KEY, RECORDED);
     },
@@ -129,6 +129,28 @@ describe("the recorded run end across the engine", () => {
         expect(result.converged).toEqual({ steps: true, charge: true, mandate: false });
         expect(closes).toEqual([]);
         expect(revokes).toEqual([]);
+    });
+
+    it("the end of a dead run takes the recorded end, and closes and revokes nothing again", async () => {
+        const runId = rig.nextWorkflowId("run-dead-");
+        (await insertRun(rig.pool, { runId, analysisId: "analysis-1", workflowName: "executeAnalysis", mandateId: "jti-3" }))._unsafeUnwrap();
+        const runSession: RunSession = { ...session, scope: { kind: "analysis", analysisId: "analysis-1", projectId: "p1" }, runFrame: { runId } };
+        await (await DBOS.startWorkflow(recordsRunEnd, { workflowID: runId })({ runSession })).getResult();
+        const [closes, revokes]: [string[], string[]] = [[], []];
+
+        expect(await productionCanceler(closes, revokes).endDeadRun(runId)).toBe(true);
+
+        expect((await queryRun(rig.pool, runId))._unsafeUnwrap()).toMatchObject({ status: "failed", error: "synthesis failed" });
+        expect([closes, revokes]).toEqual([[], []]);
+    });
+
+    it("a run with no workflow in the engine stays, because no session of the run is known", async () => {
+        const runId = rig.nextWorkflowId("run-unknown-");
+        (await insertRun(rig.pool, { runId, analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
+
+        expect(await productionCanceler([], []).endDeadRun(runId)).toBe(false);
+
+        expect((await queryRun(rig.pool, runId))._unsafeUnwrap()?.status).toBe("running");
     });
 
     it("the read for a workflow with no such event gives null at once, and the canceler then owns the run end", async () => {

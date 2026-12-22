@@ -43,7 +43,6 @@ export { readThreadMandate, setThreadMandate, type ThreadMandate } from "./threa
 export {
     insertRun,
     updateRunStatus,
-    markRunCanceledIfActive,
     promoteFailedToPartial,
     setRunSynthesisOutcome,
     queryRun,
@@ -61,6 +60,7 @@ export type { InsertRunInput, RunPage } from "./runs.js";
 export {
     insertStepExecution,
     seedStepExecutions,
+    cancelRunningStepExecutions,
     sweepPendingStepExecutions,
     updateStepExecution,
     queryStepsByRun,

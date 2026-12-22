@@ -15,6 +15,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { recoverAtCrashPoint } from "../../../../__tests__/setup/dbos-crash.js";
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
+import { noDeadRun } from "../../../../__tests__/setup/run-launcher.js";
 import { createLocalRunAuthorizer } from "../../../../auth/local-run-authorizer.js";
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
 import { plannerCatalogOf } from "../../../../agents/sandbox-catalog.js";
@@ -124,6 +125,7 @@ beforeAll(async () => {
             executeAnalysisWorkflow: runWorkflow,
             runAuthorizer: createLocalRunAuthorizer(),
             runLauncher: createDbosRunLauncher({ pool: rig.pool }),
+            endDeadRun: noDeadRun,
         },
         plannerCatalogOf(await resolveCatalog(services.catalogs.for({ kind: "analysis", analysisId: "analysis-1" }, testCatalogSession()))),
     );

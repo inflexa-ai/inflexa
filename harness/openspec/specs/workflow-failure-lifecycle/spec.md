@@ -76,10 +76,9 @@ columns SHALL be left NULL (unknown).
 ### Requirement: collectAndComplete is the single finalisation hook
 
 Within the `executeAnalysis` body, `collectAndComplete` MUST be the only block
-that writes the terminal run-level state. Two writers act outside a workflow
-body: the authorization refusal of `execute_analysis`, where no workflow starts
-(see "The run row exists before the body of the workflow runs"), and the run canceler
-after an engine cancel of the parent (see the `run-cancellation` capability).
+that writes the terminal run-level state. One writer acts outside a workflow
+body: the run canceler, after an engine cancel of the parent or for a run whose
+workflow is dead (see the `run-cancellation` capability).
 An engine cancel of the parent stops its body, thus `collectAndComplete` does
 not run on that path. `collectAndComplete` MUST run on each terminal path of
 the body:
@@ -90,6 +89,7 @@ the body:
 - a canceled step, while the parent itself continues
 - synthesis failure
 - a refused charge open (see "The run opens its charge through a gate before a step starts")
+- an error that the body throws at any other point, for example a workspace root that does not resolve (see "A body that throws ends its run")
 
 Within it, the status write, the charge close, and the run-authorization revoke
 MUST each run inside a named `DBOS.runStep`. When the status write changes the
@@ -152,6 +152,30 @@ non-rolling-back rule.
 - **GIVEN** a run whose step waits in `paused`, with unstarted steps seeded `pending`
 - **WHEN** the pause lasts
 - **THEN** `collectAndComplete` does not run, and the `pending` rows are left untouched for the resumed run
+
+### Requirement: A body that throws ends its run
+
+When the body throws an error that is not an engine cancel, the run MUST end through `collectAndComplete`, and then the body MUST throw the error again, thus the workflow record is `ERROR`. The run row MUST NOT stay `running` behind the ended workflow. A run with no completed step MUST be `failed`. A run with a completed step MUST keep the status of its steps, thus a retry of a `partial` run keeps that work. The subscribed threads MUST get `run.failed`. The error of the row MUST be a fixed text, and the log MUST hold the cause, because the cause can name an internal path.
+
+Before `collectAndComplete`, the body MUST stop the steps that still run: it cancels their workflows, deletes their pauses, aborts their open asks, and settles their rows as `canceled`. It MUST also cancel the active turn of the run agent and free its thread.
+
+#### Scenario: The workspace root does not resolve
+
+- **GIVEN** a run whose workspace root does not resolve
+- **WHEN** its body runs
+- **THEN** the run row is `failed`, the charge is closed with `{ kind: "error" }`, and the run authorization is revoked
+- **AND** the next launch of the plan starts a run
+
+#### Scenario: The body throws after a step completed
+
+- **GIVEN** a run with a completed step and a step that did not start
+- **WHEN** the body throws
+- **THEN** the run row is `partial`, and the threads that follow the run get `run.failed`
+
+#### Scenario: The dispatch of a step throws while a different step runs
+
+- **WHEN** the body throws while the workflow of a step runs
+- **THEN** that workflow is canceled, no step row of the run stays `running`, and the run row is `failed`
 
 ### Requirement: The body owns the end of the run unless the canceler wins the row
 

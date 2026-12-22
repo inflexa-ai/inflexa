@@ -225,6 +225,7 @@ describe("describeCall — conversation roster", () => {
                 executeAnalysisWorkflow: () => refuse("executeAnalysisWorkflow"),
                 runAuthorizer: createLocalRunAuthorizer(),
                 runLauncher: notDrivenLauncher,
+                endDeadRun: () => refuse("endDeadRun"),
             },
             [{ id: "analyst", description: "Each analysis of data.", liveSources: [] }],
         );

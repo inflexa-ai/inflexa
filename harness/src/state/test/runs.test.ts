@@ -9,7 +9,6 @@ import { insertPlan } from "../plans.js";
 import {
     countRunsByAnalysis,
     insertRun,
-    markRunCanceledIfActive,
     queryActiveRun,
     queryActiveRunsByAnalysis,
     queryNewestPlanRun,
@@ -240,61 +239,6 @@ describe("runs: active-run query", () => {
     });
 });
 
-describe("runs: markRunCanceledIfActive", () => {
-    let pool: Pool;
-    let drop: () => Promise<void>;
-
-    beforeAll(async () => {
-        const ctx = await withSchema("runs_mark_canceled_if_active");
-        pool = ctx.pool;
-        drop = ctx.drop;
-    });
-
-    afterAll(async () => {
-        await drop();
-    });
-
-    it("transitions a running run to canceled, stamping completed_at and the reason", async () => {
-        (await insertRun(pool, { runId: "run-active", analysisId: "a-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
-
-        const transitioned = (await markRunCanceledIfActive(pool, "run-active", "external_cancel"))._unsafeUnwrap();
-        expect(transitioned).toBe(true);
-
-        const row = (await queryRun(pool, "run-active"))._unsafeUnwrap();
-        expect(row?.status).toBe("canceled");
-        expect(row?.error).toBe("external_cancel");
-        expect(row?.completedAt).not.toBeNull();
-    });
-
-    it("refuses a failed run and reports no transition", async () => {
-        (await insertRun(pool, { runId: "run-failed", analysisId: "a-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
-        (await updateRunStatus(pool, "run-failed", "failed", "budget_exceeded"))._unsafeUnwrap();
-
-        expect((await markRunCanceledIfActive(pool, "run-failed", "external_cancel"))._unsafeUnwrap()).toBe(false);
-        const row = (await queryRun(pool, "run-failed"))._unsafeUnwrap();
-        expect(row?.status).toBe("failed");
-        expect(row?.error).toBe("budget_exceeded");
-    });
-
-    it("refuses to clobber a completed run and reports no transition", async () => {
-        (await insertRun(pool, { runId: "run-done", analysisId: "a-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
-        (await updateRunStatus(pool, "run-done", "completed"))._unsafeUnwrap();
-        const before = (await queryRun(pool, "run-done"))._unsafeUnwrap();
-
-        const transitioned = (await markRunCanceledIfActive(pool, "run-done", "external_cancel"))._unsafeUnwrap();
-        expect(transitioned).toBe(false);
-
-        const after = (await queryRun(pool, "run-done"))._unsafeUnwrap();
-        expect(after?.status).toBe("completed");
-        expect(after?.completedAt).toBe(before?.completedAt ?? null);
-        expect(after?.error).toBeNull();
-    });
-
-    it("reports no transition for a run that does not exist", async () => {
-        expect((await markRunCanceledIfActive(pool, "run-nowhere", "external_cancel"))._unsafeUnwrap()).toBe(false);
-    });
-});
-
 describe("runs: updateRunStatus", () => {
     let pool: Pool;
     let drop: () => Promise<void>;
@@ -323,7 +267,7 @@ describe("runs: updateRunStatus", () => {
 
     it("keeps a canceled run canceled when a later write lands", async () => {
         (await insertRun(pool, { runId: "run-canceled", analysisId: "a-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
-        expect((await markRunCanceledIfActive(pool, "run-canceled", "external_cancel"))._unsafeUnwrap()).toBe(true);
+        expect((await updateRunStatus(pool, "run-canceled", "canceled", "external_cancel"))._unsafeUnwrap()).toBe(true);
         const before = (await queryRun(pool, "run-canceled"))._unsafeUnwrap();
 
         const changed = (await updateRunStatus(pool, "run-canceled", "completed"))._unsafeUnwrap();

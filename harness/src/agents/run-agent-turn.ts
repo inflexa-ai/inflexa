@@ -18,7 +18,6 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { closeDurableStream } from "@dbos-inc/vercel-ai";
 import { z } from "zod";
 
-import { ScopeSchema } from "../auth/scope.js";
 import { forSubAgent, type AgentSession, type RunSession } from "../auth/types.js";
 import { runOutside } from "../background/promote.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
@@ -42,7 +41,9 @@ import type { ToolOutputStore } from "../loop/tool-output.js";
 import type { LoopMessage } from "../loop/types.js";
 import { agentReportSummary } from "../inbox/agent-kinds.js";
 import { providerOfModel, type ChatProvider, type EmbeddingProvider } from "../providers/types.js";
+import { StoredRunSessionSchema } from "../execution/run-input.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
+import { ACTIVE_STATUSES } from "../runtime/mailbox.js";
 import { AnalysisStepSchema, RunnerBriefSchema } from "../schemas/workflow-state.js";
 import type { RunSynthesis } from "../schemas/run-synthesis.js";
 import { MAX_PROJECTED_INDEX_ROOTS } from "../app/data-profile-orientation.js";
@@ -124,8 +125,6 @@ export type RunAgentDeps = RunAgentToolDeps & {
     ) => LoopOptions["pause"];
 };
 
-const RunFrameHolderSchema = z.looseObject({ scope: ScopeSchema, runFrame: z.looseObject({ runId: z.string() }) });
-
 /** The part of the input of the run workflow that the run agent reads. */
 const RunInputSchema = z.looseObject({
     analysisId: z.string(),
@@ -138,8 +137,7 @@ const RunInputSchema = z.looseObject({
     runMode: z.enum(["plan", "adhoc"]).optional(),
     reusedStepRunById: z.record(z.string(), z.string()).optional(),
     setup: RunSetupSnapshotSchema,
-    // The run authorizer minted the session and DBOS serialized it, thus its shape holds. Its auth stays opaque.
-    runSession: z.custom<RunSession>((value) => RunFrameHolderSchema.safeParse(value).success),
+    runSession: StoredRunSessionSchema,
 });
 
 const StoredInputSchema = z.tuple([RunInputSchema]);
@@ -261,6 +259,14 @@ function outcomeOfSteps(
     return blocker === null ? null : { kind: "report", reason: blocker.reason };
 }
 
+/** Cancel each step of a run that did not end. The steps are the children of the workflow of the run. */
+export async function cancelStepsOf(runId: string): Promise<void> {
+    const steps = await runOutside(() => DBOS.listWorkflows({ parentWorkflowID: runId, status: ACTIVE_STATUSES, loadInput: false, loadOutput: false }));
+    if (steps.length === 0) return;
+    const ids = steps.map((step) => step.workflowID);
+    await runOutside(() => DBOS.cancelWorkflows(ids, { cancelChildren: true }));
+}
+
 /**
  * End a run whose run agent failed: mark the outcome `failed`, cancel the steps that run, end each open ask of a step
  * with an error, and send the outcome. The mark comes first: the run reads it at the end of the steps, and a canceled
@@ -272,10 +278,7 @@ async function failRun(deps: RunAgentDeps, instance: AgentInstance, runId: strin
         async () => {
             await markOutcome(deps, instance.threadId, "failed");
             try {
-                const steps = await runOutside(() =>
-                    DBOS.listWorkflows({ workflow_id_prefix: `${runId}-`, status: "PENDING", loadInput: false, loadOutput: false }),
-                );
-                await Promise.all(steps.map((step) => runOutside(() => DBOS.cancelWorkflow(step.workflowID, { cancelChildren: true })).catch(() => undefined)));
+                await cancelStepsOf(runId);
                 const { rows } = await deps.pool.query<{ thread_id: string; pending_ask_id: string }>(
                     "SELECT thread_id, pending_ask_id FROM cortex_analysis_threads WHERE parent_thread_id = $1 AND pending_ask_id IS NOT NULL",
                     [instance.threadId],

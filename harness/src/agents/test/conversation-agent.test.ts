@@ -88,6 +88,7 @@ function makeAgentDeps(
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
         runAuthorizer: createLocalRunAuthorizer(),
         runLauncher: refuseRunLauncher,
+        endDeadRun: () => Promise.reject(new Error("no run is dead in this test")),
         runModels: TEST_RUN_MODELS,
         services: testCatalogServices(catalog, { citationResolver: unusedCitationResolver, toolOutputStore, webSearch }),
         hostTools: hostTools === undefined ? undefined : () => hostTools,
