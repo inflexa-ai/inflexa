@@ -23,15 +23,15 @@
 
 ## 5. The profile
 
-- [ ] 5.1 Add `refreshIndexRootFacts`, and the mark of an undescribed group in the record and in each reader.
-- [ ] 5.2 Remove the undescribed groups from the recipe before the absorb of a profile.
+- [x] 5.1 Add `refreshIndexRootFacts`, and the mark of an undescribed group in the record and in each reader.
+- [x] 5.2 Remove the undescribed groups from the recipe before the absorb of a profile.
 
 ## 6. The prompts and the evals
 
-- [ ] 6.1 Run the baseline of the eval subset.
-- [ ] 6.2 Tell the agents where project files are, and that a download is a normal file. Change the skills and the documents that name the store.
-- [ ] 6.3 Change the eval cases and run the candidate. Compare the two reports.
+- [x] 6.1 Run the baseline of the eval subset.
+- [x] 6.2 Tell the agents where project files are, and that a download is a normal file. Change the skills and the documents that name the store.
+- [x] 6.3 Change the eval cases and run the candidate. Compare the two reports.
 
 ## 7. Verify
 
-- [ ] 7.1 Run the typecheck, the lint, and the tests of the changed packages.
+- [x] 7.1 Run the typecheck, the lint, and the tests of the changed packages.

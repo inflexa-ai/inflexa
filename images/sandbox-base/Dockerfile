@@ -438,11 +438,9 @@ COPY --from=node-builder /tmp/node.packages.json /opt/inflexa/node.packages.json
 COPY images/package-store/load-check.py /opt/inflexa/load-check.py
 RUN chmod -R a+rX /opt/inflexa
 
-# No library-specific reference path is baked in. The reference store is
-# optional, and the catalog owns its layout, versioned per dataset. A path
-# compiled into the image points at nothing, or it pins the image to one
-# catalog version. An agent calls `list-available-refs`, gets absolute paths
-# back, and passes them explicitly — the same contract that
+# No library-specific reference path is baked in. Reference data is a file of
+# the project, thus its path changes with the project. An agent finds the file
+# and passes its absolute path explicitly — the same contract that
 # Azimuth::LoadReference() already required. A library that insists on an env
 # var (CellTypist reads $CELLTYPIST_FOLDER) can get one per command, from the
 # agent that just learned the real path.

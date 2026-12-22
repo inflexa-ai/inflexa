@@ -76,22 +76,22 @@ General rule: if the experiment has repeated measures, use dream (R via rpy2) un
 modality-specific tool already handles random effects (e.g., MaAsLin2 for metagenomics).
 
 ### Gene Set / Pathway Enrichment
-- Over-representation analysis (ORA): **decoupler** with gene sets from the reference store or custom sets
+- Over-representation analysis (ORA): **decoupler** with gene sets from the reference data of the project or custom sets
 - Gene Set Enrichment Analysis (GSEA): **decoupler** (implements fast, run-based methods)
 - Pathway activity scoring: **decoupler** with a footprint-based pathway weight matrix (e.g. PROGENy)
-- Query the reference store for what gene set collections are actually installed rather than
+- Search the project for the gene set collections that are actually present rather than
   assuming a particular one. Collections are typically distributed as `.gmt`, which is
   **ragged** and must be parsed line-by-line — not with `pandas.read_csv`. Pathway weight
   matrices may be R `.rda` objects, which require rpy2 (or native R), not a pandas reader.
 
 ### Transcription Factor Activity Inference
 - **decoupler** with a curated TF-target regulon network as the prior
-- Query the reference store for the regulon networks that are installed and read the
-  entry's stated format and columns. A CSV regulon loads with pandas; an R `.rda` regulon
+- Search the project for the regulon networks that are present and read the
+  format and the columns of the file. A CSV regulon loads with pandas; an R `.rda` regulon
   must be loaded through rpy2. Rename the TF/target/effect columns to
   `source`/`target`/`weight` for decoupler, and apply any confidence filter the network
   documents before use.
-- If no regulon network is installed, report that TF-activity inference cannot be run
+- If no regulon network is present and you cannot download one, report that TF-activity inference cannot be run
   rather than substituting a hand-written gene list.
 
 ### Cell-Cell Communication (single-cell / spatial)

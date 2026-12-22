@@ -792,7 +792,8 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             "Download files of the internet into the project: files by URL, a GEO Series, a GitHub repository or one directory of it at one commit, " +
             "or a curated reference dataset by its name. " +
             "Each downloaded file is a normal file of the project under /project/, and each analysis of the project can read it. The result gives the paths. " +
-            "A source that the project has gives its existing paths, with no new transfer. " +
+            "The same URL, accession, or dataset name again gives the existing paths. The same data from another source transfers again, " +
+            "thus look in the data profile first. " +
             "A host that is not a known public database asks the user first, and each repository asks too. " +
             "A URL that the server does not have gives the files of its folder, thus the next call can name the right file. " +
             "A failed file is a normal result: report it, and continue with the data that you have.",

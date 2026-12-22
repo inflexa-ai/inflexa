@@ -56,23 +56,23 @@ When R produces objects (DESeqDataSet, phyloseq, SummarizedExperiment), extract 
 
 ## Regulons
 
-The TF activity methods use a TF-target regulon network from the reference store. No tool here discovers a regulon from the data alone. If the step asks for one, say so.
+The TF activity methods use a TF-target regulon network from the reference data of the project. No tool here discovers a regulon from the data alone. If the step asks for one, say so.
 
 See `references/general-principles.md` for complete details.
 
 ## Reference Data
 
-Gene sets, regulons, pathway weights, and annotation resources are provisioned
-as an optional reference store. **Never assume a particular dataset is present
-and never hardcode a path to one.** Query the available references for what you
-need, described by what the data *is* (e.g. "TF-target regulon network",
-"hallmark gene sets"), and read the returned entry's stated format and column
-layout before choosing a reader. Rules that hold regardless of which datasets
-are installed:
+Gene sets, regulons, pathway weights, and annotation resources are files of the
+project. **Never assume a particular dataset is present and never guess a path
+to one.** Search the project for what you need, described by what the data *is*
+(e.g. "TF-target regulon network", "hallmark gene sets"), and read the format
+and the column layout of the file before choosing a reader. Rules that hold
+regardless of which datasets are present:
 
-- The store is **read-only**, and the sandbox has **no network access** — a
-  missing dataset cannot be downloaded or installed at runtime.
-- If what you need is not there, report the gap and proceed with what is
+- The project files are **read-only**, and the sandbox has **no network
+  access** — a script cannot download a missing dataset. Download it before the
+  script runs, if you can.
+- If you cannot get what you need, report the gap and proceed with what is
   available. Do not invent a path, and do not silently fall back to a
   different organism's data.
 - Match the reader to the declared format, not to the file extension:

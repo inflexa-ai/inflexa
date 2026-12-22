@@ -79,11 +79,6 @@ echo "Validating farm $FARM_NAME of the store at $LIB_PATH in $MOUNT_IMAGE ..."
 # ABSENT (system Python resolves the store via sandbox-base's .pth file). A subset
 # of R subtrees present is harmless — nonexistent libpaths are ignored.
 #
-# A writable /mnt/refs stub stands in for the ref-store mount the runtime always
-# provides: some packages probe $CELLTYPIST_FOLDER=/mnt/refs/... at IMPORT
-# (celltypist mkdir(exist_ok=True)), so without the mountpoint import-all
-# false-fails on a ref-store dependency unrelated to store loadability.
-#
 # The /mnt/libs/farm/... paths below are CONTAINER-INTERNAL: they name where
 # the store lives inside the image, independent of any host INFLEXA_LIB_ROOT, so
 # they are hardcoded rather than sourced from a host variable.
@@ -116,7 +111,6 @@ docker run --rm --entrypoint "" \
   -v "$FARM_PATH:/mnt/libs/farm:ro" \
   -v "$SUITE_DIR:/opt/package-store-validate:ro" \
   -v "$VALIDATOR_DIR:/opt/lib-validator:ro" \
-  --tmpfs /mnt/refs \
   -e R_LIBS_SITE="/mnt/libs/farm/r/github:/mnt/libs/farm/r/bioconductor:/mnt/libs/farm/r/cran" \
   -e NODE_PATH="/opt/node/node_modules" \
   -e PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/conda/bin:/mnt/libs/farm/python/bin" \

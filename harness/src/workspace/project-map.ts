@@ -14,7 +14,7 @@ export function renderProjectMap(view: ProjectView): string {
     const lines = ["[Project Map]"];
     const { indexRoots } = view.project;
     if (indexRoots.length > 0) {
-        lines.push(`Project files, read-only, under ${PROJECT_ROOT}:`);
+        lines.push(`Project files, read-only, under ${PROJECT_ROOT}. The input files and the downloaded references are below the folder of each source:`);
         for (const indexRoot of indexRoots.slice(0, MAX_MOUNTED_INDEX_ROOTS))
             lines.push(`- ${PROJECT_ROOT}/${indexRoot.indexRootId} ${JSON.stringify(cleanDisplayName(indexRoot.name))}`);
         const unmounted = indexRoots.length - MAX_MOUNTED_INDEX_ROOTS;

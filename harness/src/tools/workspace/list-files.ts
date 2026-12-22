@@ -39,7 +39,7 @@ export function createListFilesTool(fs: WorkspaceFilesystem, pool: Querier, work
         description:
             "List the entries (files and directories, with file sizes) in a directory of the analysis's own workspace tree, " +
             "of the project files at '/project', or of another analysis that the project map names. It reads the directory directly and runs no sandbox " +
-            "command. It does not recurse. Its scope is those roots and nothing else: it never reaches another directory, including the host process's " +
+            "command. It does not recurse: a listing of '/project' gives the folder of each source and no file, and the data profile names the files below. Its scope is those roots and nothing else: it never reaches another directory, including the host process's " +
             "current working directory. Missing and out-of-scope paths return a data variant, not an error. A listing of another analysis carries " +
             "`fromAnalysis`, and a file that a download gave carries its `source`. A relative path resolves against your working directory; a file that you did not make in this step has an absolute '/<analysisId>/...' path.",
         inputSchema: ListFilesInputSchema,

@@ -37,10 +37,10 @@ import type { ToolchainSource } from "../sandbox/types.js";
 export const sandboxOrientCorePrompt = `# Sandbox Environment
 
 Your commands run in a sandbox with no network: each download, API call, and
-package install fails, and no retry succeeds. Packages and reference
-data are on read-only mounts that the host fills. The packages were staged
-**before** this container started, and that is the whole of what exists. A lookup of an outside source
-runs on the host, in \`run_script\`.
+package install fails, and no retry succeeds. Packages are on a read-only mount
+that the host fills. They were staged **before** this container started, and
+that is the whole of what exists. A lookup of an outside source runs on the
+host, in \`run_script\`.
 
 \`samtools\`, \`bcftools\`, \`tabix\`, \`bedtools\`, and \`vcftools\` are installed.
 `;
@@ -60,11 +60,11 @@ function replaceExactlyOnce(haystack: string, needle: string, replacement: strin
 
 const imageToolchainOrientCorePrompt = replaceExactlyOnce(
     sandboxOrientCorePrompt,
-    `Packages and reference
-data are on read-only mounts that the host fills. The packages were staged
-**before** this container started, and that is the whole of what exists.`,
-    `The packages of your farm and the reference
-data are on read-only mounts that the host fills.
+    `Packages are on a read-only mount
+that the host fills. They were staged **before** this container started, and
+that is the whole of what exists.`,
+    `The packages of your farm are on a read-only mount
+that the host fills.
 An acquisition of a new package is a host action, done outside this sandbox.`,
 );
 
