@@ -361,34 +361,36 @@ export function holdsADriftedExponent(text: string): boolean {
 }
 
 /**
- * One scientific form inside a text: a coefficient with its sign, and an exponent. The coefficient stands
- * alone, thus a name such as `rs1e5` holds no scientific form.
+ * One scientific form inside a text: a coefficient of one digit before its point, as `toExponential` gives it, and an
+ * exponent. The coefficient stands alone, thus a name such as `rs1e5` holds no scientific form.
  */
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the coefficient and exponent captures with the boundary lookarounds keep a name such as `rs1e5` outside the match.
-const SCIENTIFIC_IN_TEXT = /(?<![\w.])([−-]?\d+(?:\.\d+)?)e([+-]?\d+)(?![\w.])/g;
+const SCIENTIFIC_IN_TEXT = /(?<![\w.])([−-]?\d(?:\.\d+)?)e([+-]?\d+)(?![\w.])/g;
 
-/** The superscript form of each decimal digit, in digit order. */
-const SUPERSCRIPT_DIGITS = ["⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"] as const;
-
-/** The superscript minus of a negative exponent. */
-const SUPERSCRIPT_MINUS = "⁻";
+/** The least exponent that a chart prints as a plain decimal, thus `0.0001` is the smallest one. */
+const PLAIN_CHART_EXPONENT = -4;
 
 /**
- * The text of a figure with each scientific form as a power of ten, for example `1.3 × 10⁻³` from `1.3e-3`.
+ * The text of a figure with each scientific form from 0.0001 up as a plain decimal, for example `0.0013` from
+ * `1.3e-3`. A smaller form keeps its exponent, for example `4.3e-5`.
  *
- * A publication figure prints the power of ten, and a table cell and a metric card keep the short form that
- * `formatNumberCell` gives. Thus the chart canvas and the export read this, and the page text does not. The
- * rewrite reads the shown text, thus each kind and each bound keeps its digits, and a text with no exponent
- * stays as it is.
+ * A figure prints at 7 pt, and the minus of a superscript exponent does not survive that size. Thus an exponent
+ * keeps its digits at the full text size. The rewrite reads the shown text, thus each kind and each bound keeps
+ * its digits.
  */
-export function typographicExponent(text: string): string {
-    return text.replace(SCIENTIFIC_IN_TEXT, (_form, coefficient: string, exponent: string) => {
+export function chartNumberText(text: string): string {
+    return text.replace(SCIENTIFIC_IN_TEXT, (form, coefficient: string, exponent: string) => {
         const power = Number(exponent);
-        const digits = Array.from(String(Math.abs(power)))
-            .map((digit) => SUPERSCRIPT_DIGITS[Number(digit)])
-            .join("");
-        return `${shownMinus(coefficient)} × 10${power < 0 ? SUPERSCRIPT_MINUS : ""}${digits}`;
+        if (power >= 0 || power < PLAIN_CHART_EXPONENT) return form;
+        const digits = shownMinus(coefficient);
+        const sign = digits.startsWith(TYPOGRAPHIC_MINUS) ? TYPOGRAPHIC_MINUS : "";
+        return `${sign}0.${"0".repeat(-power - 1)}${digits.slice(sign.length).replace(".", "")}`;
     });
+}
+
+/** The label of a guide line at a p-value, for example `p 0.05` or `p 5e-8`. */
+export function pGuideText(p: number): string {
+    return `p ${chartNumberText(formatTableCell(p, "scientific"))}`;
 }
 
 /**

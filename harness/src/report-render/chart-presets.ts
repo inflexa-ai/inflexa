@@ -21,7 +21,7 @@ import {
     type ChartEncoding,
     type ChartThresholds,
 } from "../contracts/report-blocks.js";
-import { formatTableCell, typographicExponent } from "./number-format.js";
+import { pGuideText } from "./number-format.js";
 
 /** The default p-value threshold of a volcano. The guide line sits at the transformed value of it. */
 export const VOLCANO_P_THRESHOLD = 0.05;
@@ -100,7 +100,7 @@ const VOLCANO_NULL = "Below a threshold";
  * The two effect guides sit at each side of zero, and the p guide sits at the transformed significance. The
  * expression of the guide is the expression of the `neg_log10` transform, thus the guide and the points
  * share one scale. The classification reads the same two numbers, thus the color split lands on the lines.
- * The label of the p guide prints the cut as a p-value column prints it, with the power of ten of a figure.
+ * The label of the p guide prints the cut as each number of a figure prints.
  */
 export function expandVolcano(x: ChartChannel, y: ChartChannel, encoding: ChartEncoding, thresholds: ChartThresholds | undefined): PresetExpansion {
     const pColumn = channelColumn(y);
@@ -119,7 +119,7 @@ export function expandVolcano(x: ChartChannel, y: ChartChannel, encoding: ChartE
                     kind: "reference-line",
                     axis: "y",
                     value: -Math.log10(significance),
-                    label: `p ${typographicExponent(formatTableCell(significance, "scientific"))}`,
+                    label: pGuideText(significance),
                 },
                 { kind: "reference-line", axis: "x", value: -effect },
                 { kind: "reference-line", axis: "x", value: effect },

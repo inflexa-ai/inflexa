@@ -7,7 +7,7 @@ import {
     selectColumnKind,
     selectNumberKind,
     smallestPositiveValue,
-    typographicExponent,
+    chartNumberText,
     type NumberKind,
 } from "../number-format.js";
 
@@ -479,26 +479,30 @@ describe("the table cell format", () => {
     });
 });
 
-describe("typographicExponent", () => {
-    it("prints the exponent of a scientific form as a power of ten with superscript digits", () => {
-        expect(typographicExponent("1.3e-3")).toBe("1.3 × 10⁻³");
-        expect(typographicExponent("4.3e-5")).toBe("4.3 × 10⁻⁵");
-        expect(typographicExponent("1e-10")).toBe("1 × 10⁻¹⁰");
-        expect(typographicExponent("1.5e21")).toBe("1.5 × 10²¹");
+describe("chartNumberText", () => {
+    it.each([
+        ["1.3e-3", "0.0013"],
+        ["3.6e-4", "0.00036"],
+        ["1e-4", "0.0001"],
+        ["9.9e-5", "9.9e-5"],
+        ["4.3e-5", "4.3e-5"],
+        ["5e-1", "0.5"],
+        ["1.5e21", "1.5e21"],
+        ["-1.2e-3", "−0.0012"],
+        ["3.6e-4 (1e-5–2.2e-3)", "0.00036 (1e-5–0.0022)"],
+    ])("prints %s as %s: a plain decimal from 0.0001 up, and the exponent under it", (text, expected) => {
+        expect(chartNumberText(text)).toBe(expected);
     });
 
     it("keeps the sign of the coefficient and the bound of a below-resolution form", () => {
-        expect(typographicExponent(formatNumberCell(-0.00012345, "compact-scientific").text)).toBe("−1.2 × 10⁻⁴");
-        expect(typographicExponent(formatNumberCell(0, "below-resolution", 0.00036).text)).toBe("<4 × 10⁻⁴");
+        expect(chartNumberText(formatNumberCell(-0.00012345, "compact-scientific").text)).toBe("−0.00012");
+        expect(chartNumberText(formatNumberCell(0, "below-resolution", 0.00036).text)).toBe("<0.0004");
+        expect(chartNumberText(formatNumberCell(0, "below-resolution", 0.000036).text)).toBe("<4e-5");
     });
 
     it("keeps each form that holds no exponent", () => {
-        for (const text of ["0.05", "≈0", "<0.02", "15,235", "−3.09", "rs1e5", "HALLMARK_E2F"]) {
-            expect(typographicExponent(text)).toBe(text);
+        for (const text of ["0.05", "≈0", "<0.02", "15,235", "−3.09", "rs1e5", "HALLMARK_E2F", "reported 12.3e-4"]) {
+            expect(chartNumberText(text)).toBe(text);
         }
-    });
-
-    it("prints each exponent of a text that holds some numbers", () => {
-        expect(typographicExponent("3.6e-4 (1e-5–2.2e-3)")).toBe("3.6 × 10⁻⁴ (1 × 10⁻⁵–2.2 × 10⁻³)");
     });
 });

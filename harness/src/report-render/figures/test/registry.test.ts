@@ -147,7 +147,7 @@ describe("the members that a module reads", () => {
         // The number helper formats each value in the kind of its locator column, thus a stored zero of a p
         // column prints the below-resolution form and never a bare zero.
         expect(context.statistics.map((entry) => [entry.label, entry.value, entry.text])).toEqual([
-            ["Log-rank p", 0.00123, "1.2 × 10⁻³"],
+            ["Log-rank p", 0.00123, "0.0012"],
             ["Log-rank p (stored zero)", 0, "≈0"],
             ["HR", "0.534", "0.534"],
         ]);

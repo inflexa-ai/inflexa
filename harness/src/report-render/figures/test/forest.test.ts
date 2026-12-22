@@ -107,7 +107,7 @@ describe("the forest figure", () => {
         expect(separated?.[7]).toBe(1);
         expect(items.filter((item) => item !== separated).every((item) => item[7] === 0)).toBe(true);
         // The text column prints the bound of the table.
-        expect(yAxis(option, 1).data).toContain("3.20 (1.2 × 10⁻¹⁵⁰–40.00)");
+        expect(yAxis(option, 1).data).toContain("3.20 (1.2e-150–40.00)");
     });
 
     it("holds 1 inside the log axis where every interval lies on one side of it", () => {
@@ -178,7 +178,7 @@ describe("the forest figure", () => {
             "hr",
             ["1.02 (1.00–1.03)", "0.53 (0.38–0.75)", "2.10 (1.44–3.05)", "1.02 (1.00–1.04)", "0.99 (0.98–1.00)"],
         ]);
-        expect([pValues.position, pValues.name, pValues.data]).toEqual(["right", "pvalue", ["0.121", "3.6 × 10⁻⁴", "1.1 × 10⁻⁴", "0.12", "0.165"]]);
+        expect([pValues.position, pValues.name, pValues.data]).toEqual(["right", "pvalue", ["0.121", "0.00036", "0.00011", "0.12", "0.165"]]);
     });
 
     it("formats the p channel as a p-value whatever its column name, and prints a stored zero as a bound", () => {
@@ -189,7 +189,7 @@ describe("the forest figure", () => {
         const [, , pValues] = yAxes(derive(forestBlock({ ...ENCODING, p: "wald" }), rows));
         if (pValues === undefined) throw new Error("the option holds no p axis");
         // The smallest positive value of the column bounds the stored zero.
-        expect(pValues.data).toEqual(["<2 × 10⁻⁴", "3.6 × 10⁻⁴", "1.1 × 10⁻⁴", "0.12", "0.165"]);
+        expect(pValues.data).toEqual(["<0.0002", "0.00036", "0.00011", "0.12", "0.165"]);
     });
 
     it("prints a row whose smallest value sits under 0.1 with two significant digits on that value", () => {
@@ -198,11 +198,11 @@ describe("the forest figure", () => {
         expect(estimates.data).toEqual(["0.052 (0.012–0.230)"]);
     });
 
-    it("prints a value under one thousandth as a power of ten, and the rest of its row at the decimals of the row", () => {
+    it("prints a value under one thousandth on its own, and the rest of its row at the decimals of the row", () => {
         // A separated covariate gives a Wald bound far under any fixed count of decimals.
         const [, estimates] = yAxes(derive(forestBlock(), [{ term: "a", hr: 3.2, lower: 1.2e-150, upper: 40, pvalue: 0.9 }]));
         if (estimates === undefined) throw new Error("the option holds no estimate axis");
-        expect(estimates.data).toEqual(["3.20 (1.2 × 10⁻¹⁵⁰–40.00)"]);
+        expect(estimates.data).toEqual(["3.20 (1.2e-150–40.00)"]);
     });
 
     it("prints a difference with the typographic minus, and joins a negative bound with the word to", () => {

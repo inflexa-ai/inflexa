@@ -16,7 +16,7 @@ import { channelColumn, channelOrder, channelTransform, type ChartBlock } from "
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import { INTERVAL_RENDERER } from "../chart-renderers.js";
 import { CHART_CONTROLS_BAND_PX, CHART_EXPORT_SIZES, CHART_INK, CHART_PAGE_TEXT_PX, GUIDE_LINE_COLOR, GUIDE_LINE_WIDTH_PX } from "../design.js";
-import { formatNumberCell, selectNumberKind, shownMinus, smallestPositiveValue, typographicExponent } from "../number-format.js";
+import { formatNumberCell, selectNumberKind, shownMinus, smallestPositiveValue, chartNumberText } from "../number-format.js";
 import type { RenderProblem } from "../types.js";
 import {
     categoryAxis,
@@ -87,7 +87,7 @@ const ESTIMATE_DECIMALS = 2;
 const ESTIMATE_DECIMAL_FLOOR = 0.1;
 
 /**
- * The magnitude under which a value of the estimate column prints as a power of ten, the same floor as the
+ * The magnitude under which a value of the estimate column prints in the scientific form, the same floor as the
  * compact-scientific form of a table cell. A separated covariate gives a bound such as `1.2e-150`, and no
  * fixed count of decimals holds it: `toFixed` refuses more than 100.
  */
@@ -312,14 +312,14 @@ function roundRatio(value: number): number {
 }
 
 /**
- * The shown text of one cell of the p column, as a power of ten, or the cell as it is where it is empty.
+ * The shown text of one cell of the p column, or the cell as it is where it is empty.
  *
  * The `p` channel names a p-value column whatever its name, thus the cell takes the kind of a p-value. A stored
  * zero prints the bound under the smallest positive p of the column, and never a bare zero.
  */
 function pText(cell: Cell | undefined, column: string, bound: number | undefined): string {
     if (cell === undefined || cell === "") return "";
-    return typographicExponent(formatNumberCell(cell, selectNumberKind(column, cell, "p-value"), bound).text);
+    return chartNumberText(formatNumberCell(cell, selectNumberKind(column, cell, "p-value"), bound).text);
 }
 
 /**
@@ -339,7 +339,7 @@ function estimateText(entry: ForestRow): string {
 /**
  * The decimals of one row: two where each value that is not zero sits at 0.1 or more, else the decimals that
  * give two significant digits to the smallest value. Thus the estimate and its bounds read at one precision.
- * A value under `ESTIMATE_SCIENTIFIC_FLOOR` prints as a power of ten, thus it sets no decimals.
+ * A value under `ESTIMATE_SCIENTIFIC_FLOOR` prints on its own, thus it sets no decimals.
  */
 function rowDecimals(values: readonly number[]): number {
     let least = Number.POSITIVE_INFINITY;
@@ -351,10 +351,10 @@ function rowDecimals(values: readonly number[]): number {
 
 /**
  * One value at a fixed count of decimals, with the typographic minus. A value that rounds to zero prints no
- * sign, and a value under `ESTIMATE_SCIENTIFIC_FLOOR` that is not zero prints as a power of ten.
+ * sign, and a value under `ESTIMATE_SCIENTIFIC_FLOOR` that is not zero prints as each small number of a figure.
  */
 function fixedText(value: number, decimals: number): string {
-    if (value !== 0 && Math.abs(value) < ESTIMATE_SCIENTIFIC_FLOOR) return typographicExponent(formatNumberCell(value, "scientific").text);
+    if (value !== 0 && Math.abs(value) < ESTIMATE_SCIENTIFIC_FLOOR) return chartNumberText(formatNumberCell(value, "scientific").text);
     const text = value.toFixed(decimals);
     return Number(text) === 0 ? text.replace("-", "") : shownMinus(text);
 }

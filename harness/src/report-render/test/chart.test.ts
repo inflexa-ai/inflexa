@@ -1202,7 +1202,7 @@ describe("the preset expansion", () => {
         expect(series.map((entry) => asObj(entry).name)).toEqual(["1", "2", "Chromosome names"]);
         expect(asArr(asObj(asObj(series[0]).markLine).data)).toEqual([
             // The genome-wide label sits under its line, clear of the lead names above it.
-            { yAxis: -Math.log10(MANHATTAN_P_THRESHOLD), label: { show: true, position: "insideEndTop", formatter: "p 5 × 10⁻⁸", color: CHART_INK } },
+            { yAxis: -Math.log10(MANHATTAN_P_THRESHOLD), label: { show: true, position: "insideEndTop", formatter: "p 5e-8", color: CHART_INK } },
             { yAxis: 5, label: { show: false } },
         ]);
     });
