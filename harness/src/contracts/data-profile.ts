@@ -202,6 +202,10 @@ export type DataProfileGroup = {
     completeness?: DataProfileCompanionCompleteness;
     /** True for the swept residue — files no operation claimed. Visible by construction. */
     unclassified?: boolean;
+    /** `false` for a group that no model described yet: it holds the facts of the scan only. Absent for each other group. */
+    described?: false;
+    /** The header of one file of a group with no description: its columns, and what else the host read. */
+    header?: { path: string; fields: Readonly<Record<string, string | number | boolean>> };
 };
 
 /** A measurement that was actually performed. Absent means unchecked, never "no overlap". */

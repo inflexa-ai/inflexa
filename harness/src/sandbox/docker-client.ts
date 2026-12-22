@@ -3,9 +3,8 @@
  *
  * Thin wrapper around `dockerode`. Storage is wired via `HostConfig.Binds`:
  * a flat read-only mount of the analysis tree at `/{resourceId}`, a nested
- * read-write mount of the step's artifact dir, the package store at
- * `/mnt/libs` with the resolved farm nested inside it, and the ref store at
- * `/mnt/refs` when its host path is configured. Container paths and
+ * read-write mount of the step's artifact dir, and the package store at
+ * `/mnt/libs` with the resolved farm nested inside it. Container paths and
  * lib-store env come from the shared mount plan (`mount-plan.ts`).
  *
  * ## The cpu files
@@ -35,7 +34,6 @@
 
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
-import { lstatSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -43,7 +41,6 @@ import Docker from "dockerode";
 import { ResultAsync, err, ok, type Result } from "neverthrow";
 
 import { scopeResource, type SpawnSession } from "../auth/types.js";
-import type { ResolveRefStores } from "../config/environment-stores.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { tailWritePrefix } from "../workspace/paths.js";
@@ -51,7 +48,7 @@ import { type SandboxError, trySandbox } from "./sandbox-error.js";
 import { readFarmLock, resolveFarmSource } from "./farm.js";
 import { EXEC_TOKEN_ENV, mintExecToken, withoutHarnessEnv } from "./identity.js";
 import { harnessLabels, MANAGED_BY_LABEL, MANAGED_BY_VALUE, mergeLabels, OWNER_WORKFLOW_KEY, SANDBOX_ID_LABEL } from "./labels.js";
-import { buildMountPlan, mountCoordsOf, refMountContainerPath, REFS_CONTAINER_PATH, sandboxWriteTail } from "./mount-plan.js";
+import { buildMountPlan, mountCoordsOf, sandboxWriteTail } from "./mount-plan.js";
 import { CPU_ONLINE_PATH, CPUINFO_PATH, cpuFiles, readHostCpuinfoOnce } from "./cpu-files.js";
 import { threadLimitEnv } from "./thread-env.js";
 import { workloadIdentityOf, type SandboxExecutor } from "./workload-identity.js";
@@ -164,15 +161,6 @@ export type DockerClientConfig = {
      */
     packageStore?: "required";
     /**
-     * Host ref store; bind-mounted read-only at `/mnt/refs`. Embedders pass the
-     * configured store location unconditionally — existence is (re-)checked at each
-     * sandbox creation, so a store installed mid-session is mounted into subsequent
-     * sandboxes without a runtime restart.
-     */
-    refStorePath?: string;
-    /** Per-session resolver for reference store mounts. Supersedes `refStorePath` when set. */
-    resolveRefStores?: ResolveRefStores;
-    /**
      * Force the container platform (e.g. `linux/amd64`). Set by hosts that mount
      * a lib store so the container's arch always matches the store's native
      * binaries; a local image built for a different arch then fails loudly at
@@ -207,30 +195,6 @@ export type DockerClientConfig = {
      */
     logger?: Logger;
 };
-
-/**
- * Whether `refStorePath` is, right now, a real directory fit to be a bind authority.
- * Deliberately shallow — it checks existence-as-a-directory only, never the store's
- * interior: the harness knows nothing of the ref store's layout, and dataset
- * completeness/receipts are the embedder's concern, so (unlike `libStoreUsable`, which
- * validates harness-known `current` layout) there is nothing here to validate beyond
- * "a directory is present."
- *
- * `lstatSync` (not `statSync`) does NOT follow symlinks, so a symlinked path is rejected
- * even when it resolves to a directory: the bind authority must itself be the store
- * directory, not an indirection that may later point elsewhere.
- *
- * Binding a missing source makes Docker auto-create a root-owned directory at the path —
- * the same hazard `libStoreUsable` documents — which would also brick the embedder's
- * later store install (its store tool cannot write into a root-owned dir).
- */
-function refStoreUsable(refStorePath: string): boolean {
-    try {
-        return lstatSync(refStorePath).isDirectory();
-    } catch {
-        return false;
-    }
-}
 
 /**
  * Write the cpu files of one sandbox into `dir` and return their binds.
@@ -454,41 +418,10 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                         });
                     }
 
-                    // Re-checked here too, so a ref store installed after boot is mounted into
-                    // the next sandbox. Unlike libs, a missing ref store is NOT warned: a missing
-                    // lib store is a degradation (it was configured and working, then broke),
-                    // whereas a missing ref store is the normal cold state — the user simply has
-                    // not installed reference data yet — and warning on every create would be
-                    // noise. A store that appears mid-session is picked up by the next create.
-                    const refBinds: string[] = [];
-                    const resolveRefStores = config.resolveRefStores;
-                    if (resolveRefStores !== undefined) {
-                        const resolvedRefs = await trySandbox(
-                            () => resolveRefStores(session),
-                            (status, cause) => ({
-                                type: "container_create_failed",
-                                op: "docker.resolveRefStores",
-                                sandboxId,
-                                status,
-                                cause,
-                            }),
-                        );
-                        if (resolvedRefs.isErr()) return err(resolvedRefs.error);
-                        const { writable, readOnly } = resolvedRefs.value;
-                        for (const mount of [...(writable !== undefined ? [writable] : []), ...readOnly]) {
-                            if (refStoreUsable(mount.hostPath)) {
-                                refBinds.push(`${mount.hostPath}:${refMountContainerPath(mount.mountName)}:ro`);
-                            }
-                        }
-                    } else if (config.refStorePath && refStoreUsable(config.refStorePath)) {
-                        refBinds.push(`${config.refStorePath}:${REFS_CONTAINER_PATH}:ro`);
-                    }
-
                     const plan = buildMountPlan(
                         coords,
                         {
                             libs: libsMounted,
-                            refs: refBinds.length > 0,
                             toolchainSource: config.toolchainSource,
                             cache: cacheBindable,
                         },
@@ -522,7 +455,6 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                         ...(libsMounted && config.libStorePath ? [`${config.libStorePath}:${String(plan.libsPath)}:ro`] : []),
                         ...(libsMounted && farm && plan.farmPath ? [`${farm.farmPath}:${plan.farmPath}:ro`] : []),
                         ...(libsMounted && cacheBindable && farm?.cachePath && plan.cachePath ? [`${farm.cachePath}:${plan.cachePath}:rw`] : []),
-                        ...refBinds,
                         `${tailWritePrefix({ workspaceRoot: hostTreePath, tail: plan.recordTail })}:${plan.recordsPath}:rw`,
                         ...cpuBinds,
                         ...plan.indexRootMounts.map((indexRoot) => `${indexRoot.hostPath}:${indexRoot.containerPath}:ro`),

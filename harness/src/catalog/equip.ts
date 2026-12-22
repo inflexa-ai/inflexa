@@ -3,13 +3,14 @@
  * of its skills, and the tools of its MCP servers.
  */
 
-import { buildConnectorTools, type ConnectorBase } from "../connectors/build.js";
+import { buildConnectorTools, connectorCredential, type ConnectorBase } from "../connectors/build.js";
 import type { SignInNeed } from "./sign-in.js";
 import { KNOWLEDGE_CONNECTOR_ID } from "../connectors/registry.js";
 import type { Tool } from "../tools/define-tool.js";
+import type { CredentialRead } from "../tools/lib/credential.js";
 import { skillIndex } from "../tools/sandbox/skills.js";
-import { agentOfRole, builtinOfRole, canAnswerApproval, resolveCatalog, type ResolveOptions, type ResolvedAgent, type ResolvedCatalog } from "./resolve.js";
-import type { AgentAttachments, AgentCatalog, AgentRole, AgentCatalogs, CatalogOwner, CatalogSession, SingleAgentRole, SkillStore } from "./types.js";
+import { agentOfRole, builtinOfRole, resolveCatalog, type ResolveOptions, type ResolvedAgent, type ResolvedCatalog } from "./resolve.js";
+import type { AgentAttachments, AgentCatalog, AgentCatalogs, CatalogOwner, CatalogSession, SingleAgentRole, SkillStore } from "./types.js";
 
 /** The MCP tools of an agent: each is a direct tool, and the tools of a scriptable server are also script tools. */
 export type McpAgentTools = {
@@ -81,6 +82,8 @@ export function resolveOwned(owned: OwnedCatalog): Promise<ResolvedCatalog> {
 export type AgentEquipment = {
     readonly connectorIds: readonly string[];
     readonly connectorTools: readonly Tool[];
+    /** The `github` credential of the owner at the call. The `download` tool copies a repository with it. */
+    readonly githubToken: CredentialRead;
     readonly skills: readonly string[];
     readonly skillIndex: string | undefined;
     readonly skillStore: SkillStore;
@@ -97,9 +100,8 @@ export async function equipAttachments(
     owned: OwnedCatalog,
     resolved: ResolvedCatalog,
     attachments: AgentAttachments,
-    role: AgentRole,
 ): Promise<AgentEquipment> {
-    const connectorTools = buildConnectorTools(owned.catalog, resolved, attachments.connectors, services.connectorBase, canAnswerApproval(role));
+    const connectorTools = buildConnectorTools(owned.catalog, resolved, attachments.connectors, services.connectorBase);
     const [listed, mcp] = await Promise.all([
         owned.catalog.skills.list(),
         attachments.mcp.length === 0 ? Promise.resolve(NO_MCP_TOOLS) : services.mcp.toolsFor(attachments.mcp, resolved, owned.owner),
@@ -107,6 +109,7 @@ export async function equipAttachments(
     return {
         connectorIds: attachments.connectors,
         connectorTools,
+        githubToken: () => connectorCredential(owned.catalog, resolved, "github", "github"),
         skills: attachments.skills,
         skillIndex: skillIndex(listed, attachments.skills),
         skillStore: owned.catalog.skills,
@@ -116,7 +119,7 @@ export async function equipAttachments(
 }
 
 export function equipAgent(services: CatalogServices, owned: OwnedCatalog, resolved: ResolvedCatalog, agent: ResolvedAgent): Promise<AgentEquipment> {
-    return equipAttachments(services, owned, resolved, agent.attachments, agent.role);
+    return equipAttachments(services, owned, resolved, agent.attachments);
 }
 
 /** The active agent of a role, with its prompt body and its equipment. */

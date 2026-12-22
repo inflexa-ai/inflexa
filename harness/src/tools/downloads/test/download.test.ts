@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 
 import { errAsync, okAsync, type Result } from "neverthrow";
@@ -19,7 +20,7 @@ import { clearIndexRootFileHashes, writeIndexRootFiles } from "../../../state/in
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { AskRequest } from "../../approval/contract.js";
 import type { Tool, ToolContext, ToolError } from "../../define-tool.js";
-import { createDownloadTool, type DownloadedItem, type DownloadOutput, type DownloadToolDeps } from "../download.js";
+import { createDownloadTool, publishFile, type DownloadedItem, type DownloadOutput, type DownloadToolDeps, type PublishFile } from "../download.js";
 
 type Route = (req: IncomingMessage, res: ServerResponse) => void;
 type Source = Parameters<ReturnType<typeof createDownloadTool>["execute"]>[0]["source"];
@@ -45,8 +46,8 @@ beforeAll(async () => {
         const key = `${String(req.headers["x-host"])}${req.url ?? ""}`;
         requests.push({ key, range: req.headers.range, authorization: req.headers.authorization });
         const route = routes.get(key);
-        if (route === undefined) res.writeHead(404).end();
-        else route(req, res);
+        if (typeof route === "function") route(req, res);
+        else res.writeHead(404).end();
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
@@ -101,7 +102,7 @@ function sha256(body: Buffer | string): string {
 function portWith(over: Partial<ProjectDownloads> = {}, limits: { maxFileBytes?: number; maxCallBytes?: number } = {}): ProjectDownloads {
     return {
         folderOf: () => okAsync({ hostPath: folder, ...limits }),
-        filesComplete: (_session, files) => {
+        filesComplete: (_session, _folder, files) => {
             completed.push(...files);
             const staged = files.map((file) => ({ path: `downloads/${file.path}`, versionTag: "v1", sizeBytes: file.sizeBytes, sha256: file.sha256 }));
             return writeIndexRootFiles(pool, ROOT, staged)
@@ -282,11 +283,44 @@ describe("the approval", () => {
         const tool = toolWith({ options: { port: portWith(), knownHosts: ["example.org"] } });
         expect((await run(urls("https://data.example.org/a.csv"), tool)).ask).toBeUndefined();
     });
+
+    test("a source that the project loses between the ask and the call is not transferred with no question", async () => {
+        serve("zenodo.org/a.csv", "a");
+        await run(urls("https://zenodo.org/a.csv"));
+        requests = [];
+        const tool = toolWith();
+        const { ctx } = contextOf();
+        expect(await tool.approval?.({ source: urls("https://zenodo.org/a.csv") }, ctx)).toBeUndefined();
+        await pool.query("DELETE FROM cortex_index_root_files");
+
+        const [item] = (await tool.execute({ source: urls("https://zenodo.org/a.csv") }, ctx))._unsafeUnwrap().downloads;
+
+        expect(item).toMatchObject({ status: "failed" });
+        expect(item?.error).toContain("needs the approval of the user");
+        expect(requests).toEqual([]);
+    });
 });
 
 describe("the transfer", () => {
     const url = "https://ftp.ensembl.org/big.bin";
     const body = Buffer.from("0123456789".repeat(1000));
+
+    /** Settles when the partial file has `bytes` bytes. A connection that closes before the client reads its body drops the bytes that the client did not read. */
+    async function partialHolds(bytes: number): Promise<void> {
+        const deadline = Date.now() + 2_000;
+        while (Date.now() < deadline) {
+            const partial = (await readdir(folder).catch((): string[] => [])).find((name) => name.startsWith(".download-"));
+            const size =
+                partial === undefined
+                    ? 0
+                    : await stat(join(folder, partial, "file")).then(
+                          (facts) => facts.size,
+                          () => 0,
+                      );
+            if (size === bytes) return;
+            await sleep(1);
+        }
+    }
 
     /** A server that closes the connection after half of the file, one time. */
     function serveBroken(validator: string, second: Route): void {
@@ -295,7 +329,8 @@ describe("the transfer", () => {
             if (!first) return second(req, res);
             first = false;
             res.writeHead(200, { "content-length": String(body.length), etag: validator });
-            res.write(body.subarray(0, 5000), () => res.destroy());
+            res.write(body.subarray(0, 5000));
+            void partialHolds(5000).then(() => res.destroy());
         });
     }
 
@@ -323,6 +358,85 @@ describe("the transfer", () => {
         await itemOf(urls(url));
         expect(requests[1]?.range).toBeUndefined();
         expect(completed[0]?.sha256).toBe(sha256(body));
+    });
+
+    test("a part that no request asked for is never the file", async () => {
+        routes.set("ftp.ensembl.org/big.bin", (_req, res) => {
+            res.writeHead(206, { "content-range": `bytes 0-99/${body.length}`, "content-length": "100" }).end(body.subarray(0, 100));
+        });
+        expect((await itemOf(urls(url))).status).toBe("failed");
+        expect(await tree()).toEqual([]);
+    });
+
+    test("a part of another version, or from another place, starts the file again", async () => {
+        for (const answer of [
+            { "content-range": `bytes 5000-9999/${body.length}`, etag: '"v2"' },
+            { "content-range": `bytes 4000-8999/${body.length}`, etag: '"v1"' },
+        ]) {
+            let tries = 0;
+            serveBroken('"v1"', (_req, res) => {
+                tries += 1;
+                if (tries === 1) return res.writeHead(206, { ...answer, "content-length": "5000" }).end(Buffer.alloc(5000));
+                return res.writeHead(200, { "content-length": String(body.length) }).end(body);
+            });
+            completed = [];
+            await pool.query("DELETE FROM cortex_index_root_files");
+            await rm(join(folder, "ftp.ensembl.org"), { recursive: true, force: true });
+            expect((await itemOf(urls(url))).status).toBe("downloaded");
+            expect(completed[0]?.sha256).toBe(sha256(body));
+        }
+    });
+
+    test("a redirect with a user name is refused", async () => {
+        routes.set("ftp.ensembl.org/big.bin", (_req, res) => res.writeHead(302, { location: "https://bob:pw@ftp.ebi.ac.uk/x" }).end());
+        const item = await itemOf(urls(url));
+        expect(item.status).toBe("failed");
+        expect(item.error).toContain("carries credentials");
+        expect(item.error).not.toContain("pw");
+    });
+
+    test("the credential of a signed URL is in no result, no record, and no event", async () => {
+        const signed = "https://zenodo.org/a.csv?file=a&X-Amz-Signature=s3cr3t&token=s3cr3t&jwt=s3cr3t&sas=s3cr3t";
+        serve("zenodo.org/a.csv?file=a&X-Amz-Signature=s3cr3t&token=s3cr3t&jwt=s3cr3t&sas=s3cr3t", "a");
+        const { ask, result } = await run(urls(signed));
+        const { rows } = await pool.query("SELECT request_key, source FROM cortex_downloads");
+        expect(rows).toHaveLength(1);
+        for (const shown of [ask, result._unsafeUnwrap(), rows, events]) {
+            const text = JSON.stringify(shown);
+            expect(text).not.toContain("s3cr3t");
+            expect(text).toContain("file=a");
+        }
+    });
+
+    test("the credential of a redirect is not in the text of a missing file", async () => {
+        routes.set("ftp.ensembl.org/", (_req, res) => res.writeHead(302, { location: "https://ftp.ensembl.org/list?token=s3cr3t" }).end());
+        serve("ftp.ensembl.org/list?token=s3cr3t", '<a href="right.bin">right.bin</a>');
+        const { error } = await itemOf(urls(url));
+        expect(error).toContain("holds: right.bin");
+        expect(error).not.toContain("s3cr3t");
+    });
+
+    test("a part with no total does not complete a file whose size no response gave", async () => {
+        let tries = 0;
+        routes.set("ftp.ensembl.org/big.bin", (_req, res) => {
+            tries += 1;
+            if (tries === 1) {
+                res.writeHead(200, { etag: '"v1"' });
+                res.write(body.subarray(0, 5000));
+                void partialHolds(5000).then(() => res.destroy());
+            } else if (tries === 2) res.writeHead(206, { "content-range": "bytes 5000-7499/*", "content-length": "2500" }).end(body.subarray(5000, 7500));
+            else res.writeHead(200, { "content-length": String(body.length) }).end(body);
+        });
+        expect((await itemOf(urls(url))).status).toBe("downloaded");
+        expect(completed[0]?.sha256).toBe(sha256(body));
+    });
+
+    test("two URLs that differ only in a credential parameter are two sources", async () => {
+        serve("zenodo.org/get/file?key=a.csv", "a", { "content-disposition": "attachment; filename=a.csv" });
+        serve("zenodo.org/get/file?key=b.csv", "b", { "content-disposition": "attachment; filename=b.csv" });
+        await itemOf(urls("https://zenodo.org/get/file?key=a.csv"));
+        await itemOf(urls("https://zenodo.org/get/file?key=b.csv"));
+        expect(await tree()).toEqual(["zenodo.org/get/a.csv", "zenodo.org/get/b.csv"]);
     });
 
     test("a transfer that breaks on each try leaves no file and no partial folder", async () => {
@@ -388,12 +502,13 @@ describe("the download folder", () => {
 
     test("a partial folder of an earlier stop goes after one day", async () => {
         serve("ftp.ensembl.org/notes.txt", "x");
-        await mkdir(join(folder, ".download-old"));
-        await mkdir(join(folder, ".download-new"));
+        const [stale, fresh] = [`.download-${randomUUID()}`, `.download-${randomUUID()}`];
+        await mkdir(join(folder, stale));
+        await mkdir(join(folder, fresh));
         const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
-        await utimes(join(folder, ".download-old"), old, old);
+        await utimes(join(folder, stale), old, old);
         await itemOf(urls(url));
-        expect((await readdir(folder)).sort()).toEqual([".download-new", "ftp.ensembl.org"]);
+        expect((await readdir(folder)).sort()).toEqual([fresh, "ftp.ensembl.org"]);
     });
 
     test("a host with no folder gives its reason, and no request goes out", async () => {
@@ -555,6 +670,34 @@ describe("a GitHub repository", () => {
         const { result } = await run({ kind: "github", repository: "acme/none" });
         expect(result._unsafeUnwrapErr().error).toContain("absent or private");
     });
+
+    test("a repository that did not resolve for the ask is not copied with no question", async () => {
+        const tool = toolWith();
+        const { ctx } = contextOf();
+        const source: Source = { kind: "github", repository: "acme/tools", ref: "main" };
+        expect(await tool.approval?.({ source }, ctx)).toBeUndefined();
+        serveRepository();
+
+        expect((await tool.execute({ source }, ctx))._unsafeUnwrapErr().error).toContain("needs the approval of the user");
+        expect(await tree()).toEqual([]);
+    });
+
+    test("a file that is larger in the archive than in the tree obeys the limit of the host", async () => {
+        serveRepository();
+        serve("codeload.github.com/t", gzipSync(tarOf({ "acme-tools-0a1b/rnaseq/de.R": "x".repeat(200) })));
+        const tool = toolWith({ options: { port: portWith({}, { maxFileBytes: 100 }) } });
+        const { result } = await run({ kind: "github", repository: "acme/tools", ref: "main", directory: "rnaseq" }, tool);
+        expect(result._unsafeUnwrapErr().error).toContain("the file is over the limit of one file, 100 B");
+        expect(await tree()).toEqual([]);
+    });
+
+    test("a file over the limit of one file of the host fails before the transfer", async () => {
+        serveRepository();
+        const tool = toolWith({ options: { port: portWith({}, { maxFileBytes: 10 }) } });
+        const { result } = await run({ kind: "github", repository: "acme/tools", ref: "main", directory: "rnaseq" }, tool);
+        expect(result._unsafeUnwrapErr().error).toContain("rnaseq/de.R: the file is over the limit of one file, 10 B");
+        expect(requests.some((request) => request.key.includes("/tarball/"))).toBe(false);
+    });
 });
 
 describe("a curated dataset", () => {
@@ -597,4 +740,50 @@ test("a call with two files reports each one with its place, under one id", asyn
     expect(text).toContain("b.txt: 0 B of 2 B, file 2 of 2");
     const lines = z.array(z.object({ data: z.object({ id: z.string() }) })).parse(emitted);
     expect(new Set(lines.map((line) => line.data.id)).size).toBe(1);
+});
+
+test("a file that comes to the target during the call stays as it is", async () => {
+    serve("ftp.ensembl.org/a.txt", "download");
+    const target = join(folder, "ftp.ensembl.org/a.txt");
+    // The person writes the file after the check of the target and before the publish of the download.
+    let checked = false;
+    const publish: PublishFile = async (from, to) => {
+        if (!checked) await writeFile(to, "mine");
+        checked = true;
+        return publishFile(from, to);
+    };
+    const item = await itemOf(urls("https://ftp.ensembl.org/a.txt"), toolWith({ publish }));
+    expect(item.status).toBe("failed");
+    expect(item.error).toContain("never replaces a file");
+    expect(await readFile(target, "utf8")).toBe("mine");
+});
+
+test("on a disk with no links, a file moves to its target in one step, and never over another file", async () => {
+    const noLink = (): Promise<never> => Promise.reject(Object.assign(new Error("no links"), { code: "ENOTSUP" }));
+    const [from, to] = [join(folder, "from"), join(folder, "to")];
+    await writeFile(from, "download");
+    const { ino } = await stat(from);
+
+    await publishFile(from, to, noLink);
+
+    // The same inode shows that no reader sees a file with a part of the bytes.
+    expect((await stat(to)).ino).toBe(ino);
+    expect(await readdir(folder)).toEqual(["to"]);
+    await writeFile(from, "another");
+    const refused: unknown = await publishFile(from, to, noLink).catch((cause: unknown) => cause);
+    expect(refused).toMatchObject({ code: "EEXIST" });
+    expect(await readFile(to, "utf8")).toBe("download");
+});
+
+test("the cleanup removes only an old partial folder of the tool", async () => {
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    const [mine, stale] = [join(folder, ".download-notes"), join(folder, `.download-${randomUUID()}`)];
+    for (const dir of [mine, stale]) {
+        await mkdir(dir);
+        await writeFile(join(dir, "x"), "x");
+        await utimes(dir, old, old);
+    }
+    serve("ftp.ensembl.org/a.txt", "a");
+    await itemOf(urls("https://ftp.ensembl.org/a.txt"));
+    expect((await readdir(folder)).sort()).toEqual([".download-notes", "ftp.ensembl.org"]);
 });

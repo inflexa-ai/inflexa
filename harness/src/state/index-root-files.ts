@@ -8,6 +8,10 @@
  *
  * Each accessor that takes a set of paths sends one statement for each page of at most {@link INDEX_ROOT_FILE_PAGE_PATHS}
  * paths, thus no statement grows with the count of the files of an index root.
+ *
+ * Each delete takes the advisory lock of its index root, which `writeDownloads` also takes. A delete removes the ledger
+ * rows by the cascade, in an order that the writer of the ledger does not control, and without the lock the two
+ * deadlock. A transaction of a caller holds these locks until its end.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -16,6 +20,16 @@ import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 
 export const INDEX_ROOT_FILE_PAGE_PATHS = 1000;
+
+/** The first key of the advisory lock of an index root, which each writer of the download ledger and each delete of records holds. */
+export const LEDGER_LOCK_SPACE = 5_220_931;
+
+// The lock is a condition of the delete, not a statement before it, because a pool commits each statement alone. The
+// subquery has no column of the table, thus Postgres runs it before the delete reads its first row.
+const INDEX_ROOT_LOCKED = `(SELECT pg_advisory_xact_lock(${LEDGER_LOCK_SPACE}, hashtext($1))) IS NOT NULL`;
+// The keys are in the order of `writeDownloads`, or a delete and a write of the same index roots deadlock.
+const INDEX_ROOTS_LOCKED = `(SELECT count(pg_advisory_xact_lock(${LEDGER_LOCK_SPACE}, k.key))
+                             FROM (SELECT DISTINCT hashtext(r.id) AS key FROM unnest($1::text[]) AS r(id) ORDER BY key) AS k) IS NOT NULL`;
 
 /** The most index root ids that {@link listStoredIndexRootIds} gives in one call. */
 export const STORED_INDEX_ROOT_ID_PAGE_MAX = 1000;
@@ -117,7 +131,7 @@ export function deleteIndexRootFiles(querier: Querier, indexRootId: string, path
     return eachPage(uniquePaths(paths), (page) =>
         tryMutation("indexRootFiles.delete", async () => {
             await querier.query({
-                text: "DELETE FROM cortex_index_root_files WHERE index_root_id = $1 AND path = ANY($2::text[])",
+                text: `DELETE FROM cortex_index_root_files WHERE index_root_id = $1 AND path = ANY($2::text[]) AND ${INDEX_ROOT_LOCKED}`,
                 values: [indexRootId, page],
             });
             return [];
@@ -128,7 +142,10 @@ export function deleteIndexRootFiles(querier: Querier, indexRootId: string, path
 /** Delete each record of an index root, in one statement, and give the count of the records that it deleted. */
 export function deleteIndexRootFilesOfIndexRoot(querier: Querier, indexRootId: string): ResultAsync<number, DbError> {
     return tryMutation("indexRootFiles.deleteIndexRoot", async () => {
-        const { rowCount } = await querier.query({ text: "DELETE FROM cortex_index_root_files WHERE index_root_id = $1", values: [indexRootId] });
+        const { rowCount } = await querier.query({
+            text: `DELETE FROM cortex_index_root_files WHERE index_root_id = $1 AND ${INDEX_ROOT_LOCKED}`,
+            values: [indexRootId],
+        });
         return rowCount ?? 0;
     });
 }
@@ -144,7 +161,7 @@ export function deleteIndexRootFilesOfIndexRoots(querier: Querier, indexRootIds:
         (chunk) =>
             tryMutation("indexRootFiles.deleteIndexRoots", async () => {
                 const { rowCount } = await querier.query({
-                    text: "DELETE FROM cortex_index_root_files WHERE index_root_id = ANY($1::text[])",
+                    text: `DELETE FROM cortex_index_root_files WHERE index_root_id = ANY($1::text[]) AND ${INDEX_ROOTS_LOCKED}`,
                     values: [chunk],
                 });
                 return [rowCount ?? 0];

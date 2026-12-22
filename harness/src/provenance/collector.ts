@@ -77,11 +77,6 @@ export function classifyReadPath(relativePath: string, ownStepId: string, ownRun
         return { admissible: true, context: { source: "input" } };
     }
 
-    // A copy of a repository: the clone session event records its commit, thus the read names no step and no run.
-    if (relativePath.startsWith("imports/")) {
-        return { admissible: true, context: { source: "artifact" } };
-    }
-
     // Everything under this run resolves off ONE segment — the first one after
     // the run id, which names the step owning that subtree. It is read once and
     // compared, rather than each case prefix-matching `runs/{runId}/{id}/`

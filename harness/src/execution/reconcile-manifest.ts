@@ -23,13 +23,15 @@ import type { Stats } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 
+import { ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
 
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { ProvenanceCollector } from "../provenance/collector.js";
 import type { InputRef } from "../provenance/types.js";
 import type { Querier } from "../state/db.js";
-import { readIndexRootFilesStagedBefore } from "../state/index-root-files.js";
+import { readDownloadSources } from "../state/downloads.js";
+import { readIndexRootFilesStagedBefore, type IndexRootFileKey } from "../state/index-root-files.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ProjectView } from "../workspace/project-view.js";
 import { openOtherAnalysisFile } from "../workspace/read-access.js";
@@ -365,8 +367,10 @@ function projectReadsInView(reads: readonly BeyondRead[], view: ProjectView, col
 /**
  * Attest each read of a project file with the staging record of its path, and read no byte of the file. A record
  * names the bytes at its path only when it has a hash and it was staged before the start of the step, on the clock of
- * the database. Each other read loses its edge with a warning: no record, a staging in flight, or a staging during the
- * step. A failed query of the records fails the reconcile, the same as a failed stat of an input of the own tree.
+ * the database. A file that the download ledger names with the hash of its record also has an edge when it was staged
+ * during the step, because a download never replaces a file, thus the step read no other bytes at that path. Each other
+ * read loses its edge with a warning: no record, a staging in flight, or a staging during the step. A failed query of
+ * the records or the ledger fails the reconcile, the same as a failed stat of an input of the own tree.
  */
 async function attestProjectReads(
     reads: readonly BeyondRead[],
@@ -381,18 +385,19 @@ async function attestProjectReads(
         const [, , indexRootId = "", ...rest] = read.ref.path.split("/");
         return { read, file: { indexRootId, path: rest.join("/") } };
     });
-    const records = await readIndexRootFilesStagedBefore(
-        pool,
-        entries.map((entry) => entry.file),
-        step,
-    );
-    if (records.isErr()) {
-        logger.error("cannot attest project inputs — the read of the staging records failed", { throwSite: "project-records", op: records.error.op });
-        throw new Error("the staging records of the project inputs could not be read", { cause: records.error });
+    const files = entries.map((entry) => entry.file);
+    const facts = await ResultAsync.combine([readIndexRootFilesStagedBefore(pool, files, step), readDownloadSources(pool, files)]);
+    if (facts.isErr()) {
+        logger.error("cannot attest project inputs — the read of the staging records failed", { throwSite: "project-records", op: facts.error.op });
+        throw new Error("the staging records of the project inputs could not be read", { cause: facts.error });
     }
-    const byFile = new Map(records.value.map((record) => [`${record.indexRootId}/${record.path}`, record]));
+    const [records, downloads] = facts.value;
+    const keyOf = (file: IndexRootFileKey): string => `${file.indexRootId}/${file.path}`;
+    const recordOf = new Map(records.map((record) => [keyOf(record), record]));
+    const downloadOf = new Map(downloads.map((download) => [keyOf(download), download]));
     for (const { read, file } of entries) {
-        const record = byFile.get(`${file.indexRootId}/${file.path}`);
+        const download = downloadOf.get(keyOf(file));
+        const record = recordOf.get(keyOf(file)) ?? download;
         if (record === undefined) {
             logger.warn("dropping a project input with no staging record from before the step", { ...read.attestation, dropSite: "project-record" });
             recordLineageInputDropped({ agentId, reason: "project-record" });
@@ -401,6 +406,7 @@ async function attestProjectReads(
         }
         read.ref.hash = `sha256:${record.sha256}`;
         read.ref.size = record.sizeBytes;
+        if (download?.sha256 === record.sha256) read.ref.download = download.source;
     }
 }
 

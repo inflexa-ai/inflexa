@@ -41,7 +41,7 @@ import {
     reconcileOrphanedIndexRootProfiles,
     requestIndexRootProfile,
 } from "../state/index-root-profiles.js";
-import { resolveProjectViewOf, type ResolveProjectView } from "../workspace/project-view.js";
+import { resolveProjectViewOf, type ResolveProjectView, type ViewSession } from "../workspace/project-view.js";
 import { PROJECT_ROOT, resolveSessionRoot } from "../workspace/read-access.js";
 import {
     DATA_PROFILE_AGENT_ID,
@@ -238,7 +238,7 @@ export type IndexRootProfileTriggerParams = {
 };
 
 /**
- * Trigger the profile of an index root after a change of its staged files (contract H2). The view of the index root
+ * Trigger the profile of an index root whose files a model did not describe yet (contract H2), after a message of a person. The view of the index root
  * scope must hold the index root before any row changes, thus the harness makes no row and no tree for an index root
  * that the embedder does not hold. The trigger runs the orphan reconcile of the row of the index root first.
  */
@@ -251,6 +251,19 @@ export function triggerIndexRootProfile(
 
 function viewRefusal(reason: string): GateRefusal {
     return { kind: "failed", gate: "resolveProjectView", reason, transient: false };
+}
+
+/** The refusal of an index root that the view of its own scope does not hold. */
+export async function heldIndexRoot(
+    resolveProjectView: ResolveProjectView,
+    session: ViewSession,
+    indexRootId: string,
+    logger: Logger,
+): Promise<Result<void, GateRefusal>> {
+    const view = await resolveProjectViewOf(resolveProjectView, session, undefined, logger);
+    if (view.isOk() && view.value.project.indexRoots.some((indexRoot) => indexRoot.indexRootId === indexRootId)) return ok(undefined);
+    logger.warn("the view of the index root scope does not hold the index root", { failure: view.isErr() ? view.error.kind : "not_held" });
+    return err(viewRefusal(view.isErr() ? "the view of the index root scope could not be resolved" : "the embedder holds no staged files of the index root"));
 }
 
 async function authorizeAndTrigger(
@@ -276,14 +289,10 @@ async function authorizeAndTrigger(
     const runSession = authorized.value;
     const revoke = profileRevoke(deps, runSession, logger);
 
-    const view = await resolveProjectViewOf(deps.resolveProjectView, runSession, undefined, logger);
-    const held = view.isOk() && view.value.project.indexRoots.some((indexRoot) => indexRoot.indexRootId === indexRootId);
-    if (!held) {
-        logger.warn("the view of the index root scope does not hold the index root", { failure: view.isErr() ? view.error.kind : "not_held" });
+    const held = await heldIndexRoot(deps.resolveProjectView, runSession, indexRootId, logger);
+    if (held.isErr()) {
         await revoke("data-profile-refused");
-        return err(
-            viewRefusal(view.isErr() ? "the view of the index root scope could not be resolved" : "the embedder holds no staged files of the index root"),
-        );
+        return err(held.error);
     }
 
     const triggered = await claimOrRequest(deps, indexRootId, runSession, logger);

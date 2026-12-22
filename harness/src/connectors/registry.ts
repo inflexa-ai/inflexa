@@ -37,7 +37,6 @@ import type { Tool } from "../tools/define-tool.js";
 import { queryDocsTool, resolveLibraryIdTool } from "../tools/research/context7-docs.js";
 import { createResolveCitationTool } from "../tools/research/resolve-citation.js";
 import { searchArxivTool } from "../tools/research/search-arxiv.js";
-import { createCloneGithubRepoTool, type GithubCloneBase } from "../tools/research/clone-github-repo.js";
 import { requiredCredential, type CredentialRead } from "../tools/lib/credential.js";
 import { createSearchGithubReposTool } from "../tools/research/search-github-repos.js";
 import { createSearchSemanticScholarTool } from "../tools/research/search-semantic-scholar.js";
@@ -54,10 +53,6 @@ export type ConnectorContext = {
      * reaches the next call. A required slot reads it through `requiredCredential`, thus no value pauses the work.
      */
     readonly credential: (slot: string) => Promise<string | undefined>;
-    /** True when a person answers the approval of a call of the agent. A tool that always asks exists only then. */
-    readonly personAnswers: boolean;
-    /** What the clone of a GitHub repository needs from the composition. */
-    readonly githubClone: GithubCloneBase;
     /** The endpoint of the connector: the override of the host, else the default of the connector. */
     readonly endpoint: string | undefined;
     readonly logger?: Logger;
@@ -94,10 +89,7 @@ export const CONNECTOR_TOOLS: Readonly<Record<string, (ctx: ConnectorContext) =>
             : [createResolveCitationTool(ctx.citationResolver, { ncbi: slot(ctx, "ncbi"), semanticScholar: slot(ctx, "semantic-scholar") })],
     "semantic-scholar": (ctx) => [createSearchSemanticScholarTool({ apiKey: slot(ctx, "semantic-scholar") })],
     arxiv: () => [searchArxivTool],
-    github: (ctx) => [
-        createSearchGithubReposTool({ githubToken: slot(ctx, "github") }),
-        ...(ctx.personAnswers ? [createCloneGithubRepoTool({ ...ctx.githubClone, logger: ctx.logger, token: slot(ctx, "github") })] : []),
-    ],
+    github: (ctx) => [createSearchGithubReposTool({ githubToken: slot(ctx, "github") })],
     context7: () => [resolveLibraryIdTool, queryDocsTool],
     "web-search": (ctx) => {
         const engine = ctx.endpoint === undefined ? ctx.webSearch : createSearxngEngine({ baseUrl: ctx.endpoint });

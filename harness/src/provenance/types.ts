@@ -9,6 +9,8 @@
 
 import { z } from "zod";
 
+import { DownloadSourceSchema } from "../downloads/source.js";
+
 // ── Producer ────────────────────────────────────────────────────────
 
 /** A setting value of a template render: a scalar, or a list of strings. */
@@ -65,7 +67,7 @@ export type Producer = z.infer<typeof ProducerSchema>;
 
 /**
  * What a read file is to the step that read it: an analysis input, a staged file of the project, an artifact that
- * another step, another run, another analysis, or a clone made, or an earlier output of the step itself.
+ * another step, another run, or another analysis made, or an earlier output of the step itself.
  */
 export const InputSourceSchema = z.enum(["input", "project", "artifact", "own"]);
 export type InputSource = z.infer<typeof InputSourceSchema>;
@@ -91,6 +93,8 @@ export const InputRefSchema = z.object({
     fileId: z.string().optional(),
     /** The other analysis that produced an artifact. Absent for each read of the own analysis. */
     analysisId: z.string().optional(),
+    /** Where a downloaded file of the project came from. Absent for a file that no download gave. */
+    download: DownloadSourceSchema.optional(),
 });
 export type InputRef = z.infer<typeof InputRefSchema>;
 

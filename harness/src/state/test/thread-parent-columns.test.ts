@@ -198,6 +198,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261220120000_reserve_retry_attempts",
             "20261221120000_run_dispatch_token",
             "20261222120000_report_view",
+            "20261222130000_record_the_downloads",
         ]);
     }, 20_000);
 });

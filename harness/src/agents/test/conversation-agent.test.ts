@@ -26,6 +26,7 @@ import type { EnsureSessionStateResult } from "../../app/report-session-runtime.
 import type { WebSearchEngine } from "../../tools/research/web-search.js";
 import { presentFind } from "../../lib/present.js";
 import type { AgentCatalog, AgentEntry, CatalogOwner } from "../../catalog/types.js";
+import { UNUSED_DOWNLOADS } from "../../downloads/__fixtures__/unused.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 // Composition never calls the engine — a bare stub shapes the deps bag.
@@ -106,13 +107,13 @@ describe("createConversationAgent", () => {
         expect(agent.maxIterations).toBe(200);
     });
 
-    // Provisioning is decided in conversation: an embedder may give this agent a way to
-    // install reference data (the cli's `run_inflexa` can drive `refs download`, gated on
-    // the user approving it). Whatever asks for that download has to be able to see what
-    // is already installed first, or it asks for data the user already has — or misses
-    // that something is absent.
-    test("carries reference discovery, so provisioning is never decided blind", async () => {
-        expect((await buildAgent()).tools.map((tool) => tool.id)).toContain("list_available_refs");
+    test("has download only when the host binds a download folder", async () => {
+        const deps = makeAgentDeps();
+        const idsOf = async (over: Partial<ConversationAgentDeps>) =>
+            (await createConversationAgent({ ...deps, ...over }).forTurn(testTurnScope())).tools.map((tool) => tool.id);
+
+        expect(await idsOf({})).not.toContain("download");
+        expect(await idsOf({ downloads: UNUSED_DOWNLOADS })).toContain("download");
     });
 
     // "Is Seurat installed?" is a manifest lookup, but without this tool the only way to

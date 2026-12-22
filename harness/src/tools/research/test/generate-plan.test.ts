@@ -17,10 +17,6 @@ import { z } from "zod";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { Pool } from "pg";
 
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
 import { createCapturingLogger, type CapturedLog, type CapturingLogger } from "../../../__tests__/setup/logger.js";
 import { withSchema } from "../../../__tests__/setup/postgres.js";
 import type { CatalogServices } from "../../../catalog/equip.js";
@@ -355,24 +351,13 @@ describe("generatePlan loop-driving tool", () => {
         expect(toolNamesOf(presentAt(model.calls, 0)).slice(-3)).toEqual([...TERMINAL_TOOLS, "run_script"]);
     });
 
-    // The planner has no sandbox, so reference discovery is only attachable because it
-    // reads the store host-side. A plan should be able to name what this install holds
-    // rather than assuming, which is the whole reason the tool is offered here.
-    it("gives the planner reference discovery over the host store, with no sandbox", async () => {
-        const root = await mkdtemp(join(tmpdir(), "planner-refs-"));
-        await mkdir(join(root, "managed", "collectri-human", "2.0"), { recursive: true });
-        await writeFile(join(root, "managed", "collectri-human", "2.0", "CollecTRI_regulons.csv"), "source,target");
-
+    it("tells the planner which datasets a step can download, and gives it no download tool", async () => {
         const model = blockImmediately("probe only");
-        await awaitOk(toolFor(model.provider, { refStorePath: root }).execute(INPUT, toolContext()));
+        await awaitOk(toolFor(model.provider, { canDownload: true }).execute(INPUT, toolContext()));
 
-        const offered = toolNamesOf(presentAt(model.calls, 0));
-        for (const id of [...TERMINAL_TOOLS, "list_available_refs"]) expect(offered).toContain(id);
-        // The census still rides in the seed. The tool is for the narrow second
-        // look, thus the planner never has to call one to learn what is staged.
-        expect(transcript(model)).toContain("/mnt/refs/managed/collectri-human/2.0/CollecTRI_regulons.csv");
-        // The planner sees the same meaning-bearing labels a sandbox agent does.
-        expect(transcript(model)).toContain("regulon");
+        expect(toolNamesOf(presentAt(model.calls, 0))).not.toContain("download");
+        expect(transcript(model)).toContain("A step agent can download files into the project");
+        expect(transcript(model)).toContain("- msigdb-hallmark-human: ");
     });
 
     it("declares read_plan and read_tool_output after the search tools and before the terminal tools when it has a tool output store", async () => {
@@ -412,11 +397,11 @@ describe("generatePlan loop-driving tool", () => {
         expect(transcript(model)).not.toContain("knowledge_");
     });
 
-    it("reports no reference store to the planner when none is configured", async () => {
+    it("tells the planner that no step downloads when the host binds no download folder", async () => {
         const model = blockImmediately("probe only");
         await awaitOk(toolFor(model.provider).execute(INPUT, toolContext()));
 
-        expect(transcript(model)).toContain("No reference store is provisioned");
+        expect(transcript(model)).toContain("No agent of this environment can download a file.");
     });
 
     it("errors when the planner ends without a terminal tool call", async () => {
@@ -1337,7 +1322,7 @@ describe("generatePlan loop-driving tool", () => {
     // ── The call guard of the search tools ───────────────────────────
 
     describe("the call guard", () => {
-        const refs = (id: string, query: string) => toolCall(id, "list_available_refs", { query });
+        const search = (id: string, query: string) => toolCall(id, "list_available_packages", { query });
 
         /** The guard refusals that the planner logged. */
         const guardRefusals = (logger: CapturingLogger): CapturedLog[] => logger.records.filter((r) => r.msg.endsWith("planner call refused by the guard"));
@@ -1346,7 +1331,7 @@ describe("generatePlan loop-driving tool", () => {
             const analysisId = "an-guard-identical";
             await seedAnalysis(pool, analysisId, { dpStatus: null });
             const model = scriptedModel([
-                callTools(refs("r1", "hallmark"), refs("r2", "hallmark"), refs("r3", "hallmark")),
+                callTools(search("r1", "hallmark"), search("r2", "hallmark"), search("r3", "hallmark")),
                 callTools(submitPlan("t1", validCandidate())),
                 submitted,
             ]);
@@ -1358,9 +1343,9 @@ describe("generatePlan loop-driving tool", () => {
             const answer = presentAt(model.calls, 1);
             expect(z.object({ type: z.literal("json") }).safeParse(toolResultIn(answer, "r1")).success).toBe(true);
             expect(z.object({ type: z.literal("json") }).safeParse(toolResultIn(answer, "r2")).success).toBe(true);
-            expect(errorTextIn(answer, "r3")).toContain("already called list_available_refs with this exact input 2 times");
+            expect(errorTextIn(answer, "r3")).toContain("already called list_available_packages with this exact input 2 times");
             expect(guardRefusals(logger)).toHaveLength(1);
-            expect(presentAt(guardRefusals(logger), 0).fields).toMatchObject({ tool: "list_available_refs", kind: "identical", calls: 3 });
+            expect(presentAt(guardRefusals(logger), 0).fields).toMatchObject({ tool: "list_available_packages", kind: "identical", calls: 3 });
         });
 
         it("refuses the call past the budget of one tool", async () => {
@@ -1383,14 +1368,18 @@ describe("generatePlan loop-driving tool", () => {
             const { client } = fakeKnowledgeClient();
             // Forty calls with distinct inputs, each tool inside its own budget, reach the total budget.
             const searches = [
-                ...Array.from({ length: 12 }, (_, i) => refs(`r${i + 1}`, `collection-${i + 1}`)),
+                ...Array.from({ length: 12 }, (_, i) => toolCall(`r${i + 1}`, "knowledge_claims", { claims: [`R-${i + 1}`] })),
                 ...Array.from({ length: 12 }, (_, i) => toolCall(`p${i + 1}`, "list_available_packages", { query: `package-${i + 1}` })),
                 ...Array.from({ length: 12 }, (_, i) => toolCall(`k${i + 1}`, "knowledge_recommend", { ...SITUATION, n_per_group_max: 6 + i })),
                 ...Array.from({ length: 4 }, (_, i) =>
                     toolCall(`c${i + 1}`, "knowledge_check", { ...SITUATION, steps: [{ step_type: "differential_expression", method: `method-${i + 1}` }] }),
                 ),
             ];
-            const model = scriptedModel([callTools(...searches), callTools(refs("r13", "collection-13")), callTools(submitPlan("t1", validCandidate()))]);
+            const model = scriptedModel([
+                callTools(...searches),
+                callTools(toolCall("r13", "knowledge_claims", { claims: ["R-13"] })),
+                callTools(submitPlan("t1", validCandidate())),
+            ]);
 
             const result = planResultOf((await toolFor(model.provider, { knowledge: client }).execute(INPUT, toolContext(analysisId)))._unsafeUnwrap());
 
@@ -1404,8 +1393,8 @@ describe("generatePlan loop-driving tool", () => {
                 await seedAnalysis(pool, analysisId, { dpStatus: null });
                 const ids = ["r1", "r2", "r3", "r4"];
                 const model = scriptedModel([
-                    callTools(...ids.map((id) => refs(id, "hallmark"))),
-                    callTools(refs("r5", "hallmark"), refs("r6", "msigdb"), toolCall("b1", "report", { reason: "No collection fits the question." })),
+                    callTools(...ids.map((id) => search(id, "hallmark"))),
+                    callTools(search("r5", "hallmark"), search("r6", "msigdb"), toolCall("b1", "report", { reason: "No collection fits the question." })),
                     reported,
                 ]);
                 const result = planResultOf((await toolFor(model.provider).execute(INPUT, toolContext(analysisId)))._unsafeUnwrap());
@@ -1426,8 +1415,8 @@ describe("generatePlan loop-driving tool", () => {
             const analysisId = "an-guard-looping";
             await seedAnalysis(pool, analysisId, { dpStatus: null });
             // Two calls run, and the six after them are refused.
-            const looping = Array.from({ length: 8 }, (_, i) => refs(`r${i + 1}`, "hallmark"));
-            const model = scriptedModel([callTools(...looping), callTools(refs("r9", "another collection")), callTools(submitPlan("t1", validCandidate()))]);
+            const looping = Array.from({ length: 8 }, (_, i) => search(`r${i + 1}`, "hallmark"));
+            const model = scriptedModel([callTools(...looping), callTools(search("r9", "another collection")), callTools(submitPlan("t1", validCandidate()))]);
             const logger = createCapturingLogger();
 
             const result = planResultOf((await toolFor(model.provider, { logger }).execute(INPUT, toolContext(analysisId)))._unsafeUnwrap());
@@ -1438,7 +1427,7 @@ describe("generatePlan loop-driving tool", () => {
             expect(model.calls).toHaveLength(3);
             const salvage = presentAt(model.calls, 2);
             expect(errorTextIn(salvage, "r9")).toContain(
-                "The tool list_available_refs is not available for this request, thus it did not run. The tools that can run now: submit, report.",
+                "The tool list_available_packages is not available for this request, thus it did not run. The tools that can run now: submit, report.",
             );
             const finished = presentAt(
                 logger.records.filter((r) => r.msg.endsWith("plan generation finished")),
@@ -1735,12 +1724,12 @@ describe("buildPlannerSearchTools", () => {
         const packageOf = z.object({ name: z.string(), state: z.string(), version: z.string().optional() });
         const answer = z
             .looseObject({
-                environment_source: z.object({ farm: z.string(), image: z.string(), pool: z.string(), references: z.string() }),
+                environment_source: z.object({ farm: z.string(), image: z.string(), pool: z.string() }),
                 plan_skeleton: z.array(z.looseObject({ environment: z.looseObject({ package: packageOf.optional() }).optional() })),
             })
             .parse(await awaitOk(recommend.execute(SITUATION, toolContext())));
 
-        expect(answer.environment_source).toEqual({ farm: "unknown", image: "unknown", pool: "inventory", references: "unknown" });
+        expect(answer.environment_source).toEqual({ farm: "unknown", image: "unknown", pool: "inventory" });
         expect(answer.plan_skeleton.map((step) => step.environment)).toContainEqual({ package: { name: "DESeq2", state: "in_store", version: "1.52.0" } });
     });
 });

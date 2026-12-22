@@ -23,7 +23,6 @@ import { createInspectDataProfileTool } from "../research/inspect-data-profile.j
 import { createInspectRunTool } from "../research/inspect-run.js";
 import { createResolveCitationTool } from "../research/resolve-citation.js";
 import { createListAvailablePackagesTool } from "../sandbox/list-available-packages.js";
-import { createListAvailableRefsTool } from "../sandbox/list-available-refs.js";
 import { createEditFileTool, type EditIntentStore } from "../workspace/edit-file.js";
 import { leaseOverClient } from "../../sandbox/__fixtures__/leases.js";
 import { createExecuteCommandTool } from "../workspace/execute-command.js";
@@ -159,7 +158,7 @@ describe("describeCall — conversation roster", () => {
     });
 
     it("list_files names the directory", () => {
-        const tool = createListFilesTool(makeFakeWorkspaceFs(), "/a/runs/r1/s1");
+        const tool = createListFilesTool(makeFakeWorkspaceFs(), notDrivenQuerier, "/a/runs/r1/s1");
 
         expect(describeCall(tool, { path: "runs/r1/step-2/output" })).toBe("runs/r1/step-2/output");
     });
@@ -265,51 +264,6 @@ describe("describeCall — conversation roster", () => {
             "planner: which genes drive resistance in cluster 3",
         );
         expect(describeCall(send, { to: "planner-2", message: "Add a QC step." })).toBe("planner-2: Add a QC step.");
-    });
-
-    it("list_available_refs names the subtree it inspects, and marks a filter over it", () => {
-        const tool = createListAvailableRefsTool({});
-
-        expect(describeCall(tool, {})).toBe("full reference store");
-        expect(describeCall(tool, { path: "managed/collectri" })).toBe("managed/collectri");
-        expect(describeCall(tool, { category: "msigdb" })).toBe("msigdb");
-        // A bare needle reads as a path, thus a search-only call marks the filter.
-        expect(describeCall(tool, { query: "regulon" })).toBe('matching "regulon"');
-        // `execute` resolves `path ?? category`, thus the path wins over the category.
-        expect(describeCall(tool, { path: "managed/collectri", category: "msigdb" })).toBe("managed/collectri");
-        // `query` narrows the named subtree; the detail names both halves, so the
-        // filter no longer hides behind the target. A word joins them, because a
-        // separator glyph is the vocabulary of a host.
-        expect(describeCall(tool, { category: "msigdb", query: "hallmark" })).toBe('msigdb matching "hallmark"');
-        expect(describeCall(tool, { path: "human", query: "kinase" })).toBe('human matching "kinase"');
-        // A blank value is no filter and no target inside `execute`, thus the
-        // detail names the browse that actually happens.
-        expect(describeCall(tool, { query: "   " })).toBe("full reference store");
-        expect(describeCall(tool, { path: "" })).toBe("full reference store");
-        // A blank path still suppresses the category, exactly as `execute` does.
-        expect(describeCall(tool, { path: "", category: "msigdb" })).toBe("full reference store");
-    });
-
-    // The emit-site cap cuts the tail. Left to it, a runaway needle loses the quote
-    // that closes its own mark, and a runaway path (the schema admits 4096 bytes)
-    // takes the whole line and drops the filter with no trace. Both halves are
-    // bounded here instead, thus each one reaches a reader and each marks its cut.
-    it("list_available_refs bounds each half, so the cap severs neither the mark nor the filter", () => {
-        const tool = createListAvailableRefsTool({});
-
-        const longNeedle = describeCall(tool, { query: "k".repeat(40) });
-        expect(longNeedle).toBe(`matching "${"k".repeat(31)}…"`);
-        expect(normalizeDetail(longNeedle)).toBe(longNeedle);
-
-        const longTarget = describeCall(tool, { path: "p".repeat(200), query: "kinase" });
-        expect(longTarget).toBe(`${"p".repeat(101)}… matching "kinase"`);
-        expect(normalizeDetail(longTarget)).toBe(longTarget);
-
-        // Both halves at once — the worst case, and still one code point inside the cap.
-        const both = describeCall(tool, { path: "p".repeat(200), query: "k".repeat(40) });
-        expect(both).toBe(`${"p".repeat(75)}… matching "${"k".repeat(31)}…"`);
-        expect(Array.from(both ?? "")).toHaveLength(120);
-        expect(normalizeDetail(both)).toBe(both);
     });
 
     it("list_available_packages names the presence check before any filter", () => {

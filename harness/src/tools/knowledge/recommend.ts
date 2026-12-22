@@ -184,8 +184,8 @@ export function createKnowledgeRecommendTool(deps: KnowledgeRecommendDeps): Tool
             "A step carries `environment` when the host bound the stores. `package.state` is `installed` (the sandbox loads it now, at `version`), " +
             "`in_store` (the package store holds it at `version`, and the launch links it when the step names it in `packages`), or `absent` (neither holds it); " +
             "`package.entry`, when present, is the `packages` entry to write, because the store holds the name in two tracks. " +
-            "A package with no `state` has a store the host could not read. `collection.present` gives the collection with its path in the reference store. " +
-            "That is the environment answer; do not call the listing tools for a package or a collection the answer already reports. " +
+            "A package with no `state` has a store the host could not read. " +
+            "That is the environment answer; do not call the listing tool for a package the answer already reports. " +
             "Call it once per situation; a second call with the same situation gives the same answer.",
         inputSchema: SituationFieldsSchema,
         resultCap: RECOMMEND_RESULT_CAP,
@@ -201,7 +201,6 @@ export function createKnowledgeRecommendTool(deps: KnowledgeRecommendDeps): Tool
             const joined = await joinEnvironment(answer, {
                 farmLockFile,
                 imagePackagesFile: deps.imagePackagesFile,
-                refStorePath: deps.refStorePath,
                 readPoolInventory: deps.readPoolInventory,
             });
             const planner = toPlannerAnswer(joined);

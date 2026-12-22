@@ -87,6 +87,25 @@ export function hostOf(url: URL): string {
     return withoutTrailingDot(bare.toLowerCase());
 }
 
+const CREDENTIAL_NAMES = new Set(["sig", "sas", "key", "auth", "pwd", "jwt"]);
+const CREDENTIAL_WORDS = ["signature", "token", "secret", "password", "credential", "authorization", "apikey", "api_key", "api-key", "access_key", "accesskey"];
+
+function isCredentialName(name: string): boolean {
+    const lower = name.toLowerCase();
+    return CREDENTIAL_NAMES.has(lower) || CREDENTIAL_WORDS.some((word) => lower.includes(word));
+}
+
+/** The URL as a result, a record, and an ask show it: with no user name, no password, and no value of a credential parameter. */
+export function shownUrl(url: URL): string {
+    const names = new Set([...url.searchParams.keys()].filter(isCredentialName));
+    if (names.size === 0 && url.username === "" && url.password === "") return url.toString();
+    const shown = new URL(url);
+    shown.username = "";
+    shown.password = "";
+    for (const name of names) shown.searchParams.set(name, "REDACTED");
+    return shown.toString();
+}
+
 /** A name that can be one path segment of the download folder. */
 export function isSafeSegment(segment: string): boolean {
     return segment !== "" && segment !== "." && segment !== ".." && !segment.includes("/") && !segment.includes("\\") && !segment.includes("\0");
@@ -163,7 +182,9 @@ async function openResponse(
 ): Promise<Result<OpenedResponse, RequestFailure>> {
     let current = start;
     for (let redirects = 0; ; redirects += 1) {
-        if (current.protocol !== "https:") return err({ reason: `a redirect goes to ${current.toString()}, which does not use HTTPS` });
+        if (current.protocol !== "https:") return err({ reason: `a redirect goes to ${shownUrl(current)}, which does not use HTTPS` });
+        // The client of Node sends the user name and the password of a URL as a Basic credential.
+        if (current.username !== "" || current.password !== "") return err({ reason: `a redirect to ${hostOf(current)} carries credentials` });
         const host = hostOf(current);
         const addresses = await network.resolveHost(host);
         if (addresses.length === 0) return err({ reason: `the host ${host} has no address` });
@@ -179,7 +200,7 @@ async function openResponse(
         try {
             current = new URL(location, current);
         } catch {
-            return err({ reason: `a redirect names ${location}, which is not a valid URL` });
+            return err({ reason: "a redirect names an address that is not a valid URL" });
         }
     }
 }
@@ -299,30 +320,74 @@ export class ByteAllowance {
 /** A file that a transfer or an extraction wrote. `sha256` is 64 lowercase hex digits. */
 export type WrittenFile = { readonly sizeBytes: number; readonly sha256: string };
 
+type FilePart = { readonly start: number; readonly total: number | undefined };
+
+function countOf(text: string | undefined): number | undefined {
+    const count = Number(text === "" ? undefined : text);
+    return Number.isSafeInteger(count) && count >= 0 ? count : undefined;
+}
+
+/** The place of a part in its file, from `bytes {start}-{end}/{total}`. A server can declare no total, as `*`. */
+function partOf(headers: IncomingHttpHeaders): FilePart | undefined {
+    const [unit, place = ""] = (firstHeader(headers, "content-range") ?? "").split(" ");
+    const [range = "", declared] = place.split("/");
+    const start = countOf(range.split("-")[0]);
+    const total = countOf(declared);
+    if (unit !== "bytes" || start === undefined || (total === undefined && declared !== "*")) return undefined;
+    return { start, total };
+}
+
 /** The bytes of one file on disk, and what a `Range` request needs to continue them. */
 class PartialFile {
     size = 0;
     private hash: Hash = createHash("sha256");
-    /** The value of `If-Range`: a strong ETag, else the modification time. */
-    private validator: string | undefined;
+    /** The size of the complete file, when a response declared it. */
+    total: number | undefined;
+    /** The header that `If-Range` sends back: a strong ETag, else the modification time. */
+    private validator: { readonly name: "etag" | "last-modified"; readonly value: string } | undefined;
 
     constructor(private readonly handle: FileHandle) {}
 
     resumeHeaders(): RequestHeaders {
-        return this.size > 0 && this.validator !== undefined ? { range: `bytes=${this.size}-`, "if-range": this.validator } : {};
+        return this.size > 0 && this.validator !== undefined ? { range: `bytes=${this.size}-`, "if-range": this.validator.value } : {};
     }
 
-    /** Continue at the current size only when the response starts there. Each other response starts the file again. */
-    async begin(response: DownloadResponse): Promise<void> {
-        if (response.status === 206 && firstHeader(response.headers, "content-range")?.startsWith(`bytes ${this.size}-`) === true) return;
+    /**
+     * Continue with a part only when it is the part that the last request asked for, of the same version of the file.
+     * Each complete response starts the file again. `false`: the response is another part, and its bytes are not usable.
+     */
+    async begin(response: DownloadResponse): Promise<boolean> {
+        if (response.status === 206) {
+            const part = partOf(response.headers);
+            if (part === undefined || !this.continues(response, part)) {
+                await this.restart();
+                return false;
+            }
+            this.total ??= part.total;
+            return true;
+        }
         await this.restart();
+        this.total = lengthOf(response.headers);
         const etag = firstHeader(response.headers, "etag");
-        this.validator = etag !== undefined && !etag.startsWith("W/") ? etag : firstHeader(response.headers, "last-modified");
+        const modified = firstHeader(response.headers, "last-modified");
+        if (etag !== undefined && !etag.startsWith("W/")) this.validator = { name: "etag", value: etag };
+        else if (modified !== undefined) this.validator = { name: "last-modified", value: modified };
+        return true;
+    }
+
+    private continues(response: DownloadResponse, part: FilePart): boolean {
+        if (this.size === 0 || this.validator === undefined || part.start !== this.size) return false;
+        const version = firstHeader(response.headers, this.validator.name);
+        if (version !== undefined && version !== this.validator.value) return false;
+        // With no size from a response, nothing tells that the last part is the end of the file.
+        if (part.total === undefined) return this.total !== undefined;
+        return this.total === undefined || part.total === this.total;
     }
 
     async restart(): Promise<void> {
         this.size = 0;
         this.hash = createHash("sha256");
+        this.total = undefined;
         this.validator = undefined;
         await this.handle.truncate(0);
     }
@@ -377,9 +442,11 @@ export async function transferFile(args: TransferArgs): Promise<Result<WrittenFi
                 await file.restart();
                 return { kind: "again", failure };
             }
-            await file.begin(response);
-            const length = lengthOf(response.headers);
-            const total = length === undefined ? undefined : file.size + length;
+            if (!(await file.begin(response))) {
+                response.body.destroy();
+                return { kind: "again", failure: { reason: "the server gave a part of the file that the request did not ask for" } };
+            }
+            const { total } = file;
             const declared = total === undefined ? undefined : allowance.refusal(total);
             if (declared !== undefined) {
                 response.body.destroy();
@@ -470,5 +537,5 @@ export async function withFolderListing(failure: RequestFailure, network: Networ
     if (names.length === 0) return failure.reason;
     const shown = names.slice(0, LISTING_MAX_NAMES);
     const more = names.length > shown.length ? `, and ${names.length - shown.length} more` : "";
-    return `${failure.reason}. The folder ${page.value.url.toString()} holds: ${shown.join(", ")}${more}`;
+    return `${failure.reason}. The folder ${shownUrl(page.value.url)} holds: ${shown.join(", ")}${more}`;
 }

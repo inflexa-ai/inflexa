@@ -8,18 +8,18 @@
 - [x] 2.2 Resolve the four sources: URLs, a GEO Series, a repository, and a curated dataset. Move the curated list from the CLI.
 - [x] 2.3 Hash, limit, and filter the entries of an extraction.
 - [x] 2.4 Add the port `projectDownloads` and the tool `download`: the plan, the ask, the placement, the notice to the host, the ledger, the reuse, the progress, and the event.
-- [ ] 2.5 Bind the tool for the conversation agent and the executors.
+- [x] 2.5 Bind the tool for the conversation agent and the executors.
 
 ## 3. The removal
 
-- [ ] 3.1 Remove `download_ref`, `clone_github_repo`, `list_available_refs`, the reads and mounts of `/mnt/refs`, the settings, and `imports/`.
-- [ ] 3.2 Remove the collection from the environment of `knowledge_recommend`.
+- [x] 3.1 Remove `download_ref`, `clone_github_repo`, `list_available_refs`, the reads and mounts of `/mnt/refs`, the settings, and `imports/`.
+- [x] 3.2 Remove the collection from the environment of `knowledge_recommend`.
 
 ## 4. The lineage
 
-- [ ] 4.1 Emit the `download` session event in place of `clone-repository`.
-- [ ] 4.2 Give a project input its source from the ledger at the reconcile of a step.
-- [ ] 4.3 Show the source of a downloaded file in `list_files`, `file_stat`, and `workspace_search`.
+- [x] 4.1 Emit the `download` session event in place of `clone-repository`.
+- [x] 4.2 Give a project input its source from the ledger at the reconcile of a step.
+- [x] 4.3 Show the source of a downloaded file in `list_files`, `file_stat`, and `workspace_search`.
 
 ## 5. The profile
 

@@ -3,8 +3,10 @@
  * all against the records of the staged files that the rows hang off.
  */
 
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
@@ -15,6 +17,7 @@ import {
     clearIndexRootFileHashes,
     deleteIndexRootFiles,
     deleteIndexRootFilesOfIndexRoot,
+    deleteIndexRootFilesOfIndexRoots,
     INDEX_ROOT_FILE_PAGE_PATHS,
     writeIndexRootFiles,
 } from "../index-root-files.js";
@@ -75,7 +78,74 @@ async function ledgerPaths(): Promise<string[]> {
     return rows.map((row) => row.path);
 }
 
+async function write(rows: readonly DownloadRow[]): Promise<void> {
+    (await writeDownloads(pool, rows))._unsafeUnwrap();
+}
+
+async function removeRecord(path: string): Promise<void> {
+    (await deleteIndexRootFiles(pool, "s1", [path]))._unsafeUnwrap();
+}
+
 const PATHS = ["downloads/x/a.csv", "downloads/x/b.csv", "downloads/x/c.csv"] as const;
+
+const GATE_KEY = 918_273;
+
+/** Resolve when `count` backends wait for the backend `pid`, directly or through each other. */
+async function blockedBehind(pid: number, count: number): Promise<void> {
+    const deadline = Date.now() + 3_000;
+    for (;;) {
+        const { rows: chain } = await pool.query<{ count: number }>(
+            `WITH RECURSIVE chain(pid) AS (
+                 SELECT $1::int
+                 UNION
+                 SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid))
+             )
+             SELECT count(*)::int - 1 AS count FROM chain`,
+            [pid],
+        );
+        const waiting = chain[0]?.count ?? 0;
+        if (waiting === count) return;
+        if (Date.now() > deadline) throw new Error(`${waiting} backends wait, not ${count}`);
+        await sleep(10);
+    }
+}
+
+/** A client in a transaction, with its backend, so that a test can see who waits for it. */
+async function begin(): Promise<{ client: PoolClient; pid: number }> {
+    const client = await pool.connect();
+    await client.query("BEGIN");
+    const { rows } = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    return { client, pid: rows[0]?.pid ?? 0 };
+}
+
+/**
+ * Hold each writer just after its delete, until `open`. `blocked` resolves when `count` backends wait for the gate,
+ * directly or through each other, thus a test fixes the order of two writes that overlap.
+ */
+async function gateDeletes(): Promise<{ blocked: (count: number) => Promise<void>; open: () => Promise<void> }> {
+    await pool.query(
+        `CREATE FUNCTION wait_at_gate() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN PERFORM pg_advisory_xact_lock_shared(${GATE_KEY}); RETURN NULL; END $$`,
+    );
+    await pool.query("CREATE TRIGGER gate AFTER DELETE ON cortex_downloads FOR EACH STATEMENT EXECUTE FUNCTION wait_at_gate()");
+    const gate = await pool.connect();
+    const { rows } = await gate.query<{ pid: number }>("SELECT pg_backend_pid() AS pid, pg_advisory_lock($1)", [GATE_KEY]);
+    return {
+        blocked: (count) => blockedBehind(rows[0]?.pid ?? 0, count),
+        open: async () => {
+            await gate.query("SELECT pg_advisory_unlock($1)", [GATE_KEY]);
+            gate.release();
+        },
+    };
+}
+
+/**
+ * Stage the files one at a time, in the reverse of the path order, thus a scan of the table gives them in the other
+ * order than the key does.
+ */
+async function stageReversed(rows: readonly DownloadRow[]): Promise<void> {
+    for (const row of [...rows].reverse()) await stage([row]);
+}
 
 describe("the round trip of a source", () => {
     it.each<[string, DownloadSource]>([
@@ -89,7 +159,7 @@ describe("the round trip of a source", () => {
         const read = (await readDownloadSources(pool, [{ indexRootId: "s1", path: "downloads/x/a.csv" }]))._unsafeUnwrap();
 
         const downloadedAt = read[0]?.downloadedAt ?? "";
-        expect(read).toEqual([{ indexRootId: "s1", path: "downloads/x/a.csv", sha256: hashOf(1), source, downloadedAt }]);
+        expect(read).toEqual([{ indexRootId: "s1", path: "downloads/x/a.csv", sha256: hashOf(1), sizeBytes: 10, source, downloadedAt }]);
         expect(Date.parse(downloadedAt)).not.toBeNaN();
     });
 
@@ -215,6 +285,19 @@ describe("the life of a row", () => {
         expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()).toBeNull();
     });
 
+    it("goes when a later download of its request does not name its file", async () => {
+        const [first, second, third] = PATHS;
+        await download(request([first, second]));
+        await download(request([first, third]));
+
+        expect(await ledgerPaths()).toEqual([first, third]);
+        expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()).toMatchObject({ files: 2, paths: [first, third] });
+
+        (await deleteIndexRootFiles(pool, "s1", [third]))._unsafeUnwrap();
+
+        expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()).toBeNull();
+    });
+
     it("is replaced by a later write of its file, and a batch keeps the last entry of a file", async () => {
         await download(request(["a.csv"]));
         const later: DownloadSource = { kind: "url", url: "https://zenodo.org/a.csv" };
@@ -227,6 +310,147 @@ describe("the life of a row", () => {
             "SELECT request_key, analysis_id, source FROM cortex_downloads",
         );
         expect(rows).toEqual([{ request_key: "url:y", analysis_id: "a2", source: later }]);
+    });
+
+    it("keeps the old rows of its request when the insert of a later write fails", async () => {
+        await download(request(PATHS));
+
+        const written = await writeDownloads(
+            pool,
+            request(PATHS).map((row) => ({ ...row, sha256: "A".repeat(64) })),
+        );
+
+        expect(written._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_downloads_sha256_check" });
+        expect(await ledgerPaths()).toEqual([...PATHS]);
+        expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()?.files).toBe(3);
+    });
+
+    it("holds the rows of exactly one of two writes of a request that overlap", async () => {
+        const [first, second, third] = PATHS;
+        const pair = request([first, second]);
+        const single = request([third]);
+        await stage([...pair, ...single]);
+        const gate = await gateDeletes();
+
+        const writes = Promise.all([write(pair), write(single)]);
+        try {
+            await gate.blocked(2);
+        } finally {
+            await gate.open();
+        }
+        await writes;
+
+        const either: string[][] = [[first, second], [third]];
+        expect(either).toContainEqual(await ledgerPaths());
+        expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()).not.toBeNull();
+    });
+
+    it("takes two writes that overlap, each of a file of the request of the other", async () => {
+        const [first, second] = PATHS;
+        await download(request([first], { requestKey: "url:left" }));
+        await download(request([second], { requestKey: "url:right" }));
+        await stage(request([first, second]));
+        const gate = await gateDeletes();
+
+        const writes = Promise.all([
+            write(request([second], { requestKey: "url:left", sha256: hashOf(2) })),
+            write(request([first], { requestKey: "url:right" })),
+        ]);
+        try {
+            await gate.blocked(2);
+        } finally {
+            await gate.open();
+        }
+
+        await writes;
+        expect(await ledgerPaths()).toEqual([first, second]);
+    });
+
+    it("does not deadlock with a delete of the record of a file of its batch", async () => {
+        await download(request(PATHS));
+        const gate = await gateDeletes();
+
+        const written = write(request(PATHS));
+        let removal: Promise<void> | undefined;
+        try {
+            await gate.blocked(1);
+            removal = removeRecord(PATHS[0]);
+            await gate.blocked(2);
+        } finally {
+            await gate.open();
+        }
+
+        await Promise.all([written, removal]);
+        expect(await ledgerPaths()).toEqual(PATHS.slice(1));
+    });
+
+    it("does not deadlock with a delete of the records of files that only the old request has", async () => {
+        const [first, second, third] = PATHS;
+        await download(request(PATHS));
+        // The row of the first path goes to the end of the ledger, thus the ledger and the key of the records differ in order.
+        await pool.query("WITH gone AS (DELETE FROM cortex_downloads WHERE path = $1 RETURNING *) INSERT INTO cortex_downloads SELECT * FROM gone", [first]);
+        const holder = await begin();
+        await holder.client.query("SELECT 1 FROM cortex_downloads WHERE path = $1 FOR UPDATE", [second]);
+
+        const written = write(request([third], { sha256: hashOf(3) }));
+        let removal: Promise<unknown> | undefined;
+        try {
+            await blockedBehind(holder.pid, 1);
+            removal = (async () => (await deleteIndexRootFiles(pool, "s1", [first, second]))._unsafeUnwrap())();
+            await blockedBehind(holder.pid, 2);
+        } finally {
+            await holder.client.query("ROLLBACK");
+            holder.client.release();
+        }
+
+        await Promise.all([written, removal]);
+        expect(await ledgerPaths()).toEqual([third]);
+    });
+
+    it("does not deadlock with a transaction that deletes such records in more than one statement", async () => {
+        const [first, second, third] = PATHS;
+        await download(request(PATHS));
+        const remover = await begin();
+        let written: Promise<void> | undefined;
+        try {
+            (await deleteIndexRootFiles(remover.client, "s1", [second]))._unsafeUnwrap();
+            written = write(request([third], { sha256: hashOf(3) }));
+            // The handler is set before the await below, or a deadlock that ends the write is an unhandled rejection.
+            written.catch(() => {});
+            await blockedBehind(remover.pid, 1);
+            (await deleteIndexRootFiles(remover.client, "s1", [first]))._unsafeUnwrap();
+            await remover.client.query("COMMIT");
+        } finally {
+            await remover.client.query("ROLLBACK");
+            remover.client.release();
+        }
+
+        await written;
+        expect(await ledgerPaths()).toEqual([third]);
+    });
+
+    it.each<[string, () => PromiseLike<unknown>]>([
+        ["one index root", async () => (await deleteIndexRootFilesOfIndexRoot(pool, "s1"))._unsafeUnwrap()],
+        ["a set of index roots", async () => (await deleteIndexRootFilesOfIndexRoots(pool, ["s1"]))._unsafeUnwrap()],
+    ])("does not deadlock with a delete of each record of %s", async (_name, remove) => {
+        const rows = request(PATHS.slice(0, 2));
+        await stageReversed(rows);
+        const holder = await begin();
+        await holder.client.query("SELECT 1 FROM cortex_index_root_files WHERE path = $1 FOR UPDATE", [PATHS[0]]);
+
+        const written = write(rows);
+        let removal: PromiseLike<unknown> | undefined;
+        try {
+            await blockedBehind(holder.pid, 1);
+            removal = remove();
+            await blockedBehind(holder.pid, 2);
+        } finally {
+            await holder.client.query("ROLLBACK");
+            holder.client.release();
+        }
+
+        await Promise.all([written, removal]);
+        expect(await ledgerPaths()).toEqual([]);
     });
 
     it("refuses a hash that is not 64 lowercase hex digits", async () => {

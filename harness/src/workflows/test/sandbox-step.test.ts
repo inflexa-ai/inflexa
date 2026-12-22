@@ -54,7 +54,7 @@ import { callTools, reply, scriptedModel, text, toolCall, type ScriptedReply } f
 import type { KeptToolOutput, ToolOutputStore } from "../../loop/tool-output.js";
 import { SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS } from "../../agents/sandbox/index.js";
 import type { CatalogServices } from "../../catalog/equip.js";
-import { createInMemoryCatalog, testStepSetup, TEST_CONNECTOR_BASE } from "../../catalog/memory.js";
+import { createInMemoryCatalog, testStepSetup } from "../../catalog/memory.js";
 import { promptHash } from "../../catalog/resolve.js";
 import { defineTool, type Tool } from "../../tools/define-tool.js";
 import {
@@ -361,7 +361,7 @@ function stepServices(tools: readonly Tool[] = [], prompt = STEP_AGENT_PROMPT): 
                 ],
             }),
         ),
-        connectorBase: { githubClone: TEST_CONNECTOR_BASE.githubClone },
+        connectorBase: {},
         mcp: { toolsFor: () => Promise.resolve({ direct: tools, script: [], unavailable: [] }) },
     };
 }

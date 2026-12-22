@@ -7,8 +7,7 @@
  * The storage contract (CLAUDE.md "Storage Layout"): a flat read-only
  * mount of the analysis tree at `/{resourceId}`, a nested read-write
  * mount at `/{resourceId}/runs/{runId}/{stepId}` for the step's
- * artifacts, lib store read-only at `/mnt/libs`, ref store read-only at
- * `/mnt/refs`.
+ * artifacts, and the lib store read-only at `/mnt/libs`.
  *
  * A caller can declare its own `writableTail` in place of the step tail — a
  * workspace-relative path that becomes the one read-write mount, with no step
@@ -33,22 +32,12 @@ import { assertSafeId, assertSafeTail, HARNESS_PRIVATE_DIR, STEP_WORK_DIR } from
 import type { SandboxReadMounts, SandboxSpec, ToolchainSource } from "./types.js";
 
 /**
- * Container mountpoints of the two read-only stores. Exported because they are
- * also the discovery tools' default read root: a host whose own process sees a
+ * Container mountpoint of the package store. Exported because it is also the
+ * default read root of the discovery tools: a host whose own process sees the
  * store the way the sandbox does configures nothing further.
  */
 export const LIBS_CONTAINER_PATH = "/mnt/libs";
 export const EXEC_RECORDS_CONTAINER_PATH = "/mnt/exec-records";
-export const REFS_CONTAINER_PATH = "/mnt/refs";
-
-/** Container mountpath for a ref store: `/mnt/refs` when `mountName` is `""`, else `/mnt/refs/<mountName>`. */
-export function refMountContainerPath(mountName: string): string {
-    if (mountName === "") return REFS_CONTAINER_PATH;
-    if (mountName.includes("/") || mountName.includes("\\") || mountName === "." || mountName === ".." || mountName.includes("\0")) {
-        throw new Error(`ref store mountName must be a single path segment (got ${JSON.stringify(mountName)})`);
-    }
-    return `${REFS_CONTAINER_PATH}/${mountName}`;
-}
 
 /** Container path of the per-analysis read-write cache, when a farm resolution carries a cache location. */
 export const FARM_CACHE_CONTAINER_PATH = "/mnt/libs/cache";
@@ -99,8 +88,6 @@ export function mountCoordsOf(session: SpawnSession, spec: Pick<SandboxSpec, "re
 export type MountPlanStores = {
     /** Lib store is mounted at `/mnt/libs`, with the farm nested inside it, and its env is emitted. */
     libs: boolean;
-    /** Ref store is mounted at `/mnt/refs`. */
-    refs: boolean;
     /**
      * The declared toolchain owner. Keys the farm container path and the
      * resolver env. Absent means `"store"`: the legacy environment,
@@ -130,8 +117,6 @@ export type MountPlan = {
     farmPath?: string;
     /** Container path of the read-write cache, present only when `libs` and `cache`. */
     cachePath?: string;
-    /** Container path of the ref store, present only when `refs`. */
-    refsPath?: string;
     /** Container path of the exec records of the lease. */
     recordsPath: string;
     /** The workspace-relative source of the records mount. */
@@ -350,7 +335,6 @@ export function buildMountPlan(coords: MountPlanCoords, stores: MountPlanStores,
         libsPath: stores.libs ? LIBS_CONTAINER_PATH : undefined,
         farmPath: stores.libs ? farmContainerPath(stores.toolchainSource) : undefined,
         cachePath: cache ? FARM_CACHE_CONTAINER_PATH : undefined,
-        refsPath: stores.refs ? REFS_CONTAINER_PATH : undefined,
         recordsPath: EXEC_RECORDS_CONTAINER_PATH,
         recordTail,
         indexRootMounts,
