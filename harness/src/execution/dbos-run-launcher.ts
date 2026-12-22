@@ -1,17 +1,14 @@
 /**
- * DBOS realization of the `RunLauncher` seam — the single production adapter,
+ * DBOS realization of `RunLauncher` — the single production adapter,
  * shared by every embedder. Host-neutral: it references only DBOS and the OTel
  * API, which the harness already depends on, so it ships in the harness.
  *
- * Outside a workflow the launch starts the run with `DBOS.startWorkflow`. A
- * tool call of a chat turn runs inside a step, and DBOS refuses a start or an
- * enqueue from a step. Thus inside a workflow the launch enqueues the run
- * through a `DBOSClient` on the run queue, which no step check covers, and
- * which keeps the run out of the children of the caller. Both paths take the
- * run id as the workflow id, and DBOS gives back the existing workflow for an
- * id that it holds. Thus a second launch of one run id starts nothing. A launch
- * that fails while a workflow of its run id exists resolves, because the run is
- * durably started.
+ * `launchWith` enqueues the run in the transaction that writes its rows, thus a run and its
+ * workflow exist together or not at all. `launch` starts work that has no row of its own to
+ * commit with, for example a data profile. Outside a workflow it starts with
+ * `DBOS.startWorkflow`. DBOS refuses a start from a step, thus inside a workflow it enqueues
+ * through a `DBOSClient`, which keeps the work out of the children of the caller. DBOS gives back
+ * the existing workflow for an id that it holds, thus a second `launch` of one id starts nothing.
  *
  * A launch detaches the run from the caller's trace. The DBOS workflow span
  * takes the active context as its parent, and the caller is a chat request
@@ -25,10 +22,12 @@
  */
 
 import { DBOS, type DBOSClient } from "@dbos-inc/dbos-sdk";
-import { context, isSpanContextValid, ROOT_CONTEXT, trace, type Link } from "@opentelemetry/api";
-import type { Pool } from "pg";
+import { context, isSpanContextValid, ROOT_CONTEXT, trace, type Link, type Span } from "@opentelemetry/api";
+import { err, ResultAsync } from "neverthrow";
+import type { Pool, PoolClient } from "pg";
 
 import { createNoopLogger } from "../lib/console-logger.js";
+import { tryMutation, withTransaction, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { dbosClientFor } from "./dbos-workflow-purger.js";
 import type { LaunchOptions, RunLauncher } from "./run-launcher.js";
@@ -36,10 +35,18 @@ import type { LaunchOptions, RunLauncher } from "./run-launcher.js";
 /** Attribute carrying the run id on the originating span and on the run's root span. */
 export const ATTR_INFLEXA_RUN_ID = "inflexa.run_id";
 
-/** The queue of a run that a launch inside a workflow enqueues. It has no limit, thus a run waits only for the poll of the queue. */
+/** The queue of the runs. It has no limit, thus a run waits only for the poll of the queue. */
 export const RUN_QUEUE = "analysis-runs";
 
+/** DBOS sends no notification for an enqueue, thus the poll sets the delay from an approval to the start of its run. */
+const RUN_POLL_MS = 200;
+
 const TRACER_NAME = "inflexa.harness.run-launcher";
+
+/** The run runs the code of this version, the same as a start in this process. */
+function enqueueOptions(workflow: { readonly name: string }, opts: LaunchOptions): Parameters<DBOSClient["enqueue"]>[0] {
+    return { workflowName: workflow.name, queueName: RUN_QUEUE, workflowID: opts.workflowId, appVersion: DBOS.applicationVersion };
+}
 
 export type DbosRunLauncherDeps = {
     /** A pool onto the system database of the engine: the same database that the application pool holds. */
@@ -52,18 +59,21 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
     let queueRegistered: Promise<unknown> | undefined;
 
     const registerRunQueue = (client: DBOSClient): Promise<unknown> => {
-        queueRegistered ??= client.registerQueue(RUN_QUEUE, { onConflict: "never_update" }).catch((cause: unknown) => {
-            queueRegistered = undefined;
-            throw cause;
-        });
+        // The limits of the queue belong to the operator, thus the launcher writes only the poll of a queue that exists.
+        queueRegistered ??= client
+            .registerQueue(RUN_QUEUE, { onConflict: "never_update" })
+            .then((queue) => queue.setMinPollingIntervalMs(RUN_POLL_MS))
+            .catch((cause: unknown) => {
+                queueRegistered = undefined;
+                throw cause;
+            });
         return queueRegistered;
     };
 
     const enqueue = async <I>(workflow: (input: I) => Promise<unknown>, opts: LaunchOptions, input: I): Promise<void> => {
         const client = await dbosClientFor(deps.pool, logger);
         await registerRunQueue(client);
-        // The run runs the code of this version, the same as a start in this process.
-        await client.enqueue({ workflowName: workflow.name, queueName: RUN_QUEUE, workflowID: opts.workflowId, appVersion: DBOS.applicationVersion }, input);
+        await client.enqueue(enqueueOptions(workflow, opts), input);
     };
 
     // An earlier launch of the run id can start the run, and a later launch can then fail for a transient reason.
@@ -87,16 +97,24 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
         }
     };
 
+    const inLaunchSpan = async <T>(runId: string, start: (root: Span) => Promise<T>): Promise<T> => {
+        const originating = trace.getSpan(context.active());
+        const links: Link[] = [];
+        if (originating !== undefined && isSpanContextValid(originating.spanContext())) {
+            originating.setAttribute(ATTR_INFLEXA_RUN_ID, runId);
+            links.push({ context: originating.spanContext() });
+        }
+        const root = trace.getTracer(TRACER_NAME).startSpan("launch run", { links, attributes: { [ATTR_INFLEXA_RUN_ID]: runId } }, ROOT_CONTEXT);
+        try {
+            return await start(root);
+        } finally {
+            root.end();
+        }
+    };
+
     return {
-        async launch<I>(workflow: (input: I) => Promise<unknown>, opts: LaunchOptions, input: I): Promise<void> {
-            const originating = trace.getSpan(context.active());
-            const links: Link[] = [];
-            if (originating !== undefined && isSpanContextValid(originating.spanContext())) {
-                originating.setAttribute(ATTR_INFLEXA_RUN_ID, opts.workflowId);
-                links.push({ context: originating.spanContext() });
-            }
-            const root = trace.getTracer(TRACER_NAME).startSpan("launch run", { links, attributes: { [ATTR_INFLEXA_RUN_ID]: opts.workflowId } }, ROOT_CONTEXT);
-            try {
+        launch: <I>(workflow: (input: I) => Promise<unknown>, opts: LaunchOptions, input: I): Promise<void> =>
+            inLaunchSpan(opts.workflowId, async (root) => {
                 if (DBOS.isWithinWorkflow()) {
                     // An enqueue in the body makes a child of the caller, and an enqueue in a step makes none. The read of
                     // the status is in the step too, because in the body its checkpoint would hold the input of the run.
@@ -106,9 +124,37 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
                 await orExisting(opts.workflowId, workflow.name, () =>
                     context.with(trace.setSpan(ROOT_CONTEXT, root), () => DBOS.startWorkflow(workflow, { workflowID: opts.workflowId })(input)),
                 );
-            } finally {
-                root.end();
-            }
-        },
+            }),
+        launchWith: <I, E>(
+            workflow: (input: I) => Promise<unknown>,
+            opts: LaunchOptions,
+            write: (client: TransactionQuerier) => ResultAsync<I, E>,
+        ): ResultAsync<void, E | DbError> =>
+            new ResultAsync(
+                inLaunchSpan(opts.workflowId, async () => {
+                    // The registration takes a connection of its own, thus it comes before the transaction holds one.
+                    const prepared = await tryMutation("runLauncher.prepare", async () => {
+                        const client = await dbosClientFor(deps.pool, logger);
+                        await registerRunQueue(client);
+                        return client;
+                    });
+                    if (prepared.isErr()) return err(prepared.error);
+                    return withTransaction<undefined, E | DbError>(deps.pool, "runLauncher.launchWith", (client) =>
+                        write(client).andThen((input) =>
+                            tryMutation("runLauncher.enqueue", async () => {
+                                // SAFETY: `withTransaction` opened the client on `deps.pool`, a `Pool` of `pg`, thus it is a `PoolClient`.
+                                await prepared.value.enqueueInTransaction(
+                                    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the reason is in the comment above
+                                    client as PoolClient,
+                                    // An existing workflow under the id has the input of a different launch, and it does not run again.
+                                    { ...enqueueOptions(workflow, opts), workflowIDReusePolicy: "reject" },
+                                    input,
+                                );
+                                return undefined;
+                            }),
+                        ),
+                    );
+                }),
+            ),
     };
 }

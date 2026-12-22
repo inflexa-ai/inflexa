@@ -42,18 +42,9 @@ export { readThreadMandate, setThreadMandate, type ThreadMandate } from "./threa
 
 export {
     insertRun,
-    reserveRunById,
-    renewDispatchToken,
-    failRunDispatch,
-    claimRun,
-    RunDedupCollisionError,
-    RunIdentityCollisionError,
     updateRunStatus,
-    reconcileOrphanedRuns,
-    ORPHANED_RUN_GRACE_MS,
     markRunCanceledIfActive,
     promoteFailedToPartial,
-    setRunMandate, // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
     setRunSynthesisOutcome,
     queryRun,
     queryActiveRun,
@@ -65,7 +56,7 @@ export {
     queryRunIdsByPlan,
     queryNewestPlanRun,
 } from "./runs.js";
-export type { DispatchRenewal, InsertRunInput, RunClaim, RunPage, RunReservation } from "./runs.js";
+export type { InsertRunInput, RunPage } from "./runs.js";
 
 export {
     insertStepExecution,
@@ -77,7 +68,7 @@ export {
 } from "./step-executions.js";
 export type { InsertStepExecutionInput, RunStepCounts, SeedStepExecutionRow, UpdateStepExecutionInput } from "./step-executions.js";
 
-export { insertPlan, upsertPlan, loadPlan, loadPlanRecord, queryPlanPage } from "./plans.js";
+export { insertPlan, upsertPlan, loadPlan, loadPlanRecord, queryPlanPage, lockForLaunch } from "./plans.js";
 export type { InsertPlanInput, UpsertPlanInput, PlanRecord, PlanRowQuerier, PlanPage, PlanPageEntry } from "./plans.js";
 
 export {

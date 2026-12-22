@@ -99,7 +99,12 @@ const THREAD_KEYED_DELETES: readonly { readonly op: string; readonly sql: string
 
 /**
  * The analysis-keyed statements that follow the thread/message pair, in the order
- * they run. Each one deletes, but the one of the leases, which releases them.
+ * they run. Each one deletes, but the one of the leases, which releases them, and
+ * the one of the plan locks.
+ *
+ * The purge locks the plans before it deletes the runs, the order of `lockForLaunch`.
+ * A launch holds its plan while it inserts a run, and that insert can wait for the
+ * delete of a run: the source of a retry, or the running run of the plan.
  *
  * `cortex_plans` carries its own statement, immediately ahead of the
  * `cortex_analysis_state` row it hangs off. The foreign key between the two
@@ -118,6 +123,7 @@ const ANALYSIS_KEYED_STATEMENTS: readonly { readonly op: string; readonly sql: s
         op: "purgeAnalysis.sandboxLeases",
         sql: "UPDATE cortex_sandbox_leases SET state = 'released', machine = NULL, last_used_at = now() WHERE analysis_id = $1 AND state <> 'released'",
     },
+    { op: "purgeAnalysis.planLocks", sql: "SELECT 1 FROM cortex_plans WHERE analysis_id = $1 FOR UPDATE" },
     { op: "purgeAnalysis.runs", sql: "DELETE FROM cortex_runs WHERE analysis_id = $1" },
     { op: "purgeAnalysis.workingMemory", sql: "DELETE FROM cortex_working_memory WHERE analysis_id = $1" },
     { op: "purgeAnalysis.asks", sql: "DELETE FROM cortex_asks WHERE analysis_id = $1" },

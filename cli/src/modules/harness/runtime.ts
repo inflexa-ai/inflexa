@@ -29,11 +29,8 @@ import {
     type CoreRuntime,
     type CoreWorkflowDeps,
     createSearxngEngine,
-    type AgentCatalog,
     type DataProfileTriggerDeps,
     type EmbeddingProvider,
-    type ExecuteAnalysisInput,
-    type ExecuteAnalysisResult,
     type PackageQuery,
     type PackageRequestOutcome,
     type Pool,
@@ -43,7 +40,6 @@ import {
     type ChatTurns,
     type RunCanceler,
     type WorkSurface,
-    type RunLauncher,
     type ThreadAgentResolver,
     type ResourceCoordinates,
 } from "@inflexa-ai/harness";
@@ -131,15 +127,6 @@ import { createMcpOAuthProvider, createMcpTokenStore } from "../customization/mc
 // install, the sandbox-hygiene crons) rides `bootHarness`'s `beforeLaunch` hook,
 // which runs after registration and before launch.
 
-/**
- * Ready-to-use deps for the analysis-run trigger flow (`inflexa run`). Mirrors
- * {@link DataProfileTriggerDeps}: it carries the pool (dedup pre-check, run
- * reservation, and status ledger reads), the registered parent workflow, the
- * DBOS launch seam, and the run-authorization seam — everything the replicated
- * `executePlan` flow needs, and nothing that would require it to reach into the
- * durability engine directly.
- */
-
 // `declare const` lets TypeScript see the global that the build bakes (scripts/build.ts). It is safe, because the one
 // read is behind `typeof`: a source run, where no define runs, reads `"undefined"` and not a ReferenceError.
 declare const __INFLEXA_CODEMODE_WORKER__: string | undefined;
@@ -149,21 +136,6 @@ function codemodeRuntime(): ScriptRuntime | undefined {
     if (typeof __INFLEXA_CODEMODE_WORKER__ === "undefined") return undefined;
     return { wasmPath: quickjsWasm, workerUrl: __INFLEXA_CODEMODE_WORKER__ };
 }
-
-export type RunTriggerDeps = {
-    /** App pool — dedup pre-check, run reservation, status/step ledger reads. */
-    readonly pool: Pool;
-    /** The registered `executeAnalysis` parent workflow — launched under `workflowId = runId`. */
-    readonly executeAnalysis: (input: ExecuteAnalysisInput) => Promise<ExecuteAnalysisResult>;
-    /** DBOS launch seam — starts `executeAnalysis` fire-and-forget under the caller-chosen run id. */
-    readonly runLauncher: RunLauncher;
-    /** Local run-authorization seam — mints/revokes the durable `RunSession` at the async edge. */
-    readonly runAuthorizer: RunAuthorizer;
-    /** The one catalog of the install, which the launch snapshots into the setup of the run. */
-    readonly catalog: AgentCatalog;
-    /** The model of the step agents and of the run agent, which the setup of the run keeps. */
-    readonly model: string;
-};
 
 /** The booted runtime — everything the launch command needs to trigger and observe runs. */
 export type HarnessRuntime = {
@@ -191,8 +163,8 @@ export type HarnessRuntime = {
     readonly mcpServerFailures: () => ReadonlyMap<string, McpServerFailure>;
     /** Ready-to-use deps for `triggerDataProfile`. */
     readonly triggerDeps: DataProfileTriggerDeps;
-    /** Ready-to-use deps for the analysis-run trigger flow. */
-    readonly runTriggerDeps: RunTriggerDeps;
+    /** Start the run of a stored plan with no chat turn: the launch that `execute_analysis` and the approval use. */
+    readonly launchPlanRun: CoreRuntime["launchPlanRun"];
     /**
      * Type-keyed resolution over the agents `assembleCoreRuntime` built — the only
      * way the chat path reaches an assembled agent by thread type. `forThread`
@@ -829,9 +801,10 @@ export function cliRunAuthorizer(): RunAuthorizer {
     return {
         ...local,
         authorize: (input) =>
-            local
-                .authorize(input)
-                .map((session) => (input.scope.kind === "index_root" ? { ...session, identity: { user: SOURCE_PROFILE_USER, org: "local" } } : session)),
+            local.authorize(input).map(({ runSession, mandateId }) => ({
+                runSession: input.scope.kind === "index_root" ? { ...runSession, identity: { user: SOURCE_PROFILE_USER, org: "local" } } : runSession,
+                mandateId,
+            })),
     };
 }
 
@@ -1214,15 +1187,11 @@ async function bootHarnessRuntimeOnce(
             resolveProjectView,
             logger,
         });
-        // One authorizer instance, shared by the parent workflow's terminal revoke,
-        // the run-trigger flow's async-edge authorize, AND the conversation agent's
-        // execute_analysis tool (the local realization is stateless, so
+        // One authorizer instance, shared by the parent workflow's terminal revoke
+        // and each launch of a run (the local realization is stateless, so
         // sharing is purely to avoid duplication).
         const runAuthorizer = cliRunAuthorizer();
-        // One launcher instance, shared by the conversation agent's execute_analysis
-        // tool (wired through the conversation bundle) and the file-replay run
-        // trigger (`runTriggerDeps`) — same reasoning as the shared authorizer: a
-        // single seam realization drives every durable-run launch on this analysis.
+        // One launcher starts the runs and the data profiles.
         const runLauncher = createDbosRunLauncher({ pool, logger });
         // The ask-expiry sweep runs in `beforeLaunch` below, once state init has created the ledger.
         // The core runtime and its gateway do not exist before the boot returns, thus the sweep takes a
@@ -1583,14 +1552,7 @@ async function bootHarnessRuntimeOnce(
             askGateway: core.askGateway,
             mcpServerFailures: () => core.mcpServerFailures.all(),
             triggerDeps: { pool, runAuthorizer, runLauncher, workflow: core.workflows.dataProfile },
-            runTriggerDeps: {
-                pool,
-                executeAnalysis: core.workflows.executeAnalysis,
-                runLauncher,
-                runAuthorizer,
-                catalog,
-                model: sandboxModel,
-            },
+            launchPlanRun: core.launchPlanRun,
             agents: core.agents,
             approvePlan: core.approvePlan,
             chatTurns: core.chatTurns,

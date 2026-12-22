@@ -18,7 +18,8 @@
 -- step 2 again.
 --
 -- The script does the same as the migration `20261216120000_end_the_workflows_of_the_earlier_release`
--- (harness/src/state/migrations), and it adds the steps that a rollback needs:
+-- (harness/src/state/migrations), but it ends a running run as canceled, and not as failed. It also adds the steps
+-- that a rollback needs:
 --
 --   - It sets to CANCELLED each PENDING, ENQUEUED, or DELAYED workflow whose name is a workflow of the harness, and
 --     that the schema of the state tables owns: a row of a cortex_* table names its id, or the id of one of its
@@ -29,7 +30,7 @@
 --     database. The migration also cancels the names of the earlier releases (RETIRED_HARNESS_WORKFLOW_NAMES) and
 --     the scheduled names of those releases (SCHEDULED_WORKFLOW_NAMES). The script does not, because this release
 --     starts no such workflow.
---   - It ends the rows of the work the same as a stop: a running run fails, its running steps end as canceled,
+--   - It ends the rows of the work the same as a stop: a running run and its running steps end as canceled,
 --     a running analysis profile fails, a turn releases its thread, and the items of a turn go back to the inbox.
 --   - It sets to CANCELLED each PENDING, ENQUEUED, or DELAYED method of the object sandboxlease whose object id is
 --     the id of a lease row of the schema.
@@ -121,18 +122,18 @@ BEGIN
 END
 $$;
 
-WITH failed AS (
+WITH ended AS (
     UPDATE cortex_runs
-    SET status = 'failed', error = 'The work stopped at an upgrade of the harness.',
+    SET status = 'canceled', error = 'The work stopped at an upgrade of the harness.',
         completed_at = to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
     WHERE status = 'running'
     RETURNING run_id, completed_at
 )
 UPDATE cortex_step_executions AS s
-SET status = 'canceled', error = 'The work stopped at an upgrade of the harness.', completed_at = failed.completed_at,
-    duration_ms = (extract(epoch FROM (failed.completed_at::timestamptz - s.started_at::timestamptz)) * 1000)::bigint
-FROM failed
-WHERE s.run_id = failed.run_id AND s.status = 'running';
+SET status = 'canceled', error = 'The work stopped at an upgrade of the harness.', completed_at = ended.completed_at,
+    duration_ms = (extract(epoch FROM (ended.completed_at::timestamptz - s.started_at::timestamptz)) * 1000)::bigint
+FROM ended
+WHERE s.run_id = ended.run_id AND s.status = 'running';
 
 UPDATE cortex_analysis_state
 SET data_profile_status = 'failed', data_profile_error = 'Data profiling was stopped',

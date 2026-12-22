@@ -17,16 +17,9 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import type { DbError } from "../lib/db-result.js";
 import { createThreadStore } from "../memory/thread-store.js";
 import { queryRun, type RunStatus } from "../state/index.js";
-import { markRetryAttemptStarted, readRetryAttempt, type RetryAttemptRequest } from "../state/retry-attempts.js";
 import { queryStepsByRun } from "../state/step-executions.js";
 import type { MoveFileIndexToScope } from "../tasks/file-index-move.js";
-import {
-    isRetryableRunStatus,
-    launchRetryPlanRun,
-    type LaunchPlanRunDeps,
-    type RetryAttemptReservationRefusal,
-    type RetryLaunchRefusal,
-} from "../tools/execute-analysis.js";
+import { isRetryableRunStatus, launchRetryPlanRun, type LaunchPlanRunDeps, type LaunchPlanRunRefusal, type PlanLaunch } from "../tools/execute-analysis.js";
 
 /** The deps of a direct run retry: the plan-launch deps and the scope-index mover. */
 export type RetryRunDeps = LaunchPlanRunDeps & {
@@ -35,6 +28,7 @@ export type RetryRunDeps = LaunchPlanRunDeps & {
 };
 
 export type RetryRunInput = {
+    /** A UUID that the client makes for the request. It becomes the id of the run, thus a replay gives the same run. */
     readonly attemptId: string;
     readonly analysisId: string;
     readonly projectId: string;
@@ -54,8 +48,10 @@ export type RunRetry = {
 };
 
 export type RetryRunRefusal =
-    | RetryLaunchRefusal
-    | RetryAttemptReservationRefusal
+    | LaunchPlanRunRefusal
+    | { readonly type: "run_not_failed"; readonly runId: string; readonly status: RunStatus }
+    | { readonly type: "not_thread_owner" }
+    | { readonly type: "retry_attempt_conflict" }
     | { readonly type: "run_has_no_plan"; readonly runId: string }
     | { readonly type: "plan_already_running"; readonly planId: string; readonly activeRunId: string };
 
@@ -102,7 +98,7 @@ async function reusedStepsOf(deps: RetryRunDeps, runId: string, status: RunStatu
     return ok(Object.fromEntries(steps.value.filter((step) => step.status === "completed").map((step) => [step.stepId, step.reusedFromRunId ?? runId])));
 }
 
-async function retryAttempt(deps: RetryRunDeps, input: RetryRunInput, request: RetryAttemptRequest): Promise<Result<RunRetry, RetryRunRefusal>> {
+async function retryAttempt(deps: RetryRunDeps, input: RetryRunInput, attemptId: string): Promise<Result<RunRetry, RetryRunRefusal>> {
     const { analysisId, projectId, runId } = input;
     const session: AgentSession = {
         identity: input.identity,
@@ -110,16 +106,18 @@ async function retryAttempt(deps: RetryRunDeps, input: RetryRunInput, request: R
         scope: { kind: "analysis", analysisId, projectId },
         provenance: RETRY_PROVENANCE,
     };
-    const attempt = await readRetryAttempt(deps.pool, request);
-    if (attempt.isErr()) return storeFailed(attempt.error);
-    if (attempt.value.type === "conflict") return err({ type: "retry_attempt_conflict" });
-    if (attempt.value.type === "pending") return err({ type: "retry_attempt_pending" });
-    // The saved binding already matched the caller and the request, thus a replay needs no live thread. A replay
-    // writes nothing: a file-index move under the project of an old request could undo a later move.
-    if (attempt.value.type === "started") {
-        return ok({ runId: attempt.value.runId, retriedFromRunId: runId, planId: attempt.value.planId });
+    const started = await queryRun(deps.pool, attemptId);
+    if (started.isErr()) return storeFailed(started.error);
+    if (started.value !== null) {
+        const { planId, threadId, ...run } = started.value;
+        const matches =
+            run.analysisId === analysisId &&
+            run.userId === input.identity.user &&
+            run.retriedFromRunId === runId &&
+            (input.threadId === undefined || threadId === null || threadId === input.threadId);
+        // A replay writes nothing: a file-index move under the project of an old request could undo a later move.
+        return matches && planId !== null ? ok({ runId: attemptId, retriedFromRunId: runId, planId }) : err({ type: "retry_attempt_conflict" });
     }
-    const reserved = attempt.value.type === "reserved" ? attempt.value : undefined;
 
     const loadedRun = await queryRun(deps.pool, runId);
     if (loadedRun.isErr()) return storeFailed(loadedRun.error);
@@ -136,48 +134,43 @@ async function retryAttempt(deps: RetryRunDeps, input: RetryRunInput, request: R
 
     const reused = await reusedStepsOf(deps, sourceRun.runId, sourceRun.status);
     if (reused.isErr()) return err(reused.error);
+    const thread = await resolveRetryThread(deps, input, sourceRun.threadId);
+    if (thread.isErr()) return err(thread.error);
 
-    // A reserved run keeps the thread of its first reservation.
-    let threadId: string | undefined;
-    if (reserved === undefined) {
-        const resolvedThread = await resolveRetryThread(deps, input, sourceRun.threadId);
-        if (resolvedThread.isErr()) return err(resolvedThread.error);
-        threadId = resolvedThread.value;
+    const { planId } = sourceRun;
+    const launchOn = (threadId: string | undefined): ResultAsync<PlanLaunch, LaunchPlanRunRefusal> =>
+        launchRetryPlanRun(deps, {
+            session: { ...session, scope: { kind: "analysis", analysisId, projectId, threadId } },
+            planId,
+            runId: attemptId,
+            retriedFromRunId: runId,
+            reusedStepRunById: reused.value,
+        });
+    let launched = await launchOn(thread.value);
+    // The request named no thread, thus the retry does not need the thread of its source run.
+    if (launched.isErr() && launched.error.type === "thread_not_found" && input.threadId === undefined) launched = await launchOn(undefined);
+    if (launched.isErr()) {
+        const refusal = launched.error;
+        // A different request took the id of the attempt after the read above.
+        return err(refusal.type === "run_not_found" ? { type: "retry_attempt_conflict" } : refusal);
     }
-
-    const launched = await launchRetryPlanRun(deps, {
-        session: { ...session, scope: { kind: "analysis", analysisId, projectId, threadId } },
-        planId: sourceRun.planId,
-        retriedFromRunId: runId,
-        reusedStepRunById: reused.value,
-        runId: reserved?.runId,
-        retryAttempt: request,
-    });
-    if (launched.isErr()) return err(launched.error);
     if (!launched.value.started) {
-        return err({ type: "plan_already_running", planId: sourceRun.planId, activeRunId: launched.value.runId });
+        return err({ type: "plan_already_running", planId, activeRunId: launched.value.runId });
     }
-    const accepted = { runId: launched.value.runId, retriedFromRunId: runId, planId: sourceRun.planId };
-    if (launched.value.dispatch === false) return ok(accepted);
 
-    const logger = (deps.logger ?? createNoopLogger()).named("retry-run");
-    const started = await markRetryAttemptStarted(deps.pool, launched.value.runId);
-    if (started.isErr()) {
-        logger.warn("retry start was not recorded", { runId: launched.value.runId, ...logger.errorFields(started.error) });
-    }
     // Move legacy file-index rows only after caller authorization and run launch succeed.
     try {
         await deps.moveFileIndexToScope(session);
     } catch (cause) {
-        logger.warn("file index move after run retry failed", { analysisId, runId: launched.value.runId, ...logger.errorFields(cause) });
+        const logger = (deps.logger ?? createNoopLogger()).named("retry-run");
+        logger.warn("file index move after run retry failed", { analysisId, runId: attemptId, ...logger.errorFields(cause) });
     }
-
-    return ok(accepted);
+    return ok({ runId: attemptId, retriedFromRunId: runId, planId });
 }
 
 async function retry(deps: RetryRunDeps, input: RetryRunInput): Promise<Result<RunRetry, RetryRunRefusal>> {
     try {
-        const { analysisId, projectId, runId } = input;
+        const { analysisId, projectId } = input;
         const scope = {
             kind: "analysis" as const,
             analysisId,
@@ -189,15 +182,7 @@ async function retry(deps: RetryRunDeps, input: RetryRunInput): Promise<Result<R
 
         const attemptId = AttemptIdSchema.safeParse(input.attemptId);
         if (!attemptId.success) return err({ type: "scope_refused", reason: "attemptId must be a UUID" });
-        return await retryAttempt(deps, input, {
-            attemptId: attemptId.data.toLowerCase(),
-            analysisId,
-            projectId,
-            sourceRunId: runId,
-            userId: input.identity.user,
-            orgId: input.identity.org,
-            requestedThreadId: input.threadId ?? null,
-        });
+        return await retryAttempt(deps, input, attemptId.data.toLowerCase());
     } catch (cause) {
         return err({ type: "store_failed", cause });
     }

@@ -31,19 +31,23 @@ An object `PlanLauncher` would order the launches of one plan, and its method wo
 
 The attempt id of a retry becomes the run id. A tool call already derives its run id. Before the authorization, the launch reads the run with that id, and gives it when it matches. When two equal requests pass that read together, the primary key refuses the second one, and it reads the run of the first.
 
-The conflict check of a retry compares the analysis, the person, the source run, and the thread, which the row holds. The organization and the project are not on the row. The analysis fixes them, and the host checks the access before each request.
+The conflict check of a launch compares the analysis, the plan, the person, the source run, and the thread, which the row holds. The row of a source run goes only with its analysis, thus the link of a retry stays. The organization and the project are not on the row. The analysis fixes them, and the host checks the access before each request.
 
-### D5. The unique index replaces the lock
+### D5. The row of the plan orders the launches
 
-`idx_cortex_runs_active_plan` refuses a second active run of a plan. The insert waits for a concurrent insert of the same key to commit, thus the loser always finds the active run. The read of the newest run for a stale view is in the same transaction. A run that starts and ends between that read and the insert is not possible in practice, because the insert follows directly.
+`idx_cortex_runs_active_plan` refuses a second active run of a plan. The index does not see a run that starts and ends between the read of the newest run and the insert, and a stale approval would then start the plan again. Thus the transaction locks the row of the plan first (`FOR NO KEY UPDATE`). The lock lasts for the transaction only, and a local limit of 10 s bounds the wait.
 
-### D6. The approval event moves into the body
+The same lock settles a launch whose commit gave no answer. Each other failure rolled back for certain, thus the launch revokes at once. The read of the run takes the lock first, thus it waits for the end of the lost transaction, and it never revokes the authorization of a run that commits late.
 
-The body emits it directly before `run_started`, and not in a step, as each other event of the run. A recovery emits it again, and the consumer drops the copy by its deterministic ids. `emitSessionEvent` gets the session of the run as its second argument for this event, because the body can run in a different process than the request.
+A retry first locks its thread (`FOR SHARE`), because a person can archive the thread during the authorization. The thread comes before the plan, the same order as in the purge of an analysis.
+
+### D6. The launch and the body emit the approval event
+
+The launch emits it directly after the commit, and the body emits it again before any other work. The first emit covers a run that a person cancels before its body starts. The second covers a crash after the commit. A recovery emits it again too, and the consumer drops each copy by its deterministic ids. `emitSessionEvent` gets the session of the run as its second argument for this event, because the body can run in a different process than the request.
 
 ### D7. A check of the database at the boot
 
-The boot reads the start time of the server and the oid of the database through the pool, and through one connection with the DBOS configuration. Different values stop the boot. A comparison of the names would pass for two servers with the same database name.
+The boot reads the start time of the server and the oid of the database through the pool, and through one connection with the DBOS configuration. It does this before the migrations, thus a wrong database stays unchanged. Different values stop the boot. A comparison of the names would pass for two servers with the same database name.
 
 ### D8. The migration
 

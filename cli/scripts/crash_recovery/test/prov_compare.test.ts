@@ -4,7 +4,6 @@ import { join } from "node:path";
 
 import {
     compareProvDocuments,
-    computeExpectedLaunchWindowMissingQNames,
     isValidProvTimestamp,
     normalizeProvDocument,
     validateBaselineProv,
@@ -390,17 +389,6 @@ describe("compareProvDocuments (rules R4, R5, R6)", () => {
         const pathDiff = compareProvDocuments(pathWithActionIdA, pathWithActionIdB)._unsafeUnwrap();
         expect(pathDiff.canonicalBytesEqual).toBe(false);
         expect(pathDiff.recordDiffs.map((d) => d.key)).toEqual(["entity:inflexa:file-1"]);
-    });
-
-    test("computeExpectedLaunchWindowMissingQNames excludes only the analysis_created records", () => {
-        const norm = normalizeProvDocument(sampleProv())._unsafeUnwrap();
-        const missing = computeExpectedLaunchWindowMissingQNames(norm.qnames, "a1");
-        expect(missing).not.toContain("entity:inflexa:analysis-a1");
-        expect(missing).not.toContain("agent:inflexa:agent-anonymous");
-        expect(missing).not.toContain("activity:inflexa:action-<N1>");
-        expect(missing).toContain("activity:inflexa:run-r1");
-        expect(missing).toContain("activity:inflexa:step-r1-step-a");
-        expect(missing).toContain("activity:inflexa:step-r1-step-b");
     });
 });
 

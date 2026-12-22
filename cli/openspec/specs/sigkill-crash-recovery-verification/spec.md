@@ -28,7 +28,7 @@ Each trial in the step-boundary battery MUST run in its own isolated temporary h
 - **WHEN** the suite sends `SIGKILL` to the launch host process after a checkpointed workflow operation or during an in-flight model request
 - **THEN** the first process exits with signal `SIGKILL`, the restarted host process recovers the workflow under the original `runId`, and the run reaches a terminal status
 
-#### Scenario: Uncheckpointed launch window is sampled and classified
+#### Scenario: A kill directly after the commit of a run resumes
 - **WHEN** the suite sends `SIGKILL` after the run row is reserved in `cortex_runs` and before the DBOS workflow row exists in `dbos.workflow_status`
 - **THEN** the trial records `inLaunchWindow = true`, restarts the host process, observes whether the run resumes within the bounded wait, and reports the non-resumption and provenance divergence explicitly
 
@@ -66,7 +66,7 @@ The suite MUST measure and report per-trial and aggregate resumption rate, PROV 
 - **WHEN** `SIGKILL` terminates the host process while a model HTTP request is in flight before its durable step checkpoints
 - **THEN** the parent-owned mock model server observes the repeated request on recovery and reports the exact repeated call count and repeated prompt plus completion token count
 
-#### Scenario: Aggregate metrics separate checkpointed boundaries from launch-window kills
+#### Scenario: Aggregate metrics cover the whole battery
 - **WHEN** the step-boundary battery finishes
 - **THEN** the summary reports overall resumption rate, checkpointed-boundary resumption rate, QName-set equality rate, canonical byte equality rate, raw-order equality rate, total and per-trial repeated LLM tokens, wall-clock overhead in milliseconds and percent, and the fraction of kills that landed in an uncheckpointed launch window
 
@@ -88,7 +88,7 @@ The suite MUST emit a structured summary table covering every step-boundary tria
 - **WHEN** the command completes
 - **THEN** stdout contains a Markdown table with one row per boundary trial, an aggregate metrics section with all required measurements, an approval-pause verification table, and a permitted-differences disclosure section
 
-#### Scenario: Known divergences match exact failure signatures and unexpected divergences fail the exit code
+#### Scenario: A divergence fails the exit code
 - **WHEN** a trial diverges and matches both the trial id and the expected failure signature of an entry in the explicit known-divergence list
 - **THEN** the summary table displays the full divergence details annotated as `known (#<issue>)` and the command exits 0 if no unexpected divergence or approval-arm failure occurred
 - **AND** when a trial exhibits any discrepancy outside its known-divergence signature, or any unlisted trial diverges, or the approval-pause arm fails, the command exits non-zero

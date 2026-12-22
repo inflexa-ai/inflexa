@@ -2,7 +2,7 @@
 
 ### Requirement: The harness launches a stored plan through one function
 
-The harness MUST give a function that launches the run of one stored plan. It takes a session with an analysis scope, the plan id, and an optional newest run id. It gives the run id and a `started` flag, or a typed refusal. The function MUST NOT throw for any outcome below.
+The harness MUST give a function that launches the run of one stored plan. It takes a session with an analysis scope, the plan id, an optional newest run id, and an optional run id for the new run. It gives the run id and a `started` flag, or a typed refusal. The function MUST NOT throw for any outcome below.
 
 The newest run id is the newest run of the plan that the caller saw, or `null` when the caller saw no run. The newest run of a plan is its run with the latest start. The run id breaks a tie of start times, highest first. A host read of the plan gives its run ids in this order.
 
@@ -27,11 +27,11 @@ Thus a host can tell these cases apart: a refusal of the run, a credential that 
 
 The transaction of step 8 MUST read the newest run of the plan before it inserts the row. When the caller gives a newest run id, a mismatch commits nothing, and it gives the outcome of step 3. The new row MUST get a start time that is later than the start of that newest run. Thus the new row becomes the newest run of the plan, also when the clock of a different host is ahead.
 
-The unique index on the active run of a plan decides between concurrent launches. No lock is necessary.
+The transaction MUST lock the row of the plan before that read, thus the launches of one plan are serial. The unique index on the active run of a plan refuses a second active run.
 
 When the caller gives no newest run id, the function MUST NOT compare a run.
 
-When the caller gives a run id and a run with that id exists, the function MUST read it first. A run of the same analysis, plan, and person is the run of an earlier delivery of the same call: the function gives it with `started: true`, and it authorizes nothing.
+When the caller gives a run id and a run with that id exists, the function MUST read it first. A run of the same analysis, plan, and person is the run of an earlier delivery of the same call: the function gives it with `started: true`, and it authorizes nothing. A run that does not match gives `run_not_found` with the given run id.
 
 A failed store read or write gives `store_failed`. The function emits no chat part.
 
@@ -152,7 +152,7 @@ The function MUST refuse these cases before it launches anything:
 
 Then the function MUST launch the plan through the launch function of a stored plan, with the newest run id that the host gave. The session of the launch MUST hold the identity and the auth that the host gave, and the scope of the analysis and the thread. Its provenance MUST be the agent `plan-approval`, with a call path of that one entry. A refusal of the launch MUST pass through as the refusal of the approval.
 
-The function MUST read the time of the approval before the launch. The launch MUST put that time, the thread, and `approvedBy` (`input.identity.user`) into the input of the run. The body of the run MUST emit one `approve-plan` session event from them, with the `RunSession` of the run, directly before `run_started`. Thus a crash of the host after the commit loses no approval, and a recovery emits the same event again. When the launch gives `started: true`, the function MUST append the approval record to the thread. The result then holds the display message of the record as `message`.
+The function MUST read the time of the approval before the launch. The launch MUST put that time, the thread, and `approvedBy` (`input.identity.user`) into the input of the run. The launch MUST emit one `approve-plan` session event from them, with the `RunSession` of the run, directly after the commit. Thus a cancel before the start of the body loses no approval. The body of the run MUST emit the same event before any other work. Thus a crash of the host after the commit loses no approval. Each emit of one run holds the same values, and the consumer MUST drop the copies. When the launch gives `started: true`, the function MUST append the approval record to the thread. The result then holds the display message of the record as `message`.
 
 When the launch gives `started: false`, a run of the plan is already active, or the view of the person was stale. `runId` then names the active run or the newest run of the plan. The function MUST NOT emit an event, and it MUST NOT append a record. `message` is then `null`.
 
@@ -206,5 +206,5 @@ A refusal emits nothing and appends nothing. A failed append of the record MUST 
 #### Scenario: The approval event comes with the time before the launch
 
 - **WHEN** a host approves a plan and the launch starts the run
-- **THEN** the provenance sink receives one `approve-plan` event with the analysis id, the thread id, the plan id, the run id, `atMs`, and `approvedBy` equal to `input.identity.user`
+- **THEN** the provenance sink receives the `approve-plan` event with the analysis id, the thread id, the plan id, the run id, `atMs`, and `approvedBy` equal to `input.identity.user`
 - **AND** `atMs` is not later than the start of the launch

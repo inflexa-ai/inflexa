@@ -23,7 +23,7 @@ export function createLocalRunAuthorizer(): RunAuthorizer {
                 runFrame: frame,
                 auth,
             };
-            return okAsync(runSession);
+            return okAsync({ runSession, mandateId: null }); // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
         },
         revoke: () => okAsync(undefined),
         revokeByMandateId: () => okAsync(undefined), // oss-core-managed-ok

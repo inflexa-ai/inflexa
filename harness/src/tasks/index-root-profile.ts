@@ -287,7 +287,7 @@ async function authorizeAndTrigger(
         }),
     );
     if (authorized.isErr()) return err(authorized.error);
-    const runSession = authorized.value;
+    const { runSession } = authorized.value;
     const revoke = profileRevoke(deps, runSession, logger);
 
     const held = await heldIndexRoot(deps.resolveProjectView, runSession, indexRootId, logger);

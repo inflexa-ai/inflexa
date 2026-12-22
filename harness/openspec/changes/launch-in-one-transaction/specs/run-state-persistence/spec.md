@@ -43,7 +43,7 @@ away with the resume-counter scaffolding.
 #### Scenario: queryActiveRun recovers from a dedup collision
 
 - **GIVEN** an active row for `("a-1","p-1")` with `run_id = "uuid-existing"`
-- **WHEN** a second `insertRun` for `("a-1","p-1")` throws `RunDedupCollisionError`
+- **WHEN** a second `insertRun` for `("a-1","p-1")` gives a `constraint_violation` that names `idx_cortex_runs_active_plan`
 - **AND** the caller calls `queryActiveRun(pool, "a-1", "p-1")`
 - **THEN** the row with `run_id = "uuid-existing"` is returned
 

@@ -1,9 +1,4 @@
-import {
-    computeExpectedLaunchWindowMissingQNames,
-    PERMITTED_PROV_DIFFERENCES,
-    type PermittedProvDifference,
-    type ProvComparison,
-} from "./prov_compare.ts";
+import { PERMITTED_PROV_DIFFERENCES, type PermittedProvDifference, type ProvComparison } from "./prov_compare.ts";
 
 /** Measurements from the uninterrupted baseline multi-step analysis run. */
 export type BaselineResult = {
@@ -21,8 +16,6 @@ export type BaselineResult = {
     readonly llmTokens: number;
     /** Number of normalized PROV QNames in the stored SQLite document. */
     readonly qnameCount: number;
-    /** Sorted normalized QNames in the baseline PROV document (for exact known-divergence verification). */
-    readonly baselineQNames?: readonly string[];
     /** Whether `verifyAnalysisIntegrity` returned `valid`. */
     readonly integrityValid: boolean;
     /** Raw `verifyAnalysisIntegrity` status text. */
@@ -33,7 +26,7 @@ export type BaselineResult = {
 
 /** Measurements from one `SIGKILL` step-boundary trial. */
 export type TrialResult = {
-    /** Stable trial identifier (e.g. `launch-window`, `step-a:mid-llm`). */
+    /** Stable trial identifier (e.g. `launch-commit`, `step-a:mid-llm`). */
     readonly id: string;
     /** Human-readable description of the sampled kill boundary. */
     readonly boundary: string;
@@ -45,8 +38,6 @@ export type TrialResult = {
     readonly windowVerified: boolean;
     /** Diagnostic detail when `windowVerified` is false, or summary of observed post-kill state. */
     readonly windowDetail: string;
-    /** True when Postgres showed `cortex_runs` present and `dbos.workflow_status` absent right after `SIGKILL`. */
-    readonly inLaunchWindow: boolean;
     /** Run status in `cortex_runs` after the recovery process finished its bounded wait. */
     readonly finalStatus: string;
     /** True when the recovered run reached a terminal non-running state under the original `runId`. */
@@ -81,94 +72,14 @@ export type TrialResult = {
     readonly provError: string | null;
 };
 
-/** One explicitly tracked known divergence annotated with its GitHub issue. */
-export type KnownDivergenceSpec = {
-    /** Exact trial id to match. */
-    readonly trialId: string;
-    /** Tracking issue reference (e.g. `inflexa#623`). */
-    readonly issue: string;
-    /** Compact table label (e.g. `known (#623)`). */
-    readonly label: string;
-    /** Exact failure-signature predicate so unrelated regressions in the same trial still fail. */
-    readonly matches: (baseline: BaselineResult, trial: TrialResult) => boolean;
-};
-
-const ANALYSIS_CREATED_QNAME_COUNT = 6;
-
-function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-        if (a[i] !== b[i]) return false;
-    }
-    return true;
-}
-
-/**
- * Explicit known-divergence registry. Remove an entry when its tracking issue lands so
- * the suite becomes strict for that boundary with no CLI flag.
- */
-export const KNOWN_DIVERGENCES: readonly KnownDivergenceSpec[] = [
-    {
-        trialId: "launch-window",
-        issue: "inflexa#623",
-        label: "known (#623)",
-        matches: (baseline, trial) => {
-            if (
-                !trial.killed ||
-                trial.killSignal !== "SIGKILL" ||
-                !trial.windowVerified ||
-                !trial.inLaunchWindow ||
-                trial.finalStatus !== "running" ||
-                trial.resumedToTerminal ||
-                !trial.integrityValid ||
-                trial.llmCalls !== 0 ||
-                trial.llmTokens !== 0 ||
-                (trial.dbosError !== undefined && trial.dbosError !== null) ||
-                (trial.inspectionError !== undefined && trial.inspectionError !== null) ||
-                (trial.runRowCount !== undefined && trial.runRowCount !== null && trial.runRowCount !== 1) ||
-                trial.recoveredRunIdMatches === false ||
-                trial.provError !== null ||
-                trial.prov === null
-            ) {
-                return false;
-            }
-            const prov = trial.prov;
-            if (
-                prov.specViolations.length !== 0 ||
-                prov.extraQNames.length !== 0 ||
-                prov.recordDiffs.length !== 0 ||
-                prov.candidateQNameCount !== ANALYSIS_CREATED_QNAME_COUNT
-            ) {
-                return false;
-            }
-            // Compare the complete expected missing QName set whenever baseline QNames are known.
-            if (baseline.baselineQNames !== undefined) {
-                const expectedMissing = computeExpectedLaunchWindowMissingQNames(baseline.baselineQNames, baseline.analysisId);
-                return expectedMissing.length > 0 && arraysEqual(prov.missingQNames, expectedMissing);
-            }
-            const expectedMissingCount = baseline.qnameCount - ANALYSIS_CREATED_QNAME_COUNT;
-            return (
-                expectedMissingCount > 0 &&
-                prov.missingQNames.length === expectedMissingCount &&
-                prov.missingQNames.includes(`activity:inflexa:run-${baseline.runId}`) &&
-                prov.missingQNames.includes(`activity:inflexa:step-${baseline.runId}-step-a`) &&
-                prov.missingQNames.includes(`activity:inflexa:step-${baseline.runId}-step-b`) &&
-                prov.missingQNames.every((q) => !q.startsWith(`entity:inflexa:analysis-${baseline.analysisId}`))
-            );
-        },
-    },
-];
-
-/** Verdict of one boundary trial after applying {@link KNOWN_DIVERGENCES}. */
+/** Verdict of one boundary trial. */
 export type TrialEvaluation = {
     /** Underlying trial measurements. */
     readonly trial: TrialResult;
     /** Outcome classification. */
-    readonly outcome: "pass" | "known-divergence" | "fail";
-    /** Short label printed in the summary table (`ok`, `known (#623)`, or `DIVERGED`). */
+    readonly outcome: "pass" | "fail";
+    /** Short label printed in the summary table (`ok` or `DIVERGED`). */
     readonly verdictLabel: string;
-    /** Tracking issue if `outcome === "known-divergence"`. */
-    readonly knownIssue: string | null;
     /** Exact list of divergence or error reasons (empty on `pass`). */
     readonly reasons: readonly string[];
     /** Repeated LLM calls observed by request-identity multiplicity (or net delta above baseline). */
@@ -223,20 +134,10 @@ export type ApprovalArmEvaluation = {
 export type AggregateMetrics = {
     /** Total `SIGKILL` boundary trials executed. */
     readonly totalTrials: number;
-    /** Trials targeting checkpointed boundaries (excluding the launch-window arm). */
-    readonly checkpointedTrials: number;
-    /** Verified-SIGKILL trials whose kill landed inside an uncheckpointed launch window. */
-    readonly launchWindowKills: number;
-    /** Fraction of kills landing in an uncheckpointed launch window (`launchWindowKills / totalTrials`). */
-    readonly launchWindowFraction: number;
     /** Verified-SIGKILL trials that resumed to a terminal state under the original `runId` with 1 run row. */
     readonly resumedCount: number;
     /** Overall resumption rate (`resumedCount / totalTrials`). */
     readonly resumptionRate: number;
-    /** Verified-SIGKILL checkpointed trials that resumed to a terminal state under the original `runId`. */
-    readonly checkpointedResumedCount: number;
-    /** Checkpointed-boundary resumption rate (`checkpointedResumedCount / checkpointedTrials`). */
-    readonly checkpointedResumptionRate: number;
     /** Verified-SIGKILL trials matching baseline QName set with zero spec violations. */
     readonly qnameEqualCount: number;
     /** Verified-SIGKILL trials matching baseline canonical PROV-JSON bytes with zero spec violations. */
@@ -253,8 +154,6 @@ export type AggregateMetrics = {
     readonly meanWallClockOverheadMs: number;
     /** Mean wall-clock overhead (%) across verified-SIGKILL resumed trials relative to baseline. */
     readonly meanWallClockOverheadPct: number;
-    /** Count of trials matched by {@link KNOWN_DIVERGENCES}. */
-    readonly knownDivergenceCount: number;
     /** Count of unexpected failures across baseline, boundary trials, approval arm, and cleanup. */
     readonly unexpectedFailureCount: number;
 };
@@ -294,12 +193,8 @@ function isVerifiedResumed(trial: TrialResult): boolean {
     );
 }
 
-/** Evaluate one boundary trial against durability, provenance, and known-divergence rules. */
-export function evaluateTrial(
-    baseline: BaselineResult,
-    trial: TrialResult,
-    knownList: readonly KnownDivergenceSpec[] = KNOWN_DIVERGENCES,
-): TrialEvaluation {
+/** Evaluate one boundary trial against the durability and provenance rules. */
+export function evaluateTrial(baseline: BaselineResult, trial: TrialResult): TrialEvaluation {
     const reasons: string[] = [];
     if (!trial.killed || trial.killSignal !== "SIGKILL") {
         reasons.push(`kill did not land with SIGKILL (killed=${String(trial.killed)}, signal=${String(trial.killSignal)})`);
@@ -351,40 +246,11 @@ export function evaluateTrial(
     const wallClockOverheadMs = trial.wallClockMs - baseline.wallClockMs;
     const wallClockOverheadPct = baseline.wallClockMs > 0 ? (wallClockOverheadMs / baseline.wallClockMs) * 100 : 0;
 
-    if (reasons.length === 0) {
-        return {
-            trial,
-            outcome: "pass",
-            verdictLabel: "ok",
-            knownIssue: null,
-            reasons: [],
-            repeatedLlmCalls,
-            repeatedLlmTokens,
-            wallClockOverheadMs,
-            wallClockOverheadPct,
-        };
-    }
-
-    const matchedKnown = knownList.find((spec) => spec.trialId === trial.id && spec.matches(baseline, trial));
-    if (matchedKnown !== undefined) {
-        return {
-            trial,
-            outcome: "known-divergence",
-            verdictLabel: matchedKnown.label,
-            knownIssue: matchedKnown.issue,
-            reasons,
-            repeatedLlmCalls,
-            repeatedLlmTokens,
-            wallClockOverheadMs,
-            wallClockOverheadPct,
-        };
-    }
-
+    const passed = reasons.length === 0;
     return {
         trial,
-        outcome: "fail",
-        verdictLabel: "DIVERGED",
-        knownIssue: null,
+        outcome: passed ? "pass" : "fail",
+        verdictLabel: passed ? "ok" : "DIVERGED",
         reasons,
         repeatedLlmCalls,
         repeatedLlmTokens,
@@ -428,12 +294,11 @@ export function buildSuiteReport(
     baseline: BaselineResult,
     trials: readonly TrialResult[],
     approvalArmResult: ApprovalArmResult | null,
-    knownList: readonly KnownDivergenceSpec[] = KNOWN_DIVERGENCES,
     generatedAt: string = new Date().toISOString(),
     cleanupFailures: readonly string[] = [],
     extraBaselineErrors: readonly string[] = [],
 ): SuiteReport {
-    const evaluatedTrials = trials.map((t) => evaluateTrial(baseline, t, knownList));
+    const evaluatedTrials = trials.map((t) => evaluateTrial(baseline, t));
     const approvalArm = approvalArmResult !== null ? evaluateApprovalArm(approvalArmResult) : null;
 
     const baselineErrors: string[] = [...extraBaselineErrors];
@@ -446,14 +311,9 @@ export function buildSuiteReport(
     }
 
     const totalTrials = evaluatedTrials.length;
-    const launchWindowKills = evaluatedTrials.filter((e) => isVerifiedSigkill(e.trial) && e.trial.inLaunchWindow).length;
-    const checkpointed = evaluatedTrials.filter((e) => e.trial.id !== "launch-window" && !e.trial.inLaunchWindow);
-    const checkpointedTrials = checkpointed.length;
-
     // Only verified SIGKILL trials count toward resumption, integrity, and PROV equality aggregates (rules R1, R7).
     const verifiedResumed = evaluatedTrials.filter((e) => isVerifiedResumed(e.trial));
     const resumedCount = verifiedResumed.length;
-    const checkpointedResumedCount = checkpointed.filter((e) => isVerifiedResumed(e.trial)).length;
 
     const qnameEqualCount = evaluatedTrials.filter((e) => isVerifiedSigkill(e.trial) && e.trial.prov?.qnameEqual === true).length;
     const canonicalBytesEqualCount = evaluatedTrials.filter((e) => isVerifiedSigkill(e.trial) && e.trial.prov?.canonicalBytesEqual === true).length;
@@ -468,7 +328,6 @@ export function buildSuiteReport(
     const meanWallClockOverheadPct =
         verifiedResumed.length > 0 ? verifiedResumed.reduce((sum, e) => sum + e.wallClockOverheadPct, 0) / verifiedResumed.length : 0;
 
-    const knownDivergenceCount = evaluatedTrials.filter((e) => e.outcome === "known-divergence").length;
     const unexpectedFailureCount =
         (baselineErrors.length > 0 ? 1 : 0) +
         evaluatedTrials.filter((e) => e.outcome === "fail").length +
@@ -477,13 +336,8 @@ export function buildSuiteReport(
 
     const metrics: AggregateMetrics = {
         totalTrials,
-        checkpointedTrials,
-        launchWindowKills,
-        launchWindowFraction: totalTrials > 0 ? launchWindowKills / totalTrials : 0,
         resumedCount,
         resumptionRate: totalTrials > 0 ? resumedCount / totalTrials : 0,
-        checkpointedResumedCount,
-        checkpointedResumptionRate: checkpointedTrials > 0 ? checkpointedResumedCount / checkpointedTrials : 0,
         qnameEqualCount,
         canonicalBytesEqualCount,
         rawOrderBytesEqualCount,
@@ -492,7 +346,6 @@ export function buildSuiteReport(
         totalRepeatedLlmTokens,
         meanWallClockOverheadMs,
         meanWallClockOverheadPct,
-        knownDivergenceCount,
         unexpectedFailureCount,
     };
 
@@ -547,9 +400,9 @@ export function renderMarkdownReport(report: SuiteReport): string {
     lines.push("## Step-Boundary SIGKILL Battery");
     lines.push("");
     lines.push(
-        "| Trial | Boundary | SIGKILL | Window | Launch Win | Status | QNames | Canonical | Raw Order | Integrity | +Calls | +Tokens | Overhead | Verdict | Detail |",
+        "| Trial | Boundary | SIGKILL | Window | Status | QNames | Canonical | Raw Order | Integrity | +Calls | +Tokens | Overhead | Verdict | Detail |",
     );
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
 
     for (const entry of trials) {
         const t = entry.trial;
@@ -558,7 +411,7 @@ export function renderMarkdownReport(report: SuiteReport): string {
             ? `${signedMs(entry.wallClockOverheadMs)} (${signedPct(entry.wallClockOverheadPct)})`
             : "n/a";
         lines.push(
-            `| ${escapeCell(t.id)} | ${escapeCell(t.boundary)} | ${yesNo(t.killed && t.killSignal === "SIGKILL")} | ${yesNo(t.windowVerified)} | ${yesNo(t.inLaunchWindow)} | ${escapeCell(t.finalStatus)} | ${yesNo(t.prov?.qnameEqual)} | ${yesNo(t.prov?.canonicalBytesEqual)} | ${yesNo(t.prov?.rawOrderBytesEqual)} | ${yesNo(t.integrityValid)} | +${entry.repeatedLlmCalls} | +${entry.repeatedLlmTokens} | ${overhead} | ${escapeCell(entry.verdictLabel)} | ${escapeCell(detail)} |`,
+            `| ${escapeCell(t.id)} | ${escapeCell(t.boundary)} | ${yesNo(t.killed && t.killSignal === "SIGKILL")} | ${yesNo(t.windowVerified)} | ${escapeCell(t.finalStatus)} | ${yesNo(t.prov?.qnameEqual)} | ${yesNo(t.prov?.canonicalBytesEqual)} | ${yesNo(t.prov?.rawOrderBytesEqual)} | ${yesNo(t.integrityValid)} | +${entry.repeatedLlmCalls} | +${entry.repeatedLlmTokens} | ${overhead} | ${escapeCell(entry.verdictLabel)} | ${escapeCell(detail)} |`,
         );
     }
 
@@ -567,10 +420,7 @@ export function renderMarkdownReport(report: SuiteReport): string {
     lines.push("");
     lines.push("| Metric | Value |");
     lines.push("| --- | --- |");
-    lines.push(`| Resumption rate (all trials) | ${metrics.resumedCount}/${metrics.totalTrials} (${pct(metrics.resumptionRate)}) |`);
-    lines.push(
-        `| Resumption rate (checkpointed boundaries) | ${metrics.checkpointedResumedCount}/${metrics.checkpointedTrials} (${pct(metrics.checkpointedResumptionRate)}) |`,
-    );
+    lines.push(`| Resumption rate | ${metrics.resumedCount}/${metrics.totalTrials} (${pct(metrics.resumptionRate)}) |`);
     lines.push(
         `| PROV QName-set equality | ${metrics.qnameEqualCount}/${metrics.totalTrials} (${pct(metrics.totalTrials > 0 ? metrics.qnameEqualCount / metrics.totalTrials : 0)}) |`,
     );
@@ -583,10 +433,6 @@ export function renderMarkdownReport(report: SuiteReport): string {
     lines.push(`| PROV integrity valid | ${metrics.integrityValidCount}/${metrics.totalTrials} |`);
     lines.push(`| Repeated LLM calls / tokens | +${metrics.totalRepeatedLlmCalls} calls / +${metrics.totalRepeatedLlmTokens} tokens |`);
     lines.push(`| Mean wall-clock overhead (resumed trials) | ${signedMs(metrics.meanWallClockOverheadMs)} (${signedPct(metrics.meanWallClockOverheadPct)}) |`);
-    lines.push(
-        `| Kills in uncheckpointed launch window | ${metrics.launchWindowKills}/${metrics.totalTrials} (${pct(metrics.launchWindowFraction)}) |`,
-    );
-    lines.push(`| Known divergences | ${metrics.knownDivergenceCount} |`);
     lines.push(`| Unexpected failures | ${metrics.unexpectedFailureCount} |`);
 
     lines.push("");

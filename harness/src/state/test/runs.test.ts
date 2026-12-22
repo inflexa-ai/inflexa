@@ -19,9 +19,6 @@ import {
     queryRunsByAnalysis,
     queryRunsByThread,
     queryRunsForInspection,
-    reserveRunById,
-    RunDedupCollisionError,
-    RunIdentityCollisionError,
     setRunSynthesisOutcome,
     updateRunStatus,
 } from "../runs.js";
@@ -57,72 +54,25 @@ describe("runs: synthesis outcome", () => {
         expect(row?.synthesisReason).toBeNull();
     });
 
-    it("treats a deterministic run id as the same delivery even after it is terminal", async () => {
-        const first = (
-            await reserveRunById(pool, {
-                runId: "run-deterministic",
-                analysisId: "analysis-1",
-                workflowName: "executeAnalysis",
-            })
-        )._unsafeUnwrap();
-        expect(first.inserted).toBe(true);
+    it("refuses a second row with the run id, also after the run ends, and keeps the first row", async () => {
+        (await insertRun(pool, { runId: "run-twice", analysisId: "analysis-1", workflowName: "executeAnalysis", userId: "u1" }))._unsafeUnwrap();
+        (await updateRunStatus(pool, "run-twice", "completed"))._unsafeUnwrap();
 
-        (await updateRunStatus(pool, "run-deterministic", "completed"))._unsafeUnwrap();
+        const second = await insertRun(pool, { runId: "run-twice", analysisId: "analysis-2", workflowName: "executeAnalysis", userId: "u2" });
 
-        const replay = (
-            await reserveRunById(pool, {
-                runId: "run-deterministic",
-                analysisId: "analysis-1",
-                workflowName: "executeAnalysis",
-            })
-        )._unsafeUnwrap();
-        expect(replay.inserted).toBe(false);
-        expect(replay.row.runId).toBe("run-deterministic");
-        expect(replay.row.status).toBe("completed");
+        expect(second._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", op: "runs.insertRun", constraint: "cortex_runs_pkey" });
+        expect((await queryRun(pool, "run-twice"))._unsafeUnwrap()).toMatchObject({ analysisId: "analysis-1", userId: "u1", status: "completed" });
     });
 
-    it("allows exactly one winner when the same deterministic run id is reserved concurrently", async () => {
-        const attempts = await Promise.all([
-            (async () =>
-                (
-                    await reserveRunById(pool, {
-                        runId: "run-concurrent",
-                        analysisId: "analysis-1",
-                        workflowName: "executeAnalysis",
-                    })
-                )._unsafeUnwrap())(),
-            (async () =>
-                (
-                    await reserveRunById(pool, {
-                        runId: "run-concurrent",
-                        analysisId: "analysis-1",
-                        workflowName: "executeAnalysis",
-                    })
-                )._unsafeUnwrap())(),
-        ]);
-        expect(attempts.filter((reservation) => reservation.inserted)).toHaveLength(1);
-        expect(attempts.every((reservation) => reservation.row.runId === "run-concurrent")).toBe(true);
-    });
+    it("writes one row when the same run id is inserted concurrently", async () => {
+        const inserted = await Promise.all(
+            Array.from({ length: 8 }, () => insertRun(pool, { runId: "run-concurrent", analysisId: "analysis-1", workflowName: "executeAnalysis" })),
+        );
 
-    it("surfaces a cross-analysis collision instead of treating it as redelivery", async () => {
-        (
-            await reserveRunById(pool, {
-                runId: "run-cross-analysis",
-                analysisId: "analysis-1",
-                workflowName: "executeAnalysis",
-            })
-        )._unsafeUnwrap();
-
-        await expect(
-            (async () =>
-                (
-                    await reserveRunById(pool, {
-                        runId: "run-cross-analysis",
-                        analysisId: "analysis-2",
-                        workflowName: "executeAnalysis",
-                    })
-                )._unsafeUnwrap())(),
-        ).rejects.toBeInstanceOf(RunIdentityCollisionError);
+        expect(inserted.filter((result) => result.isOk())).toHaveLength(1);
+        const refused = inserted.filter((result) => result.isErr()).map((result) => result._unsafeUnwrapErr());
+        expect(refused).toHaveLength(7);
+        for (const error of refused) expect(error).toMatchObject({ type: "constraint_violation", constraint: "cortex_runs_pkey" });
     });
 });
 
@@ -154,18 +104,10 @@ describe("runs: the person of a run", () => {
         expect((await queryRun(pool, "run-nobody"))._unsafeUnwrap()?.userId).toBeNull();
     });
 
-    it("writes the user of a reserved run, and keeps the first user when the reservation is found again", async () => {
-        const first = (
-            await reserveRunById(pool, { runId: "run-reserved", analysisId: "analysis-person", workflowName: "executeAnalysis", userId: "u1" })
-        )._unsafeUnwrap();
-        const again = (
-            await reserveRunById(pool, { runId: "run-reserved", analysisId: "analysis-person", workflowName: "executeAnalysis", userId: "u2" })
-        )._unsafeUnwrap();
+    it("writes the mandate id of an inserted run", async () => {
+        (await insertRun(pool, { runId: "run-mandate", analysisId: "analysis-mandate", workflowName: "executeAnalysis", mandateId: "m1" }))._unsafeUnwrap(); // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
 
-        expect(first.inserted).toBe(true);
-        expect(first.row.userId).toBe("u1");
-        expect(again.inserted).toBe(false);
-        expect(again.row.userId).toBe("u1");
+        expect((await queryRun(pool, "run-mandate"))._unsafeUnwrap()?.mandateId).toBe("m1"); // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
     });
 
     it("gives null for a run row that exists before the user column has a value", async () => {
@@ -464,9 +406,26 @@ describe("runs: a run of a plan is active only while it runs", () => {
         const plan = await planId();
         (await insertRun(pool, { runId: "run-a", analysisId: "a-plan", planId: plan, workflowName: "executeAnalysis" }))._unsafeUnwrap();
 
-        await expect(
-            (async () => (await insertRun(pool, { runId: "run-b", analysisId: "a-plan", planId: plan, workflowName: "executeAnalysis" }))._unsafeUnwrap())(),
-        ).rejects.toBeInstanceOf(RunDedupCollisionError);
+        const second = await insertRun(pool, { runId: "run-b", analysisId: "a-plan", planId: plan, workflowName: "executeAnalysis" });
+
+        expect(second._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", op: "runs.insertRun", constraint: "idx_cortex_runs_active_plan" });
+        expect((await queryRun(pool, "run-b"))._unsafeUnwrap()).toBeNull();
+    });
+
+    it("gives one active run of a plan to concurrent inserts", async () => {
+        const plan = await planId();
+
+        const inserted = await Promise.all(
+            Array.from({ length: 8 }, (_, i) =>
+                insertRun(pool, { runId: `run-race-${i}`, analysisId: "a-plan", planId: plan, workflowName: "executeAnalysis" }),
+            ),
+        );
+
+        expect(inserted.filter((result) => result.isOk())).toHaveLength(1);
+        const refused = inserted.filter((result) => result.isErr()).map((result) => result._unsafeUnwrapErr());
+        expect(refused).toHaveLength(7);
+        for (const error of refused) expect(error).toMatchObject({ type: "constraint_violation", constraint: "idx_cortex_runs_active_plan" });
+        expect((await queryRunIdsByPlan(pool, { analysisId: "a-plan", planId: plan, limit: 10 }))._unsafeUnwrap()).toHaveLength(1);
     });
 });
 
@@ -599,18 +558,6 @@ describe("queryNewestPlanRun", () => {
         (await insertRun(pool, { runId: "written", analysisId: "a-newest", planId: p, workflowName: "executeAnalysis", startedAt }))._unsafeUnwrap();
 
         expect((await queryRun(pool, "written"))._unsafeUnwrap()?.startedAt).toBe(startedAt);
-    });
-
-    it("writes the start time that reserveRunById receives", async () => {
-        const p = await seedPlan("a-newest");
-        const startedAt = "2032-02-03T04:05:06.789Z";
-        const reservation = (
-            await reserveRunById(pool, { runId: "reserved-written", analysisId: "a-newest", planId: p, workflowName: "executeAnalysis", startedAt })
-        )._unsafeUnwrap();
-
-        expect(reservation.inserted).toBe(true);
-        expect(reservation.row.startedAt).toBe(startedAt);
-        expect((await queryRun(pool, "reserved-written"))._unsafeUnwrap()?.startedAt).toBe(startedAt);
     });
 });
 

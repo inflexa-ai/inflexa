@@ -2,9 +2,9 @@
  * Approve a stored plan by its id, with no model call.
  *
  * A host calls this when a person approves a plan. The function refuses a thread or a plan that does
- * not belong to the analysis, and a plan that a newer plan replaced. Then it starts the run of the plan,
- * emits the `approve-plan` provenance event, and appends one record to the thread. The record tells the
- * model that the run started, and it shows the person the approval and the run card.
+ * not belong to the analysis, and a plan that a newer plan replaced. Then it starts the run of the plan
+ * and appends one record to the thread. The record tells the model that the run started, and it shows the
+ * person the approval and the run card. The run emits the `approve-plan` provenance event before its start.
  *
  * The function is an API boundary: it gives a `Result` for each outcome and never rejects for one. The
  * host gives the identity and the auth of the session, because the harness forwards the auth and never
@@ -22,14 +22,11 @@ import { buildRunCardData, type RunCardData } from "../memory/card-builders.js";
 import { conversationUIToChatMessages } from "../memory/conversation-display-storage.js";
 import { conversationRecordTurn, createThreadHistory } from "../memory/thread-history.js";
 import { createThreadStore } from "../memory/thread-store.js";
-import { bindSessionEmit, type ProvenanceSeam } from "../provenance/seam.js";
 import { loadPlanRecord } from "../state/index.js";
 import type { MoveFileIndexToScope } from "../tasks/file-index-move.js";
 import { launchPlanRun, type LaunchPlanRunDeps, type LaunchPlanRunRefusal } from "../tools/execute-analysis.js";
 
-/** The deps of an approval: the deps of the launch, and the provenance sink of the host. */
 export type ApprovePlanDeps = LaunchPlanRunDeps & {
-    readonly provenance?: ProvenanceSeam;
     /** The file index of the analysis of a launch follows the project of its scope. */
     readonly moveFileIndexToScope: MoveFileIndexToScope;
 };
@@ -59,7 +56,7 @@ export type PlanApproval = {
     message: ChatMessage | null;
 };
 
-export type ApprovePlanRefusal = LaunchPlanRunRefusal | { type: "thread_not_found" } | { type: "superseded"; supersededBy: string };
+export type ApprovePlanRefusal = LaunchPlanRunRefusal | { type: "superseded"; supersededBy: string };
 
 const APPROVAL_PROVENANCE = { agentId: "plan-approval", callPath: ["plan-approval"] } as const;
 
@@ -88,8 +85,6 @@ async function approve(deps: ApprovePlanDeps, input: ApprovePlanInput): Promise<
     const approvable = await checkApprovable(deps, input);
     if (approvable.isErr()) return err(approvable.error);
 
-    // Read before the launch: the kernel writes the approval at this time, and the run writes
-    // `run_started` from its workflow body after the launch, so the approval precedes the start.
     const approvedAtMs = Date.now();
     const session: AgentSession = {
         identity: input.identity,
@@ -98,14 +93,12 @@ async function approve(deps: ApprovePlanDeps, input: ApprovePlanInput): Promise<
         provenance: APPROVAL_PROVENANCE,
     };
     await deps.moveFileIndexToScope(session);
-    const launched = await launchPlanRun(deps, { session, planId, newestRunId: input.newestRunId });
+    const launched = await launchPlanRun(deps, { session, planId, newestRunId: input.newestRunId, approvedAtMs });
     if (launched.isErr()) return err(launched.error);
     const { runId, started } = launched.value;
     if (!started) return ok({ planId, runId, started: false, message: null });
 
     const approvedBy = input.identity.user;
-    bindSessionEmit(deps.provenance, logger)({ type: "approve-plan", analysisId, threadId, planId, runId, atMs: approvedAtMs, approvedBy });
-
     const card = await buildRunCardData(deps.pool, { planId, analysisId, runId }).match(
         (data): RunCardData | null => data,
         (cause) => {

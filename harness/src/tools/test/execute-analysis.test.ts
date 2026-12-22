@@ -11,7 +11,7 @@ import { errorOf } from "../../lib/thrown.js";
 import { textOf } from "../../lib/unknown-text.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { errAsync, okAsync, ResultAsync } from "neverthrow";
+import { err, errAsync, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 import { Pool, type QueryConfig, type QueryResultRow } from "pg";
 import type { Querier } from "../../state/db.js";
@@ -48,9 +48,9 @@ function launchedInput(stored: unknown): {
         .parse(stored);
 }
 
-import type { RequestSession, RunSession } from "../../auth/types.js";
+import type { RequestSession } from "../../auth/types.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
-import type { AuthorizeRunInput, RunAuthorizer } from "../../execution/run-authorizer.js";
+import type { AuthorizedRun, AuthorizeRunInput, RunAuthorizer } from "../../execution/run-authorizer.js";
 import { buildCustomTemplateVersion } from "../../catalog/template-files.js";
 import type { GateFailure } from "../../lib/hooks.js";
 import type { RunLauncher } from "../../execution/run-launcher.js";
@@ -58,9 +58,10 @@ import type { ExtendAnalysisFarm } from "../../sandbox/types.js";
 import type { ToolContext } from "../define-tool.js";
 import { awaitOk } from "../../lib/test/result-assert.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
+import { COMMIT_UNANSWERED, recordingRunLauncher, START_REFUSED, type RecordedLaunch } from "../../__tests__/setup/run-launcher.js";
 import { runAgentHandleOf } from "../../agents/run-agent.js";
 import { runAgentOfRun, runAgentThreadIdOf } from "../../state/agent-instances.js";
-import { RunDedupCollisionError, insertRun, queryNewestPlanRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
+import { insertRun, lockForLaunch, queryRun, queryNewestPlanRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
 import {
     PlanAgentUnavailableError,
     PlanMalformedError,
@@ -145,22 +146,25 @@ function executeAnalysisTool(
 }
 
 /** Records launches; never reaches the durability engine. */
-function fakeLauncher(opts: { failLaunch?: boolean } = {}): {
-    launcher: RunLauncher;
-    launches: Array<{ workflowId: string }>;
-    inputs: unknown[];
-} {
-    const launches: Array<{ workflowId: string }> = [];
-    const inputs: unknown[] = [];
-    const launcher: RunLauncher = {
-        launch: (_workflow, o, input) => {
-            if (opts.failLaunch) return Promise.reject(new Error("launch boom"));
-            launches.push({ workflowId: o.workflowId });
-            inputs.push(input);
-            return Promise.resolve();
-        },
-    };
-    return { launcher, launches, inputs };
+/** Wait until a transaction of this database waits for a lock. */
+async function untilALockWaits(pool: Pool): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+        const { rows } = await pool.query<{ waits: boolean }>(
+            `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock') AS waits`,
+        );
+        if (rows[0]?.waits === true) return;
+        await sleep(20);
+    }
+    throw new Error("no transaction waited for a lock");
+}
+
+function fakeLauncher(
+    pool: Connectable,
+    opts: { failsToStart?: boolean; losesTheAnswer?: boolean } = {},
+): { launcher: RunLauncher; launches: readonly RecordedLaunch[] } {
+    const { runLauncher, launches } = recordingRunLauncher(pool, opts);
+    return { launcher: runLauncher, launches };
 }
 
 /** Authorizer that succeeds and records revoke reasons. */
@@ -174,12 +178,15 @@ function recordingAuthorizer(): {
     const authorizer: RunAuthorizer = {
         authorize: (input) => {
             inputs.push(input);
-            return okAsync<RunSession, GateFailure>({
-                identity: { user: "u-1", org: "org-1" },
-                scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
-                provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
-                runFrame: { runId: "run-test" },
-                auth: makeLocalAuth(),
+            return okAsync<AuthorizedRun, GateFailure>({
+                runSession: {
+                    identity: { user: "u-1", org: "org-1" },
+                    scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
+                    provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
+                    runFrame: { runId: "run-test" },
+                    auth: makeLocalAuth(),
+                },
+                mandateId: `mandate-${inputs.length}`,
             });
         },
         revoke: (_runSession, reason) => {
@@ -238,7 +245,7 @@ function toolWithWorkflow(
 ): ReturnType<typeof createExecuteAnalysisTool> {
     return executeAnalysisTool({
         pool,
-        runLauncher: fakeLauncher().launcher,
+        runLauncher: fakeLauncher(pool).launcher,
         runAuthorizer: throwingAuthorizer,
         executeAnalysisWorkflow,
     });
@@ -280,9 +287,8 @@ function statefulAdHocPool(): { pool: Pool; plans: Map<string, unknown>; runs: M
             if (!plans.has(planId)) plans.set(planId, parseJsonAs(textOf(values[2]), z.json()));
             return Promise.resolve({ rows: [], rowCount: 1 });
         }
-        if (q.text.includes("INSERT INTO cortex_runs") && q.text.includes("ON CONFLICT (run_id)")) {
+        if (q.text.includes("INSERT INTO cortex_runs")) {
             const runId = textOf(values[0]);
-            if (runs.has(runId)) return Promise.resolve({ rows: [], rowCount: 0 });
             const row = {
                 run_id: runId,
                 analysis_id: textOf(values[1]),
@@ -305,12 +311,6 @@ function statefulAdHocPool(): { pool: Pool; plans: Map<string, unknown>; runs: M
         if (q.text.includes("FROM cortex_runs") && q.text.includes("WHERE run_id = $1")) {
             const row = runs.get(textOf(values[0]));
             return Promise.resolve({ rows: row ? [row] : [], rowCount: row ? 1 : 0 });
-        }
-        // A renewal of the token writes only a running run, and it gives the mandate that it replaced.
-        if (q.text.includes("SET dispatch_token")) {
-            const row = runs.get(textOf(values[0]));
-            const renewed = row?.status === "running";
-            return Promise.resolve({ rows: renewed ? [{ mandate_id: row.mandate_id }] : [], rowCount: renewed ? 1 : 0 });
         }
         if (q.text.includes("UPDATE cortex_runs")) return Promise.resolve({ rows: [], rowCount: 1 });
         // No persisted data profile.
@@ -356,7 +356,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
     it("exposes one flat refined schema with mode, planId, request, agent, and packages", () => {
         const tool = executeAnalysisTool({
             pool: new Pool(),
-            runLauncher: fakeLauncher().launcher,
+            runLauncher: fakeLauncher(new Pool()).launcher,
             runAuthorizer: throwingAuthorizer,
             executeAnalysisWorkflow: () => {
                 return Promise.reject(new Error("unused"));
@@ -472,10 +472,8 @@ describe("createExecuteAnalysisTool plan mode", () => {
         }
     });
 
-    it("marks the reserved run failed with the reason of the host when the authorization gate refuses", async () => {
+    it("gives the reason of the host and writes no run when the authorization gate refuses", async () => {
         setEnv();
-        // No "FROM cortex_runs" key → dedup pre-check misses; the INSERT reserves
-        // the slot; then the authorization gate refuses.
         const { pool, queries } = fakePool({
             "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
         });
@@ -488,7 +486,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
         };
         const tool = executeAnalysisTool({
             pool,
-            runLauncher: fakeLauncher().launcher,
+            runLauncher: fakeLauncher(pool).launcher,
             runAuthorizer: failingAuthorizer,
             executeAnalysisWorkflow: () => {
                 return Promise.reject(new Error("workflow must not start after a failed authorization"));
@@ -500,12 +498,10 @@ describe("createExecuteAnalysisTool plan mode", () => {
         const refusal = result._unsafeUnwrapErr();
         expect(refusal).toMatchObject({ retryable: false });
         expect(refusal.error).toContain("mint refused");
-        // The reserved row is released — marked failed with the reason — so the
-        // partial-unique slot frees up and a retry can re-run.
-        expect(queries.some((q) => q.text.includes("SET status = 'failed'") && q.values.includes("mint refused"))).toBe(true);
+        expect(queries.some((q) => q.text.includes("INSERT INTO cortex_runs"))).toBe(false);
     });
 
-    it("marks the reserved run failed with the reason of the host, and marks no analysis, when the gate refuses with the suspend flag", async () => {
+    it("gives the reason of the host, writes no run, and marks no analysis, when the gate refuses with the suspend flag", async () => {
         setEnv();
         const { pool, queries } = fakePool({
             "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
@@ -519,7 +515,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
         };
         const tool = executeAnalysisTool({
             pool,
-            runLauncher: fakeLauncher().launcher,
+            runLauncher: fakeLauncher(pool).launcher,
             runAuthorizer: suspendingAuthorizer,
             executeAnalysisWorkflow: () => {
                 return Promise.reject(new Error("workflow must not start after a refused authorization"));
@@ -529,17 +525,17 @@ describe("createExecuteAnalysisTool plan mode", () => {
         const result = await tool.execute({ mode: "plan", planId: PLAN_ID }, fakeContext());
 
         expect(result._unsafeUnwrapErr()).toEqual({ error: "The host refused the run: no_funds", retryable: false });
-        expect(queries.some((q) => q.text.includes("SET status = 'failed'") && q.values.includes("no_funds"))).toBe(true);
+        expect(queries.some((q) => q.text.includes("INSERT INTO cortex_runs"))).toBe(false);
         expect(queries.some((q) => q.text.includes("cortex_analysis_state") && q.text.includes("UPDATE"))).toBe(false);
     });
 
-    it("launches the run through the RunLauncher and returns the reserved runId", async () => {
+    it("launches the run through the RunLauncher and returns the runId", async () => {
         setEnv();
         const { pool } = fakePool({
             "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
         });
         const { authorizer, revokes } = recordingAuthorizer();
-        const { launcher, launches } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         const tool = executeAnalysisTool({
             pool,
             runLauncher: launcher,
@@ -564,7 +560,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
             "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
         });
         const { authorizer } = recordingAuthorizer();
-        const { launcher, inputs } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         const tool = executeAnalysisTool({
             pool,
             runLauncher: launcher,
@@ -576,22 +572,20 @@ describe("createExecuteAnalysisTool plan mode", () => {
 
         await awaitOk(tool.execute({ mode: "plan", planId: PLAN_ID }, fakeContext()));
 
-        const workflowInput = launchedInput(inputs[0]);
+        const workflowInput = launchedInput(launches[0]?.input);
         expect(presentGet(workflowInput.planStepById, "step-a").question).toBe("do step-a");
         expect(presentGet(workflowInput.planStepById, "step-a").acceptance_criteria).toEqual(["completes"]);
         // No pre-rendered prompt string is frozen into the durable input.
         expect(workflowInput).not.toHaveProperty("promptByStepId");
     });
 
-    it("revokes authorization and marks the run failed when the launch fails", async () => {
+    it("revokes the authorization when the launch fails", async () => {
         setEnv();
-        const { pool, queries } = fakePool({
+        const { pool } = fakePool({
             "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
-            // The fail of the dispatch finds no workflow, thus it writes the row.
-            "SET status = 'failed'": [{}],
         });
         const { authorizer, revokes } = recordingAuthorizer();
-        const { launcher } = fakeLauncher({ failLaunch: true });
+        const { launcher } = fakeLauncher(pool, { failsToStart: true });
         const tool = executeAnalysisTool({
             pool,
             runLauncher: launcher,
@@ -601,10 +595,9 @@ describe("createExecuteAnalysisTool plan mode", () => {
             },
         });
 
-        await expect(tool.execute({ mode: "plan", planId: PLAN_ID }, fakeContext())).rejects.toThrow("launch boom");
+        await expect(tool.execute({ mode: "plan", planId: PLAN_ID }, fakeContext())).rejects.toThrow("The run did not start");
 
-        expect(revokes).toContain("workflow-start-failed");
-        expect(queries.some((q) => q.text.includes("SET status = 'failed'") && q.text.includes("dbos.workflow_status"))).toBe(true);
+        expect(revokes).toEqual(["run-not-started"]);
     });
 });
 
@@ -612,7 +605,7 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
     it("persists one step on the analyst, disables synthesis, and a redelivery after the end of the run gives the run and launches nothing", async () => {
         const { pool, plans, runs } = statefulAdHocPool();
         const { authorizer } = recordingAuthorizer();
-        const { launcher, launches, inputs } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         const emitted: unknown[] = [];
         const tool = executeAnalysisTool({
             pool,
@@ -640,11 +633,11 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
         )._unsafeUnwrap();
 
         expect(replay.runId).toBe(first.runId);
-        expect(launches).toEqual([{ workflowId: first.runId }]);
-        expect(launchedInput(inputs[0]).steps).toEqual([{ id: "T1S1", depends_on: [] }]);
-        expect(launchedInput(inputs[0]).agentByStepId).toEqual({ T1S1: "analyst" });
-        expect(launchedInput(inputs[0]).synthesisEnabled).toBe(true);
-        expect(launchedInput(inputs[0]).planSummary).toBe(AD_HOC_TITLE);
+        expect(launches.map((launch) => launch.workflowId)).toEqual([first.runId]);
+        expect(launchedInput(launches[0]?.input).steps).toEqual([{ id: "T1S1", depends_on: [] }]);
+        expect(launchedInput(launches[0]?.input).agentByStepId).toEqual({ T1S1: "analyst" });
+        expect(launchedInput(launches[0]?.input).synthesisEnabled).toBe(true);
+        expect(launchedInput(launches[0]?.input).planSummary).toBe(AD_HOC_TITLE);
         expect(plans.size).toBe(1);
         expect(emitted).toHaveLength(2);
     });
@@ -654,7 +647,7 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
         const tool = executeAnalysisTool({
             pool,
             runAuthorizer: recordingAuthorizer().authorizer,
-            runLauncher: fakeLauncher().launcher,
+            runLauncher: fakeLauncher(pool).launcher,
             executeAnalysisWorkflow: () => Promise.reject(new Error("launch seam should be used")),
         });
 
@@ -670,7 +663,7 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
         const tool = executeAnalysisTool({
             pool,
             runAuthorizer: recordingAuthorizer().authorizer,
-            runLauncher: fakeLauncher().launcher,
+            runLauncher: fakeLauncher(pool).launcher,
             executeAnalysisWorkflow: () => Promise.reject(new Error("launch seam should be used")),
         });
         const context = fakeContext("call-refused");
@@ -685,7 +678,7 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
     it("runs the named agent, and treats a deliberate identical re-call with a new tool invocation id as a new run", async () => {
         const { pool } = statefulAdHocPool();
         const { authorizer } = recordingAuthorizer();
-        const { launcher, launches, inputs } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         const tool = executeAnalysisTool({
             pool,
             runAuthorizer: authorizer,
@@ -701,13 +694,13 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
 
         expect(second.runId).not.toBe(first.runId);
         expect(launches).toHaveLength(2);
-        expect(launchedInput(inputs[0]).agentByStepId).toEqual({ T1S1: "drug-analyst" });
+        expect(launchedInput(launches[0]?.input).agentByStepId).toEqual({ T1S1: "drug-analyst" });
     });
 
     it("links the packages of the tool input before the launch", async () => {
         const { pool } = statefulAdHocPool();
         const { authorizer } = recordingAuthorizer();
-        const { launcher, launches } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         const seamCalls: Array<{ analysisId: string; queries: Array<{ spelling: string; track?: string }> }> = [];
         const tool = executeAnalysisTool({
             pool,
@@ -743,7 +736,7 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
 
     it("a bare both-track name refuses the launch with the two prefixed forms, and no run reserves", async () => {
         const { pool, runs } = statefulAdHocPool();
-        const { launcher, launches } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         const tool = executeAnalysisTool({
             pool,
             runAuthorizer: throwingAuthorizer,
@@ -778,7 +771,7 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
     it("stores an empty package list and its caveat when the input names no package", async () => {
         const { pool, plans } = statefulAdHocPool();
         const { authorizer } = recordingAuthorizer();
-        const { launcher, launches } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         let seamCalled = false;
         const tool = executeAnalysisTool({
             pool,
@@ -811,7 +804,7 @@ describe("the input of execute_analysis", () => {
     const tool = executeAnalysisTool({
         pool: statefulAdHocPool().pool,
         runAuthorizer: throwingAuthorizer,
-        runLauncher: fakeLauncher().launcher,
+        runLauncher: fakeLauncher(new Pool()).launcher,
         executeAnalysisWorkflow: () => Promise.reject(new Error("should not be called")),
     });
 
@@ -834,7 +827,7 @@ describe("the input of execute_analysis", () => {
                 pool: statefulAdHocPool().pool,
                 services: testCatalogServices(CUSTOM_CATALOG),
                 runAuthorizer: throwingAuthorizer,
-                runLauncher: fakeLauncher().launcher,
+                runLauncher: fakeLauncher(new Pool()).launcher,
                 executeAnalysisWorkflow: () => Promise.reject(new Error("should not be called")),
             },
             await executorsOf(CUSTOM_CATALOG),
@@ -929,7 +922,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
             "SELECT plan FROM cortex_plans": [{ plan }],
         });
         const { authorizer } = recordingAuthorizer();
-        const { launcher } = fakeLauncher();
+        const { launcher } = fakeLauncher(pool);
         const farmCalls: Array<{ queries: Array<{ spelling: string; track?: string }> }> = [];
         const tool = executeAnalysisTool({
             pool,
@@ -955,7 +948,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
             "SELECT plan FROM cortex_plans": [{ plan: planWithPackages }],
         });
         const { authorizer } = recordingAuthorizer();
-        const { launcher, launches } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         const seamCalls: Array<{ analysisId: string; queries: unknown[] }> = [];
         const tool = executeAnalysisTool({
             pool,
@@ -985,7 +978,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
         const { pool, queries } = fakePool({
             "SELECT plan FROM cortex_plans": [{ plan: planWithPackages }],
         });
-        const { launcher, launches } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         const tool = executeAnalysisTool({
             pool,
             runLauncher: launcher,
@@ -1016,7 +1009,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
         const { pool, queries } = fakePool({
             "SELECT plan FROM cortex_plans": [{ plan: planWithPackages }],
         });
-        const { launcher, launches } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         const tool = executeAnalysisTool({
             pool,
             runLauncher: launcher,
@@ -1131,7 +1124,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
         const { pool } = fakePool({
             "SELECT plan FROM cortex_plans": [{ plan: mixedPlan }],
         });
-        const { launcher, launches } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         const seamCalls: Array<{ queries: Array<{ spelling: string; track?: string }> }> = [];
         const tool = executeAnalysisTool({
             pool,
@@ -1171,7 +1164,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
         const { pool } = fakePool({
             "SELECT plan FROM cortex_plans": [{ plan: bareBothTrackPlan }],
         });
-        const { launcher, launches } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         const tool = executeAnalysisTool({
             pool,
             runLauncher: launcher,
@@ -1205,7 +1198,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
         const { pool } = fakePool({
             "SELECT plan FROM cortex_plans": [{ plan: planWithPackages }],
         });
-        const { launcher, launches } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         const tool = executeAnalysisTool({
             pool,
             runLauncher: launcher,
@@ -1228,7 +1221,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
             "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
         });
         const { authorizer } = recordingAuthorizer();
-        const { launcher, launches } = fakeLauncher();
+        const { launcher, launches } = fakeLauncher(pool);
         let seamCalled = false;
         const tool = executeAnalysisTool({
             pool,
@@ -1291,7 +1284,6 @@ describe("the launch of a stored plan, over a real database", () => {
     let drop: () => Promise<void>;
 
     beforeEach(async () => {
-        // The fail of a dispatch reads `dbos.workflow_status`, thus the cases run against a launched engine.
         const rig = await setupDbosForTests("launch_stored_plan");
         pool = rig.pool;
         drop = () => rig.drop();
@@ -1334,7 +1326,7 @@ describe("the launch of a stored plan, over a real database", () => {
                 return Promise.reject(new Error("the launcher starts the workflow"));
             },
             runAuthorizer: recordingAuthorizer().authorizer,
-            runLauncher: fakeLauncher().launcher,
+            runLauncher: fakeLauncher(pool).launcher,
             services: SERVICES,
             runModels: TEST_RUN_MODELS,
             ...over,
@@ -1346,12 +1338,12 @@ describe("the launch of a stored plan, over a real database", () => {
     describe("launchPlanRun", () => {
         it("starts the run of a valid plan and records the plan id and the thread id on the run row", async () => {
             await seedPlan(validPlan);
-            const { launcher, launches } = fakeLauncher();
+            const { launcher, launches } = fakeLauncher(pool);
 
             const launch = (await launchPlanRun(deps({ runLauncher: launcher }), { session: session(), planId: PLAN_ID }))._unsafeUnwrap();
 
             expect(launch.started).toBe(true);
-            expect(launches).toEqual([{ workflowId: launch.runId }]);
+            expect(launches.map(({ workflowId }) => workflowId)).toEqual([launch.runId]);
             expect(await runRows()).toEqual([{ run_id: launch.runId, plan_id: PLAN_ID, thread_id: "thread-1", status: "running", error: null }]);
             expect(await subscriptionRows()).toEqual([{ run_id: launch.runId, thread_id: "thread-1", mode: "wake" }]);
         });
@@ -1381,29 +1373,42 @@ describe("the launch of a stored plan, over a real database", () => {
             expect(rows[0]?.user_id).toBe("user-1");
         });
 
-        it("launches the run of a given id again when its row exists, and reserves no second row", async () => {
+        it("gives the run of a given id again, and authorizes and launches nothing", async () => {
             await seedPlan(validPlan);
-            const { launcher, launches } = fakeLauncher();
+            const { launcher, launches } = fakeLauncher(pool);
 
             const first = (await launchPlanRun(deps({ runLauncher: launcher }), { session: session(), planId: PLAN_ID, runId: "r-call" }))._unsafeUnwrap();
-            const again = (await launchPlanRun(deps({ runLauncher: launcher }), { session: session(), planId: PLAN_ID, runId: "r-call" }))._unsafeUnwrap();
+            const again = (
+                await launchPlanRun(deps({ runLauncher: launcher, runAuthorizer: throwingAuthorizer }), {
+                    session: session(),
+                    planId: PLAN_ID,
+                    runId: "r-call",
+                })
+            )._unsafeUnwrap();
 
             expect(first).toEqual({ runId: "r-call", started: true });
             expect(again).toEqual({ runId: "r-call", started: true });
-            expect(launches).toEqual([{ workflowId: "r-call" }, { workflowId: "r-call" }]);
+            expect(launches.map((launch) => launch.workflowId)).toEqual(["r-call"]);
             expect((await runRows()).map((row) => row.run_id)).toEqual(["r-call"]);
         });
 
         it("keeps the run of a given id after it ended, also when a later run holds the slot", async () => {
             await seedPlan(validPlan);
             (
-                await insertRun(pool, { runId: "r-call", analysisId: ANALYSIS_ID, threadId: null, workflowName: "executeAnalysis", planId: PLAN_ID })
+                await insertRun(pool, {
+                    runId: "r-call",
+                    analysisId: ANALYSIS_ID,
+                    threadId: "thread-1",
+                    workflowName: "executeAnalysis",
+                    planId: PLAN_ID,
+                    userId: session().identity.user,
+                })
             )._unsafeUnwrap();
             (await updateRunStatus(pool, "r-call", "completed"))._unsafeUnwrap();
             (
                 await insertRun(pool, { runId: "r-later", analysisId: ANALYSIS_ID, threadId: null, workflowName: "executeAnalysis", planId: PLAN_ID })
             )._unsafeUnwrap();
-            const { launcher, launches } = fakeLauncher();
+            const { launcher, launches } = fakeLauncher(pool);
 
             const launch = (await launchPlanRun(deps({ runLauncher: launcher }), { session: session(), planId: PLAN_ID, runId: "r-call" }))._unsafeUnwrap();
 
@@ -1419,7 +1424,7 @@ describe("the launch of a stored plan, over a real database", () => {
                 await insertRun(pool, { runId: "r-active", analysisId: ANALYSIS_ID, threadId: null, workflowName: "executeAnalysis", planId: PLAN_ID })
             )._unsafeUnwrap();
             let linked = false;
-            const { launcher, launches } = fakeLauncher();
+            const { launcher, launches } = fakeLauncher(pool);
 
             const launch = (
                 await launchPlanRun(
@@ -1508,7 +1513,7 @@ describe("the launch of a stored plan, over a real database", () => {
 
         it("runs a step on the custom executor that the plan names, and the run keeps the identity of that agent", async () => {
             await seedPlan({ ...validPlan, steps: [{ ...makeStep("step-a"), agent: "flow-cytometry" }] });
-            const { launcher, inputs } = fakeLauncher();
+            const { launcher, launches } = fakeLauncher(pool);
 
             (
                 await launchPlanRun(deps({ services: testCatalogServices(CUSTOM_CATALOG), runLauncher: launcher }), {
@@ -1517,9 +1522,9 @@ describe("the launch of a stored plan, over a real database", () => {
                 })
             )._unsafeUnwrap();
 
-            expect(launchedInput(inputs[0]).agentByStepId).toEqual({ "step-a": "flow-cytometry" });
+            expect(launchedInput(launches[0]?.input).agentByStepId).toEqual({ "step-a": "flow-cytometry" });
             // The run keeps the setup of its launch: the agent of the step with its attachments and its model, and the run agent.
-            const { setup } = z.object({ setup: RunSetupSnapshotSchema }).parse(inputs[0]);
+            const { setup } = z.object({ setup: RunSetupSnapshotSchema }).parse(launches[0]?.input);
             expect(Object.keys(setup.agents)).toEqual(["flow-cytometry"]);
             expect(setup.agents["flow-cytometry"]?.identity).toMatchObject({
                 id: "flow-cytometry",
@@ -1579,14 +1584,14 @@ describe("the launch of a stored plan, over a real database", () => {
             expect(refusal).toEqual({ type: "packages_missing", missing: [], collisions: [], unavailable: "the farm is locked" });
         });
 
-        it("ends the reserved run as failed when the authorization is refused, and gives not_authorized with the reason", async () => {
+        it("leaves no run when the authorization is refused, and gives not_authorized with the reason", async () => {
             await seedPlan(validPlan);
             const refusing: RunAuthorizer = { ...throwingAuthorizer, authorize: () => errAsync({ reason: "mint refused", suspend: false }) };
 
             const refusal = (await launchPlanRun(deps({ runAuthorizer: refusing }), { session: session(), planId: PLAN_ID }))._unsafeUnwrapErr();
 
             expect(refusal).toEqual({ type: "not_authorized", kind: "failed", transient: false, reason: "mint refused" });
-            expect(await runRows()).toMatchObject([{ status: "failed", error: "mint refused" }]);
+            expect(await runRows()).toEqual([]);
         });
 
         it("keeps the transient flag of a failure of the authorization", async () => {
@@ -1599,7 +1604,7 @@ describe("the launch of a stored plan, over a real database", () => {
             const refusal = (await launchPlanRun(deps({ runAuthorizer: unavailable }), { session: session(), planId: PLAN_ID }))._unsafeUnwrapErr();
 
             expect(refusal).toEqual({ type: "not_authorized", kind: "failed", transient: true, reason: "identity_unavailable" });
-            expect(await runRows()).toMatchObject([{ status: "failed", error: "identity_unavailable" }]);
+            expect(await runRows()).toEqual([]);
         });
 
         it("keeps the kind of a refused credential", async () => {
@@ -1612,10 +1617,10 @@ describe("the launch of a stored plan, over a real database", () => {
             const refusal = (await launchPlanRun(deps({ runAuthorizer: expired }), { session: session(), planId: PLAN_ID }))._unsafeUnwrapErr();
 
             expect(refusal).toEqual({ type: "not_authorized", kind: "credential", reason: "credential_expired" });
-            expect(await runRows()).toMatchObject([{ status: "failed", error: "credential_expired" }]);
+            expect(await runRows()).toEqual([]);
         });
 
-        it("ends the reserved run as failed when the host refuses with the suspend flag, gives suspended with the reason, and leaves the analysis as it was", async () => {
+        it("leaves no run when the host refuses with the suspend flag, gives suspended with the reason, and leaves the analysis as it was", async () => {
             await seedPlan(validPlan);
             const suspending: RunAuthorizer = { ...throwingAuthorizer, authorize: () => errAsync({ reason: "no_funds", suspend: true }) };
             const before = await pool.query("SELECT status, updated_at FROM cortex_analysis_state WHERE analysis_id = $1", [ANALYSIS_ID]);
@@ -1623,36 +1628,17 @@ describe("the launch of a stored plan, over a real database", () => {
             const refusal = (await launchPlanRun(deps({ runAuthorizer: suspending }), { session: session(), planId: PLAN_ID }))._unsafeUnwrapErr();
 
             expect(refusal).toEqual({ type: "suspended", reason: "no_funds" });
-            expect(await runRows()).toMatchObject([{ status: "failed", error: "no_funds" }]);
+            expect(await runRows()).toEqual([]);
             const after = await pool.query("SELECT status, updated_at FROM cortex_analysis_state WHERE analysis_id = $1", [ANALYSIS_ID]);
             expect(before.rows).toMatchObject([{ status: "active" }]);
             expect(after.rows).toEqual(before.rows);
         });
 
-        it("keeps the refusal of the authorization when the write of the run status fails", async () => {
-            await seedPlan(validPlan);
-            const refusing: RunAuthorizer = { ...throwingAuthorizer, authorize: () => errAsync({ reason: "mint refused", suspend: false }) };
-            const flaky = poolFailingOn(pool, (text) => (text.includes("UPDATE cortex_runs") ? new Error("status write boom") : undefined));
-
-            const refusal = (await launchPlanRun(deps({ pool: flaky, runAuthorizer: refusing }), { session: session(), planId: PLAN_ID }))._unsafeUnwrapErr();
-
-            expect(refusal).toEqual({ type: "not_authorized", kind: "failed", transient: false, reason: "mint refused" });
-        });
-
-        it("keeps the suspended refusal when the write of the run status fails", async () => {
-            await seedPlan(validPlan);
-            const suspending: RunAuthorizer = { ...throwingAuthorizer, authorize: () => errAsync({ reason: "no_funds", suspend: true }) };
-            const flaky = poolFailingOn(pool, (text) => (text.includes("UPDATE cortex_runs") ? new Error("status write boom") : undefined));
-
-            const refusal = (await launchPlanRun(deps({ pool: flaky, runAuthorizer: suspending }), { session: session(), planId: PLAN_ID }))._unsafeUnwrapErr();
-
-            expect(refusal).toEqual({ type: "suspended", reason: "no_funds" });
-        });
-
-        it("gives the run of a concurrent launch with started false when the reservation collides", async () => {
+        it("gives the run of a concurrent launch with started false when its run holds the slot, and revokes its own authorization", async () => {
             await seedPlan(planWithPackages);
-            const { launcher, launches } = fakeLauncher();
-            // The farm link function runs after the active-run read and before the reservation, which is the window of a concurrent launch.
+            const { launcher, launches } = fakeLauncher(pool);
+            const { authorizer, revokes } = recordingAuthorizer();
+            // The farm link function runs after the active-run read and before the transaction, which is the window of a concurrent launch.
             const racing: LaunchPlanRunDeps["extendAnalysisFarm"] = (_analysisId, queries) =>
                 ResultAsync.fromSafePromise(
                     insertRun(pool, { runId: "r-concurrent", analysisId: ANALYSIS_ID, threadId: null, workflowName: "executeAnalysis", planId: PLAN_ID }).match(
@@ -1662,7 +1648,7 @@ describe("the launch of a stored plan, over a real database", () => {
                 ).map(() => queries.map((q) => ({ kind: "linked" as const, spelling: q.spelling, version: "1.0.0" })));
 
             const launch = (
-                await launchPlanRun(deps({ runLauncher: launcher, runAuthorizer: throwingAuthorizer, extendAnalysisFarm: racing }), {
+                await launchPlanRun(deps({ runLauncher: launcher, runAuthorizer: authorizer, extendAnalysisFarm: racing }), {
                     session: session(),
                     planId: PLAN_ID,
                 })
@@ -1671,17 +1657,18 @@ describe("the launch of a stored plan, over a real database", () => {
             expect(launch).toEqual({ runId: "r-concurrent", started: false });
             expect(launches).toHaveLength(0);
             expect((await runRows()).map((row) => row.run_id)).toEqual(["r-concurrent"]);
+            expect(revokes).toEqual(["run-not-started"]);
         });
 
-        it("gives store_failed with the collision error when the reservation collides and no run holds the slot", async () => {
+        it("gives store_failed with the collision when no run holds the slot after it", async () => {
             await seedPlan(validPlan);
             const colliding = poolFailingOn(pool, (text) => (text.includes("INSERT INTO cortex_runs") ? activePlanViolation() : undefined));
 
-            const refusal = (await launchPlanRun(deps({ pool: colliding }), { session: session(), planId: PLAN_ID }))._unsafeUnwrapErr();
+            const refusal = (
+                await launchPlanRun(deps({ pool: colliding, runLauncher: fakeLauncher(colliding).launcher }), { session: session(), planId: PLAN_ID })
+            )._unsafeUnwrapErr();
 
-            expect(refusal.type).toBe("store_failed");
-            if (!("cause" in refusal)) throw new Error("store_failed carries the collision cause");
-            expect(refusal.cause).toBeInstanceOf(RunDedupCollisionError);
+            expect(refusal).toMatchObject({ type: "store_failed", cause: { type: "constraint_violation", constraint: "idx_cortex_runs_active_plan" } });
         });
 
         it("gives store_failed when a read of the store fails, and does not reject", async () => {
@@ -1693,23 +1680,151 @@ describe("the launch of a stored plan, over a real database", () => {
             expect(refusal).toMatchObject({ type: "store_failed", cause: { type: "query_failed", op: "plans.loadPlan" } });
         });
 
-        it("revokes the authorization, marks the run failed, and gives launch_failed with the cause when the start fails", async () => {
+        it("revokes the authorization, leaves no run, and gives launch_failed with the cause when the start fails", async () => {
             await seedPlan(validPlan);
             const { authorizer, revokes } = recordingAuthorizer();
 
             const refusal = (
-                await launchPlanRun(deps({ runAuthorizer: authorizer, runLauncher: fakeLauncher({ failLaunch: true }).launcher }), {
+                await launchPlanRun(deps({ runAuthorizer: authorizer, runLauncher: fakeLauncher(pool, { failsToStart: true }).launcher }), {
                     session: session(),
                     planId: PLAN_ID,
                 })
             )._unsafeUnwrapErr();
 
-            expect(refusal.type).toBe("launch_failed");
-            const launchCause = "cause" in refusal ? errorOf(refusal.cause) : undefined;
-            if (launchCause === undefined) throw new Error("launch_failed carries an Error cause");
-            expect(launchCause.message).toBe("launch boom");
-            expect(revokes).toEqual(["workflow-start-failed"]);
-            expect(await runRows()).toMatchObject([{ status: "failed", error: "workflow start failed" }]);
+            expect(refusal).toEqual({ type: "launch_failed", cause: START_REFUSED });
+            expect(revokes).toEqual(["run-not-started"]);
+            expect(await runRows()).toEqual([]);
+        });
+
+        it("gives the run and keeps its authorization when the answer of the commit is lost", async () => {
+            await seedPlan(validPlan);
+            const { authorizer, revokes } = recordingAuthorizer();
+
+            const launch = (
+                await launchPlanRun(deps({ runAuthorizer: authorizer, runLauncher: fakeLauncher(pool, { losesTheAnswer: true }).launcher }), {
+                    session: session(),
+                    planId: PLAN_ID,
+                    runId: "r-call",
+                })
+            )._unsafeUnwrap();
+
+            expect(launch).toEqual({ runId: "r-call", started: true });
+            expect(revokes).toEqual([]);
+            expect((await queryRun(pool, "r-call"))._unsafeUnwrap()).toMatchObject({ status: "running", mandateId: "mandate-1" });
+        });
+
+        it("keeps the authorization of a run whose commit lands after its answer is lost", async () => {
+            await seedPlan(validPlan);
+            const { authorizer, revokes } = recordingAuthorizer();
+            const late: RunLauncher = {
+                launch: () => Promise.reject(new Error("a run starts with its row")),
+                launchWith: (_workflow, _opts, write) =>
+                    new ResultAsync(
+                        (async () => {
+                            const client = await pool.connect();
+                            await client.query("BEGIN");
+                            const written = await write(client);
+                            void sleep(300).then(async () => {
+                                await client.query("COMMIT");
+                                client.release();
+                            });
+                            return written.andThen(() => err(COMMIT_UNANSWERED));
+                        })(),
+                    ),
+            };
+
+            const launch = await launchPlanRun(deps({ runAuthorizer: authorizer, runLauncher: late }), {
+                session: session(),
+                planId: PLAN_ID,
+                runId: "r-late",
+            });
+
+            expect(launch._unsafeUnwrap()).toEqual({ runId: "r-late", started: true });
+            expect(revokes).toEqual([]);
+        });
+
+        it("revokes the authorization of a start that rolled back, also when the store does not answer after it", async () => {
+            await seedPlan(validPlan);
+            const { authorizer, revokes } = recordingAuthorizer();
+            let failed = false;
+            const down = poolFailingOn(pool, () => (failed ? new Error("the store is down") : undefined));
+            const failing: RunLauncher = {
+                launch: () => Promise.reject(new Error("a run starts with its row")),
+                launchWith: () => {
+                    failed = true;
+                    return errAsync(START_REFUSED);
+                },
+            };
+
+            const refusal = await launchPlanRun(deps({ pool: down, runAuthorizer: authorizer, runLauncher: failing }), { session: session(), planId: PLAN_ID });
+
+            expect(refusal._unsafeUnwrapErr().type).toBe("store_failed");
+            expect(revokes).toEqual(["run-not-started"]);
+        });
+
+        it("refuses the id of a run of a different launch that commits between the reads of this launch", async () => {
+            await seedPlan(validPlan);
+            const racing = interceptingPool(pool, async (text) => {
+                if (text.includes("FROM cortex_runs") && text.includes("status = 'running'")) {
+                    const other = { runId: "r-call", analysisId: ANALYSIS_ID, workflowName: "executeAnalysis", planId: PLAN_ID, userId: "user-2" };
+                    (await insertRun(pool, other))._unsafeUnwrap();
+                }
+                return undefined;
+            });
+
+            const refusal = await launchPlanRun(deps({ pool: racing }), { session: session(), planId: PLAN_ID, runId: "r-call" });
+
+            expect(refusal._unsafeUnwrapErr()).toEqual({ type: "run_not_found", runId: "r-call" });
+        });
+
+        it("starts nothing for a stale view when a rival run starts and ends during the launch", async () => {
+            await seedPlan(validPlan);
+            const rival = await pool.connect();
+            try {
+                await rival.query("BEGIN");
+                (await lockForLaunch(rival, { analysisId: ANALYSIS_ID, planId: PLAN_ID }))._unsafeUnwrap();
+                (await insertRun(rival, { runId: "r-rival", analysisId: ANALYSIS_ID, workflowName: "executeAnalysis", planId: PLAN_ID }))._unsafeUnwrap();
+                (await updateRunStatus(rival, "r-rival", "completed"))._unsafeUnwrap();
+                const { launcher, launches } = fakeLauncher(pool);
+                const launch = launchPlanRun(deps({ runLauncher: launcher }), { session: session(), planId: PLAN_ID, newestRunId: null });
+                await untilALockWaits(pool);
+                await rival.query("COMMIT");
+
+                expect((await launch)._unsafeUnwrap()).toEqual({ runId: "r-rival", started: false });
+                expect(launches).toEqual([]);
+            } finally {
+                rival.release();
+            }
+        });
+
+        it("gives one run to two equal launches at the same time, and revokes the authorization that the run does not hold", async () => {
+            await seedPlan(validPlan);
+            const { authorizer, revokes, inputs } = recordingAuthorizer();
+            const { launcher, launches } = fakeLauncher(pool);
+            const call = () =>
+                launchPlanRun(deps({ runAuthorizer: authorizer, runLauncher: launcher }), { session: session(), planId: PLAN_ID, runId: "r-call" });
+
+            const outcomes = await Promise.all([1, 2].map(call));
+
+            expect(outcomes.map((outcome) => outcome._unsafeUnwrap())).toEqual([
+                { runId: "r-call", started: true },
+                { runId: "r-call", started: true },
+            ]);
+            expect(launches).toHaveLength(1);
+            expect(revokes).toHaveLength(inputs.length - 1);
+        });
+
+        it("refuses the id of a run of a different person, and tells nothing about that run", async () => {
+            await seedPlan(validPlan);
+            (
+                await insertRun(pool, { runId: "r-other", analysisId: ANALYSIS_ID, workflowName: "executeAnalysis", planId: PLAN_ID, userId: "user-2" })
+            )._unsafeUnwrap();
+
+            const refusal = (
+                await launchPlanRun(deps({ runAuthorizer: throwingAuthorizer }), { session: session(), planId: PLAN_ID, runId: "r-other" })
+            )._unsafeUnwrapErr();
+
+            expect(refusal).toEqual({ type: "run_not_found", runId: "r-other" });
         });
 
         describe("the newest run that the caller saw", () => {
@@ -1731,7 +1846,7 @@ describe("the launch of a stored plan, over a real database", () => {
                 await seedPlan(planWithPackages);
                 await endedRun("r1");
                 const links: unknown[] = [];
-                const { launcher, launches } = fakeLauncher();
+                const { launcher, launches } = fakeLauncher(pool);
 
                 const launch = (
                     await launchPlanRun(
@@ -1806,14 +1921,14 @@ describe("the launch of a stored plan, over a real database", () => {
 
             it("makes the view stale when a run starts and ends during the link pass", async () => {
                 await seedPlan(planWithPackages);
-                const { launcher, launches } = fakeLauncher();
+                const { launcher, launches } = fakeLauncher(pool);
                 const racing: LaunchPlanRunDeps["extendAnalysisFarm"] = (_analysisId, queries) =>
                     ResultAsync.fromSafePromise(endedRun("r2")).map(() =>
                         queries.map((q) => ({ kind: "linked" as const, spelling: q.spelling, version: "1.0.0" })),
                     );
 
                 const launch = (
-                    await launchPlanRun(deps({ runLauncher: launcher, runAuthorizer: throwingAuthorizer, extendAnalysisFarm: racing }), {
+                    await launchPlanRun(deps({ runLauncher: launcher, extendAnalysisFarm: racing }), {
                         session: session(),
                         planId: PLAN_ID,
                         newestRunId: null,
@@ -1825,20 +1940,25 @@ describe("the launch of a stored plan, over a real database", () => {
                 expect((await runRows()).map((row) => row.run_id)).toEqual(["r2"]);
             });
 
-            it("starts one run for two launches with one view, and the second launch waits for the lock of the plan", async () => {
+            it("starts one run for two launches with one view, and the second launch waits for the commit of the first", async () => {
                 await seedPlan(validPlan);
                 let reachedInsert!: () => void;
                 const insertReached = new Promise<void>((resolve) => (reachedInsert = resolve));
                 let releaseInsert!: () => void;
                 const insertGate = new Promise<void>((resolve) => (releaseInsert = resolve));
                 const gated = interceptingPool(pool, async (text) => {
-                    if (!text.includes("INSERT INTO cortex_runs")) return undefined;
+                    // The insert of the run agent comes after the insert of the run, thus the row is there and not committed.
+                    if (!text.includes("INSERT INTO cortex_analysis_threads")) return undefined;
                     reachedInsert();
                     await insertGate;
                     return undefined;
                 });
 
-                const first = launchPlanRun(deps({ pool: gated }), { session: session(), planId: PLAN_ID, newestRunId: null });
+                const first = launchPlanRun(deps({ pool: gated, runLauncher: fakeLauncher(gated).launcher }), {
+                    session: session(),
+                    planId: PLAN_ID,
+                    newestRunId: null,
+                });
                 await insertReached;
                 const second = launchPlanRun(deps(), { session: session(), planId: PLAN_ID, newestRunId: null });
                 // The gate arms a wait that the abort of the settled race retires, so no timer of the loser outlives the test.
@@ -1962,11 +2082,13 @@ describe("the launch of a stored plan, over a real database", () => {
             });
         });
 
-        it("fails the call with the class of the collision error when the reservation collides and no run holds the slot", async () => {
+        it("fails the call with the collision on the cause when no run holds the slot after it", async () => {
             await seedPlan(validPlan);
             const colliding = poolFailingOn(pool, (text) => (text.includes("INSERT INTO cortex_runs") ? activePlanViolation() : undefined));
 
-            await expect(toolFor({ pool: colliding }).run()).rejects.toBeInstanceOf(RunDedupCollisionError);
+            await expect(toolFor({ pool: colliding, runLauncher: fakeLauncher(colliding).launcher }).run()).rejects.toMatchObject({
+                cause: { type: "constraint_violation", constraint: "idx_cortex_runs_active_plan" },
+            });
         });
 
         it("wraps a failed read of the store as before, with the DbError on the cause", async () => {
@@ -1994,20 +2116,9 @@ describe("the launch of a stored plan, over a real database", () => {
             expect((await runRows()).map((row) => row.run_id)).toContain(result.runId);
         });
 
-        it("fails the call with the error that the launcher threw", async () => {
+        it("fails the call with the message of the start that failed", async () => {
             await seedPlan(validPlan);
-            const boom = new Error("launch boom");
-            const launcher: RunLauncher = {
-                launch: () => {
-                    return Promise.reject(boom);
-                },
-            };
-
-            const failure = await toolFor({ runLauncher: launcher })
-                .run()
-                .catch((error: unknown) => error);
-
-            expect(failure).toBe(boom);
+            await expect(toolFor({ runLauncher: fakeLauncher(pool, { failsToStart: true }).launcher }).run()).rejects.toThrow("The run did not start");
         });
 
         it("emits the run card and gives in_progress for a new run and for the active run", async () => {

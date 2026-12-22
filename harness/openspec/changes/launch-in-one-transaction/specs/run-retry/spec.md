@@ -54,6 +54,12 @@ The harness MUST compare the analysis, the person, and the source run of the req
 - **AND** the result is `ok({ runId: "r-2", retriedFromRunId: "r-1", planId: "pln-0000000a" })`
 - **AND** no synthetic chat message is appended to `t1`
 
+#### Scenario: A person archives the thread during the authorization of a retry
+
+- **GIVEN** a retry whose thread is live at the start of the request
+- **WHEN** a person archives the thread before the run commits
+- **THEN** a retry that named the thread gives `thread_not_found` and starts nothing, and a retry that named no thread starts with `threadId: null`
+
 #### Scenario: Retrying a run without explicit threadId never subscribes another user's private thread
 
 - **GIVEN** a failed run `r-1` originally launched from user `u-1`'s thread `t-1`

@@ -397,10 +397,10 @@ export function fileIndexScopeMove(deps: FileIndexScopeMoveDeps): MoveFileIndexT
             return;
         }
         try {
-            await DBOS.startWorkflow(deps.workflow, { workflowID: workflowId })({ analysisId, projectId, runSession: authorized.value });
+            await DBOS.startWorkflow(deps.workflow, { workflowID: workflowId })({ analysisId, projectId, runSession: authorized.value.runSession });
         } catch (cause) {
             logger.warn("the move of the old index did not start", logger.errorFields(cause));
-            await deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(authorized.value, "file-index-move-not-started"));
+            await deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(authorized.value.runSession, "file-index-move-not-started"));
         }
     };
 }

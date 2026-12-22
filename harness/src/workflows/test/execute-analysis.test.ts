@@ -67,7 +67,7 @@ import type { RunChargeOutcome } from "../../billing/run-charge.js";
 
 import { runExecuteAnalysisBody, SYNTHESIS_FAILED_NOTE, synthesisRowUpdate } from "../execute-analysis.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput, RunObservation } from "../execute-analysis.js";
-import type { RunProvenanceEvent } from "../../provenance/seam.js";
+import type { RunProvenanceEvent, SessionProvenanceEvent } from "../../provenance/seam.js";
 import type { SandboxStepInput, SandboxStepResult } from "../sandbox-step.js";
 import { RESUME_MESSAGE } from "../pause.js";
 import { persistSynthesis } from "../../execution/run-synthesis.js";
@@ -1178,6 +1178,32 @@ describe("executeAnalysis body", () => {
         expect(statusWrite?.values).toContain("charge_refused");
         expect(analysisWrites(pool)).toEqual([]);
         expect(record.mandateRevokeCalls).toEqual([{ reason: "workflow-failed" }]);
+    });
+
+    it.each([
+        ["a run that starts", undefined, ["approve-plan", "run_started", "step_completed", "run_completed"]],
+        ["a run that the charge gate refuses", { reason: "charge_refused", suspend: false }, ["approve-plan", "run_completed"]],
+    ])("emits the approval of the plan with the session of the run, first, for %s", async (_name, refusal, events) => {
+        const { deps } = makeDeps({ pool: makeFakePool(WON_STATUS_WRITE), childResults: completeResults("A") });
+        const emitted: { event: RunProvenanceEvent | SessionProvenanceEvent; session: AgentSession | undefined }[] = [];
+        const observed: ExecuteAnalysisDeps = {
+            ...deps,
+            runCharge: { ...deps.runCharge, open: () => (refusal === undefined ? okAsync(undefined) : errAsync(refusal)) },
+            provenance: {
+                emitRunEvent: (event, session) => emitted.push({ event, session }),
+                emitSessionEvent: (event, session) => emitted.push({ event, session }),
+            },
+        };
+        const approved = { ...input([{ id: "A" }], false), approval: { threadId: "th-1", atMs: 1_000, approvedBy: "u-1" } };
+
+        await runExecuteAnalysisBody(approved, observed);
+
+        const types: string[] = emitted.map(({ event }) => event.type);
+        expect(types).toEqual(events);
+        expect(emitted[0]).toEqual({
+            event: { type: "approve-plan", analysisId: "a1", threadId: "th-1", planId: "p1", runId: "run-test", atMs: 1_000, approvedBy: "u-1" },
+            session: approved.runSession,
+        });
     });
 
     it("a refused charge with the suspend flag pauses the run at the gate, and the charge opens again after the resume", async () => {
@@ -2455,9 +2481,7 @@ describe("executeAnalysis run observation", () => {
 // ── Run and step outcome metrics at the terminal step ────────────────
 
 describe("run and step outcome metrics", () => {
-    /** One `cortex_step_executions` row, cut down to the columns `queryStepsByRun` maps and the residue rule reads.
-     *  The fake pool answers every `SELECT` with it, so it also carries the `cortex_runs` columns that
-     *  `runs.queryActiveRun`'s row parse requires. */
+    /** One `cortex_step_executions` row, cut down to the columns `queryStepsByRun` maps and the residue rule reads. */
     const ledgerRow = (stepId: string, completedAt: string | null, status = completedAt === null ? "running" : "completed"): Record<string, unknown> => ({
         run_id: "run-test",
         step_id: stepId,

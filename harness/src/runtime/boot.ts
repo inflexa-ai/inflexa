@@ -11,7 +11,9 @@
  *      to a no-op so a library host never acquires process-wide telemetry (or a
  *      console banner) it did not ask for. An embedder that wants harness OTel
  *      passes `initOtel` / `shutdownOtel` here.
- *   2. `initCortexState(pool, logger)` — applies the pending schema migrations.
+ *   2. `assertPoolOnDbosDatabase(...)` — refuses a pool on a different database than DBOS, because a run and its
+ *      workflow commit in one transaction. It comes before the migrations, thus a wrong database stays unchanged.
+ *      `initCortexState(pool, logger)` then applies the pending schema migrations.
  *      App tables must exist before launch; recovery queries them on the first step.
  *   3. `assertConnectionBudget(...)` — needs the live pool; gates launch so a
  *      misconfigured pool fails loudly at boot, not under load.
@@ -22,9 +24,6 @@
  *      legacy-workflow reap, an agent-switch install). Runs after registration
  *      so it may close over the registered callables.
  *   6. `launchDbos(...)` — the last registration-dependent step.
- *   7. `reconcileOrphanedRuns(pool)` — fails each `running` run whose workflow never started. It runs
- *      after launch, thus a workflow that recovery re-queued counts as started. A failure is logged and does
- *      not stop the boot, because the repair only frees the slot of a plan.
  *
  * No step reads the agent catalog or checks a skill: a defect of the built-in content fails a CI test, and the
  * content of a host never stops the boot. The citation resolver reads its two keys from the catalog one time here.
@@ -46,10 +45,9 @@ import type { Pool } from "pg";
 import type { Querier } from "../state/db.js";
 import type { Logger } from "../lib/logger.js";
 import { initCortexState } from "../state/init.js";
-import { reconcileOrphanedRuns } from "../state/runs.js";
 import { assembleCoreRuntime, type CoreRuntime, type CoreRuntimeDeps } from "./assemble.js";
 import { assertConnectionBudget, type ConnectionBudgetConfig } from "./connection-budget.js";
-import { launchDbos, shutdownDbos, type DbosConfig } from "./dbos.js";
+import { assertPoolOnDbosDatabase, launchDbos, shutdownDbos, type DbosConfig } from "./dbos.js";
 import { markDraining } from "./lifecycle.js";
 import { runShutdownSequence } from "./shutdown.js";
 import { DEFAULT_CALL_LEASE_MS } from "../background/call-rows.js";
@@ -109,6 +107,7 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
 
     (deps.initTelemetry ?? noop)();
 
+    await assertPoolOnDbosDatabase({ pool, config: deps.dbos });
     await initCortexState(pool, logger, { ownerOfOwnerlessThreads: deps.ownerOfOwnerlessThreads });
     await assertConnectionBudget({ pool, logger, config: deps.connectionBudget });
 
@@ -119,12 +118,6 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
     await launchDbos({ config: deps.dbos, logger });
 
     const bootLog = logger.named("boot");
-    (await reconcileOrphanedRuns(pool)).match(
-        (runIds) => {
-            if (runIds.length > 0) bootLog.warn("failed the runs whose workflow never started", { runIds });
-        },
-        (error) => bootLog.warn("the repair of the orphaned runs failed", bootLog.errorFields(error)),
-    );
 
     // A call of an earlier incarnation of this executor has no process. A call of a process that never comes back
     // loses its lease, and the timer finds it.

@@ -1,6 +1,6 @@
 /**
  * `cortex_plans` operations — plan insert (minted id), upsert (caller id),
- * and analysis-scoped lookup.
+ * analysis-scoped lookup, and the lock of a launch.
  */
 
 import { randomUUID } from "node:crypto";
@@ -11,7 +11,7 @@ import type { ResultAsync } from "neverthrow";
 import type { QueryConfig } from "pg";
 import { z } from "zod";
 
-import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import { tryMutation, tryQuery, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { ensureAnalysisState } from "./analyses.js";
 import type { Querier } from "./db.js";
 
@@ -158,6 +158,41 @@ export function loadPlan(pool: Querier, planId: string, opts: { analysisId: stri
             values: [planId, opts.analysisId],
         });
         return result.rows[0]?.plan ?? null;
+    });
+}
+
+/**
+ * Take the locks of a launch of the plan, as the first statement of the transaction of `client`. The locks last until
+ * that transaction ends: `FOR SHARE` on the thread, thus an archive of the thread waits, and `FOR NO KEY UPDATE` on the
+ * plan, thus the launches of one plan are serial. `threadIsLive: false` says that the analysis has no live thread of
+ * the person under that id, and then no row is locked.
+ *
+ * The thread comes before the plan, because the purge of an analysis locks them in that order, and the other order can
+ * deadlock. The transaction is `READ COMMITTED`, thus a later statement reads the run that the launch before it
+ * committed, also on a host with a stricter default. `FOR NO KEY UPDATE` does not block an insert with a foreign key to
+ * the plan. A transaction of a dead connection can hold a lock, thus each lock wait of the rest of this transaction
+ * fails after 10 s.
+ */
+export function lockForLaunch(
+    client: TransactionQuerier,
+    opts: { analysisId: string; planId: string; thread?: { threadId: string; userId: string } },
+): ResultAsync<{ readonly threadIsLive: boolean }, DbError> {
+    return tryQuery("plans.lockForLaunch", async () => {
+        await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+        await client.query("SET LOCAL lock_timeout = '10s'");
+        if (opts.thread !== undefined) {
+            const { rows } = await client.query({
+                text: `SELECT 1 FROM cortex_analysis_threads
+                        WHERE thread_id = $1 AND analysis_id = $2 AND user_id = $3 AND deleted_at IS NULL FOR SHARE`,
+                values: [opts.thread.threadId, opts.analysisId, opts.thread.userId],
+            });
+            if (rows.length === 0) return { threadIsLive: false };
+        }
+        await client.query({
+            text: "SELECT 1 FROM cortex_plans WHERE plan_id = $1 AND analysis_id = $2 FOR NO KEY UPDATE",
+            values: [opts.planId, opts.analysisId],
+        });
+        return { threadIsLive: true };
     });
 }
 

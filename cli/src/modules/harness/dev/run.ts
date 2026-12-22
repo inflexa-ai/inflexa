@@ -1,296 +1,44 @@
-// TODO(extend): `triggerAnalysisRun` here replicates the harness's own `executePlan`
-// chat tool (`harness/src/tools/execute-plan.ts`): dedup pre-check → reserve →
-// authorize → build input → launch, with the same three failure paths
-// (authorize-failure marks the row failed; launch-failure revokes + marks failed; a
-// dedup collision resolves to the winner). The harness keeps that flow inside a
-// chat-route tool driven by a live `ToolContext` and an analysis-scoped
-// `RequestSession`; `inflexa run --plan <file>` is the model-free REPLAY path with no
-// chat turn to supply them, so it cannot call the tool and drives the run engine
-// through this mirror instead. The mirror STANDS: #33 M2 absorbs its
-// internals into the daemon's trigger endpoint, so chat-executed and file-replayed
-// plans run one shared flow — the replica is folded into that endpoint, not deleted;
-// file replay is a first-class capability (`plan_intake.ts`'s `TODO(extend)` and the
-// `plan-intake` spec, `openspec/specs/plan-intake/spec.md`, record the same). The
-// eventual inverse — a deliberate `inflexa plan export` command that serializes a
-// run's plan back to the interchange format — is the named follow-up (canonical
-// record in `plan_intake.ts`). Keep it a thin mirror — do not grow trigger logic
-// here the harness does not also have.
-
-import { randomUUIDv7 } from "bun";
 import { intro, log, outro, spinner } from "@clack/prompts";
-import { ok, err, ResultAsync, type Result } from "neverthrow";
-import { resolveCatalog } from "@inflexa-ai/harness/catalog/resolve.js";
-import { snapshotOfRun, type RunSetupSnapshot } from "@inflexa-ai/harness/catalog/snapshot.js";
+import { ResultAsync } from "neverthrow";
 import { MAX_MOUNTED_INDEX_ROOTS } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 import { readBoundedIndexRootProfiles } from "@inflexa-ai/harness/state/index-root-profiles.js";
 import {
-    insertRun,
     makeLocalAuth,
-    parseQuery,
-    queryActiveRun,
     queryRun,
     queryStepsByRun,
-    RunDedupCollisionError,
     StatusString,
-    updateRunStatus,
     upsertAnalysis,
     upsertPlan,
-    type AnalysisPlan,
-    type AuthContext,
+    type AgentSession,
     type CortexRunRow,
-    type DbError,
-    type ExecuteAnalysisInput,
-    type InsertRunInput,
-    type PackageQuery,
-    type ParseQueryError,
+    type LaunchPlanRunRefusal,
     type PausedWorkflow,
     type WorkSurface,
     type Pool,
-    type Provenance,
-    type RunAuthorizer,
-    type RunSession,
-    type RunStatus,
     type StepExecutionRow,
 } from "@inflexa-ai/harness";
 
-import { describeCause, messageOf, errorOf } from "../../../lib/cause.ts";
+import { describeCause, messageOf } from "../../../lib/cause.ts";
 import { describePausedWait } from "../../../lib/pause_words.ts";
 import { fail, dieOn, failViaShutdown, type Spinner } from "../../../lib/cli.ts";
-import { env } from "../../../lib/env.ts";
 import { shutdown } from "../../../lib/shutdown.ts";
 import { listViewSources } from "../../../db/primary_query.ts";
 import { claimAnalysisOrFail, resolveSingleAnalysis, type ContextFlags } from "../../analysis/context.ts";
 import { resolveOutputDir } from "../../analysis/output.ts";
-import { linkPackagesIntoFarm } from "../../libs/composition.ts";
 import { ensureSandboxImage } from "../../libs/pull.ts";
 import { resolveHarnessConfig } from "../config.ts";
 import { validatePlanFile, persistPlan, type PlanIntakeError } from "../plan_intake.ts";
 import { formatElapsed, readNewestWorkflowStep, runWorkflowFamily } from "./status.ts";
-import { bootHarnessRuntime, describeBootError, type RunTriggerDeps } from "../runtime.ts";
+import { bootHarnessRuntime, describeBootError } from "../runtime.ts";
 
-// ── The replicated trigger flow ───────────────────────
-
-/**
- * The harness calls the trigger flow makes, injected as one seams object so the
- * unit tests run fully offline (no Postgres, no DBOS, no authorizer) — the same
- * house pattern as {@link import("./plan_intake.ts").PlanIntakeDeps} and
- * `BootSeams`. Production binds the barrel state functions + the booted
- * {@link RunTriggerDeps} via {@link defaultRunTriggerSeams}.
- */
-export type RunTriggerSeams = {
-    /** Dedup pre-check + collision recovery: the active run for `(analysisId, planId)`, if any. */
-    readonly queryActiveRun: (analysisId: string, planId: string) => ReturnType<typeof queryActiveRun>;
-    /** Reserve the run row; throws `RunDedupCollisionError` on the partial-unique race. */
-    readonly insertRun: (input: InsertRunInput) => ReturnType<typeof insertRun>;
-    /** Mark the reserved row on the authorize/launch failure paths (releases the dedup slot). */
-    readonly updateRunStatus: (runId: string, status: RunStatus, error: string) => ReturnType<typeof updateRunStatus>;
-    /** Authorize the run at the async edge; `revoke` ends the mandate of the run on launch failure. */
-    readonly runAuthorizer: RunAuthorizer;
-    /** Launch `executeAnalysis` under `workflowId = runId` — fire-and-forget. */
-    readonly launch: (input: ExecuteAnalysisInput, runId: string) => Promise<void>;
-    /** Mint the run id — the bare UUID that IS the DBOS workflowId (see below). Injected so tests pin it. */
-    readonly newRunId: () => string;
-};
-
-/**
- * Bind the trigger seams to the booted runtime's {@link RunTriggerDeps} and the
- * harness's barrel state functions. `newRunId` is the cli's house `randomUUIDv7()`:
- * the run id IS the DBOS `workflowId` (`runLauncher.launch(..., { workflowId: runId
- * }, ...)`), and a v7 UUID is a valid workflowId just as the v4 the harness's
- * `execute-plan.ts` mints — the cli owns this id for its own runs, so there is no
- * interop reason to deviate from the single house id scheme.
- */
-export function defaultRunTriggerSeams(deps: RunTriggerDeps): RunTriggerSeams {
+/** The session of a replay: the local person, with no thread. A replay has no chat turn, thus the label names the command. */
+export function replaySession(analysisId: string, projectId: string): AgentSession {
     return {
-        queryActiveRun: (analysisId, planId) => queryActiveRun(deps.pool, analysisId, planId),
-        insertRun: (input) => insertRun(deps.pool, input),
-        updateRunStatus: (runId, status, error) => updateRunStatus(deps.pool, runId, status, error),
-        runAuthorizer: deps.runAuthorizer,
-        launch: (input, runId) => deps.runLauncher.launch(deps.executeAnalysis, { workflowId: runId }, input),
-        newRunId: () => randomUUIDv7(),
-    };
-}
-
-/** Identity + validated plan the trigger builds the workflow input from. */
-export type TriggerAnalysisRunParams = {
-    /** Opaque local auth capability (`makeLocalAuth()`) — the authorizer turns it into a `RunSession`. */
-    readonly auth: AuthContext;
-    readonly analysisId: string;
-    readonly projectId: string;
-    /** Deterministic plan id from intake — the dedup key on `cortex_runs`. */
-    readonly planId: string;
-    /** Display summary (title or narrative slice) already derived by intake. */
-    readonly planSummary: string;
-    readonly plan: AnalysisPlan;
-    /** The setup of the run, as `runSetupOf` snapshots it at the launch. */
-    readonly setup: RunSetupSnapshot;
-};
-
-/**
- * The setup of a run of `plan`, from the one catalog of the install: each executor of the plan and the run agent, with
- * the model of the step agents. A step whose agent the catalog does not hold gets no setup, and the run fails it.
- */
-export async function runSetupOf(deps: Pick<RunTriggerDeps, "catalog" | "model">, analysisId: string, plan: AnalysisPlan): Promise<RunSetupSnapshot> {
-    const owned = { owner: { kind: "analysis" as const, analysisId }, catalog: deps.catalog };
-    const resolved = await resolveCatalog(deps.catalog);
-    const executors = new Map(
-        plan.steps.flatMap((step) => {
-            const agent = resolved.agents.get(step.agent ?? "");
-            return agent === undefined ? [] : [[agent.id, agent] as const];
-        }),
-    );
-    const setup = await snapshotOfRun(owned, resolved, executors, plan.steps, { executor: deps.model, run: deps.model });
-    // The catalog of the install holds only the templates of its user, thus no template refuses the snapshot.
-    if (setup.isErr()) throw new Error(`the catalog of the install refused the template ${setup.error.name}`);
-    return setup.value;
-}
-
-/** Outcome of a successful trigger: a fresh launch, or a join onto an already-active run. */
-export type TriggerAnalysisRunResult =
-    { readonly kind: "started"; readonly runId: string } | { readonly kind: "already_active"; readonly runId: string; readonly status: RunStatus };
-
-/**
- * Why the trigger could not launch. Mirrors `executePlan`'s failure surface: a
- * dedup read failure, a reservation failure, and the two post-reserve failures
- * (authorize / launch) that leave the row marked `failed` so a retry can re-run.
- */
-export type TriggerAnalysisRunError =
-    | { readonly type: "dedup_failed"; readonly cause: DbError }
-    | { readonly type: "reserve_failed"; readonly cause: unknown }
-    | { readonly type: "authorize_failed"; readonly runId: string; readonly cause: unknown }
-    | { readonly type: "launch_failed"; readonly runId: string; readonly cause: unknown };
-
-/**
- * Provenance stamped on a cli-launched run. The cli has no conversation-agent
- * session to inherit one from (unlike `executePlan`, which reads
- * `session.provenance`), so this is a synthetic origin label. It is read-only
- * metadata for events/logs/OTel — control flow never branches on it — so a fixed
- * literal is correct.
- */
-const RUN_LAUNCH_PROVENANCE: Provenance = { agentId: "cli-run-launch", callPath: ["cli-run-launch"] };
-
-/** `RunDedupCollisionError` recognizer robust to a cross-realm instance (name check), mirroring `execute-plan.ts`. */
-function isDedupCollision(cause: unknown): boolean {
-    return cause instanceof RunDedupCollisionError || errorOf(cause)?.name === "RunDedupCollisionError";
-}
-
-/**
- * Build the workflow input from the plan exactly as `execute-plan.ts` does: the
- * step DATA and agent map per step, and `steps` reduced to the scheduler's
- * `{ id, depends_on }` shape.
- * The `runSession` comes from the authorization.
- *
- * `planStepById` carries each step's instruction data, NOT a prompt string: the
- * harness composes a step's seed at dispatch, when its dependencies have actually
- * produced something to tell it about. Prompt composition is the harness's — an
- * embedder supplies values (the plan and the seams), it does not render
- * the core's prompts.
- */
-function buildExecuteAnalysisInput(params: TriggerAnalysisRunParams, runSession: RunSession): ExecuteAnalysisInput {
-    const { analysisId, planId, planSummary, plan } = params;
-    return {
-        analysisId,
-        planId,
-        planSummary,
-        threadId: null,
-        steps: plan.steps.map((s) => ({ id: s.id, depends_on: s.depends_on })),
-        planStepById: Object.fromEntries(plan.steps.map((s) => [s.id, s])),
-        // The request and the claim views of the plan ride with the steps, as on the chat path. Without them
-        // the seed of a step loses the request, and the briefing and the summary lose the claims of the plan.
-        request: plan.request,
-        claims: plan.claims,
-        agentByStepId: Object.fromEntries(plan.steps.map((s) => [s.id, s.agent ?? "unknown"])),
-        setup: params.setup,
-        runSession,
-    };
-}
-
-/**
- * Launch the `executeAnalysis` run for a validated plan, replicating
- * `execute-plan.ts` step for step. See the file-level `TODO(extend)` for why this
- * lives in the cli. Returns a `Result` (the cli's default error channel): the
- * throwing harness calls (dedup collision, authorize, launch) are bridged into it.
- */
-export async function triggerAnalysisRun(
-    seams: RunTriggerSeams,
-    params: TriggerAnalysisRunParams,
-): Promise<Result<TriggerAnalysisRunResult, TriggerAnalysisRunError>> {
-    const { auth, analysisId, projectId, planId } = params;
-
-    // (1) Dedup pre-check — the common case is a re-run of the same plan file
-    // while its run is still in flight. A hit skips both authorize and launch.
-    const preCheck = await seams.queryActiveRun(analysisId, planId);
-    if (preCheck.isErr()) return err({ type: "dedup_failed", cause: preCheck.error });
-    if (preCheck.value) return ok({ kind: "already_active", runId: preCheck.value.runId, status: preCheck.value.status });
-
-    // (2) Reserve the dedup slot by inserting the row BEFORE authorizing. The
-    // partial-unique index is the race backstop: a collision means a concurrent
-    // caller won, and we recover its runId via `queryActiveRun` (nothing to revoke
-    // — we never authorized).
-    //
-    // A HARD kill (SIGKILL/OOM/power-loss) in the window between
-    // this reserve and `seams.launch` persisting the DBOS workflow leaves the row
-    // wedged at `running` with no `dbos.workflow_status` row, so recovery has
-    // nothing to reclaim. Every later re-run of the byte-identical plan then dedups
-    // onto the orphan (`already_active`) and `waitForRunTerminal` polls a row that
-    // will never transition. An ordinary throw on either post-reserve path IS
-    // compensated below (the row is marked `failed`); only the hard-kill window is
-    // exposed until the next harness boot: `bootHarness` then fails each
-    // `running` run with no workflow row (`reconcileOrphanedRuns`), which frees the slot.
-    const runId = seams.newRunId();
-    try {
-        const inserted = await seams.insertRun({ runId, analysisId, threadId: null, workflowName: "executeAnalysis", planId, userId: "local" });
-        if (inserted.isErr()) return err({ type: "reserve_failed", cause: inserted.error });
-    } catch (cause) {
-        if (isDedupCollision(cause)) {
-            const winner = await seams.queryActiveRun(analysisId, planId);
-            if (winner.isErr()) return err({ type: "dedup_failed", cause: winner.error });
-            if (winner.value) return ok({ kind: "already_active", runId: winner.value.runId, status: winner.value.status });
-        }
-        return err({ type: "reserve_failed", cause });
-    }
-
-    // (3) Authorize the run. The row exists, so the authorizer's persisted handle
-    // lands. On a refusal, mark the reserved row `failed` — releasing the slot so a
-    // retry can re-run — and surface it.
-    const authorized = await seams.runAuthorizer.authorize({
-        auth,
+        identity: { user: "local", org: "local" },
+        auth: makeLocalAuth(),
         scope: { kind: "analysis", analysisId, projectId },
-        provenance: RUN_LAUNCH_PROVENANCE,
-        frame: { runId },
-    });
-    if (authorized.isErr()) {
-        await seams.updateRunStatus(runId, "failed", "run authorization failed").match(
-            () => {},
-            () => {},
-        );
-        return err({ type: "authorize_failed", runId, cause: authorized.error });
-    }
-    const runSession = authorized.value;
-
-    // (4)+(5) Build the workflow input and launch under `workflowId = runId`. Any
-    // throw here — the defensive resources guard or the launcher — compensates:
-    // revoke the just-issued authorization and mark the row failed so a retry can
-    // re-run.
-    try {
-        const input = buildExecuteAnalysisInput(params, runSession);
-        await seams.launch(input, runId);
-    } catch (cause) {
-        // Best-effort revoke on the failure path; the local authorizer's revoke
-        // is a no-op anyway, and a revoke that itself fails must not mask the
-        // launch failure we are about to report.
-        await seams.runAuthorizer.revoke(runSession, "workflow-start-failed").match(
-            () => {},
-            () => {},
-        );
-        await seams.updateRunStatus(runId, "failed", "workflow start failed").match(
-            () => {},
-            () => {},
-        );
-        return err({ type: "launch_failed", runId, cause });
-    }
-
-    return ok({ kind: "started", runId });
+        provenance: { agentId: "cli-run-launch", callPath: ["cli-run-launch"] },
+    };
 }
 
 // ── The `inflexa run` command ────────────────────────
@@ -318,45 +66,39 @@ function describePlanIntakeError(e: PlanIntakeError): string {
     }
 }
 
-/**
- * One line that names why a plan entry is not a package query.
- *
- * The plan speaks the full grammar `[python:|r:]<spelling>[==<version>]`, thus
- * the remedy of an unknown prefix names the two prefixes and not the `--lang`
- * flag of the command surface: a plan file carries no flag.
- */
-function describePlanEntryError(error: ParseQueryError): string {
-    switch (error.type) {
-        case "empty":
-            return "A step of the plan names an empty package. Remove it, or write the package name.";
-        case "location":
-            return `The plan names "${error.entry}", which is a path or a URL. Write the package name, because the pool answers names.`;
-        case "unknown_prefix":
-            return `The plan names "${error.entry}", whose prefix "${error.prefix}:" names no ecosystem. Write \`python:\` or \`r:\`, or the bare name.`;
-        case "unsupported_specifier":
-            return `The plan names "${error.entry}", whose specifier "${error.specifier}" is not \`==\`. The pool pins one exact version only.`;
-        default: {
-            // The union is closed, thus the compiler proves that this is unreachable.
-            const unreachable: never = error;
-            throw new Error(`unhandled plan entry parse error: ${JSON.stringify(unreachable)}`);
+/** Each refusal of the launch, as an actionable text. No refusal leaves a run, thus the person can run the command again. */
+export function describeLaunchRefusal(refusal: LaunchPlanRunRefusal): string {
+    switch (refusal.type) {
+        case "plan_not_found":
+            return `The analysis has no plan ${refusal.planId}.`;
+        case "plan_invalid":
+            return `Plan ${refusal.planId} is not valid:\n${refusal.errors.map((line) => `  - ${line}`).join("\n")}`;
+        case "agent_unavailable":
+            return `The plan names an agent that is not available: ${refusal.steps.map((step) => `${step.stepId} (${step.agentId})`).join(", ")}.`;
+        case "packages_missing": {
+            if (refusal.unavailable !== undefined) return `The store cannot answer: ${refusal.unavailable}.`;
+            const lines = [...refusal.missing, ...refusal.collisions.map((entry) => `${entry} — drop or re-pin the dependent that pulls the extra version`)];
+            return `The packages of this plan cannot link:\n${lines.map((line) => `  - ${line}`).join("\n")}`;
         }
-    }
-}
-
-/** Each trigger failure, as one actionable line. The post-reserve failures note the row was released for retry. */
-function describeTriggerError(e: TriggerAnalysisRunError): string {
-    switch (e.type) {
-        case "dedup_failed":
-            return `Could not check for an existing run (${e.cause.type}). Is Postgres reachable?`;
-        case "reserve_failed":
-            return `Could not reserve the run row: ${describeCause(e.cause)}.`;
-        case "authorize_failed":
-            return `Run authorization failed for ${e.runId}: ${describeCause(e.cause)}. The row was marked failed — re-run to retry.`;
+        case "template_not_shared":
+            return `The plan uses the template ${refusal.name} of ${refusal.owner}, which is not shared.`;
+        case "thread_not_found":
+            return "The thread of the run is not there any more.";
+        case "run_not_found":
+            return `The analysis has no run ${refusal.runId} of this plan.`;
+        case "not_authorized":
+            return `The run was not authorized: ${refusal.reason}.`;
+        case "suspended":
+            return `The analysis is suspended: ${refusal.reason}.`;
+        case "scope_refused":
+            return `The run was refused: ${refusal.reason}.`;
+        case "store_failed":
+            return `Could not read the runs of the plan: ${describeCause(refusal.cause)}. Is Postgres reachable?`;
         case "launch_failed":
-            return `Could not start the run workflow for ${e.runId}: ${describeCause(e.cause)}. The row was marked failed — re-run to retry.`;
+            return `Could not start the run: ${describeCause(refusal.cause)}. Nothing is running — re-run to retry.`;
         default: {
-            const exhaustive: never = e;
-            throw new Error(`unhandled trigger error: ${JSON.stringify(exhaustive)}`);
+            const exhaustive: never = refusal;
+            throw new Error(`unhandled launch refusal: ${JSON.stringify(exhaustive)}`);
         }
     }
 }
@@ -366,8 +108,7 @@ function describeTriggerError(e: TriggerAnalysisRunError): string {
  * files, boots the embedded harness, and launches a full `executeAnalysis` run
  * (no-litter: passive flows never reach any of this). Flow mirrors `inflexa
  * profile` beat for beat: resolve analysis → pre-flight (incl. pure plan
- * validation) → boot → stage → seed ledger → persist plan → trigger → block to
- * terminal.
+ * validation) → boot → seed ledger → persist plan → launch → block to terminal.
  */
 export async function runAnalysis(flags: ContextFlags, planPath: string | undefined): Promise<void> {
     const analysis = await resolveSingleAnalysis(flags, RUN_EMPTY_HINT);
@@ -434,53 +175,7 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
     );
     s.stop(`Runtime ready — model ${runtime.sandbox.model}`);
 
-    // Link the packages of the plan into the farm BEFORE the launch — the same
-    // pre-launch pass the chat's `execute_analysis` tool runs. The replay path
-    // launches the workflow directly, thus nothing else runs the pass here. A
-    // pool miss refuses the launch, and the text names the exact remedy command
-    // (the harness error deliberately names none, because a managed host has no
-    // `inflexa` binary — the CLI wrapper owns the command).
-    const planPackages = [...new Set(intake.plan.steps.flatMap((step) => step.packages ?? []))];
-    if (planPackages.length > 0) {
-        s.start(`Linking ${planPackages.length} plan package(s) into the farm`);
-        // The one grammar reads a plan entry, the same as the launch of the chat
-        // reads it. A replay that parsed a prefix its own way would link a
-        // package that the validation of the plan never accepted.
-        const queries: PackageQuery[] = [];
-        const unreadable: string[] = [];
-        for (const entry of planPackages) {
-            parseQuery(entry).match(
-                (query) => queries.push(query),
-                (error) => unreadable.push(describePlanEntryError(error)),
-            );
-        }
-        if (unreadable.length > 0) {
-            s.error("The packages of this plan cannot link");
-            fail(unreadable.join("\n"));
-        }
-        const outcomes = await linkPackagesIntoFarm(env.packageStoreDir, analysis.id, queries);
-        // An `unavailable` outcome preempts the per-package lists: the pass
-        // could not answer at all, and one reason covers the batch.
-        const unavailable = outcomes.find((o) => o.kind === "unavailable");
-        if (unavailable !== undefined) {
-            s.error("The packages of this plan cannot link");
-            fail(`The store cannot answer: ${unavailable.reason}.`);
-        }
-        const missing = outcomes.filter((o) => o.kind === "absent").map((o) => o.spelling);
-        const collided = outcomes.filter((o) => o.kind === "collision").map((o) => (o.detail === undefined ? o.spelling : `${o.spelling} — ${o.detail}`));
-        if (missing.length > 0 || collided.length > 0) {
-            s.error("The packages of this plan cannot link");
-            const remedy = missing.map((name) => `  inflexa store add ${name}`).join("\n");
-            const lines = [
-                missing.length > 0 ? `The pool does not hold: ${missing.join(", ")}. Add each one first:\n${remedy}` : null,
-                collided.length > 0 ? `A collision refused: ${collided.join(", ")} — drop or re-pin the dependent that pulls the extra version.` : null,
-            ].filter((line) => line !== null);
-            fail(lines.join("\n"));
-        }
-        s.stop(`Linked ${planPackages.length} plan package(s)`);
-    }
-
-    // Seed the harness ledger row the trigger's CAS transitions read. Context stays
+    // Seed the harness ledger row that the plan and the run reference. Context stays
     // null: the cli has no goal text at run time (the plan carries the intent).
     (await upsertAnalysis(runtime.pool, analysis.id, null)).match(
         () => {},
@@ -517,41 +212,22 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
         (e) => fail(describePlanIntakeError(e)),
     );
 
-    // Trigger — the replicated `executePlan` flow.
-    const outcome = (
-        await triggerAnalysisRun(defaultRunTriggerSeams(runtime.runTriggerDeps), {
-            auth: makeLocalAuth(),
-            analysisId: analysis.id,
-            projectId: analysis.projectId,
-            planId: intake.planId,
-            planSummary: intake.planSummary,
-            plan: intake.plan,
-            setup: await runSetupOf(runtime.runTriggerDeps, analysis.id, intake.plan),
-        })
-    ).match(
-        (o) => o,
-        (e) => fail(describeTriggerError(e)),
+    s.start("Starting the run");
+    const launched = (await runtime.launchPlanRun({ session: replaySession(analysis.id, analysis.projectId), planId: intake.planId })).match(
+        (launch) => launch,
+        (refusal) => {
+            s.error("The run did not start");
+            return fail(describeLaunchRefusal(refusal));
+        },
     );
-
-    switch (outcome.kind) {
-        case "started":
-            log.step(`Run started — ${outcome.runId}`);
-            break;
-        case "already_active":
-            log.info(`A run for this plan is already active (${outcome.runId} · ${outcome.status}) — watching it`);
-            break;
-        default: {
-            const exhaustive: never = outcome;
-            throw new Error(`unhandled trigger outcome: ${JSON.stringify(exhaustive)}`);
-        }
-    }
+    s.stop(launched.started ? `Run started — ${launched.runId}` : `A run for this plan is already active (${launched.runId}) — watching it`);
 
     // The workflow runs inside THIS process's DBOS runtime — exiting now would
     // orphan it until a future boot adopts it. Block until terminal; Ctrl+C is
     // safe (DBOS marks the run recoverable and the next boot resumes it).
     log.info("Ctrl+C detaches; the run resumes on the next `inflexa run` boot — check it with `inflexa run --status`");
     s.start("Running");
-    const runId = outcome.runId;
+    const { runId } = launched;
     const final = await waitForRunTerminal(runtime.pool, runId, s, () => readRunWaits(runtime.work, analysis.id, runId));
     await reportTerminal(runtime.pool, final, s);
 }
@@ -639,7 +315,7 @@ async function readParentWorkflowDbosStatus(pool: Pool, runId: string): Promise<
  * live, thus the wait continues through a pause, and the progress names each wait.
  * Progress reads (steps + newest DBOS step + waits) are best-effort and
  * NEVER abort the wait. Two conditions do end it as a fault: losing the run row
- * itself (the row was reserved before launch, so its disappearance is a genuine
+ * itself (the row commits with its workflow, so its disappearance is a genuine
  * fault, not routine desync), and a WEDGE — the durable workflow reaching a terminal
  * DBOS status while the ledger row is still `running` (see {@link DBOS_TERMINAL_STATUSES}),
  * which would otherwise poll forever with no timeout.

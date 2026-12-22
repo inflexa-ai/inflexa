@@ -50,7 +50,12 @@ function legacyStagedInput(fileId: string): SignableInput {
 }
 
 /** No DBOS engine runs in this file, thus each start of the launcher rejects, as a start of the engine would. */
-const noEngineLauncher: RunLauncher = { launch: () => Promise.reject(new Error("no DBOS engine runs in this file")) };
+const noEngineLauncher: RunLauncher = {
+    launch: () => Promise.reject(new Error("no DBOS engine runs in this file")),
+    launchWith: () => {
+        throw new Error("a profile does not start with a row of a run");
+    },
+};
 
 /**
  * Seed a `cortex_analysis_state` row at the given `data_profile_status` (pass `null`
@@ -525,7 +530,8 @@ describe("triggerDataProfile: the person of the profile", () => {
 
     function authorizerOf(user: string): DataProfileTriggerDeps["runAuthorizer"] {
         return {
-            authorize: ({ auth, scope, provenance, frame }) => okAsync({ identity: { user, org: "org-1" }, scope, provenance, runFrame: frame, auth }),
+            authorize: ({ auth, scope, provenance, frame }) =>
+                okAsync({ runSession: { identity: { user, org: "org-1" }, scope, provenance, runFrame: frame, auth }, mandateId: null }),
             revoke: () => okAsync(undefined),
             revokeByMandateId: () => okAsync(undefined),
             suspend: () => okAsync(undefined),
@@ -538,6 +544,7 @@ describe("triggerDataProfile: the person of the profile", () => {
         await setSeed(pool, "a-person", ["file-aaa"]);
         let userWhenLaunched: string | null | undefined;
         const launcher: RunLauncher = {
+            ...noEngineLauncher,
             launch: async () => {
                 userWhenLaunched = await rawUser("a-person");
             },
@@ -562,6 +569,7 @@ describe("triggerDataProfile: the person of the profile", () => {
             await isolated.pool.query("ALTER TABLE cortex_analysis_state ADD CONSTRAINT refuse_the_user CHECK (data_profile_user_id IS NULL)");
             const launch = { started: false };
             const launcher: RunLauncher = {
+                ...noEngineLauncher,
                 launch: () => {
                     launch.started = true;
                     return Promise.resolve();

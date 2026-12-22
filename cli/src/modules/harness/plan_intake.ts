@@ -2,15 +2,11 @@
 // — is the protocol REPLAY surface. The conversation-agent planner (`inflexa chat`)
 // is the primary plan author; hand-authoring a plan file is a supported dev workflow
 // — a human-inspectable interchange format and the model-free way to exercise the
-// run engine — not the product path. Two named evolutions remain, both tracked here
-// so the contract stays discoverable: (1) the cli-side replicated trigger flow this
-// feeds (`run.ts`, whose own `TODO(extend)` records the same) is absorbed by the
-// daemon's trigger endpoint at #33 M2, so chat-executed and file-replayed plans run
-// one shared flow — no harness extraction is needed for that; (2) a deliberate
+// run engine — not the product path. One named evolution remains: a deliberate
 // `inflexa plan export` command — intake's inverse, with canonical serialization and
-// source-plan lineage — is the named follow-up change. Validation and persistence are
+// source-plan lineage. Validation and persistence are
 // fixed points, not scaffolding: intake gates a file exactly as the harness's own
-// trigger does and persists through the harness state layer under the deterministic,
+// launch does and persists through the harness state layer under the deterministic,
 // content-derived id. The standing record is the `plan-intake` spec
 // (`openspec/specs/plan-intake/spec.md`).
 
@@ -70,8 +66,6 @@ export type PlanIntake = {
     /** Deterministic over `(analysisId, exact file bytes)`; matches `/^pln-[a-f0-9]{8}$/`. */
     readonly planId: string;
     readonly plan: AnalysisPlan;
-    /** `plan.title` (trimmed) or, absent a title, the narrative's first 280 chars. */
-    readonly planSummary: string;
 };
 
 /**
@@ -149,9 +143,6 @@ export function validatePlanFile(analysisId: string, path: string): Result<PlanI
             .map((plan): PlanIntake => ({
                 planId: derivePlanId(analysisId, bytes),
                 plan,
-                // The exact fallback the harness trigger uses (`execute-plan.ts`):
-                // an empty/whitespace title falls through to the narrative slice.
-                planSummary: plan.title?.trim() || plan.analytical_narrative.trim().slice(0, 280),
             })),
     );
 }
@@ -174,7 +165,7 @@ export function persistPlan(analysisId: string, path: string, intake: PlanIntake
 
 /**
  * Take an analysis plan in from a JSON file in a single call: {@link validatePlanFile}
- * then {@link persistPlan}. On success yields `{ planId, plan, planSummary }`; on any
+ * then {@link persistPlan}. On success yields `{ planId, plan }`; on any
  * gate failure rejects with the file path and the verbatim errors, having persisted
  * nothing. The run command splits these two halves across its runtime-boot boundary
  * (validate pre-boot, persist post-boot) to fail fast; this composed form is the
