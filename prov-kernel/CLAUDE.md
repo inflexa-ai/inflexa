@@ -127,6 +127,9 @@ fixture and record the change in `SPEC.md`.
 
 - **Wire format**: [`SPEC.md`](SPEC.md) — the contract for an independent
   implementation.
+- **Log formats**: [`vectors/README.md`](vectors/README.md) — the leaf record, the
+  DSSE profile, and the vectors that the Go implementation shares. A published
+  vector does not change.
 - **Specs**: [`openspec/specs/`](openspec/specs/) — the feature
   specifications, and the source of truth for the design decisions.
 - **Package README**: [`README.md`](README.md) — the surface a consumer faces.
