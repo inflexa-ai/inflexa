@@ -43,7 +43,7 @@ const DEFAULT_PARITY_WATCH_OPTS: ParityWatchOpts = {
 
 /**
  * Ask for the chat context at its one edge: the boot reaches `ready` with an analysis open, or the open analysis
- * changes in place. De-duped by the analysis id, thus a repaint or a boot-phase settle does not ask again; never
+ * changes in place. De-duped by the analysis id while one server stays ready, thus a repaint does not ask again; never
  * asks before `ready` (no runtime to ask). Called once from App's setup body (inside its reactive owner). `opts` is
  * injected only by tests.
  */
@@ -52,6 +52,8 @@ export function watchProfileParity(workspace: Workspace, opts: ParityWatchOpts =
         on(
             () => [bootState().phase, workspace.analysis?.id ?? null] as const,
             ([phase, analysisId]) => {
+                // Another server becomes ready next, for example after a change of the model connection. It knows no open of this chat.
+                if (phase !== "ready") lastAskedAnalysisId = null;
                 if (phase !== "ready" || analysisId === null) return;
                 if (analysisId === lastAskedAnalysisId) return;
                 const analysis = workspace.analysis;

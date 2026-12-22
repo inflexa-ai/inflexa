@@ -22,7 +22,11 @@ import { getProjectSource, getSourceState, listSourceIds, listTombstonesOfAllSou
 import { env } from "../lib/env.ts";
 import { getLogger } from "../lib/log.ts";
 import { runAfter } from "../lib/timer.ts";
+import { resolveModelConnection } from "../modules/harness/config.ts";
 import { farmIdOf } from "../modules/harness/runtime.ts";
+import { listConnectionModels } from "../modules/harness/model_listing.ts";
+import type { ConnectionMode } from "../modules/infra/compose.ts";
+import { readCredentialVerdict } from "../modules/infra/credential_state.ts";
 import { removeAnalysisFarm } from "../modules/libs/composition.ts";
 import { DEFAULT_LINK, type LinkCall } from "../modules/staging/link.ts";
 import {
@@ -83,6 +87,8 @@ export type SourceWorkOpts = {
     readonly protectedFolders: () => Promise<ProtectedFolders>;
     /** Why the sandbox of the profile of a source cannot start now, or `null`. `byPerson`: an add, a remove, or a refresh started it. */
     readonly sandboxRefusal: (sourceId: string, byPerson: boolean) => Promise<string | null>;
+    /** False when a request to the model connection cannot succeed now. It makes no model call. */
+    readonly modelConnectionWorks: () => Promise<boolean>;
     /** Remove the package farm of a source. */
     readonly removeFarm: (sourceId: string) => Promise<void>;
     /** Arm a one-shot timer, and give its cancel. */
@@ -94,12 +100,64 @@ function sourceFarmId(sourceId: string): string {
     return farmIdOf({ resourceType: "index_root", resourceId: sourceId });
 }
 
+/** What {@link modelConnectionWorks} reads. Tests replace each one. */
+export type ModelConnectionOpts = {
+    readonly mode: () => ConnectionMode;
+    readonly listModels: () => ReturnType<typeof listConnectionModels>;
+    readonly credentialVerdict: typeof readCredentialVerdict;
+};
+
+/** The production {@link ModelConnectionOpts}. */
+const DEFAULT_MODEL_CONNECTION_OPTS: ModelConnectionOpts = {
+    mode: () => resolveModelConnection().mode,
+    listModels: () => listConnectionModels(),
+    credentialVerdict: readCredentialVerdict,
+};
+
+/** The HTTP statuses of an endpoint that serves chat but has no route that lists models. */
+const NO_LISTING_ROUTE: ReadonlySet<number | null> = new Set([400, 404, 405, 501]);
+
+/**
+ * Whether the model connection can serve a request, from the free listing of its models. The proxy lists models also
+ * with a dead login or a spent limit, thus only its credential state shows them. A state that does not read passes:
+ * a proxy that never gives it must not hold each profile with no end.
+ */
+export async function modelConnectionWorks(opts: ModelConnectionOpts = DEFAULT_MODEL_CONNECTION_OPTS): Promise<boolean> {
+    const proxied = opts.mode() === "cliproxy";
+    const listed = await opts.listModels();
+    if (listed.isErr()) {
+        const error = listed.error;
+        switch (error.type) {
+            case "connection_invalid":
+            case "key_missing":
+            case "key_unusable":
+            case "timed_out":
+            case "proxy_not_started":
+                return false;
+            case "unreachable":
+                return !proxied && NO_LISTING_ROUTE.has(error.request.status);
+            case "no_models":
+                return !proxied;
+            case "too_large":
+                return true;
+            default: {
+                const exhaustive: never = error;
+                throw new Error(`unhandled ListModelsError: ${JSON.stringify(exhaustive)}`);
+            }
+        }
+    }
+    if (!proxied) return true;
+    const verdict = await opts.credentialVerdict();
+    return verdict.isErr() || verdict.value.kind === "unknown";
+}
+
 /** The production {@link SourceWorkOpts}. */
 export const DEFAULT_SOURCE_WORK_OPTS: SourceWorkOpts = {
     sourcesDir: env.sourcesDir,
     link: DEFAULT_LINK,
     protectedFolders: () => readProtectedFolders(),
     sandboxRefusal: (sourceId, byPerson) => sandboxRefusal(sourceFarmId(sourceId), byPerson ? DEFAULT_SANDBOX_GATE_OPTS : BACKGROUND_SANDBOX_GATE_OPTS),
+    modelConnectionWorks: () => modelConnectionWorks(),
     removeFarm: async (sourceId) => {
         const removed = await removeAnalysisFarm({ storeRoot: env.packageStoreDir, analysisId: sourceFarmId(sourceId) });
         if (removed.isErr()) getLogger("sources").warn({ err: removed.error, sourceId }, "the farm of a deleted source was not removed");
@@ -112,11 +170,15 @@ export const DEFAULT_SOURCE_WORK_OPTS: SourceWorkOpts = {
 export type SourceWork = {
     /**
      * The ready edge of the runtime: the start sweep, then the queues. A failed sweep logs its error, and the queues
-     * start in each case. It triggers no profile: a pending mark waits for the next message of a person. The promise
-     * settles when the queues started.
+     * start in each case. It triggers no profile: a pending mark waits for the next message of a person or the next
+     * open of a chat. The promise settles when the queues started.
      */
     start(handle: SourceWorkHandle): Promise<void>;
-    /** Queue a pass of the source after each queued work of it. The promise settles when the pass ran. */
+    /**
+     * Queue a pass of the source after each queued work of it. The promise settles when the pass ran. After the pass of
+     * a chat open or of a refresh, a pending profile starts in the background. After each other pass it waits for the
+     * next message of a person or the next open.
+     */
     pass(sourceId: string, cause: PassCause): Promise<Result<PassOutcome, PassError>>;
     /**
      * Stage the complete files of a download below `item`, with no wait for the queue: a first pass of a large folder can
@@ -140,8 +202,8 @@ export type SourceWork = {
 /** The trailing-edge debounce of a pending profile: a burst of passes gives one trigger. */
 const TRIGGER_DEBOUNCE_MS = 500;
 
-/** How long a pending profile waits before it asks the sandbox gate again. No event tells the server that a download ended. */
-const SANDBOX_RETRY_MS = 30_000;
+/** How long a pending profile waits before it asks again for the sandbox and the model connection. No event tells the server that a download ended or that a login came back. */
+const PROFILE_RETRY_MS = 30_000;
 
 /** How long the facts of a source wait while its profile runs. No event tells the server that the profile ended. */
 const FACTS_RETRY_MS = 30_000;
@@ -155,6 +217,14 @@ const SWEEP_CHUNK = 500;
 /** The name of the root of a source: a UUIDv7. Each other entry of the sources dir is not a root, for example the probe of a clone. */
 const sourceRootName = z.uuid({ version: "v7" });
 
+/**
+ * What the person did for a trigger. `byPerson`: the trigger takes a recorded farm failure. `refresh`: the person asked
+ * for this profile and reads its state, thus it runs also with no model connection, and its failure names the cause.
+ */
+type TriggerAct = { readonly byPerson: boolean; readonly refresh: boolean };
+type ArmedTrigger = { readonly cancel: () => void; readonly act: TriggerAct };
+const NO_ACT: TriggerAct = { byPerson: false, refresh: false };
+
 /** Make the work of the sources of one server process. */
 export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS): SourceWork {
     const log = getLogger("sources");
@@ -165,7 +235,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
     const tails = new Map<string, Promise<unknown>>();
     const passes = new PQueue({ concurrency: PASS_WIDTH });
     const running = new Map<string, PassProgress>();
-    const armed = new Map<string, { cancel: () => void; byPerson: boolean }>();
+    const armed = new Map<string, ArmedTrigger>();
     // The sources that an add or a remove of a person changed after the last message. The next message takes a recorded farm failure for them.
     const touched = new Set<string>();
     // The sources with a queued refresh of the facts that has not started: it reads the files as they are at its start.
@@ -175,8 +245,8 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
     // The sources whose profile trigger runs, and whether a stage of arrived files ended during it.
     const triggering = new Map<string, { staged: boolean }>();
     const passing = new Set<string>();
-    // The newest pass of each source that waits in its queue and has not started.
-    const waiting = new Map<string, Promise<Result<PassOutcome, PassError>>>();
+    // The newest pass of each source that waits in its queue and has not started. `opened`: a person opened a chat for it.
+    const waiting = new Map<string, { pass: Promise<Result<PassOutcome, PassError>>; opened: boolean }>();
     // The tail of the publish lock of each source. It is apart from the queue, because the remove of an item runs in a route.
     const publishTails = new Map<string, Promise<unknown>>();
 
@@ -214,19 +284,38 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         armed.delete(sourceId);
     }
 
-    /** Arm the trigger of a pending profile. A person keeps the take of a recorded farm failure across the burst. */
-    function arm(sourceId: string, byPerson: boolean, delayMs = TRIGGER_DEBOUNCE_MS): void {
-        const person = byPerson || armed.get(sourceId)?.byPerson === true;
+    /** Arm the trigger of a pending profile. The act of a person stays across the burst. */
+    function arm(sourceId: string, asked: TriggerAct, delayMs = TRIGGER_DEBOUNCE_MS): void {
+        const earlier = armed.get(sourceId)?.act ?? NO_ACT;
+        const act: TriggerAct = { byPerson: asked.byPerson || earlier.byPerson, refresh: asked.refresh || earlier.refresh };
         cancelTrigger(sourceId);
-        const cancel = opts.schedule(() => {
-            armed.delete(sourceId);
+        const trigger: ArmedTrigger = { act, cancel: opts.schedule(() => void check(sourceId, trigger), delayMs) };
+        armed.set(sourceId, trigger);
+    }
+
+    /**
+     * Queue the trigger when the model connection works, and else arm it again. The check runs outside the queue, because
+     * an endpoint that hangs must not hold a pass. The trigger stays in `armed` until the check ends, thus a later act
+     * or a cancel replaces it.
+     */
+    async function check(sourceId: string, trigger: ArmedTrigger): Promise<void> {
+        const works = trigger.act.refresh || (await opts.modelConnectionWorks().catch(() => false));
+        if (armed.get(sourceId) !== trigger) return;
+        armed.delete(sourceId);
+        if (works) {
             void serialize(sourceId, () =>
-                fire(sourceId, person).catch((cause: unknown) =>
+                fire(sourceId, trigger.act).catch((cause: unknown) =>
                     log.error({ err: cause, sourceId }, "the profile trigger of a source threw, and its mark stays"),
                 ),
             );
-        }, delayMs);
-        armed.set(sourceId, { cancel, byPerson: person });
+            return;
+        }
+        // A pass that waits or runs can still set the mark.
+        const state = getSourceState(sourceId);
+        const wanted = state.isErr() || state.value?.state.profilePending === true || tails.has(sourceId);
+        if (!wanted) return;
+        log.info({ sourceId }, "the profile of a source waits for the model connection");
+        arm(sourceId, trigger.act, PROFILE_RETRY_MS);
     }
 
     /** Queue a refresh of the facts of the source: no model and no sandbox. */
@@ -249,9 +338,9 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
 
     /**
      * Trigger the profile of a pending source, and clear the mark when the harness started, requested, or completed
-     * it. A stop before the clear keeps the mark for the next message.
+     * it. A stop before the clear keeps the mark for the next message or open.
      */
-    async function fire(sourceId: string, byPerson: boolean): Promise<void> {
+    async function fire(sourceId: string, act: TriggerAct): Promise<void> {
         const handle = await ready;
         const state = getSourceState(sourceId);
         if (state.isErr()) {
@@ -259,10 +348,10 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             return;
         }
         if (state.value?.state.profilePending !== true) return;
-        const refusal = await opts.sandboxRefusal(sourceId, byPerson);
+        const refusal = await opts.sandboxRefusal(sourceId, act.byPerson);
         if (refusal !== null) {
             log.info({ sourceId, refusal }, "the profile of a source waits for the sandbox");
-            arm(sourceId, false, SANDBOX_RETRY_MS);
+            arm(sourceId, { byPerson: false, refresh: act.refresh }, PROFILE_RETRY_MS);
             return;
         }
         const during = { staged: false };
@@ -360,6 +449,63 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         }
     }
 
+    /** The pass of {@link SourceWork.pass}. `opened`: a person opened a chat. A download queues the same pass with no open, and starts no model. */
+    function queuePass(sourceId: string, cause: PassCause, opened: boolean): Promise<Result<PassOutcome, PassError>> {
+        // A chat open takes a pass of the source that has not started: that pass reads the source as it is when
+        // it starts. Thus repeated chat opens queue at most one pass of a source behind the one that runs.
+        const queued = waiting.get(sourceId);
+        if (cause === "chat_open" && queued !== undefined) {
+            queued.opened ||= opened;
+            return queued.pass;
+        }
+        const progress: PassProgress = { done: 0, total: null };
+        running.set(sourceId, progress);
+        const pass = serialize(sourceId, async () => {
+            // `serialize` starts this work in a later microtask (`tail.then`), thus `entry` is assigned and in
+            // `waiting` when it runs. A call of `work` in the same tick would read `entry` before its assignment.
+            if (waiting.get(sourceId) === entry) waiting.delete(sourceId);
+            const handle = await ready;
+            const passOpts = {
+                sourcesDir: opts.sourcesDir,
+                records: handle.store,
+                link: opts.link,
+                protectedFolders: opts.protectedFolders,
+                publish,
+                arrived: (rel: string) => arrivals.get(sourceId)?.paths.has(rel) === true,
+            };
+            // A throw of a file system call or of a store becomes the error of the pass: a route drops the promise,
+            // and an unhandled rejection ends the server.
+            const outcome = await passes.add(async () => {
+                passing.add(sourceId);
+                try {
+                    // A server that stopped during a stage left its temp files.
+                    if (!arrivals.has(sourceId)) await rm(arrivedDirOf(opts.sourcesDir, sourceId), { recursive: true, force: true });
+                    return await runPass(sourceId, cause, passOpts, progress);
+                } catch (thrown) {
+                    return err<PassOutcome, PassError>({ type: "io_failed", op: "pass", cause: thrown });
+                } finally {
+                    passing.delete(sourceId);
+                    settleArrivals(sourceId);
+                }
+            });
+            if (outcome.isErr()) log.warn({ err: outcome.error, sourceId }, "a pass of a source failed");
+            else if (outcome.value.kind === "gone") cancelTrigger(sourceId);
+            else if (outcome.value.pending) {
+                refreshFacts(sourceId);
+                const { staged, unchanged } = outcome.value.report.counts;
+                if (cause === "refresh") arm(sourceId, { byPerson: true, refresh: true });
+                else if (cause !== "chat_open") touched.add(sourceId);
+                if (entry.opened && staged + unchanged > 0) arm(sourceId, NO_ACT);
+            }
+            return outcome;
+        }).finally(() => {
+            if (running.get(sourceId) === progress) running.delete(sourceId);
+        });
+        const entry = { pass, opened };
+        waiting.set(sourceId, entry);
+        return pass;
+    }
+
     const work: SourceWork = {
         async start(handle) {
             await sweep(handle).catch((cause: unknown) => log.error({ err: cause }, "the start sweep of the sources failed"));
@@ -367,53 +513,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         },
 
         pass(sourceId, cause) {
-            // A chat open takes a pass of the source that has not started: that pass reads the source as it is when
-            // it starts. Thus repeated chat opens queue at most one pass of a source behind the one that runs.
-            const queued = waiting.get(sourceId);
-            if (cause === "chat_open" && queued !== undefined) return queued;
-            const progress: PassProgress = { done: 0, total: null };
-            running.set(sourceId, progress);
-            const pass = serialize(sourceId, async () => {
-                // `serialize` starts this work in a later microtask (`tail.then`), thus `pass` is assigned and in
-                // `waiting` when it runs. A call of `work` in the same tick would read `pass` before its assignment.
-                if (waiting.get(sourceId) === pass) waiting.delete(sourceId);
-                const handle = await ready;
-                const passOpts = {
-                    sourcesDir: opts.sourcesDir,
-                    records: handle.store,
-                    link: opts.link,
-                    protectedFolders: opts.protectedFolders,
-                    publish,
-                    arrived: (rel: string) => arrivals.get(sourceId)?.paths.has(rel) === true,
-                };
-                // A throw of a file system call or of a store becomes the error of the pass: a route drops the promise,
-                // and an unhandled rejection ends the server.
-                const outcome = await passes.add(async () => {
-                    passing.add(sourceId);
-                    try {
-                        // A server that stopped during a stage left its temp files.
-                        if (!arrivals.has(sourceId)) await rm(arrivedDirOf(opts.sourcesDir, sourceId), { recursive: true, force: true });
-                        return await runPass(sourceId, cause, passOpts, progress);
-                    } catch (thrown) {
-                        return err<PassOutcome, PassError>({ type: "io_failed", op: "pass", cause: thrown });
-                    } finally {
-                        passing.delete(sourceId);
-                        settleArrivals(sourceId);
-                    }
-                });
-                if (outcome.isErr()) log.warn({ err: outcome.error, sourceId }, "a pass of a source failed");
-                else if (outcome.value.kind === "gone") cancelTrigger(sourceId);
-                else if (outcome.value.pending) {
-                    refreshFacts(sourceId);
-                    if (cause === "refresh") arm(sourceId, true);
-                    else if (cause !== "chat_open") touched.add(sourceId);
-                }
-                return outcome;
-            }).finally(() => {
-                if (running.get(sourceId) === progress) running.delete(sourceId);
-            });
-            waiting.set(sourceId, pass);
-            return pass;
+            return queuePass(sourceId, cause, cause === "chat_open");
         },
 
         async arrive(sourceId, item, files) {
@@ -424,8 +524,8 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             try {
                 const { store } = await ready;
                 const staged = await stageArrived(sourceId, item, files, { sourcesDir: opts.sourcesDir, link: opts.link, publish, records: store });
-                // The pass counts the new files in the state of the source, and it refreshes the facts. As a pass of a chat open, it starts no model.
-                if (staged.isOk() && staged.value.some((outcome) => outcome.kind === "staged")) void work.pass(sourceId, "chat_open");
+                // The pass counts the new files in the state of the source, and it refreshes the facts. No person opened a chat, thus it starts no model.
+                if (staged.isOk() && staged.value.some((outcome) => outcome.kind === "staged")) void queuePass(sourceId, "chat_open", false);
                 return staged;
             } catch (cause) {
                 return err({ type: "io_failed", op: "stage a download", cause });
@@ -446,7 +546,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             if (source.value === null) return;
             const sourceId = source.value.source.id;
             // A pass that waits or runs can set the mark after this read, and the trigger waits for it in the queue.
-            if (source.value.state?.profilePending === true || tails.has(sourceId)) arm(sourceId, touched.delete(sourceId));
+            if (source.value.state?.profilePending === true || tails.has(sourceId)) arm(sourceId, { byPerson: touched.delete(sourceId), refresh: false });
         },
 
         remove(sourceId) {

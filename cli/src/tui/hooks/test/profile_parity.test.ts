@@ -168,6 +168,19 @@ describe("watchProfileParity — boot ready / swap edge", () => {
         }
     });
 
+    test("scenario: another server that becomes ready with the same chat open gets the ask again", () => {
+        const h = watchRecorder();
+        const dispose = mountWatch(wsMut("A"), h.opts);
+        try {
+            bootReady();
+            __setBootStateForTest({ phase: "booting" });
+            bootReady();
+            expect(h.drives).toEqual(["A", "A"]);
+        } finally {
+            dispose();
+        }
+    });
+
     test("a refresh of the sidebar asks nothing again", async () => {
         bootReady();
         const h = watchRecorder();

@@ -83,7 +83,7 @@ export type IndexRootProfileWorkflowInput = {
 export type IndexRootProfileDeps = Omit<DataProfileDeps, "profileItems" | "notifyDataProfileSettled"> & {
     /** The view of the index root scope gives the root of the index root. */
     readonly resolveProjectView: ResolveProjectView;
-    /** Starts the next attempt of a profile whose index root changed during the attempt. */
+    /** Starts the next attempt of a profile during which a trigger set the request flag. */
     readonly runLauncher: RunLauncher;
 };
 
@@ -164,7 +164,7 @@ function indexRootSubject(input: IndexRootProfileWorkflowInput, deps: IndexRootP
 }
 
 /**
- * Start the next attempt of an index root whose staged files changed during this attempt. The next attempt takes over
+ * Start the next attempt of an index root whose request flag a trigger set during this attempt. The next attempt takes over
  * the run session. `false`: no attempt started, because a trigger claimed the row, a removal deleted it, or the start
  * failed. This attempt then revokes its session. The claim names the attempt `endedBy`, which ended the row, and the
  * id of the next attempt comes from `endedBy`: a step that DBOS runs again after its claim committed claims the same
@@ -238,7 +238,7 @@ export type IndexRootProfileTriggerParams = {
 };
 
 /**
- * Trigger the profile of an index root whose files a model did not describe yet (contract H2), after a message of a person. The view of the index root
+ * Trigger the profile of an index root whose files a model did not describe yet (contract H2). The embedder selects the moment. The view of the index root
  * scope must hold the index root before any row changes, thus the harness makes no row and no tree for an index root
  * that the embedder does not hold. The trigger runs the orphan reconcile of the row of the index root first.
  */

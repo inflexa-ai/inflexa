@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
+import type { PassCause } from "../../../api/sources.ts";
 import { addItems, insertAnchor } from "../../../db/primary_mutation.ts";
 import { getAnalysis, getItemOverPath, getProjectDownloads } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
@@ -24,8 +25,8 @@ import { anyOf } from "../../../test_support/matchers.ts";
 // parses the fields that it reads. A key beyond them stays on the parsed value. The queues of the sources are a
 // list of the cleanups that a delete queued.
 const removed: string[] = [];
-/** The sources with a pass that a route queued. */
-const passed: string[] = [];
+/** The passes that a route queued. */
+const passed: { sourceId: string; cause: PassCause }[] = [];
 /** Whether the sources dir can link a file. */
 let links = true;
 const routes = projectRoutes({
@@ -34,8 +35,8 @@ const routes = projectRoutes({
             removed.push(sourceId);
             return Promise.resolve();
         },
-        pass: (sourceId) => {
-            passed.push(sourceId);
+        pass: (sourceId, cause) => {
+            passed.push({ sourceId, cause });
             return Promise.resolve(ok({ kind: "gone" }));
         },
     },
@@ -220,7 +221,7 @@ describe("the folders of a project", () => {
 
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({ path: refs, set: true });
-        expect(passed).toEqual([getItemOverPath(projectId, refs)._unsafeUnwrap()?.sourceId ?? ""]);
+        expect(passed).toEqual([{ sourceId: getItemOverPath(projectId, refs)._unsafeUnwrap()?.sourceId ?? "", cause: "add" }]);
         expect(await (await routes.request(`/${projectId}/download-folder`)).json()).toEqual({ path: refs, set: true });
     });
 
@@ -263,14 +264,14 @@ describe("the folders of a project", () => {
         expect(passed).toEqual([]);
     });
 
-    test("scenario: A yes gives the consent to the project folder and queues a pass", async () => {
+    test("scenario: A yes gives the consent to the project folder and queues the pass of the open", async () => {
         await awaitOk(holdProjectFolder(projectId));
 
         expect((await put(`${projectId}/copy-answer`, { copy: true })).status).toBe(200);
 
         const item = getItemOverPath(projectId, dir)._unsafeUnwrap();
         expect(item?.copyAllowed).toBe(true);
-        expect(passed).toEqual([item?.sourceId ?? ""]);
+        expect(passed).toEqual([{ sourceId: item?.sourceId ?? "", cause: "chat_open" }]);
     });
 
     test("400 `validation_error` for an answer that is not a boolean", async () => {

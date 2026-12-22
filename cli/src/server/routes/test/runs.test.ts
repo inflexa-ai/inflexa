@@ -1516,7 +1516,7 @@ describe("GET {A}/chat-context", () => {
             moveLegacySiblings: (projectId) => moved.push(projectId),
             passSources: (projectId) => {
                 passed.push(projectId);
-                return Promise.resolve();
+                return new Promise(() => undefined);
             },
         });
 
