@@ -34,7 +34,7 @@ import { readDownloadSources } from "../state/downloads.js";
 import { readIndexRootFilesStagedBefore, type IndexRootFileKey } from "../state/index-root-files.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ProjectView } from "../workspace/project-view.js";
-import { openOtherAnalysisFile } from "../workspace/read-access.js";
+import { openOtherAnalysisFile } from "../workspace/disk-roots.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { classifyWithinRoot, computeSha256File, computeSha256Handle, hasValidContentHash } from "../lib/fs-helpers.js";

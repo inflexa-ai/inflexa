@@ -40,9 +40,15 @@ import { readoutTargets } from "@inflexa-ai/harness/input-scan/readout-budget.js
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
 import { buildDataProfileOrientation } from "@inflexa-ai/harness/app/data-profile-orientation.js";
 import { ProfileSubmissionSchema } from "@inflexa-ai/harness/schemas/data-profile-schemas.js";
-import { buildDataProfileResult, composeProfilerSeed, createSubmitProfileTool, resolveSubmission, type ProfileScan } from "@inflexa-ai/harness/tasks/data-profile.js";
+import {
+    buildDataProfileResult,
+    composeProfilerSeed,
+    createSubmitProfileTool,
+    resolveSubmission,
+    type ProfileScan,
+} from "@inflexa-ai/harness/tasks/data-profile.js";
 import { createWorkspaceFilesystem } from "@inflexa-ai/harness/workspace/filesystem.js";
-import { INDEX_ROOT_FILES_DIR } from "@inflexa-ai/harness/workspace/read-access.js";
+import { createWorkspaceDiskFiles, INDEX_ROOT_FILES_DIR } from "@inflexa-ai/harness/workspace/disk-roots.js";
 
 import { evalCatalogOf, evalServices, stepInstanceTools } from "./agent.js";
 import { evalDownloads } from "./downloads.js";
@@ -712,7 +718,10 @@ export async function openSandboxTrial(
         pool: emptyPool(),
         toolchainSource: "image",
         workspaceFs: createWorkspaceFilesystem({
-            resolveWorkspaceRoot: () => Promise.resolve(root),
+            files: createWorkspaceDiskFiles({
+                resolveWorkspaceRoot: () => Promise.resolve(root),
+                resolveProjectView: () => Promise.resolve(evalProjectView(sourceRoot)),
+            }),
             resolveProjectView: () => Promise.resolve(evalProjectView(sourceRoot)),
         }),
         model: "eval",

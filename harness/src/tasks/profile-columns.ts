@@ -7,12 +7,11 @@
 
 import type { AgentSession } from "../auth/types.js";
 import type { DataProfileValues } from "../contracts/data-profile.js";
-import { READOUT_CONCURRENCY } from "../input-scan/enrich.js";
 import { readColumn, READOUT_PREFIX_BYTES } from "../input-scan/readout.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
-import { allWithConcurrency } from "../lib/async-utils.js";
+import { presentAt } from "../lib/present.js";
 import { scanMembers, valuesOf } from "../notes/note-targets.js";
-import type { ReadBytesResult, WorkspaceFilesystem } from "../workspace/filesystem.js";
+import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 
 /** The most characters of one sampled value: a cell can hold a whole text. */
 const MAX_SAMPLE_CHARS = 200;
@@ -48,24 +47,28 @@ export async function readColumns(
 ): Promise<ColumnReads> {
     const { fs, session, detected } = source;
     const members = scanMembers(detected);
-    const reads = new Map<string, ColumnRead>();
-    const readOne = async ({ path, column }: NamedColumn): Promise<ColumnRead> => {
+    const unique = new Map(named.map((column) => [columnKey(column), column]));
+    const reads = new Map<string, ColumnRead>([...unique.keys()].map((key) => [key, { kind: "no_file" }]));
+    const held = [...unique].flatMap(([key, { path, column }]) => {
         const file = members.get(path)?.file;
-        if (file === undefined) return { kind: "no_file" };
-        const read = await fs.readBytes({ session, path, length: READOUT_PREFIX_BYTES }).unwrapOr<ReadBytesResult>({ kind: "not_found" });
-        if (read.kind !== "ok") return { kind: "unreadable" };
-        const found = await readColumn({ prefix: read.bytes, wrapper: file.wrapper, format: file.format, more: file.size > read.bytes.length, column });
-        if (found === undefined) return { kind: "unreadable" };
-        if (found.cells === undefined) return { kind: "no_column", columns: found.columns };
-        const { distinct, sample } = valuesOf(found.cells);
-        return { kind: "values", values: { distinct, sample: sample.map((value) => value.slice(0, MAX_SAMPLE_CHARS)), wholeFile: found.wholeFile } };
-    };
-    const unique = [...new Map(named.map((column) => [columnKey(column), column] as const))];
-    await allWithConcurrency(
-        unique.map(([key, column]) => async () => {
-            reads.set(key, await readOne(column));
-        }),
-        READOUT_CONCURRENCY,
+        return file === undefined ? [] : [{ key, column, file }];
+    });
+    const outcomes = await fs.readAccess.firstBytes(
+        session,
+        held.map(({ file }) => file.path),
+        READOUT_PREFIX_BYTES,
+        async (prefix, { size }, index): Promise<ColumnRead> => {
+            const { column, file } = presentAt(held, index, "a named column");
+            const found = await readColumn({ prefix, wrapper: file.wrapper, format: file.format, more: size > prefix.length, column });
+            if (found === undefined) return { kind: "unreadable" };
+            if (found.cells === undefined) return { kind: "no_column", columns: found.columns };
+            const { distinct, sample } = valuesOf(found.cells);
+            return { kind: "values", values: { distinct, sample: sample.map((value) => value.slice(0, MAX_SAMPLE_CHARS)), wholeFile: found.wholeFile } };
+        },
     );
+    for (const [index, { key }] of held.entries()) {
+        const outcome = presentAt(outcomes, index, "the read of a named column");
+        reads.set(key, outcome.kind === "ok" ? outcome.value : { kind: "unreadable" });
+    }
     return reads;
 }

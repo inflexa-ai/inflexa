@@ -51,6 +51,10 @@ describe("detectFormat", () => {
         expect(detectFormat({ path: "r.bed", extensions: ["bed"], prefix: intervals }).format).toBe("bed");
     });
 
+    it.each(["constructor", "toString", "__proto__"])("reports the extension %s as unknown", (extension) => {
+        expect(detectFormat({ path: `a.${extension}`, extensions: [extension], prefix: null })).toEqual({ format: "unknown" });
+    });
+
     it("reports an unrecognised format as unknown, extension chain intact", () => {
         const detected = detectFormat({ path: "data/inputs/x.qqq", extensions: ["qqq"], prefix: Buffer.from([0x00, 0x01, 0x02]) });
         expect(detected.format).toBe("unknown");

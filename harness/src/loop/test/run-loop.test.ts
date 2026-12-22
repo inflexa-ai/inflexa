@@ -38,6 +38,7 @@ import {
 } from "../run-loop.js";
 import type { AgentDefinition, EmitEvent, EmitFn, LoopMessage } from "../types.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { diskReads } from "../../workspace/__fixtures__/read-access.js";
 
 function echoTool(calls: string[] = []): Tool {
     return defineTool({
@@ -948,11 +949,13 @@ describe("runLoop — the order of tool calls", () => {
             writeFileSync(join(workingDir, "output", "notes.md"), "alpha beta");
             const editFile = createEditFileTool({
                 mutator: createWorkspaceMutator({ workspaceRoot, analysisId: "analysis-001", workingDir }),
-                workspaceFilesystem: createWorkspaceFilesystem({
-                    resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-                    resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
-                }),
-                workingDir,
+                workspaceFilesystem: createWorkspaceFilesystem(
+                    diskReads({
+                        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                        resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
+                    }),
+                ),
+                workingDir: "/analysis-001/runs/run-1/step-1/work",
                 intents: { put: () => okAsync(undefined), get: () => okAsync(null) },
             });
             const { provider } = scriptedModel([

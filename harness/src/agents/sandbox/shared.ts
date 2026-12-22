@@ -144,25 +144,23 @@ function buildWorkspaceTools(deps: SandboxAgentDeps, readOnly: boolean, readLine
     const { step, workspaceFs, pool, embedding, lineageCollector } = deps;
 
     // The agent's writable working directory: relative paths resolve here, and
-    // writes are confined here. `allowedWritePrefix` is its host path; the
-    // in-sandbox path (the `execute_command` default cwd, see the harness-workspace-tools spec) is the same
-    // location under the `/{analysisId}` mount — derived from the host path so
+    // writes are confined here. The host writes to `allowedWritePrefix`. A command and
+    // a read name the same folder by its canonical path — derived from the host path so
     // it is correct for non-step agents such as the data profiler too.
-    const hostWorkingDir = step.allowedWritePrefix;
-    const sandboxWorkingDir = toSandboxPath(step.workspaceRoot, step.analysisId, hostWorkingDir);
+    const workingDir = toSandboxPath(step.workspaceRoot, step.analysisId, step.allowedWritePrefix);
 
     const mutator = readOnly
         ? undefined
         : createWorkspaceMutator({
               workspaceRoot: step.workspaceRoot,
               analysisId: step.analysisId,
-              workingDir: hostWorkingDir,
+              workingDir: step.allowedWritePrefix,
               lineageCollector,
           });
     const mutateTools = mutator
         ? [
               createWriteFileTool({ mutator }),
-              createEditFileTool({ mutator, workspaceFilesystem: workspaceFs, workingDir: hostWorkingDir, intents: createEditIntentStore(pool) }),
+              createEditFileTool({ mutator, workspaceFilesystem: workspaceFs, workingDir, intents: createEditIntentStore(pool) }),
           ]
         : [];
     // Only the agent of a template step runs a template, over the same mutator and lease as its other tools.
@@ -175,9 +173,8 @@ function buildWorkspaceTools(deps: SandboxAgentDeps, readOnly: boolean, readLine
                       binding: step.template.binding,
                       mutator,
                       lease: step.lease,
-                      workingDir: sandboxWorkingDir,
+                      workingDir,
                       workspaceFs,
-                      hostWorkingDir,
                       lineageCollector,
                       mountRoot: `/${step.analysisId}`,
                       farmLockFile: deps.farmLockFile,
@@ -193,16 +190,16 @@ function buildWorkspaceTools(deps: SandboxAgentDeps, readOnly: boolean, readLine
         createExecuteCommandTool({
             logger: deps.logger,
             lease: step.lease,
-            defaultCwd: sandboxWorkingDir,
+            defaultCwd: workingDir,
             lineageCollector,
             mountRoot: `/${step.analysisId}`,
         }),
         ...mutateTools,
         ...runTemplate,
-        createReadFileTool(workspaceFs, hostWorkingDir, readLineage),
-        createListFilesTool(workspaceFs, pool, hostWorkingDir),
-        createFileStatTool(workspaceFs, pool, hostWorkingDir),
-        createGrepTool(workspaceFs, hostWorkingDir, readLineage),
+        createReadFileTool(workspaceFs, workingDir, readLineage),
+        createListFilesTool(workspaceFs, pool, workingDir),
+        createFileStatTool(workspaceFs, pool, workingDir),
+        createGrepTool(workspaceFs, workingDir, readLineage),
         ...(embedding ? [createWorkspaceSearchTool(pool, embedding, workspaceFs.readAccess, { logger: deps.logger })] : []),
     ];
 }

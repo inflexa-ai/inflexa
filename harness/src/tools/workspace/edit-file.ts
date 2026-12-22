@@ -277,6 +277,8 @@ export function createEditFileTool(deps: EditFileDeps): Tool<z.infer<typeof Edit
             );
             if (read.kind === "not_found") return ok({ status: "file_not_found" as const, path });
             if (read.kind === "out_of_scope") return ok({ status: "out_of_scope" as const, path });
+            if (read.kind === "changed")
+                return err({ error: `The file ${path} changes now, thus the edit was not applied. Read it again before you edit it.`, retryable: true });
 
             const currentHash = computeSha256(read.content);
             const key = stepKey();

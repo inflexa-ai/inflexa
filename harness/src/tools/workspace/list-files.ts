@@ -14,11 +14,23 @@ import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { Querier } from "../../state/db.js";
 import { downloadSourcesOf, projectFileOf } from "./download-sources.js";
-import type { ListEntry, WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { MAX_LIST_PAGE } from "../../workspace/host-files.js";
 import type { FromAnalysis } from "../../workspace/read-access.js";
 
+type ListedEntry =
+    | { readonly name: string; readonly type: "directory" }
+    | { readonly name: string; readonly type: "file"; readonly size: number; readonly source?: string };
+
 type ListFilesOutput =
-    | { status: "ok"; path: string; entries: readonly (ListEntry & { source?: string })[]; fromAnalysis?: FromAnalysis }
+    | {
+          status: "ok";
+          path: string;
+          entries: readonly ListedEntry[];
+          fromAnalysis?: FromAnalysis;
+          /** Present when the directory holds more entries. */
+          more?: { readonly cursor: string; readonly next: string };
+      }
     | { status: "not_found"; path: string }
     | { status: "out_of_scope"; path: string };
 
@@ -30,6 +42,7 @@ const ListFilesInputSchema = z.object({
             "Directory path. Relative paths resolve against your working directory; an absolute '/<analysisId>/...' path against the root of that analysis; " +
                 "'/project' lists the sources of the project files.",
         ),
+    cursor: z.string().min(1).optional().describe("The `more.cursor` of the listing before of the same path, for its next entries. Absent: the first entries."),
 });
 
 export function createListFilesTool(fs: WorkspaceFilesystem, pool: Querier, workingDir?: string): Tool<z.infer<typeof ListFilesInputSchema>, ListFilesOutput> {
@@ -39,7 +52,8 @@ export function createListFilesTool(fs: WorkspaceFilesystem, pool: Querier, work
         description:
             "List the entries (files and directories, with file sizes) in a directory of the analysis's own workspace tree, " +
             "of the project files at '/project', or of another analysis that the project map names. It reads the directory directly and runs no sandbox " +
-            "command. It does not recurse: a listing of '/project' gives the folder of each source and no file, and the data profile names the files below. Its scope is those roots and nothing else: it never reaches another directory, including the host process's " +
+            `command. It gives at most ${MAX_LIST_PAGE} entries, and \`more\` tells how to get the next ones. ` +
+            "It does not recurse: a listing of '/project' gives the folder of each source and no file, and the data profile names the files below. Its scope is those roots and nothing else: it never reaches another directory, including the host process's " +
             "current working directory. Missing and out-of-scope paths return a data variant, not an error. A listing of another analysis carries " +
             "`fromAnalysis`, and a file that a download gave carries its `source`. A relative path resolves against your working directory; a file that you did not make in this step has an absolute '/<analysisId>/...' path.",
         inputSchema: ListFilesInputSchema,
@@ -49,17 +63,23 @@ export function createListFilesTool(fs: WorkspaceFilesystem, pool: Querier, work
             error: true,
         },
         // The directory IS the call — two listings differ by nothing else.
-        describeCall: ({ path }) => path,
-        execute: async ({ path }, ctx): Promise<Result<ListFilesOutput, ToolError>> => {
-            const result = unwrapOrThrow(await fs.list({ session: ctx.session, path, workingDir }));
+        describeCall: ({ path, cursor }) => (cursor === undefined ? path : `${path} (next entries)`),
+        execute: async ({ path, cursor }, ctx): Promise<Result<ListFilesOutput, ToolError>> => {
+            const result = unwrapOrThrow(await fs.list({ session: ctx.session, path, workingDir, cursor }));
             switch (result.kind) {
                 case "ok": {
                     const sources = await downloadSourcesOf(
                         pool,
                         result.entries.map((entry) => (entry.type === "file" ? projectFileOf(result.target, entry.name) : undefined)),
                     );
-                    const entries = result.entries.map((entry, index) => ({ ...entry, source: sources[index] }));
-                    return ok({ status: "ok" as const, path, entries, fromAnalysis: result.target?.fromAnalysis });
+                    const entries = result.entries.map((entry, index): ListedEntry =>
+                        entry.type === "file" ? { name: entry.name, type: "file", size: entry.file.size, source: sources[index] } : entry,
+                    );
+                    const more =
+                        result.nextCursor === null
+                            ? undefined
+                            : { cursor: result.nextCursor, next: "The directory holds more entries. Call list_files again with this path and this cursor." };
+                    return ok({ status: "ok" as const, path, entries, more, fromAnalysis: result.target?.fromAnalysis });
                 }
                 case "not_found":
                     return ok({ status: "not_found" as const, path });

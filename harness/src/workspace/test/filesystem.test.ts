@@ -4,13 +4,12 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { unwrapOrThrow } from "../../lib/result.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { CONFINEMENT_RULE } from "../confined-open.js";
-import { createWorkspaceFilesystem, type PresignedFallback, type WorkspaceFilesystem } from "../filesystem.js";
+import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../filesystem.js";
 import { presentFind } from "../../lib/present.js";
-import { errorOf } from "../../lib/thrown.js";
 import { EMPTY_PROJECT_VIEW } from "../project-view.js";
+import { diskReads } from "../__fixtures__/read-access.js";
 
 const ANALYSIS = "analysis-001";
 
@@ -27,10 +26,12 @@ describe("createWorkspaceFilesystem", () => {
 
     beforeEach(async () => {
         sessions = await makeRoot();
-        fs = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(sessions, id)),
-        });
+        fs = createWorkspaceFilesystem(
+            diskReads({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(sessions, id)),
+            }),
+        );
     });
 
     afterEach(async () => {
@@ -46,28 +47,30 @@ describe("createWorkspaceFilesystem", () => {
         }
     });
 
-    it("refuses a FIFO in a read of bytes, and does not wait for a writer", async () => {
+    it("gives no file for a FIFO, and does not wait for a writer", async () => {
         execFileSync("mkfifo", [join(sessions, ANALYSIS, "data", "inputs", "pipe.parquet")]);
 
-        expect((await fs.readBytes({ session, path: "data/inputs/pipe.parquet", length: 8 }))._unsafeUnwrap()).toEqual({ kind: "not_found" });
+        expect((await fs.readFile({ session, path: "data/inputs/pipe.parquet" }))._unsafeUnwrap()).toEqual({ kind: "not_found" });
     });
 
     // `ResolveWorkspaceRoot` throws for an unresolvable resource (the DBOS-body contract), but this
     // seam promises `Result` and its tools run inside live chat turns. The throw must not escape.
     describe("an unresolvable workspace root", () => {
-        const unresolvable = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            resolveWorkspaceRoot: () => {
-                return Promise.reject(new Error("analysis folder is gone"));
-            },
-        });
+        const unresolvable = createWorkspaceFilesystem(
+            diskReads({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: () => {
+                    return Promise.reject(new Error("analysis folder is gone"));
+                },
+            }),
+        );
 
         it("surfaces on readFile as an err, not a throw", async () => {
             expect((await unresolvable.readFile({ session, path: "data/inputs/x.csv" }))._unsafeUnwrapErr().type).toBe("read_failed");
         });
 
         it("surfaces on list as an err, not a throw", async () => {
-            expect((await unresolvable.list({ session, path: "data" }))._unsafeUnwrapErr().op).toBe("workspace.resolveWorkspaceRoot");
+            expect((await unresolvable.list({ session, path: "data" }))._unsafeUnwrapErr().op).toBe("diskFiles.directoryOf");
         });
 
         it("surfaces on stat as an err, not a throw", async () => {
@@ -75,7 +78,7 @@ describe("createWorkspaceFilesystem", () => {
         });
     });
 
-    it("returns not_found for a missing path with no presigned fallback", async () => {
+    it("returns not_found for a missing path", async () => {
         const r = (await fs.readFile({ session, path: "data/inputs/missing.csv" }))._unsafeUnwrap();
         expect(r.kind).toBe("not_found");
     });
@@ -118,7 +121,8 @@ describe("createWorkspaceFilesystem", () => {
         await symlink(secret, join(stepDir, "leak.txt"));
 
         expect((await fs.readFile({ session, path: "runs/r1/s1/leak.txt" }))._unsafeUnwrap().kind).toBe("out_of_scope");
-        expect((await fs.stat({ session, path: "runs/r1/s1/leak.txt" }))._unsafeUnwrap().kind).toBe("out_of_scope");
+        // The stat gives the link itself: its size is the length of its target path, and no fact of the target.
+        expect((await fs.stat({ session, path: "runs/r1/s1/leak.txt" }))._unsafeUnwrap()).toMatchObject({ kind: "ok", type: "file", size: secret.length });
     });
 
     it("refuses an in-tree symlink leaf (O_NOFOLLOW) but reads a hard-linked input", async () => {
@@ -135,16 +139,16 @@ describe("createWorkspaceFilesystem", () => {
         expect((await fs.readFile({ session, path: "data/inputs/alias.csv", maxBytes: 4 }))._unsafeUnwrap().kind).toBe("out_of_scope");
         expect((await fs.readFile({ session, path: "data/inputs/alias.csv", headLines: 1 }))._unsafeUnwrap().kind).toBe("out_of_scope");
         expect((await fs.readFile({ session, path: "data/inputs/alias.csv", tailLines: 1 }))._unsafeUnwrap().kind).toBe("out_of_scope");
-        // stat refuses the symlink leaf too (lstat, no follow) — no metadata leak.
-        expect((await fs.stat({ session, path: "data/inputs/alias.csv" }))._unsafeUnwrap().kind).toBe("out_of_scope");
+        // stat gives the link itself (lstat, no follow) — no metadata of the target.
+        expect((await fs.stat({ session, path: "data/inputs/alias.csv" }))._unsafeUnwrap()).toMatchObject({ kind: "ok", type: "file", size: real.length });
 
-        // list refuses a symlinked directory leaf — a plain readdir would list the
-        // target's entries.
+        // A folder below the root can be named through a link: Linux proves the real path of the open folder, and macOS
+        // refuses each link on the path.
         const realDir = join(sessions, ANALYSIS, "data", "inputs", "realdir");
         await mkdir(realDir, { recursive: true });
         await writeFile(join(realDir, "inner.txt"), "x\n");
         await symlink(realDir, join(sessions, ANALYSIS, "data", "inputs", "aliasdir"));
-        expect((await fs.list({ session, path: "data/inputs/aliasdir" }))._unsafeUnwrap().kind).toBe("out_of_scope");
+        expect((await fs.list({ session, path: "data/inputs/aliasdir" }))._unsafeUnwrap().kind).toBe(CONFINEMENT_RULE === "linux" ? "ok" : "out_of_scope");
         // The real directory still lists fine.
         expect((await fs.list({ session, path: "data/inputs/realdir" }))._unsafeUnwrap().kind).toBe("ok");
 
@@ -183,51 +187,6 @@ describe("createWorkspaceFilesystem", () => {
         expect((await fs.readFile({ session, path: "data/inputs/dangling.csv" }))._unsafeUnwrap().kind).toBe("out_of_scope");
     });
 
-    it("falls back to presigned fetch when local is missing", async () => {
-        const fallback: PresignedFallback = {
-            fetch({ relativePath }) {
-                expect(relativePath).toBe("data/inputs/cold.csv");
-                return Promise.resolve(Buffer.from("from-nexus"));
-            },
-        };
-        const fs2 = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(sessions, id)),
-            presignedFallback: fallback,
-        });
-        const r = (await fs2.readFile({ session, path: "data/inputs/cold.csv" }))._unsafeUnwrap();
-        expect(r.kind).toBe("ok");
-        if (r.kind === "ok") {
-            expect(r.content.toString("utf8")).toBe("from-nexus");
-        }
-    });
-
-    it("reports an unexpected presigned-fetch failure as err(fetch_failed)", async () => {
-        const fallback: PresignedFallback = {
-            fetch() {
-                return Promise.reject(new Error("upstream 502"));
-            },
-        };
-        const fs2 = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(sessions, id)),
-            presignedFallback: fallback,
-        });
-        const result = await fs2.readFile({ session, path: "data/inputs/cold.csv" });
-        expect(result.isErr()).toBe(true);
-        if (result.isErr()) {
-            expect(result.error.type).toBe("fetch_failed");
-            const cause = result.error.cause;
-            const causeError = errorOf(cause);
-            if (causeError === undefined) throw new Error("expected an Error cause");
-            expect(causeError.message).toContain("upstream 502");
-        }
-        // The tool edge would `unwrapOrThrow` this Result. `fetch_failed` carries no
-        // `message` field, so the thrown `ResultError.message` falls back to the
-        // `type` discriminant; the original "upstream 502" rides on `.cause`.
-        expect(() => unwrapOrThrow(result)).toThrow("fetch_failed");
-    });
-
     it("lists directory entries with type and size", async () => {
         const dir = join(sessions, ANALYSIS, "data", "inputs");
         await writeFile(join(dir, "a.csv"), "1");
@@ -242,8 +201,7 @@ describe("createWorkspaceFilesystem", () => {
             const sub = presentFind(r.entries, (e) => e.name === "sub");
             expect(sub.type).toBe("directory");
             const a = presentFind(r.entries, (e) => e.name === "a.csv");
-            expect(a.type).toBe("file");
-            expect(a.size).toBe(1);
+            expect(a.type === "file" ? a.file.size : undefined).toBe(1);
         }
     });
 
@@ -284,6 +242,20 @@ describe("createWorkspaceFilesystem", () => {
             const lines = r.content.toString("utf8").split("\n");
             expect(lines).toEqual(["line98", "line99", "line100"]);
         }
+    });
+
+    it.each([1, 2, 3, 4])("tailLines %d of a file that ends with a line end gives that count of lines", async (tailLines) => {
+        const lines = ["a", "b", "", "d"];
+        await writeFile(join(sessions, ANALYSIS, "data", "inputs", "ended.txt"), `${lines.join("\n")}\n`);
+        const r = (await fs.readFile({ session, path: "data/inputs/ended.txt", tailLines }))._unsafeUnwrap();
+        expect(r.kind === "ok" ? r.content.toString("utf8").split("\n") : r.kind).toEqual(lines.slice(-tailLines));
+    });
+
+    it("tailLines reads on when its first window holds only the line end of the last line", async () => {
+        const last = "x".repeat(100_000);
+        await writeFile(join(sessions, ANALYSIS, "data", "inputs", "wide.txt"), `first\n${last}\n`);
+        const r = (await fs.readFile({ session, path: "data/inputs/wide.txt", tailLines: 1 }))._unsafeUnwrap();
+        expect(r.kind === "ok" ? r.content.toString("utf8") : r.kind).toBe(last);
     });
 
     it("headLines stops early — does not page the whole file into RAM", async () => {

@@ -118,7 +118,7 @@ export function tableColumnsOf(path: string, bytes: Uint8Array, more: boolean): 
 }
 
 /** The column names of a table from one read of at most {@link READOUT_PREFIX_BYTES} of its open handle. */
-export async function tableColumnsOfHandle(path: string, { handle, stats }: OpenedBelow): Promise<string[] | undefined> {
+async function tableColumnsOfHandle(path: string, { handle, stats }: OpenedBelow): Promise<string[] | undefined> {
     const buffer = Buffer.alloc(Math.min(READOUT_PREFIX_BYTES, stats.size));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     return tableColumnsOf(path, buffer.subarray(0, bytesRead), stats.size > bytesRead);

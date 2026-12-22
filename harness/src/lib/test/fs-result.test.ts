@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { describeFsError, isAbsent, tryFetch, tryFs, tryFsWrite, type FsError } from "../fs-result.js";
+import { describeFsError, isAbsent, tryFs, tryFsWrite, type FsError } from "../fs-result.js";
 
 /** A synthetic `fs`/system throw carrying an errno `code`. */
 function errnoThrow(code: string): Error & { code: string } {
@@ -159,33 +159,6 @@ describe("fs-result", () => {
             );
             expect(result.isOk()).toBe(true);
             expect(result._unsafeUnwrap()).toBe(0);
-        });
-    });
-
-    describe("tryFetch", () => {
-        it("a null return (file not present remotely) stays in the ok channel", async () => {
-            const result = await tryFetch("presigned.fetch", () => Promise.resolve(null));
-            expect(result.isOk()).toBe(true);
-            expect(result._unsafeUnwrap()).toBeNull();
-        });
-
-        it("a throw becomes err(fetch_failed) carrying op + path + cause", async () => {
-            const cause = new Error("network down");
-            const result = await tryFetch(
-                "presigned.fetch",
-                () => {
-                    return Promise.reject(cause);
-                },
-                "/remote/file",
-            );
-            expect(result.isErr()).toBe(true);
-            if (result.isErr()) {
-                const e = result.error;
-                expect(e.type).toBe("fetch_failed");
-                expect(e.op).toBe("presigned.fetch");
-                expect(e.path).toBe("/remote/file");
-                expect(e.cause).toBe(cause);
-            }
         });
     });
 

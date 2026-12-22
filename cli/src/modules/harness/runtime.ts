@@ -12,6 +12,7 @@ import {
     createLocalRunAuthorizer,
     createPool,
     createSandboxClient,
+    createWorkspaceDiskFiles,
     createWorkspaceFilesystem,
     makeLocalAuth,
     REPORT_ASSETS,
@@ -1208,7 +1209,11 @@ async function bootHarnessRuntimeOnce(
             executor: detected.executor,
             ...engineOptions,
         });
-        const workspaceFs = createWorkspaceFilesystem({ resolveWorkspaceRoot, resolveProjectView });
+        const workspaceFs = createWorkspaceFilesystem({
+            files: createWorkspaceDiskFiles({ resolveWorkspaceRoot, resolveProjectView, logger }),
+            resolveProjectView,
+            logger,
+        });
         // One authorizer instance, shared by the parent workflow's terminal revoke,
         // the run-trigger flow's async-edge authorize, AND the conversation agent's
         // execute_analysis tool (the local realization is stateless, so

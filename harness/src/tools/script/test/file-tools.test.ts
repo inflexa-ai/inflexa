@@ -23,6 +23,7 @@ import { createRunScriptTool } from "../run-script.js";
 import { createScriptScratch, type ScriptScratch } from "../scratch.js";
 import type { SessionFileWrite } from "../../../workspace/session-files.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
+import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 
 const ANALYSIS = "analysis-001";
 const PARQUET_FIXTURE = fileURLToPath(new URL("../../../report-model/__fixtures__/sample.parquet", import.meta.url));
@@ -60,7 +61,7 @@ beforeEach(() => {
         provenance: { emitSessionEvent: (event) => events.push(event) },
     });
     const list = createScriptFileTools({
-        workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }),
+        workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot })),
         resolveWorkspaceRoot,
         scratch,
     });
@@ -123,7 +124,7 @@ describe("read_pdf", () => {
         const lineage = createWorkspaceReadLineage({ collector, analysisId: ANALYSIS });
         const script = createRunScriptTool([
             createReadPdfTool({
-                workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }),
+                workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot })),
                 resolveWorkspaceRoot,
                 lineage,
             }),

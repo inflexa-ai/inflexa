@@ -20,6 +20,7 @@ import { createReadAccess } from "../../../workspace/read-access.js";
 import type { ToolContext } from "../../define-tool.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createWorkspaceSearchTool, type WorkspaceSearchHit, type WorkspaceSearchOpts } from "../workspace-search.js";
+import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -76,11 +77,13 @@ function portOf(viewOf: ViewOf, asks: ProjectViewAsk[] = []) {
 const embedding: EmbeddingProvider = { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) };
 
 function toolFor(viewOf: ViewOf, asks?: ProjectViewAsk[], opts?: WorkspaceSearchOpts) {
-    const readAccess = createReadAccess({
-        resolveWorkspaceRoot: (id) => Promise.resolve(`/roots/${id}`),
-        resolveProjectView: portOf(viewOf, asks),
-        logger: silentLogger,
-    });
+    const readAccess = createReadAccess(
+        diskReads({
+            resolveWorkspaceRoot: (id) => Promise.resolve(`/roots/${id}`),
+            resolveProjectView: portOf(viewOf, asks),
+            logger: silentLogger,
+        }),
+    );
     return createWorkspaceSearchTool(pool, embedding, readAccess, opts);
 }
 

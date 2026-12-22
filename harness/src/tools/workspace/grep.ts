@@ -2,10 +2,10 @@
  * grep tool — pattern search over the workspace read seam.
  *
  * Dependency-bearing factory (see the harness-durable-runtime spec): captures the `WorkspaceFilesystem`.
- * JS implementation over `list` + `readFile` — no ripgrep binary required.
- * Expected outcomes are data variants: no matches → `no_matches`; over-cap →
- * `truncated` with a marker; missing path → `not_found`; escape attempt →
- * `out_of_scope`. Only unexpected I/O failures throw.
+ * JS implementation over the recursive listing and the first bytes of each file — no ripgrep binary required.
+ * Expected outcomes are data variants: no matches → `no_matches`; over the match cap →
+ * `truncated`; a search of a folder that reached a limit, or whose files changed under it → `incomplete`; missing path → `not_found`;
+ * escape attempt → `out_of_scope`. Only unexpected I/O failures throw.
  */
 
 import { errorMessageOf } from "../../lib/thrown.js";
@@ -20,14 +20,20 @@ import { z } from "zod";
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { WorkspaceRead, WorkspaceReadLineage, WorkspaceReadRecord } from "../../provenance/workspace-reads.js";
-import type { ListEntry, ReadFileResult, WorkspaceFilesystem } from "../../workspace/filesystem.js";
-import type { FromAnalysis } from "../../workspace/read-access.js";
+import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import type { FromAnalysis, ReadableFile } from "../../workspace/read-access.js";
 
 const DEFAULT_MAX_MATCHES = 50;
 const DEFAULT_MAX_MATCH_BYTES = 512;
 /** Files larger than this aren't grepped — keeps a stray binary blob from blocking the seam. */
 const MAX_GREP_FILE_BYTES = 1024 * 1024;
-const MAX_DIR_DEPTH = 8;
+/** The files that one step of a search reads. Between two steps the search can stop. */
+const FILES_PER_STEP = 100;
+
+/** What ends the search of a folder. A host can hold a drive of any size, and it can read it from a remote storage. */
+export type GrepLimits = { readonly maxFiles: number; readonly maxBytes: number; readonly maxMs: number };
+
+export const DEFAULT_GREP_LIMITS: GrepLimits = { maxFiles: 5000, maxBytes: 256 * 1024 * 1024, maxMs: 30_000 };
 
 const GrepInputSchema = z.object({
     pattern: z
@@ -37,10 +43,7 @@ const GrepInputSchema = z.object({
             "JavaScript regular expression, tested against each line separately. It matches anywhere in the line " +
                 "unless you add `^` or `$`; case-sensitive unless `ignoreCase` is true.",
         ),
-    path: z
-        .string()
-        .min(1)
-        .describe("Workspace path to a file or directory. Directories are searched " + "recursively up to a bounded depth."),
+    path: z.string().min(1).describe("Workspace path to a file or directory. Directories are searched recursively."),
     ignoreCase: z.boolean().optional().describe("Case-insensitive match. Defaults to false."),
 });
 
@@ -54,6 +57,8 @@ type GrepOutput =
     | { status: "invalid_pattern"; pattern: string; error: string }
     | { status: "out_of_scope"; path: string }
     | { status: "not_found"; path: string }
+    /** Something writes the file now. */
+    | { status: "changed"; path: string; next: string }
     | { status: "no_matches"; path: string; pattern: string }
     | {
           status: "truncated";
@@ -63,7 +68,29 @@ type GrepOutput =
           cap: { maxMatches: number; maxBytesPerLine: number };
           fromAnalysis?: FromAnalysis;
       }
+    | {
+          /** The search did not read each file of the folder, thus a file with no match here can hold one. */
+          status: "incomplete";
+          path: string;
+          pattern: string;
+          matches: Match[];
+          reason: string;
+          searchedFiles: number;
+          next: string;
+          fromAnalysis?: FromAnalysis;
+      }
     | { status: "ok"; path: string; pattern: string; matches: Match[]; fromAnalysis?: FromAnalysis };
+
+/** `path` is the file as the caller names it, below the path of the call. */
+type Candidate = { readonly path: string; readonly file: ReadableFile };
+
+const CONTINUE_SEARCH =
+    "Search a narrower path: a subfolder, or one file that list_files or workspace_search names. A script in a sandbox can search the whole folder.";
+
+const SEARCH_AGAIN = "Search these paths again when the change ended.";
+
+/** The paths that a search names when it could not read them. */
+const MAX_MISSED_NAMES = 3;
 
 type GrepToolOutput = GrepOutput | WithToolCallRecord<GrepOutput, WorkspaceReadRecord>;
 
@@ -72,6 +99,7 @@ export function createGrepTool(
     fs: WorkspaceFilesystem,
     workingDir?: string,
     lineage?: WorkspaceReadLineage,
+    limits: GrepLimits = DEFAULT_GREP_LIMITS,
 ): Tool<z.infer<typeof GrepInputSchema>, GrepToolOutput> {
     return defineTool({
         id: "grep",
@@ -79,11 +107,13 @@ export function createGrepTool(
         description:
             "Regex search over the text files of the workspace (input data, prior runs, step " +
             "outputs, summaries, syntheses). It reads the workspace directly and runs no sandbox command. Pass a file or a " +
-            `directory path; directories are walked recursively, to a depth of ${MAX_DIR_DEPTH}. Results are ` +
+            "directory path; directories are searched recursively. Results are " +
             `capped at ${DEFAULT_MAX_MATCHES} matches, and each preview at ${DEFAULT_MAX_MATCH_BYTES} characters of its line. ` +
             `Only the first ${MAX_GREP_FILE_BYTES / (1024 * 1024)} MiB of each file is searched, and a file with a NUL byte ` +
             "in its first KiB is skipped as binary. A `truncated` status means the match cap or the file cap cut the search; " +
-            "narrow your path or pattern. No matches, missing paths, and out-of-scope paths return data variants, not errors." +
+            "narrow your path or pattern. A search of a directory stops at " +
+            `${limits.maxFiles} files, ${limits.maxBytes / (1024 * 1024)} MiB of read bytes, or ${limits.maxMs / 1000} seconds: its status is then \`incomplete\`, ` +
+            "and the files after that point are not searched. No matches, missing paths, and out-of-scope paths return data variants, not errors." +
             " A relative path resolves against your working directory; a file that you did not make in this step has an absolute '/<analysisId>/...' path.",
         inputSchema: GrepInputSchema,
         view: {
@@ -107,100 +137,151 @@ export function createGrepTool(
                 });
             }
 
-            const statResult = unwrapOrThrow(await fs.stat({ session: ctx.session, path, workingDir }));
-            if (statResult.kind === "out_of_scope") {
-                return ok({ status: "out_of_scope" as const, path });
-            }
-            if (statResult.kind === "not_found") {
-                return ok({ status: "not_found" as const, path });
-            }
+            const { session } = ctx;
+            const found = unwrapOrThrow(await fs.readAccess.find(session, path, { workingDir }));
+            if (found.kind === "out_of_scope") return ok({ status: "out_of_scope", path });
+            if (found.kind === "not_found") return ok({ status: "not_found", path });
 
             const matches: Match[] = [];
             const reads: WorkspaceRead[] = [];
+            const deadline = Date.now() + limits.maxMs;
             let truncated = false;
-            const session = ctx.session;
+            let searchedFiles = 0;
+            let readBytes = 0;
+            let stoppedAt: string | undefined;
+            /** Why the last file that gave no bytes gave none. */
+            let unread: "not_found" | "out_of_scope" | "changed" | undefined;
+            /** The files that changed again while the search read them, and the folders that the host refused after the search found them. */
+            const missed: string[] = [];
+            /** True when no further file can add to the answer. */
+            const isOver = (): boolean => stoppedAt !== undefined || matches.length >= DEFAULT_MAX_MATCHES;
 
-            async function searchFile(filePath: string): Promise<void> {
-                if (matches.length >= DEFAULT_MAX_MATCHES) {
-                    truncated = true;
-                    return;
-                }
-                const read: ReadFileResult = unwrapOrThrow(
-                    await fs.readFile({
-                        session,
-                        path: filePath,
-                        maxBytes: MAX_GREP_FILE_BYTES,
-                        workingDir,
-                    }),
-                );
-                if (read.kind === "not_found" || read.kind === "out_of_scope") return;
-                const buf = read.content;
-                if (looksBinary(buf)) return;
-                const text = buf.toString("utf8");
-                if (read.kind === "truncated") truncated = true;
-
-                const lines = splitLines(text);
+            function searchText(bytes: Buffer, { target, size }: ReadableFile, file: string): void {
+                if (looksBinary(bytes)) return;
+                const whole = bytes.length === size;
+                if (!whole) truncated = true;
                 const before = matches.length;
-                for (let i = 0; i < lines.length; i++) {
+                for (const [index, line] of splitLines(bytes.toString("utf8")).entries()) {
                     if (matches.length >= DEFAULT_MAX_MATCHES) {
                         truncated = true;
                         break;
                     }
-                    const line = presentAt(lines, i, "the scanned line");
-                    if (regex.test(line)) {
-                        matches.push({
-                            file: filePath,
-                            line: i + 1,
-                            preview: line.length > DEFAULT_MAX_MATCH_BYTES ? line.slice(0, DEFAULT_MAX_MATCH_BYTES) : line,
-                        });
-                    }
+                    if (!regex.test(line)) continue;
+                    matches.push({ file, line: index + 1, preview: line.slice(0, DEFAULT_MAX_MATCH_BYTES) });
                 }
-                if (matches.length === before) return;
-                if (lineage !== undefined) reads.push(lineage.readOf(read.target, read.kind === "ok" ? buf : null));
+                if (matches.length > before && lineage !== undefined) reads.push(lineage.readOf(target, whole ? bytes : null));
             }
 
-            async function walk(dirPath: string, depth: number): Promise<void> {
-                if (depth > MAX_DIR_DEPTH) return;
-                if (matches.length >= DEFAULT_MAX_MATCHES) {
-                    truncated = true;
-                    return;
+            /** The next files inside the limits, or the limit that stops the search. */
+            function nextStep(candidates: readonly Candidate[]): readonly Candidate[] | string {
+                if (searchedFiles >= limits.maxFiles) return `${limits.maxFiles} files`;
+                if (Date.now() >= deadline) return `${limits.maxMs / 1000} seconds`;
+                const step: Candidate[] = [];
+                for (const candidate of candidates.slice(0, Math.min(FILES_PER_STEP, limits.maxFiles - searchedFiles))) {
+                    const bytes = Math.min(candidate.file.size, MAX_GREP_FILE_BYTES);
+                    if (readBytes + bytes > limits.maxBytes) break;
+                    readBytes += bytes;
+                    step.push(candidate);
                 }
-                const list = unwrapOrThrow(await fs.list({ session, path: dirPath, workingDir }));
-                if (list.kind !== "ok") return;
-                for (const entry of list.entries) {
+                return step.length === 0 ? `${limits.maxBytes / (1024 * 1024)} MiB of read bytes` : step;
+            }
+
+            async function searchAll(candidates: readonly Candidate[]): Promise<void> {
+                let at = 0;
+                while (at < candidates.length && stoppedAt === undefined) {
                     if (matches.length >= DEFAULT_MAX_MATCHES) {
                         truncated = true;
                         return;
                     }
-                    const child = posixPath.join(dirPath, entry.name);
-                    if (entry.type === "directory") {
-                        await walk(child, depth + 1);
-                    } else {
-                        await searchFile(child);
+                    ctx.signal.throwIfAborted();
+                    const step = nextStep(candidates.slice(at, at + FILES_PER_STEP));
+                    if (typeof step === "string") {
+                        stoppedAt = step;
+                        return;
                     }
+                    const outcomes = await fs.readAccess.firstBytes(
+                        session,
+                        step.map(({ file }) => file),
+                        MAX_GREP_FILE_BYTES,
+                        (bytes, file, index) => searchText(bytes, file, presentAt(step, index, "a file of the step").path),
+                    );
+                    for (const [index, outcome] of outcomes.entries()) {
+                        if (outcome.kind === "failed") throw new Error("a file could not be read", { cause: outcome.error });
+                        // A link that the host refuses and a file that went away hold nothing for this search.
+                        if (outcome.kind !== "ok") unread = outcome.kind;
+                        if (outcome.kind === "changed") missed.push(presentAt(step, index, "a file of the step").path);
+                    }
+                    at += step.length;
+                    searchedFiles += outcomes.filter((outcome) => outcome.kind === "ok").length;
                 }
             }
 
-            if (statResult.type === "file") {
-                await searchFile(path);
-            } else {
-                await walk(path, 0);
+            async function searchFolder(folder: string): Promise<void> {
+                let cursor: string | null = null;
+                do {
+                    if (Date.now() >= deadline) {
+                        stoppedAt = `${limits.maxMs / 1000} seconds`;
+                        return;
+                    }
+                    const listed: Awaited<ReturnType<WorkspaceFilesystem["list"]>> = await fs.list({
+                        session,
+                        path: folder,
+                        workingDir,
+                        recursive: true,
+                        cursor,
+                    });
+                    const listing = unwrapOrThrow(listed);
+                    if (listing.kind !== "ok") {
+                        if (listing.kind === "out_of_scope") missed.push(folder);
+                        return;
+                    }
+                    await searchAll(
+                        listing.entries.flatMap((entry) => (entry.type === "file" ? [{ path: posixPath.join(folder, entry.name), file: entry.file }] : [])),
+                    );
+                    cursor = listing.nextCursor;
+                } while (cursor !== null && !isOver());
+                if (cursor !== null && matches.length >= DEFAULT_MAX_MATCHES) truncated = true;
             }
 
-            if (matches.length === 0) {
-                return ok({ status: "no_matches" as const, path, pattern });
+            if (found.kind === "file") {
+                await searchAll([{ path, file: found.file }]);
+                if (unread === "changed")
+                    return ok({ status: "changed", path, next: "The file changes while it is read. Search it again when its writer ended." });
+                if (unread === "out_of_scope") return ok({ status: "out_of_scope", path });
+                if (unread === "not_found") return ok({ status: "not_found", path });
+            } else if (found.target !== undefined) {
+                await searchFolder(path);
+                if (searchedFiles === 0 && missed.includes(path)) return ok({ status: "out_of_scope", path });
+            } else {
+                // `/project` lists the index roots, and each one is a folder of its own.
+                const indexRoots = unwrapOrThrow(await fs.list({ session, path }));
+                for (const { name } of indexRoots.kind === "ok" ? indexRoots.entries : []) {
+                    if (isOver()) {
+                        truncated = true;
+                        break;
+                    }
+                    await searchFolder(posixPath.join(path, name));
+                }
             }
-            // oxlint-disable-next-line no-unnecessary-condition -- tsgolint cannot see the walk/searchFile closures that set truncated; the check is live (it selects the truncated result).
-            const output: GrepOutput = truncated
-                ? {
-                      status: "truncated" as const,
-                      path,
-                      pattern,
-                      matches,
-                      cap: { maxMatches: DEFAULT_MAX_MATCHES, maxBytesPerLine: DEFAULT_MAX_MATCH_BYTES },
-                      fromAnalysis: statResult.target?.fromAnalysis,
-                  }
-                : { status: "ok" as const, path, pattern, matches, fromAnalysis: statResult.target?.fromAnalysis };
+
+            const target = found.kind === "file" ? found.file.target : found.target;
+            const result = { path, pattern, matches, fromAnalysis: target?.fromAnalysis };
+            const outputOf = (): GrepOutput => {
+                if (stoppedAt !== undefined || missed.length > 0) {
+                    const rest = missed.length > MAX_MISSED_NAMES ? `, and ${missed.length - MAX_MISSED_NAMES} more` : "";
+                    const reason = [
+                        ...(stoppedAt === undefined ? [] : [`the search stopped at its limit of ${stoppedAt}`]),
+                        ...(missed.length === 0
+                            ? []
+                            : [`it could not read ${missed.slice(0, MAX_MISSED_NAMES).join(", ")}${rest}, because of a change during the search`]),
+                    ].join(", and ");
+                    return { ...result, status: "incomplete", reason, searchedFiles, next: stoppedAt === undefined ? SEARCH_AGAIN : CONTINUE_SEARCH };
+                }
+                if (matches.length === 0) return { status: "no_matches", path, pattern };
+                if (!truncated) return { ...result, status: "ok" };
+                return { ...result, status: "truncated", cap: { maxMatches: DEFAULT_MAX_MATCHES, maxBytesPerLine: DEFAULT_MAX_MATCH_BYTES } };
+            };
+            const output = outputOf();
             return ok(reads.length === 0 ? output : withToolCallRecord(output, { reads }));
         },
     });
@@ -218,5 +299,3 @@ export const GREP_LIMITS = {
     DEFAULT_MAX_MATCH_BYTES,
     MAX_GREP_FILE_BYTES,
 } as const;
-
-export type GrepListEntry = ListEntry;

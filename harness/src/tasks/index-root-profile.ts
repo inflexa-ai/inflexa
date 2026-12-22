@@ -42,7 +42,8 @@ import {
     requestIndexRootProfile,
 } from "../state/index-root-profiles.js";
 import { resolveProjectViewOf, type ResolveProjectView, type ViewSession } from "../workspace/project-view.js";
-import { PROJECT_ROOT, resolveSessionRoot } from "../workspace/read-access.js";
+import { resolveSessionRoot } from "../workspace/disk-roots.js";
+import { PROJECT_ROOT } from "../workspace/read-access.js";
 import {
     DATA_PROFILE_AGENT_ID,
     DATA_PROFILE_STEP_LITERAL,

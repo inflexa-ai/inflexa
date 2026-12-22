@@ -3,14 +3,15 @@
  *
  * A sandbox gets its boundary from its mounts. The host process reads for each tenant of the embedder and can reach
  * each tree, thus the host needs its own boundary, and this component is that boundary. It holds the roots of the view
- * of a session, the confinement rule of each root, the hidden `.sandbox/` of each root, and the marker of an output of
- * another analysis:
+ * of a session, the hidden `.sandbox/` of each root, and the marker of an output of another analysis. It decides a path
+ * first, and only then it asks the port of the host (`host-files.ts`) for a listing or for bytes:
  *
- * - the own tree: `/{analysisId}/...`, or `/{indexRootId}/...` for the profile of an index root, and each relative path
+ * - the own tree: `/{analysisId}/...`, or `/{indexRootId}/...` for the profile of an index root
  * - the staged files of an index root of the view: `/project/{indexRootId}/...`
  * - the tree of another analysis of the project: `/{siblingId}/...`, read-only, with its marker
  *
- * A read of the own tree needs no view. Each other read resolves the view of the session through the port, and asks the
+ * A relative path resolves against the working directory of the caller, thus it is one of these paths. A read of the own
+ * tree needs no view. Each other read resolves the view of the session through the port, and asks the
  * port for an analysis that the list does not name. Each refusal is one log record with the user, the ids of the scope,
  * the agent, the root, the path, and the reason, never with the credential.
  */
@@ -18,41 +19,39 @@
 import { posix } from "node:path";
 
 import { ResultAsync, err, ok, okAsync, type Result } from "neverthrow";
-import PQueue from "p-queue";
 
 import type { AgentSession } from "../auth/types.js";
 import { RESERVED_RESOURCE_ID } from "../auth/scope.js";
+import { allWithConcurrency } from "../lib/async-utils.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { FsError } from "../lib/fs-result.js";
 import type { Logger } from "../lib/logger.js";
 import { presentAt } from "../lib/present.js";
 import {
-    CONFINEMENT_RULE,
-    listBelow,
-    openBelow,
-    provesDescriptorsOnWin32,
-    type ConfinedKind,
-    type ConfinedOutcome,
-    type ListedEntry,
-    type OpenedBelow,
-} from "./confined-open.js";
-import { HARNESS_PRIVATE_DIR, isSafeId, toRootedPath, type ResolveWorkspaceRoot } from "./paths.js";
+    MAX_LIST_PAGE,
+    MAX_RANGES,
+    MAX_READ_BYTES,
+    queryFault,
+    rangesFault,
+    type FileRange,
+    type FolderPage,
+    type FolderQuery,
+    type HostFiles,
+    type ListedFile,
+    type RangeOutcome,
+    type ReadRoot,
+    type Refused,
+} from "./host-files.js";
+import { isPrivate, isSafeId, toRootedPath } from "./paths.js";
 import {
     cleanDisplayName,
     MAX_ASKED_ANALYSES,
     resolveProjectViewOf,
-    type ProjectIndexRoot,
     type ProjectView,
     type ProjectViewFailure,
     type ResolveProjectView,
     type ViewSession,
 } from "./project-view.js";
-
-/** The root of a decided path. */
-export type ReadRoot =
-    | { readonly kind: "own" }
-    | { readonly kind: "index_root"; readonly indexRootId: string }
-    | { readonly kind: "sibling"; readonly analysisId: string };
 
 /** The marker of a path of another analysis. */
 export type FromAnalysis = { readonly analysisId: string; readonly name: string };
@@ -61,88 +60,122 @@ export type FromAnalysis = { readonly analysisId: string; readonly name: string 
 export type ReadTarget = {
     readonly kind: "ok";
     readonly root: ReadRoot;
-    /** The host directory of the root. */
-    readonly hostRoot: string;
     /** The path below the root, with `/` separators, `""` for the root itself. */
     readonly relative: string;
-    /** The host path, lexically: `hostRoot` joined with `relative`. A read opens it only through the confinement rule. */
-    readonly absolute: string;
     /** The canonical path that an agent names: `/{id}/...` or `/project/{indexRootId}/...`. */
     readonly canonical: string;
     /** Present for a path under the root of another analysis. */
     readonly fromAnalysis?: FromAnalysis;
 };
 
+/** Only this module can make a value with this key, thus each readable file went through a decision. */
+const DECIDED: unique symbol = Symbol("decided");
+
+/** A file that this component decided and that the host listed. Its bytes are read at this version. */
+export type ReadableFile = Pick<ListedFile, "size" | "version" | "modifiedAt"> & { readonly target: ReadTarget; readonly [DECIDED]: true };
+
 /** The project directory itself: `/project`, whose entries are the index roots of the view. */
 export type ProjectRootTarget = { readonly kind: "project_root" };
 
 export type ReadDecision = ReadTarget | ProjectRootTarget | { readonly kind: "out_of_scope" };
 
-export type ReadOutcome<T> =
-    | { readonly kind: "ok"; readonly target: ReadTarget; readonly value: T }
-    | { readonly kind: "out_of_scope" }
-    /** The path is in the view, and nothing readable of the asked type is there. */
-    | { readonly kind: "not_found"; readonly target?: ReadTarget };
+const OUT_OF_SCOPE = { kind: "out_of_scope" } as const;
+/** The file changed again after a new listing. */
+const CHANGED = { kind: "changed" } as const;
+
+export type FindOutcome =
+    | { readonly kind: "file"; readonly file: ReadableFile }
+    /** `target` is absent for `/project`. */
+    | { readonly kind: "directory"; readonly target?: ReadTarget }
+    | typeof OUT_OF_SCOPE
+    /** The path is in the view, and no file or folder is there. */
+    | { readonly kind: "not_found" };
+
+/** `name` is the path below the listed folder. */
+export type AccessEntry = { readonly type: "file"; readonly name: string; readonly file: ReadableFile } | { readonly type: "directory"; readonly name: string };
 
 export type ListOutcome =
-    | { readonly kind: "ok"; readonly target?: ReadTarget; readonly entries: readonly ListedEntry[] }
-    | { readonly kind: "out_of_scope" }
+    | {
+          readonly kind: "ok";
+          readonly target?: ReadTarget;
+          /** Sorted by name. */
+          readonly entries: readonly AccessEntry[];
+          /** The start of the next part of the listing, `null` at its end. */
+          readonly nextCursor: string | null;
+      }
+    | typeof OUT_OF_SCOPE
     | { readonly kind: "not_found" };
 
-export type StatOutcome =
-    | { readonly kind: "ok"; readonly target?: ReadTarget; readonly type: "file" | "directory"; readonly size: number }
-    | { readonly kind: "out_of_scope" }
-    | { readonly kind: "not_found" };
+export type ReadOutcome<T> =
+    | { readonly kind: "ok"; readonly file: ReadableFile; readonly value: T }
+    | typeof OUT_OF_SCOPE
+    | { readonly kind: "not_found" }
+    | typeof CHANGED;
+
+/** The outcome of one file of a batch, whose failure costs no other file. */
+export type BatchOutcome<T> = ReadOutcome<T> | { readonly kind: "failed"; readonly error: FsError };
 
 export type ReadOptions = {
-    /** The host directory that a relative path resolves against. Absent: the own root. */
+    /** The canonical path that a relative path resolves against, for example `/{analysisId}/runs/{runId}/{stepId}`. Absent: the own root. */
     readonly workingDir?: string;
 };
 
-/** An open path: the handle and the `fstat` of the confinement rule, and the decided target. */
-export type OpenedTarget = OpenedBelow & { readonly target: ReadTarget };
+export type ListOptions = ReadOptions & {
+    /** Each file below the folder, and no folder. */
+    readonly recursive?: boolean;
+    readonly cursor?: string | null;
+    /** The most entries of the answer. Absent: {@link MAX_LIST_PAGE}. */
+    readonly limit?: number;
+};
+
+/** A file whose ranges a caller reads, all at one version. */
+export type OpenFile = {
+    readonly file: ReadableFile;
+    /** The bytes from `start`, up to the end of the file. */
+    readonly bytes: (start: number, length: number) => Promise<Buffer>;
+};
 
 export type ReadAccess = {
-    /** Decide a path, with no byte read. */
+    /** Decide a path, with no call of the host. */
     resolve(session: AgentSession, path: string, options?: ReadOptions): ResultAsync<ReadDecision, FsError>;
-    /**
-     * Decide some paths for which no byte is read (the hits of a search, the entries of a file reference), with one
-     * view. A byte read after a decision never goes through this, only through `open` or `list`.
-     */
+    /** Decide some paths for which no byte is read (the hits of a search, the entries of a file reference), with one view. */
     allows(session: AgentSession, paths: readonly string[]): ResultAsync<readonly ReadDecision[], FsError>;
-    /** Open a path by the confinement rule, and give the open handle to `use`. The handle closes when `use` settles. */
+    /** The state of a path, from the listing of its folder. */
+    find(session: AgentSession, path: string, options?: ReadOptions): ResultAsync<FindOutcome, FsError>;
+    /** {@link find} for some paths, with one view and one listing for each folder that they are in. */
+    findEach(session: AgentSession, paths: readonly string[]): ResultAsync<readonly FindOutcome[], FsError>;
+    /** The entries of a folder, over as many pages of the host as `limit` needs. */
+    list(session: AgentSession, path: string, options?: ListOptions): ResultAsync<ListOutcome, FsError>;
+    /**
+     * Read ranges of a file. When the file changes under `use`, the harness finds it again and runs `use` one more time
+     * from its start, thus `use` never joins the bytes of two versions.
+     */
     open<T>(
         session: AgentSession,
-        path: string,
-        options: ReadOptions & { readonly kind: ConfinedKind },
-        use: (opened: OpenedTarget) => Promise<T>,
+        path: string | ReadableFile,
+        options: ReadOptions,
+        use: (file: OpenFile) => Promise<T>,
     ): ResultAsync<ReadOutcome<T>, FsError>;
     /**
-     * Open some paths by the confinement rule under one view, {@link OPEN_EACH_WIDTH} at one time, and give each open
-     * handle to `use`. Each handle closes when its `use` settles. The outcomes are in the order of the paths.
+     * Give `use` the first `length` bytes of each file, and give its values in the order of the files. The bytes come in
+     * batches of the port, and no batch loads before `use` took the one before, thus the bytes in memory have a bound.
      */
-    openEach<T>(
+    firstBytes<T>(
         session: AgentSession,
-        paths: readonly string[],
-        options: { readonly kind: ConfinedKind },
-        use: (opened: OpenedTarget) => Promise<T>,
-    ): ResultAsync<readonly ReadOutcome<T>[], FsError>;
-    list(session: AgentSession, path: string, options?: ReadOptions): ResultAsync<ListOutcome, FsError>;
-    stat(session: AgentSession, path: string, options?: ReadOptions): ResultAsync<StatOutcome, FsError>;
+        files: readonly (string | ReadableFile)[],
+        length: number,
+        use: (bytes: Buffer, file: ReadableFile, index: number) => T | Promise<T>,
+    ): Promise<readonly BatchOutcome<T>[]>;
     /** The checked view of a session, from the port: what the session reads beyond its own tree. */
     view(session: ViewSession): ResultAsync<ProjectView, ProjectViewFailure>;
 };
 
 export type ReadAccessDeps = {
-    readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    readonly files: HostFiles;
     readonly resolveProjectView: ResolveProjectView;
     readonly logger?: Logger;
 };
 
-/** The project files of each index root of a view are below this name in the root of the index root. */
-export const INDEX_ROOT_FILES_DIR = "files";
-/** The tree of the profile of an index root is below this name in the root of the index root. */
-export const INDEX_ROOT_PROFILE_DIR = "profile";
 /** The container path of the project files. */
 export const PROJECT_ROOT = "/project";
 
@@ -151,16 +184,15 @@ export function toIndexRootFilePath(indexRootId: string, path: string): string {
     return toRootedPath(`${PROJECT_ROOT}/${indexRootId}`, path);
 }
 
-const OUT_OF_SCOPE = { kind: "out_of_scope" } as const;
-
-type Parsed =
+export type ParsedPath =
     | { readonly kind: "relative"; readonly path: string }
     | { readonly kind: "project_root" }
     | { readonly kind: "index_root"; readonly indexRootId: string; readonly rest: string }
     | { readonly kind: "tree"; readonly id: string; readonly rest: string }
     | { readonly kind: "refused"; readonly reason: string };
 
-function parse(path: string): Parsed {
+/** The root that a path names, and the path below it, before any decision. */
+export function parseReadPath(path: string): ParsedPath {
     if (path.length === 0 || path.includes("\0")) return { kind: "refused", reason: "malformed" };
     if (!path.startsWith("/")) return { kind: "relative", path };
     const [first = "", ...rest] = path.slice(1).split("/");
@@ -175,7 +207,7 @@ function parse(path: string): Parsed {
 }
 
 /** The path below a root, normalized, or `undefined` for a `..` escape. */
-function below(rest: string): string | undefined {
+export function below(rest: string): string | undefined {
     if (rest === "") return "";
     // Relative, thus `..` stays in the result instead of a clamp at `/`.
     const normalized = posix.normalize(rest);
@@ -184,99 +216,66 @@ function below(rest: string): string | undefined {
     return trimmed === ".." || trimmed.startsWith("../") ? undefined : trimmed;
 }
 
-function isPrivate(relative: string): boolean {
-    return relative === HARNESS_PRIVATE_DIR || relative.startsWith(`${HARNESS_PRIVATE_DIR}/`);
-}
-
-function joinHost(root: string, relative: string): string {
-    return relative === "" ? root : posix.join(root, relative);
-}
-
-/** The host directory of the staged files of an index root: the root of its reads and of its mount. */
-export function indexRootFilesRoot(indexRoot: ProjectIndexRoot): string {
-    return joinHost(indexRoot.root.hostPath, INDEX_ROOT_FILES_DIR);
-}
-
 /** The id of the own tree of a session: the analysis, or the index root of a profile. */
 function ownIdOf(session: AgentSession): string {
     return session.scope.kind === "analysis" ? session.scope.analysisId : session.scope.indexRootId;
 }
 
-/** The host root of the profile of an index root, from the project part of a view of its index root scope. */
-function indexRootProfileRootOf(view: ProjectView, indexRootId: string): string | undefined {
-    const indexRoot = view.project.indexRoots.find((entry) => entry.indexRootId === indexRootId);
-    return indexRoot === undefined ? undefined : joinHost(indexRoot.root.hostPath, INDEX_ROOT_PROFILE_DIR);
+/** How many bytes one window of {@link ReadAccess.open} asks for at most: a longer read is more than one call of the port. */
+const WINDOW_BYTES = 8 * 1024 * 1024;
+
+/** The folders that one call lists at one time. */
+const LIST_WIDTH = 8;
+
+/** The view of one call: it is resolved at most once for each ask, and only when a path needs it. */
+type ViewOf = (ask?: readonly string[]) => ResultAsync<ProjectView, FsError>;
+
+/** Ends a `use` of {@link ReadAccess.open} whose file is not the listed one any more. It never leaves this module. */
+class NotThisVersion extends Error {
+    constructor(readonly outcome: Exclude<RangeOutcome, { kind: "ok" }>) {
+        super(`the host gave ${outcome.kind}`);
+    }
 }
-
-/**
- * The host root of the own tree of a session: `resolveWorkspaceRoot` of the analysis, or the tree of the profile of the
- * index root of an index root scope, from the view. The harness never gives an index root id to `resolveWorkspaceRoot`.
- */
-export async function resolveSessionRoot(
-    deps: Pick<ReadAccessDeps, "resolveWorkspaceRoot" | "resolveProjectView" | "logger">,
-    session: AgentSession,
-): Promise<string> {
-    if (session.scope.kind === "analysis") return deps.resolveWorkspaceRoot(session.scope.analysisId);
-    const view = await resolveProjectViewOf(deps.resolveProjectView, session, undefined, deps.logger ?? createNoopLogger());
-    if (view.isErr()) throw new Error(`the view of the index root ${session.scope.indexRootId} could not be resolved`, { cause: view.error });
-    const root = indexRootProfileRootOf(view.value, session.scope.indexRootId);
-    if (root === undefined) throw new Error(`the view of the index root scope does not hold the index root ${session.scope.indexRootId}`);
-    return root;
-}
-
-/**
- * Open a file of another analysis by its canonical path `/{analysisId}/{path}`, under a view that the caller resolved
- * before, with no call of the port. The view must list the analysis: only the port tells that an unlisted id is an
- * analysis of the project. The path must be below its tree and outside its private directory. Only the attestation of
- * the reads of a step uses it: each such read passed the access of the step already, and the view of the start of the
- * step bounds the reads that it attests.
- */
-export function openOtherAnalysisFile<T>(
-    resolveWorkspaceRoot: ResolveWorkspaceRoot,
-    view: ProjectView,
-    path: string,
-    use: (opened: OpenedBelow) => Promise<T>,
-): ResultAsync<ConfinedOutcome<T>, FsError> {
-    const parsed = parse(path);
-    if (parsed.kind !== "tree") return okAsync(OUT_OF_SCOPE);
-    const { id } = parsed;
-    if (!view.siblings.some((sibling) => sibling.analysisId === id)) return okAsync(OUT_OF_SCOPE);
-    const relative = below(parsed.rest);
-    if (relative === undefined || relative === "" || isPrivate(relative)) return okAsync(OUT_OF_SCOPE);
-    return ResultAsync.fromPromise(resolveWorkspaceRoot(parsed.id), (cause): FsError => ({
-        type: "read_failed",
-        op: "workspace.resolveWorkspaceRoot",
-        path: parsed.id,
-        cause,
-    })).andThen((root) => openBelow(root, relative, "file", use));
-}
-
-/** How many files {@link ReadAccess.openEach} holds open at one time. */
-export const OPEN_EACH_WIDTH = 8;
-
-/** The lazy view and the lazy own root of one call. */
-type Frame = {
-    readonly viewOf: (ask?: readonly string[]) => ResultAsync<ProjectView, FsError>;
-    readonly ownRootOf: () => ResultAsync<string, FsError>;
-};
 
 function viewFailure(cause: unknown): FsError {
     return { type: "read_failed", op: "readAccess.view", cause };
 }
 
+/** The folder of a path below a root, and its name. */
+function splitPath(relative: string): { readonly folder: string; readonly name: string } {
+    const slash = relative.lastIndexOf("/");
+    return slash < 0 ? { folder: "", name: relative } : { folder: relative.slice(0, slash), name: relative.slice(slash + 1) };
+}
+
+/** The ranges in batches inside the bounds of one call of the port. */
+function batchesOf(ranges: readonly FileRange[]): FileRange[][] {
+    const batches: FileRange[][] = [];
+    let bytes = Number.POSITIVE_INFINITY;
+    for (const range of ranges) {
+        const last = batches.at(-1);
+        if (last === undefined || last.length >= MAX_RANGES || bytes + range.length > MAX_READ_BYTES) {
+            batches.push([range]);
+            bytes = range.length;
+        } else {
+            last.push(range);
+            bytes += range.length;
+        }
+    }
+    return batches;
+}
+
+function bufferOf(bytes: Uint8Array): Buffer {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
 export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
     const logger = (deps.logger ?? createNoopLogger()).named("read-access");
-    if (CONFINEMENT_RULE === "win32") {
-        void provesDescriptorsOnWin32().then((proves) => {
-            if (!proves) logger.warn("the confinement of a read cannot prove the final path of a descriptor, and keeps only the check before the open");
-        });
-    }
+    const { files: host } = deps;
 
-    /** The decisions of one call: the view is resolved at most once, and only when a path needs it. */
-    function frameOf(session: AgentSession): Frame {
+    function viewsOf(session: AgentSession): ViewOf {
         // One view for each ask of the call, thus a batch that asks for the same analyses resolves one view.
         const views = new Map<string, ResultAsync<ProjectView, FsError>>();
-        const viewOf = (ask?: readonly string[]): ResultAsync<ProjectView, FsError> => {
+        return (ask) => {
             const key = ask === undefined ? "" : ask.join("/");
             let view = views.get(key);
             if (view === undefined) {
@@ -287,19 +286,6 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
             }
             return view;
         };
-        let ownRoot: ResultAsync<string, FsError> | undefined;
-        const ownRootOf = (): ResultAsync<string, FsError> => {
-            if (ownRoot === undefined) {
-                ownRoot = ResultAsync.fromPromise(resolveSessionRoot({ ...deps, logger }, session), (cause): FsError => ({
-                    type: "read_failed",
-                    op: "workspace.resolveWorkspaceRoot",
-                    path: ownIdOf(session),
-                    cause,
-                }));
-            }
-            return ownRoot;
-        };
-        return { viewOf, ownRootOf };
     }
 
     function refuse(session: AgentSession, path: string, root: string, reason: string): typeof OUT_OF_SCOPE {
@@ -309,78 +295,53 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         return OUT_OF_SCOPE;
     }
 
-    /** Decide one path in one frame. `ask` names the analyses that a batch asks for in one view. */
+    /** Decide one path under one view. `ask` names the analyses that a batch asks for in one view. */
     async function decide(
         session: AgentSession,
-        frame: Frame,
+        viewOf: ViewOf,
         path: string,
         options: ReadOptions,
         ask?: readonly string[],
     ): Promise<Result<ReadDecision, FsError>> {
-        const parsed = parse(path);
+        const parsed = parseReadPath(path);
         const ownId = ownIdOf(session);
         switch (parsed.kind) {
             case "refused":
                 return ok(refuse(session, path, "none", parsed.reason));
             case "project_root": {
-                const view = await frame.viewOf(ask);
+                const view = await viewOf(ask);
                 if (view.isErr()) return err(view.error);
                 return ok({ kind: "project_root" });
             }
             case "relative": {
-                const root = await frame.ownRootOf();
-                if (root.isErr()) return err(root.error);
-                const base = options.workingDir ?? root.value;
-                const absolute = posix.resolve(base, parsed.path);
-                const relative = posix.relative(root.value, absolute);
-                if (relative === ".." || relative.startsWith("../") || posix.isAbsolute(relative)) return ok(refuse(session, path, "own", "escape"));
-                return ok(targetOf(session, path, { kind: "own" }, root.value, relative, `/${ownId}`));
+                return decide(session, viewOf, posix.join(options.workingDir ?? `/${ownId}`, parsed.path), {}, ask);
             }
             case "index_root": {
                 const relative = below(parsed.rest);
                 if (relative === undefined) return ok(refuse(session, path, `index_root:${parsed.indexRootId}`, "escape"));
-                const view = await frame.viewOf(ask);
+                const view = await viewOf(ask);
                 if (view.isErr()) return err(view.error);
-                const indexRoot = view.value.project.indexRoots.find((entry) => entry.indexRootId === parsed.indexRootId);
-                if (indexRoot === undefined) return ok(refuse(session, path, `index_root:${parsed.indexRootId}`, "not_in_view"));
-                const hostRoot = indexRootFilesRoot(indexRoot);
-                return ok(
-                    targetOf(
-                        session,
-                        path,
-                        { kind: "index_root", indexRootId: parsed.indexRootId },
-                        hostRoot,
-                        relative,
-                        `${PROJECT_ROOT}/${parsed.indexRootId}`,
-                    ),
-                );
+                const { indexRootId } = parsed;
+                if (!view.value.project.indexRoots.some((entry) => entry.indexRootId === indexRootId))
+                    return ok(refuse(session, path, `index_root:${indexRootId}`, "not_in_view"));
+                return ok(targetOf(session, path, { kind: "index_root", indexRootId }, relative, `${PROJECT_ROOT}/${indexRootId}`));
             }
             case "tree": {
                 const relative = below(parsed.rest);
                 if (relative === undefined) return ok(refuse(session, path, parsed.id, "escape"));
-                if (parsed.id === ownId) {
-                    const root = await frame.ownRootOf();
-                    if (root.isErr()) return err(root.error);
-                    return ok(targetOf(session, path, { kind: "own" }, root.value, relative, `/${ownId}`));
-                }
+                if (parsed.id === ownId) return ok(targetOf(session, path, { kind: "own" }, relative, `/${ownId}`));
                 if (session.scope.kind !== "analysis") return ok(refuse(session, path, parsed.id, "not_in_view"));
-                const view = await frame.viewOf(ask);
+                const view = await viewOf(ask);
                 if (view.isErr()) return err(view.error);
                 let sibling = view.value.siblings.find((entry) => entry.analysisId === parsed.id);
                 if (sibling === undefined && ask === undefined) {
-                    const asked = await frame.viewOf([parsed.id]);
+                    const asked = await viewOf([parsed.id]);
                     if (asked.isErr()) return err(asked.error);
                     sibling = asked.value.siblings.find((entry) => entry.analysisId === parsed.id);
                 }
                 if (sibling === undefined) return ok(refuse(session, path, parsed.id, "not_in_view"));
-                let hostRoot: string;
-                try {
-                    hostRoot = await deps.resolveWorkspaceRoot(sibling.analysisId);
-                } catch (cause) {
-                    return err({ type: "read_failed", op: "workspace.resolveWorkspaceRoot", path: sibling.analysisId, cause });
-                }
                 const marker = { analysisId: sibling.analysisId, name: cleanDisplayName(sibling.name) };
-                return ok(targetOf(session, path, { kind: "sibling", analysisId: sibling.analysisId }, hostRoot, relative, `/${sibling.analysisId}`, marker));
+                return ok(targetOf(session, path, { kind: "sibling", analysisId: sibling.analysisId }, relative, `/${sibling.analysisId}`, marker));
             }
             default: {
                 const exhaustive: never = parsed;
@@ -393,27 +354,26 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         session: AgentSession,
         path: string,
         root: ReadRoot,
-        hostRoot: string,
         relative: string,
         canonicalRoot: string,
         fromAnalysis?: FromAnalysis,
     ): ReadTarget | typeof OUT_OF_SCOPE {
         if (isPrivate(relative)) return refuse(session, path, canonicalRoot, "private");
         const canonical = relative === "" ? canonicalRoot : `${canonicalRoot}/${relative}`;
-        const target: ReadTarget = { kind: "ok", root, hostRoot, relative, absolute: joinHost(hostRoot, relative), canonical };
+        const target: ReadTarget = { kind: "ok", root, relative, canonical };
         return fromAnalysis === undefined ? target : { ...target, fromAnalysis };
     }
 
     /** Decide some paths with one view for each page of the analyses that they name. */
     async function decideAll(session: AgentSession, paths: readonly string[]): Promise<Result<readonly ReadDecision[], FsError>> {
-        const frame = frameOf(session);
+        const viewOf = viewsOf(session);
         const ownId = ownIdOf(session);
         // One view for each page of the analyses that the paths name, thus no hit costs a call of its own. The port
         // takes at most MAX_ASKED_ANALYSES ids in one ask.
         const ask = [
             ...new Set(
                 paths.flatMap((path) => {
-                    const parsed = parse(path);
+                    const parsed = parseReadPath(path);
                     return parsed.kind === "tree" && parsed.id !== ownId ? [parsed.id] : [];
                 }),
             ),
@@ -426,103 +386,349 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         const firstPage = ask.length === 0 ? undefined : ask.slice(0, MAX_ASKED_ANALYSES);
         const decisions: ReadDecision[] = [];
         for (const path of paths) {
-            const parsed = parse(path);
+            const parsed = parseReadPath(path);
             const page = parsed.kind === "tree" ? pageOf.get(parsed.id) : undefined;
-            const decided = await decide(session, frame, path, {}, page ?? firstPage);
+            const decided = await decide(session, viewOf, path, {}, page ?? firstPage);
             if (decided.isErr()) return err(decided.error);
             decisions.push(decided.value);
         }
         return ok(decisions);
     }
 
-    /** Open a decided path below its root, the same for one open and for each open of a batch. */
-    function openDecided<T>(
-        session: AgentSession,
-        path: string,
-        decided: ReadDecision,
-        kind: ConfinedKind,
-        use: (opened: OpenedTarget) => Promise<T>,
-    ): ResultAsync<ReadOutcome<T>, FsError> {
-        if (decided.kind === "out_of_scope") return okAsync(OUT_OF_SCOPE);
-        if (decided.kind === "project_root") return okAsync({ kind: "not_found" });
-        return openBelow(decided.hostRoot, decided.relative, kind, (opened) => use({ ...opened, target: decided })).map((outcome): ReadOutcome<T> => {
-            if (outcome.kind === "ok") return { kind: "ok", target: decided, value: outcome.value };
-            if (outcome.kind === "out_of_scope") return refuse(session, path, decided.canonical, "confinement");
-            return { kind: "not_found", target: decided };
-        });
-    }
-
     function decideOne(session: AgentSession, path: string, options: ReadOptions = {}): ResultAsync<ReadDecision, FsError> {
-        return new ResultAsync(decide(session, frameOf(session), path, options));
+        return new ResultAsync(decide(session, viewsOf(session), path, options));
     }
 
-    /** The entries of `/project`: the index roots of the view whose staged files exist. */
-    function projectEntries(session: AgentSession): ResultAsync<ListOutcome, FsError> {
-        return new ResultAsync(
-            (async (): Promise<Result<ListOutcome, FsError>> => {
-                const view = await frameOf(session).viewOf();
-                if (view.isErr()) return err(view.error);
-                const entries: ListedEntry[] = [];
-                for (const indexRoot of view.value.project.indexRoots) {
-                    const files = await openBelow(indexRoot.root.hostPath, INDEX_ROOT_FILES_DIR, "directory", () => Promise.resolve(true));
-                    if (files.isErr()) return err(files.error);
-                    if (files.value.kind === "ok") entries.push({ name: indexRoot.indexRootId, type: "directory" });
-                }
-                return ok({ kind: "ok", entries });
-            })(),
+    /** The target of an entry below a decided folder, or `undefined` for a record of the harness. */
+    function entryTarget(folder: ReadTarget, relative: string): ReadTarget | undefined {
+        if (isPrivate(relative)) return undefined;
+        const root = folder.relative === "" ? folder.canonical : folder.canonical.slice(0, -(folder.relative.length + 1));
+        return { ...folder, relative, canonical: `${root}/${relative}` };
+    }
+
+    function fileOf(folder: ReadTarget, { path, size, version, modifiedAt }: ListedFile): ReadableFile | undefined {
+        const target = entryTarget(folder, path);
+        return target === undefined ? undefined : { target, size, version, modifiedAt, [DECIDED]: true };
+    }
+
+    /**
+     * One page of a folder. Each path of a page becomes readable, thus a page that names something outside the folder,
+     * and a cursor that does not move, are failures of the host.
+     */
+    async function pageOf(session: AgentSession, query: FolderQuery): Promise<Result<FolderPage | Refused, FsError>> {
+        const failed = (cause: Error): Result<never, FsError> => err({ type: "read_failed", op: "hostFiles.list", path: query.path, cause });
+        const fault = queryFault(query);
+        if (fault !== undefined) return failed(fault);
+        const listed = await host.list(session, query);
+        if (listed.isErr() || listed.value.kind === "refused") return listed;
+        const { files, folders, nextCursor } = listed.value;
+        const prefix = query.path === "" ? "" : `${query.path}/`;
+        const isEntry = (path: string): boolean =>
+            path.startsWith(prefix) && path !== prefix && path !== "" && !path.startsWith("/") && !path.includes("\0") && below(path) === path;
+        if (!files.every(({ path }) => isEntry(path)) || !folders.every(isEntry)) return failed(new Error("a page names a path that is not below its folder"));
+        if (files.length + folders.length > query.pageSize) return failed(new Error(`a page holds more than ${query.pageSize} entries`));
+        if (nextCursor !== null && nextCursor === query.cursor) return failed(new Error("the cursor of a page did not move"));
+        return listed;
+    }
+
+    /**
+     * The state of some decided paths, each from the listing of its folder. One folder costs one listing, and the listing
+     * ends when each path of the folder has its answer.
+     */
+    async function findDecided(session: AgentSession, paths: readonly string[], decisions: readonly ReadDecision[]): Promise<Result<FindOutcome[], FsError>> {
+        const outcomes: FindOutcome[] = decisions.map((decided) =>
+            decided.kind === "ok"
+                ? decided.relative === ""
+                    ? { kind: "directory", target: decided }
+                    : { kind: "not_found" }
+                : decided.kind === "project_root"
+                  ? { kind: "directory" }
+                  : OUT_OF_SCOPE,
         );
+        const folders = new Map<string, { readonly folder: ReadTarget; readonly wanted: Map<string, number[]> }>();
+        for (const [index, decided] of decisions.entries()) {
+            if (decided.kind !== "ok" || decided.relative === "") continue;
+            const { folder } = splitPath(decided.relative);
+            const canonical = splitPath(decided.canonical).folder;
+            const held = folders.get(canonical) ?? { folder: { ...decided, relative: folder, canonical }, wanted: new Map<string, number[]>() };
+            held.wanted.set(decided.relative, [...(held.wanted.get(decided.relative) ?? []), index]);
+            folders.set(canonical, held);
+        }
+        const findIn = async (folder: ReadTarget, wanted: Map<string, number[]>): Promise<Result<void, FsError>> => {
+            let cursor: string | null = null;
+            do {
+                const listed: Result<FolderPage | Refused, FsError> = await pageOf(session, {
+                    root: folder.root,
+                    path: folder.relative,
+                    recursive: false,
+                    cursor,
+                    pageSize: MAX_LIST_PAGE,
+                });
+                if (listed.isErr()) return err(listed.error);
+                const page = listed.value;
+                if (page.kind === "refused") {
+                    for (const index of [...wanted.values()].flat())
+                        outcomes[index] = refuse(session, presentAt(paths, index, "a path of the call"), folder.canonical, "host");
+                    return ok(undefined);
+                }
+                for (const listedFile of page.files) {
+                    const file = fileOf(folder, listedFile);
+                    if (file === undefined) continue;
+                    for (const index of wanted.get(listedFile.path) ?? []) outcomes[index] = { kind: "file", file };
+                    wanted.delete(listedFile.path);
+                }
+                for (const path of page.folders) {
+                    const target = entryTarget(folder, path);
+                    for (const index of wanted.get(path) ?? []) if (target !== undefined) outcomes[index] = { kind: "directory", target };
+                    wanted.delete(path);
+                }
+                cursor = page.nextCursor;
+            } while (cursor !== null && wanted.size > 0);
+            return ok(undefined);
+        };
+        const found = await allWithConcurrency(
+            [...folders.values()].map(
+                ({ folder, wanted }) =>
+                    () =>
+                        findIn(folder, wanted),
+            ),
+            LIST_WIDTH,
+        );
+        for (const result of found) if (result.isErr()) return err(result.error);
+        return ok(outcomes);
+    }
+
+    function findEach(session: AgentSession, paths: readonly string[]): ResultAsync<readonly FindOutcome[], FsError> {
+        return new ResultAsync(decideAll(session, paths)).andThen((decisions) => new ResultAsync(findDecided(session, paths, decisions)));
+    }
+
+    function findOne(session: AgentSession, path: string, options: ReadOptions = {}): ResultAsync<FindOutcome, FsError> {
+        return decideOne(session, path, options)
+            .andThen((decided) => new ResultAsync(findDecided(session, [path], [decided])))
+            .map((outcomes) => presentAt(outcomes, 0, "the outcome of the path"));
+    }
+
+    /** Read ranges of files of one root in one call of the port, and check that each answer holds the asked bytes. */
+    async function readBatch(session: AgentSession, root: ReadRoot, ranges: readonly FileRange[]): Promise<Result<readonly RangeOutcome[], FsError>> {
+        const fault = rangesFault(ranges);
+        if (fault !== undefined) return err({ type: "read_failed", op: "hostFiles.read", cause: fault });
+        const read = await host.read(session, root, ranges);
+        if (read.isErr()) return read;
+        const outcomes = read.value;
+        if (outcomes.length !== ranges.length)
+            return err({ type: "read_failed", op: "hostFiles.read", cause: new Error(`${outcomes.length} answers for ${ranges.length} ranges`) });
+        return ok(
+            outcomes.map((outcome, index): RangeOutcome => {
+                const { file, length } = presentAt(ranges, index, "a range of the batch");
+                if (outcome.kind !== "ok" || outcome.bytes.length === length) return outcome;
+                const cause = new Error(`${outcome.bytes.length} bytes for a range of ${length}`);
+                return { kind: "failed", error: { type: "read_failed", op: "hostFiles.read", path: file.path, cause } };
+            }),
+        );
+    }
+
+    function openFile(session: AgentSession, file: ReadableFile): OpenFile {
+        const { target, size, version } = file;
+        return {
+            file,
+            bytes: async (start, length) => {
+                const end = Math.min(size, start + Math.max(0, length));
+                const parts: Uint8Array[] = [];
+                for (let at = start; at < end; at += WINDOW_BYTES) {
+                    const range = { file: { path: target.relative, size, version }, start: at, length: Math.min(WINDOW_BYTES, end - at) };
+                    const read = await readBatch(session, target.root, [range]);
+                    if (read.isErr()) throw new NotThisVersion({ kind: "failed", error: read.error });
+                    const outcome = presentAt(read.value, 0, "the answer of the range");
+                    if (outcome.kind !== "ok") throw new NotThisVersion(outcome);
+                    parts.push(outcome.bytes);
+                }
+                const [only] = parts;
+                return parts.length === 1 && only !== undefined ? bufferOf(only) : Buffer.concat(parts);
+            },
+        };
+    }
+
+    async function useOnce<T>(session: AgentSession, file: ReadableFile, use: (file: OpenFile) => Promise<T>): Promise<Result<ReadOutcome<T>, FsError>> {
+        try {
+            return ok({ kind: "ok", file, value: await use(openFile(session, file)) });
+        } catch (cause) {
+            if (!(cause instanceof NotThisVersion)) return err({ type: "read_failed", op: "readAccess.use", path: file.target.canonical, cause });
+            const { outcome } = cause;
+            switch (outcome.kind) {
+                case "changed":
+                    return ok(CHANGED);
+                case "absent":
+                    return ok({ kind: "not_found" });
+                case "refused":
+                    return ok(refuse(session, file.target.canonical, file.target.canonical, "host"));
+                case "failed":
+                    return err(outcome.error);
+                default: {
+                    const unhandled: never = outcome;
+                    throw new Error(`unhandled outcome: ${JSON.stringify(unhandled)}`, { cause });
+                }
+            }
+        }
+    }
+
+    async function openFound<T>(session: AgentSession, found: FindOutcome, use: (file: OpenFile) => Promise<T>): Promise<Result<ReadOutcome<T>, FsError>> {
+        if (found.kind === "out_of_scope") return ok(found);
+        if (found.kind !== "file") return ok({ kind: "not_found" });
+        const first = await useOnce(session, found.file, use);
+        if (first.isErr() || first.value.kind !== "changed") return first;
+        const again = await findOne(session, found.file.target.canonical);
+        if (again.isErr()) return err(again.error);
+        return again.value.kind === "file" ? useOnce(session, again.value.file, use) : openFound(session, again.value, use);
+    }
+
+    async function firstBytes<T>(
+        session: AgentSession,
+        files: readonly (string | ReadableFile)[],
+        length: number,
+        use: (bytes: Buffer, file: ReadableFile, index: number) => T | Promise<T>,
+    ): Promise<readonly BatchOutcome<T>[]> {
+        if (!Number.isSafeInteger(length) || length < 1) {
+            const error: FsError = { type: "read_failed", op: "hostFiles.read", cause: new Error(`a range of ${length} bytes`) };
+            return files.map(() => ({ kind: "failed", error }));
+        }
+        type Entry = { readonly index: number; readonly file: ReadableFile };
+        const outcomes: BatchOutcome<T>[] = files.map(() => ({ kind: "not_found" }));
+
+        const findEntries = async (named: readonly { readonly index: number; readonly path: string }[]): Promise<Entry[]> => {
+            if (named.length === 0) return [];
+            const found = await findEach(
+                session,
+                named.map(({ path }) => path),
+            );
+            return named.flatMap(({ index }, at): Entry[] => {
+                if (found.isErr()) {
+                    outcomes[index] = { kind: "failed", error: found.error };
+                    return [];
+                }
+                const outcome = presentAt(found.value, at, "the state of a path");
+                if (outcome.kind === "file") return [{ index, file: outcome.file }];
+                outcomes[index] = outcome.kind === "out_of_scope" ? outcome : { kind: "not_found" };
+                return [];
+            });
+        };
+
+        /** Read each entry one time, and give back the entries whose file is not at its version any more. */
+        const readEntries = async (entries: readonly Entry[]): Promise<Entry[]> => {
+            const changed: Entry[] = [];
+            const settle = async (entry: Entry, outcome: RangeOutcome): Promise<void> => {
+                const { index, file } = entry;
+                switch (outcome.kind) {
+                    case "ok":
+                        outcomes[index] = { kind: "ok", file, value: await use(bufferOf(outcome.bytes), file, index) };
+                        return;
+                    case "changed":
+                        changed.push(entry);
+                        return;
+                    case "absent":
+                        outcomes[index] = { kind: "not_found" };
+                        return;
+                    case "refused":
+                        outcomes[index] = refuse(session, file.target.canonical, file.target.canonical, "host");
+                        return;
+                    case "failed":
+                        outcomes[index] = outcome;
+                        return;
+                    default: {
+                        const unhandled: never = outcome;
+                        throw new Error(`unhandled outcome: ${JSON.stringify(unhandled)}`);
+                    }
+                }
+            };
+            const byRoot = new Map<string, { readonly root: ReadRoot; readonly held: Entry[] }>();
+            for (const entry of entries) {
+                const { target, size } = entry.file;
+                if (size === 0) {
+                    await settle(entry, { kind: "ok", bytes: Buffer.alloc(0) });
+                    continue;
+                }
+                const key = JSON.stringify(target.root);
+                const group = byRoot.get(key) ?? { root: target.root, held: [] };
+                group.held.push(entry);
+                byRoot.set(key, group);
+            }
+            for (const { root, held } of byRoot.values()) {
+                const ranges = held.map(({ file: { target, size, version } }) => ({
+                    file: { path: target.relative, size, version },
+                    start: 0,
+                    length: Math.min(size, length),
+                }));
+                let at = 0;
+                for (const batch of batchesOf(ranges)) {
+                    const read = await readBatch(session, root, batch);
+                    for (const [position, entry] of held.slice(at, at + batch.length).entries()) {
+                        await settle(entry, read.isErr() ? { kind: "failed", error: read.error } : presentAt(read.value, position, "an answer of the batch"));
+                    }
+                    at += batch.length;
+                }
+            }
+            return changed;
+        };
+
+        const readable: Entry[] = [];
+        const named: { readonly index: number; readonly path: string }[] = [];
+        for (const [index, file] of files.entries()) {
+            if (typeof file === "string") named.push({ index, path: file });
+            else readable.push({ index, file });
+        }
+        const changed = await readEntries([...readable, ...(await findEntries(named))]);
+        const again = await findEntries(changed.map(({ index, file }) => ({ index, path: file.target.canonical })));
+        for (const { index } of await readEntries(again)) outcomes[index] = CHANGED;
+        return outcomes;
+    }
+
+    async function listDecided(session: AgentSession, path: string, folder: ReadTarget, options: ListOptions): Promise<Result<ListOutcome, FsError>> {
+        const { recursive = false, limit = MAX_LIST_PAGE } = options;
+        const nameOf = (relative: string): string => (folder.relative === "" ? relative : relative.slice(folder.relative.length + 1));
+        const entries: AccessEntry[] = [];
+        let cursor = options.cursor ?? null;
+        do {
+            const query = { root: folder.root, path: folder.relative, recursive, cursor, pageSize: Math.min(MAX_LIST_PAGE, limit - entries.length) };
+            const listed: Result<FolderPage | Refused, FsError> = await pageOf(session, query);
+            if (listed.isErr()) return err(listed.error);
+            const page = listed.value;
+            if (page.kind === "refused") return ok(refuse(session, path, folder.canonical, "host"));
+            for (const listedFile of page.files) {
+                const file = fileOf(folder, listedFile);
+                if (file !== undefined) entries.push({ type: "file", name: nameOf(listedFile.path), file });
+            }
+            for (const below of page.folders) if (!isPrivate(below)) entries.push({ type: "directory", name: nameOf(below) });
+            cursor = page.nextCursor;
+        } while (cursor !== null && entries.length < limit);
+        // A storage has no empty folder, thus a folder with no entry is not there. A root is always there.
+        if (entries.length === 0 && cursor === null && (options.cursor ?? null) === null && folder.relative !== "") return ok({ kind: "not_found" });
+        entries.sort((a, b) => (a.name < b.name ? -1 : 1));
+        return ok({ kind: "ok", target: folder, entries, nextCursor: cursor });
     }
 
     return {
         resolve: decideOne,
-
-        allows(session, paths) {
-            return new ResultAsync(decideAll(session, paths));
-        },
-
-        openEach<T>(session: AgentSession, paths: readonly string[], options: { readonly kind: ConfinedKind }, use: (opened: OpenedTarget) => Promise<T>) {
-            return new ResultAsync(decideAll(session, paths)).andThen((decisions) => {
-                const queue = new PQueue({ concurrency: OPEN_EACH_WIDTH });
-                const opens = decisions.map((decided, index) =>
-                    ResultAsync.fromSafePromise(
-                        queue.add(() => openDecided(session, presentAt(paths, index, "a path of the batch"), decided, options.kind, use)),
-                    ).andThen((outcome) => outcome),
-                );
-                return ResultAsync.combine(opens);
-            });
-        },
-
-        open<T>(session: AgentSession, path: string, options: ReadOptions & { readonly kind: ConfinedKind }, use: (opened: OpenedTarget) => Promise<T>) {
-            return decideOne(session, path, options).andThen((decided) => openDecided(session, path, decided, options.kind, use));
-        },
+        allows: (session, paths) => new ResultAsync(decideAll(session, paths)),
+        find: findOne,
+        findEach,
 
         list(session, path, options = {}) {
             return decideOne(session, path, options).andThen((decided): ResultAsync<ListOutcome, FsError> => {
                 if (decided.kind === "out_of_scope") return okAsync(OUT_OF_SCOPE);
-                if (decided.kind === "project_root") return projectEntries(session);
-                return listBelow(decided.hostRoot, decided.relative).map((outcome): ListOutcome => {
-                    if (outcome.kind === "out_of_scope") return refuse(session, path, decided.canonical, "confinement");
-                    if (outcome.kind === "not_found") return outcome;
-                    const entries = decided.relative === "" ? outcome.value.filter((entry) => entry.name !== HARNESS_PRIVATE_DIR) : outcome.value;
-                    return { kind: "ok", target: decided, entries };
-                });
+                if (decided.kind === "ok") return new ResultAsync(listDecided(session, path, decided, options));
+                return viewsOf(session)().map(({ project }) => ({
+                    kind: "ok",
+                    entries: project.indexRoots.map(({ indexRootId }) => ({ type: "directory", name: indexRootId })),
+                    nextCursor: null,
+                }));
             });
         },
 
-        stat(session, path, options = {}) {
-            return decideOne(session, path, options).andThen((decided): ResultAsync<StatOutcome, FsError> => {
-                if (decided.kind === "out_of_scope") return okAsync(OUT_OF_SCOPE);
-                if (decided.kind === "project_root") {
-                    return projectEntries(session).map((listed): StatOutcome => (listed.kind === "ok" ? { kind: "ok", type: "directory", size: 0 } : listed));
-                }
-                return openBelow(decided.hostRoot, decided.relative, "any", ({ stats }) => Promise.resolve(stats)).map((outcome): StatOutcome => {
-                    if (outcome.kind === "out_of_scope") return refuse(session, path, decided.canonical, "confinement");
-                    if (outcome.kind === "not_found") return outcome;
-                    return { kind: "ok", target: decided, type: outcome.value.isDirectory() ? "directory" : "file", size: outcome.value.size };
-                });
-            });
+        open<T>(session: AgentSession, path: string | ReadableFile, options: ReadOptions, use: (file: OpenFile) => Promise<T>) {
+            const found: ResultAsync<FindOutcome, FsError> = typeof path === "string" ? findOne(session, path, options) : okAsync({ kind: "file", file: path });
+            return found.andThen((outcome) => new ResultAsync(openFound(session, outcome, use)));
         },
 
+        firstBytes,
         view: (session) => resolveProjectViewOf(deps.resolveProjectView, session, undefined, logger),
     };
 }

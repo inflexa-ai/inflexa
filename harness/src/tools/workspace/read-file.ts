@@ -34,6 +34,8 @@ type ReadFileOutput =
       }
     | { status: "not_found"; path: string }
     | { status: "out_of_scope"; path: string }
+    /** Something writes the file now. */
+    | { status: "changed"; path: string; next: string }
     // `totalSize` rides only on an oversize binary read, where the real file size
     // is a signal the agent can act on (e.g. reach for `execute_command` instead);
     // a fully-read binary omits it, exactly as the text `ok` variant carries no size.
@@ -110,7 +112,7 @@ export function createReadFileTool(
             "the end for tailLines), `totalSize`, and `returnedBytes`. This tool is for " +
             "text; a binary file (one holding NUL bytes, e.g. a .gz or image) comes " +
             "back as a `binary` data variant rather than decoded garbage. Missing " +
-            "paths and paths outside the analysis tree return a data variant — not an error." +
+            "paths and paths outside the analysis tree return a data variant — not an error. " +
             "A relative path resolves against your working directory; a file that you did not make in this step has an absolute '/<analysisId>/...' path.",
         inputSchema: ReadFileInputSchema,
         view: {
@@ -175,6 +177,8 @@ export function createReadFileTool(
                     );
                 case "not_found":
                     return ok({ status: "not_found" as const, path });
+                case "changed":
+                    return ok({ status: "changed" as const, path, next: "The file changes while it is read. Read it again when its writer ended." });
                 case "out_of_scope":
                     return ok({ status: "out_of_scope" as const, path });
             }

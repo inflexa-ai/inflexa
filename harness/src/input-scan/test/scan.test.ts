@@ -1,12 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { ResultAsync, ok } from "neverthrow";
 
 import type { AgentSession } from "../../auth/types.js";
-import type { FsError } from "../../lib/fs-result.js";
-import type { ListResult, ReadBytesResult, StatResult, ReadFileResult, WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { MAX_SCANNED_FILES, renderInputScanManifest, scanInputTree } from "../scan.js";
 import { presentFind } from "../../lib/present.js";
-import { ownTarget, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
+import { memoryWorkspace } from "../../workspace/__fixtures__/read-access.js";
 
 const SESSION: AgentSession = {
     identity: { user: "scan-test", org: "org-1" },
@@ -15,43 +12,17 @@ const SESSION: AgentSession = {
     auth: {},
 };
 
-function okAsync<T>(value: T): ResultAsync<T, FsError> {
-    return new ResultAsync(Promise.resolve(ok(value)));
-}
+const GZIP = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0, 0, 0, 0]);
 
-/** A tree of `path -> bytes`, listed lazily so a large fixture costs nothing to build. */
-function fakeFs(paths: readonly string[], bytesFor: (path: string) => Buffer = () => Buffer.alloc(0)): WorkspaceFilesystem {
-    const set = new Set(paths);
-    return {
-        readAccess: refusingReadAccess,
-        readFile: () => okAsync<ReadFileResult>({ kind: "not_found" }),
-        readBytes: ({ path }) =>
-            okAsync<ReadBytesResult>(set.has(path) ? { kind: "ok", bytes: bytesFor(path), target: ownTarget(path) } : { kind: "not_found" }),
-        stat: () => okAsync<StatResult>({ kind: "not_found" }),
-        list: ({ path }) => {
-            const prefix = path === "" ? "" : `${path}/`;
-            const names = new Map<string, "file" | "directory">();
-            for (const candidate of set) {
-                if (!candidate.startsWith(prefix)) continue;
-                const rest = candidate.slice(prefix.length);
-                if (rest === "") continue;
-                const slash = rest.indexOf("/");
-                if (slash < 0) names.set(rest, "file");
-                else names.set(rest.slice(0, slash), "directory");
-            }
-            if (names.size === 0) return okAsync<ListResult>({ kind: "not_found" });
-            return okAsync<ListResult>({
-                kind: "ok",
-                entries: [...names].map(([name, type]) => (type === "file" ? { name, type, size: 100 } : { name, type })),
-            });
-        },
-    };
+/** A workspace that holds each path, with the bytes that `bytesOf` gives. */
+function workspaceOf(paths: readonly string[], bytesOf: (path: string) => string | Uint8Array = () => "text") {
+    return memoryWorkspace(Object.fromEntries(paths.map((path) => [path, bytesOf(path)])));
 }
 
 describe("scanInputTree", () => {
     it("walks nested directories in one pass", async () => {
         const paths = ["data/inputs/vcf/S001.vcf.gz", "data/inputs/vcf/S002.vcf.gz", "data/inputs/meta/samplesheet.csv", "data/inputs/docs/paper.pdf"];
-        const scan = await scanInputTree({ session: SESSION, fs: fakeFs(paths), root: "data/inputs" });
+        const scan = await scanInputTree({ session: SESSION, fs: workspaceOf(paths).fs, root: "data/inputs" });
 
         expect(scan.files.map((f) => f.path).sort()).toEqual([...paths].sort());
         expect(scan.manifest.fileCount).toBe(4);
@@ -59,14 +30,9 @@ describe("scanInputTree", () => {
         expect(Object.hasOwn(scan.manifest, "scanLimit")).toBe(false);
     });
 
-    it("detects format from bytes during the walk", async () => {
-        const bytes = (path: string) =>
-            path.endsWith(".csv") ? Buffer.from("id,value\n1,2\n") : Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0, 0, 0, 0]);
-        const scan = await scanInputTree({
-            session: SESSION,
-            fs: fakeFs(["data/inputs/a.vcf.gz", "data/inputs/b.csv"], bytes),
-            root: "data/inputs",
-        });
+    it("takes the format of a set and of a file in no set from the first bytes", async () => {
+        const { fs } = workspaceOf(["data/inputs/a.vcf.gz", "data/inputs/b.csv"], (path) => (path.endsWith(".csv") ? "id,value\n1,2\n" : GZIP));
+        const scan = await scanInputTree({ session: SESSION, fs, root: "data/inputs" });
 
         const vcf = presentFind(scan.files, (f) => f.path.endsWith(".vcf.gz"));
         expect(vcf.format).toBe("vcf");
@@ -74,9 +40,42 @@ describe("scanInputTree", () => {
         expect(presentFind(scan.files, (f) => f.path.endsWith(".csv")).format).toBe("csv");
     });
 
+    it("reads the first bytes of one file of a set, and gives its format and wrapper to each file of the set", async () => {
+        const bgzip = Buffer.from([0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0, 6, 0, 0x42, 0x43]);
+        const set = Array.from({ length: 3000 }, (_, i) => `data/inputs/vcf/PATIENT_${String(i + 1).padStart(4, "0")}.vcf.gz`);
+        const { fs, calls } = workspaceOf([...set, "data/inputs/samples.csv"], (path) => (path.endsWith(".csv") ? "id\n1\n" : bgzip));
+        const scan = await scanInputTree({ session: SESSION, fs, root: "data/inputs" });
+
+        expect(calls.ranges.length).toBeLessThanOrEqual(2);
+        expect(calls.ranges.every(({ length }) => length <= 512)).toBe(true);
+        expect(calls.lists).toHaveLength(4);
+        const inSet = scan.files.filter((f) => f.path.includes("/vcf/"));
+        expect(inSet).toHaveLength(3000);
+        expect(new Set(inSet.map((f) => [f.format, f.wrapper].join(" ")))).toEqual(new Set(["vcf bgzip"]));
+    });
+
+    it("finds what files with no extension are from one file of their set", async () => {
+        const { fs, calls } = workspaceOf(
+            Array.from({ length: 200 }, (_, i) => `data/inputs/part_${String(i).padStart(3, "0")}`),
+            () => GZIP,
+        );
+        const scan = await scanInputTree({ session: SESSION, fs, root: "data/inputs" });
+
+        expect(calls.ranges).toHaveLength(1);
+        expect(scan.files.every((f) => f.wrapper === "gzip")).toBe(true);
+    });
+
+    it("reads one file for each format of a set, thus a compressed member does not give its wrapper to a plain one", async () => {
+        const paths = Array.from({ length: 40 }, (_, i) => `data/inputs/s_${String(i).padStart(3, "0")}.csv${i % 2 === 0 ? ".gz" : ""}`);
+        const { fs } = workspaceOf(paths, (path) => (path.endsWith(".gz") ? GZIP : "id\n1\n"));
+        const scan = await scanInputTree({ session: SESSION, fs, root: "data/inputs" });
+
+        expect(scan.files.filter((f) => f.wrapper === "gzip").map((f) => f.path)).toEqual(paths.filter((path) => path.endsWith(".gz")));
+    });
+
     it("stops at its ceiling and says so, rather than sampling silently", async () => {
         const paths = Array.from({ length: 50 }, (_, i) => `data/inputs/run_${i}.csv`);
-        const scan = await scanInputTree({ session: SESSION, fs: fakeFs(paths), root: "data/inputs", limit: 20 });
+        const scan = await scanInputTree({ session: SESSION, fs: workspaceOf(paths).fs, root: "data/inputs", limit: 20 });
 
         expect(scan.files).toHaveLength(20);
         expect(scan.manifest.truncated).toBe(true);
@@ -90,7 +89,7 @@ describe("scanInputTree", () => {
 
     it("renders a bounded briefing for a large tree", async () => {
         const paths = Array.from({ length: 3200 }, (_, i) => `data/inputs/vcf/PATIENT_${String(i + 1).padStart(4, "0")}.vcf.gz`);
-        const scan = await scanInputTree({ session: SESSION, fs: fakeFs(paths), root: "data/inputs" });
+        const scan = await scanInputTree({ session: SESSION, fs: workspaceOf(paths).fs, root: "data/inputs" });
         const rendered = renderInputScanManifest(scan.manifest);
 
         expect(scan.manifest.fileCount).toBe(3200);

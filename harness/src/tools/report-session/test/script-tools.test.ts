@@ -20,6 +20,7 @@ import type { ReportSessionStateGateway, SessionStateLoad } from "../../report-a
 import { createRunScriptTool, type RunScriptOutput } from "../../script/run-script.js";
 import { createReportScriptTools } from "../script-tools.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
+import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 
 const ANALYSIS = "analysis-001";
 const THREAD = "thread-r1";
@@ -56,7 +57,7 @@ function tools(syncSessionFile?: SyncSessionFile): Tool[] {
     const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
     return createReportScriptTools({
         gateway: gateway(),
-        workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }),
+        workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot })),
         resolveWorkspaceRoot,
         derivations: {
             appendDerivation(_threadId: string, record: DerivationRecord): ResultAsync<AppendDerivationOutcome, DbError> {

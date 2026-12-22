@@ -23,7 +23,7 @@ import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../works
 import { generateStepSummary, type GenerateStepSummaryOptions } from "../step-summary.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
-import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
+import { refusingReadAccess, diskReads } from "../../workspace/__fixtures__/read-access.js";
 
 /** The text of the last message of a request, which is the summary request of the harness. */
 function lastTextOf(call: LanguageModelV4CallOptions): string {
@@ -44,9 +44,6 @@ function readFileCall(id: string, path: string): ScriptedReply {
 const NOOP_FS: WorkspaceFilesystem = {
     readAccess: refusingReadAccess,
     readFile() {
-        return okAsync({ kind: "not_found" });
-    },
-    readBytes() {
         return okAsync({ kind: "not_found" });
     },
     list() {
@@ -76,6 +73,9 @@ const METADATA_MESSAGES: ModelMessage[] = [
     },
     { role: "assistant", content: [{ type: "text", text: "Described." }] },
 ];
+
+/** The canonical path of the step folder that the tests with a disk make. */
+const STEP_FOLDER = "/analysis-001/runs/run-1/step-1";
 
 const ARTIFACT_PATHS = ["output/de-results.csv", "figures/volcano.png", "scripts/de.py"];
 
@@ -167,14 +167,16 @@ describe("generateStepSummary", () => {
         const outDir = join(stepDir, "output");
         await mkdir(outDir, { recursive: true });
         await writeFile(join(outDir, "de-results.csv"), "gene,log2fc,padj\nTP53,2.3,0.001\nMYC,-1.8,0.004\n");
-        const fs = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
-        });
+        const fs = createWorkspaceFilesystem(
+            diskReads({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
+            }),
+        );
 
         const { provider, calls } = scriptedModel([readFileCall("t1", "output/de-results.csv"), textMessage("# DE\n\n- 2 significant genes: TP53, MYC")]);
 
-        const out = await generateStepSummary(options(provider, { agent: stepAgent(fs, stepDir), artifactPaths: ["output/de-results.csv"] }));
+        const out = await generateStepSummary(options(provider, { agent: stepAgent(fs, STEP_FOLDER), artifactPaths: ["output/de-results.csv"] }));
 
         expect(out?.markdown).toContain("TP53");
         // The second request must have seen the actual file contents in the
@@ -189,10 +191,12 @@ describe("generateStepSummary", () => {
         const stepDir = join(base, "analysis-001", "runs", "run-1", "step-1");
         await mkdir(join(stepDir, "output"), { recursive: true });
         await writeFile(join(stepDir, "output", "de-results.csv"), "gene,padj\nTP53,0.001\n");
-        const fs = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
-        });
+        const fs = createWorkspaceFilesystem(
+            diskReads({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
+            }),
+        );
         const target = join(stepDir, "output", "notes.md");
         const writeProbe = defineTool({
             id: "write_file",
@@ -210,7 +214,7 @@ describe("generateStepSummary", () => {
             textMessage("# DE\n\n- TP53"),
         ]);
 
-        const out = await generateStepSummary(options(provider, { agent: stepAgent(fs, stepDir, [writeProbe]) }));
+        const out = await generateStepSummary(options(provider, { agent: stepAgent(fs, STEP_FOLDER, [writeProbe]) }));
 
         expect(out?.markdown).toContain("TP53");
         const [read, write] = toolResults(presentAt(calls, 1));
@@ -231,10 +235,12 @@ describe("generateStepSummary", () => {
         const stepDir = join(base, "analysis-001", "runs", "run-1", "step-1");
         await mkdir(join(stepDir, "output"), { recursive: true });
         await writeFile(join(stepDir, "output", "long.txt"), "x".repeat(90_000));
-        const fs = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
-        });
+        const fs = createWorkspaceFilesystem(
+            diskReads({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
+            }),
+        );
         const kept: KeptToolOutput[] = [];
         const store: ToolOutputStore = {
             put: (output) => {
@@ -257,7 +263,11 @@ describe("generateStepSummary", () => {
         ]);
 
         const out = await generateStepSummary(
-            options(provider, { agent: stepAgent(fs, stepDir, [createReadToolOutputTool(store)]), artifactPaths: ["output/long.txt"], toolOutputStore: store }),
+            options(provider, {
+                agent: stepAgent(fs, STEP_FOLDER, [createReadToolOutputTool(store)]),
+                artifactPaths: ["output/long.txt"],
+                toolOutputStore: store,
+            }),
         );
 
         expect(out?.markdown).toContain("all read");

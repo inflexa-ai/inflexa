@@ -27,7 +27,7 @@
  * has the type that the caller asks for.
  */
 
-import { constants as fsConstants, type Dirent, type Stats } from "node:fs";
+import { constants as fsConstants, type BigIntStats, type Dirent, type Stats } from "node:fs";
 import { lstat, open, readdir, readlink, realpath, type FileHandle } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { win32 as winPath } from "node:path";
@@ -35,6 +35,7 @@ import { win32 as winPath } from "node:path";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 
 import { errnoOf, isAbsent, type FsError } from "../lib/fs-result.js";
+import { isPrivate } from "./paths.js";
 
 /** Darwin's `O_NOFOLLOW_ANY`. Node passes an unknown flag to `open(2)` as it is. */
 const O_NOFOLLOW_ANY = 0x20000000;
@@ -59,7 +60,24 @@ export type OpenedBelow = { readonly handle: FileHandle; readonly realPath: stri
 
 export type ConfinedOutcome<T> = { readonly kind: "ok"; readonly value: T } | { readonly kind: "out_of_scope" } | { readonly kind: "not_found" };
 
-export type ListedEntry = { readonly name: string; readonly type: "file" | "directory"; readonly size?: number };
+/** An entry of a directory. A symlink is a file with its own size, and a pipe, a socket, or a device is no entry. */
+export type ListedEntry =
+    | { readonly name: string; readonly type: "directory" }
+    | { readonly name: string; readonly type: "file"; readonly size: number; readonly version: string; readonly modifiedAt: string };
+
+/** The part of a directory that a listing asks for: at most `limit` entries, from the name `from` on. */
+export type ListPart = { readonly from: string; readonly limit: number };
+
+/** Entries in the order of the code units of their names. `next` is the name that the next part starts from, `null` at the end. */
+export type ListedPart = { readonly entries: readonly ListedEntry[]; readonly next: string | null };
+
+/**
+ * The version of a file on a disk. The status time catches a write that sets the change time back, and the inode catches
+ * a replace inside one tick of the clock of the file system.
+ */
+export function diskVersionOf(stats: Pick<BigIntStats, "ino" | "size" | "mtimeNs" | "ctimeNs">): string {
+    return `${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
+}
 
 const OUT_OF_SCOPE = { kind: "out_of_scope" } as const;
 const NOT_FOUND = { kind: "not_found" } as const;
@@ -85,6 +103,12 @@ function withinFolded(realRoot: string, realPath: string): boolean {
     return within(realRoot.toLowerCase(), realPath.toLowerCase());
 }
 
+/** Whether a link led a path that names no record of the harness into the records. The names below the root decide it, not the target. */
+function leadsToPrivate(realRoot: string, realPath: string, relative: string): boolean {
+    const below = realPath.slice(realRoot.endsWith(sep) ? realRoot.length : realRoot.length + 1);
+    return !isPrivate(relative) && isPrivate(below.split(sep).join("/"));
+}
+
 function typeFits(stats: Stats, kind: ConfinedKind): boolean {
     if (kind === "file") return stats.isFile();
     if (kind === "directory") return stats.isDirectory();
@@ -96,12 +120,14 @@ function typeFits(stats: Stats, kind: ConfinedKind): boolean {
  * the type after the open on each rule.
  */
 function openFlags(rule: ConfinementRule, access: Access): number {
-    const base = fsConstants.O_NONBLOCK | (access === "read" ? fsConstants.O_RDONLY : fsConstants.O_WRONLY | fsConstants.O_CREAT);
+    const base = fsConstants.O_NONBLOCK | (access === "write" ? fsConstants.O_WRONLY | fsConstants.O_CREAT : fsConstants.O_RDONLY);
     if (rule === "darwin") return base | O_NOFOLLOW_ANY;
-    return rule === "win32" ? base : base | fsConstants.O_NOFOLLOW;
+    // The parent folder of a readable path can be a link inside the root. Linux proves the folder that a listing opened.
+    const follows = rule === "win32" || (rule === "linux" && access === "list");
+    return follows ? base : base | fsConstants.O_NOFOLLOW;
 }
 
-type Access = "read" | "write";
+type Access = "read" | "list" | "write";
 
 type Opened = { readonly kind: "ok"; readonly handle: FileHandle; readonly realPath: string } | typeof OUT_OF_SCOPE | typeof NOT_FOUND;
 
@@ -124,7 +150,8 @@ async function openConfined(
     // Linux proves a descriptor after the open, and the open of a write can make the file. Thus a write checks the path too.
     if (rule === "realpath" || rule === "win32" || (rule === "linux" && access === "write")) {
         try {
-            if (!within(realRoot, await realPathOf(target, access))) return ok(OUT_OF_SCOPE);
+            const real = await realPathOf(target, access);
+            if (!within(realRoot, real) || leadsToPrivate(realRoot, real, relative)) return ok(OUT_OF_SCOPE);
         } catch (cause) {
             return isAbsent(cause) ? ok(NOT_FOUND) : err(readFailed("confined.realPath", target, cause));
         }
@@ -145,7 +172,7 @@ async function openConfined(
             await handle.close();
             return err(readFailed("confined.descriptorPath", target, cause));
         }
-        if (finalPath !== undefined && !withinFolded(realRoot, finalPath)) {
+        if (finalPath !== undefined && (!withinFolded(realRoot, finalPath) || leadsToPrivate(realRoot, finalPath, relative))) {
             await handle.close();
             return ok(OUT_OF_SCOPE);
         }
@@ -159,7 +186,7 @@ async function openConfined(
         await handle.close();
         return err(readFailed("confined.descriptorPath", target, cause));
     }
-    if (!within(realRoot, realPath)) {
+    if (!within(realRoot, realPath) || leadsToPrivate(realRoot, realPath, relative)) {
         await handle.close();
         return ok(OUT_OF_SCOPE);
     }
@@ -202,7 +229,7 @@ async function realPathOf(target: string, access: Access): Promise<string> {
     try {
         return await realpath(target);
     } catch (cause) {
-        if (access === "read" || !isAbsent(cause)) throw cause;
+        if (access !== "write" || !isAbsent(cause)) throw cause;
         return realpath(dirname(target));
     }
 }
@@ -235,32 +262,40 @@ export function writeBelow(
     );
 }
 
-/** The entries in the order of the code units of their names, because `readdir` gives the order of the disk. */
-async function entriesOf(directory: string, dirents: readonly Dirent[]): Promise<ListedEntry[]> {
-    const sorted = [...dirents].sort((a, b) => (a.name < b.name ? -1 : 1));
-    return Promise.all(
-        sorted.map(async (dirent): Promise<ListedEntry> => {
-            if (dirent.isDirectory()) return { name: dirent.name, type: "directory" };
+/** Only the entries of the part cost a stat. An entry that goes during the listing is absent from the part. */
+async function partOf(directory: string, dirents: readonly Dirent[], { from, limit }: ListPart): Promise<ListedPart> {
+    const names = dirents
+        .filter((dirent) => dirent.name >= from && (dirent.isFile() || dirent.isDirectory() || dirent.isSymbolicLink()))
+        .map((dirent) => dirent.name)
+        .sort((a, b) => (a < b ? -1 : 1));
+    const entries = await Promise.all(
+        names.slice(0, limit).map(async (name): Promise<ListedEntry | undefined> => {
             // `lstat`, thus a symlink entry gives its own size, never the size of its target.
-            const size = await lstat(join(directory, dirent.name)).then(
-                (stats) => stats.size,
-                () => undefined,
-            );
-            return size === undefined ? { name: dirent.name, type: "file" } : { name: dirent.name, type: "file", size };
+            const stats = await lstat(join(directory, name), { bigint: true }).catch((cause: unknown) => {
+                if (isAbsent(cause)) return undefined;
+                throw cause;
+            });
+            if (stats === undefined) return undefined;
+            if (stats.isDirectory()) return { name, type: "directory" };
+            // The type can change after the directory gave the name.
+            if (!stats.isFile() && !stats.isSymbolicLink()) return undefined;
+            return { name, type: "file", size: Number(stats.size), version: diskVersionOf(stats), modifiedAt: stats.mtime.toISOString() };
         }),
     );
+    return { entries: entries.filter((entry) => entry !== undefined), next: names[limit] ?? null };
 }
 
-/** List the directory `relative` below `root` by the confinement rule. */
+/** List a part of the directory `relative` below `root` by the confinement rule. */
 export function listBelow(
     root: string,
     relative: string,
+    part: ListPart,
     rule: ConfinementRule = CONFINEMENT_RULE,
     descriptorPath: DescriptorPath = win32DescriptorPath,
-): ResultAsync<ConfinedOutcome<readonly ListedEntry[]>, FsError> {
+): ResultAsync<ConfinedOutcome<ListedPart>, FsError> {
     return new ResultAsync(
-        (async (): Promise<Result<ConfinedOutcome<readonly ListedEntry[]>, FsError>> => {
-            const first = await openConfined(root, relative, rule, descriptorPath);
+        (async (): Promise<Result<ConfinedOutcome<ListedPart>, FsError>> => {
+            const first = await openConfined(root, relative, rule, descriptorPath, "list");
             if (first.isErr()) return err(first.error);
             if (first.value.kind !== "ok") return ok(first.value);
             const { handle, realPath } = first.value;
@@ -270,13 +305,14 @@ export function listBelow(
                 if (rule === "linux") {
                     const through = `/proc/self/fd/${handle.fd}`;
                     const dirents = await readdir(through, { withFileTypes: true });
-                    return ok({ kind: "ok", value: await entriesOf(through, dirents) });
+                    return ok({ kind: "ok", value: await partOf(through, dirents, part) });
                 }
                 const dirents = await readdir(realPath, { withFileTypes: true });
-                const entries = await entriesOf(realPath, dirents);
-                if (rule === "realpath" || rule === "win32") return ok({ kind: "ok", value: entries });
-                const second = await openConfined(root, relative, rule, descriptorPath);
-                if (second.isErr() || second.value.kind !== "ok") return ok(OUT_OF_SCOPE);
+                const listed = await partOf(realPath, dirents, part);
+                if (rule === "realpath" || rule === "win32") return ok({ kind: "ok", value: listed });
+                const second = await openConfined(root, relative, rule, descriptorPath, "list");
+                if (second.isErr()) return err(second.error);
+                if (second.value.kind !== "ok") return ok(OUT_OF_SCOPE);
                 const secondHandle = second.value.handle;
                 let again: Stats;
                 try {
@@ -284,7 +320,7 @@ export function listBelow(
                 } finally {
                     await secondHandle.close();
                 }
-                return again.dev === stats.dev && again.ino === stats.ino ? ok({ kind: "ok", value: entries }) : ok(OUT_OF_SCOPE);
+                return again.dev === stats.dev && again.ino === stats.ino ? ok({ kind: "ok", value: listed }) : ok(OUT_OF_SCOPE);
             } catch (cause) {
                 return isAbsent(cause) ? ok(NOT_FOUND) : err(readFailed("confined.list", realPath, cause));
             } finally {

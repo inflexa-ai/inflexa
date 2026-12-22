@@ -911,7 +911,10 @@ export type { EnvironmentStorePaths, PoolInventoryPackage, PoolInventoryRead, Po
 export { MachineBudgetSchema, ResourceLimitsSchema, ResourcePolicySchema, ResourceSpecSchema, parseResourcePolicy } from "./config/resource-limits.js";
 export type { MachineBudget, ResourceLimits, ResourcePolicy, ResourceSpec } from "./config/resource-limits.js";
 export { createWorkspaceFilesystem } from "./workspace/filesystem.js";
-export type { WorkspaceFilesystem, WorkspaceFilesystemDeps } from "./workspace/filesystem.js";
+export type { WorkspaceFilesystem } from "./workspace/filesystem.js";
+// The port of the files that the host reads for a session, and its realization for an embedder that holds them on a disk.
+export { createWorkspaceDiskFiles, type DiskRootsDeps } from "./workspace/disk-roots.js";
+export type { FileAtVersion, FileRange, FolderPage, FolderQuery, HostFiles, ListedFile, RangeOutcome, ReadRoot, Refused } from "./workspace/host-files.js";
 
 // Run engine — the analysis + sandbox-step durable workflows an embedder
 // registers itself (in child-before-parent assemble-order: the parent's deps

@@ -29,6 +29,7 @@ import { stepWritePrefix } from "../../../workspace/paths.js";
 import type { SessionFileWrite } from "../../../workspace/session-files.js";
 import { presentAt } from "../../../lib/present.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
+import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 
 const ANALYSIS = "analysis-001";
 const RUN = "run-abc";
@@ -541,10 +542,12 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         const inputDir = join(basePath, ANALYSIS, "data", "inputs", "f1");
         await mkdir(inputDir, { recursive: true });
         writeFileSync(join(inputDir, "counts.csv"), "gene,count\n");
-        const fs = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(basePath, id)),
-        });
+        const fs = createWorkspaceFilesystem(
+            diskReads({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(basePath, id)),
+            }),
+        );
         const editTool = createEditFileTool({
             mutator,
             workspaceFilesystem: fs,
@@ -577,10 +580,12 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
     test("write_file and edit_file through the real tool path land and emit in a chat ToolContext", async () => {
         const { mutator, events } = buildSessionMutator();
         const writeTool = createWriteFileTool({ mutator });
-        const fs = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(basePath, id)),
-        });
+        const fs = createWorkspaceFilesystem(
+            diskReads({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(basePath, id)),
+            }),
+        );
         // No workingDir: the read seam defaults to the analysis root, matching
         // the session-scoped mutator's write prefix.
         const editTool = createEditFileTool({

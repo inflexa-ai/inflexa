@@ -28,6 +28,8 @@ afterAll(async () => {
     await rm(base, { recursive: true, force: true });
 });
 
+const WHOLE = { from: "", limit: 1000 };
+
 const readText = (rule: ConfinementRule, relative: string) =>
     openBelow(root, relative, "file", async ({ handle }) => (await handle.readFile()).toString("utf8"), rule).then((result) => result._unsafeUnwrap());
 
@@ -44,7 +46,7 @@ for (const rule of rules) {
 
         it("refuses a directory that a script swapped for a symlink to outside the root, and reads no byte", async () => {
             expect(await readText(rule, "work/swapped/x.csv")).toEqual({ kind: "out_of_scope" });
-            expect((await listBelow(root, "work/swapped", rule))._unsafeUnwrap()).toEqual({ kind: "out_of_scope" });
+            expect((await listBelow(root, "work/swapped", WHOLE, rule))._unsafeUnwrap()).toEqual({ kind: "out_of_scope" });
         });
 
         it("lists the entries in the order of their names, whatever the order of the disk", async () => {
@@ -53,13 +55,25 @@ for (const rule of rules) {
             await mkdir(join(root, folder, "c"), { recursive: true });
             for (const name of ["z.csv", "é.csv", "a.csv", "e9.csv", "d.csv", "B.csv", "e10.csv"]) await writeFile(join(root, folder, name), "x");
 
-            const listed = (await listBelow(root, folder, rule))._unsafeUnwrap();
+            const listed = (await listBelow(root, folder, WHOLE, rule))._unsafeUnwrap();
 
-            expect(listed.kind === "ok" ? listed.value.map((entry) => entry.name) : listed.kind).toEqual(names);
+            expect(listed.kind === "ok" ? listed.value.entries.map((entry) => entry.name) : listed.kind).toEqual(names);
         });
 
         it("refuses a symlink at the end of the path", async () => {
             expect(await readText(rule, "work/leaf.csv")).toEqual({ kind: "out_of_scope" });
+        });
+
+        it("refuses a link into the records of the harness, and reads the records by their own path", async () => {
+            await mkdir(join(root, ".sandbox"), { recursive: true });
+            await writeFile(join(root, ".sandbox", "record.json"), "private");
+            await rm(join(root, "work", "records"), { force: true });
+            await symlink(join(root, ".sandbox"), join(root, "work", "records"));
+
+            expect(await readText(rule, "work/records/record.json")).toEqual({ kind: "out_of_scope" });
+            expect((await listBelow(root, "work/records", WHOLE, rule))._unsafeUnwrap()).toEqual({ kind: "out_of_scope" });
+            expect((await writeBelow(root, "work/records/record.json", "changed", rule))._unsafeUnwrap()).toEqual({ kind: "out_of_scope" });
+            expect(await readText(rule, ".sandbox/record.json")).toEqual({ kind: "ok", value: "private" });
         });
 
         it("refuses a relative path that escapes the root, before any open", async () => {
@@ -88,13 +102,27 @@ for (const rule of rules) {
 
         it("gives not_found for an absent path and for a file asked as a directory", async () => {
             expect(await readText(rule, "work/absent.csv")).toEqual({ kind: "not_found" });
-            expect((await listBelow(root, "work/d/x.csv", rule))._unsafeUnwrap()).toEqual({ kind: "not_found" });
+            expect((await listBelow(root, "work/d/x.csv", WHOLE, rule))._unsafeUnwrap()).toEqual({ kind: "not_found" });
             expect(await readText(rule, "work/d")).toEqual({ kind: "not_found" });
         });
 
         it("lists a directory below the root with the type and the size of each entry", async () => {
-            const listed = (await listBelow(root, "work/d", rule))._unsafeUnwrap();
-            expect(listed).toEqual({ kind: "ok", value: [{ name: "x.csv", type: "file", size: 6 }] });
+            const listed = (await listBelow(root, "work/d", WHOLE, rule))._unsafeUnwrap();
+            expect(listed).toMatchObject({ kind: "ok", value: { entries: [{ name: "x.csv", type: "file", size: 6 }], next: null } });
+        });
+
+        it("lists a directory in parts that start from a name, also from a name that is gone", async () => {
+            const folder = join("work", `parts-${rule}`);
+            await mkdir(join(root, folder), { recursive: true });
+            for (const name of ["a", "b", "c", "d"]) await writeFile(join(root, folder, name), "x");
+            const part = async (from: string) => {
+                const listed = (await listBelow(root, folder, { from, limit: 2 }, rule))._unsafeUnwrap();
+                return listed.kind === "ok" ? [listed.value.entries.map((entry) => entry.name), listed.value.next] : listed.kind;
+            };
+
+            expect(await part("")).toEqual([["a", "b"], "c"]);
+            await rm(join(root, folder, "c"));
+            expect(await part("c")).toEqual([["d"], null]);
         });
 
         it("gives an error, not a throw, when the callback throws, and closes the handle", async () => {
@@ -114,6 +142,9 @@ describe.if(CONFINEMENT_RULE === "linux")("the linux rule proves the real path o
     it("reads through an in-tree directory symlink, because its real path stays in the root", async () => {
         await symlink(join(root, "work", "d"), join(root, "work", "alias"));
         expect(await readText("linux", "work/alias/x.csv")).toEqual({ kind: "ok", value: "inside" });
+        const listed = (await listBelow(root, "work/alias", { from: "", limit: 10 }, "linux"))._unsafeUnwrap();
+        expect(listed.kind === "ok" ? listed.value.entries.map((entry) => entry.name) : listed.kind).toEqual(["x.csv"]);
+        expect((await listBelow(root, "work/swapped", { from: "", limit: 10 }, "linux"))._unsafeUnwrap()).toEqual({ kind: "out_of_scope" });
     });
 });
 

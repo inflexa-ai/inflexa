@@ -10,6 +10,7 @@ import { showUserTool } from "../../display/show-user.js";
 import { awaitOk } from "../../../lib/test/result-assert.js";
 import { makeFakeWorkspaceFs } from "../../../agents/sandbox/__fixtures__/deps.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
+import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 
 const showFileTool = createShowFileTool(makeFakeWorkspaceFs());
 
@@ -139,10 +140,12 @@ describe("showFile", () => {
     });
 
     it("marks a file of another analysis for the host, with its path in that analysis, and refuses an analysis outside the view", async () => {
-        const fs = createWorkspaceFilesystem({
-            resolveWorkspaceRoot: (id) => Promise.resolve(`/roots/${id}`),
-            resolveProjectView: () => Promise.resolve({ project: { indexRoots: [] }, siblings: [{ analysisId: "B", name: "Cohort B" }] }),
-        });
+        const fs = createWorkspaceFilesystem(
+            diskReads({
+                resolveWorkspaceRoot: (id) => Promise.resolve(`/roots/${id}`),
+                resolveProjectView: () => Promise.resolve({ project: { indexRoots: [] }, siblings: [{ analysisId: "B", name: "Cohort B" }] }),
+            }),
+        );
         const tool = createShowFileTool(fs);
         const { ctx, emitted } = makeToolContext();
 

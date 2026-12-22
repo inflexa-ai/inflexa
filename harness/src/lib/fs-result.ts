@@ -14,8 +14,8 @@
  *    that distinguish absence map to the absence sentinel the caller supplies
  *    (`onAbsent`), NOT to an `err`. `FsError` is reserved for a genuine I/O
  *    failure — a permission denial (`EACCES`/`EPERM`), an `EISDIR` where a file
- *    was expected, a disk error, a too-many-open-files (`EMFILE`), a presigned
- *    download fetch failure.
+ *    was expected, a disk error, a too-many-open-files (`EMFILE`), a failed
+ *    fetch from the storage of a host.
  *  - Control-flow exceptions (DBOS cancellation, `AbortError`) are NOT failures
  *    and are never captured as an `FsError`: `tryFs` only ever wraps the single
  *    `fs` call passed to it. An `AbortError` raised inside a streamed read is a
@@ -145,23 +145,6 @@ export function tryFsWrite<T>(op: string, fn: () => Promise<T>, options: { path?
             } catch (cause) {
                 if (options.onAbsent && isAbsent(cause)) return ok(options.onAbsent());
                 return err(writeError(op, options.path, cause));
-            }
-        })(),
-    );
-}
-
-/**
- * Wrap a presigned-download fetch (the `PresignedFallback.fetch` seam call) into
- * the same error channel. A throw becomes `err(fetch_failed)`; a `null` return
- * (file genuinely not present remotely) stays in the OK channel as `null`.
- */
-export function tryFetch<T>(op: string, fn: () => Promise<T>, path?: string): ResultAsync<T, FsError> {
-    return new ResultAsync(
-        (async () => {
-            try {
-                return ok(await fn());
-            } catch (cause) {
-                return err({ type: "fetch_failed", op, path, cause });
             }
         })(),
     );
