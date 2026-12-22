@@ -37,13 +37,15 @@ export type LineageJsonNode =
     | { kind: "command"; command?: string; exitCode?: number; unresolvedScript?: string; runId?: string; stepId?: string }
     /** `template` is the render of a template, from any template source, on the call that wrote a rendered script. */
     | { kind: "file_tool"; tool?: string; runId?: string; stepId?: string; template?: ProvTemplateRender }
-    | { kind: "step" | "activity"; runId?: string; stepId?: string };
+    | { kind: "step" | "activity"; runId?: string; stepId?: string }
+    /** Where a downloaded file comes from: its URL, or its repository at a commit. */
+    | { kind: "download_source"; label: string };
 
 /** The flat JSON graph: direction-independent nodes + edges in PROV semantics, plus the walk's roots. */
 export type LineageJson = {
     roots: string[];
     nodes: Record<string, LineageJsonNode>;
-    edges: { from: string; to: string; kind: "wasGeneratedBy" | "used" }[];
+    edges: { from: string; to: string; kind: "wasGeneratedBy" | "used" | "wasDerivedFrom" }[];
 };
 
 /** The body of `GET {A}/provenance/lineage`: the graph for `json`, else the rendered text. */

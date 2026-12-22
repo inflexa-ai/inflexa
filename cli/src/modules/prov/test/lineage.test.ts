@@ -17,6 +17,7 @@ import {
     appendCommandExecuted,
     appendFileWritten,
     appendInputAdded,
+    appendFilesDownloaded,
     appendInputUsed,
     appendRunStarted,
     appendStepCompleted,
@@ -606,7 +607,7 @@ const MERMAID_NODE_START = /^\s+[A-Za-z0-9_]+(\(\[|\[)"/;
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- The whole grammar of a Mermaid node statement: a grammar-safe id, a quoted label, the closing bracket form. The test holds each line to that grammar.
 const MERMAID_NODE_LINE = /^\s+([A-Za-z0-9_]+)(\(\[|\[)"(.*)"(\]\)|\])$/;
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- The whole grammar of a Mermaid edge line: two grammar-safe ids, a solid or dotted arrow, and the relation label. The test reads the renderer output back with it.
-const MERMAID_EDGE_LINE = /^\s+([A-Za-z0-9_]+) (-->|-\.->)\|(wasGeneratedBy|used)\| ([A-Za-z0-9_]+)$/;
+const MERMAID_EDGE_LINE = /^\s+([A-Za-z0-9_]+) (-->|-\.->)\|(wasGeneratedBy|used|wasDerivedFrom)\| ([A-Za-z0-9_]+)$/;
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- Each quoted Mermaid label with its bracket pair, found anywhere in a line. A scan for a grammar form in the renderer output.
 const MERMAID_LABEL = /(\(\[|\[)"(.*)"(\]\)|\])/g;
 
@@ -794,6 +795,72 @@ describe("formatMermaid", () => {
         const labels = [...mermaid.matchAll(MERMAID_LABEL)].map((m) => present(m[2]));
         expect(labels.length).toBeGreaterThan(0);
         for (const label of labels) expect(label.includes('"')).toBe(false);
+    });
+});
+
+describe("the source of a download", () => {
+    const url = "https://example.org/data/counts.csv";
+    const downloaded = { path: "/project/s1/trial/downloads/example.org/data/counts.csv", hash: "sha256:hashDown01" };
+    const fromRepository = { path: "/project/s1/trial/downloads/github.com/acme/pipelines@0a1b/de.R", hash: "sha256:hashRepo01" };
+    const source = { kind: "url", url } as const;
+
+    function rendered(build: (doc: ProvDocument) => void, ref: string): ReturnType<typeof lineageOf> & { model: LineageModel } {
+        const doc = freshDocument(analysis);
+        build(doc);
+        const graphOf = lineageModelOf(ProvDocument.deserialize(doc.unified(PROV_UNIFY_OPTIONS).serialize("json"), "json"));
+        return { ...lineageOf(graphOf, ref, { forward: false }), model: graphOf };
+    }
+
+    test("scenario: A file that another analysis downloaded shows its source in place of a terminal input", () => {
+        const { tree } = rendered((doc) => {
+            appendInputUsed(doc, "a1", system, stepRef, { ...downloaded, source: "project", download: source });
+        }, downloaded.path);
+
+        const lines = tree.split("\n");
+        expect(lines).toHaveLength(2);
+        expect(lines[0]).toContain(downloaded.path);
+        expect(lines[1]).toBe(`└─ downloaded from: ${url}`);
+    });
+
+    test("scenario: A result shows the source of the download that its command read, and of no other file of the call", () => {
+        const {
+            tree,
+            json,
+            model: walked,
+        } = rendered((doc) => {
+            appendFilesDownloaded(doc, "a1", system, model, {
+                invocationId: "call-1",
+                files: [
+                    { ...downloaded, size: 3, source },
+                    {
+                        ...fromRepository,
+                        size: 4,
+                        source: { kind: "repository", host: "github.com", repository: "acme/pipelines", commit: "0a1b", path: "de.R" },
+                    },
+                ],
+            });
+            const command: ProvCommandRef = {
+                kind: "command",
+                command: "python qc.py",
+                exitCode: 0,
+                outputs: [deResultsKey],
+                inputs: [{ ...downloaded, source: "project" }],
+            };
+            appendCommandExecuted(doc, "a1", system, stepRef, command, model);
+            appendFileWritten(doc, "a1", system, model, fileRefOf(deResultsKey), stepRef, "command");
+        }, deResultsKey.path);
+
+        expect(tree).toContain(`├─ downloaded from: ${url}`);
+        expect(tree).not.toContain("acme/pipelines");
+        const [sourceQn] = Object.entries(json.nodes).flatMap(([qn, node]) => (node.kind === "download_source" ? [qn] : []));
+        expect(json.nodes[sourceQn ?? ""]).toEqual({ kind: "download_source", label: url });
+        expect(json.edges).toContainEqual({ from: fileQName(downloaded), to: sourceQn ?? "", kind: "wasDerivedFrom" });
+
+        const walk = computeLineage(walked, resolveLineageRef(walked, deResultsKey.path)._unsafeUnwrap(), { forward: false });
+        expect(formatDot(walk)).toContain(`[shape=box, label="${url}"]`);
+        expect(formatMermaid(walk)).toContain("-.->|wasDerivedFrom|");
+        expect(formatMermaid(walk)).toContain(`(["${url}"])`);
+        expect(lineageOf(walked, fromRepository.path, { forward: false }).tree).toContain("downloaded from: github.com/acme/pipelines@0a1b");
     });
 });
 

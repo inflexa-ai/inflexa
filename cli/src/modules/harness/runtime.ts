@@ -1245,7 +1245,10 @@ async function bootHarnessRuntimeOnce(
         // is the connection's, and a swap changes only the model half.
         const provenance = createProvenanceSeam({
             emitters,
-            sessionModel: () => `${connection.provider}/${currentAgentModels().conversation || conversationModel}`,
+            sessionModel: (inStep) => {
+                const models = currentAgentModels();
+                return `${connection.provider}/${inStep ? models.sandbox || sandboxModel : models.conversation || conversationModel}`;
+            },
         });
         // Install it before the cohort assembles. The run-engine deps read the installed seam as they
         // are built, and the chat turn reads it at each turn, thus one object answers each surface and
