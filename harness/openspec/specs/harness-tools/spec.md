@@ -317,7 +317,7 @@ A tool definition MUST be able to declare `inline: true`. A call of such a tool 
 
 ### Requirement: A tool declares that the model can start its calls in the background
 
-A tool definition MUST be able to declare `backgroundable: true`. In a turn with background calls, the schema of such a tool that the model reads MUST hold the boolean field `background`. The field MUST NOT be part of the input schema of the tool: the adapter MUST remove it from the input before the parse and before `execute`. In a run with no background calls, the schema MUST NOT hold the field. A tool that declares `inline: true` or `startsWorkflow: true` MUST NOT declare `backgroundable: true`. `defineTool` MUST throw at construction for a definition that breaks this rule. `run_script` and `download_ref` MUST declare it.
+A tool definition MUST be able to declare `backgroundable: true`. In a turn with background calls, the schema of such a tool that the model reads MUST hold the boolean field `background`. The field MUST NOT be part of the input schema of the tool: the adapter MUST remove it from the input before the parse and before `execute`. In a run with no background calls, the schema MUST NOT hold the field. A tool that declares `inline: true` or `startsWorkflow: true` MUST NOT declare `backgroundable: true`. `defineTool` MUST throw at construction for a definition that breaks this rule. `run_script` and `download` MUST declare it.
 
 #### Scenario: The field is only in a turn with background calls
 

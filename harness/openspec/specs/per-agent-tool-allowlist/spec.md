@@ -122,7 +122,8 @@ these tools:
 - the workspace read tools
 - the workspace mutate tools, omitted in read-only mode
 - `read_tool_output` when a tool output store is supplied, directly after the workspace tools
-- `list_available_packages` and `list_available_refs`
+- `list_available_packages`
+- `download` when the host binds `projectDownloads`
 - the skill tools of the agent
 - the instance tools `ask`, `progress`, `report`, and `submit` when the agent runs as a step instance of a run agent
 - `submit_file_metadata` when a file-metadata cell is supplied, as the last tool of the agent

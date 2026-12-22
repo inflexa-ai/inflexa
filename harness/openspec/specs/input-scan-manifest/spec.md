@@ -2,7 +2,9 @@
 
 ## Purpose
 The deterministic scan of the staged input tree that the data profile runs before the profiler agent. The scan reports observable facts, for example the sets of files that share a name template and the slots that vary. The profiler agent decides the groups and their meaning, because the scan cannot know what a set means.
+
 ## Requirements
+
 ### Requirement: The scan reports observations; the agent decides the grouping
 
 The scan SHALL report **what is observable** about the staged input tree and SHALL NOT decide
@@ -409,7 +411,9 @@ format census into one set rooted at their common parent, so a per-entity direct
 is one set with the entity as a slot, not one observation per directory. Clustering SHALL
 require strong agreement and a majority of siblings; a sibling that does not agree stays
 outside the cluster. The agreement computation SHALL be extensible to content-schema
-evidence when header readouts are available.
+evidence when header readouts are available. The number of clusters that a sibling is
+compared with SHALL have a fixed limit, thus the cost grows linearly with the siblings; a
+sibling past the limit that joins no cluster SHALL stay on its own.
 
 #### Scenario: Per-entity directories form one set
 
@@ -423,6 +427,12 @@ evidence when header readouts are available.
 - **GIVEN** sibling directories that agree except one holding unrelated content
 - **WHEN** the scan runs
 - **THEN** the agreeing siblings SHALL form the set and the outlier SHALL be reported separately
+
+#### Scenario: Thousands of unlike siblings
+
+- **GIVEN** a directory with more unlike subdirectories than the limit
+- **WHEN** the scan runs
+- **THEN** it SHALL keep each subdirectory past the limit on its own, and SHALL still form the set of the siblings that agree
 
 ### Requirement: Wrapper and companion variance is carried on the set, not split
 

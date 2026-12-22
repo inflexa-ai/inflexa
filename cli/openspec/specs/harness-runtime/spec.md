@@ -53,28 +53,6 @@ the exit sequence.
 - **WHEN** the cli exits while a profile workflow is running
 - **THEN** DBOS shutdown marks it recoverable and a later runtime boot resumes it
 
-### Requirement: Existing local reference store is mounted read-only into sandboxes
-
-The CLI harness composition MUST give the configured reference store to the harness as `refStorePath`, whether the directory exists or not. It MUST NOT make the directory at runtime boot or at a passive launch. The harness mounts the directory read-only at `/mnt/refs` when it exists at sandbox creation. Thus Docker never makes a bind source that root owns.
-
-#### Scenario: Deliberately created store is wired
-
-- **GIVEN** the user or a download made the configured reference store
-- **WHEN** the embedded harness runtime creates a Docker sandbox
-- **THEN** the sandbox sees that host path read-only at `/mnt/refs`
-
-#### Scenario: Missing store is not auto-created
-
-- **GIVEN** the configured reference store does not exist
-- **WHEN** the runtime boots and creates a sandbox
-- **THEN** the sandbox has no `/mnt/refs` mount, and neither the CLI nor Docker makes the host directory
-
-#### Scenario: Empty store remains distinguishable from no mount
-
-- **GIVEN** the configured reference store exists and contains no reference data
-- **WHEN** a sandbox is created
-- **THEN** it gets the empty read-only mount, thus discovery reports an empty store and not a missing store
-
 ### Requirement: Sandbox engine connection follows the pinned container runtime
 
 The harness boot MUST resolve the sandbox-engine socket of the pinned container
@@ -469,15 +447,6 @@ fails its step before the step deadline.
 - **WHEN** the runtime boots
 - **THEN** it registers the reaper and the notification sweep, and it registers no watchdog
 
-### Requirement: The CLI binds reference downloads
-
-The CLI harness composition MUST bind the download options of the harness with the configured reference store and the hosts of `refs.autoApproveHosts`. Thus the conversation agent and each step agent get the `download_ref` tool.
-
-#### Scenario: The agents can download
-
-- **WHEN** the server boots the harness runtime
-- **THEN** the conversation agent and the step agents have `download_ref`, and a download writes into the configured reference store
-
 ### Requirement: The CLI realizes the catalogs of the harness
 
 The composition MUST give the harness one `AgentCatalogs`, which gives the one file catalog of the install for each owner. The install has one library, the personal library of its person. A chat changes the customization through the `inflexa` commands of `run_inflexa`, with the policy of each command. The CLI MUST NOT give the harness a customization tool.
@@ -552,3 +521,24 @@ candidate agent ids, or selection decisions.
 
 - **WHEN** runtime composes the conversation agent
 - **THEN** `run_inflexa` is present through `hostTools`
+
+### Requirement: The CLI binds the project downloads
+
+The CLI MUST bind the port `projectDownloads` of the harness. `folderOf` MUST give the download folder of the project of the session (`project-sources`, "A project has a download folder"), and MUST make the folder when it is absent. It MUST give the free space of the disk, less 1 GiB, as the most bytes that a call can add. It MUST refuse with a text that names `inflexa project downloads set` when no folder passes the source rules. The CLI MUST add the hosts of the config key `downloads.autoApproveHosts` to the known hosts of the harness. The CLI MUST have no reference store: no `refs` command, no `geo` command, no `refs` config key, and no `--refs` option of setup.
+
+#### Scenario: The agents can download
+
+- **WHEN** the server boots the harness runtime
+- **THEN** the conversation agent and the step agents have `download`, and a download writes into the download folder of the project
+
+#### Scenario: A project with no usable folder
+
+- **GIVEN** a project whose home folder is the home folder of the person, and no setting
+- **WHEN** an agent downloads a file
+- **THEN** the call fails with a text that names `inflexa project downloads set`, and nothing is written
+
+#### Scenario: A host of the config
+
+- **GIVEN** `downloads.autoApproveHosts` with `data.example.org`
+- **WHEN** an agent downloads from `data.example.org`
+- **THEN** the download runs with no ask

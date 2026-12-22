@@ -264,12 +264,12 @@ The system SHALL register `inflexa prov verify-file <path>` under the existing `
 Every action command SHALL declare a command kind at its registration site, beside its agent policy. The kind states what the command needs from the local server:
 
 - `instance` — the command is a client of the local server. Before its action runs, it SHALL connect to the server, or start one in the background when none answers (the `local-server` capability owns that connection).
-- `machine` — the command prepares or controls the machine, its package store, or the server itself (`setup`, `up`, `down`, `upgrade`, `serve`, the `server` commands, the `store` commands other than `store link`, the `sandbox` commands, `sbom`, `refs download`, the `auth` login and logout). It SHALL run with no server check.
-- `standalone` — a helper that reads a local file or prints a value (`prov verify-file`, `auth whoami`, `refs list`, `refs verify`, `refs path`). It SHALL run with no server check.
+- `machine` — the command prepares or controls the machine, its package store, or the server itself (`setup`, `up`, `down`, `upgrade`, `serve`, the `server` commands, the `store` commands other than `store link`, the `sandbox` commands, `sbom`, the `auth` login and logout). It SHALL run with no server check.
+- `standalone` — a helper that reads a local file or prints a value (`prov verify-file`, `auth whoami`). It SHALL run with no server check.
 
 An `instance` command can name options that make it a `machine` command for one run. With any of those options set, the run SHALL skip the server check; without them, it SHALL connect as an `instance` command. The dev `run` command uses this form: `--plan` boots its own runtime, and each other use is a client.
 
-The `store`, `sandbox`, and `refs` commands other than `store link` SHALL stay `machine` or `standalone`. A cloud job runs them on a machine with no local server.
+The `store` and `sandbox` commands other than `store link` SHALL stay `machine` or `standalone`. A cloud job runs them on a machine with no local server.
 
 The server check SHALL run inside the action, not in a `preAction` hook. The dry classification of `run_inflexa` stops its parse in a `preAction` hook of the root. An ancestor hook fires before that stop, thus a check in a hook would run during each classification.
 

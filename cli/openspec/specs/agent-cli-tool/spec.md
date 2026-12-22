@@ -137,8 +137,8 @@ The tool SHALL classify an argv by parsing it against the real commander program
 
 #### Scenario: A masked help flag is gated, not auto-allowed
 
-- **WHEN** the tool is invoked with `["geo", "download", "GSE12345", "--", "--help"]`
-- **THEN** classification resolves it to the `geo download` action (the post-terminator `--help` is an operand) and it requires approval
+- **WHEN** the tool is invoked with `["project", "new", "--", "--help"]`
+- **THEN** classification resolves it to the `project new` action (the post-terminator `--help` is an operand) and it requires approval
 
 #### Scenario: A malformed argv is returned to the model, not spawned
 
@@ -170,12 +170,12 @@ A command starts its detached child with a hidden worker-mode option: `--run-flu
 
 ### Requirement: The standing grant keys on the resolved subcommand path
 
-The approval request SHALL display the exact argv as its `command` (an element carrying whitespace rendered quoted, so the word boundaries the user reads are the word boundaries that spawn), and SHALL set the harness `grantKey` to the resolved subcommand path only (the command names, with no argument or option values) — for example `inflexa geo download`. An `always` reply SHALL therefore auto-approve later invocations that resolve to the same subcommand path in the same analysis, without re-prompting for a different argument. The prompt SHALL make the granted subcommand-path class visible so an `always` is an informed decision.
+The approval request SHALL display the exact argv as its `command` (an element carrying whitespace rendered quoted, so the word boundaries the user reads are the word boundaries that spawn), and SHALL set the harness `grantKey` to the resolved subcommand path only (the command names, with no argument or option values) — for example `inflexa project new`. An `always` reply SHALL therefore auto-approve later invocations that resolve to the same subcommand path in the same analysis, without re-prompting for a different argument. The prompt SHALL make the granted subcommand-path class visible so an `always` is an informed decision.
 
 #### Scenario: Approving one dataset covers the next on the same subcommand
 
-- **GIVEN** an analysis where `["geo","download","GSE12345"]` was approved with `always`
-- **WHEN** the tool is later invoked with `["geo","download","GSE67890"]` in that analysis
+- **GIVEN** an analysis where `["project","new","pilot"]` was approved with `always`
+- **WHEN** the tool is later invoked with `["project","new","cohort"]` in that analysis
 - **THEN** it spawns without a new approval prompt
 
 #### Scenario: The prompt shows the exact command

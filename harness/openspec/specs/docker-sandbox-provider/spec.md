@@ -216,7 +216,6 @@ the shared mount plan (`mount-plan.ts`):
   configured
 - the farm of the analysis at the farm container path, read-only, from
   the resolved farm source
-- the ref store at `/mnt/refs`, read-only, when `refStorePath` is configured
 
 The farm bind MUST come after the store bind in the bind array, thus the
 nesting is stable. Mount host-path sources MUST derive from the resolved

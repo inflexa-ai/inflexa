@@ -14,9 +14,9 @@ terminal tool calls.
 The planner's inner tools divide by whether they record an outcome. The terminal
 set is `submit` (check a candidate), `request_clarification`, and
 `report` (the planner's honest "no viable plan" exit); everything else is
-non-terminal and may be called freely — `list_available_refs` (reference-store
+non-terminal and may be called freely — `list_available_packages` (package-store
 discovery, so a step is only
-committed to reference data the environment actually holds). That split, not the
+committed to packages the environment actually holds). That split, not the
 size of either set, is the invariant: a plan reaches the caller only through a
 terminal call, and non-terminal tools record no outcome. The whole
 invocation is bounded by one wall-clock guard, merged with the caller's abort
