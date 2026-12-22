@@ -517,13 +517,14 @@ export function createSwappableSandboxEmitters(initialName: ProvModelId): Swappa
 }
 
 /**
- * The live provenance name of the model that drives a session, as `{provider}/{model}`.
+ * The live provenance name of the model that does an act, as `{provider}/{model}`: the model of the step agents for an act
+ * in a step of a run, else the model that drives the session.
  *
  * A function and not a value, because a person can change the model of the conversation agent while
  * the runtime runs. The session emit reads the name at each act, thus every record names the model
  * that did it. The seam constructor takes this source, thus a session emit with no model cannot exist.
  */
-export type ReportSessionModel = () => ProvModelId;
+export type ReportSessionModel = (inStep: boolean) => ProvModelId;
 
 /** The four block acts name four different bus members, and they carry one payload shape. */
 type ReportBlockMember = "prov.report_block_added" | "prov.report_block_changed" | "prov.report_block_removed" | "prov.report_block_moved";
@@ -545,7 +546,7 @@ type ReportBlockMember = "prov.report_block_added" | "prov.report_block_changed"
 export function createSessionEmit(sessionModel: ReportSessionModel): (event: SessionProvenanceEvent) => void {
     return (event: SessionProvenanceEvent): void => {
         // One name for the whole mapping, because the block helper below reads it inside its own body.
-        const model = sessionModel();
+        const model = sessionModel(event.type === "download" && event.step !== undefined);
         const actor = systemActor();
         const analysisId = event.analysisId;
 

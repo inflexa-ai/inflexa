@@ -6,6 +6,7 @@ import type {
     ProvActor,
     ProvCallRef,
     ProvCommandRef,
+    ProvDownloadRef,
     ProvFileRef,
     ProvInputRef,
     ProvModelId,
@@ -89,4 +90,9 @@ export function appendFileWritten(
 /** An input read within a step. */
 export function appendInputUsed(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, input: ProvUsedInputRef): void {
     applyProvEvent(provModel, doc, { type: "input_used", analysisId, actor, step, input });
+}
+
+/** A download of files into the project. */
+export function appendFilesDownloaded(doc: ProvDocument, analysisId: string, actor: ProvActor, model: ProvModelId, download: ProvDownloadRef): void {
+    applyProvEvent(provModel, doc, { type: "files_downloaded", analysisId, actor, model, download });
 }

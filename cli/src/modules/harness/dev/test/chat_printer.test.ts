@@ -127,9 +127,9 @@ describe("createChatPrinter", () => {
 
     test("tool chip: a described call names what it is doing", () => {
         const h = harness();
-        h.emit({ type: "tool-started", source: TOP, toolUseId: "t1", name: "run_inflexa", detail: "refs list --json" });
-        h.emit({ type: "tool-finished", source: TOP, toolUseId: "t1", name: "run_inflexa", outcome: "ok", detail: "refs list --json" });
-        expect(h.out()).toContain("[tool] run_inflexa refs list --json running...");
+        h.emit({ type: "tool-started", source: TOP, toolUseId: "t1", name: "run_inflexa", detail: "store ls --json" });
+        h.emit({ type: "tool-finished", source: TOP, toolUseId: "t1", name: "run_inflexa", outcome: "ok", detail: "store ls --json" });
+        expect(h.out()).toContain("[tool] run_inflexa store ls --json running...");
     });
 
     test("tool chip: a tool with no hook prints the bare name, as before", () => {
@@ -172,7 +172,7 @@ describe("createChatPrinter", () => {
     test("an invalid part of a known type is dropped at receipt, and nothing prints", () => {
         const h = harness();
         // The status is outside the union of the ask part, thus the check refuses the part.
-        h.emit({ type: "data-ask", source: TOP, data: { id: "ask-1", title: "t", command: "inflexa refs list", status: "granted" } });
+        h.emit({ type: "data-ask", source: TOP, data: { id: "ask-1", title: "t", command: "inflexa store ls", status: "granted" } });
         expect(h.out()).toBe("");
         expect(h.errs).toEqual([]);
     });
@@ -263,9 +263,9 @@ describe("createChatPrinter", () => {
 
     test("data-ask prints a one-line approval mention naming the command and status, not the raw tag", () => {
         const h = harness();
-        h.emit({ type: "data-ask", source: TOP, data: { id: "ask-1", title: "Run inflexa refs", command: "inflexa refs list", status: "pending" } });
+        h.emit({ type: "data-ask", source: TOP, data: { id: "ask-1", title: "Run inflexa store", command: "inflexa store ls", status: "pending" } });
         const out = h.out();
-        expect(out).toContain("[approval] inflexa refs list — pending");
+        expect(out).toContain("[approval] inflexa store ls — pending");
         expect(out).not.toContain("[part:data-ask]");
     });
 

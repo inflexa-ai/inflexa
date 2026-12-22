@@ -23,7 +23,7 @@ const QNAME_SAFE_CHARS = `${ASCII_LOWERCASE}${ASCII_UPPERCASE}${ASCII_DIGITS}_`;
 // and the walk; this file owns CLI presentation: ref resolution, scoped absence claims, and the
 // tree/JSON/dot/mermaid rendering.
 //
-// The walk follows ONLY generation and usage edges. The document's coarse
+// The walk follows ONLY generation and usage edges, and the edge from a downloaded file to its source. The document's coarse
 // `wasDerivedFrom(file, analysis)` edge and its `wasInformedBy` command → step → run spine would
 // pollute a file's lineage, so neither is walked; the spine is instead folded into the model as
 // command labels.
@@ -66,6 +66,8 @@ export type LineageFileInfo = {
 export type LineageFile = LineageFileInfo & {
     /** "revisit": already expanded earlier in this walk (diamond or cycle); "depth": cut by --depth. */
     marker?: "revisit" | "depth";
+    /** The label of the source that the file was downloaded from: its URL, or its repository at a commit. Backward only. */
+    downloadedFrom?: string;
     activities: LineageActivity[];
 };
 
@@ -327,11 +329,13 @@ type WalkEdges = {
     uses: Map<string, string[]>;
     /** entity QName → the activity QNames that used it. */
     usedBy: Map<string, string[]>;
+    /** entity QName → the source QName that it was downloaded from. The walk of the kernel keeps no other derivation. */
+    downloadedFrom: Map<string, string>;
 };
 
 /** Index the walk's traversed edges into both orientations. Generation points entity → activity, usage activity → entity. */
 function indexWalkEdges(walk: LineageModel): WalkEdges {
-    const edges: WalkEdges = { generatedBy: new Map(), generates: new Map(), uses: new Map(), usedBy: new Map() };
+    const edges: WalkEdges = { generatedBy: new Map(), generates: new Map(), uses: new Map(), usedBy: new Map(), downloadedFrom: new Map() };
     const push = (map: Map<string, string[]>, key: string, value: string): void => {
         const bucket = map.get(key);
         if (bucket) bucket.push(value);
@@ -344,6 +348,8 @@ function indexWalkEdges(walk: LineageModel): WalkEdges {
         } else if (edge.kind === "used") {
             push(edges.uses, edge.from, edge.to);
             push(edges.usedBy, edge.to, edge.from);
+        } else if (edge.kind === "derived") {
+            edges.downloadedFrom.set(edge.from, edge.to);
         }
     }
     return edges;
@@ -387,7 +393,8 @@ function buildRootTree(
     const onwardActivities = (qn: string): string[] => (forward ? edges.usedBy.get(qn) : edges.generatedBy.get(qn)) ?? [];
     const activityFiles = (qn: string): string[] => (forward ? edges.generates.get(qn) : edges.uses.get(qn)) ?? [];
     const step = (qn: string, remaining: number): LineageFile => {
-        const info = fileInfoOf(nodes, qn);
+        const sourceQn = forward ? undefined : edges.downloadedFrom.get(qn);
+        const info = { ...fileInfoOf(nodes, qn), downloadedFrom: sourceQn === undefined ? undefined : (nodes.get(sourceQn)?.label ?? sourceQn) };
         if (visited.has(qn)) return { ...info, marker: "revisit", activities: [] };
         const activityQns = onwardActivities(qn);
         if (remaining <= 0) {
@@ -525,6 +532,10 @@ export function formatTree(walk: LineageWalk, opts: { forward: boolean; depth?: 
         else lines.push(`${prefix}${isLast ? "└─ " : "├─ "}${fileLine(file)}`);
         const childPrefix = isRoot ? "" : `${prefix}${isLast ? "   " : "│  "}`;
         if (file.marker !== undefined) return;
+        if (file.downloadedFrom !== undefined) {
+            lines.push(`${childPrefix}${file.activities.length === 0 ? "└─ " : "├─ "}downloaded from: ${file.downloadedFrom}`);
+            if (file.activities.length === 0) return;
+        }
         if (file.activities.length === 0) {
             lines.push(`${childPrefix}└─ ${forward ? "no recorded readers" : "no recorded generation — terminal input"}`);
             return;
@@ -555,6 +566,13 @@ export function formatTree(walk: LineageWalk, opts: { forward: boolean; depth?: 
     return lines.join("\n");
 }
 
+/** The PROV name of each edge kind that a walk keeps. */
+const JSON_EDGE_KINDS: Partial<Record<LineageModel["edges"][number]["kind"], LineageJson["edges"][number]["kind"]>> = {
+    generated: "wasGeneratedBy",
+    used: "used",
+    derived: "wasDerivedFrom",
+};
+
 /** The JSON node for a file entity, carrying `truncated: true` exactly when the walk recorded no expansion of it. */
 function fileJsonNode(node: LineageNode, truncated: boolean): LineageJsonNode {
     const info = toFileInfo(node);
@@ -577,15 +595,17 @@ function activityJsonNode(node: LineageNode): LineageJsonNode {
  */
 export function formatJson(walk: LineageWalk): LineageJson {
     const truncated = new Set(walk.truncated);
+    const sources = new Set(indexWalkEdges(walk).downloadedFrom.values());
     const nodes: Record<string, LineageJsonNode> = {};
     for (const node of walk.nodes) {
-        nodes[node.qn] = isEntity(node) ? fileJsonNode(node, truncated.has(node.qn)) : activityJsonNode(node);
+        if (sources.has(node.qn)) nodes[node.qn] = { kind: "download_source", label: node.label };
+        else nodes[node.qn] = isEntity(node) ? fileJsonNode(node, truncated.has(node.qn)) : activityJsonNode(node);
     }
 
     const edgeKeys = new Set<string>();
     const edges: LineageJson["edges"] = [];
     for (const edge of walk.edges) {
-        const kind = edge.kind === "generated" ? "wasGeneratedBy" : edge.kind === "used" ? "used" : undefined;
+        const kind = JSON_EDGE_KINDS[edge.kind];
         if (kind === undefined) continue;
         const key = `${kind}|${edge.from}|${edge.to}`;
         if (edgeKeys.has(key)) continue;
@@ -612,6 +632,7 @@ function dotNodeStatement(qn: string, node: LineageJsonNode): string {
         const label = `${node.path ?? qn}  (hash ${shortHash(node.hash)})${truncated ? "  [truncated]" : ""}`;
         return `    ${dotQuoted(qn)} [shape=box${truncated ? ", style=dashed" : ""}, label=${dotQuoted(label)}];`;
     }
+    if (node.kind === "download_source") return `    ${dotQuoted(qn)} [shape=box, label=${dotQuoted(node.label)}];`;
     const gap = node.kind === "command" && node.unresolvedScript !== undefined ? `  [unresolved script ${node.unresolvedScript}]` : "";
     return `    ${dotQuoted(qn)} [shape=ellipse, label=${dotQuoted(`${activityFacts({ qn, ...node })}${gap}`)}];`;
 }
@@ -678,6 +699,8 @@ export function formatMermaid(walk: LineageWalk): string {
             const truncated = node.truncated === true;
             const label = `${node.path ?? qn}  (hash ${shortHash(node.hash)})${truncated ? "  [truncated]" : ""}`;
             lines.push(`    ${idOf(qn)}([${mermaidLabel(label)}])`);
+        } else if (node.kind === "download_source") {
+            lines.push(`    ${idOf(qn)}([${mermaidLabel(node.label)}])`);
         } else {
             const gap = node.kind === "command" && node.unresolvedScript !== undefined ? `  [unresolved script ${node.unresolvedScript}]` : "";
             lines.push(`    ${idOf(qn)}[${mermaidLabel(`${activityFacts({ qn, ...node })}${gap}`)}]`);
@@ -687,7 +710,7 @@ export function formatMermaid(walk: LineageWalk): string {
         lines.push(
             edge.kind === "wasGeneratedBy"
                 ? `    ${idOf(edge.from)} -->|wasGeneratedBy| ${idOf(edge.to)}`
-                : `    ${idOf(edge.from)} -.->|used| ${idOf(edge.to)}`,
+                : `    ${idOf(edge.from)} -.->|${edge.kind}| ${idOf(edge.to)}`,
         );
     }
     return lines.join("\n");

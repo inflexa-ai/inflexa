@@ -875,6 +875,15 @@ describe("createSessionEmit", () => {
         expect(event.download).toEqual({ invocationId: "toolu_c", threadId: "thread-conv-1", files });
     });
 
+    test("a download of a step names the model of the step agents", () => {
+        const emitWith = createSessionEmit((inStep) => (inStep ? "anthropic/step-model" : sessionModelId));
+        const act = { type: "download", analysisId: sessionAnalysisId, threadId: "thread-conv-1", invocationId: "toolu_c", files: [] } as const;
+
+        emitWith({ ...act, step: { runId: "r1", stepId: "s1" } });
+
+        expect(onlyEvent()).toMatchObject({ type: "prov.files_downloaded", model: "anthropic/step-model" });
+    });
+
     test("a script run with no thread and no saved script carries neither key", () => {
         emitSession({
             type: "run-script",
