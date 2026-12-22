@@ -16,7 +16,7 @@
 
 import type { MemberFile } from "./set-types.js";
 import { DATE_SYMBOL, DIGIT_SYMBOL, ID_SYMBOL, maskSegment, skeletonOf, tokenizeName } from "./tokens.js";
-import { COARSE_SIMILARITY, CONTAINMENT_SIMILARITY, FINE_SIMILARITY, MAX_SIGNATURE_KEYS } from "./tuning.js";
+import { COARSE_SIMILARITY, CONTAINMENT_SIMILARITY, FINE_SIMILARITY, MAX_COMPARED_CLUSTERS, MAX_SIGNATURE_KEYS } from "./tuning.js";
 import { firstSegmentOf } from "../lib/text.js";
 
 export type DirectoryNode = {
@@ -125,17 +125,22 @@ function hasMask(skeleton: string): boolean {
  * the first separator and that head carries masked material — `s#` in `s#_intake` and
  * `s#_followup` names the same entity position twice.
  */
-function skeletonKin(a: string, b: string): boolean {
-    if (a === b && hasMask(a)) return true;
-    const head = firstSegmentOf(a, "_-.");
-    if (head === undefined) return false;
-    return head === firstSegmentOf(b, "_-.") && hasMask(head);
+function skeletonKin(a: Candidate, b: Candidate): boolean {
+    return (a.skeleton !== undefined && a.skeleton === b.skeleton) || (a.head !== undefined && a.head === b.head);
+}
+
+/** The masked form of a directory name, and its part before the first separator, each only where it carries masked material. */
+function maskedForms(name: string): Pick<Candidate, "skeleton" | "head"> {
+    const skeleton = maskSegment(name);
+    const head = firstSegmentOf(skeleton, "_-.");
+    return { skeleton: hasMask(skeleton) ? skeleton : undefined, head: head !== undefined && hasMask(head) ? head : undefined };
 }
 
 type Candidate = {
     readonly names: string[];
     readonly entries: DirectoryEntry[];
-    skeleton: string;
+    readonly skeleton: string | undefined;
+    readonly head: string | undefined;
     readonly fine: Set<string>;
     readonly coarse: Set<string>;
     readonly subdirs: Set<string>;
@@ -155,7 +160,7 @@ function evidenceOf(candidate: Candidate): ClusterEvidence {
 
 function agrees(a: Candidate, b: Candidate, contentSimilarity?: ContentSimilarity): boolean {
     if (jaccard(a.fine, b.fine) >= FINE_SIMILARITY) return true;
-    if (skeletonKin(a.skeleton, b.skeleton)) {
+    if (skeletonKin(a, b)) {
         if (jaccard(a.coarse, b.coarse) >= COARSE_SIMILARITY) return true;
         if (a.subdirs.size > 0 && b.subdirs.size > 0 && jaccard(a.subdirs, b.subdirs) >= COARSE_SIMILARITY) return true;
     }
@@ -193,7 +198,7 @@ export function clusterChildren(entries: readonly DirectoryEntry[], contentSimil
             candidate = {
                 names: [entry.node.name],
                 entries: [],
-                skeleton: maskSegment(entry.node.name),
+                ...maskedForms(entry.node.name),
                 fine: new Set(),
                 coarse: new Set(),
                 subdirs: new Set(),
@@ -208,11 +213,12 @@ export function clusterChildren(entries: readonly DirectoryEntry[], contentSimil
 
     const candidates = [...byName.values()].sort((a, b) => b.entries.length - a.entries.length || b.fine.size - a.fine.size);
     const clusters: Candidate[] = [];
+    const uncompared: Candidate[] = [];
     for (const candidate of candidates) {
         const host = clusters.find((cluster) => agrees(cluster, candidate, contentSimilarity));
         if (host) absorb(host, candidate);
         else
-            clusters.push({
+            (clusters.length < MAX_COMPARED_CLUSTERS ? clusters : uncompared).push({
                 ...candidate,
                 names: [...candidate.names],
                 entries: [...candidate.entries],
@@ -238,5 +244,5 @@ export function clusterChildren(entries: readonly DirectoryEntry[], contentSimil
         if (!merged) break;
     }
 
-    return clusters.map((cluster) => ({ names: [...new Set(cluster.names)], entries: cluster.entries }));
+    return [...clusters, ...uncompared].map((cluster) => ({ names: [...new Set(cluster.names)], entries: cluster.entries }));
 }

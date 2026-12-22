@@ -18,6 +18,13 @@ export const CONTAINMENT_SIMILARITY = 0.9;
 /** Signature keys retained per directory. A wide tree needs no more to compare by. */
 export const MAX_SIGNATURE_KEYS = 400;
 
+/**
+ * How many clusters of one parent a sibling directory is compared with. The comparison is
+ * pairwise and it blocks the event loop, thus a folder with tens of thousands of unlike
+ * directories needs a bound. A directory past it that joins no cluster stays on its own.
+ */
+export const MAX_COMPARED_CLUSTERS = 1_000;
+
 /** Residual singletons a shared literal prefix must cover before it earns a set. */
 export const MIN_PREFIX_SET_MEMBERS = 3;
 
