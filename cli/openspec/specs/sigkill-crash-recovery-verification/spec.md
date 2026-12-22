@@ -29,8 +29,9 @@ Each trial in the step-boundary battery MUST run in its own isolated temporary h
 - **THEN** the first process exits with signal `SIGKILL`, the restarted host process recovers the workflow under the original `runId`, and the run reaches a terminal status
 
 #### Scenario: Uncheckpointed launch window is sampled and classified
-- **WHEN** the suite sends `SIGKILL` after the run row is reserved in `cortex_runs` and before the DBOS workflow row exists in `dbos.workflow_status`
-- **THEN** the trial records `inLaunchWindow = true`, restarts the host process, observes whether the run resumes within the bounded wait, and reports the non-resumption and provenance divergence explicitly
+- **WHEN** the suite sends `SIGKILL` after the launch intent of the run is stored and before the DBOS workflow row exists in `dbos.workflow_status`
+- **THEN** the trial records `inLaunchWindow = true`, and the restarted host process starts the run under the original `runId` and brings it to the terminal status and the PROV document of the baseline
+- **AND** the suite holds the workflow start until the kill lands, thus the trial does not depend on timing
 
 #### Scenario: Multi-step execution exercises file tools, sandbox commands, and cross-step lineage
 - **WHEN** the uninterrupted baseline completes
@@ -82,7 +83,7 @@ The approval-pause arm MUST spawn real child processes backed by Postgres, recor
 - **THEN** after restarting the host process, a new turn raising an ask for the same grant key and user executes the guarded tool without pausing, records a `resolved` ask row with reply `always`, and retains the row in `cortex_ask_grants`
 
 ### Requirement: Structured summary table states all outcomes and permitted differences
-The suite MUST emit a structured summary table covering every step-boundary trial, the aggregate metrics, the approval-pause arm checks, and the explicit list of permitted PROV differences normalized during comparison. The command MUST exit non-zero on any unexpected divergence, while permitting explicitly listed known divergences annotated with their tracking issue (such as `known (#623)`) to be shown in full without failing the exit code.
+The suite MUST emit a structured summary table covering every step-boundary trial, the aggregate metrics, the approval-pause arm checks, and the explicit list of permitted PROV differences normalized during comparison. The command MUST exit non-zero on any unexpected divergence, while permitting explicitly listed known divergences annotated with their tracking issue to be shown in full without failing the exit code. The list of known divergences MUST be empty while no tracked divergence is open.
 
 #### Scenario: Summary output includes per-trial rows, aggregates, approval arm, and permitted differences
 - **WHEN** the command completes

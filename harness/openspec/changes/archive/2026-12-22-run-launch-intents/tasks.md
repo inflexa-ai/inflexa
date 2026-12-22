@@ -18,5 +18,5 @@
 
 ## 4. Integration
 
-- [ ] 4.1 Run the crash-recovery suite of the CLI with an empty list of known divergences (change `run-launch-intents` in `cli/openspec`) and verify that it exits 0
-- [ ] 4.2 Run lint, typecheck, build, and the tests of the changed packages and verify that they pass
+- [x] 4.1 Run the crash-recovery suite of the CLI with an empty list of known divergences (change `run-launch-intents` in `cli/openspec`) and verify that it exits 0
+- [x] 4.2 Run lint, typecheck, build, and the tests of the changed packages and verify that they pass

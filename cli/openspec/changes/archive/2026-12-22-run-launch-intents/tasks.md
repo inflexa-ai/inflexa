@@ -7,4 +7,4 @@
 ## 2. Crash-recovery suite
 
 - [x] 2.1 Stop the launch-window trial between the intent and the workflow row under a table lock, and empty the list of known divergences. Delete the code that only the old entry used. Verify with the report tests
-- [ ] 2.2 Run `bun run test:crash-recovery` against the linked harness and verify that it exits 0
+- [x] 2.2 Run `bun run test:crash-recovery` against the linked harness and verify that it exits 0
