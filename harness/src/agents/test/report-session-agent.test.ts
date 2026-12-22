@@ -10,7 +10,7 @@ import { createReportSessionAgent, REPORT_SESSION_AGENT_ID, REPORT_SESSION_PROVI
 import { runLoop } from "../../loop/run-loop.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { reply, scriptedModel, text } from "../../testing.js";
-import { ChartBlockSchema } from "../../contracts/report-blocks.js";
+import { ChartBlockSchema, ClaimBlockSchema } from "../../contracts/report-blocks.js";
 import { reportSessionPrompt } from "../../prompts/report-session.js";
 import { createRegistry } from "../../tools/registry.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
@@ -225,6 +225,12 @@ describe("createReportSessionAgent", () => {
         }
         // The grounding rule is explicit: no number from memory.
         expect(reportSessionPrompt).toContain("never from memory");
+    });
+
+    test("the prompt holds the text of the block contract that says how a claim prints", async () => {
+        const rule = ClaimBlockSchema.shape.content.shape.prose.description ?? "";
+        expect(rule).toContain("The page prints the sentence as you write it, thus write each number of the claim into it.");
+        expect((await buildAgent()).systemPrompt).toContain(rule);
     });
 
     test("the prompt holds the chart guide of the block contract", async () => {

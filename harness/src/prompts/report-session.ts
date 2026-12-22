@@ -1,4 +1,4 @@
-import { ChartBlockSchema } from "../contracts/report-blocks.js";
+import { ChartBlockSchema, ClaimBlockSchema } from "../contracts/report-blocks.js";
 
 export const reportSessionPrompt = `# Report Builder
 
@@ -140,6 +140,8 @@ Each number, each table, each figure, and each citation binds to a reference, an
 reference points at the pinned evidence of this session. The evidence is frozen at
 the start of the session, thus a later run does not change what a reference
 resolves to. Bind every value. Never transcribe a number that you remember.
+
+The prose of a claim block. ${ClaimBlockSchema.shape.content.shape.prose.description ?? ""}
 
 Never write a zero p-value into a sentence. A test reports zero when the value falls
 under what its arithmetic holds, thus the honest sentence says that the value sits

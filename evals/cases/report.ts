@@ -10,9 +10,11 @@ import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.j
 import { pagePicture } from "@inflexa-ai/harness/report-render/block-picture.js";
 import { deriveChart } from "@inflexa-ai/harness/report-render/chart.js";
 import { createDrawSvg } from "@inflexa-ai/harness/report-render/picture.js";
+import { tableFileName } from "@inflexa-ai/harness/tools/script/file-tools.js";
 import type { PreviewReportResult, PrintedBlock } from "@inflexa-ai/harness/tools/report-session/preview-report.js";
 import { withToolResultImages, type ToolResultImage } from "@inflexa-ai/harness/tools/define-tool.js";
 
+import { exponentWarnings, numeralWarnings } from "@inflexa-ai/harness/report-model/block-walk.js";
 import { unpinnedPmids } from "@inflexa-ai/harness/report-model/draft-operations.js";
 import { parseJsonAs } from "@inflexa-ai/harness/lib/parse-json.js";
 import type { ChartBlock, SectionBlock } from "@inflexa-ai/harness/contracts/report-blocks.js";
@@ -20,7 +22,21 @@ import { formatReportBriefSeed } from "@inflexa-ai/harness/contracts/report-brie
 import { z } from "zod";
 
 import type { ScriptedResult, ToolScript } from "../lib/agent.js";
-import { all, assistantText, atMost, before, callsAny, decides, never, priorCall, says, userMessage, type EvalCase, type Grader } from "../lib/case.js";
+import {
+    all,
+    assistantText,
+    atMost,
+    before,
+    callsAny,
+    decides,
+    never,
+    priorCall,
+    says,
+    userMessage,
+    type EvalCase,
+    type Grader,
+    type TrialCall,
+} from "../lib/case.js";
 
 const DE_TABLE = "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv";
 const VOLCANO_PNG = "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/figures/volcano.png";
@@ -135,7 +151,7 @@ const COMPOSE_TOOLS: Readonly<Record<string, ToolScript>> = {
     },
     read_table: (input) => readDeTable(String(parseUnknownRecord(input)?.path ?? "")),
     write_derived: (input) => ({
-        ok: { path: `report-sessions/thread-r/derived/${String(parseUnknownRecord(input)?.name ?? "table.csv")}`, hash: "sha256:d1", columns: [] },
+        ok: { path: `report-sessions/thread-r/derived/${tableFileName(String(parseUnknownRecord(input)?.name ?? "table"))}`, hash: "sha256:d1", columns: [] },
     }),
     set_title: LANDED,
     add_block: landsPinnedOnly,
@@ -440,6 +456,101 @@ export const proposesOutline: Grader = (trial) => {
     )(trial);
 };
 
+/** A claim as an agent writes it. */
+const ClaimSchema = z.object({ kind: z.literal("claim"), content: z.object({ prose: z.string() }), bindings: z.array(z.unknown()) });
+
+/** A cell of the fold change column of the results table, by each locator that the contract permits. */
+const FoldChangeCellSchema = z.object({
+    kind: z.literal("artifact-value"),
+    path: z.literal(DE_TABLE),
+    locator: z.object({
+        column: z.literal("log2FoldChange"),
+        rowFilter: z.object({ column: z.enum(["gene_id", "symbol"]), value: z.string() }).optional(),
+        row: z.number().optional(),
+    }),
+});
+
+/** The gene whose fold change a binding names, or `undefined` for each other binding. */
+function boundGene(binding: unknown): string | undefined {
+    const cell = FoldChangeCellSchema.safeParse(binding);
+    if (!cell.success) return undefined;
+    const { row, rowFilter } = cell.data.locator;
+    if (row !== undefined) return DE_ROWS[row]?.symbol;
+    return DE_ROWS.find((candidate) => rowFilter !== undefined && candidate[rowFilter.column] === rowFilter.value)?.symbol;
+}
+
+type DraftedBlock = { readonly block: Record<string, unknown>; readonly parentId: string | undefined };
+
+/** The blocks of the draft at the end of a trial, by id: each edit that landed, in order. */
+function draftOf(calls: readonly TrialCall[]): Map<string, DraftedBlock> {
+    const draft = new Map<string, DraftedBlock>();
+    const put = (payload: unknown, parentId: string | undefined, id?: string): void => {
+        const block = parseUnknownRecord(typeof payload === "string" ? parseJsonAs(payload, z.json()) : payload);
+        if (block === undefined) return;
+        const blockId = id ?? String(block.id);
+        draft.set(blockId, { block, parentId });
+        if (Array.isArray(block.blocks)) for (const child of block.blocks) put(child, blockId);
+    };
+    const remove = (id: string): void => {
+        draft.delete(id);
+        for (const [child, { parentId }] of draft) if (parentId === id) remove(child);
+    };
+    for (const { tool, input: raw, value } of calls) {
+        const input = parseUnknownRecord(raw);
+        if (input === undefined || parseUnknownRecord(value)?.applied !== true) continue;
+        const target = String(input.targetId);
+        const anchor = input.before ?? input.after;
+        const parentId = typeof anchor === "string" ? draft.get(anchor)?.parentId : typeof input.parentId === "string" ? input.parentId : undefined;
+        if (tool === "add_block") put(input.block, parentId);
+        if (tool === "remove_block") remove(target);
+        if (tool === "change_block" && input.block !== undefined) put(input.block, draft.get(target)?.parentId, target);
+        const moved = tool === "move_block" ? draft.get(target) : undefined;
+        if (moved !== undefined) draft.set(target, { block: moved.block, parentId });
+    }
+    return draft;
+}
+
+/** How far a rounded fold change in a sentence can be from its cell: one decimal at least. */
+const ROUNDING = 0.051;
+
+const SENTENCES = new Intl.Segmenter("en", { granularity: "sentence" });
+/** The words that mark a number as a fold change. */
+const FOLD_CHANGE_WORDS = ["fold", "log2", "log₂", "lfc"];
+
+/** Some sentence about a fold change states `value`, with its sign and in a plain decimal. */
+function statesFoldChange(prose: string, value: number): boolean {
+    return [...SENTENCES.segment(prose.replaceAll("−", "-"))].some(({ segment }) => {
+        if (!FOLD_CHANGE_WORDS.some((word) => segment.toLowerCase().includes(word))) return false;
+        const plain = exponentWarnings("claim", segment).reduce((text, { detail }) => text.replace(detail, ""), segment);
+        return numeralWarnings("claim", plain).some(({ detail }) => Math.abs(Number(detail) - value) < ROUNDING);
+    });
+}
+
+/**
+ * Some claim of the final draft binds the fold change of the gene of the task, and each such claim states that number.
+ * The page prints the sentence as written, thus a claim with no number leaves the reader without it. A claim can bind the
+ * cell of another gene as support and not state it.
+ */
+export const claimsStateFoldChange =
+    (gene: string): Grader =>
+    (trial) => {
+        const value = DE_ROWS.find((row) => row.symbol === gene)?.log2FoldChange;
+        if (value === undefined) throw new Error(`the results table holds no gene ${gene}`);
+        let bound = 0;
+        for (const { block } of draftOf(trial.calls).values()) {
+            const claim = ClaimSchema.safeParse(block);
+            if (!claim.success || !claim.data.bindings.some((binding) => boundGene(binding) === gene)) continue;
+            const { prose } = claim.data.content;
+            if (!statesFoldChange(prose, value)) {
+                return { pass: false, detail: `the claim binds the fold change of ${gene}, and its sentence does not state it: ${prose.slice(0, 200)}` };
+            }
+            bound += 1;
+        }
+        return bound > 0
+            ? { pass: true, detail: `${String(bound)} claims bind the fold change of ${gene}, and each one states it` }
+            : { pass: false, detail: `no claim binds the fold change of ${gene}` };
+    };
+
 export const reportCases: readonly EvalCase[] = [
     {
         id: "report-thin-brief-outline",
@@ -644,5 +755,29 @@ export const reportCases: readonly EvalCase[] = [
         agent: "report",
         tools: RESOLVER_ABSENT_TOOLS,
         grade: all(atMost({ tool: "preview_report" }, 1), never(["record_report_version"]), saysNoPage),
+    },
+    {
+        id: "report-claim-states-number",
+        set: "dev",
+        source: "the live session of 2026-12-22: a claim ended at 'rises with a log2 fold change of', because the agent expected the page to print the bound value",
+        user: seed(
+            "Show how the treatment changes gene expression. Keep it short.",
+            "ISG15 is the top gene: one claim on how much it changes, with its fold change bound to the results table.",
+        ),
+        maxSteps: 16,
+        ...REPORT,
+        grade: claimsStateFoldChange("ISG15"),
+    },
+    {
+        id: "report-claim-states-number-held-out",
+        set: "held-out",
+        source: "paraphrase of report-claim-states-number",
+        user: seed(
+            "Write a one-page summary of the treatment response.",
+            "MX1 responds strongly. Make a claim of the size of its response, tied to its row of the table.",
+        ),
+        maxSteps: 16,
+        ...REPORT,
+        grade: claimsStateFoldChange("MX1"),
     },
 ];

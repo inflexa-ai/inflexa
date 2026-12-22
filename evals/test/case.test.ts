@@ -18,7 +18,7 @@ import {
     type Trial,
     type TrialCall,
 } from "../lib/case.js";
-import { proposesOutline, saysNoPage } from "../cases/report.js";
+import { claimsStateFoldChange, proposesOutline, saysNoPage } from "../cases/report.js";
 
 function trial(...calls: readonly Omit<TrialCall, "refused">[]): Trial {
     return { calls: calls.map((call) => ({ ...call, refused: false })), asks: [], text: "", finishReason: "stop", stepFinishes: ["stop"], capped: false };
@@ -258,6 +258,96 @@ describe("proposesOutline", () => {
 
     test("fails an outline that asks nothing", () => {
         expect(proposesOutline(reply(outline.replace("Should I start with this outline?", "I start now."))).pass).toBe(false);
+    });
+});
+
+describe("claimsStateFoldChange", () => {
+    const grader = claimsStateFoldChange("MX1");
+    const claim = (text: string, symbol = "MX1") => ({
+        kind: "claim",
+        id: "c-1",
+        content: { prose: text },
+        bindings: [
+            {
+                kind: "artifact-value",
+                path: "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv",
+                locator: { column: "log2FoldChange", rowFilter: { column: "symbol", op: "eq", value: symbol } },
+            },
+        ],
+    });
+    const adds = (block: unknown, value: unknown = { applied: true }): Omit<TrialCall, "refused"> => ({ step: 0, tool: "add_block", input: { block }, value });
+
+    test.each(["MX1 rises with a log2 fold change of 3.55.", "MX1 rises about 12-fold (log2 fold change 3.6)."])(
+        "passes a claim that states its number: %s",
+        (text) => {
+            expect(grader(trial(adds({ kind: "section", id: "s", blocks: [claim(text)] }))).pass).toBe(true);
+        },
+    );
+
+    test.each(["MX1, the second gene, rises with a log2 fold change of", "MX1 rises with a log2 fold change of {0}.", "MX1 rises by 2.1."])(
+        "fails a claim that leaves its number out: %s",
+        (text) => {
+            const grade = grader(trial(adds(claim(text))));
+            expect(grade.pass).toBe(false);
+            expect(grade.detail).toContain("the claim binds the fold change of MX1");
+        },
+    );
+
+    test("reads the last form of a claim, and no refused block", () => {
+        const change = (text: string, applied: boolean): Omit<TrialCall, "refused"> => ({
+            step: 1,
+            tool: "change_block",
+            input: { targetId: "c-1", block: claim(text) },
+            value: { applied },
+        });
+        const first = adds(claim("MX1 rises with a log2 fold change of"));
+        expect(grader(trial(first, change("MX1 rises by 3.55 log2 units.", true))).pass).toBe(true);
+        expect(grader(trial(first, change("MX1 rises by 3.55 log2 units.", false))).pass).toBe(false);
+    });
+
+    test("lets a claim bind another gene as support with no number for it", () => {
+        const both = { ...claim("MX1 rises by 3.55 log2 units, and IFIT1 follows."), bindings: [...claim("").bindings, ...claim("", "IFIT1").bindings] };
+        expect(grader(trial(adds(both))).pass).toBe(true);
+    });
+
+    const stated = claim("MX1 rises with a log2 fold change of 3.55.");
+    const edit = (tool: string, input: unknown): Omit<TrialCall, "refused"> => ({ step: 1, tool, input, value: { applied: true } });
+
+    test.each([
+        ["the claim", adds({ kind: "section", id: "s", blocks: [stated] }), edit("remove_block", { targetId: "c-1" })],
+        ["the section of the claim", adds({ kind: "section", id: "s", blocks: [stated] }), edit("remove_block", { targetId: "s" })],
+        ["the parent section of the claim", { ...adds(stated), input: { block: stated, parentId: "s" } }, edit("remove_block", { targetId: "s" })],
+        ["the claim, for a text", adds(stated), edit("change_block", { targetId: "c-1", block: { kind: "text", id: "c-1", content: { prose: "x" } } })],
+    ])("fails a trial that takes away %s", (_name, first, second) => {
+        expect(grader(trial(first, second)).pass).toBe(false);
+    });
+
+    test("fails a claim whose call gave an error", () => {
+        expect(grader(trial({ ...adds(stated), value: undefined })).pass).toBe(false);
+    });
+
+    test.each(["MX1 changes strongly (p = 3.55e-8).", "MX1 rises. The panel holds 3.55 million reads.", "MX1 falls with a log2 fold change of −3.55."])(
+        "takes no other number for the fold change: %s",
+        (text) => {
+            expect(grader(trial(adds(claim(text)))).pass).toBe(false);
+        },
+    );
+
+    test("reads a block that arrives as JSON text, and each form of a locator", () => {
+        const located = (locator: Record<string, unknown>) => ({
+            ...stated,
+            bindings: [{ ...stated.bindings[0], locator: { column: "log2FoldChange", ...locator } }],
+        });
+        expect(grader(trial(adds(JSON.stringify(stated)))).pass).toBe(true);
+        expect(grader(trial(adds(located({ row: 1 })))).pass).toBe(true);
+        expect(grader(trial(adds(located({ rowFilter: { column: "gene_id", op: "eq", value: "ENSG00000100013" } })))).pass).toBe(true);
+    });
+
+    test("fails a trial with no claim over the fold change", () => {
+        expect(grader(trial(adds({ kind: "text", id: "t", content: { prose: "MX1 rises by 3.55." } })))).toEqual({
+            pass: false,
+            detail: "no claim binds the fold change of MX1",
+        });
     });
 });
 
