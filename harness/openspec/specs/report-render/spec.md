@@ -445,7 +445,7 @@ Each chart MUST obey the rules of a publication figure. One shared module holds 
 - A guide line with no label text shows no label, because a bare constant beside a line reads as a plotted value.
 - A continuous color scale shows its title and its two end values as static text, and it shows no drag control.
 - The number helper formats each end of a color scale in the kind of its column, as a table cell does.
-- A number in the scientific form prints as a power of ten with superscript digits inside the chart, for example `1.3 × 10⁻³`. This rule applies to these texts: the statistics text, the ends of a color scale, and the values of a size legend. It also applies to the p column of a forest and to the label of a p guide line. A table cell and a metric card keep the short form of the number helper, for example `1.3e-3`. A p-value zero keeps its below-resolution form.
+- A small number inside the chart prints as a plain decimal where its magnitude, rounded as the chart shows it, is 0.0001 or more, for example `0.0013`. Under that magnitude it prints in the scientific form of the number helper, for example `4.3e-5`, with each digit at the full text size. No text of a chart holds a superscript exponent, because its minus is not readable at the print size. An estimate of a forest keeps the decimals of its row, and this rule applies to an estimate or a bound under 0.001, which sets no decimals. This rule applies to these texts: the statistics text, the ends of a color scale, and the values of a size legend. It also applies to the p column of a forest and to the label of a p guide line. A table cell and a metric card keep the short form of the number helper, for example `1.3e-3`. A p-value zero keeps its below-resolution form.
 - Eight categories or fewer take the Okabe-Ito palette. More categories take a fixed list of 24 distinct colors in a stable order, which opens with the Okabe-Ito set.
 - A legend icon matches the form of its series: a line for a line and a step, a filled square for a bar and an area, and a circle for a point.
 - The export text is 7 pt at the column width, which is 9.33 px at 96 px for each inch.
@@ -486,9 +486,13 @@ The shared module also gives a figure the statistics text, the size legend, and 
 - **WHEN** the caller derives a grouped line, a grouped scatter, and a grouped bar
 - **THEN** the legend entries carry a line icon, a circle, and a filled square
 
-#### Scenario: A small p-value prints as a power of ten in a chart
+#### Scenario: A small p-value prints as a plain decimal in a chart
 - **WHEN** a statistic of a p-value column resolves to `0.00131`, and a table cell of the same column holds the same value
-- **THEN** the chart prints `1.3 × 10⁻³`, and the table cell prints `1.3e-3`
+- **THEN** the chart prints `0.0013`, and the table cell prints `1.3e-3`
+
+#### Scenario: A p-value under 0.0001 keeps a readable exponent
+- **WHEN** a chart prints the p-value 0.000043
+- **THEN** the chart prints `4.3e-5`
 
 #### Scenario: A stored zero keeps the below-resolution form in a chart
 - **WHEN** a statistic of a p-value column resolves to `0`
@@ -557,7 +561,7 @@ A longer curve keeps the first and the last vertex, and each vertex at a stride 
 
 #### Scenario: The statistics print inside the top panel
 - **WHEN** the block binds the statistics `NES` and `FDR`, and the first set peaks above zero
-- **THEN** the top right of the top panel prints `NES = 2.22` and `FDR = 1.6 × 10⁻³`
+- **THEN** the top right of the top panel prints `NES = 2.22` and `FDR = 0.0016`
 
 #### Scenario: A long ranked list thins its drawn vertices
 - **WHEN** the caller derives a `gsea` chart of three sets over 9790 ranks
@@ -619,7 +623,7 @@ The figure computes these summaries from the rows of one group:
 
 #### Scenario: The statistics print at the top right
 - **WHEN** the block binds the statistic `Log-rank p` to a p-value cell that holds 0.00131
-- **THEN** the top right of the plot prints `Log-rank p = 1.3 × 10⁻³`
+- **THEN** the top right of the plot prints `Log-rank p = 0.0013`
 
 #### Scenario: A survival outside 0 to 1 refuses
 - **WHEN** a row holds the survival 100
@@ -637,7 +641,7 @@ A `forest` chart MUST draw the forest figure of `forestplot` and of `forestplote
 - A text column at the right prints each estimate with its interval, for example `0.53 (0.38–0.75)`. The title of the column is the title of the x axis.
 - The estimate and its two bounds print with the same count of decimals. The count is 2 when each value that is not zero is 0.1 or more in magnitude. Else the count gives two significant digits to the smallest value of the row, for example `0.052 (0.012–0.230)`.
 - A negative value prints the typographic minus. A negative bound joins the interval with the word `to`, for example `−0.40 (−0.90 to 0.10)`. A dash beside a minus reads as a range of the wrong sign.
-- A second text column prints the `p` value through the number helper, as a power of ten, where the block names the channel. The `p` channel names a p-value column whatever its name, thus each cell takes the kind of a p-value. A stored zero prints the bound under the smallest positive value of the column, for example `<2 × 10⁻⁴`. A column with no positive value prints `≈0`.
+- A second text column prints the `p` value as each number of a chart prints, where the block names the channel. The `p` channel names a p-value column whatever its name, thus each cell takes the kind of a p-value. A stored zero prints the bound under the smallest positive value of the column, for example `<0.0002`. A column with no positive value prints `≈0`.
 - A term name breaks at its spaces into lines of 18 characters, and it holds 2 lines at most. A longer name ends with an ellipsis. The square of each row names the whole term in its tooltip.
 - The term column draws no axis line and no tick. The chart holds the terms and the two text columns inside its edges, at the page width and at each export width. Each export scales the offset of a text column with its text size.
 
@@ -660,11 +664,11 @@ The figure computes one summary: the two nice ratios at the ends of the log axis
 
 #### Scenario: The text columns print the estimate and the p value
 - **WHEN** a row holds the estimate 0.5318, the bounds 0.3758 and 0.7526, and the p value 0.000364
-- **THEN** the estimate column prints `0.53 (0.38–0.75)`, and the p column prints `3.6 × 10⁻⁴`
+- **THEN** the estimate column prints `0.53 (0.38–0.75)`, and the p column prints `0.00036`
 
 #### Scenario: The p column formats as a p-value whatever its name
 - **WHEN** the `p` channel names the column `wald`, one row holds 0, and the smallest positive value of the column is 0.000109
-- **THEN** the p column prints `<2 × 10⁻⁴` for the zero, and never a bare `0`
+- **THEN** the p column prints `<0.0002` for the zero, and never a bare `0`
 
 #### Scenario: A ratio near 1 prints two decimals
 - **WHEN** a row holds the estimate 1.0153, and the bounds 0.9960 and 1.0349
@@ -876,7 +880,7 @@ A `manhattan` chart MUST draw the Manhattan figure of qqman and of GWAS papers. 
 - The name of a chromosome sits under the middle of its points. The position axis shows no tick labels, and no legend draws.
 - The derivation measures the chromosome names in the frame of each render, as the volcano measures its names. Each text centers under the middle of its chromosome. The width of a text is 0.6 of the text size for each character.
 - A name prints only when its text starts half of the text size or more past the end of the last printed name. The first name always prints. Thus two names never print on top of each other at any size. On a page narrower than its frame, the runtime also hides a name that overlaps another.
-- A guide line marks the genome-wide threshold 5e-8. Its label `p 5 × 10⁻⁸` sits over the line at the right end, inside the plot. Thus it stays clear of the axis and of the chromosome names. The box of the label is kept free when the lead names find their places, thus no lead name covers it. A second guide line marks the suggestive threshold 1e-5 with no label.
+- A guide line marks the genome-wide threshold 5e-8. Its label `p 5e-8` sits over the line at the right end, inside the plot. Thus it stays clear of the axis and of the chromosome names. The box of the label is kept free when the lead names find their places, thus no lead name covers it. A second guide line marks the suggestive threshold 1e-5 with no label.
 - The ten most significant lead variants can show the text of the `label` column, one for each chromosome at most. A render tries these leads in the order of their p-value while the summed width of their text fits the width of its frame. Thus a narrow export tries fewer names, and each name keeps room beside its peak.
 - The derivation places each name as the volcano places its names, over its peak first, then at the right and at the left. A name over a peak near a side edge moves along the position axis until it fits inside the plot.
 - The lead names and the chromosome names place again for each render. Each export takes the names of its size, as for the volcano names. The box of the guide label is measured in the frame of each render. On a page narrower than its frame, the runtime also hides a lead name that overlaps another name.
@@ -1537,7 +1541,7 @@ The layout discipline and the figure rules MUST apply to the option of a module,
 
 #### Scenario: A statistic reaches the module with its shown text
 - **WHEN** a module reads the statistics, and a statistic of a p-value column resolves to `0.00123`
-- **THEN** the context gives the statistic with the label of the block and the shown text `1.2 × 10⁻³`
+- **THEN** the context gives the statistic with the label of the block and the shown text `0.0012`
 
 #### Scenario: A composition refuses the statistics
 - **WHEN** a composition block carries one statistic
@@ -1554,7 +1558,7 @@ The layout discipline and the figure rules MUST apply to the option of a module,
 ### Requirement: The volcano plot figure
 A `volcano` chart MUST draw the volcano figure of DESeq2 papers and of EnhancedVolcano. The figure reads the `x` channel for the effect, the `y` channel for the p-value, the optional `label` channel, and the thresholds. The figure applies `neg_log10` to the p-value.
 
-- The figure splits the rows into three categories at the thresholds: down, up, and not significant. The thresholds default to `0.05` and `1`. The guide lines read the same two values, thus the split lands on the lines.
+- The figure splits the rows into three categories at the thresholds: down, up, and below a threshold. The third category holds each row that does not pass the two thresholds, thus its name MUST NOT say that a row is not significant. The thresholds default to `0.05` and `1`. The guide lines read the same two values, thus the split lands on the lines.
 - The null points draw under the signal points, in the muted gray and smaller. The down points take the blue of the palette, and the up points take its vermilion.
 - The legend names each category with the count of its points, for example `Up (118)`.
 - The ten most significant signal points that carry a name show the text of the `label` column. The derivation places each name, and a thin leader line joins the name to its point. A name tries the right side, the left side, and the top of its point, then one line further away at each step.
@@ -1572,7 +1576,7 @@ A `volcano` chart MUST draw the volcano figure of DESeq2 papers and of EnhancedV
 - The p axis starts at zero.
 - A row with no p-value draws no point, and it counts in no category.
 - A stored p-value of 0 states that the true p sits under the resolution of the test, and `neg_log10` gives it no value. Such a row draws an upward triangle at the largest finite −log10 p of the table. Where no finite p passes the significance line, the triangle draws one unit over the line. The effect of the row selects its category, as for each other row. The row counts in that category, and it can show its name.
-- The label of the p guide prints the threshold as a p-value column prints it, as a power of ten, for example `p 1 × 10⁻⁷`.
+- The label of the p guide prints the threshold as each number of a chart prints, for example `p 1e-7`.
 
 The figure computes these summaries from the rows:
 
@@ -1588,7 +1592,7 @@ The figure MUST refuse a block with no `x` channel or no `y` channel, and a `gro
 
 #### Scenario: The legend counts each category
 - **WHEN** the table holds 107 down rows, 118 up rows, 8,541 null rows, and some rows with no p-value
-- **THEN** the legend reads `Down (107)`, `Up (118)`, and `Not significant (8,541)`
+- **THEN** the legend reads `Down (107)`, `Up (118)`, and `Below a threshold (8,541)`
 
 #### Scenario: Ten signal points show their names
 - **WHEN** the most significant signal row carries no name, and the eleventh signal row carries a name
@@ -1612,9 +1616,13 @@ The figure MUST refuse a block with no `x` channel or no `y` channel, and a `gro
 - **THEN** an upward triangle in the down color draws at the largest finite −log10 p of the table
 - **AND** the gene counts in the down category, and it shows its name first
 
-#### Scenario: The p guide prints a power of ten
+#### Scenario: A significant gene with a small effect
+- **WHEN** a gene holds the adjusted p-value 1e-9 and the effect 0.4, and the thresholds are the defaults
+- **THEN** the gene counts in the category `Below a threshold`, and no text of the legend calls it not significant
+
+#### Scenario: The p guide prints a small threshold
 - **WHEN** the block declares the significance threshold 1e-7
-- **THEN** the label of the p guide reads `p 1 × 10⁻⁷`, and the default guide reads `p 0.05`
+- **THEN** the label of the p guide reads `p 1e-7`, and the default guide reads `p 0.05`
 
 #### Scenario: The effect axis is symmetric
 - **WHEN** the largest effect is 5.93
@@ -1712,7 +1720,7 @@ The figure draws these elements:
 - The lead variant draws as a purple diamond over its point, and its name sits on top of the diamond.
 - The recombination rate draws as a blue line on a right axis, from the rows in position order. The right axis starts at 0, and it ends at the round number at or past the largest rate. Its title is the declared label of the column, else `Recombination rate (cM/Mb)`.
 - A guide line marks the genome-wide threshold 5e-8. The p axis starts at 0, and it holds the guide line and the lead.
-- The label `p 5 × 10⁻⁸` of the guide line sits over the line, inside the plot. It starts at the first free spot from the left end. In a free spot, no variant and no part of the recombination line meets the box of the label. Thus the label stays clear of the right axis and of the recombination line.
+- The label `p 5e-8` of the guide line sits over the line, inside the plot. It starts at the first free spot from the left end. In a free spot, no variant and no part of the recombination line meets the box of the label. Thus the label stays clear of the right axis and of the recombination line.
 - If no spot is free, the label starts at the first spot where the fewest marks meet its box. A halo of the page color around each letter keeps the label clear of those marks.
 - The position axis reads in megabases. The chart runtime takes no function in the option. Thus the axis hides its own labels, and a series of named points prints each tick name.
 - The axis ends at the smallest and the largest position. The tick step is the smallest round step that gives 5 steps or fewer across them. A tick sits at each multiple of the step. Each tick name has the decimals of the step, for example `54.0` for a step of 0.1 Mb.
@@ -1766,7 +1774,7 @@ The figure MUST refuse each of these faults, and the problem names the cause:
 
 #### Scenario: The guide label starts at the left end
 - **WHEN** no variant and no part of the recombination line meets the box of the label at the left end
-- **THEN** the label `p 5 × 10⁻⁸` sits over the guide line at the left end of the plot, far from the right axis
+- **THEN** the label `p 5e-8` sits over the guide line at the left end of the plot, far from the right axis
 
 #### Scenario: The guide label moves past the recombination line
 - **WHEN** the recombination line crosses the box of the label in the first 200 kb of the window
@@ -1810,3 +1818,22 @@ The export MUST scale each text of the figure to the text size of the box. This 
 #### Scenario: The root states the column size
 - **WHEN** the caller inspects the single-column SVG
 - **THEN** the root element carries a width of `89mm` and a height of `67mm`, and the view box is 336 by 253
+
+### Requirement: A bar refuses a value column with no number
+A bar, a stacked bar, and a normalized bar MUST read their categories from `x` and their values from `y` in each orientation. Where the table holds rows and no cell of the value column holds a number, the chart draws no bar. Such a chart MUST refuse with a problem that names the column, and that says that `y` names the value column in each orientation. A transform that leaves no value MUST refuse too, with a problem that names the transform and the column.
+
+#### Scenario: Exchanged axes of a horizontal bar
+- **WHEN** a horizontal bar gives the count column as `x` and the pathway column as `y`
+- **THEN** the chart refuses, and the problem names the pathway column and tells the author to exchange the two channels
+
+#### Scenario: Exchanged axes in a composition
+- **WHEN** a composition holds a horizontal bar series with the count column as `x` and the pathway column as `y`
+- **THEN** the chart refuses with the same problem
+
+#### Scenario: Some cells hold no number
+- **WHEN** the value column of a bar holds `NA` in one row and a number in each other row
+- **THEN** the chart draws the bars of the rows with a number, on a value axis, in the quick path and in a composition
+
+#### Scenario: A transform that leaves no value
+- **WHEN** a bar plots the `log10` of a column that holds 0 and -1
+- **THEN** the chart refuses, and the problem names the transform and the column

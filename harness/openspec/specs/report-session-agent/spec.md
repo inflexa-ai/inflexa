@@ -144,7 +144,7 @@ The prompt MUST hold one paragraph that teaches four rules:
 - A second table that the figure draws beside its table binds as the track of the chart block.
 - When a clustering orders an axis of a heatmap, its edge table binds as the tree of that axis. The axis takes the leaf order of the tree.
 
-The paragraph MUST name no dataset and no preset list, because the block schema carries the presets and their channels. It MUST state no numeric anchor.
+The paragraph MUST name no dataset and no preset list, because the chart guide of the prompt carries the presets and their channels. It MUST state no numeric anchor.
 
 #### Scenario: The prompt carries the preset paragraph
 - **WHEN** a reviewer reads the prompt module
@@ -370,7 +370,7 @@ The "Do NOT" list MUST name the zero-p transcription, the raw-token prose, and t
 
 ### Requirement: A derivation of a small table runs in a script
 
-The report agent MUST have `read_table` and `write_derived` as script tools, thus a derivation of a table of up to 16 MiB starts no container. `read_table` MUST read only a member whose bytes match its pinned hash. `write_derived` MUST write a new name under the derived directory of the session, and its record MUST hold each input that the script read, the code of the script, and the output hash. A larger table does not derive.
+The report agent MUST have `read_table` and `write_derived` as script tools, thus a derivation of a table of up to 16 MiB starts no container. `read_table` MUST read only a member whose bytes match its pinned hash. `write_derived` MUST write a new name under the derived directory of the session, and its record MUST hold each input that the script read, the code of the script, and the output hash. A larger table does not derive. A name with no extension MUST land as a CSV file with the extension `.csv`.
 
 #### Scenario: A script derives a table with no container
 
@@ -393,6 +393,11 @@ The report agent MUST have `read_table` and `write_derived` as script tools, thu
 
 - **WHEN** a script runs in the report thread `t-1`
 - **THEN** its code is at `report-sessions/t-1/scripts/{invocationId}.js`
+
+#### Scenario: A name with no extension
+
+- **WHEN** a script writes the derived table `headline_summary`
+- **THEN** the session holds `derived/headline_summary.csv`, and the call gives that path for a block to bind
 
 ### Requirement: A derived table is a member of the session
 
@@ -487,3 +492,21 @@ The report tools MUST give a call detail that names their subject. `add_block` n
 #### Scenario: A re-record names the replacement
 - **WHEN** the agent records on a thread that holds a version
 - **THEN** the call line names the update, and it does not read as a refusal
+
+### Requirement: The prompt holds the chart guide of the block contract
+The prompt MUST hold the text of the block contract that gives each chart type and the channels that it reads. The prompt MUST take the text from the contract, thus one source holds it. The catalog of the script tools shows the fields with no meaning, thus without the guide the agent does not know that a survival curve can show the number of subjects at risk, or that a forest plot can show its p-values.
+
+#### Scenario: The guide of the contract is in the prompt
+- **WHEN** a reviewer reads the system prompt of the report agent
+- **THEN** it holds the description of the chart type field of the block contract, word for word
+
+### Requirement: The prompt says how a claim prints
+The prompt MUST hold the text of the block contract that says how a claim prints: the page prints the sentence as the agent wrote it, and a binding prints only its marker. The prompt MUST take the text from the contract.
+
+#### Scenario: The rule of the contract is in the prompt
+- **WHEN** a reviewer reads the system prompt of the report agent
+- **THEN** it holds the description of the prose field of a claim, word for word
+
+#### Scenario: A claim carries its number
+- **WHEN** the agent writes a claim about the fold change of one gene, and binds the cell of that fold change
+- **THEN** the sentence of the claim holds the fold change
