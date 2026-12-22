@@ -145,6 +145,15 @@ export function canonicalPath(path: string, base?: string): string | null {
     return upper.startsWith("\\\\") && upper.endsWith("\\") ? upper.slice(0, -1) : upper;
 }
 
+/**
+ * Whether an absolute path names a file system of this machine: a drive path on win32, and each absolute path elsewhere.
+ * A share of win32 sends the credentials of the person to its server, and a device path names no file. win32 reads
+ * `//srv/share` as a share too, thus the path normalizes first. A mapped drive reads as a drive.
+ */
+export function isOnThisMachine(path: string, platform: NodeJS.Platform = process.platform): boolean {
+    return platform === "win32" ? isDrivePath(win32.normalize(path)) : posix.isAbsolute(path);
+}
+
 /** The separator of the segments of a form. */
 export function pathSeparator(form: PathForm): string {
     return form === "posix" ? "/" : "\\";

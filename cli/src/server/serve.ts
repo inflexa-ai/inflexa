@@ -34,7 +34,6 @@ import { trashTombstonesAtStart } from "./source_queue.ts";
 import type { ServerEnv } from "./http.ts";
 import { createServerLifecycle, DEFAULT_SERVER_LIFECYCLE_OPTS, type Successor } from "./lifecycle.ts";
 import { createSetupService, watchSetupRun } from "./setup.ts";
-import { createPageGrantStore, createSessionPagePublisherFactory } from "./report_page_grants.ts";
 
 /**
  * The size at which the server log rotates. One old file (`<log>.1`) stays beside it, thus the two files hold
@@ -99,13 +98,11 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
     }
     const startedAt = new Date();
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
-    const pageGrants = createPageGrantStore();
     const setup = createSetupService();
     const boot = createServerBoot(startedAt, {
         ...DEFAULT_SERVER_BOOT_OPTS,
         missingSetup: () => setup.missing(),
         postgresJob: () => setup.postgresJob(),
-        makeSessionPagePublisher: createSessionPagePublisherFactory(pageGrants, serverBaseUrl(env.serverPort)),
         onSettle: printBootOutcome,
     });
     const lifecycle = createServerLifecycle({
@@ -144,7 +141,7 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
     );
     // Bind before the discovery file is written: a second server fails here, and it must not replace the file of
     // the server that holds the port.
-    listen(buildApp({ token, boot, lifecycle, pageGrants, setup, sessions }), env.serverPort).match(
+    listen(buildApp({ token, boot, lifecycle, setup, sessions }), env.serverPort).match(
         () => undefined,
         (e) => fail(describeBindFailure(e.cause)),
     );

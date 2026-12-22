@@ -21,7 +21,7 @@ import { isSecureOrigin } from "../src/modules/license/nexus.ts";
 import { LLAMA_PINS, LLAMA_RUNTIME_TAG, llamaArtifactUrl, type LlamaPin, type LlamaTargetKey } from "../src/modules/embedding/llama_runtime.ts";
 import { MODEL_ARTIFACT, MODEL_SHA256, MODEL_URL } from "../src/modules/embedding/model_pin.ts";
 import { contentHashOf, packContent, type PackEntry } from "../src/modules/harness/content-pack.ts";
-import { collectPageAssetEntries, type PageAssetError } from "../src/modules/harness/page_assets.ts";
+import { collectReportAssetEntries, type ReportAssetError } from "../src/modules/harness/report_assets.ts";
 import { spdxValid } from "../src/modules/sbom/spdx.ts";
 
 // This process autoloads the repo bunfig.toml, whose preload installs
@@ -87,17 +87,17 @@ function walkContentTree(dir: string, root: string, treeName: string, out: PackE
     }
 }
 
-// Report why the collection of the page assets stopped. A page with no chart runtime and no font is a
+// Report why the collection of the report assets stopped. A report with no picture library and no font is a
 // broken product, and the defect stays silent until a user opens a report. Thus each message names the
 // specifier that the operator must inspect.
-function pageAssetErrorMessage(error: PageAssetError): string {
+function reportAssetErrorMessage(error: ReportAssetError): string {
     switch (error.type) {
         case "empty_manifest":
-            return "error: the page-asset manifest of the harness is empty — refusing to build a binary whose report page has no assets";
+            return "error: the report-asset manifest of the harness is empty — refusing to build a binary whose report has no assets";
         case "unresolved_specifier":
-            return `error: could not resolve the report page asset ${error.specifier} through the harness installation — ${describeCause(error.cause)}`;
+            return `error: could not resolve the report asset ${error.specifier} through the harness installation — ${describeCause(error.cause)}`;
         case "unreadable_source":
-            return `error: could not read the report page asset ${error.specifier} at ${error.path} — ${describeCause(error.cause)}`;
+            return `error: could not read the report asset ${error.specifier} at ${error.path} — ${describeCause(error.cause)}`;
     }
 }
 
@@ -188,23 +188,23 @@ if (gitCommit) define["process.env.INFLEXA_GIT_COMMIT"] = JSON.stringify(gitComm
 // Same explicit-define treatment as INFLEXA_GIT_COMMIT (not the bakedEnv scanner, whose missing-var guard
 // spans every channel). See content-pack.ts for the archive format.
 //
-// The page assets of the report ride in the same archive. The skills tree keeps its own guard, because an
+// The report assets ride in the same archive. The skills tree keeps its own guard, because an
 // empty walk and an empty asset manifest have different causes.
 const treeEntries = collectContentEntries();
 if (treeEntries.length === 0) {
     console.error("error: no skills files found to bundle — expected ../skills relative to cli/");
     process.exit(1);
 }
-// The collection gives a Result, and this script is the boundary that stops the build. A page asset that
+// The collection gives a Result, and this script is the boundary that stops the build. A report asset that
 // no resolution answers, or that has no readable file, is a defect of the build.
-const pageAssetEntries = collectPageAssetEntries().match(
+const reportAssetEntries = collectReportAssetEntries().match(
     (entries) => entries,
     (error) => {
-        console.error(pageAssetErrorMessage(error));
+        console.error(reportAssetErrorMessage(error));
         process.exit(1);
     },
 );
-const contentEntries = [...treeEntries, ...pageAssetEntries];
+const contentEntries = [...treeEntries, ...reportAssetEntries];
 const contentHash = contentHashOf(contentEntries);
 await Bun.write("content.pack", packContent(contentEntries));
 define["process.env.INFLEXA_CONTENT_HASH"] = JSON.stringify(contentHash);

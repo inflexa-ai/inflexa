@@ -46,7 +46,7 @@ export function writeFileResult(path: string, data: string, op: string, opts?: P
 }
 
 /** {@link writeFileResult} off the event loop, for a caller that must not stop on a hung mount. */
-export function writeFileResultAsync(path: string, data: string, op: string): ResultAsync<void, FsError> {
+export function writeFileResultAsync(path: string, data: string | Uint8Array, op: string): ResultAsync<void, FsError> {
     return ResultAsync.fromPromise(writeFile(path, data), (cause): FsError => ({ type: "io_failed", op, cause }));
 }
 

@@ -13,7 +13,6 @@ import { buildApp, type AppDeps } from "../server/app.ts";
 import type { ServerBoot } from "../server/boot.ts";
 import type { HarnessRuntime } from "../modules/harness/runtime.ts";
 import type { ServerLifecycle } from "../server/lifecycle.ts";
-import { createPageGrantStore } from "../server/report_page_grants.ts";
 import { listen, writeServerDiscovery } from "../server/serve.ts";
 import { ownInstall } from "../modules/update/channel.ts";
 import { assertTestSandbox } from "./sandbox.ts";
@@ -83,7 +82,6 @@ export function idleAppDeps(token: string, over: Partial<AppDeps> = {}): AppDeps
         token,
         lifecycle: idleLifecycle(),
         boot: idleBoot(),
-        pageGrants: createPageGrantStore(),
         setup: idleSetup(),
         sessions: createBrowserSessionStore(),
         ...over,

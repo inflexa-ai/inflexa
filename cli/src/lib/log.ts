@@ -264,8 +264,7 @@ export function getLogger(module: string): pino.Logger {
  * on the interface.
  *
  * It lives beside `getLogger` rather than at a composition root because its
- * callers reach the harness independently: the embedder root wiring
- * `bootHarness`, and the eyes of a report session. A private copy in any of them
+ * callers reach the harness independently. A private copy in any of them
  * is how one of them ends up silent.
  */
 function pinoAsHarnessLogger(pino: pino.Logger, names: readonly string[] = []): Logger {

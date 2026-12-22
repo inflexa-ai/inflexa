@@ -25,8 +25,8 @@ export function sessionOptsDouble(over: Partial<SessionOpts> = {}): SessionOptsD
         getThread: () => okAsync(null),
         resolveThreadId: () => Promise.resolve("thread-resolved"),
         workingDirFor: () => "/work",
-        mintReportPageAccess: () => errAsync({ type: "aborted" }),
-        openUrl: () => errAsync({ type: "open_failed", code: null, cause: null }),
+        exportReportHtml: () => errAsync({ type: "aborted" }),
+        openDocument: () => errAsync({ type: "open_failed", code: null, cause: null }),
         notify: (n) => {
             notices.push(n);
         },

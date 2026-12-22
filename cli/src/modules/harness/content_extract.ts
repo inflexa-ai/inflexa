@@ -20,7 +20,7 @@ export type ContentError =
 /**
  * The two directory paths of the materialized content.
  *
- * The harness reads the skills tree from disk. The embedder binds the page-asset
+ * The harness reads the skills tree from disk. The embedder binds the report-asset
  * lookup over the assets directory, thus no other code derives that path.
  */
 export type ContentDirs = { readonly skillsDir: string; readonly assetsDir: string };

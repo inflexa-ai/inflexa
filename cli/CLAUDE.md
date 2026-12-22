@@ -754,9 +754,7 @@ spec is the contract.
 - **The Host and Origin check.** The server answers only a request whose `Host`
   header names `127.0.0.1`, `localhost`, or `[::1]`, with any port, because an SSH
   port-forward changes the port. An `Origin` header must name one of these
-  addresses. Each other request gets 403 `forbidden`. The one exception is
-  `Origin: null` on a `GET` or `HEAD` under `/report-sessions/`, because a sandboxed
-  report page has an opaque origin. `/api/*` keeps the full check. A route test that
+  addresses. Each other request gets 403 `forbidden`. A route test that
   calls `request()` on the app sends no socket, thus it passes the check.
 - **The web page and the browser sign-in.** `inflexa gui` signs a browser in: it gets
   a one-time nonce, prints the sign-in link, and opens it. The link sets a session

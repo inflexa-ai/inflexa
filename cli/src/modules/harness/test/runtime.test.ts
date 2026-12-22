@@ -13,9 +13,8 @@ import {
     createSandboxClient,
     fixedTurnAgent,
     makeLocalAuth,
-    PAGE_ASSETS,
+    REPORT_ASSETS,
     type ChatTurns,
-    type MakeSessionPagePublisher,
     type CoreRuntimeDeps,
     type CreateSandboxClientConfig,
     type EmbeddingProvider,
@@ -43,7 +42,7 @@ import {
     farmIdOf,
     SOURCE_PROFILE_USER,
     describeBootError,
-    makeReportPageAssetLookup,
+    makeReportAssetLookup,
     resolveChatCredential,
     electAutoModel,
     withPoolMissRemedy,
@@ -306,6 +305,13 @@ function recordingSeams(calls: string[]): BootSeams {
                     closeSignals: () => Promise.resolve(),
                     backgroundCalls: { sweep: () => Promise.resolve(0), drain: () => Promise.resolve(), wakeWaiting: () => Promise.resolve(0) },
                     mcpServerFailures: { of: () => new Map(), all: () => new Map() },
+                    // The offline boot holds no report.
+                    reports: {
+                        draftView: () => Promise.resolve(ok(null)),
+                        versionView: () => Promise.resolve(ok(null)),
+                        html: () => Promise.resolve(ok("")),
+                        docx: () => Promise.resolve(ok(new Uint8Array())),
+                    },
                     runs: {
                         decisionsOf: () => Promise.resolve([]),
                         openAsksOf: () => Promise.resolve([]),
@@ -1363,25 +1369,6 @@ describe("bootHarnessRuntime", () => {
     });
 });
 
-describe("bootHarnessRuntime — the session-page publisher", () => {
-    const publisher: MakeSessionPagePublisher = () => ({ mintSessionPageAccess: () => errAsync({ error: { message: "unused" } }) });
-
-    test("puts the given factory on core, and binds no page-URL resolver", async () => {
-        await awaitOk(bootHarnessRuntime({ seams: recordingSeams([]), config: testConfig(), makeSessionPagePublisher: publisher }));
-
-        expect(lastCore?.makeSessionPagePublisher).toBe(publisher);
-        expect(lastCore?.resolveReportPageUrl).toBeUndefined();
-    });
-
-    test("leaves the factory off core when the option is absent", async () => {
-        await awaitOk(bootHarnessRuntime({ seams: recordingSeams([]), config: testConfig() }));
-
-        expect(lastCore).not.toBeNull();
-        expect(Object.hasOwn(lastCore ?? {}, "makeSessionPagePublisher")).toBe(false);
-        expect(lastCore?.resolveReportPageUrl).toBeUndefined();
-    });
-});
-
 // The usage-recorder seam. `assembleCoreRuntime` takes the recorder on `core` and stamps it onto the
 // conversation agent AND each workflow deps bag itself — which is why `ConversationAssemblyDeps`,
 // `sandboxStep`, `buildExecuteAnalysis`, and `dataProfile` all `Omit` the
@@ -1639,33 +1626,32 @@ describe("buildAuthInjectingFetch", () => {
     );
 });
 
-// The page-asset lookup that a release boot binds over the materialized assets directory. A compiled
+// The report-asset lookup that a release boot binds over the materialized assets directory. A compiled
 // binary carries no node_modules tree, thus this map is the whole answer to a specifier of the manifest.
 // The manifest of the harness is the single source of each pair, thus these cases restate no file name.
-describe("makeReportPageAssetLookup", () => {
+describe("makeReportAssetLookup", () => {
     // A path alone: the lookup joins a path, and it reads no file. Thus the directory can be absent.
     const assetsDir = join(tmpdir(), "harness-runtime-test-assets");
 
     test("gives the path of the staged file of a manifest specifier, under the bound assets directory", () => {
         // The manifest is a non-empty constant of the harness, thus the first entry is present.
-        const asset = present(PAGE_ASSETS[0]);
+        const asset = present(REPORT_ASSETS[0]);
 
-        expect(makeReportPageAssetLookup(assetsDir)(asset.specifier)).toBe(join(assetsDir, asset.file));
+        expect(makeReportAssetLookup(assetsDir)(asset.specifier)).toBe(join(assetsDir, asset.file));
     });
 
     test("resolves every entry of the manifest", () => {
-        const lookup = makeReportPageAssetLookup(assetsDir);
+        const lookup = makeReportAssetLookup(assetsDir);
 
-        // The extract stages each entry of the manifest, and the preview tool can ask for any one of them.
-        // Thus a gap in this map is a page that loads a font or a chart runtime from nowhere.
-        expect(PAGE_ASSETS.map((asset) => lookup(asset.specifier))).toEqual(PAGE_ASSETS.map((asset) => join(assetsDir, asset.file)));
+        // The extract stages each entry of the manifest, and the harness can ask for any one of them.
+        // Thus a gap in this map is a report with no font or no picture.
+        expect(REPORT_ASSETS.map((asset) => lookup(asset.specifier))).toEqual(REPORT_ASSETS.map((asset) => join(assetsDir, asset.file)));
     });
 
     test("throws for a specifier that the manifest does not carry, and names it", () => {
-        // The throw is the protocol of the seam, because the preview tool wraps each call in its own guard
-        // and turns the throw into a typed outcome. The message names the specifier, thus the build defect
+        // The message names the specifier, thus the build defect
         // is legible.
-        expect(() => makeReportPageAssetLookup(assetsDir)("not-a-package/not-a-file.woff2")).toThrow("not-a-package/not-a-file.woff2");
+        expect(() => makeReportAssetLookup(assetsDir)("not-a-package/not-a-file.woff2")).toThrow("not-a-package/not-a-file.woff2");
     });
 });
 

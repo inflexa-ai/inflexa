@@ -1,4 +1,3 @@
-import type { MakeSessionPagePublisher } from "@inflexa-ai/harness";
 import { err, ok, type Result } from "neverthrow";
 
 import pkg from "../../package.json";
@@ -56,16 +55,9 @@ export type ServerBootOpts<R extends BootedRuntime = HarnessRuntime> = {
     readonly postgresJob: () => PostgresJob | null;
     /**
      * Make the machine ready (containers, proxy, embedder), then boot the harness runtime. It starts the selected engine
-     * only with `startEngine`. It reports its steps through `progress`, and it binds `makeSessionPagePublisher` on the
-     * runtime when that value is present.
+     * only with `startEngine`. It reports its steps through `progress`.
      */
-    readonly boot: (
-        progress: BootProgressOpts,
-        startEngine: boolean,
-        makeSessionPagePublisher?: MakeSessionPagePublisher,
-    ) => Promise<Result<R, ServerBootError>>;
-    /** The hosted view of a report page: the realization over the grant store of this server. */
-    readonly makeSessionPagePublisher?: MakeSessionPagePublisher;
+    readonly boot: (progress: BootProgressOpts, startEngine: boolean) => Promise<Result<R, ServerBootError>>;
     /** The clock of the step times. */
     readonly now: () => Date;
     /** Runs one time at the ready edge. */
@@ -170,7 +162,7 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
     async function runAttempt(running: Extract<Phase<R>, { phase: "starting" }>, progress: BootProgressOpts, startEngine: boolean): Promise<Phase<R>> {
         const missing = await opts.missingSetup();
         if (missing.length > 0) return { phase: "setup_required", missing };
-        const result = await opts.boot(progress, startEngine, opts.makeSessionPagePublisher);
+        const result = await opts.boot(progress, startEngine);
         return result.match(
             (runtime): Phase<R> => ({ phase: "ready", runtime }),
             (bootError): Phase<R> => fail(running, bootError),
@@ -219,11 +211,7 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
  * the harness config gate, then the runtime boot. The server boots with no analysis: the runtime resolves
  * the farm inventory of each analysis from the session of each call.
  */
-async function bootServerRuntime(
-    progress: BootProgressOpts,
-    startEngine: boolean,
-    makeSessionPagePublisher?: MakeSessionPagePublisher,
-): Promise<Result<HarnessRuntime, ServerBootError>> {
+async function bootServerRuntime(progress: BootProgressOpts, startEngine: boolean): Promise<Result<HarnessRuntime, ServerBootError>> {
     const connection = resolveModelConnection();
     if (connection.configError) return err(fromHarnessBootError({ type: "model_connection_invalid", issues: connection.configError.issues }));
 
@@ -250,7 +238,7 @@ async function bootServerRuntime(
     if (config.configError) return err(fromHarnessBootError({ type: "harness_config_invalid", issues: config.configError.issues }));
 
     const queueSourcePass = (sourceId: string): void => void sourceWork.pass(sourceId, "add");
-    return (await bootHarnessRuntime({ config, makeSessionPagePublisher, queueSourcePass })).mapErr(fromHarnessBootError);
+    return (await bootHarnessRuntime({ config, queueSourcePass })).mapErr(fromHarnessBootError);
 }
 
 /**

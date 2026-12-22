@@ -14,7 +14,7 @@ import {
     createSandboxClient,
     createWorkspaceFilesystem,
     makeLocalAuth,
-    PAGE_ASSETS,
+    REPORT_ASSETS,
     registerNotificationSweep,
     sweepEphemeralWorkflows,
     IMAGE_PACKAGES_FILE,
@@ -33,12 +33,11 @@ import {
     type EmbeddingProvider,
     type ExecuteAnalysisInput,
     type ExecuteAnalysisResult,
-    type MakeSessionPagePublisher,
     type PackageQuery,
     type PackageRequestOutcome,
     type Pool,
     type RegisterNotificationSweepDeps,
-    type ResolvePageAsset,
+    type ResolveReportAsset,
     type RunAuthorizer,
     type ChatTurns,
     type RunCanceler,
@@ -95,7 +94,6 @@ import { probeContextWindow, probedContextWindow, type ContextWindow } from "./m
 // embedded pack. That binding is the release-gated dynamic `import("./content.ts")` in the boot body
 // below, thus a dev run keeps the pack out of its module graph.
 import type { ContentError } from "./content_extract.ts";
-import { createEphemeralEyes } from "./eyes.ts";
 import { createRunInflexaTool } from "./inflexa_tool.ts";
 import { createLaunchDirTool } from "./launch_dir_tool.ts";
 import { createManageSourcesTool, DEFAULT_MANAGE_SOURCES_TOOL_OPTS } from "./sources_tool.ts";
@@ -224,6 +222,8 @@ export type HarnessRuntime = {
     readonly work: WorkSurface;
     /** The reads of the runs: the decisions of a run agent and of its steps. */
     readonly runs: CoreRuntime["runs"];
+    /** The view of a report, and the HTML file and the Word file from it. */
+    readonly reports: CoreRuntime["reports"];
     /** The run canceler of the core runtime. It ends the sandbox leases of a canceled run at once. */
     readonly runCanceler: RunCanceler;
     /** The profile of a source (contract H2): the trigger after a change of its staged files, the removal at its delete, and the reconcile at the start. */
@@ -568,11 +568,6 @@ export function bootHarnessRuntime(
         config?: ResolvedHarnessConfig;
         connection?: ResolvedModelConnection;
         efforts?: Readonly<Record<AgentName, AgentEffort>>;
-        /**
-         * The hosted view of a report page. Only a host that serves the page passes it, the local server. A
-         * runtime that no server holds binds none, because a grant would name a page that no route serves.
-         */
-        makeSessionPagePublisher?: MakeSessionPagePublisher;
         /** Queue the pass of a source that the agent attached. Only the local server passes it, because only it holds the queues of the sources. */
         queueSourcePass?: (sourceId: string) => void;
     } = {},
@@ -584,7 +579,6 @@ export function bootHarnessRuntime(
         options.config ?? resolveHarnessConfig(),
         options.connection ?? resolveModelConnection(),
         options.efforts ?? resolveAgentEfforts(),
-        options.makeSessionPagePublisher,
         options.queueSourcePass,
     );
     booting = attempt;
@@ -836,7 +830,9 @@ export function cliRunAuthorizer(): RunAuthorizer {
     return {
         ...local,
         authorize: (input) =>
-            local.authorize(input).map((session) => (input.scope.kind === "index_root" ? { ...session, identity: { user: SOURCE_PROFILE_USER, org: "local" } } : session)),
+            local
+                .authorize(input)
+                .map((session) => (input.scope.kind === "index_root" ? { ...session, identity: { user: SOURCE_PROFILE_USER, org: "local" } } : session)),
     };
 }
 
@@ -858,24 +854,23 @@ export function farmIdOf(resource: ResourceCoordinates): string {
 }
 
 /**
- * The page-asset lookup of the report preview, bound over the materialized assets directory.
+ * The lookup of the report assets, bound over the materialized assets directory.
  *
- * A compiled binary carries no `node_modules` tree, thus the module resolution that the preview tool does
+ * A compiled binary carries no `node_modules` tree, thus the module resolution that the harness does
  * by default finds no source. The materialization stages each manifest file under one directory by its own
  * name, thus the lookup maps a specifier onto its staged file. The manifest of the harness is the single
  * source of the pair, thus no file name lives here.
  */
-export function makeReportPageAssetLookup(assetsDir: string): ResolvePageAsset {
+export function makeReportAssetLookup(assetsDir: string): ResolveReportAsset {
     const stagedBySpecifier = new Map<string, string>();
-    for (const asset of PAGE_ASSETS) {
+    for (const asset of REPORT_ASSETS) {
         stagedBySpecifier.set(asset.specifier, asset.file);
     }
     return (specifier: string): string => {
         const file = stagedBySpecifier.get(specifier);
-        // A throw, and not a Result: the preview tool wraps each call to this seam in its own guard, and it
-        // turns the throw into a typed outcome of the tool. Thus the throw is the protocol of the seam. A
+        // A throw, and not a Result: the contract of `ResolveReportAsset` is that it throws for an absent asset. A
         // specifier that the manifest does not carry is a fault of the build, not a condition of the run.
-        if (file === undefined) throw new Error(`unknown report page asset specifier: ${specifier}`);
+        if (file === undefined) throw new Error(`unknown report asset specifier: ${specifier}`);
         return join(assetsDir, file);
     };
 }
@@ -919,7 +914,6 @@ async function bootHarnessRuntimeOnce(
     cfg: ResolvedHarnessConfig,
     connection: ResolvedModelConnection,
     efforts: Readonly<Record<AgentName, AgentEffort>>,
-    makeSessionPagePublisher: MakeSessionPagePublisher | undefined,
     queueSourcePass: ((sourceId: string) => void) | undefined,
 ): Promise<Result<HarnessRuntime, HarnessBootError>> {
     const logger = harnessLogger("harness");
@@ -1032,7 +1026,7 @@ async function bootHarnessRuntimeOnce(
     // ONE engine by construction.
     const engineResult = await seams.resolveSandboxEngine();
     if (engineResult.isErr()) return err({ type: "sandbox_engine_unresolved", message: engineResult.error.message });
-    const { runtime: pinnedRuntime, socketPath: engineSocketPath, detected } = engineResult.value;
+    const { socketPath: engineSocketPath, detected } = engineResult.value;
     const resourcePolicy = clampPolicyToEngine(cfg.resourcePolicy, engineResult.value.capacity);
     if (detected.executor.kind === "rootless-podman" && detected.executor.keepId === "unsupported") {
         logger.warn(
@@ -1357,9 +1351,7 @@ async function bootHarnessRuntimeOnce(
         // The conversation agent's dep surface minus the three fields
         // `assembleCoreRuntime` injects itself (both workflow callables + the resource
         // policy). Every non-chat backend is the shared instance; the chat provider +
-        // model are the CONVERSATION agent's. `chrome: {}` is the honest local default —
-        // it names no browser endpoint, thus a report session reports the absent
-        // browser instead of a failed connection.
+        // model are the CONVERSATION agent's.
         // The same tools for each turn, thus the tools of a conversation do not change.
         const hostTools = [
             createRunInflexaTool(),
@@ -1433,7 +1425,6 @@ async function bootHarnessRuntimeOnce(
                         return query === undefined ? outcome : withPoolMissRemedy(outcome, query);
                     }),
                 ),
-            chrome: {},
             // Host-supplied conversation tools: drive the local `inflexa` CLI as a subprocess
             // (run_inflexa), see candidate files in the launch folder (list_launch_dir), and list or
             // attach the sources of the project in-process (manage_sources), whose approval shows the
@@ -1507,10 +1498,6 @@ async function bootHarnessRuntimeOnce(
             seams.registerNotificationSweep({ pool: composition.pool, logger });
         };
 
-        // A runtime that no server holds binds no publisher, and its core bag then has no such key.
-        const sessionPageOptions: { makeSessionPagePublisher?: MakeSessionPagePublisher } = {};
-        if (makeSessionPagePublisher) sessionPageOptions.makeSessionPagePublisher = makeSessionPagePublisher;
-
         // The agent catalog of the user: the agent files, the built-in and the custom skills, and the `agents`, `mcp`,
         // `connectors`, and `credentials` blocks of the config, read again at each use.
         const catalog = createFileCatalog({
@@ -1532,7 +1519,7 @@ async function bootHarnessRuntimeOnce(
             // `assembleCoreRuntime` owns the stamping: both bag types OMIT the field precisely so an
             // embedder cannot half-wire a ledger the workflows report to and the conversation agent
             // does not. One supply point here is the whole guarantee.
-            // The page-asset lookup rides on `core` for the same reason: one supply point for the whole
+            // The report-asset lookup rides on `core` for the same reason: one supply point for the whole
             // runtime. It is present in a release build only, where the extract above staged the bytes.
             core: {
                 resolveProjectView,
@@ -1547,15 +1534,9 @@ async function bootHarnessRuntimeOnce(
                 sandbox: { client: sandboxClient, idlePeriodMs: env.sandboxIdlePeriodMs },
                 resourcePolicy,
                 usageRecorder,
-                resolveReportPageAsset: assetsDir ? makeReportPageAssetLookup(assetsDir) : undefined,
-                ...sessionPageOptions,
-                // The eyes of a report session. A spawn refuses outright without them, thus this binding is
-                // what makes the report path exist here at all. The realization runs on the same pinned
-                // runtime that the sandbox uses, thus one boot names one container engine.
-                eyes: createEphemeralEyes({ runtime: pinnedRuntime }),
-                // The one provenance seam of the signed document: the run emit, the session emit that
-                // records each act of a session on the bus, and the read that gives the recorded
-                // document back for the page of a preview. It is the SAME object that the install
+                resolveReportAsset: assetsDir ? makeReportAssetLookup(assetsDir) : undefined,
+                // The one provenance seam of the signed document: the run emit, and the session emit that
+                // records each act of a session on the bus. It is the SAME object that the install
                 // above published, because the chat turn reads that object for the creation of a
                 // conversation thread and this bag does not reach that call.
                 provenance,
@@ -1616,6 +1597,7 @@ async function bootHarnessRuntimeOnce(
             chatTurns: core.chatTurns,
             work: core.work,
             runs: core.runs,
+            reports: core.reports,
             runCanceler: core.runCanceler,
             sourceProfiles: {
                 triggerIndexRootProfile: core.triggerIndexRootProfile,

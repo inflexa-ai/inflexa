@@ -315,10 +315,42 @@ function previewName(base: string, id: string): string {
  * the copy keeps the bytes and the type of the decision.
  */
 async function previewOf(opened: OpenedTarget, opts: AgentPathOpts): Promise<AgentPath> {
+    const slot = await previewSlot(basename(opened.realPath), opts);
+    if (slot === null) return { type: "degraded", path: null, reason: "unresolved" };
+    const { folder, preview } = slot;
+    const staged = await copyFromDescriptor(opened.handle, opened.stats.size, preview);
+    if (staged.isErr()) {
+        getLogger("server").warn({ err: staged.error.cause, folder }, "could not copy a preview");
+        await rm(folder, { recursive: true, force: true });
+        return { type: "degraded", path: null, reason: "unresolved" };
+    }
+    await chmod(preview, 0o444);
+    return { type: "ready", path: preview, open: { action: "open", folder } };
+}
+
+/** Write bytes that the program made as a private copy, the same as the copy of an agent document. `null` when no copy landed. */
+export async function writePreview(
+    base: string,
+    data: string | Uint8Array,
+    opts: Pick<AgentPathOpts, "previewsDir" | "now"> = DEFAULT_AGENT_PATH_OPTS,
+): Promise<string | null> {
+    const slot = await previewSlot(base, opts);
+    if (slot === null) return null;
+    const written = await writeFileResultAsync(slot.preview, data, "preview:write");
+    if (written.isErr()) {
+        getLogger("server").warn({ err: written.error.cause, folder: slot.folder }, "could not write a preview");
+        await rm(slot.folder, { recursive: true, force: true });
+        return null;
+    }
+    await chmod(slot.preview, 0o444);
+    return slot.preview;
+}
+
+/** A new folder of the previews dir, and the path of its one file. `null` when the folder did not land. */
+async function previewSlot(base: string, opts: Pick<AgentPathOpts, "previewsDir" | "now">): Promise<{ folder: string; preview: string } | null> {
     void prunePreviews(opts);
     const id = randomUUIDv7();
     const folder = join(opts.previewsDir, id);
-    const name = previewName(basename(opened.realPath), id);
     try {
         // The modes are set again, because `mkdir` gives its mode only to a folder that it makes, and a umask can narrow it.
         await mkdir(opts.previewsDir, { recursive: true, mode: 0o700 });
@@ -327,17 +359,9 @@ async function previewOf(opened: OpenedTarget, opts: AgentPathOpts): Promise<Age
         await chmod(folder, 0o700);
     } catch (cause) {
         getLogger("server").warn({ err: cause, folder }, "could not make the folder of a preview");
-        return { type: "degraded", path: null, reason: "unresolved" };
+        return null;
     }
-    const staged = await copyFromDescriptor(opened.handle, opened.stats.size, join(folder, name));
-    if (staged.isErr()) {
-        getLogger("server").warn({ err: staged.error.cause, folder }, "could not copy a preview");
-        await rm(folder, { recursive: true, force: true });
-        return { type: "degraded", path: null, reason: "unresolved" };
-    }
-    const preview = join(folder, name);
-    await chmod(preview, 0o444);
-    return { type: "ready", path: preview, open: { action: "open", folder } };
+    return { folder, preview: join(folder, previewName(base, id)) };
 }
 
 /**

@@ -30,7 +30,6 @@ import {
     type SignInError,
 } from "../../../modules/infra/setup.ts";
 import type { OAuthAccountKind } from "../../../modules/infra/oauth_accounts.ts";
-import { createPageGrantStore } from "../../report_page_grants.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { captureLog } from "../../../test_support/log_capture.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
@@ -2280,7 +2279,6 @@ describe("the paths of the app", () => {
             token,
             lifecycle: idleLifecycle(),
             boot: bootIn("starting").boot,
-            pageGrants: createPageGrantStore(),
             setup: idleSetup(),
             sessions: createBrowserSessionStore(),
         });

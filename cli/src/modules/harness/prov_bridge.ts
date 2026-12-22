@@ -5,15 +5,12 @@ import type {
     ExternalRegistrationResult,
     GateFailure,
     NoticeFailure,
-    ProvenanceExport,
     ProvenanceSeam,
     RunProvenanceEvent,
     SessionProvenanceEvent,
 } from "@inflexa-ai/harness";
 
-import { getAnalysisProvenance } from "../../db/primary_query.ts";
 import { Bus } from "../../lib/bus.ts";
-import { getLogger } from "../../lib/log.ts";
 import type {
     ProvCallRef,
     ProvCommandInputRef,
@@ -29,8 +26,7 @@ import type {
     ProvUsedInputRef,
 } from "../../types/prov.ts";
 import { provModel } from "../prov/document.ts";
-import { currentUserActor, flushProvenanceAsync, systemActor } from "../prov/prov.ts";
-import { buildAttestation } from "../prov/verify.ts";
+import { currentUserActor, systemActor } from "../prov/prov.ts";
 import { messageOf } from "../../lib/cause.ts";
 
 // The cli↔harness provenance bridge: the whole `ProvenanceSeam` over ONE signed analysis document.
@@ -519,8 +515,6 @@ export function createSwappableSandboxEmitters(initialName: ProvModelId): Swappa
     };
 }
 
-const log = getLogger("harness:prov");
-
 /**
  * The live provenance name of the model that drives a session, as `{provider}/{model}`.
  *
@@ -612,7 +606,7 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
                     analysisId,
                     actor,
                     model,
-                    preview: { threadId: event.threadId, pagePath: event.pagePath, documentHash: event.documentHash },
+                    preview: { threadId: event.threadId, documentHash: event.documentHash },
                 });
                 return;
             case "record-version":
@@ -692,44 +686,8 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
 }
 
 /**
- * Realize the document read of the seam: give the stored provenance document of an analysis, with a
- * fresh attestation over the exact bytes that the page carries.
- *
- * The recorder writes the column on a debounced flush, thus a preview that reads at once would miss
- * the acts of the session that asks for it. The drain closes that window, and it costs one flush for
- * each preview.
- *
- * The read goes to the stored column, and not through `serializeProvenance`. That helper seeds a
- * fresh document when the column is unset, and it then gives bytes that no signature covers. A
- * document with no proof must not reach a page.
- *
- * Absence is a normal result and never an error: a vanished analysis row, an analysis whose column
- * is still null, and a failed attestation build all give nothing, and the page then renders with no
- * provenance asset. The last of the three is a fault, thus it also reaches the log.
- */
-export async function readProvenanceExport(analysisId: string): Promise<ProvenanceExport | undefined> {
-    await flushProvenanceAsync();
-
-    const document = getAnalysisProvenance(analysisId).match(
-        (json) => json,
-        (e) => {
-            log.error({ analysisId, err: e.type, cause: e.cause }, "failed to read the stored provenance; the page gets none");
-            return null;
-        },
-    );
-    if (document === null) return undefined;
-
-    const attestation = await buildAttestation(document);
-    if (attestation.isErr()) {
-        log.error({ analysisId, err: attestation.error.type }, "failed to build the attestation; the page gets no provenance");
-        return undefined;
-    }
-    return { document, attestation: JSON.stringify(attestation.value) };
-}
-
-/**
  * Bind the whole {@link ProvenanceSeam} for the composition root: the run emit of the swappable
- * holder, the session emit over the live model source, and the document read.
+ * holder, and the session emit over the live model source.
  *
  * The source is a constructor parameter, thus a seam that cannot name the model of a session act is
  * unrepresentable. The two model mechanisms stay different on purpose. The run emit carries the name
@@ -742,7 +700,6 @@ export function createProvenanceSeam(deps: { emitters: SwappableSandboxEmitters;
     return {
         emitRunEvent: deps.emitters.emitProvenance,
         emitSessionEvent: createSessionEmit(deps.sessionModel),
-        readExport: readProvenanceExport,
     };
 }
 
