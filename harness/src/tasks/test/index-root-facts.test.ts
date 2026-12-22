@@ -1,16 +1,33 @@
-/** The free facts of an index root over an authored scan: which groups keep their description, and which wait for one. */
+/**
+ * The free facts of an index root: over an authored scan, which groups keep their description and which wait for one,
+ * and over a staged folder and the database, the row that a refresh writes and that `inspect_data_profile` reads.
+ */
 
-import { describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
+import type { Pool } from "pg";
+
+import { withSchema } from "../../__tests__/setup/postgres.js";
+import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { DataProfileGroup, DataProfileResult } from "../../contracts/data-profile.js";
 import { detectSets } from "../../input-scan/detect-sets.js";
 import { buildSetMenu } from "../../input-scan/menu.js";
 import type { HeaderReadout, ScannedFile } from "../../input-scan/types.js";
 import { presentFind } from "../../lib/present.js";
 import type { GroupAnnotationInput } from "../../schemas/data-profile-schemas.js";
+import { writeIndexRootFiles } from "../../state/index-root-files.js";
+import { claimIndexRootProfile, completeIndexRootProfile, readIndexRootProfiles, type IndexRootProfile } from "../../state/index-root-profiles.js";
+import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
+import { createInspectDataProfileTool } from "../../tools/research/inspect-data-profile.js";
+import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
+import type { ResolveProjectView } from "../../workspace/project-view.js";
+import { createReadAccess } from "../../workspace/read-access.js";
 import { absorbRecipe } from "../data-profile-absorb.js";
 import { resolveProfileSubmission } from "../data-profile-resolve.js";
-import { factsProfile, indexRootNeedsProfile } from "../index-root-facts.js";
+import { factsProfile, indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFacts } from "../index-root-facts.js";
 
 const ROOT = "/project/src1";
 
@@ -79,7 +96,7 @@ describe("the facts of a folder with no profile", () => {
 
     it("gives each group with its path below the folder, its count, and its bytes, and says that it has no description", () => {
         expect(shape(result)).toEqual([
-            { name: "raw/{1}.fastq", files: 4, described: false },
+            { name: "raw/S<digits:3>.fastq", files: 4, described: false },
             { name: "meta.csv", files: 1, described: false },
         ]);
         expect(result.groups?.every((group) => group.memberRepresents === "a file with no description yet")).toBe(true);
@@ -147,3 +164,96 @@ describe("indexRootNeedsProfile", () => {
         expect(indexRootNeedsProfile({ status: "completed", result: null })).toBe(false);
     });
 });
+
+describe("refreshIndexRootFacts over a staged folder", () => {
+    let pool: Pool;
+    let drop: () => Promise<void>;
+    let root: string;
+
+    const resolveProjectView: ResolveProjectView = () =>
+        Promise.resolve({
+            project: { indexRoots: ["src1", "src2", "src3"].map((id) => ({ indexRootId: id, name: id, root: { hostPath: join(root, id) } })) },
+            siblings: [],
+        });
+    const noAnalysis = (): Promise<string> => Promise.reject(new Error("no analysis is read"));
+
+    async function stage(indexRootId: string, files: Record<string, string>): Promise<void> {
+        for (const [path, content] of Object.entries(files)) {
+            const target = join(root, indexRootId, "files", path);
+            await mkdir(dirname(target), { recursive: true });
+            await writeFile(target, content);
+        }
+        const records = Object.entries(files).map(([path, content]) => ({
+            path,
+            versionTag: "v1",
+            sizeBytes: Buffer.byteLength(content),
+            sha256: "0".repeat(64),
+        }));
+        (await writeIndexRootFiles(pool, indexRootId, records))._unsafeUnwrap();
+    }
+
+    async function refresh(indexRootId: string): Promise<IndexRootFacts> {
+        const deps = { pool, workspaceFs: createWorkspaceFilesystem({ resolveProjectView, resolveWorkspaceRoot: noAnalysis }), resolveProjectView };
+        return (await refreshIndexRootFacts(deps, { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId }))._unsafeUnwrap();
+    }
+
+    async function rowOf(indexRootId: string): Promise<IndexRootProfile> {
+        return presentFind((await readIndexRootProfiles(pool, [indexRootId]))._unsafeUnwrap(), (row) => row.indexRootId === indexRootId);
+    }
+
+    beforeAll(async () => {
+        ({ pool, drop } = await withSchema("index-root-facts"));
+        root = await mkdtemp(join(tmpdir(), "harness-index-root-facts-"));
+    });
+
+    afterAll(async () => {
+        await drop();
+        await rm(root, { recursive: true, force: true });
+    });
+
+    it("gives the first facts of a folder to inspect_data_profile, with the columns of a table", async () => {
+        await stage("src2", { "counts.csv": "gene,s1,s2\nTP53,1,2\n" });
+
+        expect(await refresh("src2")).toEqual({ kind: "updated", undescribed: 1 });
+
+        const tool = createInspectDataProfileTool(pool, createReadAccess({ resolveWorkspaceRoot: noAnalysis, resolveProjectView }));
+        const output = (await tool.execute({ scope: "groups" }, makeToolContext().ctx))._unsafeUnwrap();
+        const wire = JSON.stringify(output);
+        expect(wire).toContain("/project/src2/counts.csv");
+        expect(wire).toContain("gene");
+        expect(wire).toContain('"described":false');
+    });
+
+    it("keeps the description of a group and adds a new file as not described", async () => {
+        const fastq = (n: number) => `@r${n}\nACGT\n+\nIIII\n`;
+        await stage("src1", { ...Object.fromEntries([1, 2, 3, 4].map((n) => [`raw/S00${n}.fastq`, fastq(n)])), "notes.md": "# Notes\n" });
+        (await claimIndexRootProfile(pool, "src1", "wf-1"))._unsafeUnwrap();
+        (await completeIndexRootProfile(pool, "src1", "wf-1", describedProfile([...reads(4), NOTES])))._unsafeUnwrap();
+        await stage("src1", { "meta.csv": "sample,dose\n1,2\n" });
+
+        expect(await refresh("src1")).toEqual({ kind: "updated", undescribed: 1 });
+
+        const row = await rowOf("src1");
+        expect(shape(presentResult(row))).toEqual([
+            { name: "reads", files: 4, described: true },
+            { name: "notes", files: 1, described: true },
+            { name: "meta.csv", files: 1, described: false },
+        ]);
+        expect(Object.keys(presentResult(row).groups?.at(-1)?.header?.fields ?? {})).toContain("columns");
+        expect(indexRootNeedsProfile(row)).toBe(true);
+    });
+
+    it("changes nothing of a profile that runs", async () => {
+        await stage("src3", { "counts.csv": "gene,s1\nTP53,1\n" });
+        (await claimIndexRootProfile(pool, "src3", "wf-1"))._unsafeUnwrap();
+        const before = await rowOf("src3");
+
+        expect(await refresh("src3")).toEqual({ kind: "running" });
+        expect(await rowOf("src3")).toEqual(before);
+    });
+});
+
+function presentResult(row: IndexRootProfile): DataProfileResult {
+    if (row.result === null) throw new Error("the row holds no result");
+    return row.result;
+}

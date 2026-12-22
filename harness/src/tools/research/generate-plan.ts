@@ -1171,27 +1171,6 @@ function buildInnerTools(
     return { terminal };
 }
 
-/**
- * Render one environment inventory into the seed, reporting a lookup that failed.
- *
- * A failed lookup is written INTO the prompt as prose the planner then plans
- * around — a silent degradation of its grounding that no caller is told about and
- * no outcome distinguishes. The record is what makes "the planner produced a plan
- * naming packages this install does not have" traceable to its cause.
- */
-export function inventoryContent(label: string, result: Awaited<ReturnType<Tool["execute"]>>, logger: Logger): string {
-    if (result.isErr()) {
-        logger.warn("planner grounding inventory lookup failed", { inventory: label, error: result.error.error });
-        return `## ${label}\n\nInventory lookup failed: ${result.error.error}`;
-    }
-    const value = result.value;
-    const content = parseUnknownRecord(value)?.["content"];
-    if (typeof content === "string") {
-        return `## ${label}\n\n${content}`;
-    }
-    return `## ${label}\n\n${JSON.stringify(value)}`;
-}
-
 // ── Transcript reading (diagnostics only) ───────────────────────────
 
 /**
@@ -1686,7 +1665,14 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                     imagePackagesFile: deps.imagePackagesFile,
                     readPoolInventory: deps.readPoolInventory,
                 });
-                const packagesBlock = inventoryContent("Available Packages", await listAvailablePackages.execute({}, ctx), logger);
+                const packages = (await listAvailablePackages.execute({}, ctx)).match(
+                    (result) => ("content" in result ? result.content : JSON.stringify(result.checked)),
+                    ({ error }) => {
+                        logger.warn("planner grounding inventory lookup failed", { error });
+                        return `Inventory lookup failed: ${error}`;
+                    },
+                );
+                const packagesBlock = `## Available Packages\n\n${packages}`;
                 const downloadsBlock = renderDownloads(deps.canDownload ?? false);
                 const groundingBlock = [packagesBlock, downloadsBlock].join("\n\n");
 

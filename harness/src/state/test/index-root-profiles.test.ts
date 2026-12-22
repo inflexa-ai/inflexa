@@ -1,6 +1,6 @@
 /**
  * The rows of `cortex_index_root_profiles`: the checks of the table, the claim and the request flag of a trigger, the
- * terminal write of a workflow, the empty profile, the read of a set of index roots, the delete, and the orphan reconcile
+ * terminal write of a workflow, the empty profile, the facts write, the read of a set of index roots, the delete, and the orphan reconcile
  * over `dbos.workflow_status`.
  *
  * A trigger repeats two statements until one of them changes the row (design.md, decision 9). The helper
@@ -24,6 +24,7 @@ import {
     reclaimIndexRootProfile,
     reconcileOrphanedIndexRootProfiles,
     requestIndexRootProfile,
+    updateIndexRootFacts,
     type IndexRootProfile,
 } from "../index-root-profiles.js";
 
@@ -412,6 +413,112 @@ describe("the ledger of the index root profiles", () => {
 
             expect((await completeEmptyIndexRootProfile(pool, "s1"))._unsafeUnwrap()).toBe(false);
             expect(await read(pool, "s1")).toMatchObject({ status: "running", workflowId: "wf-1" });
+        });
+    });
+
+    describe("the facts write", () => {
+        const FACTS: DataProfileResult = { ...RESULT, summary: "facts only", caveats: [] };
+
+        /** Write `FACTS`, and give the earlier result that the write read. */
+        async function writeFacts(indexRootId: string): Promise<{ written: boolean; prior: DataProfileResult | null | undefined }> {
+            let prior: DataProfileResult | null | undefined;
+            const written = await updateIndexRootFacts(pool, indexRootId, (earlier) => {
+                prior = earlier;
+                return FACTS;
+            });
+            return { written: written._unsafeUnwrap(), prior };
+        }
+
+        const refuse = (): DataProfileResult => {
+            throw new Error("no facts");
+        };
+
+        it("makes a completed row with the result for an index root with no row", async () => {
+            expect(await writeFacts("s1")).toEqual({ written: true, prior: null });
+
+            const row = await read(pool, "s1");
+            expect(row).toMatchObject({ status: "completed", error: null, result: FACTS, workflowId: null, requested: false });
+            expect(row?.startedAt).not.toBeNull();
+            expect(row?.completedAt).not.toBeNull();
+        });
+
+        it("completes a pending row", async () => {
+            await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('s1', 'pending')");
+
+            expect(await writeFacts("s1")).toEqual({ written: true, prior: null });
+            expect(await read(pool, "s1")).toMatchObject({ status: "completed", result: FACTS });
+        });
+
+        it("gives the earlier result to the facts of a completed row, and keeps its attempt, its start, and its index rows", async () => {
+            (await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
+            (await requestIndexRootProfile(pool, "s1"))._unsafeUnwrap();
+            const row = { type: "input-group", entry: "group/g", embedding: [1, 0, 0] } as const;
+            (await replaceFileIndexProfile(pool, { kind: "index_root", indexRootId: "s1" }, [[row]]))._unsafeUnwrap();
+            const first = (await completeIndexRootProfile(pool, "s1", "wf-1", RESULT))._unsafeUnwrap();
+            const before = await read(pool, "s1");
+
+            expect(await writeFacts("s1")).toEqual({ written: true, prior: RESULT });
+
+            const after = await read(pool, "s1");
+            expect(after).toMatchObject({ status: "completed", result: FACTS, workflowId: "wf-1", startedAt: before?.startedAt });
+            expect(after?.completedAt).not.toBeNull();
+            expect((await pool.query("SELECT 1 FROM cortex_file_index WHERE index_root_id = 's1'")).rowCount).toBe(1);
+            expect(first).toMatchObject({ stamped: true, requested: true });
+            const replayed = (await completeIndexRootProfile(pool, "s1", "wf-1", RESULT))._unsafeUnwrap();
+            expect(replayed).toMatchObject({ stamped: true, requested: true, startedAt: before?.startedAt, completedAt: after?.completedAt });
+            expect((await reclaimIndexRootProfile(pool, "s1", "wf-2", "wf-1"))._unsafeUnwrap()).toBe(true);
+        });
+
+        it("leaves a running row as it is, and asks for no facts", async () => {
+            (await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
+            const before = await read(pool, "s1");
+
+            expect((await updateIndexRootFacts(pool, "s1", refuse))._unsafeUnwrap()).toBe(false);
+            expect(await read(pool, "s1")).toEqual(before);
+        });
+
+        it("keeps the status, the error, and the times of a failed row, and gives it the new result", async () => {
+            (await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
+            (await failIndexRootProfile(pool, "s1", "wf-1", "boom"))._unsafeUnwrap();
+            const before = await read(pool, "s1");
+
+            expect(await writeFacts("s1")).toEqual({ written: true, prior: null });
+            expect(await read(pool, "s1")).toMatchObject({
+                status: "failed",
+                error: "boom",
+                result: FACTS,
+                startedAt: before?.startedAt,
+                completedAt: before?.completedAt,
+            });
+        });
+
+        it("lets a claim follow, and the attempt reads the facts as its earlier result", async () => {
+            await writeFacts("s1");
+
+            expect((await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap()).toBe(true);
+            expect(await read(pool, "s1")).toMatchObject({ status: "running", workflowId: "wf-1", result: FACTS });
+        });
+
+        it("runs two first writes at the same time one after the other, on one row", async () => {
+            const append = (caveat: string) => (prior: DataProfileResult | null) => ({ ...FACTS, caveats: [...(prior?.caveats ?? []), caveat] });
+
+            const write = async (caveat: string): Promise<boolean> => (await updateIndexRootFacts(pool, "s1", append(caveat)))._unsafeUnwrap();
+            expect(await Promise.all([write("a"), write("b")])).toEqual([true, true]);
+            expect((await read(pool, "s1"))?.result?.caveats?.slice().sort()).toEqual(["a", "b"]);
+            expect((await pool.query("SELECT 1 FROM cortex_index_root_profiles")).rowCount).toBe(1);
+        });
+
+        it("rolls back when the facts throw, thus it leaves no row and changes no row", async () => {
+            const refused = async (): Promise<boolean> => (await updateIndexRootFacts(pool, "s1", refuse))._unsafeUnwrap();
+            await expect(refused()).rejects.toThrow("no facts");
+            expect(await read(pool, "s1")).toBeUndefined();
+
+            await writeFacts("s1");
+            const before = await read(pool, "s1");
+            await expect(refused()).rejects.toThrow("no facts");
+
+            expect(await read(pool, "s1")).toEqual(before);
+            expect((await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap()).toBe(true);
         });
     });
 

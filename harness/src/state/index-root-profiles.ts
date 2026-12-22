@@ -5,7 +5,8 @@
  * A trigger repeats two writes until one of them changes the row: {@link requestIndexRootProfile} sets the request flag
  * of a `running` row, else {@link claimIndexRootProfile} claims the row and writes the id of the new workflow. The
  * terminal write changes the row only when the row names its own workflow, and it gives back the flag that it
- * cleared, thus a change during a profile starts one more attempt. Each write is one statement on one row.
+ * cleared, thus a change during a profile starts one more attempt. Each write of a trigger and of an attempt is one
+ * statement on one row.
  *
  * The terminal write keeps on the row the attempt that ended it and the flag that it cleared (`ended_by`,
  * `end_requested`), and the same write of the same attempt gives that outcome again. A step of DBOS that crashes after
@@ -246,6 +247,51 @@ export function completeEmptyIndexRootProfile(pool: Querier & Connectable, index
                   })
                 : okAsync(false),
         ),
+    );
+}
+
+/**
+ * Write the facts of an index root as the result of its profile, in one transaction on the locked row. `factsOf` gets
+ * the result of that row, thus no other writer of the row comes between the read and the write. `factsOf` runs under
+ * the lock: it is pure, synchronous, and short. Its throw rolls the transaction back and rejects the call.
+ *
+ * A `running` row stays as it is, and `factsOf` does not run: `ok(false)`. A `failed` row keeps its status and its
+ * error, because the next profile starts from that status. Each other row, also a new one, becomes `completed`. The
+ * write keeps the record of the attempt that ended the row, thus the replay of its terminal write still gives the same
+ * flag and the same start. That replay gives the completion time of this write.
+ */
+export function updateIndexRootFacts(
+    pool: Querier & Connectable,
+    indexRootId: string,
+    factsOf: (prior: DataProfileResult | null) => DataProfileResult,
+): ResultAsync<boolean, DbError> {
+    return withTransaction(pool, "indexRootProfiles.updateFacts", (client) =>
+        tryMutation("indexRootProfiles.updateFacts.lock", async () => {
+            // The conflict update changes no value. It locks and reads the row in the statement that makes sure of the
+            // row, thus no delete comes between. A `running` row does not pass the WHERE, and the statement gives no row.
+            const { rows } = await client.query<Pick<ProfileRow, "status" | "result">>({
+                text: `INSERT INTO cortex_index_root_profiles AS p (index_root_id, status)
+                       VALUES ($1, 'pending')
+                       ON CONFLICT (index_root_id) DO UPDATE SET status = p.status
+                       WHERE p.status <> 'running'
+                       RETURNING p.status, p.result`,
+                values: [indexRootId],
+            });
+            return rows[0];
+        }).andThen((row) => {
+            if (row === undefined) return okAsync(false);
+            // Outside `tryMutation`: a throw of `factsOf` is not a failure of the store.
+            const result = JSON.stringify(factsOf(row.result));
+            const set =
+                row.status === "failed"
+                    ? "result = $2::jsonb"
+                    : `result = $2::jsonb, status = 'completed', error = NULL,
+                       started_at = COALESCE(started_at, clock_timestamp()), completed_at = clock_timestamp()`;
+            return tryMutation("indexRootProfiles.updateFacts.write", async () => {
+                await client.query({ text: `UPDATE cortex_index_root_profiles SET ${set} WHERE index_root_id = $1`, values: [indexRootId, result] });
+                return true;
+            });
+        }),
     );
 }
 

@@ -150,8 +150,9 @@ export function factsProfile(args: {
     });
     const swept = (described?.swept ?? []).filter((path) => !fresh.has(path));
     const sweep: DataProfileRecipeStep[] = swept.length === 0 ? [] : [{ op: "unclassified", templates: [], paths: swept, groupIds: ["unclassified"] }];
+    const earlier: Pick<DataProfileResult, "summary"> = described?.prior ?? { summary: NO_DESCRIPTION_SUMMARY };
     return {
-        ...(described === null ? { summary: NO_DESCRIPTION_SUMMARY } : described.prior),
+        ...earlier,
         groups,
         dimensions: [...(described?.resolution.dimensions ?? [])],
         partition: resolution.partition,
