@@ -222,7 +222,7 @@ Two definitions exist, and the request selects one:
 When the briefing names no definition, make both sets, each with its own
 diagnostics. Never make one set with a silent choice. A lethal knockout leaves
 the pool by default, because its tissue label is unknown. A definition whose
-exclusion source is absent from the reference store gets no negatives file:
+exclusion source is absent from the reference data gets no negatives file:
 name the absent source instead.
 
 ## References

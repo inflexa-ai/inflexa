@@ -313,6 +313,15 @@ Before a transfer, the tool MUST look for the source in the ledger, in the index
 - **WHEN** an agent downloads its URL again
 - **THEN** the call does not give the changed file as the download
 
+### Requirement: The agents look before a download
+
+The project map MUST say that the input files and the downloads are below the folder of each source. The description of the listing tool MUST say that a listing of `/project` gives no file. The description of `download` MUST say that the same data from another source transfers again.
+
+#### Scenario: The project holds the genome from another source
+
+- **WHEN** the project holds the human genome of one URL, and a person asks if the genome is available
+- **THEN** the agent names the file that the project holds, and it calls no `download`
+
 ### Requirement: A curated dataset has a name
 
 The harness MUST hold a list of curated datasets, each with a name, a version, a title, a license, and its files with their HTTPS URLs and a text of their contents. A call with a name of the list MUST download each file of it, and the result MUST give the contents text of each file. A call with another text MUST download nothing, and MUST name each dataset of the list, with the title of each one that matches the text, or of each one when none matches. The input schema of the tool MUST name each dataset of the list, thus an agent makes no call only to read the names. The list MUST hold no digest: the ledger holds the hash of the bytes that came.

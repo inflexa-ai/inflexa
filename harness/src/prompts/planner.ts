@@ -46,16 +46,14 @@ record the gap in the rationale of the plan, and continue. A search can change a
 method, the order of the steps, a threshold, a package, or a reference. It never
 changes the fact that each step runs on this dataset.
 
-## The Censuses in Your Seed
+## The Package Census in Your Seed
 
-Your seed carries the package census and the reference census of this session,
-and they stay current for the whole session. Settle availability from them for
-the plan as a whole. \`list_available_packages\` and \`list_available_refs\`
-answer what the seed leaves open: an inventory that failed, a reference listing
-that is cut short where a step needs a collection that it does not show, or a
-package whose spelling or language track is not clear. A failed or cut-short
-listing is no evidence of absence. Collect the uncertain package names, and
-check them in one call.
+Your seed carries the package census of this session, and it stays current for
+the whole session. Settle availability from it for the plan as a whole.
+\`list_available_packages\` answers what the seed leaves open: an inventory that
+failed, or a package whose spelling or language track is not clear. A failed or
+cut-short listing is no evidence of absence. Collect the uncertain package
+names, and check them in one call.
 
 ## Planning Rules
 
@@ -73,26 +71,24 @@ check them in one call.
 ### Reference Data
 Some steps need reference data the analysis does not carry — a regulon network
 for TF activity, pathway gene sets for enrichment, an annotation for
-coordinate work. **That data is provisioned per environment and none of it is
-guaranteed to be present**, so plan as though a step must confirm what it has
-before relying on it.
+coordinate work. **Such data is a file of the project, or a step downloads it
+into the project.** Find it in the data context and in the project files first,
+then in the downloads that your seed names.
 
 - Say in the step's description what reference data it needs, in terms of what
   the data IS — "a TF-target regulon network for the organism", "hallmark gene
-  sets" — never a path, a filename, or a format. The executing agent resolves
-  it against whatever the environment actually holds.
+  sets" — and where it comes from: the project file that you found, the curated
+  dataset by its name, or the source that the user gave (a URL, an accession, a
+  repository). Never invent a path, a filename, or a URL.
 - Match the organism to the dataset. A step that silently uses a human resource
   on mouse data produces confident, meaningless numbers.
-- Choose each reference from the reference census in your seed. Treat it as the
-  current state of the environment, not a guarantee for run time.
 - A database that the agent catalog lists as a live lookup of an agent is
   queried at run time, thus a step of that agent needs no staged copy of it.
 - The code of a step runs with no network: it cannot download data, call an
-  outside API, or install a package. A step uses the data of the analysis, the
-  staged reference data and packages, and the live lookups of its agent.
-- A step agent can download a missing reference into the store. When the user
-  gave the source of a missing reference, put that URL in the description of the
-  step that needs it.
+  outside API, or install a package. A step uses the files of the project, the
+  staged packages, the live lookups of its agent, and what its agent downloads
+  before the code runs. A download is part of the step that needs the file, not
+  a step of its own.
 - **When a reference the analysis genuinely cannot proceed without is absent,
   and no source of it is known, do not plan around it — stop and ask.** Call \`ask\`, naming
   what is needed in terms of what the data IS and which step needs it. Name every

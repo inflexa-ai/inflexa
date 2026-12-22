@@ -395,8 +395,8 @@ r:
           # NOT self-sufficient: its preprocessing shells out to cellsnp-lite and
           # eagle2 (both in system_tools, eagle2 amd64-only) and reads a phasing
           # panel, a common-SNP site list and a recombination map from the
-          # reference store — the `variant-phasing` group in the harness catalog.
-          # All three are opt-in downloads, so a default install has the package
+          # project. The curated datasets of the harness hold them.
+          # All three are downloads, so a new project has the package
           # but not the data, and the run stops at the pileup step. That is the
           # intended shape: the planner is told to ask for a missing load-bearing
           # reference rather than plan around it, and these entries are what make

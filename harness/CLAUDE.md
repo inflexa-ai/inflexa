@@ -105,8 +105,8 @@ and `index.ts` exports them: `createLocalRunAuthorizer`, `createNoopRunCharge`,
 `createNoopUsageRecorder`, `createNoopArtifactRegistry`, and `makeLocalAuth`.
 An embedder constructs them, or its own realizations, and passes them into
 `assembleCoreRuntime` at its composition root. The local sandbox path makes a
-Docker container for each lease of a sandbox. The session data, the package
-store, and the ref store are host directories, bind-mounted into them.
+Docker container for each lease of a sandbox. The session data, the files of
+the project, and the package store are host directories, bind-mounted into them.
 
 **LLM backend** is whatever the wired `ChatProvider` and `EmbeddingProvider` point
 at. An embedder supplies an AI SDK `LanguageModel` instance, or an endpoint, key,
@@ -586,11 +586,10 @@ The agent prompts are in `prompts/`. Each prompt obeys these conventions:
    and mutate surface, plus `inspect_data_profile`) and the tools of the
    connectors and the MCP servers that the agent attaches. An environment lookup is **conditional and narrow**, and never a
    catalog dump up front: `list_available_packages` before an import of a package
-   that the agent is not sure is staged, and `list_available_refs` narrowed to the
-   collection that it needs. There are no assumed paths, no runtime installs, and
-   no network in the sandbox. An agent that holds `download_ref` downloads a
-   missing reference into the reference store. The URL comes from the user or
-   from a page that the agent fetched.
+   that the agent is not sure is staged. There are no assumed paths, no runtime
+   installs, and no network in the sandbox. An agent that holds `download`
+   downloads a missing file into the project, where it is a normal file for each
+   analysis. The URL comes from the user or from a page that the agent fetched.
 6. **The persisted data profile is the one record of what the data is.** No
    profile file exists on disk, because the scratch tree of the profiler is
    deleted on completion. Thus nothing hand-types a data context. The conversation
@@ -647,7 +646,6 @@ bind mount decouples the two.
 +-- reports/{reportId}/          # Report output
 +-- report-sessions/{threadId}/  # The derived files of a report session
 +-- conversation-sessions/{threadId}/  # The scripts of a conversation, and their derived files
-+-- imports/github/<owner>/<repo>@<sha>/  # The copies of a clone (only the clone writes here)
 +-- .sandbox/decision-records/   # The host copy of each decision record, at the path of its copy in a step (no agent writes it)
 ```
 

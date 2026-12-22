@@ -187,11 +187,11 @@ Haplotype-aware — ONLY when the median-ploidy assumption is unsafe
 │       common-SNP site list, and a genetic recombination map, all for the
 │       sample's genome build
 └── Resolve the phasing references from the reference data available to
-    you. Do NOT assume they are installed: they are large opt-in downloads
-    and a default environment has none of them.
+    you. Do NOT assume they are present: they are large downloads, and a
+    new project has none of them.
     ├── Read each entry's own notes before using it — one of them needs a
-    │   one-off preparation step into writable space, and the store is
-    │   read-only. The inventory states what; do not guess.
+    │   one-off preparation step into writable space, and the project files
+    │   are read-only. The notes state what; do not guess.
     ├── Site list and panel disagree on chromosome naming. Check both and
     │   reconcile, or the overlap is silently empty.
     └── If any of the three is absent, say which one and fall back to the
