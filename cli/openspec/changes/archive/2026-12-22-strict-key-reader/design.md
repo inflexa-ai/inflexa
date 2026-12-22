@@ -18,7 +18,7 @@
 4. **The error type stays `keypair_corrupt`.** The message gives the errno for an unreadable file, or "damaged".
 5. **The first write.** A temporary file with a UUID name and `wx`, an fsync, a hard link, a folder sync. The link never replaces a file. A PID name can collide between two containers that share the folder, and the collision can change the linked bytes. The cost is an orphan temporary file (mode 0600) after a kill: a key that signed nothing, or, after the link, a second name of the key file.
 6. **The notice.** The TUI asks `GET {A}/provenance/verify` one time at its start, and queues a toast for `verify-error`. The verdict comes from the process that signs, and the wire does not change. The cost is one hash of the stored document. A direct read of the key file by the TUI breaks the rule that a client reads through the server.
-7. **The delete refuses.** The row holds the only copy of the signed history, and the delete steps over a failed export. With a damaged key, that lost the history with a message only after the delete. The check uses the one reader, thus a good key in memory passes. A delete with no export stays possible.
+7. **The delete refuses.** The row holds the only copy of the signed history, and the delete steps over a failed export. With a damaged key, that lost the history with a message only after the delete. The check uses the one reader, thus a good key in memory passes. A delete that also removes the files stays possible, and it is the way out that the message names, because no user interface deletes with kept files and no export.
 
 ## Risks / Trade-offs
 
