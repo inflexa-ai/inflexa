@@ -20,11 +20,14 @@ export type BoundedRunOpts = {
 
 /** How a run ended. A pipe that the run does not read gives an empty text that ended `whole`. */
 export type BoundedRun =
-    /** The child exited, and each read ended, within the limit. `code` is 128 plus the number of a signal that ended the child. */
+    /**
+     * The child exited, and each read ended, within the limit. `code` is 128 plus the number of a signal that ended the
+     * child. `signal` is that number for a signal with no name, for example a Linux real-time signal.
+     */
     | {
           readonly kind: "exited";
           readonly code: number;
-          readonly signal: NodeJS.Signals | null;
+          readonly signal: NodeJS.Signals | number | null;
           readonly stdout: StreamPrefix;
           readonly stderr: StreamPrefix;
       }
@@ -39,7 +42,7 @@ export type BoundedRun =
           readonly kind: "timeout";
           readonly limitMs: number;
           readonly code: number | null;
-          readonly signal: NodeJS.Signals | null;
+          readonly signal: NodeJS.Signals | number | null;
           readonly stdout: StreamPrefix;
           readonly stderr: StreamPrefix;
       };
