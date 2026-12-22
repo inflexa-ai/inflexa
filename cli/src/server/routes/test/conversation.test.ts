@@ -1058,6 +1058,46 @@ describe("POST {T}/chat", () => {
         expect(anonymous.status).toBe(400);
     });
 
+    test("gives the turn the references of the message", async () => {
+        const seen: RunChatTurnArgs[] = [];
+        const routes = routesWith({
+            runTurn: (args) => {
+                seen.push(args);
+                return Promise.resolve({ kind: "queued", turnId: "turn-running", itemId: "m-1" });
+            },
+        });
+        const references = [
+            { kind: "quote", reportId: "r-1", blockId: "c1", text: "TP53 rises" },
+            { kind: "file", path: "runs/r1/s1/output/de.csv" },
+        ] as const;
+        const response = await routes.request(`/${A}/threads/${T}/chat`, json("POST", { messageId: "m-1", message: "why?", references }));
+        expect(response.status).toBe(202);
+        expect(seen[0]?.references).toEqual(references);
+    });
+
+    test("400 `validation_error` for a reference that the contract refuses, and no turn starts", async () => {
+        let turns = 0;
+        const routes = routesWith({
+            runTurn: () => {
+                turns += 1;
+                return Promise.resolve({ kind: "queued", turnId: "turn-running", itemId: "m-1" });
+            },
+        });
+        for (const references of [[{ kind: "quote", reportId: "r-1", blockId: "c1", text: " " }], [{ kind: "page", path: "x" }], "r-1"]) {
+            const response = await routes.request(`/${A}/threads/${T}/chat`, json("POST", { messageId: "m-1", message: "why?", references }));
+            expect(response.status).toBe(400);
+            expect(await response.json()).toMatchObject({ error: "validation_error", details: { fieldErrors: { references: [expect.any(String)] } } });
+        }
+        expect(turns).toBe(0);
+    });
+
+    test("400 `validation_error` with the reason for a reference that the harness refuses", async () => {
+        const reason = "reference [0].path must not contain credentials or secret tokens";
+        const response = await sendTo(routesWith({ runTurn: () => Promise.resolve({ kind: "invalid_references", reason }) }));
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: "validation_error", message: `A reference of the message is not correct: ${reason}.` });
+    });
+
     test("the summary of a failed turn carries the remedy and the detail lines", async () => {
         const finished = gate();
         const routes = routesWith({

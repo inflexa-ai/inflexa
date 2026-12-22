@@ -7,6 +7,7 @@ import {
     decodeThreadCursor,
     encodeThreadCursor,
     storedMessagesToChat,
+    TurnReferencesSchema,
     type AskGateway,
     type ChatTurns,
     type DbError,
@@ -166,8 +167,8 @@ const AGENT_THREAD_TYPES: ReadonlySet<ThreadType> = new Set<ThreadType>(["planne
 /** The cursor before the first event of a thread. */
 const THREAD_START: ThreadCursor = { turnId: null, frameOffset: -1, frameIndex: -1, shownChars: 0, itemSeq: 0, callSeq: 0, partSeq: 0 };
 
-/** The body of `POST {T}/chat`. Both values must be non-empty. */
-const chatBody = z.object({ messageId: z.string().min(1), message: z.string().min(1) });
+/** The body of `POST {T}/chat`. The id and the message must be non-empty. */
+const chatBody = z.object({ messageId: z.string().min(1), message: z.string().min(1), references: TurnReferencesSchema.optional() });
 
 /**
  * The longest wait of `GET {T}/turns/:turnId?wait=end`. The registry records the end a moment after the harness ends
@@ -588,8 +589,8 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
  * the end of the turn always reaches the registry. A client reads the frames from the stream of the thread.
  *
  * The answer goes out when the turn is open, or when the harness put the message into the inbox of a turn that
- * runs. A refusal comes before that moment, thus it is a JSON error: 404 for a thread of a different analysis, and
- * 500 for `prepare_failed` and `agent_unresolved`.
+ * runs. A refusal comes before that moment, thus it is a JSON error: 404 for a thread of a different analysis, 400
+ * for a reference that the harness refuses, and 500 for `prepare_failed` and `agent_unresolved`.
  */
 async function openChatTurn<R extends Pick<ConversationRuntime, "chatTurns">>(
     c: Context<ServerEnv<R>>,
@@ -626,6 +627,7 @@ async function openChatTurn<R extends Pick<ConversationRuntime, "chatTurns">>(
             threadId,
             messageId: body.messageId,
             userInput: body.message,
+            references: body.references,
             onOpened: (turnId) => {
                 startTurn({ turnId, threadId, analysisId }, new Date(), controller);
                 releaseOpening();
@@ -659,6 +661,8 @@ function refusalOf(c: Context, outcome: Exclude<TurnOutcome, { kind: "queued" }>
             return threadNotFound(c);
         case "not_thread_owner":
             return apiError(c, "forbidden", "Only the person who owns the thread writes into it.", { code: "not_thread_owner" });
+        case "invalid_references":
+            return apiError(c, "validation_error", `A reference of the message is not correct: ${outcome.reason}.`);
         case "message_id_in_use":
             return apiError(c, "conflict", "The message id names a different message. Send the message with a new id.");
         case "agent_unresolved":
@@ -729,6 +733,7 @@ async function endingOf(outcome: TurnOutcome, opts: TurnOpts): Promise<TurnEndin
         case "not_thread_owner":
         case "agent_unresolved":
         case "message_id_in_use":
+        case "invalid_references":
         case "queued":
             // A refusal that arrives after the turn opened is not possible, because the engine gives each
             // refusal before `onOpened`. A fake turn of a test can still give one, thus it ends as a failure.

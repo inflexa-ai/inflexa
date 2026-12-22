@@ -6,6 +6,7 @@ import type { BackgroundItem as HarnessBackgroundItem } from "@inflexa-ai/harnes
 import type { Attention as HarnessAttention } from "@inflexa-ai/harness/app/attention.js";
 import type { InstanceView } from "@inflexa-ai/harness/app/chat-turn-workflow.js";
 import type { ThreadType as HarnessThreadType } from "@inflexa-ai/harness/memory/thread-store.js";
+import type { TurnReference } from "@inflexa-ai/harness/contracts/turn-references.js";
 
 import type { ListEnvelope } from "./common.ts";
 
@@ -99,10 +100,15 @@ export type MessageList = Omit<ListEnvelope<"messages", ChatMessage>, "total"> &
     cursor: string | null;
 };
 
-/** The body of `POST {T}/chat`. The client mints `messageId`, thus a send again of the same message changes nothing. */
+/**
+ * The body of `POST {T}/chat`. The client mints `messageId`, thus a send again of the same message changes nothing.
+ * `references` holds the objects that the person attached to the message, for example a quote of a report. The server
+ * refuses the whole message when one reference is not correct.
+ */
 export type SendMessageRequest = {
     messageId: string;
     message: string;
+    references?: TurnReference[];
 };
 
 /**

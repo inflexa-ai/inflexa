@@ -10,6 +10,7 @@ import {
     type RetractOutcome,
     type ThreadHistory,
     type ThreadType,
+    type TurnReference,
 } from "@inflexa-ai/harness";
 import type { Connectable } from "@inflexa-ai/harness/lib/db-result.js";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
@@ -80,6 +81,8 @@ export type TurnOutcome =
     | { readonly kind: "agent_unresolved"; readonly threadType: ThreadType }
     /** The message id names a message of a different thread or with a different text. */
     | { readonly kind: "message_id_in_use" }
+    /** The harness refuses a reference of the message, for example one that holds a credential. `reason` names the field. */
+    | { readonly kind: "invalid_references"; readonly reason: string }
     /** A turn runs on the thread, and the harness put the message into the inbox of that turn. */
     | { readonly kind: "queued"; readonly turnId: string; readonly itemId: string };
 
@@ -102,6 +105,8 @@ export type RunChatTurnArgs = {
     readonly messageId: string;
     /** The sanitized user input opening the turn. */
     readonly userInput: string;
+    /** The objects that the person attached to the message. The harness gives them to the model apart from the text. */
+    readonly references?: readonly TurnReference[];
     /**
      * Runs one time when the turn is open, with the id of the turn. A refusal never calls it. The chat route of
      * the server registers the turn and answers the client at this moment.
@@ -141,7 +146,7 @@ export function buildChatSession(analysisId: string, projectId: string, threadId
  * caller renders the outcome.
  */
 export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = realTurnSeams): Promise<TurnOutcome> {
-    const { chatTurns, session, signal, analysisId, threadId, messageId, userInput, onOpened } = args;
+    const { chatTurns, session, signal, analysisId, threadId, messageId, userInput, references, onOpened } = args;
 
     // An agent switch requested during the turn waits for this token, and the `finally` lands it.
     const leaveChatTurn = enterChatTurn();
@@ -159,6 +164,7 @@ export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = 
             threadId,
             messageId,
             userInput,
+            references,
             startedAtMs: turnStartedAt,
             ...authorOption,
         });
@@ -181,8 +187,7 @@ export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = 
                 getLogger("harness").error({ reason: started.reason }, "chat turn scope refused");
                 return { kind: "prepare_failed", cause: new Error(`the harness refused the scope of the turn: ${started.reason}`) };
             case "invalid_references":
-                getLogger("harness").error({ reason: started.reason }, "chat turn invalid references");
-                return { kind: "prepare_failed", cause: new Error(`the harness refused the references of the turn: ${started.reason}`) };
+                return { kind: "invalid_references", reason: started.reason };
             case "queued":
                 return { kind: "queued", turnId: started.turnId, itemId: started.itemId };
             case "started":

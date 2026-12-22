@@ -13,7 +13,7 @@ import {
 } from "@inflexa-ai/harness";
 
 import { fakeTransactionalPool } from "../../../test_support/fake_pool.ts";
-import { buildChatSession, healTailOrphan, runChatTurn, turnSpend, type ChatTurnSeams, type TurnOutcome } from "../turn.ts";
+import { buildChatSession, healTailOrphan, runChatTurn, turnSpend, type ChatTurnSeams, type RunChatTurnArgs, type TurnOutcome } from "../turn.ts";
 import { present } from "../../../lib/present.ts";
 
 // The engine is exercised offline: the chat turns of the harness are one injected fake, thus no Postgres, no
@@ -91,6 +91,7 @@ function runWith(
         readonly readAuthor?: ChatTurnSeams["readAuthor"];
         readonly signal?: AbortSignal;
         readonly onOpened?: (turnId: string) => void;
+        readonly references?: RunChatTurnArgs["references"];
     } = {},
 ): Promise<TurnOutcome> {
     return runChatTurn(
@@ -102,6 +103,7 @@ function runWith(
             threadId: THREAD_ID,
             messageId: "message-1",
             userInput: USER_INPUT,
+            references: opts.references,
             onOpened: opts.onOpened,
         },
         { readAuthor: opts.readAuthor ?? (() => null) },
@@ -229,6 +231,12 @@ describe("runChatTurn gives each refusal of the open", () => {
         expect(await runWith(fakeChatTurns({ start: { kind: "message_id_in_use" } }))).toEqual({ kind: "message_id_in_use" });
     });
 
+    test("a reference that the harness refuses is invalid_references with its reason", async () => {
+        const start = { kind: "invalid_references", reason: "reference [0].path must be NFC-normalized" } as const;
+
+        expect(await runWith(fakeChatTurns({ start }))).toEqual(start);
+    });
+
     test("a thread of a different analysis is thread_gone", async () => {
         expect(await runWith(fakeChatTurns({ start: { kind: "not_found" } }))).toEqual({ kind: "thread_gone" });
     });
@@ -312,6 +320,15 @@ describe("runChatTurn drives the turn", () => {
         expect(request.startedAtMs).toBeGreaterThanOrEqual(before);
         // With no policy, the root loop uses the 1-hour default of the harness.
         expect("promptCache" in request).toBe(false);
+    });
+
+    test("the open carries the references of the message", async () => {
+        const chatTurns = fakeChatTurns();
+        const references = [{ kind: "quote", reportId: "r-1", blockId: "c1", text: "TP53 rises" }] as const;
+
+        await runWith(chatTurns, { references });
+
+        expect(present(chatTurns.opens[0]).request.references).toEqual(references);
     });
 });
 
