@@ -15,7 +15,7 @@
  * the user in one file card with the script, and the files that the script read and wrote reach provenance.
  */
 
-import { CodemodeSandboxBase, renderToolSample, renderToolSignature, schemaToType, type CodemodeError, type CodemodeTool } from "@earendil-works/pi-codemode";
+import { CodemodeSandboxBase, schemaToType, toCodemodeIdentifier, type CodemodeError, type CodemodeTool } from "@earendil-works/pi-codemode";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -52,6 +52,7 @@ import {
     type WithToolCallRecord,
 } from "../define-tool.js";
 import { viewCode, viewFields, viewJson, viewText, type ViewFields } from "../tool-view.js";
+import { catalogInputType, describeField, describeTool, firstSentence, type ScriptSchemas } from "./describe.js";
 import { ScriptFileEffectSchema } from "./file-tools.js";
 import { recordScriptRun, type ScriptFailure } from "./metrics.js";
 import type { ScratchFile, ScriptRead, ScriptRunRecord, ScriptScratch } from "./scratch.js";
@@ -149,13 +150,6 @@ export type RunScriptOutput = {
     readonly files?: readonly string[];
 };
 
-/** The first sentence of a description, for the catalog line of a tool. */
-function firstSentence(description: string): string {
-    const line = description.split("\n")[0] ?? "";
-    const stop = line.indexOf(". ");
-    return stop === -1 ? line : line.slice(0, stop + 1);
-}
-
 function bounded(text: string): string {
     if (text.length <= MAX_RESULT_CHARS) return text;
     const half = MAX_RESULT_CHARS / 2;
@@ -165,10 +159,6 @@ function bounded(text: string): string {
 /** The JSON form of the value that a script returned: the plain data, without the symbol keys of the loop. */
 function plainJson(value: unknown): unknown {
     return value === undefined ? null : parseJsonAs(JSON.stringify(value), z.json());
-}
-
-function describeTool(tool: Tool, schemas: ScriptSchemas): string {
-    return renderToolSample({ name: tool.id, description: tool.description, inputSchema: schemas.input, outputSchema: schemas.output });
 }
 
 function issuesOf(error: z.ZodError): string {
@@ -433,12 +423,6 @@ async function runNestedCall(
     }
 }
 
-/** The JSON schemas of a script tool as a script reads them. */
-type ScriptSchemas = {
-    readonly input: Record<string, unknown>;
-    readonly output?: Record<string, unknown>;
-};
-
 /**
  * Shape one node of a JSON schema for a script. A tool can union its real shape with the empty schema to keep its
  * runtime parse permissive (`add_block` does, thus a malformed block reaches its typed refusal). The type of such a
@@ -487,9 +471,7 @@ const MAX_CATALOG_RESULT_TYPE_CHARS = 800;
 function catalogEntry(tool: Tool): string {
     const { input, output } = scriptSchemasOf(tool, false);
     const resultType = output === undefined ? "unknown" : schemaToType(output, { maxChars: MAX_CATALOG_RESULT_TYPE_CHARS });
-    // pi renders a signature with no result schema as `...: Promise<unknown>;`, thus the catalog puts its capped type there.
-    const untyped = renderToolSignature({ name: tool.id, inputSchema: input });
-    const signature = `${untyped.slice(0, -"unknown>;".length)}${resultType}>;`;
+    const signature = `${toCodemodeIdentifier(tool.id)}(args: ${catalogInputType(tool.id, input)}): Promise<${resultType}>;`;
     return `/** ${firstSentence(tool.description)} */\n${signature}`;
 }
 
@@ -718,6 +700,16 @@ function buildRunScriptTool(
 ): Tool<z.infer<typeof inputSchema>, RunScriptResult> {
     const launch = scriptVmLauncher(runtime);
     const byId = new Map(scriptTools.map((tool) => [tool.id, { tool, schemas: scriptSchemasOf(tool, true) }]));
+    /** The text of `describe` for the id of a tool, or for `<id>.<path>` with the path of one field. */
+    const describeByName = (name: string): string | undefined => {
+        const whole = byId.get(name);
+        if (whole !== undefined) return describeTool({ id: name, description: whole.tool.description, schemas: whole.schemas });
+        const [id = "", ...path] = name.split(".");
+        const entry = byId.get(id);
+        return entry === undefined || path.length === 0
+            ? undefined
+            : describeField({ id, description: entry.tool.description, schemas: entry.schemas }, path.join("."));
+    };
     const log = (options.logger ?? createNoopLogger()).named("run-script");
     const { scratch } = options;
     return defineTool({
@@ -890,10 +882,10 @@ function buildRunScriptTool(
                             name: "describe",
                             execute: (name, options) =>
                                 runWithCallSlot(AbortSignal.any([launchSignal, options.signal]), () => {
-                                    const entry = typeof name === "string" ? byId.get(name) : undefined;
-                                    if (entry === undefined)
+                                    const described = typeof name === "string" ? describeByName(name) : undefined;
+                                    if (described === undefined)
                                         throw new Error(`no script tool ${JSON.stringify(name)}; the tools are ${[...byId.keys()].join(", ")}`);
-                                    return describeTool(entry.tool, entry.schemas);
+                                    return described;
                                 }),
                         },
                     ],
