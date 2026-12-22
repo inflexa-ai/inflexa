@@ -479,7 +479,7 @@ The prompt MUST teach this loop: preview, compare each printed number with the p
 - **THEN** the agent records the version and tells the person to export or print it, and it calls no script tool for a file
 
 ### Requirement: The report tools name their calls
-The report tools MUST give a call detail that names their subject. `add_block` names the kind, with the title of a section or the file name of a bound artifact. `change_block`, `move_block`, and `remove_block` name the block id. On an ok outcome, `preview_report` names the count of its blocks. `record_report_version` names the version on a creation, and it names the replacement on a later record. `look_at_block` names the block and the look outcome, and the listing tool names the listed count with the truncation.
+The report tools MUST give a call detail that names their subject. `add_block` names the kind, with the title of a section or the file name of a bound artifact. `change_block`, `move_block`, and `remove_block` name the block id. On an ok outcome, `preview_report` names the count of its blocks. `record_report_version` names the version on a creation, and it names the replacement on a later record. `look_at_block` names the blocks and the count that it showed, and the listing tool names the listed count with the truncation.
 
 #### Scenario: An added section names its title
 - **WHEN** the agent adds a section block titled "Summary"
