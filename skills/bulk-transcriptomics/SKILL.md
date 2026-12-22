@@ -74,7 +74,7 @@ The goal is a differential expression (DE) table for the contrast that the step 
 
 ## Additional Available Packages
 
-- **xCell2** (R via rpy2): Cell-type deconvolution from bulk expression — 64+ cell-type scores. Reach for it when sample-level composition is wanted and no single-cell data exists to deconvolve against.
+- **xCell2** (R via rpy2): Cell-type deconvolution from bulk expression — 64+ cell-type scores. Reach for it when sample-level composition is wanted and no single-cell data exists to deconvolve against. For immune and stromal cell types, read the `immune-profiling` skill: it selects the method and tells what its scores mean.
 
 ## References
 

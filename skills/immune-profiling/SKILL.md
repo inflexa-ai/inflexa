@@ -18,27 +18,32 @@ data. Applicable to both bulk and single-cell modalities.
 Choose the method based on input data and analytical goal:
 
 1. **Immune cell composition from bulk expression**
-   - Use deconvolution to estimate immune cell fractions from bulk
-     RNA-seq or microarray. See `references/immune-deconvolution.md`
-     for API patterns and method selection.
+   - Use a composition method to estimate immune cell abundance from
+     bulk RNA-seq or microarray. See `references/immune-deconvolution.md`
+     for API patterns and the comparison of the methods.
    - **Method selection**:
-     - MCP-counter: robust marker-based scores (not fractions). Best
-       for comparing across samples. Fast, no reference required.
-     - xCell: enrichment-based, 64 cell types including stroma. Good
-       for broad profiling. Returns enrichment scores, not fractions.
-     - EPIC: constrained least squares. Returns absolute fractions
-       that sum to 1. Includes "other cells" category.
-     - quanTIseq: designed for tumor deconvolution. Returns absolute
-       fractions. Includes 10 immune cell types.
+     - MCP-counter (human): marker-based scores, not fractions. Best
+       for comparing across samples. Pass the marker table of the
+       reference: without it, the package tries a download and fails.
+     - mMCP-counter (mouse): the same approach with mouse signatures.
+       Use it for mouse data without an ortholog mapping.
+     - xCell (human): enrichment-based, 64 cell types including stroma.
+       Good for broad profiling. Returns enrichment scores, not
+       fractions. The scores depend on the other samples of the run,
+       thus give all samples in one run. A score of 0 comes from the
+       subtraction of the lowest sample or from the spillover
+       correction. It does not show that the cell type is absent.
      - CIBERSORTx: **not available here.** Its source and the LM22
        signature matrix are distributed only through a registered,
        licensed download from the Alizadeh lab site, which needs both
-       an account and network egress. `immunedeconv` exposes a
-       `cibersort` method, but it errors unless you have already
-       placed those licensed files on disk. Do not plan around it and
+       an account and network egress. Do not plan around it and
        do not report it as attempted — pick from the methods above.
+   - **Input scale**: MCP-counter and mMCP-counter take log2 values.
+     xCell uses ranks. Start from TPM, never from raw counts.
    - **When to use multiple methods**: Always run at least 2 methods
-     and compare. Concordant results across methods strengthen
+     and compare. Each method has its own cell type names and unit, thus
+     compare the order of the samples for one cell type (Spearman), not
+     the values. Concordant results across methods strengthen
      conclusions. Report discordances.
 
 2. **Immune cell composition from single-cell**
@@ -117,7 +122,8 @@ spatial confirmation.
   cell-type or signature scores. Correct every score-by-condition
   comparison (t-test, Wilcoxon, correlation) with Benjamini-Hochberg
   FDR across the full set of scores. Report q-values, not raw
-  p-values.
+  p-values. First remove the rows that have no result: see the xCell
+  list in `references/immune-deconvolution.md`.
 - **Survival cutpoints**: The nominal log-rank p-value of an optimal
   cutpoint has no meaning — the scan over candidate cutpoints
   inflates it. Report the maxstat corrected p-value. A median split
@@ -132,20 +138,24 @@ spatial confirmation.
 
 | Reference | File | Contents |
 |-----------|------|----------|
-| Immune Deconvolution | `references/immune-deconvolution.md` | immunedeconv R wrapper, MCP-counter, xCell, EPIC, quanTIseq API patterns, bulk deconvolution workflow, comparison across methods |
+| Immune Deconvolution | `references/immune-deconvolution.md` | MCP-counter, mMCP-counter, and xCell API patterns, input scale and output unit of each method, common cell type names, comparison across methods |
 | Immune Signatures | `references/immune-signatures.md` | TIS, IFN-g, CYT, exhaustion signature gene lists, ssGSEA/decoupler scoring, checkpoint heatmaps, TCR diversity metrics |
 
 ## Anti-Patterns
 
 - **A CIBERSORTx plan**: Its source and the LM22 matrix are available
-  only through a licensed download over the network. The `cibersort` method of `immunedeconv`
-  fails without them. Do not report it as attempted.
+  only through a licensed download over the network. Do not report it
+  as attempted.
 - **The default `tmin` of decoupler on a short signature**: The default
   is 5, and decoupler drops a shorter set with no error. Set `tmin` to
   the length of the shortest signature (CYT: `tmin=2`).
-- **Deconvolution scores reported as fractions**: MCP-counter and xCell
-  give scores. Only EPIC and quanTIseq give fractions. No method gives
+- **Scores reported as fractions**: MCP-counter, mMCP-counter, and xCell
+  give scores. Do not compare the scores of two cell types in one
+  sample, and do not stack them to 100%. When the task asks for
+  fractions, say that these methods cannot give them. No method gives
   absolute cell counts.
+- **Values of two methods on one scale**: Do not average or subtract the
+  results of two methods. Compare the order of the samples.
 - **One deconvolution method alone**: Compare with at least one other
   method, and report the discordances.
 - **The nominal p-value of an optimized survival cutpoint**: Only the
