@@ -8,7 +8,7 @@ The CLI reads each error of the key file as "no key", and it replaces a file tha
 
 - Only an absent key file means "no key". The CLI refuses a damaged or unreadable key file with `keypair_corrupt`, and never removes or replaces it.
 - A key file whose two halves do not belong together is damaged: it never signs.
-- The refusal names the file and the remedy: in the log, in `prov verify`, in `prov export`, and in one notice at the start of the TUI.
+- The refusal names the file and the remedy: in the log, in `prov verify`, in a PROV-JSON `prov export`, and in one notice at the start of the TUI.
 - A repaired file works in the running process, and `prov verify` saves the held provenance first.
 - A delete of an analysis that keeps the files and exports the provenance refuses while the key is damaged, before it changes anything.
 - The first write of the key is durable before the key signs anything.

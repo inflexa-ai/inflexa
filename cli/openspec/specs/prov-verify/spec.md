@@ -7,7 +7,7 @@ The verification surface for provenance integrity — the pure `verifyProvenance
 
 ### Requirement: CLI verify command
 
-The system SHALL register `inflexa prov verify <analysis>` as a client of the local server. It SHALL resolve the analysis by id-or-name through the resolve route of the server, and a name that more analyses share SHALL fail with each candidate rather than pick one. The server SHALL recompute the chain hash from the stored PROV-JSON, verify the stored signature against the public key, and return the verification result (`GET {A}/provenance/verify`). The command SHALL print the result, and SHALL exit non-zero for `tampered` and `verify-error`.
+The system SHALL register `inflexa prov verify <analysis>` as a client of the local server. It SHALL resolve the analysis by id-or-name through the resolve route of the server, and a name that more analyses share SHALL fail with each candidate rather than pick one. The server SHALL flush the in-memory appends of the recorder first, then recompute the chain hash from the stored PROV-JSON, verify the stored signature against the public key, and return the verification result (`GET {A}/provenance/verify`). The command SHALL print the result, and SHALL exit non-zero for `tampered` and `verify-error`.
 
 #### Scenario: Valid signed provenance
 
@@ -29,6 +29,18 @@ The system SHALL register `inflexa prov verify <analysis>` as a client of the lo
 
 - **WHEN** `inflexa prov verify my-analysis` runs with a stored signature but the `prov_key.json` file is absent
 - **THEN** it prints a message indicating the signature exists but cannot be verified without the key
+
+#### Scenario: Damaged or unreadable key file
+
+- **WHEN** `inflexa prov verify my-analysis` runs and `prov_key.json` exists but is damaged or cannot be read
+- **THEN** it prints that the verification could not complete, with the path of the key file and the remedy
+- **AND** the exit code is non-zero, whatever provenance the analysis holds, because a damaged key also stops the record
+
+#### Scenario: A verification after a repair saves the held history
+
+- **GIVEN** a server that holds provenance in memory because the key file was damaged
+- **WHEN** the person repairs the file and runs `inflexa prov verify my-analysis`
+- **THEN** the server signs and stores the held provenance, and the verdict is about it
 
 #### Scenario: No provenance recorded
 
@@ -84,7 +96,7 @@ copy) with the following variants:
 - `{ status: "empty" }` — no provenance has been recorded for the analysis.
 - `{ status: "invalid-attestation"; detail: string }` — (file path) the `.sig.json` attestation cannot be read, is malformed, or fails schema validation. A missing attestation gives no `VerifyResult`: `verifyExportFile` returns `null`.
 - `{ status: "invalid-key" }` — (file path) the public key embedded in the attestation cannot be imported as an Ed25519 key.
-- `{ status: "verify-error"; detail: string }` — a crypto operation (chain-hash/digest computation or signature verification) failed internally; `detail` carries the cause.
+- `{ status: "verify-error"; detail: string }` — a crypto operation (chain-hash/digest computation or signature verification) failed internally, or the key file of this machine exists but is damaged or cannot be read; `detail` carries the cause. A damaged key file gives this variant before each other verdict of the stored chain.
 
 #### Scenario: Each verification outcome maps to exactly one variant
 
@@ -145,6 +157,7 @@ The system SHALL extend `inflexa prov export` to write an attestation file `prov
 
 - **WHEN** `inflexa prov export my-analysis --format json` runs but signing cannot complete (the keypair file is corrupt, or a crypto operation fails, so `buildAttestation` returns `err(ProvSigningError)`)
 - **THEN** the command prints `Signing failed (<type>) — provenance is never exported unsigned.` and exits non-zero via `fail()`
+- **AND** for a damaged or unreadable key file the message also names the path of the file and the remedy
 - **AND** it does not silently succeed by writing only `provenance.json`: a JSON export always signs (the key is generated on first use), so an unsignable export is a hard failure, not a graceful "provenance only" path
 
 #### Scenario: Third-party verification with sidecar
