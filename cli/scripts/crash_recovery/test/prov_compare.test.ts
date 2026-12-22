@@ -316,6 +316,20 @@ describe("compareProvDocuments (rules R4, R5, R6)", () => {
         ]);
     });
 
+    test("accepts a run duration as a number and as canonical text, and refuses other text", () => {
+        const violationsOf = ($: number | string): readonly string[] =>
+            normalizeProvDocument(
+                JSON.stringify({
+                    prefix: { inflexa: "https://inflexa.ai/prov#" },
+                    activity: { "inflexa:run-r1": { "inflexa:durationMs": { $, type: "xsd:int" } } },
+                }),
+            )._unsafeUnwrap().specViolations;
+        for (const value of [0, 1500, "0", "1500"]) expect(violationsOf(value)).toEqual([]);
+        for (const value of [-1, 1.5, "", "-1", "1.5", "1e3", " 42", "42\n", "007", "0x10"]) {
+            expect(violationsOf(value)).toEqual(["invalid durationMs typed integer on activity:inflexa:run-r1"]);
+        }
+    });
+
     test("accepts the real prov-kernel golden document with zero spec violations", () => {
         const goldenPath = join(import.meta.dir, "..", "..", "..", "..", "prov-kernel", "src", "__fixtures__", "golden-document.json");
         const goldenJson = readFileSync(goldenPath, "utf8");
