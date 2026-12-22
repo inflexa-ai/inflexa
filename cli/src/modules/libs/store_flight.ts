@@ -40,7 +40,7 @@ import { readConfig } from "../../lib/config.ts";
 import { readFileResult } from "../../lib/fs.ts";
 import { instanceLockHolder, isPidAlive, PACKAGE_STORE_RECLAIM_LOCK_KEY } from "../../lib/lock.ts";
 import type { DbError } from "../../db/errors.ts";
-import { countStoreFlightSubscribers, listPendingStoreAdds, listStoreFlights, type PendingStoreAdd } from "../../db/primary_query.ts";
+import { listPendingStoreAdds, listStoreFlights, type PendingStoreAdd } from "../../db/primary_query.ts";
 import { withTransaction } from "../../db/util.ts";
 import {
     claimPendingStoreAdds,
@@ -827,22 +827,6 @@ function failedLoadResults(stdout: string, stagedDirs: readonly string[]): Map<s
     }
     // A red exit with no named failure still must not commit: name everything.
     return failed.size > 0 ? failed : new Map(stagedDirs.map((dir) => [dir, `the check exited red and named no failure. Its output:\n${stdout}`]));
-}
-
-/**
- * The count check the reclamation uses: whether ANY flight row with a live
- * holder exists. The reclamation must not free a store directory that a live
- * batch is about to reference, and the flight rows are the record of exactly
- * that. A `failed` row is a terminal record, not live work, thus it blocks
- * nothing.
- */
-export function anyLiveStoreFlight(): boolean {
-    return readStoreFlights().some((flight) => flight.row.state !== "failed");
-}
-
-/** Whether a flight of one key still carries a subscriber. Exported for the surfaces that render a join. */
-export function storeFlightSubscribers(flightId: string): number {
-    return countStoreFlightSubscribers(flightId).unwrapOr(0);
 }
 
 /** How much of a recorded reason the one-line renders carry. The row keeps the whole text. */

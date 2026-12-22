@@ -15,7 +15,6 @@ import { err, ok, type Result } from "neverthrow";
 
 import type { DbError } from "../../db/errors.ts";
 import {
-    findProjectByRef,
     getAnalysis,
     getViewSource,
     listAnchorPathsOfProject,
@@ -27,20 +26,6 @@ import {
 } from "../../db/primary_query.ts";
 import { env } from "../../lib/env.ts";
 import { withinDeadline } from "../../lib/timer.ts";
-import type { Analysis } from "../../types/analysis.ts";
-import type { Project } from "../../types/project.ts";
-
-/**
- * Resolve an analysis's linked project. A pure read — writes no anchor marker, so it is safe in
- * passive flows (the no-litter rule). `null` when the lookup fails.
- */
-export function projectForAnalysis(analysis: Analysis | null): Project | null {
-    if (analysis === null) return null;
-    return findProjectByRef(analysis.projectId).match(
-        (p) => p,
-        () => null,
-    );
-}
 
 // The lock of each project (project-view, "The project of an analysis is stable while it has work"): the tail of
 // the queue of the holders, by project id. A holder waits for the tail that it found, and the last holder removes

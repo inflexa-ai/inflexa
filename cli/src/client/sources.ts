@@ -21,11 +21,6 @@ export function fetchSources(projectId: string, page: PageQuery, opts: ClientOpt
     return request<SourceList>("GET", `${sourcesPath(projectId)}?page=${page.page}&perPage=${page.perPage}`, {}, opts);
 }
 
-/** `GET {P}/sources/:sourceId`: one source with the whole report of its last pass. */
-export function fetchSource(projectId: string, sourceId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<SourceDetail, ClientError> {
-    return request<SourceDetail>("GET", `${sourcesPath(projectId)}/${encodeURIComponent(sourceId)}`, {}, opts);
-}
-
 /** `GET {P}/sources/:sourceId/items`: one page of the items of the source, in the order of their entries. */
 export function fetchItems(projectId: string, sourceId: string, page: PageQuery, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ItemList, ClientError> {
     return request<ItemList>("GET", `${sourcesPath(projectId)}/${encodeURIComponent(sourceId)}/items?page=${page.page}&perPage=${page.perPage}`, {}, opts);

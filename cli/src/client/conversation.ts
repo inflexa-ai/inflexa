@@ -11,8 +11,6 @@ import {
     type InterruptTurnResponse,
     type MessageList,
     type MessagePageQuery,
-    type RetractRequest,
-    type RetractResponse,
     type SendMessageRequest,
     type SendMessageResponse,
     type ThreadList,
@@ -89,16 +87,6 @@ export function fetchMessages(
     if (query.limit !== undefined) params.set("limit", String(query.limit));
     const queryString = params.size === 0 ? "" : `?${params.toString()}`;
     return request<MessageList>("GET", `${threadPath(analysisId, threadId)}/messages${queryString}`, {}, opts);
-}
-
-/** `POST {T}/retract`: remove the tail turn. With `ifOrphan`, only a tail turn with no assistant row. */
-export function retractTurn(
-    analysisId: string,
-    threadId: string,
-    body: RetractRequest,
-    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
-): ResultAsync<RetractResponse, ClientError> {
-    return request<RetractResponse>("POST", `${threadPath(analysisId, threadId)}/retract`, { body }, opts);
 }
 
 /**
