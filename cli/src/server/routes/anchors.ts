@@ -144,8 +144,8 @@ export function anchorRoutes<R>(boot: ServerBoot<R>, opts: AnchorRouteOpts<R>): 
         let release: (() => void) | null = null;
         try {
             if (!dryRun) {
-                // Lock every project holding affected items (re-locking if a concurrent add introduces a new project)
-                // and refuse with 409 busy while any affected project has live work, matching item removal.
+                // Lock every project with affected items or an affected download folder (re-locking if a concurrent change
+                // introduces a new project) and refuse with 409 busy while any of them has live work, matching item removal.
                 let locked: string[] = [];
                 for (;;) {
                     const found = listProjectIdsUnderPrefix(fromPrefix);

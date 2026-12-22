@@ -2,7 +2,7 @@ import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { randomUUIDv7 } from "bun";
 import { err, ok, Result } from "neverthrow";
 import { tryMutation, withTransaction } from "./util.ts";
-import { PROJECT_COLS, projectFromRow, type ProjectRow, underPathSql } from "./primary_query.ts";
+import { folderAndAboveJson, ITEM_OVER_PATH_SQL, PROJECT_COLS, projectFromRow, type ProjectRow, underPathSql } from "./primary_query.ts";
 import type { TransferKind, TransferPhase } from "../types/store.ts";
 import type { DbError } from "./errors.ts";
 import type { Anchor, AnchorId } from "../types/anchor.ts";
@@ -585,50 +585,67 @@ export function setStandingItem(projectId: ProjectId, ref: ItemRef, newSourceId:
 }
 
 /**
- * The consent that a yes of the person gives: to the live standing item of the project, and to the live item whose path
- * is the download folder. With no yes it changes no row. Each branch is one probe of a unique index of `source_items`.
+ * The consent that a yes of the person gives: to the live standing item of the project, and to the item that holds the
+ * download folder. `?2` holds the candidates of {@link ITEM_OVER_PATH_SQL} for the download folder, thus the grant and the
+ * copy question name the same item. With no yes it changes no row.
  */
-export const GRANT_PROJECT_COPY_SQL = `UPDATE source_items SET updated_at = ?2, copy_allowed = 1
+export const GRANT_PROJECT_COPY_SQL = `UPDATE source_items SET updated_at = ?3, copy_allowed = 1
  WHERE id IN (
    SELECT i.id FROM projects p
    CROSS JOIN sources s ON s.project_id = p.id AND s.kind = 'local'
    CROSS JOIN source_items i ON i.source_id = s.id AND i.standing = 1 AND i.removed_at IS NULL
    WHERE p.id = ?1 AND p.copy_answer = 1
    UNION ALL
-   SELECT i.id FROM projects p
-   CROSS JOIN sources s ON s.project_id = p.id AND s.kind = 'local'
-   CROSS JOIN source_items i ON i.source_id = s.id AND i.path = p.download_dir AND i.removed_at IS NULL
+   SELECT held.id FROM projects p
+   CROSS JOIN (${ITEM_OVER_PATH_SQL}) held
    WHERE p.id = ?1 AND p.copy_answer = 1
  ) AND copy_allowed = 0`;
 
 /**
- * Sets the download folder of a project to a canonical absolute path that the source rules passed. A live item at that
- * path gets the consent to a copy when the person answered yes before. Returns rows changed — `0` when no such project exists.
+ * Sets the download folder of a project to a canonical absolute path that the source rules passed. The item that holds the
+ * folder gets the consent to a copy when the person answered yes before. Returns rows changed — `0` when no such project exists.
  */
 export function setDownloadDir(projectId: ProjectId, dir: string): Result<number, DbError> {
     return withTransaction("setDownloadDir", () =>
         tryMutation("setDownloadDir", (conn) => {
             const now = Date.now();
             const changes = conn.query("UPDATE projects SET updated_at = ?, download_dir = ? WHERE id = ?").run(now, dir, projectId).changes;
-            conn.query(GRANT_PROJECT_COPY_SQL).run(projectId, now);
+            conn.query(GRANT_PROJECT_COPY_SQL).run(projectId, folderAndAboveJson(dir), now);
             return changes;
         }),
     );
 }
 
 /**
- * Stores the answer of the person about a copy. A yes also gives the consent to the standing item and to the item of the
- * download folder. A no takes no consent back. Returns rows changed — `0` when no such project exists.
+ * Stores the answer of the person about a copy. A yes also gives the consent to the standing item and to the item that
+ * holds the download folder. A no takes no consent back. Returns rows changed — `0` when no such project exists.
  */
 export function setCopyAnswer(projectId: ProjectId, copy: boolean): Result<number, DbError> {
     return withTransaction("setCopyAnswer", () =>
         tryMutation("setCopyAnswer", (conn) => {
             const now = Date.now();
-            const changes = conn.query("UPDATE projects SET updated_at = ?, copy_answer = ? WHERE id = ?").run(now, copy ? 1 : 0, projectId).changes;
-            conn.query(GRANT_PROJECT_COPY_SQL).run(projectId, now);
-            return changes;
+            const project = conn
+                .query<{ download_dir: string | null }, [number, number, string]>(
+                    "UPDATE projects SET updated_at = ?, copy_answer = ? WHERE id = ? RETURNING download_dir",
+                )
+                .get(now, copy ? 1 : 0, projectId);
+            if (project === null) return 0;
+            const candidates = project.download_dir === null ? "[]" : folderAndAboveJson(project.download_dir);
+            conn.query(GRANT_PROJECT_COPY_SQL).run(projectId, candidates, now);
+            return 1;
         }),
     );
+}
+
+/**
+ * Gives the item that holds `folder` the consent to a copy when the stored answer of the person is yes. An add, a remove,
+ * or a relocate after the yes can make another item the one that holds a download folder. It reads the answer in the
+ * statement of the grant, thus it never works against a newer no.
+ */
+export function grantStoredCopyAnswer(projectId: ProjectId, folder: string): Result<void, DbError> {
+    return tryMutation("grantStoredCopyAnswer", (conn) => {
+        conn.query(GRANT_PROJECT_COPY_SQL).run(projectId, folderAndAboveJson(folder), Date.now());
+    });
 }
 
 /** What {@link removeItem} made a tombstone: the item, its source, and its entry, whose staged files and records the pass of the source removes. */
@@ -746,15 +763,23 @@ const RELOCATE_MOUNTS_SQL = `WITH requested_mounts AS MATERIALIZED (
  ))`;
 
 /**
- * Makes the live item at the path of each merged standing item, whose ids are in `?2` as a JSON array, the standing item of
- * its source. It has the consent to a copy when the person answered yes for its project. Exported for the plan test.
+ * Gives the live item at the path of each merged item, whose ids are in `?2` as a JSON array, what the merged item was for
+ * its project: the standing item of the source, or the item of the download folder. Such an item has the consent to a copy
+ * when the person answered yes. It reads `download_dir` after the relocate moved it, thus a merged download folder item
+ * holds that path. Exported for the plan test.
  */
-export const HAND_OVER_STANDING_SQL = `UPDATE source_items SET updated_at = ?1, standing = 1,
+export const HAND_OVER_MERGED_SQL = `WITH h AS MATERIALIZED (
+     SELECT t.id, m.standing FROM json_each(?2) j
+     CROSS JOIN source_items m ON m.id = j.value
+     CROSS JOIN sources s ON s.id = m.source_id
+     CROSS JOIN projects p ON p.id = s.project_id
+     CROSS JOIN source_items t ON t.source_id = m.source_id AND t.path = m.path AND t.removed_at IS NULL
+     WHERE m.standing = 1 OR m.path = p.download_dir
+ )
+ UPDATE source_items SET updated_at = ?1, standing = max(standing, id IN (SELECT id FROM h WHERE standing = 1)),
      copy_allowed = max(copy_allowed, (SELECT coalesce(p.copy_answer, 0) FROM sources s JOIN projects p ON p.id = s.project_id
                                        WHERE s.id = source_items.source_id))
- WHERE id IN (SELECT t.id FROM json_each(?2) j
-              CROSS JOIN source_items m ON m.id = j.value
-              CROSS JOIN source_items t ON t.source_id = m.source_id AND t.path = m.path AND t.removed_at IS NULL)`;
+ WHERE id IN (SELECT id FROM h)`;
 
 type PlannedMove = { cursor: number; id: string; path: string; target: string; entry: string; is_dir: number; source_id: string };
 
@@ -864,10 +889,12 @@ export function relocateAnchors(relocations: readonly AnchorRelocation[], fromPr
                                    FROM json_each($anchors) r WHERE anchors.id = r.value ->> 'id'`,
                           )
                           .run({ $now: now, $anchors: JSON.stringify(relocations) }).changes;
-            conn.query(
-                `UPDATE projects SET updated_at = $now, download_dir = $new || substr(download_dir, length($old) + 1)
-                     WHERE ${underPathSql("download_dir", "$old")}`,
-            ).run({ $now: now, $sep: separator, $bound: pathBound(form), $old: fromPrefix, $new: toPrefix });
+            const movedFolders = conn
+                .query(
+                    `UPDATE projects SET updated_at = $now, download_dir = $new || substr(download_dir, length($old) + 1)
+                         WHERE ${underPathSql("download_dir", "$old")}`,
+                )
+                .run({ $now: now, $sep: separator, $bound: pathBound(form), $old: fromPrefix, $new: toPrefix }).changes;
             conn.query("CREATE TEMP TABLE relocate_items (id TEXT NOT NULL PRIMARY KEY, path TEXT NOT NULL, keep_entry INTEGER)").run();
             const moved = conn
                 .query(
@@ -887,10 +914,9 @@ export function relocateAnchors(relocations: readonly AnchorRelocation[], fromPr
                 )
                 .all(now);
             const merged = tombstoned.map((row) => ({ id: row.id, sourceId: row.source_id, entry: row.entry }));
-            const standing = tombstoned.filter((row) => row.standing === 1).map((row) => row.id);
             // Each tombstone holds its target path, thus the live item at that path of its source takes its place.
-            if (standing.length > 0) {
-                conn.query(HAND_OVER_STANDING_SQL).run(now, JSON.stringify(standing));
+            if (tombstoned.some((row) => row.standing === 1) || (movedFolders > 0 && tombstoned.length > 0)) {
+                conn.query(HAND_OVER_MERGED_SQL).run(now, JSON.stringify(tombstoned.map((row) => row.id)));
             }
             decideRelocateMounts(conn, fromPrefix, separator);
             // Vacate the live paths before publishing any targets, since a target can be another moved row's old path.

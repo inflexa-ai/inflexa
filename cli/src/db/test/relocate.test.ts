@@ -6,8 +6,17 @@ import { createHash } from "node:crypto";
 
 import { freshDb } from "../../test_support/db.ts";
 import { asStr256 } from "../../lib/types.ts";
-import { addItems, createProject, insertAnchor, relocateAnchors, relocatePrefixRefusal, removeItem, updateAnchorCachedPath } from "../primary_mutation.ts";
-import { COUNT_ITEMS_UNDER_SQL, countItemsUnder, getAnchor, underPathSql } from "../primary_query.ts";
+import {
+    addItems,
+    createProject,
+    insertAnchor,
+    relocateAnchors,
+    relocatePrefixRefusal,
+    removeItem,
+    setDownloadDir,
+    updateAnchorCachedPath,
+} from "../primary_mutation.ts";
+import { COUNT_ITEMS_UNDER_SQL, countItemsUnder, getAnchor, listProjectIdsUnderPrefix, underPathSql } from "../primary_query.ts";
 
 let conn: Database;
 
@@ -580,6 +589,23 @@ describe("relocateAnchors refuses a pair of prefixes", () => {
         expect(relocatePrefixRefusal("/a", "/b")).toBeNull();
         expect(relocatePrefixRefusal("C:\\a", "D:\\b")).toBeNull();
         expect(relocatePrefixRefusal("C:\\a", "\\\\srv\\share\\b")).toBeNull();
+    });
+});
+
+describe("listProjectIdsUnderPrefix", () => {
+    test("a project with an item or a download folder under the prefix comes one time, in the order of the ids", () => {
+        const both = newProjectId("both");
+        const items = newProjectId("items");
+        const folder = newProjectId("folder");
+        const beside = newProjectId("beside");
+        add(both, "/a/b/x");
+        add(items, "/a/b/y");
+        add(beside, "/a/bc/n");
+        setDownloadDir(both, "/a/b/downloads")._unsafeUnwrap();
+        setDownloadDir(folder, "/a/b")._unsafeUnwrap();
+        setDownloadDir(beside, "/a/b0")._unsafeUnwrap();
+
+        expect(listProjectIdsUnderPrefix("/a/b")._unsafeUnwrap()).toEqual([both, items, folder].sort());
     });
 });
 

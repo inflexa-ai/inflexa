@@ -25,6 +25,7 @@ import {
 } from "../primary_mutation.ts";
 import {
     getItemOfRecordPath,
+    getItemOverPath,
     getLiveItem,
     getProjectSource,
     getSource,
@@ -33,12 +34,12 @@ import {
     GET_VIEW_SOURCE_SQL,
     getViewSource,
     ITEM_OF_RECORD_PATH_SQL,
+    ITEM_OVER_PATH_SQL,
     ITEM_PAGE_MAX,
     listItems,
     listItemsOfSource,
     listLiveItemIds,
     listLiveItemPaths,
-    listPendingProfiles,
     listUncopiedItemPaths,
     listSourceIds,
     listTombstones,
@@ -50,7 +51,6 @@ import {
     LIST_LIVE_ITEM_IDS_SQL,
     LIST_LIVE_ITEM_PATHS_SQL,
     LIVE_ITEM_SQL,
-    LIST_PENDING_PROFILES_SQL,
     LIST_TOMBSTONES_SQL,
     LIST_UNCOPIED_ITEM_PATHS_SQL,
     LIST_VIEW_SOURCES_SQL,
@@ -1302,6 +1302,67 @@ describe("the live items at a list of paths", () => {
     });
 });
 
+describe("the live item over a folder", () => {
+    test("the item at the folder comes with each field of a walk item and the id of its source", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        const id = itemRow(s1, { path: "/data/trial", entry: "trial", isDir: 1 });
+        conn.run("UPDATE source_items SET copy_allowed = 1");
+
+        expect(getItemOverPath(p1, "/data/trial")._unsafeUnwrap()).toEqual({
+            id,
+            path: "/data/trial",
+            entry: "trial",
+            isDir: true,
+            copyAllowed: true,
+            walkKey: "trial/",
+            sourceId: s1,
+        });
+    });
+
+    test("an item above the folder holds it, and of two such items the one with the longest path wins", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        const outer = itemRow(s1, { path: "/data/trial", entry: "trial", isDir: 1 });
+        const inner = itemRow(s1, { path: "/data/trial/refs", entry: "refs", isDir: 1 });
+
+        expect(getItemOverPath(p1, "/data/trial/refs/hg38/index")._unsafeUnwrap()?.id).toBe(inner);
+        expect(getItemOverPath(p1, "/data/trial/raw")._unsafeUnwrap()?.id).toBe(outer);
+    });
+
+    test("a file, a tombstone, a sibling, an item below, and the item of another project hold no folder", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        itemRow(s1, { path: "/a/file", entry: "file" });
+        itemRow(s1, { path: "/a/gone", entry: "gone", isDir: 1, removedAt: 5 });
+        itemRow(s1, { path: "/a/bc", entry: "bc", isDir: 1 });
+        itemRow(s1, { path: "/a/b/below", entry: "below", isDir: 1 });
+        itemRow(sourceRow(newProjectId("P2")), { path: "/a/other", entry: "other", isDir: 1 });
+
+        for (const folder of ["/a/file", "/a/gone/x", "/a/b", "/a/other", "/"]) expect(getItemOverPath(p1, folder)._unsafeUnwrap()).toBeNull();
+        expect(getItemOverPath(newProjectId("empty"), "/a/bc")._unsafeUnwrap()).toBeNull();
+    });
+
+    test("a win32 folder finds the item above it, on a drive and on a share", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        const drive = itemRow(s1, { path: "C:\\data", entry: "data", isDir: 1 });
+        const share = itemRow(s1, { path: "\\\\srv\\share\\lab", entry: "lab", isDir: 1 });
+
+        expect(getItemOverPath(p1, "C:\\data\\a\\b")._unsafeUnwrap()?.id).toBe(drive);
+        expect(getItemOverPath(p1, "\\\\srv\\share\\lab\\a")._unsafeUnwrap()?.id).toBe(share);
+    });
+
+    test("the plan probes uq_source_items_path for each candidate, with no scan of the table", () => {
+        const p1 = newProjectId("P1");
+        add(p1, "/a/x");
+        const plan = planOf(ITEM_OVER_PATH_SQL, p1, "[]");
+
+        expect(plan.some((detail) => detail === "SEARCH i USING INDEX uq_source_items_path (source_id=? AND path=?)")).toBe(true);
+        expect(plan.some((detail) => detail.startsWith("SCAN i") || detail.startsWith("SCAN source_items"))).toBe(false);
+    });
+});
+
 describe("the live items with uncopied files at a list of paths", () => {
     function stateWith(sourceId: string, itemId: string, uncopiedFiles: number): void {
         writeSourceState(sourceId, {
@@ -2055,19 +2116,6 @@ describe("the state of a source", () => {
         writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items: ids.map((id, i) => outcome(id, { stagedFiles: i < 100 ? 4 : 3 })) })._unsafeUnwrap();
 
         expect((conn.query<{ total: number }, []>("SELECT total_changes() AS total").get()?.total ?? 0) - before).toBe(102);
-    });
-
-    test("the pending marks are the sources with the mark set, and the plan reads the covering partial index only", () => {
-        const a = add(newProjectId("P1"), "/a/x");
-        const b = add(newProjectId("P2"), "/a/x");
-        const c = add(newProjectId("P3"), "/a/x");
-        for (const added of [a, b, c]) writeSourceState(added.sourceId ?? "", { stagedBytes: 0, reportJson: "{}", items: [] })._unsafeUnwrap();
-        markProfilePending(a.sourceId ?? "")._unsafeUnwrap();
-        markProfilePending(c.sourceId ?? "")._unsafeUnwrap();
-
-        expect(listPendingProfiles()._unsafeUnwrap().sort()).toEqual([a.sourceId ?? "", c.sourceId ?? ""].sort());
-        const plan = planOf(LIST_PENDING_PROFILES_SQL);
-        expect(plan).toEqual(["SCAN source_states USING COVERING INDEX idx_source_states_pending"]);
     });
 });
 

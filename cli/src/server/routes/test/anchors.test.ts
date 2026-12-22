@@ -7,8 +7,8 @@ import type { AnalysisPurgeOutcome, DbError as PgError } from "@inflexa-ai/harne
 
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { ServerBootState } from "../../../api/server.ts";
-import { insertAnchor } from "../../../db/primary_mutation.ts";
-import { getAnchor, listAnalysesByAnchor } from "../../../db/primary_query.ts";
+import { insertAnchor, setDownloadDir } from "../../../db/primary_mutation.ts";
+import { getAnchor, getProjectDownloads, listAnalysesByAnchor } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { readMarker, writeMarker } from "../../../modules/anchor/marker.ts";
 import { attachTestSource, freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
@@ -268,6 +268,21 @@ describe("POST /api/v1/anchors/relocate", () => {
         // Dry run still succeeds without taking the busy refusal.
         const preview = await post(routes, "/relocate", { from: "/old/tree", to: "/new/tree", dryRun: true });
         expect(preview.status).toBe(200);
+    });
+});
+
+describe("POST /api/v1/anchors/relocate with a download folder", () => {
+    test("refuses with 409 busy when a project has only its download folder under the prefix", async () => {
+        insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: "/elsewhere", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis({ id: "X", createdAt: 1, updatedAt: 1, name: asStr256("x"), slug: "x", anchorId: "A1", projectId: "p1" });
+        setDownloadDir("p1", "/old/tree/downloads")._unsafeUnwrap();
+        const routes = anchorRoutes(readyBoot, opts(() => ["run"]).opts);
+
+        const refused = await post(routes, "/relocate", { from: "/old/tree", to: "/new/tree" });
+
+        expect(refused.status).toBe(409);
+        expect(await errorBody(refused)).toMatchObject({ error: "busy", details: { reasons: ["run"] } });
+        expect(getProjectDownloads("p1")._unsafeUnwrap()?.downloadDir).toBe("/old/tree/downloads");
     });
 });
 

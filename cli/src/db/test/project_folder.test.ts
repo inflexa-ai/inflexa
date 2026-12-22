@@ -9,7 +9,7 @@ import {
     addItems,
     createProject,
     GRANT_PROJECT_COPY_SQL,
-    HAND_OVER_STANDING_SQL,
+    HAND_OVER_MERGED_SQL,
     insertAnchor,
     PROBE_STANDING_SQL,
     relocateAnchors,
@@ -235,6 +235,36 @@ describe("relocateAnchors with a standing item", () => {
 });
 
 describe("relocateAnchors with a download folder", () => {
+    test("a download folder item that merges into a live item gives that item the consent of a yes, and no other merged item does", () => {
+        const yes = newProjectId("yes");
+        const no = newProjectId("no");
+        for (const projectId of [yes, no]) {
+            add(projectId, "/data/refs");
+            add(projectId, "/archive/refs");
+            setDownloadDir(projectId, "/data/refs")._unsafeUnwrap();
+        }
+        add(yes, "/data/other");
+        add(yes, "/archive/other");
+        setCopyAnswer(yes, true)._unsafeUnwrap();
+        setCopyAnswer(no, false)._unsafeUnwrap();
+        conn.run("UPDATE source_items SET copy_allowed = 0");
+
+        relocateAnchors([], "/data", "/archive")._unsafeUnwrap();
+
+        const live = conn
+            .query<{ project: string; path: string; standing: number; copy_allowed: number }, []>(
+                `SELECT p.name AS project, i.path, i.standing, i.copy_allowed
+                 FROM source_items i JOIN sources s ON s.id = i.source_id JOIN projects p ON p.id = s.project_id
+                 WHERE i.removed_at IS NULL ORDER BY p.name, i.path`,
+            )
+            .all();
+        expect(live).toEqual([
+            { project: "no", path: "/archive/refs", standing: 0, copy_allowed: 0 },
+            { project: "yes", path: "/archive/other", standing: 0, copy_allowed: 0 },
+            { project: "yes", path: "/archive/refs", standing: 0, copy_allowed: 1 },
+        ]);
+    });
+
     test("a folder at or below the prefix moves with it, and a folder beside it stays", () => {
         const at = newProjectId("at");
         const below = newProjectId("below");
@@ -296,10 +326,50 @@ describe("the download settings", () => {
         stand(p1, "/data/trial");
         add(p1, "/data/raw", { copy: true });
 
+        add(p1, "/disk");
+        setDownloadDir(p1, "/disk/refs")._unsafeUnwrap();
+
         setCopyAnswer(p1, false)._unsafeUnwrap();
 
         expect(liveAt("/data/trial")?.copy_allowed).toBe(0);
         expect(liveAt("/data/raw")?.copy_allowed).toBe(1);
+        expect(liveAt("/disk")?.copy_allowed).toBe(0);
+    });
+
+    test("a yes gives the consent to an item above the download folder", () => {
+        const p1 = newProjectId("P1");
+        add(p1, "/data");
+        setDownloadDir(p1, "/data/refs")._unsafeUnwrap();
+
+        setCopyAnswer(p1, true)._unsafeUnwrap();
+
+        expect(liveAt("/data")?.copy_allowed).toBe(1);
+    });
+
+    test("a download folder below an item gives that item the consent of an earlier yes", () => {
+        const p1 = newProjectId("P1");
+        add(p1, "/data");
+        setCopyAnswer(p1, true)._unsafeUnwrap();
+
+        setDownloadDir(p1, "/data/refs")._unsafeUnwrap();
+
+        expect(liveAt("/data")?.copy_allowed).toBe(1);
+    });
+
+    test("of the items around the download folder, only the nearest one that holds it gets the consent", () => {
+        const p1 = newProjectId("P1");
+        const p2 = newProjectId("P2");
+        for (const path of ["/disk", "/disk/lab", "/disk/lab2", "/disk/lab/refs/hg38"]) add(p1, path);
+        add(p2, "/disk/lab/refs");
+        setDownloadDir(p1, "/disk/lab/refs")._unsafeUnwrap();
+
+        setCopyAnswer(p1, true)._unsafeUnwrap();
+
+        expect(
+            rows()
+                .filter((row) => row.copy_allowed === 1)
+                .map((row) => row.path),
+        ).toEqual(["/disk/lab"]);
     });
 
     test("a download folder that is an item already gets the consent of an earlier yes", () => {
@@ -324,19 +394,21 @@ describe("the plans of the standing item", () => {
 
     test.each([
         ["the probe", PROBE_STANDING_SQL, ["p1", "/data/trial"]],
-        ["the grant", GRANT_PROJECT_COPY_SQL, ["p1", 1]],
+        ["the grant", GRANT_PROJECT_COPY_SQL, ["p1", '["/data/trial"]', 1]],
     ])("%s reads the standing index and the path index, and scans no table", (_name, sql, params) => {
         const plan = planOf(sql, ...params);
 
         expect(plan.some((detail) => detail.includes("uq_source_items_standing (source_id=?)"))).toBe(true);
         expect(plan.some((detail) => detail.includes("uq_source_items_path (source_id=? AND path=?)"))).toBe(true);
-        expect(plan.filter((detail) => detail.startsWith("SCAN"))).toEqual([]);
+        // `held` is the one item that the grant derives from the candidates in `j`, thus neither scan reads a table.
+        expect(plan.filter((detail) => detail.startsWith("SCAN") && detail !== "SCAN held" && !detail.startsWith("SCAN j VIRTUAL TABLE"))).toEqual([]);
     });
 
     test("the hand-over reads the path index, and scans only its list of ids", () => {
-        const plan = planOf(HAND_OVER_STANDING_SQL, 1, "[]");
+        const plan = planOf(HAND_OVER_MERGED_SQL, 1, "[]");
 
         expect(plan.some((detail) => detail.includes("uq_source_items_path (source_id=? AND path=?)"))).toBe(true);
-        expect(plan.filter((detail) => detail.startsWith("SCAN") && !detail.startsWith("SCAN j VIRTUAL TABLE"))).toEqual([]);
+        // `h` holds the rows that the statement derives from the list, thus its scan is a scan of the list.
+        expect(plan.filter((detail) => detail.startsWith("SCAN") && detail !== "SCAN h" && !detail.startsWith("SCAN j VIRTUAL TABLE"))).toEqual([]);
     });
 });
