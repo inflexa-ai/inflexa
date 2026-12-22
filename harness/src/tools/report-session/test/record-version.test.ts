@@ -1,24 +1,21 @@
 /**
  * The tests of the record tool, against the Postgres test schema.
  *
- * Each test drives the tool through `execute` with an in-memory gateway, the real version store, the real
- * thread store, and the fixture resolver. The gateway controls the seen hash, thus a test isolates the
- * look-before-record rule. The store is real, thus each test asserts the durable state and not a spy.
+ * Each test drives the tool through `execute` with a session in memory, the real version store, the real
+ * thread store, and the fixture resolver. The store is real, thus each test asserts the durable state and not a spy.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
 
-import type { Scope } from "../../../auth/types.js";
 import { createNoopLogger } from "../../../lib/console-logger.js";
 import type { Logger } from "../../../lib/logger.js";
 import { createThreadStore, type ThreadStore } from "../../../memory/thread-store.js";
 import type { DraftDocument } from "../../../report-model/draft.js";
-import { computeDraftHash } from "../../../report-model/draft-hash.js";
 import { createFixtureResolver } from "../../../report-model/fixture-resolver.js";
 import type { ReportSnapshot } from "../../../report-model/reference-resolver.js";
 import { createCapturingLogger } from "../../../__tests__/setup/logger.js";
@@ -28,14 +25,14 @@ import { upsertSessionArtifact } from "../../../state/artifacts.js";
 import type { DerivationRecord } from "../../../state/report-session-state.js";
 import { createReportVersionStore, type ReportVersionStore } from "../../../state/report-versions.js";
 import { reportSessionDerivedDir } from "../../../workspace/paths.js";
-import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { ToolContext } from "../../define-tool.js";
-import type { ReportSessionStateGateway, SessionStateLoad, SessionStatePersist, StampResult } from "../../report-authoring/authoring-tools.js";
+import type { ReportSessionStateGateway } from "../../report-authoring/authoring-tools.js";
 import type { ProvenanceSeam, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import { createPreviewReportTool } from "../preview-report.js";
 import { createRecordVersionTool, type RecordVersionResult } from "../record-version.js";
-import { createReadAccess } from "../../../workspace/read-access.js";
-import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
+import { readAccessOver } from "../../../workspace/__fixtures__/read-access.js";
+import { memorySession, sessionContext } from "../__fixtures__/session.js";
+import { createLookAtBlockTool } from "../look-at-block.js";
 
 const ANALYSIS_ID = "analysis-001";
 
@@ -167,72 +164,25 @@ function recordingLogger(): { logger: Logger; warns: string[] } {
     return { logger, warns };
 }
 
-/** A gateway whose load gives the one thread its state, the seen hash, and the derivations that a test decides. */
 function gatewayFor(
     threadId: string,
     document: DraftDocument,
     snapshot: ReportSnapshot,
-    seen: string | null,
     derivations: readonly DerivationRecord[] = [],
 ): ReportSessionStateGateway {
-    const stamped = (): Promise<StampResult> => Promise.resolve({ outcome: "stamped" });
-    return {
-        load: (t): Promise<SessionStateLoad> =>
-            Promise.resolve(
-                t === threadId
-                    ? { outcome: "found", state: { document, snapshot }, analysisId: ANALYSIS_ID, token: null, seenDocumentHash: seen, derivations }
-                    : { outcome: "absent" },
-            ),
-        persist: (): Promise<SessionStatePersist> => Promise.resolve({ outcome: "persisted" }),
-        stampRendered: stamped,
-        stampSeen: stamped,
-    };
-}
-
-/**
- * A session whose draft a test amends between two records.
- *
- * The load reads the draft of the moment, thus the second record sees what the amend left. `amend` swaps the
- * draft alone, the same as the durable row: a persist of a document touches no hash column, thus the seen
- * hash stays on the page of the last look. `look` copies the hash of the current draft onto the seen hash,
- * the same as the eyes tool after a capture.
- */
-function mutableSession(
-    threadId: string,
-    document: DraftDocument,
-    snapshot: ReportSnapshot,
-    derivations: readonly DerivationRecord[] = [],
-): { gateway: ReportSessionStateGateway; amend: (next: DraftDocument) => void; look: () => void } {
-    let draft = document;
-    let seen = computeDraftHash(document);
-    const stamped = (): Promise<StampResult> => Promise.resolve({ outcome: "stamped" });
-    const gateway: ReportSessionStateGateway = {
-        load: (t): Promise<SessionStateLoad> =>
-            Promise.resolve(
-                t === threadId
-                    ? { outcome: "found", state: { document: draft, snapshot }, analysisId: ANALYSIS_ID, token: null, seenDocumentHash: seen, derivations }
-                    : { outcome: "absent" },
-            ),
-        persist: (): Promise<SessionStatePersist> => Promise.resolve({ outcome: "persisted" }),
-        stampRendered: stamped,
-        stampSeen: stamped,
-    };
-    return {
-        gateway,
-        amend: (next: DraftDocument): void => {
-            draft = next;
-        },
-        look: (): void => {
-            seen = computeDraftHash(draft);
-        },
-    };
+    return memorySession(threadId, document, snapshot, derivations).gateway;
 }
 
 /** A tool context whose scope names a report thread. */
 function ctxForThread(threadId: string): ToolContext {
-    const { ctx } = makeToolContext();
-    const scope: Scope = { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1", threadId };
-    return { ...ctx, session: { ...ctx.session, scope } };
+    return sessionContext(threadId).ctx;
+}
+
+/** Look at the chart of `docWithChart`. */
+async function look(gateway: ReportSessionStateGateway, threadId: string, root: string): Promise<void> {
+    const tool = createLookAtBlockTool({ gateway, makeResolver: () => Promise.resolve(createFixtureResolver()), readAccess: readAccessOver(root) });
+    const looked = (await tool.execute({ blockId: "ch1" }, ctxForThread(threadId)))._unsafeUnwrap();
+    if (looked.outcome !== "looked") throw new Error(looked.outcome);
 }
 
 describe("createRecordVersionTool", () => {
@@ -267,6 +217,7 @@ describe("createRecordVersionTool", () => {
             threads,
             pool,
             resolveWorkspaceRoot: () => Promise.resolve(root ?? suiteRoot),
+            readAccess: readAccessOver(root ?? suiteRoot),
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             logger,
             provenance: { emitSessionEvent },
@@ -284,13 +235,13 @@ describe("createRecordVersionTool", () => {
     it("records nothing and names the block when an assert fails", async () => {
         const threadId = "thread-invalid";
         const doc = metricDoc(999);
-        const tool = makeTool(gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc)));
+        const tool = makeTool(gatewayFor(threadId, doc, metricSnapshot));
 
         const result = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
-        expect(result.outcome).toBe("invalid");
-        if (result.outcome === "invalid") {
-            expect(result.resolutionFailures?.map((failure) => failure.blockId)).toEqual(["m1"]);
+        expect(result.outcome).toBe("unresolved-references");
+        if (result.outcome === "unresolved-references") {
+            expect(result.unresolved.map((failure) => failure.blockId)).toEqual(["m1"]);
         }
         // The gate refused before the store, thus the thread holds no version.
         expect((await store.getThreadVersion(threadId))._unsafeUnwrap()).toBeNull();
@@ -303,7 +254,7 @@ describe("createRecordVersionTool", () => {
             title: "",
             sections: [{ kind: "section", id: "s1", title: "Intro", blocks: [{ kind: "text", id: "t1", content: { prose: "The cohort holds 48 samples." } }] }],
         };
-        const tool = makeTool(gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc)));
+        const tool = makeTool(gatewayFor(threadId, doc, metricSnapshot));
 
         const result = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
@@ -314,58 +265,28 @@ describe("createRecordVersionTool", () => {
         expect((await store.getThreadVersion(threadId))._unsafeUnwrap()).toBeNull();
     });
 
-    it("refuses a never-seen page, and records nothing", async () => {
+    it("names each chart with no look, and records nothing", async () => {
         const threadId = "thread-never-seen";
-        const tool = makeTool(gatewayFor(threadId, metricDoc(), metricSnapshot, null));
+        const path = derivedPath(threadId, "plotted.csv");
+        const tool = makeTool(gatewayFor(threadId, docWithChart(path), snapshotWithDerived([path])));
 
         const result = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
-        expect(result.outcome).toBe("never-seen");
+        expect(result).toEqual({ outcome: "charts-not-seen", blockIds: ["ch1"] });
         expect((await store.getThreadVersion(threadId))._unsafeUnwrap()).toBeNull();
     });
 
-    it("refuses a stale look, and records nothing", async () => {
-        const threadId = "thread-stale";
-        // The seen hash names an earlier draft, thus it does not equal the hash of the current draft.
-        const tool = makeTool(gatewayFor(threadId, metricDoc(), metricSnapshot, "an-earlier-hash"));
-
-        const result = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
-
-        expect(result.outcome).toBe("stale-look");
-        expect((await store.getThreadVersion(threadId))._unsafeUnwrap()).toBeNull();
-    });
-
-    it("makes no resolver for a never-seen page", async () => {
-        const threadId = "thread-order-never-seen";
-        const gateway = gatewayFor(threadId, metricDoc(), metricSnapshot, null);
-        // The counting factory proves that the look refuses before the resolver constructs.
-        let constructions = 0;
-        const makeResolver = () => {
-            constructions += 1;
-            return Promise.resolve(createFixtureResolver());
-        };
-        const tool = createRecordVersionTool({ gateway, store, threads, pool, resolveWorkspaceRoot: () => Promise.resolve(suiteRoot), makeResolver });
-
-        const result = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
-
-        expect(result.outcome).toBe("never-seen");
-        // The never-seen look refuses before the expensive validation, thus no resolver constructs.
-        expect(constructions).toBe(0);
-        expect((await store.getThreadVersion(threadId))._unsafeUnwrap()).toBeNull();
-    });
-
-    it("names the unresolvable root when the resolver construction throws after a clean look", async () => {
+    it("names the unresolvable root when the resolver construction throws", async () => {
         const threadId = "thread-root-unresolvable";
         const doc = metricDoc();
-        const gateway = gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc));
-        // The clean look holds, thus the record reaches the resolver construction, which throws on an
-        // unresolvable root.
+        const gateway = gatewayFor(threadId, doc, metricSnapshot);
         const tool = createRecordVersionTool({
             gateway,
             store,
             threads,
             pool,
             resolveWorkspaceRoot: () => Promise.resolve(suiteRoot),
+            readAccess: readAccessOver(suiteRoot),
             makeResolver: () => {
                 return Promise.reject(new Error("the workspace root did not resolve"));
             },
@@ -380,7 +301,7 @@ describe("createRecordVersionTool", () => {
         expect((await store.getThreadVersion(threadId))._unsafeUnwrap()).toBeNull();
     });
 
-    it("records one version and returns its id after a clean look", async () => {
+    it("records one version and returns its id", async () => {
         const parentId = "parent-conv";
         const threadId = "thread-record";
         (await threads.createThread({ userId: "u-1", threadId: parentId, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
@@ -389,7 +310,7 @@ describe("createRecordVersionTool", () => {
         )._unsafeUnwrap();
 
         const doc = metricDoc();
-        const tool = makeTool(gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc)));
+        const tool = makeTool(gatewayFor(threadId, doc, metricSnapshot));
 
         const result = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
@@ -417,11 +338,12 @@ describe("createRecordVersionTool", () => {
         await anchorThread(threadId, "parent-record-rerun");
         const doc = metricDoc();
         const tool = createRecordVersionTool({
-            gateway: gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc)),
+            gateway: gatewayFor(threadId, doc, metricSnapshot),
             store,
             threads,
             pool,
             resolveWorkspaceRoot: () => Promise.resolve(suiteRoot),
+            readAccess: readAccessOver(suiteRoot),
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             stepKey: () => "wf-record:8",
         });
@@ -449,14 +371,13 @@ describe("createRecordVersionTool", () => {
         it("replaces the one version on a record that follows an amend", async () => {
             const threadId = "thread-rerecord";
             await anchorThread(threadId, "parent-rerecord");
-            const session = mutableSession(threadId, metricDoc(), metricSnapshot);
+            const session = memorySession(threadId, metricDoc(), metricSnapshot);
             const tool = makeTool(session.gateway);
 
             const first = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
             expect(first.outcome).toBe("recorded");
 
             session.amend(amendedDoc("An amended report"));
-            session.look();
             const second = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
             expect(second.outcome).toBe("recorded");
@@ -475,18 +396,17 @@ describe("createRecordVersionTool", () => {
         it("keeps the stored version when a later record fails its gate", async () => {
             const threadId = "thread-rerecord-invalid";
             await anchorThread(threadId, "parent-rerecord-invalid");
-            const session = mutableSession(threadId, metricDoc(), metricSnapshot);
+            const session = memorySession(threadId, metricDoc(), metricSnapshot);
             const tool = makeTool(session.gateway);
 
             const first = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
             expect(first.outcome).toBe("recorded");
 
-            // The amend breaks the assert of the metric, and the eyes look at the broken page.
+            // The amend breaks the assert of the metric.
             session.amend(amendedDoc("A broken report", 999));
-            session.look();
             const second = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
-            expect(second.outcome).toBe("invalid");
+            expect(second.outcome).toBe("unresolved-references");
             // The gate refused before the store, thus the earlier record still stands whole.
             const stored = (await store.getThreadVersion(threadId))._unsafeUnwrap();
             expect(stored?.document.title).toBe("Report");
@@ -495,22 +415,27 @@ describe("createRecordVersionTool", () => {
             }
         });
 
-        it("refuses a later record whose look is stale, and keeps the stored version", async () => {
+        it("needs a new look at a chart that changed, needs none for prose, and keeps the stored version on a refusal", async () => {
             const threadId = "thread-rerecord-stale";
             await anchorThread(threadId, "parent-rerecord-stale");
-            const session = mutableSession(threadId, metricDoc(), metricSnapshot);
+            const path = derivedPath(threadId, "plotted.csv");
+            const session = memorySession(threadId, docWithChart(path), snapshotWithDerived([path]));
             const tool = makeTool(session.gateway);
-
+            await look(session.gateway, threadId, suiteRoot);
             expect((await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap().outcome).toBe("recorded");
 
-            // The amend runs, and no look follows it. The seen hash names the page of the record, thus it
-            // does not name the amended draft.
-            session.amend(amendedDoc("An unseen report"));
-            const second = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
+            session.amend({ ...docWithChart(path), title: "New words" });
+            expect((await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap().outcome).toBe("recorded");
 
-            expect(second.outcome).toBe("stale-look");
-            const stored = (await store.getThreadVersion(threadId))._unsafeUnwrap();
-            expect(stored?.document.title).toBe("Report");
+            const changed = docWithChart(path);
+            const chart = changed.sections[0]?.blocks[1];
+            if (chart?.kind !== "chart") throw new Error("the draft holds no chart");
+            chart.orientation = "horizontal";
+            session.amend({ ...changed, title: "An unseen chart" });
+            const refused = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
+
+            expect(refused).toEqual({ outcome: "charts-not-seen", blockIds: ["ch1"] });
+            expect((await store.getThreadVersion(threadId))._unsafeUnwrap()?.document.title).toBe("New words");
         });
     });
 
@@ -529,7 +454,7 @@ describe("createRecordVersionTool", () => {
 
             const doc = docWithTable(used);
             const records = [derivation(used), derivation(unused), derivation(absent)];
-            const gateway = gatewayFor(threadId, doc, snapshotWithDerived([used, unused, absent]), computeDraftHash(doc), records);
+            const gateway = gatewayFor(threadId, doc, snapshotWithDerived([used, unused, absent]), records);
 
             const result = (await makeTool(gateway, root).execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
@@ -554,7 +479,8 @@ describe("createRecordVersionTool", () => {
             const plottedFile = await stageFile(root, plotted);
 
             const doc = docWithChart(plotted);
-            const gateway = gatewayFor(threadId, doc, snapshotWithDerived([plotted]), computeDraftHash(doc), [derivation(plotted)]);
+            const gateway = gatewayFor(threadId, doc, snapshotWithDerived([plotted]), [derivation(plotted)]);
+            await look(gateway, threadId, root);
 
             const result = (await makeTool(gateway, root).execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
@@ -577,7 +503,7 @@ describe("createRecordVersionTool", () => {
 
             const doc = metricDoc();
             const { logger, warns } = recordingLogger();
-            const gateway = gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc), [derivation(unused)]);
+            const gateway = gatewayFor(threadId, doc, metricSnapshot, [derivation(unused)]);
 
             const result = (await makeTool(gateway, root, logger).execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
@@ -604,7 +530,7 @@ describe("createRecordVersionTool", () => {
             try {
                 const doc = metricDoc();
                 const { logger, warns } = recordingLogger();
-                const gateway = gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc), [derivation(unused)]);
+                const gateway = gatewayFor(threadId, doc, metricSnapshot, [derivation(unused)]);
 
                 const result = (await makeTool(gateway, root, logger).execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
@@ -634,7 +560,7 @@ describe("createRecordVersionTool", () => {
 
             const doc = metricDoc();
             const { logger, warns } = recordingLogger();
-            const gateway = gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc), [derivation(inTree), derivation(outOfTree)]);
+            const gateway = gatewayFor(threadId, doc, metricSnapshot, [derivation(inTree), derivation(outOfTree)]);
 
             const result = (await makeTool(gateway, root, logger).execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
@@ -654,7 +580,7 @@ describe("createRecordVersionTool", () => {
             const stray = await stageFile(root, derivedPath(threadId, "stray.csv"));
 
             const doc = metricDoc();
-            const gateway = gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc));
+            const gateway = gatewayFor(threadId, doc, metricSnapshot);
 
             const result = (await makeTool(gateway, root).execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
@@ -672,7 +598,7 @@ describe("createRecordVersionTool", () => {
             const records = [derivation(bound)];
 
             const doc = docWithTable(bound);
-            const session = mutableSession(threadId, doc, snapshotWithDerived([bound]), records);
+            const session = memorySession(threadId, doc, snapshotWithDerived([bound]), records);
             const tool = makeTool(session.gateway, root);
 
             expect((await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap().outcome).toBe("recorded");
@@ -681,7 +607,6 @@ describe("createRecordVersionTool", () => {
 
             // The amend drops the one block that binds the derived output.
             session.amend(metricDoc());
-            session.look();
             const second = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
             expect(second.outcome).toBe("recorded");
@@ -691,60 +616,21 @@ describe("createRecordVersionTool", () => {
         });
     });
 
-    it("serves the preview and the record gate through one resolver factory on the same reference", async () => {
-        const parentId = "parent-shared";
-        const threadId = "thread-shared";
-        (await threads.createThread({ userId: "u-1", threadId: parentId, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
-        (
-            await threads.createThread({ userId: "u-1", threadId, analysisId: ANALYSIS_ID, type: "report", parentThreadId: parentId, parentSeq: 3 })
-        )._unsafeUnwrap();
-
-        const doc = metricDoc();
-        const gateway = gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc));
-
-        // The one factory serves both tools. It counts how many times a tool builds the resolver, and it
-        // gives one fixture realization.
-        const resolver = createFixtureResolver();
-        let constructions = 0;
-        const makeResolver = () => {
-            constructions += 1;
-            return Promise.resolve(resolver);
-        };
-
-        const root = await makeRoot("record-shared-");
-
+    it("saves the view that the preview showed", async () => {
+        const threadId = "thread-view";
+        await anchorThread(threadId, "parent-view");
+        const session = memorySession(threadId, metricDoc(), metricSnapshot);
         const previewTool = createPreviewReportTool({
-            gateway,
-            makeResolver,
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-            readAccess: createReadAccess({ resolveWorkspaceRoot: () => Promise.resolve(root), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
+            gateway: session.gateway,
+            makeResolver: () => Promise.resolve(createFixtureResolver()),
+            readAccess: readAccessOver(suiteRoot),
         });
-        const preview = (await previewTool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
-        expect(preview.outcome).toBe("rendered");
+        expect((await previewTool.execute({}, ctxForThread(threadId)))._unsafeUnwrap().outcome).toBe("rendered");
+        expect((await makeTool(session.gateway).execute({}, ctxForThread(threadId)))._unsafeUnwrap().outcome).toBe("recorded");
 
-        const recordTool = createRecordVersionTool({ gateway, store, threads, pool, resolveWorkspaceRoot: () => Promise.resolve(root), makeResolver });
-        const record = (await recordTool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
-        expect(record.outcome).toBe("recorded");
-
-        // Both tools built the resolver through the one factory.
-        expect(constructions).toBe(2);
-
-        // The page shows the resolved metric, and the recorded version binds the reference that gives it.
-        if (preview.outcome === "rendered") {
-            const page = await readFile(preview.pagePath, "utf8");
-            expect(page).toContain("42");
-        }
-        const stored = (await store.getThreadVersion(threadId))._unsafeUnwrap();
-        if (stored === null) throw new Error("the thread holds no recorded version");
-        const section = stored.document.sections[0];
-        if (section === undefined) throw new Error("the recorded version holds no section");
-        const block = section.blocks[0];
-        if (block === undefined) throw new Error("the recorded section holds no block");
-        expect(block.kind).toBe("metric");
-        if (block.kind === "metric") {
-            const resolved = (await resolver.resolve(block.value, metricSnapshot))._unsafeUnwrap();
-            expect(resolved).toEqual({ type: "scalar", value: 42 });
-        }
+        const recorded = (await store.getThreadView(threadId, ANALYSIS_ID))._unsafeUnwrap();
+        expect(recorded?.view?.values.m1).toEqual({ type: "metric", text: "42" });
+        expect(recorded?.view).toEqual(session.rendered()?.view ?? null);
     });
 
     describe("the result detail", () => {
@@ -764,7 +650,7 @@ describe("createRecordVersionTool", () => {
                 await threads.createThread({ userId: "u-1", threadId, analysisId: ANALYSIS_ID, type: "report", parentThreadId: parentId, parentSeq: 1 })
             )._unsafeUnwrap();
             const doc = metricDoc();
-            const tool = makeTool(gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc)));
+            const tool = makeTool(gatewayFor(threadId, doc, metricSnapshot));
 
             const result = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
@@ -777,7 +663,7 @@ describe("createRecordVersionTool", () => {
         it("names the update on a record that replaced the version", async () => {
             const threadId = "thread-detail-update";
             await anchorThread(threadId, "parent-detail-update");
-            const session = mutableSession(threadId, metricDoc(), metricSnapshot);
+            const session = memorySession(threadId, metricDoc(), metricSnapshot);
             const tool = makeTool(session.gateway);
 
             expect((await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap().outcome).toBe("recorded");
@@ -785,7 +671,6 @@ describe("createRecordVersionTool", () => {
             const amended = metricDoc();
             amended.title = "An amended report";
             session.amend(amended);
-            session.look();
             const second = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
             // The line reads as an update, thus a watcher does not read the later record as a refusal.
@@ -794,11 +679,12 @@ describe("createRecordVersionTool", () => {
 
         it("names the outcome kind of a gate that refused", async () => {
             const threadId = "thread-detail-never-seen";
-            const tool = makeTool(gatewayFor(threadId, metricDoc(), metricSnapshot, null));
+            const path = derivedPath(threadId, "plotted.csv");
+            const tool = makeTool(gatewayFor(threadId, docWithChart(path), snapshotWithDerived([path])));
 
             const result = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
-            expect(detailOf(tool, result)).toBe("never-seen");
+            expect(detailOf(tool, result)).toBe("charts-not-seen");
         });
     });
 
@@ -807,14 +693,13 @@ describe("createRecordVersionTool", () => {
             const threadId = "thread-observed";
             await anchorThread(threadId, "parent-observed");
             const events: SessionProvenanceEvent[] = [];
-            const session = mutableSession(threadId, metricDoc(), metricSnapshot);
+            const session = memorySession(threadId, metricDoc(), metricSnapshot);
             const tool = makeTool(session.gateway, undefined, undefined, (event) => events.push(event));
 
             const first = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
             const amended = metricDoc();
             amended.title = "An amended report";
             session.amend(amended);
-            session.look();
             const second = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
 
             expect(first.outcome).toBe("recorded");
@@ -828,12 +713,13 @@ describe("createRecordVersionTool", () => {
             ]);
         });
 
-        it("emits nothing when the look-before-record rule refuses", async () => {
+        it("emits nothing when the look rule refuses", async () => {
             const threadId = "thread-observed-never-seen";
             const events: SessionProvenanceEvent[] = [];
-            const tool = makeTool(gatewayFor(threadId, metricDoc(), metricSnapshot, null), undefined, undefined, (event) => events.push(event));
+            const path = derivedPath(threadId, "plotted.csv");
+            const tool = makeTool(gatewayFor(threadId, docWithChart(path), snapshotWithDerived([path])), undefined, undefined, (event) => events.push(event));
 
-            expect((await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap().outcome).toBe("never-seen");
+            expect((await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap().outcome).toBe("charts-not-seen");
             expect(events).toEqual([]);
         });
 
@@ -842,7 +728,7 @@ describe("createRecordVersionTool", () => {
             await anchorThread(threadId, "parent-observed-throws");
             const logger = createCapturingLogger();
             const doc = metricDoc();
-            const tool = makeTool(gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc)), undefined, logger, () => {
+            const tool = makeTool(gatewayFor(threadId, doc, metricSnapshot), undefined, logger, () => {
                 throw new Error("the recorder is down");
             });
 

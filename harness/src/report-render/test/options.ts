@@ -5,11 +5,14 @@
  * entry away and never invents a default, so an assertion reads the option that the renderer built.
  */
 
+import * as echarts from "echarts";
+
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { textOf } from "../../lib/unknown-text.js";
-import { CHART_SOURCE_MEMBER, type EchartOption } from "../chart.js";
-import { pageExports } from "./page-function.js";
+import type { EchartOption } from "../chart.js";
+import { renderChartSvg } from "../chart-export.js";
+import { CHART_BODY_PX, CHART_EXPORT_SIZES, exportSizeFor, type ChartExportSize } from "../design.js";
 
 /** The JSON text of a value, or `undefined` when the value holds no JSON form. The lib signature types
  * the result `string`, but it gives back `undefined` for a value it cannot hold. */
@@ -127,21 +130,8 @@ export function optionPair(value: unknown): [number, number] {
     return [first, second];
 }
 
-/** The function that the page source builds under the given name, called with unknown arguments. Each
- * call runs the page source again, so a call sees new page globals. */
-export function pageCall(source: string, name: string): (...args: unknown[]) => unknown {
-    return (...args: unknown[]) => {
-        const made = pageExports([], [], source, [[name, name]])[name];
-        if (typeof made !== "function") throw new Error(`the page source holds no ${name}`);
-        const given: unknown = Reflect.apply(made, undefined, args);
-        return given;
-    };
-}
-
-/** The data source of one dense chart: the payload name, the rule, and one option object per series. */
-export function chartSourceOf(option: EchartOption): { payload: string; rule: unknown; series: EchartOption[] } {
-    const source = optionOf(option[CHART_SOURCE_MEMBER]);
-    if (typeof source.payload !== "string") fail("a payload name", source.payload);
-    if (!isUnknownArray(source.series)) fail("a series array", source.series);
-    return { payload: source.payload, rule: source.rule, series: source.series.map((entry) => optionOf(entry)) };
+/** The SVG text of one option at the two journal columns, for a chart of a body height. */
+export function columnSvgs(option: EchartOption, bodyPx: number = CHART_BODY_PX): { single: string; double: string } {
+    const draw = (size: ChartExportSize): string => renderChartSvg(echarts, option, exportSizeFor(size, bodyPx))._unsafeUnwrap();
+    return { single: draw(CHART_EXPORT_SIZES.single), double: draw(CHART_EXPORT_SIZES.double) };
 }

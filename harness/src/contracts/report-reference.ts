@@ -303,14 +303,22 @@ export function declaredForColumn<T>(declarations: Record<string, T> | undefined
 /** The URI scheme and version for a serialized reference. The payload after it is opaque. */
 const REFERENCE_URI_PREFIX = "inflexa-ref:v1:";
 
-/**
- * The alphabet of a non-empty base64url payload. The check is explicit because `Buffer.from(text,
- * "base64url")` never throws: it drops each character outside the alphabet and decodes what is left.
- * Thus a corrupt payload would otherwise decode to mojibake and report as malformed JSON, which names
- * the wrong failure.
- */
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the base64url alphabet check; Buffer.from never throws, so this explicit shape check is the only malformed-payload guard.
+/** The alphabet of a non-empty base64url payload. `atob` also accepts white space and the characters of plain base64. */
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the base64url alphabet check, which `atob` does not make.
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+/** The base64url text of the UTF-8 bytes of a text. A browser calls it, thus it uses no `Buffer`. */
+function toBase64Url(text: string): string {
+    let binary = "";
+    for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+    return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+/** The text whose UTF-8 bytes a base64url text holds. A length that no byte sequence gives throws. */
+function fromBase64Url(payload: string): string {
+    const binary = atob(payload.replaceAll("-", "+").replaceAll("_", "/"));
+    return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
+}
 
 /** The module imports no value from outside `contracts/`, so the generic record schema lives here. */
 const UnknownRecordSchema = z.record(z.string(), z.unknown());
@@ -357,8 +365,7 @@ export function normalizeCitationKey(key: string): string {
  */
 export function serializeReference(reference: Reference): string {
     const json = JSON.stringify(sortKeysDeep(reference));
-    const payload = Buffer.from(json, "utf8").toString("base64url");
-    return REFERENCE_URI_PREFIX + payload;
+    return REFERENCE_URI_PREFIX + toBase64Url(json);
 }
 
 /**
@@ -385,7 +392,12 @@ export function parseReference(uri: string): Result<Reference, ParseReferenceErr
     if (!BASE64URL_PATTERN.test(payload)) {
         return err({ kind: "invalid-payload" });
     }
-    const json = Buffer.from(payload, "base64url").toString("utf8");
+    let json: string;
+    try {
+        json = fromBase64Url(payload);
+    } catch {
+        return err({ kind: "invalid-payload" });
+    }
     let decoded: unknown;
     try {
         // oxlint-disable-next-line eslint-js/no-restricted-syntax -- contracts/ imports no value from lib/, and ReferenceSchema checks the result on the next line.

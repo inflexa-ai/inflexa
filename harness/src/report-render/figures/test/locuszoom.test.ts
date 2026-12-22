@@ -9,10 +9,9 @@ import { textOf } from "../../../lib/unknown-text.js";
 import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChartRender, type ChartInputs, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
-import { CHART_RENDERERS_SOURCE, exportOption } from "../../chart-renderers.js";
-import { CHART_BODY_MAX_PX, CHART_EXPORT_SIZES, CHART_INLINE_OPTION_BOUND } from "../../design.js";
-import { CHART_SERIES_BUILDER } from "../../page.js";
+import { deriveChartOption, deriveChart, type ChartInputs, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
+import { exportOption } from "../../chart-renderers.js";
+import { CHART_BODY_MAX_PX, CHART_EXPORT_SIZES } from "../../design.js";
 import type { ArtifactTableReference } from "../../../contracts/report-reference.js";
 import { BELOW_RESOLUTION_SYMBOL } from "../dense.js";
 import { FIGURE_MODULES } from "../index.js";
@@ -29,18 +28,7 @@ import {
     RECOMBINATION_COLOR,
     RECOMBINATION_NAME,
 } from "../locuszoom.js";
-import {
-    chartSourceOf,
-    markLineData,
-    optionArray,
-    optionAt,
-    optionList,
-    optionNumberRows,
-    optionNumbers,
-    optionOf,
-    pageCall,
-    seriesOf,
-} from "../../test/options.js";
+import { markLineData, optionArray, optionAt, optionList, optionNumberRows, optionNumbers, optionOf, seriesOf } from "../../test/options.js";
 
 type Encoding = NonNullable<ChartBlock["encoding"]>;
 
@@ -287,7 +275,7 @@ describe("the regional association plot", () => {
         const layout = (count: number): { bodyPx: number; plotPx: number } => {
             const genes = Array.from({ length: count }, (_, index) => ({ gene: `G${index}`, start: 53650000, end: 54080000 }));
             const inputs: ChartInputs = { track: { rows: genes, columns: ["gene", "start", "end"] } };
-            const render = deriveChartRender(locuszoom(), ROWS, undefined, { key: "lz", columns: [] }, inputs, OPTS)._unsafeUnwrap();
+            const render = deriveChart(locuszoom(), ROWS, undefined, inputs, OPTS)._unsafeUnwrap();
             const plot = optionArray(render.option, "grid")[0];
             if (plot === undefined) throw new Error("the render holds no plot grid");
             const share = 100 - Number.parseFloat(textOf(plot.top)) - Number.parseFloat(textOf(plot.bottom));
@@ -380,17 +368,12 @@ describe("the guide label of the regional association plot", () => {
 });
 
 describe("the LD legend of an export", () => {
-    const exportOnThePage = (option: EchartOption, textPx: number, widthPx: number, heightPx: number): EchartOption =>
-        optionOf(pageCall(CHART_RENDERERS_SOURCE, "reportExportOption")(option, textPx, widthPx, heightPx));
-
-    it("keeps the row of bins at each column size, on the server and on the page", () => {
+    it("keeps the row of bins at each column size", () => {
         const option = derive();
         const legend = optionArray(option, "visualMap")[0];
         for (const size of [CHART_EXPORT_SIZES.single, CHART_EXPORT_SIZES.double]) {
-            for (const exported of [exportOption, exportOnThePage]) {
-                // A continuous scale grows its bar in an export, and a row of pieces keeps the size of its icons.
-                expect(optionArray(exported(option, size.textPx, size.widthPx, size.heightPx), "visualMap")[0]).toEqual(legend);
-            }
+            // A continuous scale grows its bar in an export, and a row of pieces keeps the size of its icons.
+            expect(optionArray(exportOption(option, size.textPx, size.widthPx, size.heightPx), "visualMap")[0]).toEqual(legend);
         }
     });
 });
@@ -430,43 +413,5 @@ describe("the refusals of the regional association plot", () => {
     it("refuses a track that lacks a named column", () => {
         const inputs: ChartInputs = { track: { rows: GENES.map(({ gene: _gene, ...rest }) => rest), columns: ["start", "end", "strand"] } };
         expect(refusal(locuszoom(), ROWS, inputs)).toBe('The track table holds no "gene" column.');
-    });
-});
-
-describe("the dense regional association plot", () => {
-    const COLUMNS = ["chrom", "variant", "position", "pvalue", "r2", "recomb_rate"];
-
-    /** A window of 20,000 variants: each tenth one has no r², and the p falls away from the middle. */
-    function denseRows(count: number): ChartRow[] {
-        const rows: ChartRow[] = [];
-        for (let index = 0; index < count; index += 1) {
-            const distance = Math.abs(index - count / 2) / count;
-            rows.push({
-                chrom: "16",
-                variant: `rs${index}`,
-                position: String(53400000 + index * 40),
-                pvalue: String(Math.pow(10, -(1 + 60 * (0.5 - distance) * ((index * 7) % 10) * 0.1))),
-                r2: index % 10 === 0 ? "" : String(Math.round(((index * 37) % 100) / 1.01) / 100),
-                recomb_rate: String((index * 13) % 50),
-            });
-        }
-        return rows;
-    }
-
-    const seriesDataOnThePage = pageCall(CHART_SERIES_BUILDER, "reportSeriesData");
-
-    it("reads the payload past the bound for the points and the recombination line, and the page builds them as the server does", () => {
-        const rows = denseRows(20000);
-        const render = deriveChartRender(locuszoom(ENCODING, {}), rows, COLUMNS, { key: "fto", columns: COLUMNS }, {}, OPTS)._unsafeUnwrap();
-        expect(JSON.stringify(render.inline).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(true);
-        const source = chartSourceOf(render.option);
-        expect(source.series.length).toBe(2);
-        for (const [index, entry] of source.series.entries()) {
-            const page = seriesDataOnThePage({ columns: COLUMNS, rows }, entry, source.rule);
-            expect(JSON.stringify(page)).toBe(JSON.stringify(seriesOf(render.inline)[index]?.data));
-        }
-        // The points of no r² ride inline after the payload series, one tenth of the rows.
-        expect(optionList(named(render.option, LD_MISSING_NAME).data).length).toBe(2000);
     });
 });

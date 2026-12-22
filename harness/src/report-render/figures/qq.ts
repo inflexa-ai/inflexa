@@ -13,10 +13,9 @@
  * - Where the y channel transforms a p column, a stored zero draws an upward triangle at the top of the observed
  *   range.
  *
- * The points come from the composition machinery, thus a table of many thousand p-values reads the shared
- * payload. The band draws after the points in the series list, and it keeps its rows inline: its upper half
- * holds the width of the band, which no cell gives. The band reads at most `QQ_BAND_POINTS` rows, spaced
- * along the x axis, thus it stays small beside a payload of any size.
+ * The points come from the composition machinery. The band draws after the points in the
+ * series list, and its upper half holds the width of the band. The band reads at most `QQ_BAND_POINTS` rows,
+ * spaced along the x axis.
  */
 
 import { err, ok, type Result } from "neverthrow";

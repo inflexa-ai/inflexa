@@ -24,26 +24,10 @@ export type {
 // of the resolver and of the two values that it reads belong on the front door,
 // because an embedder cannot type its realization without them.
 export type { ReferenceResolver, ReportSnapshot, ResolvedValue } from "./report-model/reference-resolver.js";
-// Seam: the page-asset lookup of the report preview. An embedder that ships the asset
-// bytes packed materializes them to disk and binds its own lookup, thus the name of the
-// lookup belongs on the front door. The manifest rides beside it: an embedder that stages
-// the bytes itself reads which files to stage, and a hand-kept copy of the entries would
-// ship a build that is short one file with nothing to say so.
-export type { ResolvePageAsset } from "./tools/report-session/index.js";
-export { PAGE_ASSETS } from "./report-render/assets.js";
-export type { PageAsset } from "./report-render/assets.js";
-// Seam: the eyes of a report session — where a browser comes from for one look at the
-// rendered page. A host with a standing sidecar names the endpoint in its chrome config, and
-// the assembly wraps it. A host with no sidecar starts a browser for one look, thus it binds
-// its own realization. The names of the acquire, the scope, and the lease then belong on the
-// front door. `createStaticEyes` is the shipped realization over a standing sidecar, and an
-// embedder that wires the spawn itself binds the same eyes there. That embedder reads the same
-// precedence through `resolveCompositionEyes`: the bound seam first, then a chrome config that
-// names a browser. Thus the gate of the spawn and the gate of the look cannot disagree. A
-// runtime that can look never carries a spawn that refuses with `no_browser`.
-export { createStaticEyes } from "./lib/eyes.js";
-export type { AcquireEyes, EyesScope, EyesLease } from "./lib/eyes.js";
-export { resolveCompositionEyes } from "./runtime/assemble.js";
+// Seam: the files that the exports and the pictures of a report read. An embedder that ships the asset bytes packed
+// reads the manifest, materializes each entry to disk, and binds its own lookup.
+export { REPORT_ASSETS } from "./report-render/assets.js";
+export type { ReportAsset, ResolveReportAsset } from "./report-render/assets.js";
 // Thread→agent resolution surface `CoreRuntime.agents` carries: an embedder
 // resolves a turn's agent by thread type and matches the typed refusal for a
 // type whose agent is not registered yet.
@@ -226,29 +210,17 @@ export type { ArtifactRegistry, ArtifactRegistrationInput, ArtifactSyncInput, Ex
 export type { ArtifactManifestEntry } from "./schemas/artifact-manifest.js";
 export type { ProvenanceCollector } from "./provenance/collector.js";
 
-// Seam: the hosted view of a report-session page. A managed host serves the URL space
-// `report-sessions/{analysisId}/{threadId}` and mints access through its own publisher,
-// thus the seam belongs on the front door. Both seams bind per call over the auth of the
-// tool call, thus a host mints under the credential of the caller and holds no ambient
-// state. The URL seam of the eyes rides beside the publisher factory: a host whose
-// browser cannot reach the workspace tree binds a served URL for the look.
-export { UnavailableSessionPagePublisher } from "./tools/report-session/session-page-publisher.js";
-export type {
-    MakeSessionPagePublisher,
-    SessionPageGrant,
-    SessionPageMintFailure,
-    SessionPagePublisher,
-} from "./tools/report-session/session-page-publisher.js";
-export type { ResolvePageUrl, SessionPageAccess } from "./tools/report-session/index.js";
+// The report view that a host serves to its app, and the two files of a report from it (`CoreRuntime.reports`).
+export type { DraftView, ReportReadError, ReportReads, VersionView } from "./app/report-reads.js";
+export type { ReportView } from "./contracts/report-view.js";
 
 // Seam: the one provenance surface. The embedder records the facts of a run and the acts of a
-// session in the document of the analysis that it owns, and it gives the bytes of that document
-// back for the report page. Thus the seam and its vocabulary belong on the front door: an embedder
-// cannot type its realization without them. The two binders ride beside the types, because an
-// embedder that calls `prepareChatTurn` or one tool factory directly binds the same total forms
+// session in the document of the analysis that it owns. Thus the seam and its vocabulary belong on the
+// front door: an embedder cannot type its realization without them. The binder rides beside the types,
+// because an embedder that calls `prepareChatTurn` or one tool factory directly binds the same total form
 // that the assembly binds.
-export { bindReadExport, bindSessionEmit } from "./provenance/seam.js";
-export type { ProvenanceExport, ProvenanceSeam, RunProvenanceEvent, SessionProvenanceEvent } from "./provenance/seam.js";
+export { bindSessionEmit } from "./provenance/seam.js";
+export type { ProvenanceSeam, RunProvenanceEvent, SessionProvenanceEvent } from "./provenance/seam.js";
 
 // Run launching.
 export { createDbosRunLauncher } from "./execution/dbos-run-launcher.js";
@@ -678,6 +650,7 @@ export {
     MAX_REFERENCE_ID_CHARS,
     MAX_REFERENCE_TEXT_CHARS,
     MAX_REFERENCE_COLUMN_CHARS,
+    MAX_QUOTE_TEXT_CHARS,
     MAX_TURN_REFERENCES_PROMPT_CHARS,
     FileRowRangeSchema,
     FileSelectionSchema,
@@ -699,17 +672,6 @@ export type {
     QuoteTurnReference,
     TurnReference,
 } from "./contracts/turn-references.js";
-export {
-    REPORT_SELECTION_MESSAGE_TYPE,
-    REPORT_SELECTION_MESSAGE_VERSION,
-    MAX_REPORT_SELECTION_TEXT_CHARS,
-    MAX_REPORT_SELECTION_ID_CHARS,
-    isSelectionId,
-    ReportSelectionKindSchema,
-    ReportSelectionMessageSchema,
-    ReportHostOriginSchema,
-} from "./contracts/report-selection.js";
-export type { ReportSelectionKind, ReportSelectionMessage, ReportHostOrigin } from "./contracts/report-selection.js";
 export { ReportBriefSchema, formatReportBriefSeed, parseReportBriefSeed } from "./contracts/report-brief.js";
 export type { ReportBrief } from "./contracts/report-brief.js";
 

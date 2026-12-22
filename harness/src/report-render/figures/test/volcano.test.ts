@@ -9,17 +9,15 @@ import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
 import { VOLCANO_EFFECT_THRESHOLD, VOLCANO_P_THRESHOLD } from "../../chart-presets.js";
-import { deriveChartOption, deriveChartRender, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
+import { deriveChartOption, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
 import { exportOption } from "../../chart-renderers.js";
-import { CHART_INLINE_OPTION_BOUND, CHART_PALETTE, MUTED_CHART_COLOR } from "../../design.js";
-import { CHART_SERIES_BUILDER } from "../../page.js";
+import { CHART_PALETTE, MUTED_CHART_COLOR } from "../../design.js";
 import { BELOW_RESOLUTION_SYMBOL, DENSE_NULL_SYMBOL_PX, DENSE_NULL_Z, DENSE_SIGNAL_SYMBOL_PX, niceCeiling, POINT_NAMES } from "../dense.js";
 import { leaderNameBox, overlaps, PAGE_PLOT_FRAME, type LeaderName } from "../label-room.js";
 import { sizeRenders } from "./__fixtures__/size-renders.js";
 import { FIGURE_MODULES } from "../index.js";
 import { VOLCANO_FIGURE, VOLCANO_LABEL_COUNT } from "../volcano.js";
 import {
-    chartSourceOf,
     markLineData,
     optionArray,
     optionAt,
@@ -30,7 +28,6 @@ import {
     optionPair,
     optionPairRows,
     optionsOf,
-    pageCall,
     seriesOf,
 } from "../../test/options.js";
 
@@ -321,61 +318,4 @@ describe("the volcano names at each size", () => {
             }
         });
     }
-});
-
-describe("the dense volcano", () => {
-    const COLUMNS = ["gene_symbol", "log2FoldChange", "padj"];
-    const target = { key: "de", columns: COLUMNS };
-
-    /** A table of `count` genes: a spread of effects, and p-values from the very small to one. */
-    function denseRows(count: number): ChartRow[] {
-        const rows: ChartRow[] = [];
-        for (let index = 0; index < count; index += 1) {
-            rows.push({
-                gene_symbol: `G${index}`,
-                log2FoldChange: ((index % 800) - 400) / 100,
-                padj: index % 97 === 0 ? "" : Math.pow(10, -((index * 7) % 30)),
-            });
-        }
-        return rows;
-    }
-
-    const seriesDataOnThePage = pageCall(CHART_SERIES_BUILDER, "reportSeriesData");
-
-    it("reads the payload past the bound, and the page builds the points and the labels of the inline form", () => {
-        const rows = denseRows(9000);
-        const render = deriveChartRender(block(), rows, COLUMNS, target, {}, OPTS)._unsafeUnwrap();
-        expect(JSON.stringify(render.inline).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(true);
-        const source = chartSourceOf(render.option);
-        expect(source.series.map((entry) => entry.category)).toEqual([0, 1, 2]);
-        // The style of each layer rides the page option, thus the page draws the same layers.
-        expect(seriesOf(render.option).map((series) => series.z)).toEqual(seriesOf(render.inline).map((series) => series.z));
-        for (const [index, entry] of source.series.entries()) {
-            const page = seriesDataOnThePage({ columns: COLUMNS, rows }, entry, source.rule);
-            expect(JSON.stringify(page)).toBe(JSON.stringify(seriesOf(render.inline)[index]?.data));
-        }
-        // The names ride the page option after the points, thus the page draws them over the payload points.
-        expect(source.series.flatMap((entry) => entry.flags ?? [])).toEqual([]);
-        const names = optionOf(seriesOf(render.option).at(-1));
-        expect(names).toEqual(optionOf(seriesOf(render.inline).at(-1)));
-        // The ten most significant genes of this table share one p row across the plot, thus the names that find
-        // no place clear of the earlier names draw nothing.
-        expect(names.name).toBe(POINT_NAMES);
-        expect(optionList(names.data).length).toBeGreaterThan(0);
-        expect(optionList(names.data).length).toBeLessThanOrEqual(VOLCANO_LABEL_COUNT);
-    });
-
-    it("builds numbers on the page from a payload of text cells, as the server does", () => {
-        const rows = denseRows(9000).map((row) => ({ ...row, log2FoldChange: String(row.log2FoldChange), padj: String(row.padj) }));
-        const render = deriveChartRender(block(), rows, COLUMNS, target, {}, OPTS)._unsafeUnwrap();
-        const source = chartSourceOf(render.option);
-        for (const [index, entry] of source.series.entries()) {
-            const page = seriesDataOnThePage({ columns: COLUMNS, rows }, entry, source.rule);
-            expect(JSON.stringify(page)).toBe(JSON.stringify(seriesOf(render.inline)[index]?.data));
-            const pairs = optionList(page).map((item) => (Array.isArray(item) ? optionList(item) : optionList(optionOf(item).value)));
-            expect(pairs.length).toBeGreaterThan(0);
-            expect(pairs.every((pair) => typeof pair[0] === "number")).toBe(true);
-        }
-    });
 });

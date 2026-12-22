@@ -1,0 +1,100 @@
+/**
+ * The draw module of a report chart, for the harness and for each client that draws the option of a report view.
+ *
+ * The option of a view is JSON, thus a custom series and the formatter of a genome axis are names in it. A caller
+ * registers the themes and the named renderers with its own chart runtime one time, and it draws the option that
+ * `drawableOption` gives. The module imports no Node module, thus a browser loads it.
+ */
+
+import type * as Echarts from "echarts";
+
+import { isUnknownArray } from "../lib/unknown-array.js";
+import { parseUnknownRecord } from "../lib/unknown-containers.js";
+import { textOf } from "../lib/unknown-text.js";
+import type { EchartOption } from "./chart.js";
+import { CHART_RENDERERS, type RenderApi } from "./chart-renderers.js";
+import { CHART_THEMES, chartTheme } from "./design.js";
+
+/** The part of the chart runtime that holds the registries of the themes and of the named renderers. */
+export type ChartRegistries = Pick<typeof Echarts, "registerTheme" | "registerCustomSeries">;
+
+/** The name that the label formatter of a genome axis carries in an option, and the member of the axis that the formatter reads. */
+export const GENOME_POSITION_FORMATTER = "genome-position";
+export const GENOME_MEMBER = "genome";
+
+/** The genome member of an axis: the series that names the chromosomes, and the start and the label of each chromosome in position order. */
+export type GenomeAxis = {
+    readonly names: string;
+    readonly starts: ReadonlyArray<readonly [number, string]>;
+};
+
+/** The bases in one megabase, the unit of a position on a genome axis. */
+const BASES_PER_MEGABASE = 1e6;
+
+/** The decimals of a position on a genome axis, in megabases: one kilobase. */
+const GENOME_POSITION_DIGITS = 3;
+
+/** Register each theme and each named renderer. A second registration of one name gives the same value. */
+export function registerChartParts(runtime: ChartRegistries): void {
+    for (const theme of CHART_THEMES) runtime.registerTheme(theme.name, chartTheme(theme.textPx));
+    for (const { name, render } of CHART_RENDERERS) {
+        runtime.registerCustomSeries(name, (params, api) => render({ itemPayload: params.itemPayload }, rendererApi(api)));
+    }
+}
+
+/** The option that the chart runtime draws: each named axis formatter is its function. The input stays as it is. */
+export function drawableOption(option: Readonly<EchartOption>): EchartOption {
+    const drawable = { ...option };
+    for (const key of ["xAxis", "yAxis"]) {
+        const axes = option[key];
+        if (axes !== undefined) drawable[key] = isUnknownArray(axes) ? axes.map(boundAxis) : boundAxis(axes);
+    }
+    return drawable;
+}
+
+function boundAxis(axis: unknown): unknown {
+    const fields = parseUnknownRecord(axis);
+    const label = parseUnknownRecord(fields?.axisLabel);
+    if (label?.formatter !== GENOME_POSITION_FORMATTER) return axis;
+    return { ...fields, axisLabel: { ...label, formatter: genomePosition(genomeStarts(fields?.[GENOME_MEMBER])) } };
+}
+
+function genomeStarts(member: unknown): Array<[number, string]> {
+    const starts = parseUnknownRecord(member)?.starts;
+    if (!isUnknownArray(starts)) return [];
+    return starts.flatMap((entry): Array<[number, string]> => {
+        if (!isUnknownArray(entry)) return [];
+        const [start, label] = entry;
+        return typeof start === "number" && typeof label === "string" ? [[start, label]] : [];
+    });
+}
+
+/** The label of a cumulative position: the chromosome that holds it, and the distance from the start of that chromosome. */
+function genomePosition(starts: ReadonlyArray<readonly [number, string]>): (value: number) => string {
+    return (value) => {
+        const [start, label] = starts.filter(([from]) => from < value).at(-1) ?? starts[0] ?? [];
+        if (start === undefined || label === undefined) return String(value);
+        return `${label}: ${String(Number(((value - start) / BASES_PER_MEGABASE).toFixed(GENOME_POSITION_DIGITS)))} Mb`;
+    };
+}
+
+/** One pair of pixel numbers, as a renderer reads it from the coordinate of the chart runtime. */
+function pixelPair(values: readonly number[] | number): [number, number] {
+    if (typeof values === "number") return [values, values];
+    return [values[0] ?? Number.NaN, values[1] ?? Number.NaN];
+}
+
+/**
+ * The part of the chart runtime API that a renderer reads, taken from the API of the runtime.
+ *
+ * The runtime types each item dimension as its parsed value, and the derivation writes numbers alone,
+ * thus the number and text conversions read the same values that the raw API gives.
+ */
+function rendererApi(api: Echarts.CustomSeriesRenderItemAPI): RenderApi {
+    return {
+        value: (dimension) => Number(api.value(dimension)),
+        coord: (point) => pixelPair(api.coord(point)),
+        size: (delta) => pixelPair(api.size?.(delta) ?? []),
+        visual: (name) => textOf(api.visual(name)),
+    };
+}

@@ -1,31 +1,17 @@
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the element that carries the chart id and the chart-container class on one tag
-const CHART_CONTAINER_MARK = /<div[^>]*\bdata-echarts-id="b3"[^>]*\bclass="chart-container"[^>]*>/;
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the declaration body of each report-chart-card rule of the style sheet
-const CARD_RULES = /\.report-chart-card[^{}]*\{([^{}]*)\}/g;
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the declaration body of each chart-container rule of the style sheet
-const CONTAINER_RULES = /\.chart-container\s*\{([^}]*)\}/g;
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- one height declaration of a rule body
-const HEIGHT_DECL = /(?:^|;)\s*height\s*:\s*([^;]+)/g;
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- a nonzero length value with a css unit, which the chart box needs
-const NONZERO_LENGTH = /^[1-9][\d.]*(?:px|rem|em|vh|%)$/;
-
 import { textOf } from "../../lib/unknown-text.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock, ChartComposition, ChartTransform } from "../../contracts/report-blocks.js";
-import { renderChart } from "../views/chart-view.js";
-import { CHART_SOURCE_MEMBER, deriveChartOption, deriveChartRender, transformColumn, type ChartRow, type EchartOption } from "../chart.js";
+import { deriveChartOption, deriveChart, transformColumn, type ChartRow, type EchartOption } from "../chart.js";
 import { MANHATTAN_P_THRESHOLD, VOLCANO_EFFECT_THRESHOLD, VOLCANO_P_THRESHOLD } from "../chart-presets.js";
-import { CHART_RENDERERS_SOURCE, exportOption } from "../chart-renderers.js";
+import { exportOption } from "../chart-renderers.js";
 import {
     CHART_EXPORT_SIZES,
     CHART_INK,
-    CHART_INLINE_OPTION_BOUND,
     CHART_PAGE_TEXT_PX,
     CHART_PAGE_WIDTH_PX,
     CHART_PALETTE,
-    DESIGN_CSS,
     GUIDE_LINE_COLOR,
     MUTED_CHART_COLOR,
     SCATTER_CROWD_OPACITY,
@@ -33,9 +19,7 @@ import {
     SCATTER_HOVER_SYMBOL_SIZE,
 } from "../design.js";
 import { POINT_NAMES } from "../figures/dense.js";
-import { CHART_SERIES_BUILDER } from "../page.js";
-import { ReferenceLedger } from "../references.js";
-import { chartSourceOf, optionList, optionNumbers, optionNumber, optionOf, pageCall } from "./options.js";
+import { optionList, optionNumber, optionOf } from "./options.js";
 
 type Encoding = NonNullable<ChartBlock["encoding"]>;
 type ChartType = NonNullable<ChartBlock["chartType"]>;
@@ -1617,90 +1601,7 @@ describe("the composition guards", () => {
     });
 });
 
-describe("renderChart", () => {
-    it("places the JSON script as the immediate next sibling of the container", () => {
-        const block = chartBlock("bar", { x: "day", y: "count" }, { id: "b1" });
-        const option = derive(block, [{ day: "Mon", count: 1 }]);
-        const html = renderChart(block, new ReferenceLedger(), option);
-        expect(html).toContain('id="chart-b1"');
-        expect(html).toContain('data-echarts-id="b1"');
-        expect(html).toContain('</div><script type="application/json">');
-    });
-
-    it("escapes a </script> sequence inside a string cell", () => {
-        const block = chartBlock("bar", { x: "k", y: "v" }, { id: "b2" });
-        const rows: ChartRow[] = [{ k: "a</script>b", v: 1 }];
-        const html = renderChart(block, new ReferenceLedger(), derive(block, rows));
-        // The hostile close sequence never reaches the page as raw markup.
-        expect(html).not.toContain("a</script>b");
-        expect(html).toContain("a\\u003c/script>b");
-    });
-
-    it("puts the sized container class on the element that carries the option id", () => {
-        const block = chartBlock("bar", { x: "day", y: "count" }, { id: "b3" });
-        const html = renderChart(block, new ReferenceLedger(), derive(block, [{ day: "Mon", count: 1 }]));
-        // The bootstrap finds the container by `data-echarts-id`, and the style sheet sizes it by the
-        // `chart-container` class. The two must sit on one element. A class on a different element, or no
-        // class at all, gives the chart runtime a box of zero height and the chart draws into nothing.
-        expect(CHART_CONTAINER_MARK.test(html)).toBe(true);
-    });
-
-    it("wraps the chart in the corner-accent card under the mono title line", () => {
-        const block = chartBlock("bar", { x: "day", y: "count" }, { id: "b4", title: "Panel title" });
-        const html = renderChart(block, new ReferenceLedger(), derive(block, [{ day: "Mon", count: 1 }]));
-        // The title line carries the marker of the whole-table binding, thus the card names its appendix
-        // entry beside its title, and the keyboard download control closes the line.
-        expect(html).toContain(
-            `<div class="report-chart-title">Panel title<span class="report-marker"><a href="#ref-1">[1]</a></span><button type="button" id="chart-b4-download" class="report-chart-download"`,
-        );
-        expect(html).toContain(`class="report-chart-card corner-accents"`);
-    });
-
-    it("wears no window costume", () => {
-        const block = chartBlock("bar", { x: "day", y: "count" }, { id: "b5", title: "Panel title" });
-        const html = renderChart(block, new ReferenceLedger(), derive(block, [{ day: "Mon", count: 1 }]));
-        // A report is a document. The dots, the badge, and the chrome bar make a data card read as an
-        // application window, thus the card carries none of them.
-        expect(html).not.toContain("window-chrome");
-        expect(html).not.toContain("chrome-dot");
-        expect(html).not.toContain("CORTEX");
-        // Each dead class rule leaves the design source with its emitter.
-        expect(DESIGN_CSS).not.toContain("window-chrome");
-        expect(DESIGN_CSS).not.toContain("chrome-dot");
-        expect(DESIGN_CSS).not.toContain("chrome-dots");
-    });
-
-    it("gives the card the square corners and no hover raise", () => {
-        // The corner-accent card is the one geometry of a data card. A border radius on the chart, or a
-        // transform under hover, brings the window costume back through the style sheet.
-        const cardRules = [...DESIGN_CSS.matchAll(CARD_RULES)].map((match) => match[1] ?? "");
-        expect(cardRules.length).toBeGreaterThan(0);
-        for (const body of cardRules) {
-            expect(body).not.toContain("border-radius");
-            expect(body).not.toContain("transform");
-        }
-    });
-});
-
-describe("the chart container style rule", () => {
-    /** The declaration body of each `.chart-container` rule of a style sheet. */
-    function chartContainerRules(css: string): string[] {
-        return [...css.matchAll(CONTAINER_RULES)].map((match) => match[1] ?? "");
-    }
-
-    it("declares a height on the chart container", () => {
-        const rules = chartContainerRules(DESIGN_CSS);
-        expect(rules.length).toBeGreaterThan(0);
-
-        // The chart runtime measures the container at initialization. A rule with no height, or a height of
-        // zero, gives a box that shows no chart even though every other gate stays green.
-        const heights = rules.flatMap((body) => [...body.matchAll(HEIGHT_DECL)].map((match) => (match[1] ?? "").trim()));
-        expect(heights.length).toBeGreaterThan(0);
-        expect(heights.some((height) => NONZERO_LENGTH.test(height))).toBe(true);
-    });
-});
-
-describe("the dense chart reads the shared payload", () => {
+describe("the derivation of a dense chart", () => {
     const COLUMNS = ["gene", "log2fc", "padj", "arm"];
 
     /** A differential-expression table of `count` rows: a name, an effect, a p-value, and one of two arms. */
@@ -1715,146 +1616,10 @@ describe("the dense chart reads the shared payload", () => {
     /** The volcano of the bound table, with a name on each point. */
     const volcano: ChartBlock = chartBlock("volcano", { x: "log2fc", y: "padj", label: "gene" });
 
-    /** The payload that a dense chart reads: the block id, and the columns of the encoded table. */
-    const target = { key: "c1", columns: COLUMNS };
-
-    it("keeps a chart under the bound byte-identical to the inline derivation", () => {
-        const rows = denseRows(20);
-        const render = deriveChartRender(volcano, rows, COLUMNS, target)._unsafeUnwrap();
-
-        // A small chart carries its own rows, exactly as it did before the payload rule. The bytes are the
-        // page, thus the test compares the serialization and not the shape.
-        expect(render.readsPayload).toBe(false);
-        expect(JSON.stringify(render.option)).toBe(JSON.stringify(derive(volcano, rows, COLUMNS)));
-        expect(render.option[CHART_SOURCE_MEMBER]).toBeUndefined();
-    });
-
-    it("ships no per-row data past the bound, and names the payload of its artifact", () => {
-        const rows = denseRows(6000);
-        const inline = derive(volcano, rows, COLUMNS);
-        const render = deriveChartRender(volcano, rows, COLUMNS, target)._unsafeUnwrap();
-
-        // The inline form of this chart is the fault that the rule exists for.
-        expect(JSON.stringify(inline).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(true);
-        // The point names keep their few rows inline, and every point reads the payload.
-        for (const series of asArr(render.option.series).filter((entry) => asObj(entry).name !== POINT_NAMES)) {
-            expect(asObj(series).data).toEqual([]);
-        }
-        const json = JSON.stringify(render.option);
-        expect(json.length).toBeLessThan(CHART_INLINE_OPTION_BOUND);
-        // No cell of the table reaches the option, thus the page holds one copy of the rows.
-        expect(json).not.toContain("G4001");
-        expect(chartSourceOf(render.option).payload).toBe("c1");
-    });
-
-    it("describes each series by the payload columns, the transform, and the classification", () => {
-        const source = chartSourceOf(deriveChartRender(volcano, denseRows(6000), COLUMNS, target)._unsafeUnwrap().option);
-
-        // The preset splits the rows itself, thus each series names its category and the rule carries the
-        // two cuts that the guides draw.
-        expect(source.rule).toEqual({ kind: "volcano", cut: -Math.log10(VOLCANO_P_THRESHOLD), effect: VOLCANO_EFFECT_THRESHOLD });
-        expect(source.series.map((entry) => entry.category)).toEqual([0, 1, 2]);
-        for (const entry of source.series) {
-            expect(entry.x).toEqual({ column: 1, numeric: true });
-            expect(entry.y).toEqual({ column: 2, transform: "neg_log10" });
-            expect(entry.label).toBe(0);
-        }
-    });
-
-    it("names the group value and the flagged rows of a composition series", () => {
-        const composed = composedBlock({
-            series: [{ form: "line", encoding: { x: { column: "padj", transform: "rank" }, y: "log2fc", group: "arm", label: "gene" } }],
-            annotations: [{ kind: "point-labels", column: "padj", order: "asc", n: 6 }],
-        });
-        const source = chartSourceOf(deriveChartRender(composed, denseRows(6000), COLUMNS, target)._unsafeUnwrap().option);
-
-        expect(source.series.map((entry) => entry.value)).toEqual(["a", "b"]);
-        expect(source.series[0]?.group).toEqual({ column: 3 });
-        // A line draws along the x axis, thus the page sorts its points as the derivation does.
-        expect(source.series[0]?.sort).toBe(true);
-        // The flags name the rows of the payload, thus each split carries the labels of the rows that it
-        // holds and the two lists together hold the declared count.
-        expect(
-            [
-                ...(source.series[0]?.flags === undefined ? [] : optionNumbers(source.series[0].flags)),
-                ...(source.series[1]?.flags === undefined ? [] : optionNumbers(source.series[1].flags)),
-            ].sort((a, b) => a - b),
-        ).toEqual([0, 1, 2, 3, 4, 5]);
-        expect(source.rule).toBeUndefined();
-    });
-
-    it("keeps a band inline, because no descriptor states the difference of two columns", () => {
-        const band = composedBlock({
-            series: [{ form: "area", encoding: { x: "log2fc", y: "padj", y0: "padj" } }],
-        });
-        const rows = denseRows(9000);
-        const render = deriveChartRender(band, rows, COLUMNS, target)._unsafeUnwrap();
-
-        expect(render.readsPayload).toBe(false);
-        expect(JSON.stringify(render.option)).toBe(JSON.stringify(derive(band, rows, COLUMNS)));
-    });
-
-    it("keeps a base chart type inline, because its data is no per-row pair of the payload", () => {
-        const histogram = chartBlock("histogram", { x: "log2fc" });
-        const rows = denseRows(6000);
-
-        // A histogram bins its rows, thus no descriptor rebuilds its bars from the columns.
-        expect(deriveChartRender(histogram, rows, COLUMNS, target)._unsafeUnwrap().readsPayload).toBe(false);
-    });
-
-    it("routes a dense quick path that names no point onto the payload", () => {
-        const scatter = chartBlock("scatter", { x: "log2fc", y: "padj", group: "arm" });
-        const rows = denseRows(6000);
-        const render = deriveChartRender(scatter, rows, COLUMNS, target)._unsafeUnwrap();
-
-        // The base rule of a scatter carries every pair inside the option, which is the fault that the
-        // payload rule exists for. The one-series composition plots the same points and states the build.
-        expect(JSON.stringify(derive(scatter, rows, COLUMNS)).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(true);
-        for (const series of asArr(render.option.series)) {
-            expect(asObj(series).data).toEqual([]);
-        }
-        const source = chartSourceOf(render.option);
-        expect(source.payload).toBe("c1");
-        expect(source.series.map((entry) => entry.value)).toEqual(["a", "b"]);
-        expect(source.series[0]?.x).toEqual({ column: 1, numeric: true });
-        expect(source.series[0]?.y).toEqual({ column: 2, numeric: true });
-    });
-
-    it("keeps a quick path under the bound on the bytes of its base rule", () => {
-        const scatter = chartBlock("scatter", { x: "log2fc", y: "padj", group: "arm" });
-        const rows = denseRows(20);
-        const render = deriveChartRender(scatter, rows, COLUMNS, target)._unsafeUnwrap();
-
-        // The second pass runs past the bound alone, thus a small quick path keeps the bytes of the base
-        // rule and no page reads a different chart than it read before.
-        expect(render.readsPayload).toBe(false);
-        expect(JSON.stringify(render.option)).toBe(JSON.stringify(derive(scatter, rows, COLUMNS)));
-    });
-
-    it("keeps a dense quick path inline when the payload holds no column of a channel", () => {
-        const scatter = chartBlock("scatter", { x: "log2fc", y: "padj" });
-        const rows = denseRows(6000);
-        const render = deriveChartRender(scatter, rows, COLUMNS, { key: "c1", columns: ["gene", "padj"] })._unsafeUnwrap();
-
-        expect(render.readsPayload).toBe(false);
-        expect(JSON.stringify(render.option)).toBe(JSON.stringify(derive(scatter, rows, COLUMNS)));
-    });
-
-    it("keeps a chart inline when the payload holds no column of a channel", () => {
-        const rows = denseRows(6000);
-        const render = deriveChartRender(volcano, rows, COLUMNS, { key: "c1", columns: ["gene", "padj"] })._unsafeUnwrap();
-
-        // A page-side build reads the columns of the payload. A channel that names none of them describes
-        // nothing, thus the chart keeps its own rows.
-        expect(render.readsPayload).toBe(false);
-    });
-
     it("gives one option for one input, thus two derivations match", () => {
         const rows = denseRows(6000);
-        const first = deriveChartRender(volcano, rows, COLUMNS, target)._unsafeUnwrap();
-        const second = deriveChartRender(volcano, rows, COLUMNS, target)._unsafeUnwrap();
+        const first = deriveChart(volcano, rows, COLUMNS)._unsafeUnwrap();
+        const second = deriveChart(volcano, rows, COLUMNS)._unsafeUnwrap();
 
         expect(JSON.stringify(second.option)).toBe(JSON.stringify(first.option));
     });
@@ -1889,16 +1654,8 @@ describe("the channel transform", () => {
         { cells: [0, -0, 2], transform: "rank", expected: [1, 1, 3] },
     ];
 
-    /**
-     * The client transform, as the page runs it.
-     *
-     * The fragment is browser source text. A read of that text would state the serialization and not the
-     * numbers that a chart plots, thus the test runs the fragment and calls its one entry point.
-     */
-    const transformOnThePage = pageCall(CHART_SERIES_BUILDER, "reportTransform");
-
-    /** The server transform of one column of cells. The helper reads rows, thus each cell rides one row. */
-    function transformOnTheServer(entry: Entry): (number | null)[] {
+    /** The transform of one column of cells. The helper reads rows, thus each cell rides one row. */
+    function transformed(entry: Entry): (number | null)[] {
         return transformColumn(
             entry.cells.map((cell) => ({ value: cell })),
             "value",
@@ -1906,14 +1663,8 @@ describe("the channel transform", () => {
         );
     }
 
-    it("gives the stated values on the server", () => {
-        expect(VECTOR.map(transformOnTheServer)).toEqual(VECTOR.map((entry) => entry.expected));
-    });
-
-    it("gives the same values on the page as on the server, for every entry", () => {
-        const server = VECTOR.map(transformOnTheServer);
-        const page = VECTOR.map((entry) => transformOnThePage(entry.cells, entry.transform));
-        expect(page).toEqual(server);
+    it("gives the stated values", () => {
+        expect(VECTOR.map(transformed)).toEqual(VECTOR.map((entry) => entry.expected));
     });
 });
 
@@ -1929,10 +1680,6 @@ describe("a dense category axis", () => {
         const share = (value: unknown): number => (typeof value === "string" && value.endsWith("%") ? Number.parseFloat(value) / 100 : 0);
         return widthPx * (1 - share(grid.left) - share(grid.right));
     }
-
-    /** The page twin of the export option. */
-    const exportOnThePage = (option: EchartOption, textPx: number, widthPx: number, heightPx: number): EchartOption =>
-        optionOf(pageCall(CHART_RENDERERS_SOURCE, "reportExportOption")(option, textPx, widthPx, heightPx));
 
     /**
      * The count of labels that the axis prints. A numeric interval prints every (interval + 1)th label. Any other
@@ -1981,7 +1728,6 @@ describe("a dense category axis", () => {
             const room = Math.floor(plotWidthPx(asObj(exported.grid), size.widthPx) / (size.textPx * LINE_SHARE));
             expect(label.rotate).toBe(90);
             expect(printedLabels(200, label)).toBeLessThanOrEqual(room);
-            expect(JSON.stringify(exportOnThePage(option, size.textPx, size.widthPx, size.heightPx))).toBe(JSON.stringify(exported));
         }
     });
 });

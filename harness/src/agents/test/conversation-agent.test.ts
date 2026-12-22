@@ -84,7 +84,6 @@ function makeAgentDeps(
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
         runAuthorizer: createLocalRunAuthorizer(),
         runLauncher: refuseRunLauncher,
-        chrome: {},
         runModels: TEST_RUN_MODELS,
         services: testCatalogServices(catalog, { citationResolver: unusedCitationResolver, toolOutputStore, webSearch }),
         hostTools: hostTools === undefined ? undefined : () => hostTools,

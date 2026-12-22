@@ -15,8 +15,7 @@ import { err, ok, type Result } from "neverthrow";
 import { channelColumn, channelOrder, channelTransform, type ChartBlock } from "../../contracts/report-blocks.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import { INTERVAL_RENDERER } from "../chart-renderers.js";
-import { TOOLBOX_BAND_PX } from "../chart-toolbox.js";
-import { CHART_EXPORT_SIZES, CHART_INK, CHART_PAGE_TEXT_PX, GUIDE_LINE_COLOR, GUIDE_LINE_WIDTH_PX } from "../design.js";
+import { CHART_CONTROLS_BAND_PX, CHART_EXPORT_SIZES, CHART_INK, CHART_PAGE_TEXT_PX, GUIDE_LINE_COLOR, GUIDE_LINE_WIDTH_PX } from "../design.js";
 import { formatNumberCell, selectNumberKind, shownMinus, smallestPositiveValue, typographicExponent } from "../number-format.js";
 import type { RenderProblem } from "../types.js";
 import {
@@ -160,7 +159,7 @@ function deriveForest(block: ChartBlock, rows: readonly ChartRow[], context: Fig
     if (columns.value.low !== undefined && columns.value.high !== undefined) series.push(intervalSeries(forest, range));
     return ok({
         legend: { show: false },
-        grid: { top: TOOLBOX_BAND_PX, bottom: CHART_EDGE, left: CHART_EDGE, right: CHART_EDGE, outerBoundsMode: "same", outerBoundsContain: "all" },
+        grid: { top: CHART_CONTROLS_BAND_PX, bottom: CHART_EDGE, left: CHART_EDGE, right: CHART_EDGE, outerBoundsMode: "same", outerBoundsContain: "all" },
         xAxis,
         yAxis: [
             {

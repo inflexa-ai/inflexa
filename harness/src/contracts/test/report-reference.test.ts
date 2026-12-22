@@ -148,6 +148,17 @@ describe("serializeReference — determinism", () => {
     });
 });
 
+describe("serializeReference — the bytes", () => {
+    it("gives the base64url of the UTF-8 bytes, and reads them back", () => {
+        const reference: Reference = { kind: "citation", idKind: "pmid", id: "1", raw: "Müller β₂ 𝛼 ÿ>?~" };
+        const uri = serializeReference(reference);
+        expect(uri.slice("inflexa-ref:v1:".length)).toBe(
+            Buffer.from(JSON.stringify({ id: "1", idKind: "pmid", kind: "citation", raw: reference.raw })).toString("base64url"),
+        );
+        expect(parseReference(uri)._unsafeUnwrap()).toEqual(reference);
+    });
+});
+
 describe("parseReference — error outcomes", () => {
     it("gives a bad-prefix error for a wrong prefix", () => {
         expectParseError("wrong-prefix:v1:abc", "bad-prefix");
@@ -166,10 +177,12 @@ describe("parseReference — error outcomes", () => {
     });
 
     it("gives an invalid-payload error for a character outside the base64url alphabet", () => {
-        // `Buffer.from` drops such a character and decodes what is left, thus without an explicit check
-        // this payload would report as malformed JSON and name the wrong failure.
         expectParseError("inflexa-ref:v1:not base64!!", "invalid-payload");
         expectParseError("inflexa-ref:v1:eyJraW5kIjoiY2l0YXRpb24ifQ==", "invalid-payload");
+    });
+
+    it("gives an invalid-payload error for a length that no byte sequence gives", () => {
+        expectParseError("inflexa-ref:v1:eyJra", "invalid-payload");
     });
 
     it("gives an invalid-payload error for an empty payload", () => {

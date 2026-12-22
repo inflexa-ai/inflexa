@@ -28,8 +28,6 @@ import type { Pool } from "pg";
 
 import type { ExecuteAnalysisInput, ExecuteAnalysisResult } from "../workflows/execute-analysis.js";
 import type { EnsureSessionStateResult } from "../app/report-session-runtime.js";
-import type { ChromeConfig } from "../lib/chrome.js";
-import type { AcquireEyes } from "../lib/eyes.js";
 import type { ToolOutputStore } from "../loop/tool-output.js";
 import type { AgentDefinition } from "../loop/types.js";
 import type { SubAgentRegistrar } from "../loop/sub-agent.js";
@@ -193,16 +191,6 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      * itself gets `knowledge_recommend` through `hostTools`, from the embedder.
      */
     readonly knowledge?: KnowledgeClient;
-    /** Headless-Chrome config for report snapshot/preview rendering. */
-    readonly chrome: ChromeConfig;
-    /**
-     * The eyes of a report session — where a browser comes from for one look at
-     * the rendered page. `start_report_session` hands it to its spawn, thus a
-     * composition that binds the seam and names no browser still starts a
-     * session. The assembly resolves the eyes one time, and the agent that looks
-     * at a page reads that same answer.
-     */
-    readonly eyes?: AcquireEyes;
     /**
      * The provenance seam. `start_report_session` hands it to its spawn, which
      * emits the creation of the session at the moment that the child lands.
@@ -289,7 +277,6 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         executeAnalysisWorkflow,
         runAuthorizer,
         runLauncher,
-        chrome,
         hostTools,
         refStorePath,
         resolveRefStores,
@@ -470,9 +457,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             // Builder.
             createStartReportSessionTool({
                 pool,
-                chrome,
                 anchorSession: deps.anchorReportSession,
-                eyes: deps.eyes,
                 provenance: deps.provenance,
                 memory,
                 logger: deps.logger,

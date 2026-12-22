@@ -8,7 +8,6 @@ import { gzipSync } from "node:zlib";
 
 import { zipSync } from "fflate";
 import { okAsync } from "neverthrow";
-import { z } from "zod";
 
 import { computeSha256 } from "../../../lib/fs-helpers.js";
 import type { SessionProvenanceEvent } from "../../../provenance/seam.js";
@@ -476,25 +475,6 @@ describe("render_chart", () => {
         const result = await tool("render_chart").execute({ name: "cloud.svg", spec }, ctx());
 
         expect(result._unsafeUnwrapErr().error).toContain("the chart draws 10001 points");
-    });
-});
-
-describe("export_pdf", () => {
-    test("writes a PDF with a chart of render_chart, and records the chart that it read and the PDF that it wrote", async () => {
-        const spec = { xAxis: { type: "category" }, yAxis: { type: "value" }, dataset: { source: [{ g: "TNF-α", v: 1 }] }, series: [{ type: "bar" }] };
-        const chart = z.object({ path: z.string() }).parse((await tool("render_chart").execute({ name: "bars", spec }, ctx()))._unsafeUnwrap());
-        const markdown = `# Response\n\nISG15 rises.\n\n![The bars](${chart.path})\n\n![Gone](missing.png)`;
-
-        const result = (await tool("export_pdf").execute({ name: "summary", markdown, title: "Summary" }, ctx("call-2")))._unsafeUnwrap();
-
-        expect(result).toMatchObject({ path: `${DERIVED}/summary.pdf`, missingImages: ["missing.png"] });
-        const pdf = readFileSync(join(root, DERIVED, "summary.pdf"));
-        expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
-        const record = readToolCallRecord(result);
-        expect(record).toMatchObject({
-            reads: [{ path: chart.path }],
-            writes: [{ path: `${DERIVED}/summary.pdf`, hash: computeSha256(pdf), size: pdf.length }],
-        });
     });
 });
 

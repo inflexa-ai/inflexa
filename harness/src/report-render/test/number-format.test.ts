@@ -10,8 +10,6 @@ import {
     typographicExponent,
     type NumberKind,
 } from "../number-format.js";
-import { TABLE_CELL_FORMATTER } from "../page.js";
-import { pageCall } from "./options.js";
 
 describe("formatNumberCell scientific", () => {
     it("gives a coefficient of two significant digits and an exponent", () => {
@@ -425,13 +423,6 @@ describe("holdsADriftedExponent", () => {
     });
 });
 
-/**
- * The shared vector of the table cell format.
- *
- * The server resolves the kind of a column, and the page formats each cell under it. Thus one function has
- * two realizations: `formatTableCell` here, and the `formatCell` fragment that the grid boot inlines. Each
- * entry runs through both, and the two must give one text.
- */
 describe("the table cell format", () => {
     /** One entry of the vector: the cell, the kind of its column, the bound of the column, and the text. */
     type Entry = {
@@ -482,23 +473,9 @@ describe("the table cell format", () => {
         { cell: "GO_APOPTOSIS%GO%GO:0006915", kind: "identifier", expected: "GO_APOPTOSIS" },
     ];
 
-    /**
-     * The client formatter, as the page runs it.
-     *
-     * The fragment is browser source text. A read of that text would state the serialization and not the
-     * text that a reader sees, thus the test runs the fragment and calls its one entry point.
-     */
-    const formatOnThePage = pageCall(TABLE_CELL_FORMATTER, "formatCell");
-
-    it("gives the stated text on the server", () => {
+    it("gives the stated text", () => {
         const actual = VECTOR.map((entry) => formatTableCell(entry.cell, entry.kind, entry.bound));
         expect(actual).toEqual(VECTOR.map((entry) => entry.expected));
-    });
-
-    it("gives the same text on the page as on the server, for every entry", () => {
-        const server = VECTOR.map((entry) => formatTableCell(entry.cell, entry.kind, entry.bound));
-        const page = VECTOR.map((entry) => formatOnThePage(entry.cell, entry.kind, entry.bound));
-        expect(page).toEqual(server);
     });
 });
 

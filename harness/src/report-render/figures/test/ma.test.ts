@@ -8,13 +8,12 @@ import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChartRender, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
-import { CHART_INLINE_OPTION_BOUND, CHART_PALETTE, MUTED_CHART_COLOR } from "../../design.js";
-import { CHART_SERIES_BUILDER } from "../../page.js";
+import { deriveChartOption, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
+import { CHART_PALETTE, MUTED_CHART_COLOR } from "../../design.js";
 import { DENSE_NULL_Z } from "../dense.js";
 import { FIGURE_MODULES } from "../index.js";
 import { MA_FIGURE, MA_P_THRESHOLD } from "../ma.js";
-import { chartSourceOf, markLineData, optionArray, optionAt, pageCall, seriesOf } from "../../test/options.js";
+import { markLineData, optionArray, optionAt, seriesOf } from "../../test/options.js";
 
 type Encoding = NonNullable<ChartBlock["encoding"]>;
 
@@ -131,44 +130,5 @@ describe("the MA figure", () => {
 
     it("derives the same bytes two times", () => {
         expect(JSON.stringify(derive())).toBe(JSON.stringify(derive()));
-    });
-});
-
-describe("the dense MA plot", () => {
-    const COLUMNS = ["gene_symbol", "baseMean", "log2FoldChange", "padj"];
-
-    function denseRows(count: number): ChartRow[] {
-        const rows: ChartRow[] = [];
-        for (let index = 0; index < count; index += 1) {
-            rows.push({
-                gene_symbol: `G${index}`,
-                baseMean: index % 211 === 0 ? 0 : Math.pow(10, (index % 50) / 10),
-                log2FoldChange: ((index % 600) - 300) / 100,
-                padj: index % 13 === 0 ? "" : ((index * 37) % 1000) / 1000,
-            });
-        }
-        return rows;
-    }
-
-    const seriesDataOnThePage = pageCall(CHART_SERIES_BUILDER, "reportSeriesData");
-
-    it("reads the payload past the bound, and the page splits the rows by the p column as the server does", () => {
-        const rows = denseRows(9000);
-        const render = deriveChartRender(block(), rows, COLUMNS, { key: "de", columns: COLUMNS }, {}, OPTS)._unsafeUnwrap();
-        expect(JSON.stringify(render.inline).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(true);
-        const source = chartSourceOf(render.option);
-        expect(source.rule).toEqual({ kind: "ma", column: "padj", cut: MA_P_THRESHOLD });
-        for (const [index, entry] of source.series.entries()) {
-            const page = seriesDataOnThePage({ columns: COLUMNS, rows }, entry, source.rule);
-            expect(JSON.stringify(page)).toBe(JSON.stringify(seriesOf(render.inline)[index]?.data));
-        }
-    });
-
-    it("keeps the chart inline when the payload holds no p column", () => {
-        const rows = denseRows(9000);
-        const columns = ["gene_symbol", "baseMean", "log2FoldChange"];
-        const render = deriveChartRender(block(), rows, COLUMNS, { key: "de", columns }, {}, OPTS)._unsafeUnwrap();
-        expect(render.readsPayload).toBe(false);
     });
 });

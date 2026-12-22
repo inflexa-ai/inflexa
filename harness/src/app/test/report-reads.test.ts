@@ -1,0 +1,221 @@
+/** The reports of a host, against the Postgres test schema and a workspace on disk. */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Pool } from "pg";
+
+import { withSchema } from "../../__tests__/setup/postgres.js";
+import { createThreadStore } from "../../memory/thread-store.js";
+import type { DraftDocument } from "../../report-model/draft.js";
+import { createFixtureResolver } from "../../report-model/fixture-resolver.js";
+import type { ReportSnapshot } from "../../report-model/reference-resolver.js";
+import { upsertAnalysis } from "../../state/analyses.js";
+import { createReportSessionStateStore } from "../../state/report-session-state.js";
+import { createReportVersionStore } from "../../state/report-versions.js";
+import { sessionContext, SESSION_ANALYSIS_ID } from "../../tools/report-session/__fixtures__/session.js";
+import { createPreviewReportTool } from "../../tools/report-session/preview-report.js";
+import { createRecordVersionTool } from "../../tools/report-session/record-version.js";
+import { readAccessOver } from "../../workspace/__fixtures__/read-access.js";
+import { createReportReads, type ReportReads } from "../report-reads.js";
+import { createReportSessionRuntime, type ReportSessionRuntime } from "../report-session-runtime.js";
+
+const SNAPSHOT: ReportSnapshot = { artifacts: { "data/x.csv": { hash: "sha256:aa", rows: [{ n: 42 }] } } };
+
+function draftWith(title: string): DraftDocument {
+    return {
+        title,
+        sections: [
+            {
+                kind: "section",
+                id: "s1",
+                title: "Intro",
+                blocks: [
+                    {
+                        kind: "metric",
+                        id: "m1",
+                        label: "count",
+                        value: { kind: "artifact-value", path: "data/x.csv", hash: "sha256:aa", locator: { column: "n", row: 0 } },
+                    },
+                ],
+            },
+        ],
+    };
+}
+
+let pool: Pool;
+let drop: () => Promise<void>;
+let root: string;
+let runtime: ReportSessionRuntime;
+let reads: ReportReads;
+/** The resolver of each read. A case swaps it for one that finds no evidence. */
+let resolverOf = createFixtureResolver;
+
+const makeResolver = () => Promise.resolve(resolverOf());
+const sessionOf = (threadId: string, analysisId?: string) => sessionContext(threadId, analysisId).ctx.session;
+
+beforeAll(async () => {
+    ({ pool, drop } = await withSchema("report_reads"));
+    root = await mkdtemp(join(tmpdir(), "report-reads-"));
+    (await upsertAnalysis(pool, SESSION_ANALYSIS_ID, null))._unsafeUnwrap();
+    runtime = createReportSessionRuntime({ pool });
+    reads = createReportReads({
+        state: runtime.state,
+        versions: createReportVersionStore({ pool }),
+        makeResolver,
+        readAccess: readAccessOver(root),
+    });
+});
+
+afterAll(async () => {
+    await rm(root, { recursive: true, force: true });
+    await drop();
+});
+
+/** A report thread whose session holds the given draft. */
+async function seed(threadId: string, draft: DraftDocument): Promise<void> {
+    (await createThreadStore(pool).createThread({ userId: "u-1", threadId, analysisId: SESSION_ANALYSIS_ID, type: "report" }))._unsafeUnwrap();
+    const store = createReportSessionStateStore({ pool });
+    (await store.writeSnapshot({ threadId, analysisId: SESSION_ANALYSIS_ID, snapshot: SNAPSHOT }))._unsafeUnwrap();
+    expect((await store.persistDocument({ threadId, document: draft, expected: null }))._unsafeUnwrap()).toBe("persisted");
+}
+
+async function edit(threadId: string, from: DraftDocument, to: DraftDocument): Promise<void> {
+    expect(await runtime.gateway.persist(threadId, to, from)).toEqual({ outcome: "persisted" });
+}
+
+async function preview(threadId: string): Promise<void> {
+    const tool = createPreviewReportTool({ gateway: runtime.gateway, makeResolver, readAccess: readAccessOver(root) });
+    expect((await tool.execute({}, sessionContext(threadId).ctx))._unsafeUnwrap().outcome).toBe("rendered");
+}
+
+/** Record the draft, and give the parts that the call emitted. */
+async function record(threadId: string): Promise<unknown[]> {
+    const tool = createRecordVersionTool({
+        gateway: runtime.gateway,
+        store: createReportVersionStore({ pool }),
+        threads: createThreadStore(pool),
+        pool,
+        resolveWorkspaceRoot: () => Promise.resolve(root),
+        makeResolver,
+        readAccess: readAccessOver(root),
+    });
+    const { ctx, emitted } = sessionContext(threadId);
+    expect((await tool.execute({}, ctx))._unsafeUnwrap().outcome).toBe("recorded");
+    return emitted;
+}
+
+describe("the draft of a report", () => {
+    it("keeps the last finished view while the agent edits, and says that it is not current", async () => {
+        const first = draftWith("First");
+        await seed("t-edit", first);
+        await preview("t-edit");
+        expect((await reads.draftView(sessionOf("t-edit")))._unsafeUnwrap()).toMatchObject({ current: true, view: { document: { title: "First" } } });
+
+        await edit("t-edit", first, { ...first, sections: [] });
+        expect((await reads.draftView(sessionOf("t-edit")))._unsafeUnwrap()).toMatchObject({ current: false, view: { document: { title: "First" } } });
+    });
+
+    it("builds the view of a finished draft that no preview saved, and gives null for a draft with a gap", async () => {
+        await seed("t-new", draftWith("New"));
+        expect((await reads.draftView(sessionOf("t-new")))._unsafeUnwrap()).toMatchObject({ current: true, view: { values: { m1: { text: "42" } } } });
+        await seed("t-gap", { title: "Gap", sections: [] });
+        expect((await reads.draftView(sessionOf("t-gap")))._unsafeUnwrap()).toBeNull();
+    });
+});
+
+describe("a draft that changes", () => {
+    it("gives the recorded draft after a record with no new preview", async () => {
+        const first = draftWith("Before");
+        await seed("t-record", first);
+        await preview("t-record");
+        await edit("t-record", first, draftWith("After"));
+        expect(await record("t-record")).toMatchObject([{ type: "data-report-rendered", data: { title: "After" } }]);
+        expect((await reads.draftView(sessionOf("t-record")))._unsafeUnwrap()).toMatchObject({ current: true, view: { document: { title: "After" } } });
+        // The person has the recorded draft now, thus a second record announces nothing.
+        expect(await record("t-record")).toEqual([]);
+    });
+
+    it("keeps the newer view when an edit and its preview land during a slow preview", async () => {
+        const first = draftWith("Slow");
+        const second = draftWith("Fast");
+        await seed("t-slow", first);
+        let moved = false;
+        resolverOf = () => {
+            const resolver = createFixtureResolver();
+            return {
+                resolve: async (...args) => {
+                    if (!moved) {
+                        moved = true;
+                        await edit("t-slow", first, second);
+                        await preview("t-slow");
+                    }
+                    return resolver.resolve(...args);
+                },
+            };
+        };
+        try {
+            const tool = createPreviewReportTool({ gateway: runtime.gateway, makeResolver, readAccess: readAccessOver(root) });
+            expect((await tool.execute({}, sessionContext("t-slow").ctx))._unsafeUnwrap()).toEqual({
+                outcome: "save-failed",
+                detail: "the draft changed while the call ran, thus preview it again",
+            });
+        } finally {
+            resolverOf = createFixtureResolver;
+        }
+        expect((await reads.draftView(sessionOf("t-slow")))._unsafeUnwrap()).toMatchObject({ current: true, view: { document: { title: "Fast" } } });
+    });
+});
+
+describe("a read of a host", () => {
+    it("starts no session for a thread with none", async () => {
+        (await createThreadStore(pool).createThread({ userId: "u-1", threadId: "t-none", analysisId: SESSION_ANALYSIS_ID, type: "report" }))._unsafeUnwrap();
+        expect((await reads.draftView(sessionOf("t-none")))._unsafeUnwrap()).toBeNull();
+        expect((await runtime.state.readState("t-none"))._unsafeUnwrap()).toBeNull();
+    });
+
+    it("gives nothing for an archived thread", async () => {
+        await seed("t-archived", draftWith("Hidden"));
+        await preview("t-archived");
+        await record("t-archived");
+        (await createThreadStore(pool).archiveThread("t-archived"))._unsafeUnwrap();
+        expect((await reads.draftView(sessionOf("t-archived")))._unsafeUnwrap()).toBeNull();
+        expect((await reads.versionView(sessionOf("t-archived")))._unsafeUnwrap()).toBeNull();
+    });
+});
+
+describe("the recorded version of a report", () => {
+    it("gives the saved view after a source changed", async () => {
+        await seed("t-version", draftWith("Recorded"));
+        expect((await reads.versionView(sessionOf("t-version")))._unsafeUnwrap()).toBeNull();
+        await record("t-version");
+        resolverOf = () => ({ resolve: () => Promise.reject(new Error("a saved view resolves nothing")) });
+        try {
+            const read = (await reads.versionView(sessionOf("t-version")))._unsafeUnwrap();
+            expect(read?.view.values.m1).toEqual({ type: "metric", text: "42" });
+        } finally {
+            resolverOf = createFixtureResolver;
+        }
+    });
+
+    it("builds the view of a version with no saved view from its pins, and refuses with a sentence when a source changed", async () => {
+        await seed("t-old", draftWith("Old"));
+        await record("t-old");
+        await pool.query("UPDATE cortex_report_versions SET view = NULL WHERE thread_id = 't-old'");
+        expect((await reads.versionView(sessionOf("t-old")))._unsafeUnwrap()?.view.values.m1).toEqual({ type: "metric", text: "42" });
+
+        await pool.query(`UPDATE cortex_report_versions SET snapshot = '{"artifacts":{}}' WHERE thread_id = 't-old'`);
+        expect((await reads.versionView(sessionOf("t-old")))._unsafeUnwrapErr()).toEqual({
+            type: "report_unavailable",
+            detail: "a source of the recorded report changed or is absent, thus the report cannot show",
+        });
+    });
+});
+
+it("reads a thread of another analysis as absent", async () => {
+    await seed("t-other", draftWith("Other"));
+    await record("t-other");
+    expect((await reads.draftView(sessionOf("t-other", "analysis-002")))._unsafeUnwrap()).toBeNull();
+    expect((await reads.versionView(sessionOf("t-other", "analysis-002")))._unsafeUnwrap()).toBeNull();
+});

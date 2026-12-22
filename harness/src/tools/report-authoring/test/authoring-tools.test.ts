@@ -32,8 +32,8 @@ import { awaitOk } from "../../../lib/test/result-assert.js";
 
 /** The authoring tools read and write the draft only, thus a stamp is a no-op stub in these tests. */
 const stampStubs = {
-    stampRendered: (): Promise<StampResult> => Promise.resolve({ outcome: "stamped" }),
-    stampSeen: (): Promise<StampResult> => Promise.resolve({ outcome: "stamped" }),
+    saveRenderedView: (): Promise<StampResult> => Promise.resolve({ outcome: "stamped" }),
+    stampSeenChart: (): Promise<StampResult> => Promise.resolve({ outcome: "stamped" }),
 };
 
 /** An empty snapshot. Most tests here need no resolvable artifact, thus the map holds nothing. */
@@ -110,7 +110,8 @@ function makeFakeGateway(): FakeGateway {
                 state,
                 analysisId: row.analysisId,
                 token: state.document,
-                seenDocumentHash: null,
+                seenCharts: {},
+                renderedHash: null,
                 derivations: [],
                 landed: structuredClone(landed),
             });
@@ -429,7 +430,8 @@ describe("the tool-layer refusal", () => {
                     state: { document: oneSectionDraft(), snapshot },
                     analysisId: "analysis-001",
                     token: null,
-                    seenDocumentHash: null,
+                    seenCharts: {},
+                    renderedHash: null,
                     derivations: [],
                 }),
             persist: () => Promise.resolve({ outcome: "conflict" }),

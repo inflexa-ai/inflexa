@@ -11,8 +11,7 @@
  * reads from the first term down. The x axis draws categories where its column holds text, and values where
  * it holds numbers.
  *
- * The dots build through the composition machinery. The figure moves each dot onto the place of its category,
- * and the page builds no such move, thus the rows stay inline whatever their count.
+ * The dots build through the composition machinery. The figure moves each dot onto the place of its category.
  */
 
 import { textOf } from "../../lib/unknown-text.js";
@@ -180,8 +179,7 @@ function deriveDotplot(block: ChartBlock, rows: readonly ChartRow[], context: Fi
             },
         ],
     };
-    // The figure moves each dot onto the place of its term, thus the rows stay inline.
-    const composed = context.compose(composition, { keepsRowsInline: true });
+    const composed = context.compose(composition);
     if (composed.isErr()) return err(composed.error);
     const option = composed.value;
 

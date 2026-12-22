@@ -3,7 +3,7 @@
  *
  * `createReportSessionAgent` is the composition root of the report path. It gets
  * the shared deps one time, and it hands each tool exactly what it needs. The
- * authoring tools, the listing tool, the preview tool, the eyes tool, and the record
+ * authoring tools, the listing tool, the preview tool, the look tool, and the record
  * tool bind to the session-state gateway, thus one assembled definition serves every
  * thread, and the per-session state stays behind the tool boundary.
  *
@@ -30,8 +30,6 @@ import { createSkillTools } from "../tools/sandbox/skills.js";
 import type { TurnAgent, TurnScope } from "./turn-agent.js";
 import type { Pool } from "pg";
 
-import { analysisScopeOf } from "../auth/types.js";
-import type { ReportHostOrigin } from "../contracts/report-selection.js";
 import type { CompactionRules } from "../loop/compaction.js";
 import type { ToolOutputStore } from "../loop/tool-output.js";
 import type { AgentDefinition } from "../loop/types.js";
@@ -41,9 +39,7 @@ import type { Tool } from "../tools/define-tool.js";
 import type { EmbeddingProvider, ProviderOptions } from "../providers/types.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { reportSessionDir, type ResolveWorkspaceRoot } from "../workspace/paths.js";
-import { createDocumentTools, createReadPdfTool } from "../tools/script/file-tools.js";
-import type { ChromeConfig } from "../lib/chrome.js";
-import type { AcquireEyes } from "../lib/eyes.js";
+import { createReadPdfTool, createRenderChartTool } from "../tools/script/file-tools.js";
 import type { Logger } from "../lib/logger.js";
 import type { ThreadStore } from "../memory/thread-store.js";
 import type { ReferenceResolver, ReportResolverScope } from "../report-model/reference-resolver.js";
@@ -52,15 +48,8 @@ import type { ReportSessionStateGateway } from "../tools/report-authoring/author
 import { createReportAuthoringTools } from "../tools/report-authoring/authoring-tools.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import type { SyncSessionFile } from "../workspace/session-files.js";
-import {
-    createExaminePageTool,
-    createListPinnedArtifactsTool,
-    createPreviewReportTool,
-    createRecordVersionTool,
-    type MakeSessionPagePublisher,
-    type ResolvePageAsset,
-    type ResolvePageUrl,
-} from "../tools/report-session/index.js";
+import { createListPinnedArtifactsTool, createLookAtBlockTool, createPreviewReportTool, createRecordVersionTool } from "../tools/report-session/index.js";
+import type { ResolveReportAsset } from "../report-render/assets.js";
 import { createFileStatTool, createGrepTool, createListFilesTool, createReadFileTool, createWorkspaceSearchTool } from "../tools/workspace/index.js";
 import { createInspectDataProfileTool, createInspectRunTool } from "../tools/research/index.js";
 import { composeSystemPrompt } from "./system-prompt.js";
@@ -79,7 +68,7 @@ export const REPORT_SESSION_AGENT_ID = "report-session" as const;
  */
 const REPORT_SESSION_MAX_ITERATIONS = 200;
 
-/** A session is one long turn that holds page captures, thus its hard cap is higher. */
+/** A session is one long turn that holds pictures, thus its hard cap is higher. */
 const REPORT_SESSION_COMPACTION: CompactionRules = { hardCap: 250_000 };
 
 /**
@@ -106,9 +95,9 @@ export type ReportSessionAgentDeps = {
     readonly embedding: EmbeddingProvider;
     /** Workspace filesystem read seam -- the four read tools. */
     readonly workspaceFs: WorkspaceFilesystem;
-    /** Session-state gateway -- the authoring tools, the listing tool, the preview tool, the eyes tool, and the record tool bind to it. */
+    /** Session-state gateway -- the authoring tools, the listing tool, the preview tool, the look tool, and the record tool bind to it. */
     readonly gateway: ReportSessionStateGateway;
-    /** Workspace-root resolution seam -- the listing tool, the preview tool, and the eyes tool resolve the root per call. */
+    /** Workspace-root resolution seam -- the script tools and the record tool resolve the root per call. */
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
     /** Append-only version store -- the record tool gates the whole document first, then records one version. */
     readonly store: ReportVersionStore;
@@ -116,48 +105,16 @@ export type ReportSessionAgentDeps = {
     readonly derivations: Pick<ReportSessionStateStore, "appendDerivation">;
     /** Thread store -- the record tool reads the anchor of the report thread, and the preview tool names it. */
     readonly threads: Pick<ThreadStore, "getThread" | "setAutoTitle">;
-    /** Headless-Chrome config -- the eyes tool opens the rendered page. */
-    readonly chrome: ChromeConfig;
     /**
-     * Eyes seam -- where a browser comes from for one look. The eyes tool takes one lease for each look,
-     * and it releases the lease after the look. Omitted, the tool falls back to the chrome config, and a
-     * config that names no browser leaves the session with no look at all.
-     */
-    readonly eyes?: AcquireEyes;
-    /**
-     * Reference-resolution factory -- absent until a realization lands; the preview tool and the record tool
-     * degrade as data. The factory binds one analysis, thus a tool makes the resolver over the scope of the call.
+     * Reference-resolution factory -- absent until a realization lands; the preview tool, the look tool, and the
+     * record tool degrade as data. The factory binds one analysis, thus a tool makes the resolver over the scope of the call.
      */
     readonly makeResolver?: (scope: ReportResolverScope) => Promise<ReferenceResolver>;
+    /** The lookup of the picture library and its fonts. Omitted, the installation of the harness gives them. */
+    readonly resolveAsset?: ResolveReportAsset;
     /**
-     * Page-asset lookup -- the preview tool maps the module specifier of a manifest
-     * entry onto a file on disk. Omitted falls back to the module resolution of the
-     * installation of the harness.
-     */
-    readonly resolvePageAsset?: ResolvePageAsset;
-    /**
-     * Session-page publisher factory -- the hosted view of the rendered page. The factory
-     * binds one analysis and the auth of the call, like `makeResolver`, thus the mint runs
-     * under the credential of the caller. Bound, the preview tool builds the publisher over
-     * the scope of the call, mints one grant after the page lands, and attaches the URL
-     * beside the path. Omitted, the result carries the page path alone.
-     */
-    readonly makeSessionPages?: MakeSessionPagePublisher;
-    /** The origin of the host that frames the session page. Omitted, the page sends no selection. */
-    readonly hostOrigin?: ReportHostOrigin;
-    /**
-     * Page-URL formation of the eyes -- the URL that one look opens. A composition whose
-     * browser cannot reach the workspace tree binds a resolver that names a served URL, and
-     * the args carry the auth of the tool call beside the page identity. Omitted, the eyes
-     * tool navigates through a `file://` URL of the page path.
-     */
-    readonly resolvePageUrl?: ResolvePageUrl;
-    /**
-     * The provenance seam -- the acts of the session as typed events, and the frozen document of the
-     * analysis as opaque bytes. The tools that change the draft, preview the page, and
-     * record a version each emit through the session member, thus one bound member carries the whole
-     * session. The preview asks the read member before each render, and the page then carries the
-     * document. An unbound member emits nothing, or gives absence, and every tool acts the same.
+     * The provenance seam -- the acts of the session as typed events. The tools that change the draft, preview
+     * the report, and record a version each emit through the session member. An unbound member emits nothing.
      */
     readonly provenance?: ProvenanceSeam;
     /** The notice of each file that the session writes: the ledger row in the assembled runtime, and the host copy. See `withSessionLedger`. */
@@ -174,8 +131,9 @@ export type ReportSessionAgentDeps = {
 
 /** Make the report agent with every tool bound to its deps. Each turn adds the skills and the MCP servers of the reporter. */
 export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgent {
-    const { model, pool, embedding, workspaceFs, gateway, resolveWorkspaceRoot, store, threads, chrome, eyes, makeResolver, resolvePageAsset, logger } = deps;
-    const { derivations, makeSessionPages, resolvePageUrl, provenance, syncSessionFile } = deps;
+    const { model, pool, embedding, workspaceFs, gateway, resolveWorkspaceRoot, store, threads, makeResolver, logger } = deps;
+    const { derivations, provenance, syncSessionFile } = deps;
+    const { readAccess } = workspaceFs;
     // The seam rides into each tool that lands an act of the session, thus the composition binds it one
     // time and no tool reads a second source.
     const observation = provenance ? { provenance } : {};
@@ -200,30 +158,8 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
             readAccess: workspaceFs.readAccess,
             logger,
         }),
-        // The render-and-preview tool. It resolves the page root per call.
-        createPreviewReportTool({
-            readAccess: workspaceFs.readAccess,
-            gateway,
-            resolveWorkspaceRoot,
-            threads,
-            makeResolver,
-            resolvePageAsset,
-            makeSessionPages,
-            hostOrigin: deps.hostOrigin,
-            // The preview is the one site that carries the document into the page, thus the read member
-            // reaches this tool alone.
-            ...observation,
-            logger,
-        }),
-        // The eyes tool. It opens the rendered page in headless Chrome.
-        createExaminePageTool({
-            gateway,
-            resolveWorkspaceRoot,
-            chrome,
-            eyes,
-            resolvePageUrl,
-            logger,
-        }),
+        createPreviewReportTool({ gateway, readAccess, threads, makeResolver, ...observation, logger }),
+        createLookAtBlockTool({ gateway, readAccess, makeResolver, resolveAsset: deps.resolveAsset, logger }),
         // The record tool. It gates the whole document, records one version, then prunes each
         // derived table that the recorded document does not bind.
         createRecordVersionTool({
@@ -232,6 +168,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
             threads,
             pool,
             resolveWorkspaceRoot,
+            readAccess,
             makeResolver,
             ...observation,
             logger,
@@ -239,10 +176,8 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
     ];
 
     // A derivation of a table of up to the read cap runs in a script, thus it starts no container. The scripts
-    // of a session stay beside its page.
+    // of a session stay in its directory.
     const scriptScratch = createScriptScratch({ resolveWorkspaceRoot, sessionDir: reportSessionDir, provenance, syncSessionFile, logger });
-    // A PDF of the report is a document that a script builds from the content of the session, not a print of the
-    // page. Its images come from the directory of the session alone, thus no unpinned file reaches it.
     const scriptTools = [
         // The edits of the draft. Each binds to the gateway, thus two threads never share one draft, and a script
         // builds a section in one call. A refused edit comes back as data, thus the script reads `applied`.
@@ -255,15 +190,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
         authoring.read_block,
         ...createReportScriptTools({ gateway, workspaceFs, resolveWorkspaceRoot, derivations, provenance, syncSessionFile, logger }),
         createReadPdfTool({ workspaceFs, resolveWorkspaceRoot }),
-        ...createDocumentTools({
-            workspaceFs,
-            resolveWorkspaceRoot,
-            scratch: scriptScratch,
-            imageScope: (session) => {
-                const { threadId } = analysisScopeOf(session.scope);
-                return threadId === undefined ? undefined : reportSessionDir(threadId);
-            },
-        }),
+        createRenderChartTool({ workspaceFs, resolveWorkspaceRoot, scratch: scriptScratch }),
     ];
 
     const forTurn = async (turn: TurnScope): Promise<AgentDefinition> => {

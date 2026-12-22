@@ -10,7 +10,7 @@
  * module runs, thus a module never meets a channel that it would drop in silence.
  *
  * A module is a pure function of the block, the rows, and the context. It reads no clock, no random value, and
- * no locale, and its option holds no function, because the option rides to the page as inline JSON.
+ * no locale, and its option holds no function, because the report view carries the option as JSON.
  */
 
 import type { Result } from "neverthrow";
@@ -123,18 +123,12 @@ export type FigureTree = {
 /**
  * The parts of a preset that a figure hands to the composition machinery: the semantic axis titles, and the
  * per-row classification where the figure splits the rows itself. `colorOnTop` draws the points of a
- * continuous color in the ascending order of the color, inline and on the page, thus the high values draw on
- * top.
- *
- * `keepsRowsInline` keeps the rows of the composition inline whatever their size. A figure that rewrites the
- * items of the composition output states it, because the page builds each item from the cells and never
- * from the rewrite.
+ * continuous color in the ascending order of the color, thus the high values draw on top.
  */
 export type FigureComposeExtras = {
     readonly preset?: PresetAxisTitles;
     readonly classification?: PresetClassification;
     readonly colorOnTop?: boolean;
-    readonly keepsRowsInline?: boolean;
 };
 
 /**
@@ -147,11 +141,7 @@ export type FigureComposeExtras = {
  * - `track` is the resolved second table, where the block binds one.
  * - `trees` holds the resolved tree of each axis that the block binds one for.
  * - `textPx` is the text size of the page. The export scales each `graphic` text from it.
- * - `compose` derives one composition over the bound rows through the shared machinery of `chart.ts`. A dense
- *   figure builds its primary series here, thus the series reads the shared payload of its artifact past the
- *   inline bound. A figure can add series after the result, and each such series keeps its rows inline. A
- *   figure that puts a series before the result keeps the whole chart inline, because the page fills the
- *   leading series from the descriptors of the composition.
+ * - `compose` derives one composition over the bound rows through the shared machinery of `chart.ts`.
  */
 export type FigureContext = {
     readonly blockId: string;

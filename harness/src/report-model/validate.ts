@@ -1,20 +1,13 @@
 /**
- * The mechanical validator of a report document.
- *
- * The schemas already carry the grammar: a strict object rejects a forbidden field, a binding is present
- * by construction, and a metric value slot admits one scalar reference only. Thus a schema parse failure
- * is the grammar rejection, and the validator does not re-implement it. The validator adds the three
- * checks that a schema cannot make: it makes sure that each block id occurs one time only, it resolves
- * each reference against the pinned evidence, and it warns about the prose of each block.
+ * The value tier of a report document: each reference resolves against the pinned evidence, and each column that a
+ * chart names is a column of its table. The finish of a draft runs the schema, the unique ids, and the structural tier
+ * before it.
  */
 
-import { ReportDocumentSchema } from "../contracts/report-blocks.js";
 import type { UnresolvedReference } from "../contracts/report-reference.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
-import { walkBlocks, type AnyBlock, type ChartSlot, type CollectedReference, type ReportWarning } from "./block-walk.js";
+import { walkBlocks, type AnyBlock, type ChartSlot, type CollectedReference } from "./block-walk.js";
 import { columnsHeldByNoRow, type ReferenceResolver, type ReportSnapshot, type ResolvedValue } from "./reference-resolver.js";
-
-export type { ReportWarning } from "./block-walk.js";
 
 /**
  * The cap on how many references resolve at the same time.
@@ -23,12 +16,6 @@ export type { ReportWarning } from "./block-walk.js";
  * unbounded fan-out would open one read for each reference at the same moment.
  */
 export const RESOLUTION_CONCURRENCY = 8;
-
-/** One schema conformance problem, reduced to a path and a message. */
-export type SchemaIssue = {
-    path: string;
-    message: string;
-};
 
 /**
  * One reference that did not resolve, tied to the block that carries it. `slot` names the place of the
@@ -39,21 +26,6 @@ export type ResolutionFailure = {
     slot?: ChartSlot;
     failure: UnresolvedReference;
 };
-
-/**
- * The result of validation. `valid` is false when the schema failed, a block id repeats, or a reference
- * did not resolve. `duplicateIds` names each repeated id one time, in sorted order. The warnings ride
- * along in either case.
- */
-export type ReportValidation =
-    | { valid: true; warnings: ReportWarning[] }
-    | {
-          valid: false;
-          schemaIssues?: SchemaIssue[];
-          duplicateIds?: string[];
-          resolutionFailures?: ResolutionFailure[];
-          warnings: ReportWarning[];
-      };
 
 /** The role of one chart slot whose columns name a table: the binding, the track, or a tree. */
 function tableRole(slot: ChartSlot | undefined): "binding" | "track" | "tree" {
@@ -155,27 +127,4 @@ export async function resolveDocumentReferences(
         resolvedBySlot.set(entry.blockId, slots);
     }
     return { resolvedByBlock, resolvedBySlot, failures };
-}
-
-/** Resolve each reference, collect the schema conformance and the resolution outcomes, and warn on prose. */
-export async function validateReport(document: unknown, snapshot: ReportSnapshot, resolver: ReferenceResolver): Promise<ReportValidation> {
-    const parsed = ReportDocumentSchema.safeParse(document);
-    if (!parsed.success) {
-        const schemaIssues: SchemaIssue[] = parsed.error.issues.map((issue) => ({
-            path: issue.path.map((segment) => String(segment)).join("."),
-            message: issue.message,
-        }));
-        return { valid: false, schemaIssues, warnings: [] };
-    }
-
-    const { repeatedIds, warnings } = walkBlocks(parsed.data.sections);
-    const { failures: resolutionFailures } = await resolveDocumentReferences(parsed.data.sections, snapshot, resolver);
-
-    if (repeatedIds.length > 0 || resolutionFailures.length > 0) {
-        const failure: ReportValidation = { valid: false, warnings };
-        if (repeatedIds.length > 0) failure.duplicateIds = repeatedIds;
-        if (resolutionFailures.length > 0) failure.resolutionFailures = resolutionFailures;
-        return failure;
-    }
-    return { valid: true, warnings };
 }

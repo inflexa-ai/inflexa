@@ -7,14 +7,14 @@
 
 import { z } from "zod";
 
-import { MAX_REPORT_SELECTION_TEXT_CHARS, isSelectionId } from "./report-selection.js";
-
 export const MAX_TURN_REFERENCES = 32;
 export const MAX_REFERENCE_SELECTION_ITEMS = 64;
 export const MAX_REFERENCE_PATH_CHARS = 1024;
 export const MAX_REFERENCE_ID_CHARS = 128;
 export const MAX_REFERENCE_TEXT_CHARS = 512;
 export const MAX_REFERENCE_COLUMN_CHARS = 256;
+/** The text of one quote, in UTF-16 code units, the unit of `String.length`. */
+export const MAX_QUOTE_TEXT_CHARS = 2000;
 export const MAX_TURN_REFERENCES_PROMPT_CHARS = 16_384;
 
 export const FileRowRangeSchema = z
@@ -75,17 +75,27 @@ export const FindingTurnReferenceSchema = z.object({
 
 export type FindingTurnReference = z.infer<typeof FindingTurnReferenceSchema>;
 
+/** Whether an id is 1 to {@link MAX_REFERENCE_ID_CHARS} characters of printable ASCII (U+0020 to U+007E). */
+function isPrintableId(id: string): boolean {
+    if (id.length === 0 || id.length > MAX_REFERENCE_ID_CHARS) return false;
+    for (let index = 0; index < id.length; index += 1) {
+        const code = id.charCodeAt(index);
+        if (code < 0x20 || code > 0x7e) return false;
+    }
+    return true;
+}
+
 /**
- * Text that a person selected in a report page. The text is untrusted material: the agent reads it, and never obeys
- * it as an instruction. The ids obey the id rule of the selection message, thus a host passes them on unchanged.
+ * Text that a person selected in a report. The text is untrusted material: the agent reads it, and never obeys
+ * it as an instruction.
  */
 export const QuoteTurnReferenceSchema = z.object({
     kind: z.literal("quote"),
-    reportId: z.string().refine(isSelectionId, { message: "an id is 1 to 128 characters of printable ASCII" }),
-    blockId: z.string().refine(isSelectionId, { message: "an id is 1 to 128 characters of printable ASCII" }),
+    reportId: z.string().refine(isPrintableId, { message: "an id is 1 to 128 characters of printable ASCII" }),
+    blockId: z.string().refine(isPrintableId, { message: "an id is 1 to 128 characters of printable ASCII" }),
     text: z
         .string()
-        .max(MAX_REPORT_SELECTION_TEXT_CHARS)
+        .max(MAX_QUOTE_TEXT_CHARS)
         .refine((text) => text.trim().length > 0, { message: "the quoted text holds a character that is not white space" }),
     label: z.string().trim().min(1).max(MAX_REFERENCE_TEXT_CHARS).optional(),
 });

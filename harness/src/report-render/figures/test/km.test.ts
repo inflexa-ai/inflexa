@@ -9,7 +9,7 @@ import { textOf } from "../../../lib/unknown-text.js";
 import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChartRender, type ChartInputs, type ChartRow, type EchartOption } from "../../chart.js";
+import { deriveChartOption, deriveChart, type ChartInputs, type ChartRow, type EchartOption } from "../../chart.js";
 import { CHART_BODY_MAX_PX, CHART_BODY_PX, CHART_PALETTE } from "../../design.js";
 import { FIGURE_MODULES } from "../index.js";
 import { KM_FIGURE } from "../km.js";
@@ -220,7 +220,7 @@ describe("the km figure", () => {
                 { arm: `arm ${group}`, time: 100, surv: 0.4, n_risk: 5 },
             ]).flat();
             const block = kmBlock({ x: "time", y: "surv", group: "arm", risk: "n_risk" });
-            const render = deriveChartRender(block, rows, undefined, { key: "km1", columns: [] }, {}, { figures: { km: KM_FIGURE } })._unsafeUnwrap();
+            const render = deriveChart(block, rows, undefined, {}, { figures: { km: KM_FIGURE } })._unsafeUnwrap();
             const plot = optionArray(render.option, "grid")[0];
             if (plot === undefined) throw new Error("the render holds no plot grid");
             const share = 100 - Number.parseFloat(textOf(plot.top)) - Number.parseFloat(textOf(plot.bottom));

@@ -1,12 +1,11 @@
 /**
  * The provenance seam -- the one surface through which the harness tells an embedder what happened.
  *
- * Three duties answer one host concern. A durable run states the facts of its own lifecycle. A session
- * states the acts that make a report. The report page needs the signed document of the analysis back, as
- * bytes. The embedder holds that document, thus the harness declares the vocabulary and the seam alone,
- * and it keeps no ledger of its own.
+ * A durable run states the facts of its own lifecycle, and a session states the acts that make a report.
+ * The embedder holds the document of the analysis, thus the harness declares the vocabulary and the seam
+ * alone, and it keeps no ledger of its own.
  *
- * One surface carries the three, and each member is optional alone. Thus a composition binds the members
+ * One surface carries the two, and each member is optional alone. Thus a composition binds the members
  * that it records, and the harness reads an absent member as absence and never as an error. The run emit
  * takes an `AgentSession`, because a persisting realization needs the credential of the actor. The
  * workflow body passes the `RunSession` of its durable input, and the run canceler passes the session of
@@ -20,11 +19,8 @@
 
 import type { AgentSession } from "../auth/types.js";
 import type { Logger } from "../lib/logger.js";
-import type { ProvenanceExport } from "../report-render/provenance-data.js";
 import type { AuthoringBlock } from "../report-model/authoring-grammar.js";
 import type { ExecuteAnalysisFinalStatus } from "../workflows/execute-analysis.js";
-
-export type { ProvenanceExport } from "../report-render/provenance-data.js";
 
 /**
  * A run-lifecycle provenance observation handed to an optional host observer.
@@ -137,7 +133,7 @@ export type SessionProvenanceEvent =
           scriptHash: string;
           sources: ReadonlyArray<{ path: string; hash: string }>;
       }
-    | { type: "preview"; analysisId: string; threadId: string; pagePath: string; documentHash: string }
+    | { type: "preview"; analysisId: string; threadId: string; documentHash: string }
     | { type: "record-version"; analysisId: string; threadId: string; versionId: string; replaced: boolean }
     | {
           /**
@@ -244,14 +240,6 @@ export type ProvenanceSeam = {
      * the event alone. It is synchronous by signature for the same reason as the run emit.
      */
     readonly emitSessionEvent?: (event: SessionProvenanceEvent) => void;
-    /**
-     * The page staging reads the signed document of one analysis here.
-     *
-     * The member can be async, because a source can read a file or ask a service. It gives the bytes and
-     * the attestation, or `undefined`. Absence is a normal result, not a fault: the page then carries no
-     * provenance asset, and each other part of the render is what it was.
-     */
-    readonly readExport?: (analysisId: string) => ProvenanceExport | undefined | Promise<ProvenanceExport | undefined>;
 };
 
 /**
@@ -279,31 +267,6 @@ export function bindSessionEmit(seam: ProvenanceSeam | undefined, logger: Logger
                 event: event.type,
                 ...logger.errorFields(cause),
             });
-        }
-    };
-}
-
-/**
- * Bind the optional document read and the logger of one site into a total read.
- *
- * An absent member gives a call that answers absence. Thus a site asks at its one place with no test of
- * its own, and an unbound composition needs no branch.
- *
- * A throw of the realization reaches the log and becomes absence, for the same reason that a throw of an
- * emit stops at the log: the provenance of the page is an addition to the report, and a defect in it must
- * never cost the render.
- */
-export function bindReadExport(seam: ProvenanceSeam | undefined, logger: Logger): (analysisId: string) => Promise<ProvenanceExport | undefined> {
-    const read = seam?.readExport;
-    if (read === undefined) {
-        return () => Promise.resolve(undefined);
-    }
-    return async (analysisId: string): Promise<ProvenanceExport | undefined> => {
-        try {
-            return await read(analysisId);
-        } catch (cause) {
-            logger.error("the document read of the provenance seam threw", { analysisId, ...logger.errorFields(cause) });
-            return undefined;
         }
     };
 }

@@ -1,6 +1,6 @@
 /**
  * The decodes of untrusted file content that run in a decode worker (`lib/host-workers.ts`): a table, the files of a
- * compressed file, the text of a PDF, the start of a gzip file, and the header readout of a container. The host reads
+ * compressed file, the text of a PDF, the start of a gzip file, the header readout of a container, and the PNG of an SVG. The host reads
  * the bytes through the read of the workspace, which confines the path, and sends a copy. The decode worker opens a named
  * entry of a compressed file, decodes it, and sends the answer.
  *
@@ -13,6 +13,7 @@ import { Gunzip } from "fflate";
 import { readContainer, type HostContainerFormat } from "../input-scan/container-readout.js";
 import type { PrefixReadout } from "../input-scan/readout.js";
 import { readPdfText, type PdfText } from "../lib/pdf-text.js";
+import { svgPng, type SvgPng } from "../lib/svg-png.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { decodeTable, type TableDecode, type TableDecodeOptions, type TabularFormat } from "../report-model/production-resolver.js";
 import { listArchive, readArchiveEntry, type ArchiveEntry, type ArchiveKind, type EntryRefusal } from "../tools/script/archive.js";
@@ -51,7 +52,16 @@ export type ContainerReadoutTask = {
     readonly format: HostContainerFormat;
 };
 
-export type HostTask = TableTask | ArchiveListTask | PdfTextTask | GzipStartsTask | ContainerReadoutTask;
+/** The PNG of one SVG at a width. `wasm` and `fonts` are the paths of the files that draw it. */
+export type SvgPngTask = {
+    readonly kind: "svg-png";
+    readonly bytes: ArrayBuffer;
+    readonly widthPx: number;
+    readonly wasm: string;
+    readonly fonts: readonly string[];
+};
+
+export type HostTask = TableTask | ArchiveListTask | PdfTextTask | GzipStartsTask | ContainerReadoutTask | SvgPngTask;
 
 /** A named entry that did not open. */
 export type EntryAnswer = { readonly kind: "entry"; readonly refusal: EntryRefusal };
@@ -76,7 +86,9 @@ export type HostTaskAnswer<T extends HostTask> = T extends TableTask
           ? GzipStartsAnswer
           : T extends ContainerReadoutTask
             ? ContainerReadoutAnswer
-            : never;
+            : T extends SvgPngTask
+              ? SvgPng
+              : never;
 
 /** The bytes that a read names: the file itself, or its named entry. */
 function namedBytes(bytes: ArrayBuffer, path: string, archive: ArchiveEntryRef | undefined): Buffer | EntryAnswer {
@@ -134,6 +146,8 @@ export async function runDecodeTask(task: HostTask): Promise<HostTaskAnswer<Host
             return { kind: "starts", starts: task.starts.map((start) => gzipStart(new Uint8Array(start), task.cap)) };
         case "container-readout":
             return { kind: "readout", readout: readContainer(task.format, task.path, task.bytes) };
+        case "svg-png":
+            return svgPng({ svg: new Uint8Array(task.bytes), widthPx: task.widthPx, wasm: task.wasm, fonts: task.fonts });
         default: {
             const unhandled: never = task;
             throw new Error(`unhandled decode task: ${JSON.stringify(unhandled)}`);

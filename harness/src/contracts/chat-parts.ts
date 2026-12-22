@@ -553,14 +553,13 @@ export type ChildSessionStartedPart = {
 // ── Report Rendered (report session preview) ───────────────────────
 
 /**
- * The record that a report-session preview rendered the page. It rides the
+ * The record that a report-session preview rendered the draft. It rides the
  * chat stream live, and it persists into the turn at the position of the
  * render.
  *
- * The part is a placement record and a freshness signal only. The version
- * store and the session-page mint stay the authority for what is viewable:
- * the part carries no path, no format, and no URL. A consumer that wants the
- * page reads those surfaces.
+ * The part is a placement record and a freshness signal only. A
+ * consumer that wants the report reads the draft view from its host
+ * (`CoreRuntime.reports.draftView`).
  */
 export type ReportRenderedPart = {
     type: "data-report-rendered";

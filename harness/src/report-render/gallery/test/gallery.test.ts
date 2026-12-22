@@ -21,22 +21,21 @@ import { z } from "zod";
 import { ChartBlockSchema, type Block, type ChartBlock } from "../../../contracts/report-blocks.js";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
 import { parseJsonAs } from "../../../lib/parse-json.js";
-import { createFixtureResolver } from "../../../report-model/fixture-resolver.js";
 import { parseDelimited } from "../../../report-model/production-resolver.js";
 import { walkBlocks } from "../../../report-model/block-walk.js";
-import { validateReport } from "../../../report-model/validate.js";
-import { deriveChartOption, deriveChartRender, type ChartRow, type EchartOption } from "../../chart.js";
-import { CHART_INLINE_OPTION_BOUND } from "../../design.js";
+import { finishDraft } from "../../../report-model/draft-finish.js";
+import { buildReportView } from "../../build-view.js";
+import { loadChartRuntime, renderChartSvg } from "../../chart-export.js";
+import { chartPageSize } from "../../design.js";
+import { readFixtureFigure } from "../../fixture.js";
+import { deriveChartOption, type ChartRow, type EchartOption } from "../../chart.js";
 import { categoricalPalette, statisticText } from "../../figures/common.js";
 import { FIGURE_MODULES, isFigurePresetType } from "../../figures/index.js";
 import { GENE_NAMES, LD_BINS, LD_MISSING_COLOR, LD_MISSING_NAME, LEAD_VARIANT_COLOR, LEAD_VARIANT_NAME, RECOMBINATION_NAME } from "../../figures/locuszoom.js";
 import { SANKEY_LINK_OPACITY } from "../../figures/sankey.js";
-import { CHART_SERIES_BUILDER } from "../../page.js";
-import { renderReportPage } from "../../render.js";
 import type { RenderTrees } from "../../types.js";
 import { GALLERY_DATA_HINT, GALLERY_DIR, GALLERY_DOCUMENT, hasGalleryData, loadGallery, type GalleryLoad } from "../gallery.js";
 import {
-    chartSourceOf,
     optionArray,
     optionAt,
     optionList,
@@ -47,7 +46,6 @@ import {
     optionPair,
     optionsOf,
     optionStrings,
-    pageCall,
     seriesOf,
 } from "../../test/options.js";
 
@@ -335,8 +333,8 @@ describe.skipIf(NO_DATA)(`the gallery data${NEEDS_DATA}`, () => {
 });
 
 describe.skipIf(NO_DATA)(`the gallery document on the data${NEEDS_DATA}`, () => {
-    it("validates, resolves each reference, and carries no prose warning", async () => {
-        expect(await validateReport(GALLERY_DOCUMENT, gallery.snapshot, createFixtureResolver())).toEqual({ valid: true, warnings: [] });
+    it("finishes with no gap and no prose warning", () => {
+        expect(finishDraft(GALLERY_DOCUMENT, gallery.snapshot)).toMatchObject({ valid: true, warnings: [] });
     });
 
     it("fails the load when a table no longer matches its pin, and names the block and the slot", async () => {
@@ -390,51 +388,16 @@ describe("the gallery document", () => {
 });
 
 describe.skipIf(NO_DATA)(`the gallery render${NEEDS_DATA}`, () => {
-    it("renders each chart with no problem, and two renders give the same bytes", async () => {
-        const first = await renderReportPage(GALLERY_DOCUMENT, gallery.values);
-        expect(first.isOk() ? [] : first.error).toEqual([]);
-        const second = (await renderReportPage(GALLERY_DOCUMENT, gallery.values))._unsafeUnwrap();
-        const page = first._unsafeUnwrap();
-        expect(second.html).toBe(page.html);
-        expect(second.dataAssets).toEqual(page.dataAssets);
-        for (const chart of CHARTS) expect(page.html).toContain(`data-echarts-id="${chart.id}"`);
-    });
-});
-
-describe.skipIf(NO_DATA)(`the page build of each dense chart${NEEDS_DATA}`, () => {
-    const seriesDataOnThePage = pageCall(CHART_SERIES_BUILDER, "reportSeriesData");
-
-    /** The largest count of copies of a table that the dense form of a small chart reads. */
-    const COPY_LIMIT = 400;
-
-    it("builds on the page the series of the inline option, where a chart reads the payload", () => {
-        const built: string[] = [];
-        for (const block of CHARTS) {
-            const value = valueOf(block.id);
-            const columns = value.columns ?? Object.keys(value.rows[0] ?? {});
-            const inputs = { statistics: value.statistics, track: value.track, trees: value.trees };
-            const target = { key: block.id, columns };
-            const first = deriveChartRender(block, value.rows, value.columns, target, inputs)._unsafeUnwrap();
-            // A small table repeats its rows until the inline option passes the bound, thus each figure meets
-            // the payload path. A figure that refuses a repeated row has no dense form.
-            const size = JSON.stringify(first.inline).length;
-            const copies = size > CHART_INLINE_OPTION_BOUND ? 1 : Math.min(COPY_LIMIT, Math.ceil((2 * CHART_INLINE_OPTION_BOUND) / Math.max(size, 1)));
-            const rows = Array.from({ length: copies }, () => value.rows).flat();
-            const render = deriveChartRender(block, rows, value.columns, target, inputs);
-            if (render.isErr() || !render.value.readsPayload) continue;
-            built.push(block.id);
-            const source = chartSourceOf(render.value.option);
-            const inline = seriesOf(render.value.inline);
-            for (const [index, entry] of source.series.entries()) {
-                const page = seriesDataOnThePage({ columns, rows }, entry, source.rule);
-                expect({ chart: block.id, series: index, data: JSON.stringify(page) }).toEqual({
-                    chart: block.id,
-                    series: index,
-                    data: JSON.stringify(inline[index]?.data),
-                });
-            }
+    it("builds a view and draws each chart, and two builds give the same JSON", async () => {
+        const input = { document: GALLERY_DOCUMENT, values: gallery.values, readFigure: readFixtureFigure };
+        const view = (await buildReportView(input))._unsafeUnwrap();
+        expect(JSON.stringify((await buildReportView(input))._unsafeUnwrap())).toBe(JSON.stringify(view));
+        for (const chart of CHARTS) {
+            const value = view.values[chart.id];
+            if (value?.type !== "chart") throw new Error(`the view holds no chart ${chart.id}`);
+            const drawn = renderChartSvg(await loadChartRuntime(), value.option, chartPageSize(value.heightPx, value.widthPx));
+            expect({ id: chart.id, drawn: drawn.isOk() }).toEqual({ id: chart.id, drawn: true });
         }
-        expect(built).toContain("bulk-volcano");
     });
 });
 

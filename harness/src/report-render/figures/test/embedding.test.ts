@@ -5,22 +5,10 @@
 import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChartRender, type ChartRow, type EchartOption } from "../../chart.js";
-import { CHART_INLINE_OPTION_BOUND, CHART_WIDE_PALETTE, SEQUENTIAL_RAMP } from "../../design.js";
-import { CHART_SERIES_BUILDER } from "../../page.js";
+import { deriveChartOption, deriveChart, type ChartRow, type EchartOption } from "../../chart.js";
+import { CHART_WIDE_PALETTE, SEQUENTIAL_RAMP } from "../../design.js";
 import { EMBEDDING_GROUND, EMBEDDING_LARGE_CELLS, EMBEDDING_OPACITY, embeddingPointPx } from "../embedding.js";
-import {
-    chartSourceOf,
-    optionArray,
-    optionAt,
-    optionList,
-    optionNumber,
-    optionNumberRows,
-    optionOf,
-    optionsOf,
-    pageCall,
-    seriesOf,
-} from "../../test/options.js";
+import { optionArray, optionAt, optionList, optionNumber, optionNumberRows, optionOf, optionsOf, seriesOf } from "../../test/options.js";
 
 type Encoding = NonNullable<ChartBlock["encoding"]>;
 
@@ -142,7 +130,7 @@ describe("the continuous color of an embedding", () => {
             ...block({ x: "UMAP_1", y: "UMAP_2", color: "LYZ" }),
             binding: { kind: "artifact-table", path: "cells.csv", hash: HASH, columnLabels: { LYZ: title } },
         };
-        const render = deriveChartRender(labeled, PBMC, undefined, { key: "e1", columns: [] })._unsafeUnwrap();
+        const render = deriveChart(labeled, PBMC, undefined)._unsafeUnwrap();
         const scaleLeft = firstOf(optionsOf(render.option.visualMap), "visual map").left;
         const media = optionArray(render.option, "media");
         // The body takes the width of the chosen rule, and the title of the scale ends inside it.
@@ -174,25 +162,6 @@ describe("the continuous color of an embedding", () => {
     it("draws the high values on top", () => {
         const colors = optionNumberRows(firstSeries(option).data).map((item) => optionNumber(item[2]));
         expect(colors).toEqual([0, 0, 0.6931472, 1.0986123, 1.3862944, 3.218876, 4.1]);
-    });
-
-    it("keeps the draw order on the page, where a dense embedding reads the payload", () => {
-        const columns = ["UMAP_1", "UMAP_2", "ISG15"];
-        const rows: ChartRow[] = Array.from({ length: 9000 }, (_row, index) => ({
-            UMAP_1: (index % 300) / 10,
-            UMAP_2: Math.floor(index / 300) / 10,
-            ISG15: (index * 7919) % 13 === 0 ? 0 : ((index * 7919) % 97) / 10,
-        }));
-        const dense = block({ x: "UMAP_1", y: "UMAP_2", color: "ISG15" });
-        const render = deriveChartRender(dense, rows, columns, { key: "k1", columns })._unsafeUnwrap();
-        expect(JSON.stringify(render.inline).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(true);
-        const source = chartSourceOf(render.option);
-        const payload = firstOf(source.series, "payload series");
-        expect(payload.rise).toBe(true);
-        const build = pageCall(CHART_SERIES_BUILDER, "reportSeriesData");
-        const page = build({ columns, rows }, payload, undefined);
-        expect(JSON.stringify(page)).toBe(JSON.stringify(firstSeries(render.inline).data));
     });
 });
 

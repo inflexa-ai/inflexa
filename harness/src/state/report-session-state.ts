@@ -16,6 +16,11 @@
  * snapshot and no document yet, because the pin writes the snapshot first and the
  * document lands later. A null column reads as a null value.
  *
+ * `seen_charts` maps a block id to the hash of the chart value that the last look
+ * showed. `rendered_view` holds the view of the last finished draft, thus a person
+ * reads that report while the agent edits the draft. A view can be 32 MiB and each
+ * tool call reads the state, thus only `readDraft` selects the view.
+ *
  * A read parses the stored document with the draft schema, and the stored snapshot
  * with `parseSnapshot`. The document is the draft document, because an in-progress
  * document can be incomplete. A column that fails a parse reads as a typed error, and
@@ -42,11 +47,14 @@ import { type Result, type ResultAsync, err, ok, okAsync } from "neverthrow";
 import type { Querier } from "../state/db.js";
 import { z } from "zod";
 
+import type { ReportView } from "../contracts/report-view.js";
 import { type Connectable, type DbError, tryMutation, tryQuery, withTransaction } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
+import { nullProtoRecord } from "../lib/null-proto.js";
 import type { DomainError } from "../lib/result.js";
 import { DraftDocumentSchema, type DraftDocument } from "../report-model/draft.js";
 import type { ReportSnapshot } from "../report-model/reference-resolver.js";
+import { parseReportView, serializeReportView } from "./report-versions.js";
 import { parseSnapshot, reduceIssues, type SchemaIssue } from "./snapshot-parse.js";
 
 /** One source of a derivation: the pinned path that the script read, and the hash of that path. */
@@ -111,8 +119,8 @@ export type ReportSessionState = {
      * its presence as `rendered`, thus no write sets it back to `null`.
      */
     readonly renderedDocumentHash: string | null;
-    /** The hash that the last eyes capture saw, or `null` before the first look. */
-    readonly seenDocumentHash: string | null;
+    /** The hash of the chart value that the last look at each block showed, keyed by the block id. */
+    readonly seenCharts: Readonly<Record<string, string>>;
     readonly createdAt: Date;
 };
 
@@ -164,12 +172,18 @@ export type PersistOutcome = "persisted" | "conflict" | "absent" | "replayed";
  */
 export type StampOutcome = "stamped" | "absent";
 
-/**
- * The outcome of the seen stamp. `stamped` copied a rendered hash onto the seen hash. `no-rendered`
- * means that the row holds no rendered hash, thus no preview stamped one and the copy found none.
- * `absent` means that no row holds the thread.
- */
-export type SeenStampOutcome = "stamped" | "no-rendered" | "absent";
+export type SaveRenderedViewOutcome = "stamped" | "conflict" | "absent";
+
+/** The view of one finished draft, and the hash of that draft. */
+export type RenderedView = {
+    readonly hash: string;
+    readonly view: ReportView;
+};
+
+export type ReportDraft = {
+    readonly state: ReportSessionState;
+    readonly rendered: RenderedView | null;
+};
 
 /**
  * A stored row that a read cannot parse with the current schemas. It names the
@@ -179,7 +193,7 @@ export type SessionStateReadError = {
     readonly type: "corrupt_session_state";
     readonly op: string;
     readonly threadId: string;
-    readonly part: "document" | "snapshot" | "derivations";
+    readonly part: "document" | "snapshot" | "derivations" | "seenCharts" | "view";
     readonly issues: readonly SchemaIssue[];
 };
 
@@ -211,17 +225,20 @@ export type ReportSessionStateStore = {
     /** The stored result of one authoring call of a thread, or `null` when that call landed no document. */
     readCallResult(threadId: string, callKey: string): ResultAsync<{ readonly result: unknown } | null, DbError>;
     /**
-     * Stamp the rendered-document hash on the row. The preview calls it when the page lands, thus the row
-     * holds the hash of the draft that the page shows. `absent` means that no row holds the thread.
+     * Save the view and hash together while the row still holds the expected document.
+     * `conflict` means the document differs. `absent` means that no row holds the thread.
      */
-    stampRendered(threadId: string, hash: string): ResultAsync<StampOutcome, DbError>;
+    saveRenderedView(threadId: string, rendered: RenderedView, expected: DraftDocument | null): ResultAsync<SaveRenderedViewOutcome, DbError>;
     /**
-     * Copy the rendered hash onto the seen hash. The eyes call it after a capture, thus the seen hash holds
-     * the hash of the draft that the picture shows, and never the current one. The operation reports whether
-     * a rendered hash existed to copy. `no-rendered` means that the row holds none, thus no preview stamped
-     * one. `absent` means that no row holds the thread.
+     * Read the state and last saved view together for a live thread in the analysis.
+     * A later change of the document keeps the saved view.
      */
-    stampSeen(threadId: string): ResultAsync<SeenStampOutcome, DbError>;
+    readDraft(threadId: string, analysisId: string): ResultAsync<ReportDraft | null, DbError | SessionStateReadError>;
+    /**
+     * Stamp the hash of the chart value that a look showed, for one block. The stamp keeps the entry of each
+     * other block. `absent` means that no row holds the thread.
+     */
+    stampSeenChart(threadId: string, blockId: string, hash: string): ResultAsync<StampOutcome, DbError>;
     /**
      * Append one derivation record to the list of a thread. The output path is unique across the list,
      * thus a repeated path refuses with `duplicate` and the stored list stays as it is. `absent` means
@@ -236,7 +253,7 @@ export type ReportSessionStateStoreDeps = {
 };
 
 /** The full row projection every read shares. */
-const STATE_COLUMNS = "thread_id, analysis_id, document, snapshot, derivations, rendered_document_hash, seen_document_hash, created_at";
+const STATE_COLUMNS = "thread_id, analysis_id, document, snapshot, derivations, rendered_document_hash, seen_charts, created_at";
 
 type SessionStateRow = {
     readonly thread_id: string;
@@ -245,7 +262,7 @@ type SessionStateRow = {
     readonly snapshot: unknown;
     readonly derivations: unknown;
     readonly rendered_document_hash: string | null;
-    readonly seen_document_hash: string | null;
+    readonly seen_charts: unknown;
     readonly created_at: Date;
 };
 
@@ -258,6 +275,19 @@ const INSERT_SQL = `INSERT INTO cortex_report_session_state
     (thread_id, analysis_id, snapshot)
   VALUES ($1, $2, $3::jsonb)
   ON CONFLICT (thread_id) DO NOTHING`;
+
+/**
+ * The stored map of the seen charts, or `null` when an entry is no string. The walk reads the own keys, because a
+ * zod record drops a `__proto__` key and a block can have that id. A null column is an empty map.
+ */
+function parseSeenCharts(stored: unknown): Readonly<Record<string, string>> | null {
+    const seen = nullProtoRecord<string>();
+    for (const [blockId, hash] of Object.entries(stored ?? {})) {
+        if (typeof hash !== "string") return null;
+        seen[blockId] = hash;
+    }
+    return seen;
+}
 
 function rowToState(row: SessionStateRow): Result<ReportSessionState, SessionStateReadError> {
     let document: DraftDocument | null = null;
@@ -304,6 +334,16 @@ function rowToState(row: SessionStateRow): Result<ReportSessionState, SessionSta
         }
         derivations = parsed.data;
     }
+    const seenCharts = parseSeenCharts(row.seen_charts);
+    if (seenCharts === null) {
+        return err({
+            type: "corrupt_session_state",
+            op: "report-session-state.read",
+            threadId: row.thread_id,
+            part: "seenCharts",
+            issues: [{ path: "", message: "a seen chart holds no hash" }],
+        });
+    }
     return ok({
         threadId: row.thread_id,
         analysisId: row.analysis_id,
@@ -311,7 +351,7 @@ function rowToState(row: SessionStateRow): Result<ReportSessionState, SessionSta
         snapshot,
         derivations,
         renderedDocumentHash: row.rendered_document_hash,
-        seenDocumentHash: row.seen_document_hash,
+        seenCharts,
         createdAt: row.created_at,
     });
 }
@@ -428,29 +468,64 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
         });
     }
 
-    function stampRendered(threadId: string, hash: string): ResultAsync<StampOutcome, DbError> {
-        return tryMutation("report-session-state.stampRendered", async () => {
-            const { rowCount } = await pool.query({
-                text: "UPDATE cortex_report_session_state SET rendered_document_hash = $2 WHERE thread_id = $1",
-                values: [threadId, hash],
+    function saveRenderedView(threadId: string, rendered: RenderedView, expected: DraftDocument | null): ResultAsync<SaveRenderedViewOutcome, DbError> {
+        return tryMutation("report-session-state.saveRenderedView", async () => {
+            const { rows } = await pool.query<{ existed: number; updated: number }>({
+                text: `WITH target AS (
+    SELECT 1 FROM cortex_report_session_state WHERE thread_id = $1
+  ), updated AS (
+    UPDATE cortex_report_session_state
+       SET rendered_document_hash = $2, rendered_view = $3::json
+     WHERE thread_id = $1 AND document IS NOT DISTINCT FROM $4::jsonb
+    RETURNING 1
+  )
+  SELECT (SELECT COUNT(*) FROM target)::int AS existed, (SELECT COUNT(*) FROM updated)::int AS updated`,
+                values: [threadId, rendered.hash, serializeReportView(rendered.view), expected === null ? null : JSON.stringify(expected)],
             });
-            return (rowCount ?? 0) > 0 ? "stamped" : "absent";
+            const row = rows[0];
+            if (row === undefined || row.existed === 0) return "absent";
+            return row.updated > 0 ? "stamped" : "conflict";
         });
     }
 
-    function stampSeen(threadId: string): ResultAsync<SeenStampOutcome, DbError> {
-        return tryMutation("report-session-state.stampSeen", async () => {
-            // The seen hash takes the rendered hash of the same row. A copy inside the statement keeps the
-            // two markers on one row, thus the eyes copy the rendered hash and never the current one. The
-            // `RETURNING` clause reads the copied rendered hash back, thus the caller tells a real stamp from
-            // a row that holds no rendered hash to copy.
-            const { rows } = await pool.query<{ copied: string | null }>({
-                text: "UPDATE cortex_report_session_state SET seen_document_hash = rendered_document_hash WHERE thread_id = $1 RETURNING rendered_document_hash AS copied",
-                values: [threadId],
-            });
+    function readDraft(threadId: string, analysisId: string): ResultAsync<ReportDraft | null, DbError | SessionStateReadError> {
+        return tryQuery("report-session-state.readDraft", () =>
+            pool.query<SessionStateRow & { readonly rendered_view: unknown }>({
+                text: `SELECT ${STATE_COLUMNS}, rendered_view
+                         FROM cortex_report_session_state
+                        WHERE thread_id = $1 AND analysis_id = $2
+                          AND EXISTS (
+                              SELECT 1
+                                FROM cortex_analysis_threads
+                               WHERE thread_id = $1 AND analysis_id = $2
+                                 AND thread_type = 'report' AND deleted_at IS NULL
+                          )`,
+                values: [threadId, analysisId],
+            }),
+        ).andThen(({ rows }): Result<ReportDraft | null, SessionStateReadError> => {
             const row = rows[0];
-            if (row === undefined) return "absent";
-            return row.copied === null ? "no-rendered" : "stamped";
+            if (row === undefined) return ok(null);
+            return rowToState(row).andThen((state): Result<ReportDraft, SessionStateReadError> => {
+                const hash = state.renderedDocumentHash;
+                if (hash === null || row.rendered_view === null) return ok({ state, rendered: null });
+                return parseReportView(row.rendered_view)
+                    .map((view) => ({ state, rendered: { hash, view } }))
+                    .mapErr((issues) => ({ type: "corrupt_session_state", op: "report-session-state.readDraft", threadId, part: "view", issues }));
+            });
+        });
+    }
+
+    function stampSeenChart(threadId: string, blockId: string, hash: string): ResultAsync<StampOutcome, DbError> {
+        return tryMutation("report-session-state.stampSeenChart", async () => {
+            // The merge reads the map of the row that the statement locks, thus a look that waited for a
+            // concurrent one keeps the entry of that look.
+            const { rowCount } = await pool.query({
+                text: `UPDATE cortex_report_session_state
+   SET seen_charts = COALESCE(seen_charts, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
+ WHERE thread_id = $1`,
+                values: [threadId, blockId, hash],
+            });
+            return (rowCount ?? 0) > 0 ? "stamped" : "absent";
         });
     }
 
@@ -489,5 +564,14 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
         });
     }
 
-    return { readState, writeSnapshot, persistDocument, readCallResult, stampRendered, stampSeen, appendDerivation };
+    return {
+        readState,
+        writeSnapshot,
+        persistDocument,
+        readCallResult,
+        saveRenderedView,
+        readDraft,
+        stampSeenChart,
+        appendDerivation,
+    };
 }

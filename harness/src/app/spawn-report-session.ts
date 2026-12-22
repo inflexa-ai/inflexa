@@ -22,14 +22,6 @@
  * deployment gets the same behavior with no host code. A second spawn with the
  * id of a child gives that child, and it writes nothing.
  *
- * The spawn also gates on the eyes of the composition. A report session records
- * a version only after a look at the rendered page, and only a browser can look.
- * Three routes give a look: the eyes seam, the capture seam, and a chrome config
- * that names a browser. A composition with none of the three can author a draft
- * that no gate ever accepts. The spawn refuses that session before it writes a
- * row, because a dead-end thread is worse than a refusal that names the absent
- * capability.
- *
  * The spawn seeds the context of the child at the anchor. It writes one message
  * that holds the brief and a copy of the working-memory render. The transcript
  * is append-only, thus the copy stays frozen at the anchor by construction, and
@@ -66,11 +58,8 @@ import { ResultAsync, errAsync, okAsync } from "neverthrow";
 import { formatReportBriefSeed, type ReportBrief } from "../contracts/report-brief.js";
 import type { Querier } from "../state/db.js";
 import { type Connectable, type DbError } from "../lib/db-result.js";
-import { hasBrowserUrl, type ChromeConfig } from "../lib/chrome.js";
 import { createNoopLogger } from "../lib/console-logger.js";
-import type { AcquireEyes } from "../lib/eyes.js";
 import type { Logger } from "../lib/logger.js";
-import type { CapturePage } from "../lib/page-capture.js";
 import type { DomainError } from "../lib/result.js";
 import { conversationRecordTurn, createThreadHistory } from "../memory/thread-history.js";
 import { createThreadStore, type Thread, type ThreadInputError, type ThreadPage, type ThreadType } from "../memory/thread-store.js";
@@ -89,18 +78,9 @@ import type { EnsureSessionStateResult } from "./report-session-runtime.js";
  * The set is closed. `parent_not_found` covers an absent parent and an archived
  * one alike, because `getThread` filters the tombstone and a spawn into hidden
  * state is not permitted. `parent_not_a_conversation` keeps the tree flat: a
- * report session cannot spawn another. `no_browser` refuses every spawn under
- * a composition that gives no route to a look: no eyes seam, no capture seam,
- * and no configured browser endpoint. It carries the line that explains the
- * absent capability.
+ * report session cannot spawn another.
  */
 export type SpawnRefusal =
-    | {
-          readonly type: "no_browser";
-          readonly op: string;
-          readonly parentThreadId: string;
-          readonly detail: string;
-      }
     | {
           readonly type: "parent_not_found";
           readonly op: string;
@@ -155,34 +135,9 @@ export type ReportSessionDelta = {
     readonly userTurnsSinceAnchor: number | null;
 };
 
-/**
- * The construction inputs of the report-session operations.
- *
- * Three of the fields name a route to a look at the rendered page: `eyes`,
- * `capture`, and a `chrome` config that names a browser. One present route
- * passes the gate of the spawn.
- */
+/** The construction inputs of the report-session operations. */
 export type ReportSessionSpawnDeps = {
     readonly pool: Querier & Connectable;
-    /**
-     * The chrome config that the same composition gives to the eyes tool. The
-     * spawn reads only whether it names a browser, thus the spawn and the tool
-     * decide the availability of the eyes from one value.
-     */
-    readonly chrome: ChromeConfig;
-    /**
-     * The capture seam that the same composition gives to the eyes tool. A
-     * present seam is a route to a look with no browser endpoint, thus it
-     * satisfies the gate on its own.
-     */
-    readonly capture?: CapturePage;
-    /**
-     * The eyes seam that the same composition gives to the eyes tool. A bound
-     * seam gives a browser for one look, thus it satisfies the gate with no
-     * configured endpoint. The spawn reads only the presence of the seam, and
-     * it acquires no lease.
-     */
-    readonly eyes?: AcquireEyes;
     /**
      * The anchor operation of the report session runtime. The spawn runs it
      * after the seed of the child lands, thus the transcript anchor and the data
@@ -210,27 +165,6 @@ export type ReportSessionSpawnDeps = {
     readonly logger?: Logger;
 };
 
-/**
- * Whether the composition gives a route to a look at the rendered page. The
- * three routes are the eyes seam, the capture seam, and a chrome config that
- * names a browser. One present route opens the gate.
- *
- * The spawn reads the rule before it writes a row. A caller that runs work
- * before the spawn reads the same rule, thus it skips that work under a closed
- * gate. The refusal itself stays with the spawn, and a caller copies no line of
- * it.
- *
- * The parameter names the route fields alone. Thus a caller passes the deps
- * value that it gives to `createReportSessionSpawn`, and the two answers cannot
- * disagree.
- *
- * No type binds a new route to the parameter. Thus this predicate is the one
- * gate expression of the module, and a new route belongs here and nowhere else.
- */
-export function compositionHasEyes(deps: Pick<ReportSessionSpawnDeps, "chrome" | "capture" | "eyes">): boolean {
-    return deps.eyes !== undefined || deps.capture !== undefined || hasBrowserUrl(deps.chrome);
-}
-
 export type ReportSessionSpawn = {
     /**
      * Make a `report` child of the parent conversation and return the full row.
@@ -242,9 +176,8 @@ export type ReportSessionSpawn = {
      * snapshot of the child. A failed pin keeps the child and it keeps this
      * result on the ok channel, thus the outcome vocabulary holds no pin arm.
      *
-     * Refused with a `SpawnRefusal`, no row written: a composition with no
-     * eyes, an absent or archived parent, and a parent that is not a
-     * conversation. A store refusal (`DbError`,
+     * Refused with a `SpawnRefusal`, no row written: an absent or archived
+     * parent, and a parent that is not a conversation. A store refusal (`DbError`,
      * `ThreadInputError`) passes through unchanged. The row and the seed
      * commit in one transaction, thus a failed seed leaves no child.
      *
@@ -285,9 +218,6 @@ export type ReportSessionSpawn = {
 };
 
 const OP = "spawn-report-session";
-
-/** The line that the caller reads when the composition gives no eyes. */
-const NO_BROWSER_DETAIL = "the composition gives no browser, thus a report session can never record a version";
 
 /**
  * The page size of the walk over the report children of one parent. The
@@ -345,9 +275,6 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
     const store = createThreadStore(pool);
     const history = createThreadHistory(pool);
     const memory = deps.memory ?? createPostgresMemory({ pool, logger: deps.logger });
-    // The routes are fixed at construction, thus the gate reads one boolean and
-    // never a live probe of the sidecar.
-    const eyesAvailable = compositionHasEyes(deps);
     // An unbound member gives a call that does nothing, thus the spawn emits at
     // one site with no test of its own.
     const observe = bindSessionEmit(deps.provenance, log);
@@ -421,12 +348,6 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
         userId: string,
     ): ResultAsync<Thread, SpawnRefusal | DbError | ThreadInputError> {
         const childThreadId = givenChildThreadId ?? randomUUID();
-        // The gate runs before the parent read. A session with no route to a look
-        // reaches the record gate and refuses there forever, thus the spawn is the
-        // one honest place to say so.
-        if (!eyesAvailable) {
-            return errAsync({ type: "no_browser", op: OP, parentThreadId, detail: NO_BROWSER_DETAIL });
-        }
         const spawned = store.getThread(parentThreadId).andThen((parent): ResultAsync<Thread, SpawnRefusal | DbError | ThreadInputError> => {
             // An absent parent and an archived one arrive the same way — `getThread`
             // filters the tombstone — and both refuse as `parent_not_found`.

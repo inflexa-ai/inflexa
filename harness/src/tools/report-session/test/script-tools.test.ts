@@ -41,13 +41,14 @@ function gateway(): ReportSessionStateGateway {
                 state: { document: { title: "", sections: [] }, snapshot: { ...snapshot, artifacts } },
                 analysisId: ANALYSIS,
                 token: { title: "", sections: [] },
-                seenDocumentHash: null,
+                seenCharts: {},
+                renderedHash: null,
                 derivations: structuredClone(records),
             });
         },
         persist: () => Promise.resolve({ outcome: "persisted" }),
-        stampRendered: () => Promise.resolve({ outcome: "stamped" }),
-        stampSeen: () => Promise.resolve({ outcome: "stamped" }),
+        saveRenderedView: () => Promise.resolve({ outcome: "stamped" }),
+        stampSeenChart: () => Promise.resolve({ outcome: "stamped" }),
     };
 }
 

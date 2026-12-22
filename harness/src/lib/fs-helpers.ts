@@ -5,7 +5,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, createReadStream } from "node:fs";
 import { access, mkdir, open, realpath, rm, type FileHandle } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { writeBelow } from "../workspace/confined-open.js";
 import { isAllHex } from "./text.js";
 import { errorOf } from "./thrown.js";
 
@@ -154,26 +155,11 @@ export async function writeFileWithinRoot(workspaceRoot: string, absPath: string
         throw new Error(`writeFileWithinRoot: refusing to write outside the workspace root: ${absPath}`);
     }
 
-    const dir = dirname(target);
-    await mkdir(dir, { recursive: true });
-    // Physical gate: canonicalize BOTH sides so a symlinked intermediate dir
-    // (`output -> /elsewhere`) is caught regardless of any symlink on the trusted
-    // root's own path.
-    const realRoot = await realpath(workspaceRoot);
-    const realDir = await realpath(dir);
-    if (realDir !== realRoot && !realDir.startsWith(realRoot + sep)) {
-        throw new Error(`writeFileWithinRoot: parent directory escapes the workspace root via a symlink: ${absPath}`);
-    }
-
-    // A platform may lack `O_NOFOLLOW` — absent at runtime even though the
-    // constants type says number. The bitwise OR coerces an absent flag to 0,
-    // so the open stays valid without a nullish guard on the flag.
-    const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW;
-    const fh = await open(target, flags, 0o644);
-    try {
-        await fh.writeFile(data);
-    } finally {
-        await fh.close();
+    await mkdir(dirname(target), { recursive: true });
+    const written = await writeBelow(workspaceRoot, relative(lexicalRoot, target).split(sep).join("/"), data);
+    if (written.isErr()) throw written.error.cause;
+    if (written.value.kind !== "ok") {
+        throw new Error(`writeFileWithinRoot: the path escapes the workspace root via a symlink, or it names no file: ${absPath}`);
     }
 }
 

@@ -5,8 +5,8 @@
 import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChartRender, type ChartRow, type EchartOption } from "../../chart.js";
-import { CHART_BODY_PX, CHART_INLINE_OPTION_BOUND, SEQUENTIAL_RAMP } from "../../design.js";
+import { deriveChartOption, deriveChart, type ChartRow, type EchartOption } from "../../chart.js";
+import { CHART_BODY_PX, SEQUENTIAL_RAMP } from "../../design.js";
 import { DOTPLOT_LINE_PX, DOTPLOT_ROW_GAP_PX, wrappedTerm } from "../dotplot.js";
 import { optionArray, optionList, optionOf, seriesOf } from "../../test/options.js";
 
@@ -147,34 +147,17 @@ describe("the terms of a dot plot", () => {
         expect(asObj(option.grid).outerBoundsMode).toBeUndefined();
     });
 
-    it("keeps the rows of a dense dot plot inline, thus the page draws the wrapped terms of the export", () => {
-        const rows: ChartRow[] = Array.from({ length: 3000 }, (_row, index) => ({
-            term: `establishment of glial blood-brain barrier ${index} (GO:${String(index).padStart(7, "0")})`,
-            overlap: (index % 40) + 1,
-            gene_ratio: 0.01 + index / 100000,
-            padj: 1e-8 * (index + 1),
-        }));
-        const columns = ["term", "overlap", "gene_ratio", "padj"];
-        const render = deriveChartRender(block({ y: "term", x: "gene_ratio", size: "overlap", color: "padj" }), rows, columns, {
-            key: "d1",
-            columns,
-        })._unsafeUnwrap();
-        expect(JSON.stringify(render.inline).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(false);
-        expect(render.option).toEqual(render.inline);
-    });
-
     it("grows the body where the terms of two lines need more height than the default body gives", () => {
         const rows: ChartRow[] = Array.from({ length: 17 }, (_row, index) => ({
             term: `establishment of glial blood-brain barrier ${index} (GO:00608${index})`,
             overlap: index + 1,
             gene_ratio: 0.01 + index / 1000,
         }));
-        const render = deriveChartRender(block({ y: "term", x: "gene_ratio", size: "overlap" }), rows, undefined, { key: "d1", columns: [] })._unsafeUnwrap();
+        const render = deriveChart(block({ y: "term", x: "gene_ratio", size: "overlap" }), rows, undefined)._unsafeUnwrap();
         expect(render.bodyPx).toBeGreaterThan(CHART_BODY_PX);
         // The plot takes at most two thirds of the body, and each term takes two lines and a gap.
         expect((render.bodyPx * 2) / 3 / 17).toBeGreaterThanOrEqual(2 * DOTPLOT_LINE_PX + DOTPLOT_ROW_GAP_PX);
-        const small = deriveChartRender(block({ y: "term", x: "gene_ratio", size: "overlap" }), TERMS, undefined, { key: "d1", columns: [] })._unsafeUnwrap();
+        const small = deriveChart(block({ y: "term", x: "gene_ratio", size: "overlap" }), TERMS, undefined)._unsafeUnwrap();
         expect(small.bodyPx).toBe(CHART_BODY_PX);
     });
 });

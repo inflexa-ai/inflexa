@@ -1,12 +1,6 @@
 /**
- * The lookup of the source file of one staged page asset.
- *
- * A manifest entry (`assets.ts`) names a module specifier, and a caller that stages the assets beside a page
- * needs the file on disk. The resolution reads the installation of the harness, thus the staged bytes are
- * the bytes of the pinned version.
- *
- * The module sits beside the manifest, thus the preview tool and the fixture script read one lookup and
- * neither one carries the module graph of the other.
+ * The lookup of the source file of one report asset (`assets.ts`) in the installation of the harness, thus the bytes
+ * are the bytes of the pinned version.
  */
 
 import { existsSync } from "node:fs";
@@ -19,12 +13,11 @@ const moduleResolver = createRequire(import.meta.url);
 /**
  * The absolute path of the source file of one manifest specifier.
  *
- * A package that publishes an `exports` map refuses a subpath that the map does not name, and a browser
- * bundle beside the module entry is such a subpath. The fallback then reads the specifier as a path under
- * each candidate `node_modules` directory of the resolution. Thus a bundle that the map hides still stages,
+ * A package that publishes an `exports` map refuses a subpath that the map does not name, for example a font file. The fallback then reads the specifier as a path under
+ * each candidate `node_modules` directory of the resolution. Thus a file that the map hides still resolves,
  * and a specifier that names no file still fails with the resolution error of the package.
  */
-export function resolvePageAssetFromInstallation(specifier: string): string {
+export function resolveReportAssetFromInstallation(specifier: string): string {
     try {
         return moduleResolver.resolve(specifier);
     } catch (cause) {

@@ -6,22 +6,17 @@
 import { textOf } from "../../../lib/unknown-text.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { describe, expect, it } from "bun:test";
-import { isAllDigits } from "../../../lib/text.js";
-import * as echarts from "echarts";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChartRender, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
+import { drawableOption, GENOME_POSITION_FORMATTER } from "../../chart-draw.js";
+import { deriveChartOption, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
 import { exportOption } from "../../chart-renderers.js";
-import { CHART_TOOLBOX_SOURCE, pageChartOption } from "../../chart-toolbox.js";
-import { CHART_INLINE_OPTION_BOUND } from "../../design.js";
-import { CHART_SERIES_BUILDER } from "../../page.js";
 import { BELOW_RESOLUTION_SYMBOL, POINT_NAMES } from "../dense.js";
 import { FIGURE_MODULES } from "../index.js";
 import { leaderNameBox, overlaps, PAGE_PLOT_FRAME, textWidthPx, type LeaderName } from "../label-room.js";
 import { sizeRenders } from "./__fixtures__/size-renders.js";
 import { guideLabelBox, MANHATTAN_COLORS, MANHATTAN_FIGURE, MANHATTAN_LABEL_COUNT, MANHATTAN_NAME_GAP_SHARE, MANHATTAN_SUGGESTIVE_P } from "../manhattan.js";
 import {
-    chartSourceOf,
     markLineData,
     optionArray,
     optionAt,
@@ -32,7 +27,6 @@ import {
     optionPair,
     optionPairRows,
     optionsOf,
-    pageCall,
     seriesOf,
 } from "../../test/options.js";
 
@@ -414,191 +408,15 @@ describe("the Manhattan text at each size", () => {
     });
 });
 
-describe("the dense Manhattan plot", () => {
-    const COLUMNS = ["chrom", "snp", "pvalue", "cum_pos"];
-
-    function denseRows(count: number): ChartRow[] {
-        const rows: ChartRow[] = [];
-        for (let index = 0; index < count; index += 1) {
-            rows.push({
-                chrom: String(1 + Math.floor((index * 22) / count)),
-                snp: `rs${index}`,
-                pvalue: String(Math.pow(10, -((index * 13) % 90) / 10)),
-                cum_pos: String(index * 1000),
-            });
-        }
-        return rows;
-    }
-
-    const seriesDataOnThePage = pageCall(CHART_SERIES_BUILDER, "reportSeriesData");
-
-    it("reads the payload past the bound, and the page builds each chromosome as the server does", () => {
-        const rows = denseRows(20000);
-        const render = deriveChartRender(block(), rows, COLUMNS, { key: "gw", columns: COLUMNS }, {}, OPTS)._unsafeUnwrap();
-        expect(JSON.stringify(render.inline).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(true);
-        const source = chartSourceOf(render.option);
-        expect(source.series.length).toBe(22);
-        for (const [index, entry] of source.series.entries()) {
-            const page = seriesDataOnThePage({ columns: COLUMNS, rows }, entry, source.rule);
-            expect(JSON.stringify(page)).toBe(JSON.stringify(seriesOf(render.inline)[index]?.data));
-        }
-        // The chromosome names ride the page option after the points, thus the page draws them over the payload points.
-        const names = seriesOf(render.option)[22];
-        if (names === undefined) throw new Error("the option holds no chromosome-name series");
-        expect(optionList(names.data).length).toBe(22);
-    });
-});
-
-describe("the Manhattan chromosome names after a zoom of the page toolbox", () => {
-    /** The ids that the chart runtime gives the zoom components of the toolbox for the first x axis and the first y axis. */
-    const ZOOM_IDS = { x: "\0_ec_\0toolbox-dataZoom_xAxis0", y: "\0_ec_\0toolbox-dataZoom_yAxis0" } as const;
-
-    /** The page functions of the bootstrap: the binding of each named page function, and the zoom handler that the bootstrap attaches after the init. */
-    const page = {
-        bind: pageCall(CHART_TOOLBOX_SOURCE, "reportBindToolbox"),
-        watch: pageCall(CHART_TOOLBOX_SOURCE, "reportWatchZoom"),
-    };
-
-    /** A zoom window in data units, as a box select of the toolbox gives it. */
-    type ZoomWindow = {
-        readonly x: readonly [number, number];
-        readonly y: readonly [number, number];
-    };
-
-    /**
-     * One act of the reader on the toolbox: a box select, the undo of the zoom to the full range, as the last undo of
-     * the zoom history gives it, or the restore.
-     */
-    type Step = ZoomWindow | "undo" | "restore";
-
-    /** The texts that the page chart draws under its plot and to the left of its plot, inside the window. */
-    type PlotTexts = {
-        readonly under: string[];
-        readonly left: string[];
-    };
-
-    /**
-     * The texts that the page chart draws after the steps of the reader. The chart reads the page option as the
-     * bootstrap binds it, the bootstrap attaches the zoom handler, and a zoom goes through the zoom components of
-     * the toolbox, as a box select does.
-     */
-    function textsAfter(steps: readonly Step[]): PlotTexts {
-        const option = pageChartOption(derive(), "manhattan");
-        page.bind(option);
-        const chart = echarts.init(null, undefined, { renderer: "svg", ssr: true, width: 900, height: 400 });
-        try {
-            page.watch(chart, option);
-            chart.setOption(option);
-            const x = optionAt(option, "xAxis");
-            const full: ZoomWindow = { x: [optionNumber(x.min), optionNumber(x.max)], y: [0, asTop(option)] };
-            let window = full;
-            for (const step of steps) {
-                if (step === "restore") {
-                    chart.dispatchAction({ type: "restore" });
-                    window = full;
-                } else if (step === "undo") {
-                    chart.dispatchAction({
-                        type: "dataZoom",
-                        batch: [
-                            { dataZoomId: ZOOM_IDS.x, start: 0, end: 100 },
-                            { dataZoomId: ZOOM_IDS.y, start: 0, end: 100 },
-                        ],
-                    });
-                    window = full;
-                } else {
-                    chart.dispatchAction({
-                        type: "dataZoom",
-                        batch: [
-                            { dataZoomId: ZOOM_IDS.x, startValue: step.x[0], endValue: step.x[1] },
-                            { dataZoomId: ZOOM_IDS.y, startValue: step.y[0], endValue: step.y[1] },
-                        ],
-                    });
-                    window = step;
-                }
-            }
-            const [left, bottom] = chart.convertToPixel({ xAxisIndex: 0, yAxisIndex: 0 }, [window.x[0], window.y[0]]);
-            const [right, top] = chart.convertToPixel({ xAxisIndex: 0, yAxisIndex: 0 }, [window.x[1], window.y[1]]);
-            if (left === undefined || bottom === undefined || right === undefined || top === undefined) throw new Error("the chart gave no pixel window");
-            const texts: PlotTexts = { under: [], left: [] };
-            for (const element of chart.getZr().storage.getDisplayList(true)) {
-                const text: unknown = Reflect.get(element.style, "text");
-                if (typeof text !== "string" || element.invisible) continue;
-                const box = element.getBoundingRect().clone();
-                box.applyTransform(element.getComputedTransform());
-                const [middleX, middleY] = [box.x + box.width / 2, box.y + box.height / 2];
-                if (box.y >= bottom && middleX >= left && middleX <= right) texts.under.push(text);
-                if (box.x + box.width <= left && middleY >= top && middleY <= bottom) texts.left.push(text);
-            }
-            return texts;
-        } finally {
-            chart.dispose();
-        }
-    }
-
-    /** A text that names chromosome 2, bare or with a `chr` prefix, alone or before a position. */
-    // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the chromosome-2 text form, bare or with a chr prefix, that the axis labels spell
-    const CHROMOSOME_TWO = /^\s*(chr)?2(?!([\d.,]))/i;
-
-    /** A text of a genome position on the x axis. */
-    // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the genome position line of the x axis, whose shape is a pattern
-    const POSITION = /^chr\w+: [\d.]+ Mb$/;
-
-    it("draws the chromosome names under the plot before a zoom", () => {
-        const { under } = textsAfter([]);
-        expect(under).toContain("1");
-        expect(under).toContain("2");
-        expect(under).toContain("3");
-        expect(under.filter((text) => POSITION.test(text))).toEqual([]);
-    });
-
-    // Chromosome 2 spans 249.1 to 491 Mb, and its middle sits at 370.05 Mb. The p axis starts at 0, and the peak of
-    // chromosome 2 rises to 14.4.
-    const windows: ReadonlyArray<readonly [string, ZoomWindow]> = [
-        ["a box that holds the middle of chromosome 2 and the floor of the p axis", { x: [100e6, 600e6], y: [0, 15] }],
-        ["a box over the floor of the p axis, across the chromosomes", { x: [100e6, 600e6], y: [5, 15] }],
-        ["a box inside chromosome 2, away from its middle, down to the floor of the p axis", { x: [255e6, 300e6], y: [0, 15] }],
-        ["a box inside chromosome 2, away from its middle, over the floor of the p axis", { x: [255e6, 300e6], y: [5, 15] }],
-    ];
-    for (const [description, window] of windows) {
-        it(`names chromosome 2 under the plot after a zoom to ${description}`, () => {
-            expect(textsAfter([window]).under.filter((text) => CHROMOSOME_TWO.test(text)).length).toBeGreaterThan(0);
-        });
-    }
-
-    it("prints each round position of a zoomed x axis as the chromosome and the megabases from its start, in place of the chromosome names", () => {
+describe("the axis of a Manhattan plot", () => {
+    it("reads a position as the chromosome and the megabases from its start, once a client binds the option", () => {
+        const option = derive();
+        const axis = optionAt(drawableOption(option), "xAxis");
+        const { formatter } = optionAt(axis, "axisLabel");
+        if (typeof formatter !== "function") throw new Error("the formatter is not bound");
+        const labels: unknown[] = [200e6, 300e6, 400e6, 500e6].map((position): unknown => Reflect.apply(formatter, undefined, [position]));
         // Chromosome 2 starts at the last drawn position of chromosome 1, 248.9 Mb, and chromosome 3 starts at 491 Mb.
-        const { under } = textsAfter([{ x: [100e6, 600e6], y: [0, 15] }]);
-        expect(under.filter((text) => POSITION.test(text))).toEqual(["chr1: 200 Mb", "chr2: 51.1 Mb", "chr2: 151.1 Mb", "chr3: 9 Mb"]);
-        expect(under.filter((text) => text.length === 1 && isAllDigits(text))).toEqual([]);
-    });
-
-    it("draws the chromosome names again and hides the positions after the undo of the zoom", () => {
-        const { under } = textsAfter([{ x: [255e6, 300e6], y: [5, 15] }, "undo"]);
-        expect(under).toContain("1");
-        expect(under).toContain("2");
-        expect(under).toContain("3");
-        expect(under.filter((text) => POSITION.test(text))).toEqual([]);
-    });
-
-    it("draws the chromosome names after the restore of the toolbox, and prints the positions again at the next zoom", () => {
-        const zoom: ZoomWindow = { x: [255e6, 300e6], y: [5, 15] };
-        const restored = textsAfter([zoom, "restore"]).under;
-        expect(restored).toContain("1");
-        expect(restored).toContain("2");
-        expect(restored).toContain("3");
-        expect(restored.filter((text) => POSITION.test(text))).toEqual([]);
-        expect(textsAfter([zoom, "restore", zoom]).under.filter((text) => POSITION.test(text)).length).toBeGreaterThan(0);
-    });
-
-    it("prints no end of the box on a zoomed value axis, and prints the ends of the full range again after the undo", () => {
-        // The zoom fixes the ends of the p axis to the ends of the box, and the runtime prints each end as a label.
-        const zoomed = textsAfter([{ x: [100e6, 600e6], y: [5.3, 12.7] }]).left;
-        expect(zoomed.length).toBeGreaterThan(0);
-        expect(zoomed).not.toContain("5.3");
-        expect(zoomed).not.toContain("12.7");
-        const full = textsAfter([{ x: [100e6, 600e6], y: [5.3, 12.7] }, "undo"]).left;
-        expect(full).toContain("0");
-        expect(full).toContain(String(asTop(derive())));
+        expect(labels).toEqual(["chr1: 200 Mb", "chr2: 51.1 Mb", "chr2: 151.1 Mb", "chr3: 9 Mb"]);
+        expect(optionAt(optionAt(option, "xAxis"), "axisLabel").formatter).toBe(GENOME_POSITION_FORMATTER);
     });
 });

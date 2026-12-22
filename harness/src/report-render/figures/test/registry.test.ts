@@ -7,8 +7,7 @@ import { describe, expect, it } from "bun:test";
 import { ok } from "neverthrow";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChartRender, type ChartInputs, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
-import { CHART_INLINE_OPTION_BOUND } from "../../design.js";
+import { deriveChartOption, type ChartInputs, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
 import { FIGURE_PRESET_TYPES, type FigureContext, type FigureMember, type FigureModule } from "../index.js";
 import { seriesOf, optionAt } from "../../test/options.js";
 
@@ -228,26 +227,6 @@ describe("the members that a module reads", () => {
         });
         const missing = deriveChartOption(chart, ROWS, undefined, { trees: { x: { rows: edges } } }, withFigure("heatmap", module))._unsafeUnwrapErr();
         expect(missing).toEqual({ blockId: "f1", kind: "missing-value", detail: "The chart declares a tree of y, and its value entry carries no tree of y." });
-    });
-
-    it("gives a module the composition machinery, which reads the shared payload past the inline bound", () => {
-        const dense: ChartRow[] = [];
-        for (let index = 0; index < 6000; index += 1) dense.push({ x: index * 0.001, y: 1 / (index + 2) });
-        const module: FigureModule = {
-            reads: new Set<FigureMember>(["x", "y"]),
-            derive: (_block, _rows, context) =>
-                context.compose({ series: [{ form: "scatter", encoding: { x: "x", y: { column: "y", transform: "neg_log10" } } }] }),
-        };
-        const render = deriveChartRender(
-            block("qq", { x: "x", y: "y" }),
-            dense,
-            ["x", "y"],
-            { key: "f1", columns: ["x", "y"] },
-            {},
-            withFigure("qq", module),
-        )._unsafeUnwrap();
-        expect(JSON.stringify(render.inline).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(true);
     });
 });
 

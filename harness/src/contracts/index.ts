@@ -138,8 +138,6 @@ export type { ChatPartType, PartDescriptor, PartEmitter, PartConsumer } from "./
 export { AnalogyCoverageSchema, AnalogyReportSchema, AnalogyReportErrorSchema, AnalogicalReasonerOutputSchema } from "./analogy-report.js";
 export type { AnalogyCoverage, AnalogyReport, AnalogyReportError, AnalogicalReasonerOutput } from "./analogy-report.js";
 
-export { buildReportSessionUrl, reportSessionResourceId } from "./content-url.js";
-
 export { parseStructureUrl, alphafoldEntryUrl, alphafoldPredictionUrl } from "./structure-source.js";
 export type { StructureSource, StructureFormat } from "./structure-source.js";
 
@@ -150,6 +148,7 @@ export {
     MAX_REFERENCE_ID_CHARS,
     MAX_REFERENCE_TEXT_CHARS,
     MAX_REFERENCE_COLUMN_CHARS,
+    MAX_QUOTE_TEXT_CHARS,
     MAX_TURN_REFERENCES_PROMPT_CHARS,
     FileRowRangeSchema,
     FileSelectionSchema,

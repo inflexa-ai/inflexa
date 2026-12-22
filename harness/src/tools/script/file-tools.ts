@@ -1,5 +1,5 @@
 /**
- * The file tools of a script: `read_table`, `read_pdf`, `write_derived`, `render_chart`, and `export_pdf`.
+ * The file tools of a script: `read_table`, `read_pdf`, `write_derived`, and `render_chart`.
  *
  * The VM of `run_script` has no file system. These tools are its only reach into the workspace, thus each one is
  * the boundary. `read_table` reads through the read seam of the workspace, which confines a path to the analysis
@@ -22,7 +22,6 @@ import { z } from "zod";
 
 import type { AgentSession } from "../../auth/types.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
-import { markdownImageSources, markdownToPdf, type PdfImage } from "../../lib/markdown-pdf.js";
 import { DECODE_ANSWER_LIMIT_BYTES, DECODE_DEADLINE_MS, DECODE_SLOT_MIB, ownBuffer, withDecodeSlot, type HostTaskFailure } from "../../lib/host-workers.js";
 import { detectFormat, type Row, type TabularFormat } from "../../report-model/production-resolver.js";
 import { CHART_EXPORT_SIZES, SCATTER_CROWD_ROWS } from "../../report-render/design.js";
@@ -634,7 +633,7 @@ function datasetRows(spec: Record<string, unknown>): number {
     return count;
 }
 
-function createRenderChartTool(deps: ScriptFileToolsDeps): Tool<z.infer<typeof renderChartInput>, WrittenOutput> {
+export function createRenderChartTool(deps: ScriptFileToolsDeps): Tool<z.infer<typeof renderChartInput>, WrittenOutput> {
     return defineTool({
         id: "render_chart",
         description:
@@ -662,92 +661,11 @@ function createRenderChartTool(deps: ScriptFileToolsDeps): Tool<z.infer<typeof r
 }
 
 /** The file tools of a script, over one scratch directory. */
-/** The cap of one image that a PDF embeds, and the cap of the markdown of one PDF. */
-const PDF_IMAGE_CAP_BYTES = 16 * 1024 * 1024;
-const PDF_MARKDOWN_CAP_CHARS = 1_000_000;
-
-const exportPdfInput = z.object({
-    name: z.string().min(1).describe("File name of the PDF, for example 'summary.pdf'."),
-    markdown: z
-        .string()
-        .max(PDF_MARKDOWN_CAP_CHARS)
-        .describe(
-            "The document as markdown: headings, paragraphs, lists, tables, code, quotes, and images. An image names an SVG, PNG, or JPEG file of the workspace " +
-                "by its analysis-rooted path, for example the path that `render_chart` gives; a chart SVG lands as vector graphics.",
-        ),
-    title: z.string().optional().describe("The title on the first page and in the metadata of the PDF."),
-});
-
-const ExportPdfOutputSchema = WrittenOutputSchema.extend({
-    missingImages: z.array(z.string()).describe("Each image that the PDF shows as its alt text, because no such file of the workspace was readable."),
-});
-
-type ExportPdfOutput = WithToolCallRecord<z.infer<typeof ExportPdfOutputSchema>, ScriptFileEffect>;
-
-const IMAGE_KINDS: Readonly<Record<string, "svg" | "png" | "jpeg">> = { ".svg": "svg", ".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg" };
-
-function imageKindOf(path: string): "svg" | "png" | "jpeg" | undefined {
-    const dot = path.lastIndexOf(".");
-    return dot === -1 ? undefined : IMAGE_KINDS[path.slice(dot).toLowerCase()];
-}
-
-/** What the document tools of a script need. `imageScope` limits the images of a PDF to one directory of a session. */
-export type DocumentToolsDeps = ScriptFileToolsDeps & {
-    readonly imageScope?: (session: AgentSession) => string | undefined;
-};
-
-function createExportPdfTool(deps: DocumentToolsDeps): Tool<z.infer<typeof exportPdfInput>, ExportPdfOutput> {
-    return defineTool({
-        id: "export_pdf",
-        description:
-            "Make a PDF from markdown, in the derived directory of this conversation, and show it to the user. " +
-            "Charts that `render_chart` wrote can appear in it as images. The PDF reads no URL.",
-        inputSchema: exportPdfInput,
-        outputSchema: ExportPdfOutputSchema,
-        view: "none",
-        describeCall: ({ name }) => name,
-        describeResult: (_input, result) => result.path,
-        execute: async ({ name, markdown, title }, ctx): Promise<Result<ExportPdfOutput, ToolError>> => {
-            const fileName = name.toLowerCase().endsWith(".pdf") ? name : `${name}.pdf`;
-            const images = new Map<string, PdfImage>();
-            const reads: ScriptRead[] = [];
-            const missingImages: string[] = [];
-            const scope = deps.imageScope?.(ctx.session);
-            for (const source of markdownImageSources(markdown)) {
-                const kind = scope !== undefined && !source.startsWith(`${scope}/`) ? undefined : imageKindOf(source);
-                const read =
-                    kind === undefined ? undefined : await deps.workspaceFs.readFile({ session: ctx.session, path: source, maxBytes: PDF_IMAGE_CAP_BYTES });
-                const file = read?.isOk() === true ? read.value : undefined;
-                if (kind === undefined || file?.kind !== "ok") {
-                    missingImages.push(source);
-                    continue;
-                }
-                images.set(source, kind === "svg" ? { kind, svg: file.content.toString("utf8") } : { kind, bytes: file.content });
-                reads.push({
-                    path: file.target.root.kind === "own" ? file.target.relative : file.target.canonical,
-                    hash: computeSha256(file.content),
-                    size: file.content.byteLength,
-                });
-            }
-            const pdf = await markdownToPdf({ markdown, title, images });
-            const write = await deps.scratch.writeDerived({ session: ctx.session, invocationId: ctx.invocationId, name: fileName, content: pdf });
-            if (write.status === "refused") return refused(write.reason);
-            const effect: ScriptFileEffect = { reads, writes: [write.file] };
-            return ok(withToolCallRecord({ path: write.file.path, bytes: write.file.size, missingImages }, effect));
-        },
-    });
-}
-
 export function createScriptFileTools(deps: ScriptFileToolsDeps): Tool[] {
-    return [createReadTableTool(deps), createReadPdfTool(deps), createListArchiveTool(deps), createWriteDerivedTool(deps), ...createDocumentTools(deps)];
+    return [createReadTableTool(deps), createReadPdfTool(deps), createListArchiveTool(deps), createWriteDerivedTool(deps), createRenderChartTool(deps)];
 }
 
 /** The script tools that read a table, a PDF, and the files of a compressed file of the workspace, and write nothing. */
 export function createReadScriptTools(deps: ReadScriptToolsDeps): Tool[] {
     return [createReadTableTool(deps), createReadPdfTool(deps), createListArchiveTool(deps)];
-}
-
-/** The tools that make a document in a script: a chart as an SVG file, and a PDF from markdown. */
-export function createDocumentTools(deps: DocumentToolsDeps): Tool[] {
-    return [createRenderChartTool(deps), createExportPdfTool(deps)];
 }

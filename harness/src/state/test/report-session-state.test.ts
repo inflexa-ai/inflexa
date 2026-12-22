@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { Pool, PoolClient } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import type { ReportView } from "../../contracts/report-view.js";
 import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../db.js";
 import type { DraftDocument } from "../../report-model/draft.js";
@@ -19,7 +20,16 @@ import type { ReportSnapshot } from "../../report-model/reference-resolver.js";
 import { upsertAnalysis } from "../analyses.js";
 import { createReportSessionStateStore, type DerivationRecord, type ReportSessionStateStore } from "../report-session-state.js";
 import { presentAt } from "../../lib/present.js";
-import { citedSnapshot, validDraftDocument } from "./__fixtures__/report-docs.js";
+import { citedSnapshot, validDocument, validDraftDocument } from "./__fixtures__/report-docs.js";
+
+const draftView: ReportView = {
+    version: 1,
+    document: validDocument,
+    values: { m1: { type: "metric", text: "1\u0000" } },
+    citations: {},
+    sources: [],
+    markers: {},
+};
 
 describe("createReportSessionStateStore", () => {
     let pool: Pool;
@@ -234,46 +244,223 @@ describe("createReportSessionStateStore", () => {
         expect((await store.readState(threadId))._unsafeUnwrap()).toBeNull();
     });
 
-    it("lands the two stamps, and the row reads them back", async () => {
-        const analysisId = "analysis-stamps";
+    /** A pool that runs each statement on one client. The append and the stamp call `query` alone. */
+    function onClient(client: PoolClient): Querier & Connectable {
+        const forward = client.query.bind(client);
+        const query: Querier["query"] = (textOrConfig, values) => forward(textOrConfig, values);
+        return { query, connect: () => pool.connect() };
+    }
+
+    /** Make one new live report thread, and its session-state row. */
+    async function seedThread(name: string): Promise<string> {
+        const analysisId = `analysis-${name}`;
         await seedAnalysis(analysisId);
-        const threadId = "thread-stamps";
+        const threadId = `thread-${name}`;
+        await pool.query({
+            text: "INSERT INTO cortex_analysis_threads (thread_id, analysis_id, thread_type, user_id) VALUES ($1, $2, 'report', 'u-1')",
+            values: [threadId, analysisId],
+        });
         (await store.writeSnapshot({ threadId, analysisId, snapshot: citedSnapshot }))._unsafeUnwrap();
+        return threadId;
+    }
 
-        // A fresh row carries neither marker.
-        const fresh = (await store.readState(threadId))._unsafeUnwrap();
-        expect(fresh?.renderedDocumentHash).toBeNull();
-        expect(fresh?.seenDocumentHash).toBeNull();
+    it("keeps the entry of each of two charts that stamp at the same time", async () => {
+        const threadId = await seedThread("seen-concurrent");
 
-        // The rendered stamp lands the hash, and the seen hash stays null until a look.
-        expect((await store.stampRendered(threadId, "hash-rendered"))._unsafeUnwrap()).toBe("stamped");
-        const afterRendered = (await store.readState(threadId))._unsafeUnwrap();
-        expect(afterRendered?.renderedDocumentHash).toBe("hash-rendered");
-        expect(afterRendered?.seenDocumentHash).toBeNull();
+        // The first stamp holds the row lock while the second one runs. The second one must merge into the
+        // map of the first one, and not into the map that stood when its statement started.
+        const first = await pool.connect();
+        const second = await pool.connect();
+        try {
+            await first.query("BEGIN");
+            expect((await createReportSessionStateStore({ pool: onClient(first) }).stampSeenChart(threadId, "c1", "hash-1"))._unsafeUnwrap()).toBe("stamped");
+            const blocked = createReportSessionStateStore({ pool: onClient(second) }).stampSeenChart(threadId, "c2", "hash-2");
+            await waitForBlockedWrite();
+            await first.query("COMMIT");
+            expect((await blocked)._unsafeUnwrap()).toBe("stamped");
+        } finally {
+            first.release();
+            second.release();
+        }
 
-        // The seen stamp copies the rendered hash, thus the two markers agree.
-        expect((await store.stampSeen(threadId))._unsafeUnwrap()).toBe("stamped");
-        const afterSeen = (await store.readState(threadId))._unsafeUnwrap();
-        expect(afterSeen?.seenDocumentHash).toBe("hash-rendered");
-        expect(afterSeen?.renderedDocumentHash).toBe("hash-rendered");
+        expect((await store.readState(threadId))._unsafeUnwrap()?.seenCharts).toEqual({ c1: "hash-1", c2: "hash-2" });
     });
 
-    it("gives a no-rendered outcome when the seen stamp finds no rendered hash", async () => {
-        const analysisId = "analysis-seen-no-rendered";
-        await seedAnalysis(analysisId);
-        const threadId = "thread-seen-no-rendered";
-        (await store.writeSnapshot({ threadId, analysisId, snapshot: citedSnapshot }))._unsafeUnwrap();
+    it("replaces the hash of one chart on a second stamp, and keeps each other chart", async () => {
+        const threadId = await seedThread("seen-again");
+        (await store.stampSeenChart(threadId, "__proto__", "hash-proto"))._unsafeUnwrap();
+        (await store.stampSeenChart(threadId, "c1", "hash-old"))._unsafeUnwrap();
+        (await store.stampSeenChart(threadId, "c1", "hash-new"))._unsafeUnwrap();
 
-        // A fresh row holds no rendered hash, thus the seen stamp finds none to copy.
-        expect((await store.stampSeen(threadId))._unsafeUnwrap()).toBe("no-rendered");
-        // The seen hash stays null, because the copy had no rendered hash to take.
-        const after = (await store.readState(threadId))._unsafeUnwrap();
-        expect(after?.seenDocumentHash).toBeNull();
+        const seen = (await store.readState(threadId))._unsafeUnwrap()?.seenCharts ?? {};
+        expect(Object.entries(seen).sort()).toEqual([
+            ["__proto__", "hash-proto"],
+            ["c1", "hash-new"],
+        ]);
+        expect(seen["constructor"]).toBeUndefined();
     });
 
-    it("gives an absence for a stamp against a thread with no row", async () => {
-        expect((await store.stampRendered("thread-stamp-absent", "h"))._unsafeUnwrap()).toBe("absent");
-        expect((await store.stampSeen("thread-stamp-absent"))._unsafeUnwrap()).toBe("absent");
+    it("reads the draft with its saved view, keeps the view past a change of the draft, and replaces view and hash together", async () => {
+        const threadId = await seedThread("draft-view");
+        const analysisId = "analysis-draft-view";
+        const fresh = (await store.readDraft(threadId, analysisId))._unsafeUnwrap();
+        const state = (await store.readState(threadId))._unsafeUnwrap();
+        if (state === null) throw new Error("the state row is absent");
+        expect(fresh?.state).toEqual(state);
+        expect(fresh?.rendered).toBeNull();
+
+        expect((await store.saveRenderedView(threadId, { hash: "hash-1", view: draftView }, null))._unsafeUnwrap()).toBe("stamped");
+        const first = (await store.readDraft(threadId, analysisId))._unsafeUnwrap();
+        expect(first?.rendered).toEqual({ hash: "hash-1", view: draftView });
+        expect(first?.state.renderedDocumentHash).toBe("hash-1");
+
+        (await store.persistDocument({ threadId, document: validDraftDocument, expected: null }))._unsafeUnwrap();
+        const changed = (await store.readDraft(threadId, analysisId))._unsafeUnwrap();
+        expect(changed?.state.document).toEqual(validDraftDocument);
+        expect(changed?.rendered).toEqual({ hash: "hash-1", view: draftView });
+
+        const nextView: ReportView = { ...draftView, values: { m1: { type: "metric", text: "2" } } };
+        expect((await store.saveRenderedView(threadId, { hash: "hash-2", view: nextView }, validDraftDocument))._unsafeUnwrap()).toBe("stamped");
+        const second = (await store.readDraft(threadId, analysisId))._unsafeUnwrap();
+        expect(second?.rendered).toEqual({ hash: "hash-2", view: nextView });
+        expect(second?.state.renderedDocumentHash).toBe("hash-2");
+    });
+
+    it("refuses a stale save after another persist, and keeps the earlier view and hash", async () => {
+        const threadId = await seedThread("draft-view-stale");
+        const analysisId = "analysis-draft-view-stale";
+        (await store.persistDocument({ threadId, document: validDraftDocument, expected: null }))._unsafeUnwrap();
+        expect((await store.saveRenderedView(threadId, { hash: "hash-1", view: draftView }, validDraftDocument))._unsafeUnwrap()).toBe("stamped");
+
+        // A render reads the draft, and another turn persists a new draft before the render saves its view.
+        const nextDocument: DraftDocument = { ...validDraftDocument, title: "A later draft" };
+        expect((await store.persistDocument({ threadId, document: nextDocument, expected: validDraftDocument }))._unsafeUnwrap()).toBe("persisted");
+
+        const staleView: ReportView = { ...draftView, values: { m1: { type: "metric", text: "stale" } } };
+        expect((await store.saveRenderedView(threadId, { hash: "hash-stale", view: staleView }, validDraftDocument))._unsafeUnwrap()).toBe("conflict");
+        expect((await store.saveRenderedView(threadId, { hash: "hash-stale", view: staleView }, null))._unsafeUnwrap()).toBe("conflict");
+
+        const draft = (await store.readDraft(threadId, analysisId))._unsafeUnwrap();
+        expect(draft?.state.document).toEqual(nextDocument);
+        expect(draft?.state.renderedDocumentHash).toBe("hash-1");
+        expect(draft?.rendered).toEqual({ hash: "hash-1", view: draftView });
+    });
+
+    it("gives no draft for a thread of a different analysis", async () => {
+        const threadId = await seedThread("draft-owner");
+        await seedAnalysis("analysis-draft-other");
+        (await store.saveRenderedView(threadId, { hash: "hash-1", view: draftView }, null))._unsafeUnwrap();
+
+        expect((await store.readDraft(threadId, "analysis-draft-other"))._unsafeUnwrap()).toBeNull();
+        expect((await store.readDraft(threadId, "analysis-draft-owner"))._unsafeUnwrap()?.state.threadId).toBe(threadId);
+    });
+
+    for (const [state, name, change] of [
+        ["an archived", "draft-archived", "UPDATE cortex_analysis_threads SET deleted_at = now() WHERE thread_id = $1"],
+        ["an absent", "draft-no-thread", "DELETE FROM cortex_analysis_threads WHERE thread_id = $1"],
+    ] as const) {
+        it(`gives no draft for ${state} thread whose session-state row survives`, async () => {
+            const threadId = await seedThread(name);
+            const analysisId = `analysis-${name}`;
+            (await store.saveRenderedView(threadId, { hash: "hash-1", view: draftView }, null))._unsafeUnwrap();
+            expect((await store.readDraft(threadId, analysisId))._unsafeUnwrap()?.rendered?.hash).toBe("hash-1");
+
+            expect((await pool.query({ text: change, values: [threadId] })).rowCount).toBe(1);
+
+            expect((await store.readDraft(threadId, analysisId))._unsafeUnwrap()).toBeNull();
+            expect((await store.readState(threadId))._unsafeUnwrap()?.renderedDocumentHash).toBe("hash-1");
+        });
+    }
+
+    for (const [name, replacementAnalysisId, threadType] of [
+        ["draft-reused-analysis", "analysis-draft-replacement", "report"],
+        ["draft-reused-conversation", "analysis-draft-reused-conversation", "conversation"],
+    ] as const) {
+        it(`gives no draft after thread ID reuse (${name})`, async () => {
+            const threadId = await seedThread(name);
+            const analysisId = `analysis-${name}`;
+            (await store.saveRenderedView(threadId, { hash: "hash-1", view: draftView }, null))._unsafeUnwrap();
+            expect((await store.readDraft(threadId, analysisId))._unsafeUnwrap()?.rendered?.hash).toBe("hash-1");
+
+            await seedAnalysis(replacementAnalysisId);
+            await pool.query({ text: "DELETE FROM cortex_analysis_threads WHERE thread_id = $1", values: [threadId] });
+            await pool.query({
+                text: "INSERT INTO cortex_analysis_threads (thread_id, analysis_id, thread_type, user_id) VALUES ($1, $2, $3, 'u-1')",
+                values: [threadId, replacementAnalysisId, threadType],
+            });
+
+            expect((await store.readState(threadId))._unsafeUnwrap()?.renderedDocumentHash).toBe("hash-1");
+            expect((await store.readDraft(threadId, analysisId))._unsafeUnwrap()).toBeNull();
+        });
+    }
+
+    for (const view of ["[]", '"view"', "1", "null"]) {
+        it(`refuses the rendered view ${view} with a hash, because it is not an object`, async () => {
+            const threadId = await seedThread(`check-view-${view}`);
+            await expect(
+                pool.query({
+                    text: "UPDATE cortex_report_session_state SET rendered_document_hash = 'hash-1', rendered_view = $2::json WHERE thread_id = $1",
+                    values: [threadId, view],
+                }),
+            ).rejects.toMatchObject({ code: "23514", constraint: "cortex_report_session_state_rendered_view_check" });
+        });
+    }
+
+    it("refuses an object as the rendered view of a row with no hash", async () => {
+        const threadId = await seedThread("check-view-hash");
+        await expect(
+            pool.query({ text: "UPDATE cortex_report_session_state SET rendered_view = '{}'::json WHERE thread_id = $1", values: [threadId] }),
+        ).rejects.toMatchObject({ code: "23514", constraint: "cortex_report_session_state_rendered_view_hash_check" });
+    });
+
+    it("refuses seen charts that are not an object", async () => {
+        const threadId = await seedThread("check-seen-object");
+        await expect(
+            pool.query({ text: "UPDATE cortex_report_session_state SET seen_charts = '[]'::jsonb WHERE thread_id = $1", values: [threadId] }),
+        ).rejects.toMatchObject({ code: "23514", constraint: "cortex_report_session_state_seen_charts_check" });
+    });
+
+    // An array of strings is a case of its own, because a jsonpath in lax mode unwraps an array.
+    for (const value of ["1", "null", "true", "{}", '["hash"]']) {
+        it(`refuses seen charts with the value ${value} beside a string`, async () => {
+            const threadId = await seedThread(`check-seen-value-${value}`);
+            await expect(
+                pool.query({
+                    text: "UPDATE cortex_report_session_state SET seen_charts = $2::jsonb WHERE thread_id = $1",
+                    values: [threadId, `{"c1":"hash-1","c2":${value}}`],
+                }),
+            ).rejects.toMatchObject({ code: "23514", constraint: "cortex_report_session_state_seen_charts_strings_check" });
+        });
+    }
+
+    it("gives a null rendered view for a row with a rendered hash and no saved view", async () => {
+        const threadId = await seedThread("draft-view-legacy");
+        await pool.query({ text: "UPDATE cortex_report_session_state SET rendered_document_hash = 'hash-1' WHERE thread_id = $1", values: [threadId] });
+
+        const draft = (await store.readDraft(threadId, "analysis-draft-view-legacy"))._unsafeUnwrap();
+        expect(draft?.state.renderedDocumentHash).toBe("hash-1");
+        expect(draft?.rendered).toBeNull();
+    });
+
+    it("reads the state of a row whose stored draft view is not valid, and refuses the draft read", async () => {
+        const threadId = await seedThread("draft-view-corrupt");
+        (await store.saveRenderedView(threadId, { hash: "hash-1", view: draftView }, null))._unsafeUnwrap();
+        await pool.query({ text: `UPDATE cortex_report_session_state SET rendered_view = '{"version":2}'::json WHERE thread_id = $1`, values: [threadId] });
+
+        expect((await store.readState(threadId))._unsafeUnwrap()?.renderedDocumentHash).toBe("hash-1");
+        const failure = (await store.readDraft(threadId, "analysis-draft-view-corrupt"))._unsafeUnwrapErr();
+        expect(failure.type).toBe("corrupt_session_state");
+        if (failure.type === "corrupt_session_state") {
+            expect(failure.part).toBe("view");
+            expect(failure.issues.length).toBeGreaterThan(0);
+        }
+    });
+
+    it("gives an absence for a stamp, a save, and a draft read against a thread with no row", async () => {
+        expect((await store.stampSeenChart("thread-stamp-absent", "c1", "h"))._unsafeUnwrap()).toBe("absent");
+        expect((await store.saveRenderedView("thread-stamp-absent", { hash: "h", view: draftView }, null))._unsafeUnwrap()).toBe("absent");
+        expect((await store.saveRenderedView("thread-stamp-absent", { hash: "h", view: draftView }, validDraftDocument))._unsafeUnwrap()).toBe("absent");
+        expect((await store.readDraft("thread-stamp-absent", "analysis-stamp-absent"))._unsafeUnwrap()).toBeNull();
     });
 
     /** One derivation record. Each test names its own output path, thus the name rule reads one case. */
@@ -334,11 +521,11 @@ describe("createReportSessionStateStore", () => {
     /**
      * Wait until a backend blocks on a lock over the session-state table.
      *
-     * The concurrency case must know that the second append reached the row lock before the first one
+     * A concurrency case must know that the second write reached the row lock before the first one
      * commits. A `pg_stat_activity` read is that signal, thus the case drives a real wait and never a sleep
      * that a slow machine turns into a pass.
      */
-    async function waitForBlockedAppend(): Promise<void> {
+    async function waitForBlockedWrite(): Promise<void> {
         for (let attempt = 0; attempt < 200; attempt += 1) {
             const { rows } = await pool.query<{ waiting: number }>({
                 text: `SELECT COUNT(*)::int AS waiting FROM pg_stat_activity
@@ -348,7 +535,7 @@ describe("createReportSessionStateStore", () => {
             if ((rows[0]?.waiting ?? 0) > 0) return;
             await sleep(10);
         }
-        throw new Error("the second append never blocked on the row lock");
+        throw new Error("the second write never blocked on the row lock");
     }
 
     it("lands one of two concurrent appends of the same output path", async () => {
@@ -363,12 +550,6 @@ describe("createReportSessionStateStore", () => {
         const first = await pool.connect();
         const second = await pool.connect();
         try {
-            // The append calls `query` alone, thus a pooled client answers each statement here.
-            const onClient = (client: PoolClient): Querier & Connectable => {
-                const forward = client.query.bind(client);
-                const query: Querier["query"] = (textOrConfig, values) => forward(textOrConfig, values);
-                return { query, connect: () => pool.connect() };
-            };
             const firstStore = createReportSessionStateStore({ pool: onClient(first) });
             const secondStore = createReportSessionStateStore({ pool: onClient(second) });
             const record = derivation("race.csv");
@@ -379,7 +560,7 @@ describe("createReportSessionStateStore", () => {
             expect((await firstStore.appendDerivation(threadId, record))._unsafeUnwrap()).toBe("appended");
             // The second append blocks on the row that the first one holds. It settles after the commit.
             const blocked = secondStore.appendDerivation(threadId, { ...record, outputHash: "sha256:second" });
-            await waitForBlockedAppend();
+            await waitForBlockedWrite();
             await first.query("COMMIT");
             expect((await blocked)._unsafeUnwrap()).toBe("duplicate");
             await second.query("COMMIT");

@@ -6,34 +6,8 @@
  * the factories and their public types for the composition root.
  */
 
-export {
-    createPreviewReportTool,
-    type PreviewReportInput,
-    type PreviewReportResult,
-    type PreviewReportToolDeps,
-    type ResolvePageAsset,
-    type SessionPageAccess,
-} from "./preview-report.js";
-export {
-    createExaminePageTool,
-    type CaptureCoverage,
-    type CapturePage,
-    type ExaminedTile,
-    type ExaminePageInput,
-    type ExaminePageResult,
-    type ExaminePageToolDeps,
-    type FailedRequest,
-    type PageCapture,
-    type ResolvePageUrl,
-} from "./examine-page.js";
-export {
-    describeSessionPageMintFailure,
-    UnavailableSessionPagePublisher,
-    type MakeSessionPagePublisher,
-    type SessionPageGrant,
-    type SessionPageMintFailure,
-    type SessionPagePublisher,
-} from "./session-page-publisher.js";
+export { createPreviewReportTool, type PreviewReportInput, type PreviewReportResult, type PreviewReportToolDeps, type PrintedBlock } from "./preview-report.js";
+export { createLookAtBlockTool, type LookAtBlockInput, type LookAtBlockResult, type LookAtBlockToolDeps } from "./look-at-block.js";
 export { createRecordVersionTool, type RecordVersionInput, type RecordVersionResult, type RecordVersionToolDeps } from "./record-version.js";
 export {
     createListPinnedArtifactsTool,

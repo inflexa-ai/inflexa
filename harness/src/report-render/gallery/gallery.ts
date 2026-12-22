@@ -852,7 +852,7 @@ export async function loadGallery(dir: string = GALLERY_DIR): Promise<Result<Gal
     if (failures.length > 0) {
         return err(failures.map((failure): GalleryFault => ({ kind: "unresolved", failure })));
     }
-    const values = bridgeValues(collectResolutions(GALLERY_DOCUMENT.sections, resolvedByBlock, resolvedBySlot), (file) => file.path);
+    const values = bridgeValues(collectResolutions(GALLERY_DOCUMENT.sections, resolvedByBlock, resolvedBySlot));
     if (values.isErr()) {
         return err(values.error.map((mismatch): GalleryFault => ({ kind: "mismatch", mismatch })));
     }

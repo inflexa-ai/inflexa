@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { CONFINEMENT_RULE, fromFinalPathName, listBelow, openBelow, type ConfinementRule } from "../confined-open.js";
+import { CONFINEMENT_RULE, fromFinalPathName, listBelow, openBelow, writeBelow, type ConfinementRule } from "../confined-open.js";
 
 let base: string;
 let root: string;
@@ -55,6 +55,20 @@ for (const rule of rules) {
             expect(await readText(rule, "../outside/x.csv")).toEqual({ kind: "out_of_scope" });
             expect(await readText(rule, "/etc/hosts")).toEqual({ kind: "out_of_scope" });
             expect(await readText(rule, "work//d/x.csv")).toEqual({ kind: "out_of_scope" });
+        });
+
+        it("writes a new file and replaces a longer one below the root, and changes no file through a link", async () => {
+            const write = async (relative: string, data: string) => (await writeBelow(root, relative, data, rule))._unsafeUnwrap();
+            expect(await write("work/d/new.txt", "a longer text")).toEqual({ kind: "ok", value: undefined });
+            expect(await write("work/d/new.txt", "short")).toEqual({ kind: "ok", value: undefined });
+            expect(await readFile(join(root, "work", "d", "new.txt"), "utf8")).toBe("short");
+            await rm(join(root, "work", "d", "new.txt"));
+
+            for (const relative of ["work/swapped/x.csv", "work/swapped/new.txt", "work/leaf.csv", "../outside/x.csv"]) {
+                expect(await write(relative, "changed")).toEqual({ kind: "out_of_scope" });
+            }
+            expect(await readFile(join(base, "outside", "x.csv"), "utf8")).toBe("secret");
+            expect(await readdir(join(base, "outside"))).toEqual(["x.csv"]);
         });
 
         it("gives not_found for a named pipe, and the open does not wait", async () => {
@@ -109,6 +123,12 @@ describe("the win32 rule proves the final path of the descriptor", () => {
 
     it("reads a descriptor whose final path is inside the root", async () => {
         expect(await readWith("work/d/x.csv", join(await realpath(root), "work", "d", "x.csv"))).toEqual({ kind: "ok", value: "inside" });
+    });
+
+    it("changes no byte of a file whose final path is outside the root", async () => {
+        const written = await writeBelow(root, "work/d/x.csv", "changed", "win32", () => Promise.resolve(join(base, "outside", "x.csv")));
+        expect(written._unsafeUnwrap()).toEqual({ kind: "out_of_scope" });
+        expect(await readFile(join(root, "work", "d", "x.csv"), "utf8")).toBe("inside");
     });
 
     it("keeps the check before the open when the process cannot prove a descriptor", async () => {

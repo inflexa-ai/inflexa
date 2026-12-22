@@ -6,12 +6,11 @@
 import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChartRender, type ChartInputs, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
-import { CHART_INLINE_OPTION_BOUND } from "../../design.js";
+import { deriveChartOption, deriveChart, type ChartInputs, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
 import { BELOW_RESOLUTION_SYMBOL } from "../dense.js";
 import { FIGURE_MODULES } from "../index.js";
 import { QQ_BAND_POINTS, QQ_FIGURE, QQ_POINT_PX } from "../qq.js";
-import { chartSourceOf, optionArray, optionAt, optionList, optionNumber, optionNumberRows, optionPairRows, seriesOf } from "../../test/options.js";
+import { optionArray, optionAt, optionList, optionNumber, optionNumberRows, optionPairRows, seriesOf } from "../../test/options.js";
 
 type Encoding = NonNullable<ChartBlock["encoding"]>;
 
@@ -214,20 +213,12 @@ describe("the dense QQ plot", () => {
         return rows;
     }
 
-    it("reads the points from the payload, and keeps the thinned band inline", () => {
+    it("thins the band of a dense plot along the axis", () => {
         const rows = denseRows(20000);
-        const render = deriveChartRender(block(), rows, COLUMNS, { key: "qq", columns: COLUMNS }, {}, OPTS)._unsafeUnwrap();
-        expect(JSON.stringify(render.inline).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(true);
-        const source = chartSourceOf(render.option);
-        expect(source.series.length).toBe(1);
+        const render = deriveChart(block(), rows, COLUMNS, {}, OPTS)._unsafeUnwrap();
         const [points, lower, upper] = seriesOf(render.option);
         if (points === undefined || lower === undefined || upper === undefined) throw new Error("the option holds fewer than three series");
-        expect(points.data).toEqual([]);
-        // The band holds a width that no cell gives, thus it rides the page option, thinned along the axis.
         expect(optionList(lower.data).length).toBeLessThanOrEqual(QQ_BAND_POINTS + 1);
         expect(optionList(lower.data).length).toBeGreaterThan(QQ_BAND_POINTS / 2);
-        expect(upper.data).toEqual(seriesOf(render.inline)[2]?.data);
-        expect(JSON.stringify(render.option).length).toBeLessThan(CHART_INLINE_OPTION_BOUND);
     });
 });

@@ -4,11 +4,7 @@ import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { Scope } from "../../auth/types.js";
-import type { Querier } from "../../state/db.js";
-import { createReportSessionSpawn } from "../../app/spawn-report-session.js";
 import { reportSessionSeeds } from "../../app/__fixtures__/report-session-seeds.js";
-import type { Connectable } from "../../lib/db-result.js";
-import type { AcquireEyes } from "../../lib/eyes.js";
 import { createThreadStore, type ThreadStore } from "../../memory/thread-store.js";
 import { makeToolContext } from "../__fixtures__/tool-context.js";
 import type { Tool, ToolContext } from "../define-tool.js";
@@ -16,12 +12,6 @@ import { createStartReportSessionTool, type StartReportSessionInput, type StartR
 import { presentAt } from "../../lib/present.js";
 
 const ANALYSIS = "analysis-a";
-
-/** A chrome config that names a browser. The tool never connects, thus the eyes gate passes with no sidecar. */
-const WITH_BROWSER = { browserUrl: "http://localhost:9222" };
-
-/** A bound eyes seam. The tool hands it to the spawn, thus no lease of it ever opens. */
-const EYES_SEAM: AcquireEyes = () => Promise.resolve({ browserUrl: WITH_BROWSER.browserUrl, release: () => Promise.resolve() });
 
 /** The brief of one call. Each field is present, thus the seed of the child shows each label. */
 const INPUT: StartReportSessionInput = {
@@ -44,7 +34,7 @@ let seeds: ReturnType<typeof reportSessionSeeds>;
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("start-report-session"));
     store = createThreadStore(pool);
-    tool = createStartReportSessionTool({ pool, chrome: WITH_BROWSER });
+    tool = createStartReportSessionTool({ pool });
     seeds = reportSessionSeeds(pool, store);
     ({ appendTurn, appendRecord } = seeds);
 });
@@ -81,25 +71,6 @@ async function reportThreadCount(): Promise<number> {
 async function refuseMessageInserts(): Promise<void> {
     await pool.query("CREATE FUNCTION refuse_message_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'seed write refused'; END; $$");
     await pool.query("CREATE TRIGGER refuse_message_insert BEFORE INSERT ON messages FOR EACH ROW EXECUTE FUNCTION refuse_message_insert()");
-}
-
-/**
- * A pool that forwards each statement to the real one and records its text. The
- * advice of the tool costs two reads, thus an empty record says that the closed
- * gate skipped them.
- *
- * The cast names the whole surface that the spawn reads: `query` for each read
- * and each insert, and `connect` for the transaction of the seed write. Thus the
- * two members carry every call that a case makes.
- */
-function watchedPool(): { watched: Querier & Connectable; statements: string[] } {
-    const statements: string[] = [];
-    const forward = pool.query.bind(pool);
-    const query: Querier["query"] = (textOrConfig, values) => {
-        statements.push(typeof textOrConfig === "string" ? textOrConfig : JSON.stringify(textOrConfig));
-        return forward(textOrConfig, values);
-    };
-    return { watched: { query, connect: () => pool.connect() }, statements };
 }
 
 /** Run the tool and unwrap the ok channel, which each degraded condition also rides. */
@@ -210,7 +181,7 @@ describe("a rerun of the call in a durable step", () => {
 
     it("gives the same session and the same part, and writes no second row and no second seed", async () => {
         await seedConversation("p1", "Parent");
-        const inStep = createStartReportSessionTool({ pool, chrome: WITH_BROWSER, stepKey: () => "wf-1:6" });
+        const inStep = createStartReportSessionTool({ pool, stepKey: () => "wf-1:6" });
         const firstRun = watchedCtxForThread("p1");
         const secondRun = watchedCtxForThread("p1");
 
@@ -227,8 +198,8 @@ describe("a rerun of the call in a durable step", () => {
 
     it("keeps the advice for a new call after the spawn", async () => {
         await seedConversation("p1", "Parent");
-        const first = await createStartReportSessionTool({ pool, chrome: WITH_BROWSER, stepKey: () => "wf-1:6" }).execute(INPUT, ctxForThread("p1"));
-        const next = await createStartReportSessionTool({ pool, chrome: WITH_BROWSER, stepKey: () => "wf-2:6" }).execute(INPUT, ctxForThread("p1"));
+        const first = await createStartReportSessionTool({ pool, stepKey: () => "wf-1:6" }).execute(INPUT, ctxForThread("p1"));
+        const next = await createStartReportSessionTool({ pool, stepKey: () => "wf-2:6" }).execute(INPUT, ctxForThread("p1"));
 
         const started = first._unsafeUnwrap();
         expect(started.outcome).toBe("started");
@@ -249,69 +220,6 @@ describe("the refused arm", () => {
         if (result.outcome !== "refused") return;
         expect(result.detail.length).toBeGreaterThan(0);
         expect(await reportThreadCount()).toBe(0);
-    });
-});
-
-describe("the eyes gate", () => {
-    it("gives the no_browser arm with the detail of the spawn, and writes no row", async () => {
-        await seedConversation("p1", "Parent");
-        const blind = createStartReportSessionTool({ pool, chrome: {} });
-        // The detail comes from the spawn, thus the test reads the one line from
-        // there and no literal drifts between the two modules.
-        const refusal = (await createReportSessionSpawn({ pool, chrome: {} }).spawnReportSession("p1", INPUT, undefined, "u-1"))._unsafeUnwrapErr();
-
-        const result = (await blind.execute(INPUT, ctxForThread("p1")))._unsafeUnwrap();
-
-        expect(result.outcome).toBe("no_browser");
-        if (result.outcome !== "no_browser") return;
-        expect(refusal.type).toBe("no_browser");
-        expect(result.detail).toBe(refusal.type === "no_browser" ? refusal.detail : "");
-        expect(await reportThreadCount()).toBe(0);
-    });
-
-    it("starts a session when the composition binds the seam and names no browser", async () => {
-        await seedConversation("p1", "Parent");
-        const { watched, statements } = watchedPool();
-        const seeing = createStartReportSessionTool({ pool: watched, chrome: {}, eyes: EYES_SEAM });
-
-        const result = (await seeing.execute(INPUT, ctxForThread("p1")))._unsafeUnwrap();
-
-        expect(result.outcome).toBe("started");
-        // The count over the `report` rows finds the child. Thus the seam opened
-        // the gate of the tool and the gate of the spawn.
-        expect(await reportThreadCount()).toBe(1);
-        // The open gate runs the advice. Thus this record is the positive control
-        // of the empty record in the case below.
-        expect(statements.length).toBeGreaterThan(0);
-    });
-
-    it("runs no advice read under a composition with no route", async () => {
-        await seedConversation("p1", "Parent");
-        const { watched, statements } = watchedPool();
-        const blind = createStartReportSessionTool({ pool: watched, chrome: {} });
-
-        const result = (await blind.execute(INPUT, ctxForThread("p1")))._unsafeUnwrap();
-
-        expect(result.outcome).toBe("no_browser");
-        // The gate of the tool exists to skip the two reads of the advice. The
-        // spawn refuses before its own reads, thus the whole call sends no
-        // statement at all.
-        expect(statements).toEqual([]);
-        expect(await reportThreadCount()).toBe(0);
-    });
-
-    it("has priority over the advice: an advised parent under a blind composition gives no_browser", async () => {
-        await seedConversation("p1", "Parent");
-        // The one child sits at the end of the parent transcript, thus no user
-        // turn follows the anchor and the advice would return, if the gate ran second.
-        const started = await run(INPUT, ctxForThread("p1"));
-        expect(started.outcome).toBe("started");
-        const blind = createStartReportSessionTool({ pool, chrome: {} });
-
-        const result = (await blind.execute(INPUT, ctxForThread("p1")))._unsafeUnwrap();
-
-        expect(result.outcome).toBe("no_browser");
-        expect(await reportThreadCount()).toBe(1);
     });
 });
 

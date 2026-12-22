@@ -41,8 +41,6 @@ import type { ResolveProjectView } from "../workspace/project-view.js";
 import type { ResourcePolicy } from "../config/resource-limits.js";
 import { registerSubAgent, type SubAgentPauses, type SubAgentRegistrar } from "../loop/sub-agent.js";
 import { workPause } from "../workflows/pause.js";
-import { hasBrowserUrl, type ChromeConfig } from "../lib/chrome.js";
-import { createStaticEyes, type AcquireEyes } from "../lib/eyes.js";
 import { unwrapOrThrow, type DomainError } from "../lib/result.js";
 import type { ThreadType } from "../memory/thread-store.js";
 import { registerExecuteAnalysis, type ExecuteAnalysisDeps, type ExecuteAnalysisInput, type ExecuteAnalysisResult } from "../workflows/execute-analysis.js";
@@ -79,8 +77,8 @@ import { createToolOutputStore } from "../state/tool-outputs.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import { withSessionLedger, type SyncSessionFile } from "../workspace/session-files.js";
 import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js";
-import type { MakeSessionPagePublisher, ResolvePageAsset, ResolvePageUrl } from "../tools/report-session/index.js";
-import type { ReportHostOrigin } from "../contracts/report-selection.js";
+import type { ResolveReportAsset } from "../report-render/assets.js";
+import { createReportReads, type ReportReads } from "../app/report-reads.js";
 import type { CatalogServices, McpServerFailure } from "../catalog/equip.js";
 import type { GithubCloneLimits } from "../tools/research/clone-github-repo.js";
 import type { RunModels } from "../catalog/snapshot.js";
@@ -137,7 +135,7 @@ export type RegisteredWorkflows = {
 
 /**
  * Conversation-agent deps minus the workflow callable, the resource policy, the
- * usage recorder, the report-session anchor, the eyes, the tool output store, and the
+ * usage recorder, the report-session anchor, the tool output store, and the
  * file sync. `assembleCoreRuntime` supplies each of those itself. Thus a caller cannot wire
  * one of these values:
  *
@@ -145,13 +143,8 @@ export type RegisteredWorkflows = {
  * - a policy that diverges from the one the workflows see
  * - a recorder that only half the agent tree reports to
  * - an anchor over a different session runtime
- * - a seam that only half the agent tree looks through
  * - a store that only half the agent tree keeps its texts in
  * - a file sync that only half the agent tree writes through
- *
- * The assembly resolves the eyes one time, from `CoreRuntimeDeps.eyes` and the
- * chrome config. A caller that bound the eyes here would give the conversation
- * agent a seam that the report agent never sees.
  */
 export type ConversationAssemblyDeps = Omit<
     ConversationAgentDeps,
@@ -159,7 +152,6 @@ export type ConversationAssemblyDeps = Omit<
     | "usageRecorder"
     | "services"
     | "anchorReportSession"
-    | "eyes"
     | "toolOutputStore"
     | "registerSubAgent"
     | "syncSessionFile"
@@ -252,44 +244,12 @@ export type CoreRuntimeDeps = {
      */
     readonly makeReportReferenceResolver?: MakeReportReferenceResolver;
     /**
-     * The page-asset lookup of the report preview. The preview tool stages the chart
-     * runtime and the fonts beside the page, and it names each source by its module
-     * specifier. Absent, the tool resolves each specifier against the installation of the
-     * harness, which is the npm path and the whole OSS path. An embedder that ships the
-     * bytes packed, for example a compiled single-file binary with no `node_modules` tree,
-     * materializes them to disk and binds its own lookup here.
+     * The lookup of the files that the report pictures and the report files read (`REPORT_ASSETS`): the picture library
+     * and the fonts. Absent, the harness resolves each specifier against its own installation. An embedder that ships the
+     * bytes packed, for example a compiled single-file binary with no `node_modules` tree, materializes them to disk and
+     * binds its own lookup here.
      */
-    readonly resolveReportPageAsset?: ResolvePageAsset;
-    /**
-     * The hosted view of a report-session page. A managed host that serves the session URL
-     * space binds its publisher factory here, and the preview tool of the report agent then
-     * attaches the minted URL beside the page path. The factory binds one analysis and the
-     * auth of the tool call, like `makeReportReferenceResolver`, thus a host that mints under
-     * the credential of the caller binds it with no ambient state. Absent, the tool attaches
-     * nothing and the page path stays the whole result, which is the whole local path.
-     */
-    readonly makeSessionPagePublisher?: MakeSessionPagePublisher;
-    /**
-     * The origin of the host app that frames a report-session page. The page posts each text selection to
-     * this origin alone (`contracts/report-selection.ts`). Absent, the page holds no selection script.
-     */
-    readonly reportHostOrigin?: ReportHostOrigin;
-    /**
-     * The page-URL formation of the report-session eyes. A managed host whose browser cannot
-     * reach the workspace tree binds a resolver that names a served URL for the look, and the
-     * args carry the auth of the tool call beside the page identity. Absent, the eyes tool
-     * navigates through a `file://` URL of the page path.
-     */
-    readonly resolveReportPageUrl?: ResolvePageUrl;
-    /**
-     * The eyes of a report session — where a browser comes from for one look at the rendered
-     * page. A host with no standing sidecar starts a browser for one look. Thus it binds its own
-     * realization here, and the harness keeps every page behavior. Absent, the assembly wraps a
-     * chrome config that names a browser into the static realization. Thus a composition that
-     * names a standing sidecar changes nothing. A composition with neither route has no eyes, and
-     * the eyes tool of a report session then reports that condition.
-     */
-    readonly eyes?: AcquireEyes;
+    readonly resolveReportAsset?: ResolveReportAsset;
     /**
      * The provenance seam. Each act of a session — the creation of the session, the block operations, the
      * title, the derivation, the preview, and the record — rides the session emit as one typed event, and
@@ -297,12 +257,6 @@ export type CoreRuntimeDeps = {
      * fire-and-forget: it gives no result, a throw of the realization reaches the log alone, and an unbound
      * member emits nothing. Thus a composition that binds none behaves the same as one that never had the
      * seam.
-     *
-     * The document read gives the signed document of the analysis back, as opaque text. The preview of a
-     * report session carries a frozen copy into the page, and the page then shows the chain of a grounded
-     * block with no host and no network. The harness parses nothing. Absence is a normal result: an unbound
-     * member, and a bound member that holds no document for the analysis, both give a page with no
-     * provenance and no other change.
      *
      * Each member is optional alone, thus a composition binds the members that it records.
      *
@@ -411,6 +365,11 @@ export type CoreRuntime = {
      * the anchor operation alone here, and a later change wires it at the turn start.
      */
     readonly reportSession: Pick<ReportSessionRuntime, "ensureSessionState">;
+    /**
+     * The reports for the app of a host: the view of a draft, the view of a recorded version, and the HTML file and the
+     * Word file of a view. The host decides which person reads which thread before it calls.
+     */
+    readonly reports: ReportReads;
     readonly workflows: RegisteredWorkflows;
     readonly citationResolver: CitationResolver;
     /**
@@ -505,24 +464,6 @@ export type CoreRuntime = {
     /** The memory module port wired across conversation turns, tools, report seeds, and run workflows. */
     readonly memory: MemoryPort;
 };
-
-/**
- * The eyes of the composition, or none.
- *
- * A seam that the embedder bound answers first. Otherwise a chrome config that names a browser
- * becomes the static realization. Thus a composition with a standing sidecar keeps its endpoint,
- * and it changes nothing. A config that names no browser gives no eyes at all, and the eyes tool
- * then gives the no-browser outcome.
- *
- * `createStaticEyes` refuses a config with no endpoint, thus the gate on the config runs before
- * the construction. The resolution stays apart from `assembleCoreRuntime`, the same as the thread
- * resolver above. Thus a test drives the precedence with no DBOS registration.
- */
-export function resolveCompositionEyes(seam: AcquireEyes | undefined, chrome: ChromeConfig): AcquireEyes | undefined {
-    if (seam !== undefined) return seam;
-    if (hasBrowserUrl(chrome)) return createStaticEyes(chrome);
-    return undefined;
-}
 
 export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     const { conversation, workflows: wf } = deps;
@@ -718,10 +659,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         logger: conversation.logger,
     });
 
-    // The eyes of the composition resolve one time here. Thus the agent that looks at a page and
-    // the tool that starts a session read one answer. No tool reads the precedence again.
-    const eyes = resolveCompositionEyes(deps.eyes, conversation.chrome);
-
     const conversationAgent = createConversationAgent({
         ...conversation,
         executeAnalysisWorkflow: executeAnalysis,
@@ -730,7 +667,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         toolOutputStore,
         services,
         runModels,
-        eyes,
         // The start tool passes it to the spawn, which emits the creation of a
         // report session. The same seam reaches the report agent below.
         provenance: deps.provenance,
@@ -746,8 +682,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     });
 
     // The report agent is a singleton over the conversation deps, the same way the
-    // session runtime is. Its preview tool writes the page into the analysis tree
-    // and returns the path, thus the page write reaches no host seam.
+    // session runtime is.
     const reportVersionStore = createReportVersionStore({ pool: conversation.pool, logger: conversation.logger });
     const reportThreads = createThreadStore(conversation.pool);
 
@@ -792,13 +727,8 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         store: reportVersionStore,
         derivations: reportSession.derivations,
         threads: reportThreads,
-        chrome: conversation.chrome,
         makeResolver: makeReportResolver,
-        eyes,
-        resolvePageAsset: deps.resolveReportPageAsset,
-        makeSessionPages: deps.makeSessionPagePublisher,
-        hostOrigin: deps.reportHostOrigin,
-        resolvePageUrl: deps.resolveReportPageUrl,
+        resolveAsset: deps.resolveReportAsset,
         provenance: deps.provenance,
         syncSessionFile,
         logger: conversation.logger,
@@ -890,6 +820,14 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             },
         }),
         reportSession: { ensureSessionState: reportSession.ensureSessionState.bind(reportSession) },
+        reports: createReportReads({
+            state: reportSession.state,
+            versions: reportVersionStore,
+            makeResolver: makeReportResolver,
+            readAccess: conversation.workspaceFs.readAccess,
+            resolveAsset: deps.resolveReportAsset,
+            logger: conversation.logger,
+        }),
         workflows: {
             executeAnalysis,
             sandboxStep,
