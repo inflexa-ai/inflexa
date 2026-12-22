@@ -56,9 +56,9 @@ For each connector, the host MUST be able to give `enabled`, an endpoint, and th
 
 #### Scenario: One tool turned off
 
-- **GIVEN** the settings of `github` turn off `clone_github_repo`
+- **GIVEN** the settings of `context7` turn off `query_docs`
 - **WHEN** the tools of `inflexa` are listed
-- **THEN** the list holds `search_github_repos` and no `clone_github_repo`
+- **THEN** the list holds the other tools of `context7` and no `query_docs`
 
 ### Requirement: A tool reads its credential at each call
 

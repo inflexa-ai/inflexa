@@ -273,7 +273,6 @@ A failed record write MUST warn, and it MUST NOT change the outcome of the run. 
 - **WHEN** `setup --yes` runs
 - **THEN** no question is asked, every step resolves through its batch path, and the run exits as it does with no record
 
-
 ### Requirement: Setup offers a local data root
 
 Setup MUST show the data root, its origin, and its free space. Setup MUST
@@ -344,7 +343,7 @@ Under `--yes`, setup SHALL never prompt — on a TTY or off it. The complete ans
 
 ### Requirement: The setup command of a managed customer resolves with no prompt
 
-The batch answers MUST resolve the setup command of a managed customer with no prompt and no error. The command is `inflexa setup --yes` with `--connection direct`, `--base-url`, `--provider`, `--auth-command`, `--auth-scheme bearer`, `--model`, `--resource-share`, `--runtime podman`, and `--sandbox`. It has no `--refs`. A contract test MUST pin the resolved answers of this command.
+The batch answers MUST resolve the setup command of a managed customer with no prompt and no error. The command is `inflexa setup --yes` with `--connection direct`, `--base-url`, `--provider`, `--auth-command`, `--auth-scheme bearer`, `--model`, `--resource-share`, `--runtime podman`, and `--sandbox`. A contract test MUST pin the resolved answers of this command.
 
 #### Scenario: The managed customer command
 

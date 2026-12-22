@@ -83,7 +83,7 @@ The migrations MUST leave exactly these explicitly-declared indexes:
 - `idx_source_items_tombstones` on `source_items(source_id, removed_at, id)` where `removed_at IS NOT NULL`, which serves the keyset read of the tombstones of a source
 - `idx_source_items_removed_path` on `source_items(source_id, path)` where `removed_at IS NOT NULL`, which serves the tombstone path probe during C40 folder allocation
 - `idx_analyses_project_activity` on `analyses(project_id, last_activity_at, id)`, which serves the FK lookup of `analyses.project_id` and the sibling read of the view of a project
-- `idx_source_states_pending` on `source_states(source_id)` where `profile_pending = 1`, which serves the read of the pending profiles at the start sweep
+- `idx_source_states_pending` on `source_states(source_id)` where `profile_pending = 1`, which no statement reads
 - `idx_analyses_activity` on `analyses(last_activity_at, id)`, which serves the activity order of the analysis list
 - `uq_projects_anchor` on `projects(anchor_id)` where `anchor_id IS NOT NULL`, which keeps one project for each folder
 - `idx_llm_usage_scope` on `llm_usage(scope_kind, scope_id)`
@@ -396,3 +396,19 @@ The schema MUST hold `legacy_input_moves` (`analysis_id`, the primary key, that 
 - **GIVEN** a project whose home is the anchor `n1`
 - **WHEN** the anchor `n1` is deleted
 - **THEN** the project stays with a NULL `anchor_id`
+
+### Requirement: The project folder, the download folder, and the copy answer are stored
+
+`source_items` MUST have `standing`, 0 or 1, and at most one live item of a source MUST have 1. `projects` MUST have `download_dir`, NULL or a canonical absolute path, and `copy_answer`, NULL, 0, or 1. The migration MUST give each existing item the value 0, and each existing project NULL in the two columns.
+
+#### Scenario: A second standing item is refused
+
+- **GIVEN** a source with a live standing item
+- **WHEN** a second live item of that source is written with `standing` 1
+- **THEN** the write fails with a constraint error
+
+#### Scenario: An upgrade
+
+- **GIVEN** a database of the version before, with a project and its items
+- **WHEN** the migration runs
+- **THEN** each item has `standing` 0, and the project has no download folder and no copy answer

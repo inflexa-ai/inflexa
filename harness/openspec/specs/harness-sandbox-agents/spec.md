@@ -75,7 +75,8 @@ connector tools MUST resolve against the central registry in
 - the read surface: `read_file`, `list_files`, `file_stat`, `grep`, and `workspace_search` when an embedding provider is wired
 - `read_tool_output` when a tool output store is supplied, after the workspace tools
 - `inspect_data_profile`
-- `list_available_packages` and `list_available_refs`
+- `list_available_packages`
+- `download` when the host binds `projectDownloads`
 - the skill tools
 - the instance tools `ask`, `progress`, `report`, and `submit` when the agent runs as a step instance of a run agent
 - `submit_file_metadata` when a file-metadata cell is supplied

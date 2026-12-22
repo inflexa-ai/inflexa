@@ -7,7 +7,7 @@ of gnomAD (`https://gnomad.broadinstitute.org/api`). gnomAD, the Genome
 Aggregation Database, gives the allele frequencies of short variants in large
 human cohorts, as [Chen and others, Nature 2024](https://www.nature.com/articles/s41586-023-06045-0)
 describe. A population allele frequency is the primary filter in rare-variant
-interpretation. The reference store cannot stage gnomAD, and the sandbox has no
+interpretation. A download into the project cannot stage gnomAD, and the sandbox has no
 network access. Thus this tool is the path to a population frequency.
 
 The API is GraphQL, and its errors do not obey the contract of a REST API.

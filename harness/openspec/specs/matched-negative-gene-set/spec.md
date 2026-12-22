@@ -5,37 +5,6 @@ A run that makes a matched negative gene set for a tissue risk benchmark. The ca
 
 ## Requirements
 
-### Requirement: The catalog holds the phenotype sources, the homology map, and the STRING aliases
-
-The reference-data catalog MUST hold six datasets with the ids `impc-phenotyping`, `hpo-annotations`, `opentargets-mouse-phenotype`, `opentargets-target-safety-event`, `mgi-mouse-human-homology`, and `string-aliases-human`. The `string-aliases-human` dataset MUST hold the artifact `9606.protein.aliases.v12.0.txt.gz` at the version 12.0, as a companion of `string-ppi-human`. The version and the artifact list of `string-ppi-human` MUST NOT change. A new artifact at the same version invalidates the receipt of each existing install. Its `contents` text MUST name `string-aliases-human` as the exact identifier join, because the receipt holds the version and the artifact paths only. Each of the six datasets MUST be opt-in, with `recommended: false`.
-
-The `contents` text of each artifact MUST name the key columns and the identifier space. Where an absent row is not a negative, the text MUST say so. The `opentargets-mouse-phenotype` and `mgi-mouse-human-homology` datasets MUST declare no organism, because each table joins the mouse to the human. The `hpo-annotations` dataset MUST carry the identifier `LicenseRef-HPO` and the URL of the HPO license page, because the HPO license has no SPDX identifier.
-
-#### Scenario: A caller finds the completeness file by description
-
-- **WHEN** a caller queries the reference inventory for the IMPC procedures that a colony completed
-- **THEN** the inventory gives the `procedureCompletenessAndPhenotypeHits.csv.gz` artifact, with its format and its contents text
-
-#### Scenario: A default setup installs none of the six
-
-- **WHEN** an embedder installs the recommended datasets only
-- **THEN** none of the six datasets is in the install plan
-
-#### Scenario: The STRING graph joins to GTEx on the Ensembl gene id
-
-- **WHEN** an agent reads the `contents` text of the artifact of `string-aliases-human`
-- **THEN** the text names the `Ensembl_gene` source as the filter that gives one Ensembl gene id per STRING protein id
-
-#### Scenario: An existing STRING install stays intact
-
-- **WHEN** an embedder with `string-ppi-human` installed reads the new catalog
-- **THEN** the state of `string-ppi-human` stays `installed`, and the state of `string-aliases-human` is `missing`
-
-#### Scenario: The catalog validates with the new entries
-
-- **WHEN** the catalog is parsed
-- **THEN** it validates, and each artifact of the six datasets has an `https` URL on an official host
-
 ### Requirement: The translational-safety pack gives the method
 
 The `translational-safety` skill pack MUST hold the reference file `references/matched-negative-gene-set.md`. The reference MUST give these parts:
@@ -66,7 +35,7 @@ The `translational-safety` skill pack MUST hold the reference file `references/m
 - the five output files with their columns, as the design gives them
 - the anti-patterns
 
-The reference MUST name each dataset of the reference store by what it is. It MUST NOT name a path, a directory, a file name, a format, or a tool of the reference store. It MUST name the five output files that the run writes. Those files are the deliverable of the step, not a detail of the installer.
+The reference MUST name each dataset by what it is. It MUST NOT name a path, a directory, a file name, a format, or a tool that finds a file. It MUST name the five output files that the run writes. Those files are the deliverable of the step, not a detail of the installer.
 
 The tissue MUST be a parameter, and the liver MUST be the worked example. The `SKILL.md` of the pack MUST point to the reference, and it MUST list the reference in its References table. It MUST carry the five anti-patterns in its "Do NOT" section.
 
@@ -128,13 +97,13 @@ A universe gene with no edge in the subgraph MUST keep degree 0 and betweenness 
 
 ### Requirement: An absent exclusion source stops the negatives file
 
-When a source of step 3 is absent from the reference store, the step MUST write the exclusion audit with the sources that it has. It MUST NOT write `negatives.csv`, and it MUST name the absent source in its summary. The `annotation_free` label MUST mean that these four exclusion sources were applied: the mouse phenotypes, the human phenotypes, the safety events, and the viability calls. The viability calls count only when `exclude_lethal` is on. The `tested_clean` definition also needs the IMPC completeness file. A definition whose source is absent gets no set, and the other definition still runs.
+When a source of step 3 is absent from the project files, the step MUST write the exclusion audit with the sources that it has. It MUST NOT write `negatives.csv`, and it MUST name the absent source in its summary. The `annotation_free` label MUST mean that these four exclusion sources were applied: the mouse phenotypes, the human phenotypes, the safety events, and the viability calls. The viability calls count only when `exclude_lethal` is on. The `tested_clean` definition also needs the IMPC completeness file. A definition whose source is absent gets no set, and the other definition still runs.
 
 Two sources outside step 3 have their own rule. Without the STRING alias table the step MUST compute no network metrics and write no negatives file. Without the homology reports each mouse-only symbol MUST get the status `unresolved`.
 
 #### Scenario: The HPO table is absent
 
-- **WHEN** the step finds no HPO gene-to-phenotype table in the reference store
+- **WHEN** the step finds no HPO gene-to-phenotype table in the project files
 - **THEN** it writes `positives_resolved.csv`, `universe_metrics.csv`, and `exclusion_audit.csv` with three sources
 - **AND** it writes no `negatives.csv`, and its summary names the HPO table
 
@@ -151,7 +120,7 @@ Two sources outside step 3 have their own rule. Without the STRING alias table t
 
 #### Scenario: The planner sees the sources absent
 
-- **WHEN** the planner reads a request for matched negatives, and the reference census shows no phenotype annotation source
+- **WHEN** the planner reads a request for matched negatives, and the data profile shows no phenotype annotation source
 - **THEN** the planner can `ask` with a question that names the absent sources by what they are
 
 ### Requirement: The two definitions are explicit
@@ -202,3 +171,24 @@ The planner prompt MUST carry a routing rule that the question of a gene-list st
 
 - **WHEN** a request gives a gene list and asks for negatives matched on tissue expression and network connectivity
 - **THEN** the planner assigns the steps to `drug-analyst`, because its routing rule reads the question of the step and not the data object alone
+
+### Requirement: The curated datasets hold the phenotype sources, the homology map, and the STRING aliases
+
+The curated datasets of `project-downloads` MUST hold six datasets with the ids `impc-phenotyping`, `hpo-annotations`, `opentargets-mouse-phenotype`, `opentargets-target-safety-event`, `mgi-mouse-human-homology`, and `string-aliases-human`. The `string-aliases-human` dataset MUST hold the artifact `9606.protein.aliases.v12.0.txt.gz` at the version 12.0, as a companion of `string-ppi-human`. The `contents` text of `string-ppi-human` MUST name `string-aliases-human` as the exact identifier join.
+
+The `contents` text of each artifact MUST name the key columns and the identifier space. Where an absent row is not a negative, the text MUST say so. The `opentargets-mouse-phenotype` and `mgi-mouse-human-homology` datasets MUST declare no organism, because each table joins the mouse to the human. The `hpo-annotations` dataset MUST carry the identifier `LicenseRef-HPO` and the URL of the HPO license page, because the HPO license has no SPDX identifier.
+
+#### Scenario: A word of a dataset gives its name
+
+- **WHEN** an agent asks for the dataset `impc`
+- **THEN** the call downloads nothing, and names `impc-phenotyping` with its title
+
+#### Scenario: The STRING graph joins to GTEx on the Ensembl gene id
+
+- **WHEN** an agent reads the `contents` text of the artifact of `string-aliases-human`
+- **THEN** the text names the `Ensembl_gene` source as the filter that gives one Ensembl gene id per STRING protein id
+
+#### Scenario: The catalog validates with the new entries
+
+- **WHEN** the catalog is parsed
+- **THEN** it validates, and each artifact of the datasets has an `https` URL on an official host

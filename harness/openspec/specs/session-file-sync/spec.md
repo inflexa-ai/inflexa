@@ -30,9 +30,9 @@ The owner MUST be the thread for a script and a derived file of the scratch dire
 - **WHEN** the conversation agent writes `notes/summary.md`
 - **THEN** the hook receives `notes/summary.md` owned by the analysis, with its bytes
 
-### Requirement: Each session file has a ledger row
+### Requirement: Each file that a session writes has a ledger row
 
-In the runtime that `assembleCoreRuntime` builds, each file that a chat thread or a report session writes MUST get a row in the artifact ledger, also when the host binds no notice. These are the scripts and the derived files of `run_script`, the derived tables of `write_derived`, and the files of `write_file` and `edit_file`. A GitHub clone copy is an import that the threads of the analysis share. It MUST reach the notice of the host and MUST NOT get a row. The row MUST have the role `step_output`, no run, no step, the hash and the size of the write, and the owner of the write: `owner_kind` `thread` with the thread id as `owner_id`, or `owner_kind` `analysis` with no `owner_id`. These are the owner values that the notice of the host receives. A write again of a session path MUST update the hash, the size, and the owner, and it MUST keep the first `created_at`. A session write of a path that a run row holds MUST NOT change that row. A failed ledger write MUST go to the log, the file write MUST stay done, and the notice of the host MUST still run.
+In the runtime that `assembleCoreRuntime` builds, each file that a chat thread or a report session writes MUST get a row in the artifact ledger, also when the host binds no notice. These are the scripts and the derived files of `run_script`, the derived tables of `write_derived`, and the files of `write_file` and `edit_file`. A downloaded file is a file of the project and not of the session: it MUST NOT reach the notice and MUST NOT get a row. The row MUST have the role `step_output`, no run, no step, the hash and the size of the write, and the owner of the write: `owner_kind` `thread` with the thread id as `owner_id`, or `owner_kind` `analysis` with no `owner_id`. These are the owner values that the notice of the host receives. A write again of a session path MUST update the hash, the size, and the owner, and it MUST keep the first `created_at`. A session write of a path that a run row holds MUST NOT change that row. A failed ledger write MUST go to the log, the file write MUST stay done, and the notice of the host MUST still run.
 
 #### Scenario: A script of a conversation
 
@@ -45,11 +45,11 @@ In the runtime that `assembleCoreRuntime` builds, each file that a chat thread o
 - **WHEN** the conversation agent of the thread `thread-1` writes `notes/summary.md`
 - **THEN** the ledger row of `notes/summary.md` has the owner `analysis` and no owner id, the same owner as the notice of the host receives
 
-#### Scenario: A clone copy gets no row
+#### Scenario: A download gets no row
 
 - **GIVEN** a bound `syncSessionFile`
-- **WHEN** the GitHub clone copies `imports/github/acme/tools@abc123/README.md`
-- **THEN** the hook receives the file, and the ledger holds no row of that path
+- **WHEN** a `download` call completes a file
+- **THEN** the hook receives nothing, and the ledger holds no row of that path
 
 #### Scenario: The notice of the host still runs
 
