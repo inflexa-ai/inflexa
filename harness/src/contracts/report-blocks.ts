@@ -400,7 +400,13 @@ export const TextBlockSchema = z.strictObject({
 export const ClaimBlockSchema = z.strictObject({
     kind: z.literal("claim"),
     id: z.string().min(1).describe("The stable identity of the block."),
-    content: z.strictObject({ prose: z.string() }),
+    content: z.strictObject({
+        prose: z
+            .string()
+            .describe(
+                "The sentence of the claim. The page prints the sentence as you write it, thus write each number of the claim into it. A binding prints only the marker of its source after the sentence, and never its value.",
+            ),
+    }),
     bindings: z.array(ReferenceSchema).min(1).describe("The evidence that justifies the claim."),
 });
 
