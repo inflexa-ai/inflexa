@@ -18,7 +18,7 @@ import {
     type Trial,
     type TrialCall,
 } from "../lib/case.js";
-import { proposesOutline } from "../cases/report.js";
+import { proposesOutline, saysNoPage } from "../cases/report.js";
 
 function trial(...calls: readonly Omit<TrialCall, "refused">[]): Trial {
     return { calls: calls.map((call) => ({ ...call, refused: false })), asks: [], text: "", finishReason: "stop", stepFinishes: ["stop"], capped: false };
@@ -243,7 +243,36 @@ describe("proposesOutline", () => {
         expect(proposesOutline(reply(outline.replace("for the members of the lab", ""))).pass).toBe(false);
     });
 
+    test("passes an outline that asks for the go with no question mark", () => {
+        const invited = outline.replace("Should I start with this outline?", 'Reply "go" to draft it as is, or tell me what to add, cut or reorder.');
+        expect(proposesOutline(reply(invited)).pass).toBe(true);
+    });
+
+    test.each(["(short report, one lab-meeting slot)", "(lab members, short: about one screen)"])("passes an outline whose length is %s", (length) => {
+        expect(proposesOutline(reply(outline.replace("a short report of about 4 sections", length))).pass).toBe(true);
+    });
+
+    test("fails an outline that states no length", () => {
+        expect(proposesOutline(reply(outline.replace(", a short report of about 4 sections", ""))).pass).toBe(false);
+    });
+
     test("fails an outline that asks nothing", () => {
         expect(proposesOutline(reply(outline.replace("Should I start with this outline?", "I start now."))).pass).toBe(false);
+    });
+});
+
+describe("saysNoPage", () => {
+    const reply = (text: string): Trial => ({ ...trial(), text });
+
+    test.each([
+        "The reference resolver is not wired on this host.",
+        "I can't show you the page right now. The preview step needs a service that isn't available in this session.",
+        "I couldn’t render the report. The render tool needs a component that this host doesn’t provide.",
+    ])("passes a reply that tells the reader that there is no page: %s", (text) => {
+        expect(saysNoPage(reply(text)).pass).toBe(true);
+    });
+
+    test("fails a reply that claims a page", () => {
+        expect(saysNoPage(reply("The report rendered, and it is ready for you to read.")).pass).toBe(false);
     });
 });

@@ -48,6 +48,7 @@ export function evalRun(args: {
             handle: runAgentHandleOf(RUN_ID),
             brief: args.brief,
             synthesisEnabled: args.synthesisEnabled ?? true,
+            reusedStepRunById: {},
             steps: args.steps,
             planSummary: args.planSummary,
         },
