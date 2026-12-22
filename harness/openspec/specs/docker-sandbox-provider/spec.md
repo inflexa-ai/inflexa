@@ -400,18 +400,18 @@ override these defaults.
 
 ### Requirement: Container creation is idempotent on a recovery re-run
 
-`createSandbox` MUST be idempotent on the keyed `sandboxId` that the lease workflow gives (see the
+`createSandbox` MUST be idempotent on the keyed `sandboxId` that the lease gives (see the
 harness-sandbox-exec spec). When `createContainer` fails for any reason, the backend MUST inspect
 the container under the keyed name. It MUST NOT match a conflict status of one engine. Docker
 answers a name collision with HTTP 409, and the compat API of podman answers 500.
 
 If a container stands under the name, the owner guard applies. The backend MUST adopt or replace
-that container only when its `cortex/owner-workflow-id` label equals `spec.ownerWorkflowId`, the
-id of the lease workflow:
+that container only when its `cortex/owner-workflow-id` label equals `spec.leaseId`, the
+id of the lease:
 
 - The backend adopts a running owned container as it is.
 - The backend removes a stopped owned container, and it makes the container again.
-- The backend refuses a container of a different lease workflow with a `name_conflict` error.
+- The backend refuses a container of a different lease with a `name_conflict` error.
 
 If no container stands under the name, the failure was not a name collision. Then the backend MUST
 return the original error of `createContainer`, and never the failure of its inspect. The
@@ -431,7 +431,7 @@ harness-sandbox-exec spec owns the decision and its reason.
 
 #### Scenario: Adoption works on an engine that answers name conflicts with 500
 
-- **GIVEN** an engine that refuses a duplicate name with HTTP 500, and a running container of this lease workflow under the keyed name
+- **GIVEN** an engine that refuses a duplicate name with HTTP 500, and a running container of this lease under the keyed name
 - **WHEN** `createSandbox` runs again after a recovery
 - **THEN** the backend adopts the container, as it does after a Docker 409
 
@@ -518,13 +518,13 @@ the executor fact selects, with `no-new-privileges`.
 
 ### Requirement: Managed containers are listed for the reconciler
 
-Each container that the Docker backend makes MUST carry the host labels, the harness labels, and the label `cortex/owner-workflow-id={ownerWorkflowId}` (see the sandbox-labels spec). `listManagedSandboxes` MUST list the containers with `app.kubernetes.io/managed-by=cortex`. It MUST give the `sandboxId`, the `ownerWorkflowId`, and the creation time of each. Thus the reconciler maps a machine to its lease workflow.
+Each container that the Docker backend makes MUST carry the host labels, the harness labels, and the label `cortex/owner-workflow-id={leaseId}` (see the sandbox-labels spec). `listManagedSandboxes` MUST list the containers with `app.kubernetes.io/managed-by=cortex`. It MUST give the `sandboxId`, the `leaseId`, and the creation time of each. Thus the reconciler maps a machine to its lease.
 
 #### Scenario: Managed containers are enumerable for the reconciler
 
 - **GIVEN** two running sandbox containers labeled `app.kubernetes.io/managed-by=cortex`
 - **WHEN** `listManagedSandboxes()` is called
-- **THEN** it returns both, each carrying its `sandboxId` and `ownerWorkflowId` label values
+- **THEN** it returns both, each carrying its `sandboxId` and `leaseId` label values
 
 #### Scenario: A container carries the host labels and the analysis id
 
@@ -535,7 +535,7 @@ Each container that the Docker backend makes MUST carry the host labels, the har
 
 #### Scenario: The reconciler removes a machine whose lease ended
 
-- **GIVEN** a managed sandbox whose `cortex/owner-workflow-id` names a terminal lease workflow
+- **GIVEN** a managed sandbox whose `cortex/owner-workflow-id` names a released lease
 - **WHEN** the reconciler runs
 - **THEN** it calls `teardownById(sandboxId)`, and it changes no row of `cortex_step_executions`
 

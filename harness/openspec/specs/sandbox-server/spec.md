@@ -383,7 +383,7 @@ For each exec, the sandbox-server MUST make a new directory under `/tmp` before 
 
 ### Requirement: The health answer counts the running execs
 
-`GET /health` MUST answer HTTP 200 with `{ status: "ok", runningExecs: n }`. `n` is the count of the records with the status `running`. The lease workflow reads `n` before an idle removal, thus a command that runs keeps its machine.
+`GET /health` MUST answer HTTP 200 with `{ status: "ok", runningExecs: n }`. `n` is the count of the records with the status `running`. The lease reads `n` before an idle removal, thus a command that runs keeps its machine.
 
 #### Scenario: A running command shows in the count
 

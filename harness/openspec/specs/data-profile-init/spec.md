@@ -256,7 +256,7 @@ exists yet, thus the refusal does not pause (see the `work-pause` capability).
 
 The data-profile body MUST pause for each cause of the `work-pause` capability that a model request of the profiler gives. During the pause, the profile row MUST stay `running`, and after the resume, the body MUST send the request again.
 
-A refused spawn with the suspend flag MUST pause the lease workflow of the profile, under the work of the profile. The `acquire_sandbox` call of the agent MUST continue to wait, and the profile row MUST stay `running`. A refused spawn with no suspend flag MUST reach the agent as the error of its call with the reason of the host, and it MUST NOT end the profile.
+A refused spawn with the suspend flag MUST pause the start of the machine, under the work of the profile. The `acquire_sandbox` call of the agent MUST continue to wait, and the profile row MUST stay `running`. A refused spawn with no suspend flag MUST reach the agent as the error of its call with the reason of the host, and it MUST NOT end the profile.
 
 The body MUST NOT mark the analysis for a pause, and it MUST NOT revoke the run authorization for a pause. A failure
 with no cause of a pause takes the failure path of the profile.
@@ -272,7 +272,7 @@ with no cause of a pause takes the failure path of the profile.
 
 - **GIVEN** a `resolveSandboxLabels` hook that gives an `err` with `suspend: true`
 - **WHEN** the profiler agent calls `acquire_sandbox`
-- **THEN** no sandbox starts, and the lease workflow waits in `paused` under the profile with the reason of the host
+- **THEN** no sandbox starts, and the start of the machine waits in `paused` under the profile with the reason of the host
 - **AND** the call waits, and the profile row stays `running`
 
 #### Scenario: A failure without a suspension fails the profile

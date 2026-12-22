@@ -44,13 +44,13 @@ The harness SHALL expose `purgeAnalysis(analysisId)` as a host-agnostic operatio
 
 `purgeAnalysis` MUST remove this footprint:
 
-- the analysis rows of `cortex_analysis_state`, `cortex_artifacts`, `cortex_runs`, `cortex_step_executions`, `cortex_plans`, `cortex_report_versions`, `cortex_analysis_threads`, `cortex_working_memory`, `cortex_applied_memory_edits`, `cortex_asks`, `cortex_ask_grants`, `cortex_tool_outputs`, `cortex_sandbox_leases`, `cortex_memory_embeddings`, `cortex_memory_links`, `cortex_memory_entries`, and `cortex_memory_writes`
+- the analysis rows of `cortex_analysis_state`, `cortex_artifacts`, `cortex_runs`, `cortex_step_executions`, `cortex_plans`, `cortex_report_versions`, `cortex_analysis_threads`, `cortex_working_memory`, `cortex_applied_memory_edits`, `cortex_asks`, `cortex_ask_grants`, `cortex_tool_outputs`, `cortex_memory_embeddings`, `cortex_memory_links`, `cortex_memory_entries`, and `cortex_memory_writes`
 - the `messages` rows of each thread of the analysis
 - the `cortex_message_ids` rows of each thread of the analysis
 - the `cortex_thread_turns` rows of each thread of the analysis
 - the rows of the analysis in `cortex_file_index`, and the record of its project in `cortex_file_index_projects`
 - the table of an old release with the shared `searchIndexName(analysisId)` name, when it still exists
-- the DBOS workflow footprint of the analysis, which includes the lease workflows of its sandboxes and the workflows that move its old index (`file-index-move:{analysisId}:{attempt}`)
+- the DBOS workflow footprint of the analysis, which includes the methods of its sandbox leases and the workflows that move its old index (`file-index-move:{analysisId}:{attempt}`)
 
 `purgeAnalysis` MUST NOT delete any row of `cortex_user_memory`, because user preferences are scoped to `(orgId, userId)` and transcend individual analyses.
 
@@ -124,9 +124,9 @@ Coverage of the workflow footprint is normative, and it is not optional. The DBO
 
 #### Scenario: The leases are released
 
-- **GIVEN** an analysis whose run step holds a lease, and whose data profile released a lease
+- **GIVEN** an analysis whose run step holds a lease
 - **WHEN** `purgeAnalysis` completes successfully
-- **THEN** no `cortex_sandbox_leases` row remains for the analysis
+- **THEN** the lease is `released`, and the sandbox reconciler deletes its row when the backend has no machine of the lease
 
 ### Requirement: Purge collects workflow identity before deleting the rows that carry it
 
@@ -134,9 +134,9 @@ Coverage of the workflow footprint is normative, and it is not optional. The DBO
 
 - the run workflows from `cortex_runs.run_id`, which is the id of the parent workflow, with their descendants
 - the data-profile workflows from the `dataprofile:{analysisId}:` id namespace
-- the lease workflows from the `sandboxlease:{analysisId}:` id namespace
+- the methods of its sandbox leases, with their descendants, from the `sandboxlease:{analysisId}:` id namespace
 
-A lease workflow is not a descendant of its consumer, thus only its namespace reaches it. A delete of `cortex_runs` before the purge reads its `run_id` values is a defect. It puts the largest part of the footprint out of reach for all time.
+A method of a lease is not a descendant of the consumer of the lease, thus only its id namespace reaches it. A delete of `cortex_runs` before the purge reads its `run_id` values is a defect. It puts the largest part of the footprint out of reach for all time.
 
 #### Scenario: Run identity is captured before the ledger is deleted
 
@@ -152,9 +152,9 @@ A lease workflow is not a descendant of its consumer, thus only its namespace re
 
 #### Scenario: The methods of a lease are reclaimed by its key
 
-- **GIVEN** an analysis whose step holds a lease, with its lease workflow in the `sandboxlease:{analysisId}:` id namespace
+- **GIVEN** an analysis whose lease waits at its label gate
 - **WHEN** `purgeAnalysis` completes successfully
-- **THEN** the purge canceled the lease workflow before it deleted the rows, and the workflow and its dependent rows are gone
+- **THEN** the purge canceled the waiting method before it deleted the rows, and no method of the lease remains
 
 ### Requirement: The workflow footprint is reached through an injected seam
 
@@ -269,8 +269,9 @@ coverage for a delivered coverage. It MUST NOT touch these items:
 - the shared regulatory corpus.
 - the workspace files on disk, with the exec records of the sandboxes. The
   embedder owns their disposal.
-- the sandbox machines. A canceled lease workflow cannot remove its machine, thus
-  the sandbox reconciler removes each machine whose lease workflow is terminal.
+- the sandbox machines. The purge can run in a process with no sandbox
+  backend. Thus it MUST mark each lease `released` and keep its row,
+  and the sandbox reconciler removes the machine and then the row.
 
 #### Scenario: Scheduled workflows survive a purge
 
@@ -293,8 +294,8 @@ coverage for a delivered coverage. It MUST NOT touch these items:
 #### Scenario: The reconciler removes the machine of a purged lease
 
 - **GIVEN** an analysis whose step holds a lease with a live machine
-- **WHEN** `purgeAnalysis` cancels the lease workflow, and the sandbox reconciler then runs
-- **THEN** the reconciler removes the machine, because its lease workflow is terminal
+- **WHEN** `purgeAnalysis` completes, and the sandbox reconciler then runs
+- **THEN** the machine goes away, and then the lease has no row
 
 ### Requirement: The message delete runs ahead of the thread delete that can cascade
 

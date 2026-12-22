@@ -44,13 +44,13 @@ it reconciles the step row.
 
 ## Requirements
 
-### Requirement: SandboxClient exposes seven backend-selected operations
+### Requirement: SandboxClient exposes the backend-selected operations
 
-The harness MUST expose a `SandboxClient` type with exactly seven
+The harness MUST expose a `SandboxClient` type with exactly these
 operations: `createSandbox(session, spec, identity) → ResultAsync<SandboxRef, SandboxError>`,
 `exec(ref, request, emit, deadline) → ExecResult`, `isAlive(ref) → SandboxLiveness`,
 `isAliveById(sandboxId) → SandboxLiveness`, `teardown(ref) → void`,
-`teardownById(sandboxId) → void`, and `listManagedSandboxes() → ManagedSandbox[]`.
+`teardownById(sandboxId) → void`, `waitUntilGone(sandboxId) → void`, and `listManagedSandboxes() → ManagedSandbox[]`.
 A `createSandboxClient()` factory MUST select the Docker (dev) or K8s (prod)
 implementation from the `SANDBOX_BACKEND` value. The client MUST be injected at
 the composition root as a construction-time dependency. A caller MUST NOT import
@@ -66,8 +66,8 @@ read the analysis id from `session.scope.analysisId`, the run id from `session.r
 and the step id from `session.runFrame.stepId`.
 
 `SandboxSpec` holds the other fields of the
-spawn: `ownerWorkflowId`, `image`, `extraEnv`, `resources`, `readOnly`, and `writableTail`.
-`ownerWorkflowId` is the id of the lease workflow that spawns the machine.
+spawn: `leaseId`, `image`, `extraEnv`, `resources`, `readOnly`, and `writableTail`.
+`leaseId` is the id of the lease that starts the machine.
 `SandboxSpec` carries no label, because the client gets the host labels from its
 label hook (see the sandbox-labels spec). `SandboxSpec` carries no exec id.
 
@@ -99,7 +99,7 @@ its DBOS step throws the error through `unwrapOrThrow`.
 #### Scenario: Interface surface is the listed operations
 
 - **WHEN** a consumer imports `SandboxClient`
-- **THEN** the type exposes exactly `createSandbox`, `exec`, `isAlive`, `isAliveById`, `teardown`, `teardownById`, and `listManagedSandboxes`
+- **THEN** the type exposes exactly `createSandbox`, `exec`, `isAlive`, `isAliveById`, `teardown`, `teardownById`, `waitUntilGone`, and `listManagedSandboxes`
 - **AND** it does not leak a backend-specific type (Docker `Container`, K8s `Pod`)
 
 #### Scenario: A spawn takes its ids from the session
@@ -107,7 +107,7 @@ its DBOS step throws the error through `unwrapOrThrow`.
 - **GIVEN** a `SpawnSession` for the analysis `an-1`, the run `run-1`, and the step `step-a`
 - **WHEN** a caller runs `createSandbox(session, spec, identity)`
 - **THEN** the sandbox holds the work directory of the step `step-a` of `an-1` and `run-1` as its writable mount
-- **AND** the sandbox records `spec.ownerWorkflowId` as its owner workflow
+- **AND** the sandbox records `spec.leaseId` as its lease
 
 #### Scenario: A session with no step id does not compile
 
@@ -352,7 +352,7 @@ A DBOS step does not see a cancel of its workflow. Thus the exec MUST read the
 status of its workflow during the poll loop, at most one time in each 10 s. When
 the status is `CANCELLED`, the exec MUST throw `DBOSWorkflowCancelledError`. The
 command in the sandbox continues until the lease of the consumer ends, because
-sandbox-server has no kill route. The lease workflow ends the lease when it finds
+sandbox-server has no kill route. The lease ends when the sweep finds
 its owner terminal (see the sandbox-leases spec).
 
 #### Scenario: A cancel stops the poll loop
@@ -365,8 +365,8 @@ its owner terminal (see the sandbox-leases spec).
 #### Scenario: The lease removes the machine of a canceled exec
 
 - **GIVEN** an exec whose workflow was canceled while its command runs
-- **WHEN** the lease workflow finds the owner terminal
-- **THEN** the lease workflow removes the machine, and the command stops with it
+- **WHEN** the sweep finds the owner terminal
+- **THEN** the lease removes the machine, and the command stops with it
 
 ### Requirement: Sustained unavailability escalates to a liveness probe
 
@@ -576,11 +576,11 @@ row count.
 
 ### Requirement: The sandbox spawn is idempotent on a keyed identity
 
-The lease workflow MUST spawn each machine in a DBOS step, under a `SandboxIdentity` `{ sandboxId }` that comes from a key. The key is the id of the lease workflow and the machine generation, and the name has the form `sbx-{run8}-{hash12}`. The step MUST wait for `/health` and return the `SandboxRef` `{ sandboxId, host, port, backend }`. A rerun MUST adopt a machine that exists already. The machine gets no secret.
+The lease MUST spawn each machine in a DBOS step, under a `SandboxIdentity` `{ sandboxId }` that comes from a key. The key is the workflow id of the `start` method that spawns the machine, and the name has the form `sbx-{run8}-{hash12}`. The step MUST write the name into the row of the lease before the spawn. It MUST wait for `/health` and record the `SandboxRef` `{ sandboxId, host, port, backend }` in the row. A rerun MUST adopt a machine that exists already. The machine gets no secret.
 
 #### Scenario: The same key gives the same name
 
-- **GIVEN** a lease workflow `sandboxlease:an-1:run-1-2:1` at the machine generation 1
+- **GIVEN** a `start` method of the lease `an-1:run-1-2`
 - **WHEN** its spawn step runs two times
 - **THEN** each run gives the same `sandboxId`, and no step mints a name before the spawn
 
@@ -593,8 +593,8 @@ The lease workflow MUST spawn each machine in a DBOS step, under a `SandboxIdent
 
 #### Scenario: A new machine of the lease gets a new name
 
-- **GIVEN** a lease whose machine went away at the machine generation 1
-- **WHEN** the lease workflow spawns the machine of the generation 2
+- **GIVEN** a lease whose machine went away
+- **WHEN** a second `start` method spawns a machine
 - **THEN** the new machine has a `sandboxId` that differs from the first
 
 ### Requirement: A record that a new machine lost gives a synthetic failure
@@ -629,3 +629,34 @@ Each `data-step-file-tree` part MUST carry the tree of the step directory as nes
 - **GIVEN** a step whose manifest holds `output/a.csv` with the size 30
 - **WHEN** the body emits the terminal file tree
 - **THEN** `files` holds a directory `output` that holds the file `a.csv` with `size: 30`
+
+### Requirement: A teardown is a request, and a wait gives its end
+
+`teardownById` and `teardown` MUST ask the backend to remove the machine, and they MUST give each failure of that request.
+A machine that is gone already, and a machine that another removal ends, MUST count as a success. `waitUntilGone` MUST end
+when the backend has no machine of the id. It MUST fail when the backend cannot answer, or when the machine does not end
+within one minute.
+
+#### Scenario: The container is gone already
+
+- **GIVEN** a Docker engine that answers the removal with 404
+- **WHEN** a caller tears the machine down and waits for its end
+- **THEN** both calls succeed
+
+#### Scenario: Another removal of the container runs
+
+- **GIVEN** a Docker engine that answers the removal with 409, and a container that ends a little later
+- **WHEN** a caller tears the machine down and waits for its end
+- **THEN** the teardown succeeds, and the wait succeeds only after the container is gone
+
+#### Scenario: The engine cannot remove the container
+
+- **GIVEN** a Docker engine that answers the removal with 500
+- **WHEN** a caller tears the machine down
+- **THEN** the teardown fails
+
+#### Scenario: A pod that does not end
+
+- **GIVEN** a Kubernetes Job that stays for longer than one minute after its deletion
+- **WHEN** a caller waits for its end
+- **THEN** the wait fails

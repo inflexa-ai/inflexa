@@ -91,10 +91,10 @@ The pause MUST apply to each request series of the loop: the series of the run, 
 When a gate inside a workflow gives an `err` with `suspend: true`, the work MUST pause with the cause `host` and the reason of the gate. After the resume, the work MUST call the gate again. These gates are inside a workflow:
 
 - `RunCharge.open` of a run
-- the label gate of a sandbox spawn, in the lease workflow of the sandbox
+- the label gate of a sandbox spawn, in the `start` method of the lease
 - `ArtifactRegistry.register` in a sandbox step
 
-The lease workflow pauses under the work of the consumer of its lease, thus the resume of that work reaches it. The `acquire` of the consumer waits during the pause.
+The `start` method of a lease waits under the work of the consumer of the lease, thus the resume of that work reaches it. After the resume, the method calls the gate again. The `acquire` of the consumer waits during the pause.
 
 A gate that runs before the work starts MUST NOT pause. Its refusal stays a refusal.
 
@@ -102,7 +102,7 @@ A gate that runs before the work starts MUST NOT pause. Its refusal stays a refu
 
 - **GIVEN** a `resolveSandboxLabels` hook that gives `err({ reason: "account_frozen", suspend: true })` and then `ok`
 - **WHEN** a sandbox step acquires a lease, and the user resumes the run
-- **THEN** the lease workflow pauses under the run before the first spawn makes a machine, and the `acquire` of the step waits
+- **THEN** the `start` method of the lease waits under the run before the first spawn makes a machine, and the `acquire` of the step waits
 - **AND** the second spawn makes the sandbox, and the `acquire` of the step returns
 
 ### Requirement: An outage retries on a timer with no end
@@ -137,13 +137,13 @@ Before it waits, a workflow MUST write one row of its pause in `cortex_paused_wo
 - the state, the cause, the timer attempt, and the next retry
 - the topic of the resume message, and the time of the pause
 
-A sub-agent of a turn MUST write the turn id as its work id. A sandbox step and the synthesis of a run MUST write the run id. A lease workflow MUST write the work id and the work kind of the consumer of its lease.
+A sub-agent of a turn MUST write the turn id as its work id. A sandbox step and the synthesis of a run MUST write the run id. The `start` method of a lease MUST write the work id and the work kind of the consumer of the lease.
 
-The user id of a turn and of a sub-agent of a turn MUST be the user of the session of the turn. The other pauses are the pauses of a run, a step, the synthesis, a lease workflow, and a profile. Their user id MUST be the `identity.user` of the run session of the workflow. `PauseRecord` MUST give the user id as `userId`, typed `string | null`. A versioned migration MUST add the column, and a row that the migration finds MUST keep a null user id.
+The user id of a turn and of a sub-agent of a turn MUST be the user of the session of the turn. The other pauses are the pauses of a run, a step, the synthesis, the `start` method of a lease, and a profile. Their user id MUST be the `identity.user` of the run session of the workflow. `PauseRecord` MUST give the user id as `userId`, typed `string | null`. A versioned migration MUST add the column, and a row that the migration finds MUST keep a null user id.
 
 The workflow MUST also write a `data-pause` part to the stream of its work. The part MUST carry the workflow id, the waiter, the state, the cause, the timer attempt, the next retry, and the start of the wait. When the wait ends, the workflow MUST delete its row. Then it MUST write the part again with the state `running` and the end of the wait. The part MUST be a reconciling part, keyed by the workflow id.
 
-A lease workflow cannot write to the stream of its consumer. Thus the `acquire` wait of the consumer MUST read the row of the lease workflow. Then it MUST write the part to the stream of the consumer.
+The `start` method of a lease cannot write to the stream of the consumer. Thus the `acquire` wait of the consumer MUST read the row of the `start` method. Then it MUST write the part to the stream of the consumer.
 
 #### Scenario: A paused sub-agent shows under its turn
 
@@ -160,10 +160,10 @@ A lease workflow cannot write to the stream of its consumer. Thus the `acquire` 
 
 #### Scenario: The pause of a lease shows under its step
 
-- **GIVEN** a sandbox step whose lease workflow pauses at the label gate
-- **WHEN** the `acquire` of the step reads the row of the lease workflow
+- **GIVEN** a sandbox step whose lease meets a refusal with the suspend flag at the label gate
+- **WHEN** the `acquire` of the step reads the row of the `start` method
 - **THEN** the row holds the run id as its work id and `run` as its work kind
-- **AND** the stream of the step holds a `data-pause` part of the lease workflow
+- **AND** the stream of the step holds a `data-pause` part of the `start` method
 
 #### Scenario: The row of a paused turn names the person of the turn
 
@@ -188,7 +188,7 @@ Each wait MUST name what waits with one waiter. The kinds of waiter are these:
 - `run`: the workflow of a run, while it waits at its charge gate before its steps start.
 - `profile`: the workflow of a data profile.
 
-A lease workflow MUST name the waiter of the consumer of its lease. A lease of a step names that step, and a lease of a data profile names `profile`.
+The `start` method of a lease MUST name the waiter of the consumer of the lease. A lease of a step names that step, and a lease of a data profile names `profile`.
 
 The row of the pause, each `data-pause` part of the wait, and the item of the wait in `PausedWorkflow` MUST carry the waiter. A row that the harness wrote before it recorded the waiter has no waiter. The item of that wait, and a part that a mirror makes from that row, MUST then omit the waiter. The upgrade MUST NOT delete such a row.
 
@@ -208,9 +208,9 @@ The row of the pause, each `data-pause` part of the wait, and the item of the wa
 
 #### Scenario: The lease of a step names the step
 
-- **GIVEN** a step `s1` whose lease workflow pauses at the label gate
+- **GIVEN** a step `s1` whose lease meets a refusal with the suspend flag at the label gate
 - **WHEN** the `acquire` of the step mirrors the pause
-- **THEN** the row of the lease workflow and its `data-pause` part hold the waiter `{ kind: "step", stepId: "s1" }`
+- **THEN** the row of the `start` method and its `data-pause` part hold the waiter `{ kind: "step", stepId: "s1" }`
 
 #### Scenario: A run names the stage that waits
 
@@ -237,7 +237,7 @@ The part that ends a wait has the state `running`. It MUST keep the cause, `paus
 
 The `endedAt` of a waiting workflow MUST come from a durable step. Thus a recovery writes the same time again. A wait whose clear step completed before the upgrade replays no time, and its end part then has no `endedAt`.
 
-The wait of a consumer reads the pause of a lease workflow from its row. A lease workflow waits only at its label gate with the cause `host`, thus in `paused`, and it has no stop signal. When the row is gone, the mirrored part MUST keep the cause, `pausedAt`, and the waiter of the last row that the wait read. Its `endedAt` MUST be the time when the wait saw the end, and its `end` MUST be `resume`. A wait that read no row MUST emit no end part.
+The wait of a consumer reads the pause of a lease from the row of the `start` method. That workflow waits only for the label gate with the cause `host`, thus in `paused`, and it has no stop signal. When the row is gone, the mirrored part MUST keep the cause, `pausedAt`, and the waiter of the last row that the wait read. Its `endedAt` MUST be the time when the wait saw the end, and its `end` MUST be `resume`. A wait that read no row MUST emit no end part.
 
 #### Scenario: A resume ends a paused turn
 
@@ -265,9 +265,9 @@ The wait of a consumer reads the pause of a lease workflow from its row. A lease
 
 #### Scenario: The stream of a step shows the end of a lease pause
 
-- **GIVEN** a lease workflow of a step that waits in `paused` at the label gate
+- **GIVEN** a step whose lease waits in `paused` at the label gate
 - **WHEN** the user resumes the run
-- **THEN** the stream of the step holds a `data-pause` part of the lease workflow with the state `running` and `end: "resume"`
+- **THEN** the stream of the step holds a `data-pause` part of the `start` method with the state `running` and `end: "resume"`
 - **AND** that part keeps the cause and the `pausedAt` of the wait, and it has an `endedAt`
 
 ### Requirement: A host lists the active work, and resumes paused work
