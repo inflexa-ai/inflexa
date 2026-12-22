@@ -229,10 +229,8 @@ The renderer MUST give each block kind its identity component:
 - A `claim` block renders as prose with the styled evidence markers.
 - A `metric` block renders as a stat card with a mono value and an accent. The value MUST stay inside the card: the card carries an overflow guard, thus a long value can never paint past the card edge.
 - A consecutive run of `metric` siblings renders as one responsive grid.
-- A `table` block renders as a data table inside a corner-accent card. The card carries the sort headers, the filter input, and the row-cap toggle.
-- A `chart` block renders as a corner-accent card with a mono title line and a chart body. The chart body carries the toolbox at its top right, and the card holds the download menu of the toolbox. The card holds no export row under the body. The body takes the height that its figure states, up to a cap. The height is the default, the height of the facet panel rows, or a height from the row count of a tall figure. A square figure states its width, and the body centers at that width. The card carries no window chrome, no dots, no badge, and no hover raise, because a report is a document and not an application window.
-- The title line of a chart card carries a quiet download control at its right end, and the control opens the same menu.
-- The download menu takes the design tokens: square corners, the card surface and border, and entries in the mono uppercase labels of the card title. The data view of the toolbox takes the same mono labels, and its close control has square corners.
+- A `table` block renders as a data table inside a corner-accent card. The card carries the sort headers and the row status.
+- A `chart` block renders as a corner-accent card with a mono title line and a chart body. The chart body of a dense chart carries the zoom controls at its top right. The card holds no export row and no download menu. The body takes the height that its figure states, up to a cap. The height is the default, the height of the facet panel rows, or a height from the row count of a tall figure. A square figure states its width, and the body centers at that width. The card carries no window chrome, no dots, no badge, and no hover raise, because a report is a document and not an application window.
 - A `figure` block renders as a corner-accent card with its caption.
 - A `citation` block renders as a card in the reference form.
 - A `section` block renders as a heading by depth.
@@ -249,10 +247,9 @@ The renderer MUST give each block kind its identity component:
 - **WHEN** the caller renders a chart block
 - **THEN** the title line sits over the card, and the card holds the chart body with no dot, no badge, and no raise
 
-#### Scenario: A chart card carries the download menu
+#### Scenario: A chart card carries no download menu
 - **WHEN** the caller renders a chart block
-- **THEN** the card holds the chart body, the option script, and the closed download menu, and it holds no row of export controls
-- **AND** the title line holds a download control that the keyboard reaches, and the control opens the same menu
+- **THEN** the card holds the still picture and the option of the chart, and it holds no download menu and no row of export controls
 
 #### Scenario: A faceted chart grows its body
 - **WHEN** the caller renders a chart block whose facet gives two rows of panels
@@ -266,9 +263,9 @@ The renderer MUST give each block kind its identity component:
 - **WHEN** the caller renders a metric whose formatted value still runs wide on a narrow card
 - **THEN** the value stays inside the card bounds, and no character paints past the card edge
 
-#### Scenario: The table carries the enhancer controls
+#### Scenario: The table carries the sort headers
 - **WHEN** the caller renders a table block
-- **THEN** the card holds the sort headers and the filter input, in the identity styles of the design source
+- **THEN** the card holds the sort headers and the row status, in the identity styles of the design source, and it holds no filter input
 
 ### Requirement: The print form
 The style sheet MUST hold a print block that hides each texture and the navigation, turns the footer light, repeats the header row of a table, and keeps a chart and a figure with its caption on one page. The style sheet MUST hold no animation, because the file is static.
