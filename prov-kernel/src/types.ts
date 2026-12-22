@@ -395,13 +395,11 @@ export type ProvReportDerivationRef = {
     sources: readonly ProvReportDerivationSourceRef[];
 };
 
-/** A rendered preview of a report document. */
+/** A preview of a report document. */
 export type ProvReportPreviewRef = {
-    /** The report session whose document the page shows. */
+    /** The report session whose document the preview shows. */
     threadId: string;
-    /** The path of the rendered page, relative to the workspace root. */
-    pagePath: string;
-    /** The hash of the draft document the page was rendered from, thus a reader ties a page to its source. */
+    /** The hash of the draft document that the preview shows, thus a reader ties a preview to its source. */
     documentHash: string;
 };
 
