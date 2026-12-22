@@ -156,6 +156,13 @@ export function dbosSdkLogger(logger: Logger, logLevel: string | undefined): DLo
 }
 
 /**
+ * The version of a host that gives none. It stays the same across upgrades, thus a paused workflow recovers after an
+ * upgrade. A change of the operations of a workflow body goes behind `DBOS.patch`. A new value strands each workflow
+ * that runs under the old one.
+ */
+const SHARED_APPLICATION_VERSION = "PATCHING_ENABLED";
+
+/**
  * The SDK config `launchDbos` sets. Pure over `DbosConfig`, so a test can
  * assert on the mapping without a launch.
  */
@@ -165,10 +172,8 @@ export function dbosSdkConfig(config: DbosConfig, logger: Logger): DBOSConfig {
         systemDatabaseUrl: systemDatabaseUrl(config),
         systemDatabasePoolSize: DBOS_SYSTEM_POOL_SIZE,
         executorID: config.executorId,
-        applicationVersion: config.applicationVersion,
-        // With no version from the host, DBOS keeps the one version `PATCHING_ENABLED` across upgrades, thus a paused
-        // workflow recovers after an upgrade. A change of the operations of a workflow body goes behind `DBOS.patch`.
-        enablePatching: true,
+        // DBOS ignores an empty version and computes one from the code, which changes at each upgrade.
+        applicationVersion: config.applicationVersion || SHARED_APPLICATION_VERSION,
         logLevel: config.logLevel,
         logger: dbosSdkLogger(logger, config.logLevel),
         tracingEnabled: config.tracingEnabled ?? false,
@@ -256,7 +261,7 @@ export async function launchDbos({ config, logger: injected }: { config: DbosCon
     state.recoveryStarted = true;
     logger.info("launched", {
         executorID: sdkConfig.executorID,
-        applicationVersion: config.applicationVersion,
+        applicationVersion: sdkConfig.applicationVersion,
         tracingEnabled: sdkConfig.tracingEnabled,
         durationMs: Math.round(performance.now() - start),
     });

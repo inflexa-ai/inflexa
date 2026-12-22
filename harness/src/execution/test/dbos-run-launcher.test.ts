@@ -111,10 +111,17 @@ describe("createDbosRunLauncher", () => {
     it("resolves when the start fails and a workflow of the run id exists", async () => {
         // A first launch of a rerun can start the run, and then the second launch can fail for a transient
         // reason. The run is durably started, thus the launch is a success.
-        await failStart(new Error("connection reset"), () => Promise.resolve({ workflowID: "run-4", status: "PENDING" }));
+        await failStart(new Error("connection reset"), () => Promise.resolve({ workflowID: "run-4", workflowName: workflow.name, status: "PENDING" }));
         const launcher = createDbosRunLauncher({ pool: new Pool() });
 
         await launcher.launch(workflow, { workflowId: "run-4" }, { planId: "p" });
+    });
+
+    it("rethrows the fault of the start when a different workflow holds the run id", async () => {
+        await failStart(new Error("connection reset"), () => Promise.resolve({ workflowID: "run-7", workflowName: "another", status: "PENDING" }));
+        const launcher = createDbosRunLauncher({ pool: new Pool() });
+
+        await expect(launcher.launch(workflow, { workflowId: "run-7" }, { planId: "p" })).rejects.toThrow("connection reset");
     });
 
     it("rethrows the fault of the start when no workflow of the run id exists", async () => {

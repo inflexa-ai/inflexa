@@ -67,22 +67,28 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
     };
 
     // An earlier launch of the run id can start the run, and a later launch can then fail for a transient reason.
-    // The run is durably started, thus the fault is not a fault of the launch. The read goes through the client,
-    // because a status read of `DBOS` in a workflow body takes a checkpoint, and only this failure path reads.
-    // A failed read keeps the fault of the start, because the existence of the run is then unknown.
-    const workflowExists = async (workflowId: string): Promise<boolean> => {
+    // The run is durably started, thus the fault is not a fault of the launch. A workflow of a different name is not the
+    // run. A failed read keeps the fault of the start, because the existence of the run is then unknown.
+    const runExists = async (workflowId: string, workflowName: string): Promise<boolean> => {
         try {
             const client = await dbosClientFor(deps.pool, logger);
-            return (await client.getWorkflow(workflowId)) !== undefined;
+            return (await client.getWorkflow(workflowId))?.workflowName === workflowName;
         } catch (cause) {
             logger.warn("the workflow of a run whose launch failed was not read", { runId: workflowId, ...logger.errorFields(cause) });
             return false;
         }
     };
 
+    const orExisting = async (workflowId: string, workflowName: string, start: () => Promise<unknown>): Promise<void> => {
+        try {
+            await start();
+        } catch (cause) {
+            if (!(await runExists(workflowId, workflowName))) throw cause;
+        }
+    };
+
     return {
         async launch<I>(workflow: (input: I) => Promise<unknown>, opts: LaunchOptions, input: I): Promise<void> {
-            const inWorkflow = DBOS.isWithinWorkflow();
             const originating = trace.getSpan(context.active());
             const links: Link[] = [];
             if (originating !== undefined && isSpanContextValid(originating.spanContext())) {
@@ -91,14 +97,15 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
             }
             const root = trace.getTracer(TRACER_NAME).startSpan("launch run", { links, attributes: { [ATTR_INFLEXA_RUN_ID]: opts.workflowId } }, ROOT_CONTEXT);
             try {
-                if (inWorkflow) {
-                    await enqueue(workflow, opts, input);
+                if (DBOS.isWithinWorkflow()) {
+                    // An enqueue in the body makes a child of the caller, and an enqueue in a step makes none. The read of
+                    // the status is in the step too, because in the body its checkpoint would hold the input of the run.
+                    await DBOS.runStep(() => orExisting(opts.workflowId, workflow.name, () => enqueue(workflow, opts, input)), { name: "run.launch" });
                     return;
                 }
-                await context.with(trace.setSpan(ROOT_CONTEXT, root), () => DBOS.startWorkflow(workflow, { workflowID: opts.workflowId })(input));
-            } catch (cause) {
-                if (await workflowExists(opts.workflowId)) return;
-                throw cause;
+                await orExisting(opts.workflowId, workflow.name, () =>
+                    context.with(trace.setSpan(ROOT_CONTEXT, root), () => DBOS.startWorkflow(workflow, { workflowID: opts.workflowId })(input)),
+                );
             } finally {
                 root.end();
             }

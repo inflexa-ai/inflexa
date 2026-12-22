@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { APICallError } from "@ai-sdk/provider";
 import { Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
+import { MockLanguageModelV4 } from "ai/test";
 import { err, ok, okAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
@@ -12,6 +13,7 @@ import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { forSubAgent } from "../../auth/types.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { isInterruptedMessage } from "../../memory/ai-sdk-message-storage.js";
+import { createAiSdkProvider } from "../../providers/ai-sdk.js";
 import { modelFailureOf } from "../../providers/errors.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { defineTool, withToolCallRecord, withToolResultImages, type Tool, type ToolError } from "../../tools/define-tool.js";
@@ -108,6 +110,37 @@ function options(provider: LoopOptions["provider"], emit: EmitFn, extra: Partial
 }
 
 describe("runLoop", () => {
+    // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a model of the AI SDK gives its supported URLs as patterns
+    const eachImageUrl = { "image/*": [/^https:/] };
+    for (const { name, supportedUrls } of [
+        { name: "cannot read it", supportedUrls: {} },
+        { name: "can read it", supportedUrls: eachImageUrl },
+    ]) {
+        it(`refuses the URL of a file when the model ${name}, with no fetch and no model call`, async () => {
+            const model = new MockLanguageModelV4({ supportedUrls });
+            const { emit } = recordingEmit();
+            const message: LoopMessage = {
+                role: "user",
+                content: [{ type: "file", mediaType: "image/png", data: new URL("https://files.example.com/a.png") }],
+            };
+            const originalFetch = globalThis.fetch;
+            const fetched: string[] = [];
+            Reflect.set(globalThis, "fetch", (url: string | URL | Request) => {
+                fetched.push(url instanceof Request ? url.url : url.toString());
+                return Promise.reject(new Error("no network in this test"));
+            });
+            try {
+                await expect(runLoop(agentWith([]), [message], makeSession(), options(createAiSdkProvider({ model }), emit))).rejects.toThrow(
+                    "a file of a conversation must be data, not a URL",
+                );
+                expect(fetched).toEqual([]);
+                expect(model.doStreamCalls).toEqual([]);
+            } finally {
+                Reflect.set(globalThis, "fetch", originalFetch);
+            }
+        });
+    }
+
     it("runs a round of tool calls, then ends on the text reply", async () => {
         const echoed: string[] = [];
         const { provider, calls } = scriptedModel([callTools(toolCall("c1", "echo", { text: "hi" })), reply([text("done")])]);

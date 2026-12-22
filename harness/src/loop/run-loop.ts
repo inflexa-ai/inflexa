@@ -31,6 +31,7 @@ import {
     type LanguageModelMiddleware,
     type ToolSet,
     type UIMessageStreamWriter,
+    type Experimental_DownloadFunction as DownloadFunction,
 } from "ai";
 
 import { forSubAgent, type AgentSession } from "../auth/types.js";
@@ -1013,6 +1014,14 @@ function deniedByUser(step: LoopStep): boolean {
 }
 
 /**
+ * The AI SDK fetches the URL of a file that the model cannot read, and it does not check the address that the name
+ * resolves to. It gives the URL of each other file to the provider. The harness gives each file as data, thus each URL
+ * is refused.
+ */
+const refuseDownloads: DownloadFunction = (requests) =>
+    Promise.all(requests.map(() => Promise.reject(new Error("a file of a conversation must be data, not a URL"))));
+
+/**
  * Run one series of model requests with `streamText`, and say how it ended.
  * A failed request ends the series as `failed`, and a fatal tool error leaves as a throw.
  */
@@ -1184,6 +1193,7 @@ async function runSeries(
         providerOptions: mergeProviderOptions(bound.settings.providerOptions, agent.providerOptions),
         // The retry envelope of the provider owns the retries, inside the step of the call.
         maxRetries: 0,
+        experimental_download: refuseDownloads,
         abortSignal: AbortSignal.any([opts.signal, fatalController.signal]),
         telemetry: bound.telemetry,
         repairToolCall: ({ toolCall, tools: declared, error }) => {

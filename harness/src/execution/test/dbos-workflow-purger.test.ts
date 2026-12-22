@@ -18,7 +18,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { Pool } from "pg";
+import { Client, Pool } from "pg";
 
 import { createDbosLedgerSeeder, type DbosLedgerSeeder } from "../../__tests__/setup/dbos-ledger.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
@@ -196,14 +196,21 @@ function failingPool(code: string, systemSchema: "present" | "absent"): Pool {
         const record = parseUnknownRecord(config);
         return record === undefined ? "" : textOf(record.text);
     };
+    const query = (config: unknown) => {
+        const text = textOf(config);
+        if (text.includes("information_schema.schemata")) return Promise.resolve({ rows: [{ present: systemSchema === "present" }] });
+        // The transaction itself succeeds, thus the failure comes from the statement that reads the ledger.
+        return ["BEGIN", "COMMIT", "ROLLBACK"].some((command) => text.startsWith(command))
+            ? Promise.resolve({ rows: [], rowCount: 0 })
+            : Promise.reject(failure);
+    };
     const base = new Pool();
     return Object.assign(base, {
         // Read once, for the pool size the engine client derives its polling limit from.
         options: {},
-        query: (config: unknown) =>
-            textOf(config).includes("information_schema.schemata")
-                ? Promise.resolve({ rows: [{ present: systemSchema === "present" }] })
-                : Promise.reject(failure),
+        query,
+        // The engine client cancels in one transaction, on a connection of the pool.
+        connect: () => Promise.resolve(Object.assign(new Client(), { query, release: () => undefined })),
         // `pg` returns the pool from `on`, which is where the engine client registers its
         // own `error` and `connect` handlers.
         on: () => base,
