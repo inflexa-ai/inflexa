@@ -101,7 +101,7 @@ The view of an analysis SHALL hold each index root of the project, and every oth
 
 ### Requirement: The project files are readable at /project
 
-The harness SHALL make the staged files of each source of the view readable at `/project/{indexRootId}/{path in source}` in each frame: in each sandbox as one read-only mount for each source, and on the host through the read tools. `/project/...` SHALL be a canonical, frame-independent path, the same as `/{resourceId}/...`. The harness SHALL mount a source only when its directory of staged files exists. A source without that directory SHALL be absent, the same as a file in flight.
+The harness SHALL make the staged files of each source of the view readable at `/project/{indexRootId}/{path in source}` in each frame: in each sandbox as one read-only mount for each source, and on the host through the read tools. `/project/...` SHALL be a canonical, frame-independent path, the same as `/{resourceId}/...`. A sandbox SHALL mount a source only when its directory of staged files exists. The read tools SHALL give an index root of the view with no file as an empty folder.
 
 #### Scenario: An index root that is not staged yet is absent
 
@@ -388,7 +388,7 @@ Each host read of a path that an agent or a person names SHALL go through one co
 
 ### Requirement: The access component alone holds the rules of a read
 
-`ReadAccess` SHALL hold the roots of the view, the confinement rule of each root, the hidden `.sandbox/`, and the marker. It SHALL give a typed result for each decision and SHALL log each refusal with the user, the ids of the scope, the agent, the root, and the path, never with the credential of the session. No other module of the harness SHALL open for a read a path that an agent or a person names.
+`ReadAccess` SHALL hold the roots of the view, the hidden `.sandbox/`, and the marker. It SHALL give no host path and no open file. A range SHALL be read only for a file that `ReadAccess` found and decided in the same call. It SHALL give a typed result for each decision and SHALL log each refusal with the user, the ids of the scope, the agent, the root, and the path, never with the credential of the session. No other module of the harness SHALL open for a read a path that an agent or a person names.
 
 #### Scenario: A refusal is in the log
 
