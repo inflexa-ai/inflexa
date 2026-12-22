@@ -28,7 +28,7 @@ The scripts of the file MUST be the chart runtime of the harness installation an
 - **THEN** the file shows 1,000 rows and states `1,000 of 5,000 rows`
 
 ### Requirement: The Word file reads the same view
-The export MUST make one Word file from the view alone, with the headings, the paragraphs with their markers, the lists, the metrics, the tables, the charts and the figures as pictures, and the reference list. Each number MUST have the same text as in the HTML file. An SVG figure MUST go in as a PNG. Word shows no WebP, thus a WebP figure MUST show a sentence that the HTML file holds the picture, and its caption.
+The export MUST make one Word file from the view alone, with the headings, the paragraphs with their markers, the lists, the metrics, the tables, the charts and the figures as pictures, and the reference list. Each number MUST have the same text as in the HTML file. An SVG figure MUST go in as a PNG. The file MUST have the type of the page at the size of the paper: Inter with Arial as its alternate, the headings, the captions with `Figure N.`, and raised reference numbers that link to their entry. The file MUST embed Inter. A metric, a chart, and a figure MUST stand in a thin border. A picture MUST fit on one page with its title and its caption. Each entry of the reference list MUST show its chain, because paper has no press. Word shows no WebP, thus a WebP figure MUST show a sentence that the HTML file holds the picture, and its caption.
 
 #### Scenario: Each block kind is in the file
 - **WHEN** a caller exports the fixture
@@ -53,7 +53,7 @@ The file MUST carry a content security policy. The policy MUST permit each scrip
 - **THEN** no request leaves the file
 
 ### Requirement: The charts of the HTML file are live
-The page script MUST draw each chart from the option of the view with the chart runtime, at the height that the view gives. A chart whose view gives a width MUST take that width, up to the width of the card. Each other chart MUST take the width of the card. A chart MUST show its tooltip on hover, and an option with no tooltip MUST get a default one. A series that the option marks silent shows no tooltip. The template of a tooltip MUST keep only its line breaks as markup. The live chart MUST replace the still picture on the screen only after it drew. A chart far from the window MUST show its picture and MUST hold no live chart, thus the memory of a page has a bound. A reader with no script, and a chart that does not draw, MUST show the picture. The print MUST show the picture, and it MUST NOT show the live chart.
+The page script MUST draw each chart from the option of the view with the chart runtime, at the height that the view gives. A chart whose view gives a width MUST take that width, up to the width of the card. Each other chart MUST take the width of the card. A chart MUST show its tooltip on hover, and an option with no tooltip MUST get a default one. A series that the option marks silent shows no tooltip. The template of a tooltip MUST keep only its line breaks as markup. The live chart MUST replace the still picture on the screen only after it drew. A chart far from the window MUST show its picture and MUST hold no live chart, thus the memory of a page has a bound. A reader with no script, and a chart that does not draw, MUST show the picture. A live chart MUST draw in the chart style of the light or the dark look that shows. The print MUST show the picture, and it MUST NOT show the live chart.
 
 #### Scenario: A report with many charts
 - **WHEN** a reader scrolls through a report with 100 charts
@@ -91,3 +91,25 @@ Each column header of a table MUST sort the shown rows with a click and with the
 #### Scenario: The third click
 - **WHEN** a reader clicks one header three times
 - **THEN** the rows stand in the order of the view, and a print shows the same order
+
+### Requirement: Each entry of the reference list is one line
+Each entry of the reference list MUST be one line: its number, the name of the file or the short citation, the place in the file, and the name and the id of the step that made the file, where the view holds them.
+
+#### Scenario: A source with no known step
+- **WHEN** the view holds no step for a source
+- **THEN** the line gives the file and the place
+
+### Requirement: The chain of a source opens
+A press of the line of an entry MUST show and hide the chain of the source, with no script: each input with its place and the head of its hash, the script with its name and the head of its hash, and the output with its path and the head of its hash. The chain of a paper gives its address and its description. A press of a reference number in the text MUST move to the entry and open it.
+
+#### Scenario: A reader opens a source
+- **WHEN** a reader with no script presses the line of a derived table
+- **THEN** the entry shows the inputs, the name of the script, and the output
+
+#### Scenario: A reader presses a number in the text
+- **WHEN** a reader presses `[2]` in a claim
+- **THEN** the page moves to the second entry, and its chain is open
+
+#### Scenario: A script with no name
+- **WHEN** the view holds no script name for a source
+- **THEN** the chain gives the hash of the script

@@ -165,15 +165,15 @@ The derived option MUST carry no toolbox. The derivation removes the toolbox tha
 - **THEN** the derived option holds no toolbox member, and the legend and the axis rules of the discipline stay
 
 ### Requirement: A dense category axis prints the labels that its plot holds
-The renderer MUST thin the upright x labels of a report chart after the layout discipline. One label takes 1.3 times the text size. The plot holds `fit = floor(width / line)` labels. An axis with more categories than `fit` MUST take the interval `ceil(count / fit) − 1`. The width is the page body of 900 px less the side margins of the grid. A facet panel uses its own width. A thinned chart with no tooltip MUST get the axis tooltip, thus a reader can name each bar. The export MUST calculate the interval again at 0.8 times its width and at its text size. The chat display keeps the interval 0.
+The renderer MUST thin the upright x labels of a report chart after the layout discipline. One label takes 1.3 times the text size. The plot holds `fit = floor(width / line)` labels. An axis with more categories than `fit` MUST take the interval `ceil(count / fit) − 1`. The width is the page body of 600 px less the side margins of the grid. A facet panel uses its own width. A thinned chart with no tooltip MUST get the axis tooltip, thus a reader can name each bar. The export MUST calculate the interval again at 0.8 times its width and at its text size. The chat display keeps the interval 0.
 
 #### Scenario: A bar of 200 samples thins its labels
 - **WHEN** the caller derives a bar over 200 samples
-- **THEN** the labels turn 90 degrees, and the axis prints 40 labels
+- **THEN** the labels turn 90 degrees, and the axis prints 29 labels
 
 #### Scenario: Each facet panel thins its labels
 - **WHEN** the same bar has a facet of two panels
-- **THEN** each panel prints 25 labels
+- **THEN** each panel prints 17 labels
 
 #### Scenario: The single column thins again
 - **WHEN** the export draws that bar at the single column
@@ -415,7 +415,7 @@ The references MUST list at the end of the page in one appendix, titled "Referen
 - **THEN** every marker is a bracket number, and no superscript marker renders
 
 ### Requirement: The citation card is a bibliography entry
-The citation card MUST render the short citation of its pinned record, the note of the block, and the citation key. A `pmid:` key MUST also render a PubMed link, built deterministically from the id. The link is a navigation and it loads nothing, thus the stand-alone rule holds. A key with no pinned record renders the key and the note alone, because absence is a normal condition. The marker of the card joins the one reference ladder, and the entry of the key joins the References appendix.
+The citation card MUST render the short citation of its pinned record, the note of the block, and the external id as a person writes it, for example `PMID 26997480`. A card with a short citation MUST link it to the address of the paper: PubMed, the DOI resolver, or arXiv, built from the id. The link is a navigation and it loads nothing, thus the stand-alone rule holds. A key with no pinned record renders the id and the note alone, because absence is a normal condition. The marker of the card joins the one reference ladder, and the entry of the key joins the References appendix.
 
 #### Scenario: The card renders the bibliography
 - **WHEN** a citation block binds `pmid:26997480` and the pinned record carries `Hugo et al. 2016`
@@ -423,7 +423,7 @@ The citation card MUST render the short citation of its pinned record, the note 
 
 #### Scenario: A record-less key still renders
 - **WHEN** a citation block binds a key that the record map does not hold
-- **THEN** the card shows the bracket marker, the key, and the note, with no link
+- **THEN** the card shows the bracket marker, the id, and the note, with no link
 
 ### Requirement: The page validates as HTML and CSS
 The rendered page of a valid document MUST pass an offline HTML validation with the recommended preset. A disabled rule MUST carry its reason in the test. The inline style rules MUST hold known properties with valid value syntax. The gate guards the attribute hole of the markup types, because an intrinsic element accepts an unknown attribute silently.
@@ -449,7 +449,7 @@ Each chart MUST obey the rules of a publication figure. One shared module holds 
 - Eight categories or fewer take the Okabe-Ito palette. More categories take a fixed list of 24 distinct colors in a stable order, which opens with the Okabe-Ito set.
 - A legend icon matches the form of its series: a line for a line and a step, a filled square for a bar and an area, and a circle for a point.
 - The export text is 7 pt at the column width, which is 9.33 px at 96 px for each inch.
-- Each category label of a facet panel prints, up to the upright labels that the panel width holds. A label that does not fit its part of the panel width turns 45 degrees. A label that still covers its neighbor turns 90 degrees. The rule measures the page panel at a chart body 900 px wide.
+- Each category label of a facet panel prints, up to the upright labels that the panel width holds. A label that does not fit its part of the panel width turns 45 degrees. A label that still covers its neighbor turns 90 degrees. The rule measures the page panel at a chart body 600 px wide.
 - An axis title never covers a label of its axis. The chart runtime moves a title off its labels. A grid that holds its labels stops that move by default. Thus an option with such a grid states the move on each titled axis.
 
 The shared module also gives a figure the statistics text, the size legend, and the axis builders. The statistics text prints one line for each statistic, in the form `label = value`, at the plot corner that the figure names. Where the reference of a statistic carries a `unit`, the unit follows the value. A percent sign joins the value, for example `27.5%`, and each other unit follows a space, for example `426 days`. The size legend draws three reference circles with their values, formatted by the number helper.
@@ -1297,7 +1297,7 @@ The figure MUST refuse each of these faults, and the problem names the cause:
 ### Requirement: Each evidentiary binding joins the References appendix
 The binding of each evidentiary block MUST join the ladder: the metric value, the table, the chart, and the figure beside the claim and the citation. The card shows the marker, and the appendix entry names the path in its entry form.
 
-A chart MUST also mark its track and each of its statistics. The title line of the chart carries one marker for each reference, in block order: the binding, the track, then each statistic. The appendix lists each one, and a statistic lists with its path and its locator.
+A chart MUST also mark its track and each of its statistics. The caption line of the chart carries one marker for each reference, in block order: the binding, the track, then each statistic. The appendix lists each one, and a statistic lists with its path and its locator.
 
 #### Scenario: A bound table gains its appendix entry
 - **WHEN** the caller renders a table block over a pinned artifact
@@ -1305,7 +1305,7 @@ A chart MUST also mark its track and each of its statistics. The title line of t
 
 #### Scenario: A chart marks its track and its statistics
 - **WHEN** the caller renders a chart with a track and two statistics
-- **THEN** the title line carries four markers in block order, and the appendix holds four entries
+- **THEN** the caption line carries four markers in block order, and the appendix holds four entries
 
 ### Requirement: A figure keeps the top band of its body clear
 A figure that places its own grid MUST keep its plot and its text under the band of a chart toolbox at the top of the page body. An app can then show its controls there. A `forest` and a square figure keep the top margin of the figure in each column box.
@@ -1356,7 +1356,7 @@ The table block MUST render as table markup with its printed cells, up to the pr
 - **THEN** the page holds the unordered list, and no empty paragraph
 
 ### Requirement: The navigation of the file
-The page MUST hold a left-side navigation with one anchor for each top-level section. Each anchor MUST target its section by the section block id.
+The page MUST hold a left-side navigation with one anchor for each top-level section. Each anchor MUST target its section by the section block id, with a prefix that keeps it apart from the anchor of a source.
 
 The links MUST need no script.
 
@@ -1839,7 +1839,7 @@ A bar, a stacked bar, and a normalized bar MUST read their categories from `x` a
 - **THEN** the chart refuses, and the problem names the transform and the column
 
 ### Requirement: The zoom of a chart in the file
-A chart of a dense cartesian type MUST carry a zoom control, an undo control, and a restore control at the top right of its body: `scatter`, `embedding`, `volcano`, `ma`, `manhattan`, `qq`, and `locuszoom`. Each other chart MUST carry no control. A chart narrower than 640 px MUST show no control, because the legend of a figure can reach that place. The controls MUST lie in the free band of the chart body, and the still picture MUST hold no control.
+A chart of a dense cartesian type MUST carry a zoom control, an undo control, and a restore control at the top right of its body: `scatter`, `embedding`, `volcano`, `ma`, `manhattan`, `qq`, and `locuszoom`. Each other chart MUST carry no control. A chart narrower than 560 px MUST show no control, because the legend of a figure can reach that place. The controls MUST lie in the free band of the chart body, and the still picture MUST hold no control.
 
 A track under the plot, for example the genes of a `locuszoom`, MUST follow the x range of the plot through the zoom, the undo, and the restore.
 
