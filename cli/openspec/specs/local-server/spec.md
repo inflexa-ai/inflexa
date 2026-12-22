@@ -635,12 +635,15 @@ The run stream MUST deliver the parts of the harness run-event reader, and it MU
 
 The harness makes the id of a turn. The server MUST register a turn that the message opened, and a stop of the server MUST also wait for a turn that still opens. A second send with the same message id MUST give the answer of the first send.
 
+The body MAY hold `references`, the objects that the person attached to the message, in the form of the `TurnReferencesSchema` of the harness. The server MUST give them to the turn. When one reference is not correct, the server MUST refuse the message, and it MUST NOT drop a reference in silence.
+
 A client MUST NOT create a thread through `POST {T}/chat`. The thread MUST already exist and belong to `analysisId`, and when `threadType` is `conversation` it MUST match the canonical conversation thread resolved by `GET {A}/conversation`.
 
 A refusal MUST be a JSON error:
 
 - 404 for an absent thread, a non-canonical conversation thread, a thread of a different analysis, or an archived thread
-- 409 `conflict` for a message id that names a different message
+- 400 `validation_error` for a reference that the schema or the harness refuses, with the reason
+- 409 `conflict` for a message id that names a different message, or that comes again with different references
 - 500 for a turn that cannot prepare or has no agent
 
 At the end of each turn that a message opened, the server MUST record the summary of the turn. It MUST also start the flush of the package adds that the turn queued. A client that disconnects MUST NOT stop a turn.
@@ -662,6 +665,18 @@ At the end of each turn that a message opened, the server MUST record the summar
 - **GIVEN** a turn that runs on a thread
 - **WHEN** a client sends a message to the same thread
 - **THEN** the answer is 202 `queued` with the id of the turn that runs, and the server starts no turn
+
+#### Scenario: A message with a quote of a report
+
+- **GIVEN** a message with one `quote` reference that names a report, a block, and the selected text
+- **WHEN** a client sends it to `POST {T}/chat`
+- **THEN** the turn of the harness gets the reference with the message
+
+#### Scenario: A reference that is not correct
+
+- **GIVEN** a message with a reference of an unknown kind, or with a path that holds a credential
+- **WHEN** a client sends it to `POST {T}/chat`
+- **THEN** the server gives 400 `validation_error`, and no turn starts
 
 #### Scenario: A send again with the same message id
 
