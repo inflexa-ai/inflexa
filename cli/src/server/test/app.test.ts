@@ -14,9 +14,10 @@ import { asStr256 } from "../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../modules/analysis/output.ts";
 import { writeMarker } from "../../modules/anchor/marker.ts";
 import { signIn } from "../../test_support/browser_session.ts";
-import { freshDb, insertTestAnalysis } from "../../test_support/db.ts";
+import { freshDb, insertTestAnalysis, resetDb } from "../../test_support/db.ts";
 import { offlineGateOpts } from "../../test_support/license.ts";
 import { errorBody, jsonBody } from "../../test_support/response_body.ts";
+import { NEWEST_VERSION, recordVersion } from "../../test_support/schema_version.ts";
 import { heldBoot, idleAppDeps, idleLifecycle, startTestServer } from "../../test_support/server.ts";
 import type { MachineSandboxReadiness } from "../../api/machine.ts";
 import { fetchSetupStatus, selectSetupEngine, startPostgresSetup } from "../../client/setup.ts";
@@ -96,6 +97,50 @@ describe("the credential check", () => {
         const response = await app.request("/api/v1/nothing", { headers: AUTH });
         expect(response.status).toBe(404);
         expect(await response.json()).toMatchObject({ error: "not_found" });
+    });
+});
+
+describe("a newer CLI migrates the database under the server (scenario: A request meets a database of a newer CLI)", () => {
+    const { boot } = heldBoot(STARTING);
+    const app = buildApp(idleAppDeps(TOKEN, { boot }));
+
+    beforeEach(() => {
+        recordVersion(freshDb(), NEWEST_VERSION + 1);
+    });
+    afterEach(resetDb);
+
+    test.each([
+        ["GET", "/api/v1/fs/pins"],
+        ["GET", "/api/v1/projects"],
+        ["GET", "/api/v1/projects/p1/sources"],
+        ["POST", "/api/v1/open-directory"],
+        ["GET", "/api/v1/connectors"],
+        ["GET", "/api/v1/store"],
+        ["POST", "/api/v1/store/transfers"],
+        ["POST", "/api/v1/anchors/prune"],
+        ["GET", "/api/v1/analyses"],
+        ["GET", "/api/v1/analyses/a1"],
+        ["GET", "/api/v1/attention"],
+        ["GET", "/api/v1/paused-work"],
+    ])("%s %s gives a 500 with the two versions", async (method, path) => {
+        const response = await app.request(path, { method, headers: AUTH });
+
+        expect(response.status).toBe(500);
+        const { error, message } = await errorBody(response);
+        expect(error).toBe("internal_error");
+        for (const part of [`version ${NEWEST_VERSION + 1},`, `version ${NEWEST_VERSION}.`, "`inflexa upgrade`"]) expect(message).toContain(part);
+    });
+
+    test.each(["/api/v1/server", "/api/v1/updates", "/api/v1/license"])("%s still answers", async (path) => {
+        expect((await app.request(path, { headers: AUTH })).status).toBe(200);
+    });
+
+    test("a request with no credential gives 401, with no path of the database and no version", async () => {
+        const response = await app.request("/api/v1/projects");
+        expect(response.status).toBe(401);
+        const { message } = await errorBody(response);
+        expect(message).not.toContain("agent.dev.db");
+        expect(message).not.toContain(`version ${NEWEST_VERSION + 1}`);
     });
 });
 

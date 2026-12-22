@@ -41,6 +41,7 @@ import { readFileResult } from "../../lib/fs.ts";
 import { instanceLockHolder, isPidAlive, PACKAGE_STORE_RECLAIM_LOCK_KEY } from "../../lib/lock.ts";
 import type { DbError } from "../../db/errors.ts";
 import { countStoreFlightSubscribers, listPendingStoreAdds, listStoreFlights, type PendingStoreAdd } from "../../db/primary_query.ts";
+import { withTransaction } from "../../db/util.ts";
 import {
     claimPendingStoreAdds,
     claimStoreFlight,
@@ -157,14 +158,23 @@ export function storeFlightConcurrency(): number {
  *
  * A killed owner writes no ending, thus its live row would dedup every later request for that spec
  * against work that stopped. The sweep is what makes the pid column a liveness signal rather than a
- * claim, and it runs before every read and before every claim. A `failed` row is exempt: its holder
+ * claim, and it runs before every read and before every claim. The approvals of a `queued` row go back
+ * to the pending set. A `failed` row is exempt: its holder
  * ended by design, and the row is the one durable copy of the refusal.
  *
  * A read failure degrades to an empty list rather than an error. The database is a file on the
  * machine of the user, and a store that a reader cannot describe is still a store that works.
  */
 export function readStoreFlights(): readonly StoreFlightReport[] {
-    const rows = listStoreFlights().unwrapOr([]);
+    return sweepStoreFlights().unwrapOr([]);
+}
+
+/** {@link readStoreFlights} for a caller that deletes store content: it must not read a failed read as no live flight. */
+export function sweepStoreFlights(): Result<readonly StoreFlightReport[], DbError> {
+    return listStoreFlights().map(keepLiveFlights);
+}
+
+function keepLiveFlights(rows: readonly { readonly flight: StoreFlightRow; readonly analysisIds: readonly string[] }[]): readonly StoreFlightReport[] {
     const kept: StoreFlightReport[] = [];
     for (const entry of rows) {
         if (entry.flight.state !== "failed" && !isPidAlive(entry.flight.holderPid)) {
@@ -495,8 +505,8 @@ async function waitForReclaim(waitMs: number, pollMs: number): Promise<number | 
     }
 }
 
-/** One batch entry: the spec, its flight key, and the analyses that subscribed to it through the pending set. */
-type BatchEntry = { readonly key: string; readonly spec: StoreFlightSpec; readonly analysisIds: Set<string> };
+/** One batch entry: the spec, its flight key, and who asked for it through the pending set: an analysis, or `null` for a terminal. */
+type BatchEntry = { readonly key: string; readonly spec: StoreFlightSpec; readonly subscribers: Set<string | null> };
 
 /** Group the claimed pending adds by flight key, so one spec asked by two analyses is one batch member. */
 function groupPendingAdds(entries: readonly PendingStoreAdd[]): BatchEntry[] {
@@ -504,68 +514,15 @@ function groupPendingAdds(entries: readonly PendingStoreAdd[]): BatchEntry[] {
     for (const entry of entries) {
         const spec: StoreFlightSpec = { ecosystem: entry.ecosystem, spelling: entry.spelling, specifier: entry.specifier };
         const key = storeFlightKey(spec);
-        const existing = byKey.get(key) ?? { key, spec, analysisIds: new Set<string>() };
-        if (entry.analysisId !== null) existing.analysisIds.add(entry.analysisId);
+        const existing = byKey.get(key) ?? { key, spec, subscribers: new Set<string | null>() };
+        existing.subscribers.add(entry.analysisId);
         byKey.set(key, existing);
     }
     return [...byKey.values()];
 }
 
-/** Put a claimed batch back into the pending set, because the flush cannot run now and the approvals must not vanish. */
-function requeueBatch(entries: readonly PendingStoreAdd[]): void {
-    for (const entry of entries) {
-        enqueuePendingStoreAdd({
-            spelling: entry.spelling,
-            specifier: entry.specifier,
-            ecosystem: entry.ecosystem,
-            analysisId: entry.analysisId,
-        }).unwrapOr(undefined);
-    }
-}
-
-/**
- * Flush the pending set: claim it whole, run ONE provisioner `acquire` for the
- * batch, run the load check inside the sandbox image, commit the staged nodes,
- * and extend the farm of each subscribed analysis.
- *
- * Per-spec outcomes are the contract: a spec that cannot resolve drops out
- * with its own refusal, and the rest of the set still lands. A both-hit name
- * stops with its two candidates, and only its caller can name the ecosystem.
- *
- * A refused spec also settles as a terminal `failed` flight row, with the
- * phase and the whole error text. That row is the surface of a DETACHED
- * flush, whose stdio nobody reads, and a retry of the spec clears it.
- *
- * A flush that cannot run — a live catalog merge, a live reclamation that
- * outwaits the bound — puts the claimed entries BACK, because an approval must
- * not vanish into a transient condition.
- */
-export async function flushPendingStoreAdds(storeRoot: string, deps: FlushDeps = {}): Promise<Result<FlushResult, ProvisionerError>> {
-    const claimed = claimPendingStoreAdds().unwrapOr([]);
-    if (claimed.length === 0) return ok({ type: "empty" });
-    const pollMs = deps.pollMs ?? FLIGHT_POLL_MS;
-    const progress = (line: string): void => {
-        try {
-            deps.onProgress?.(line);
-        } catch {
-            // A progress readout is decoration over work that is otherwise succeeding.
-        }
-    };
-
-    // A catalog merge writes into the same pool. The enqueue already refuses
-    // during one, and this covers a merge that started between the enqueue and
-    // the flush.
-    if (readTransferReport("catalog").live) {
-        requeueBatch(claimed);
-        return ok({ type: "deferred", reason: "a package-store download merges into this store right now — the batch flushes after it" });
-    }
-
-    const blocker = await waitForReclaim(deps.reclaimWaitMs ?? RECLAIM_WAIT_MS, pollMs);
-    if (blocker !== null) {
-        requeueBatch(claimed);
-        return ok({ type: "deferred", reason: `a package-store reclamation (pid ${blocker}) runs right now — the batch flushes after it` });
-    }
-
+/** Take or join the flight of each claimed spec: the specs that this flush acquires, and the outcomes of the rest. */
+function takeFlights(claimed: readonly PendingStoreAdd[]): { readonly outcomes: FlushSpecOutcome[]; readonly batch: readonly BatchEntry[] } {
     // The claim decides the batch: a spec whose flight another process owns
     // joins that flight (its analyses subscribe), and this batch acquires the
     // rest. The sweep first, so a dead owner's debris dedups nothing.
@@ -591,12 +548,60 @@ export async function flushPendingStoreAdds(storeRoot: string, deps: FlushDeps =
             });
             continue;
         }
-        for (const analysisId of entry.analysisIds) subscribeStoreFlight({ flightId: entry.key, analysisId }).unwrapOr(0);
-        if (entry.analysisIds.size === 0) subscribeStoreFlight({ flightId: entry.key, analysisId: null }).unwrapOr(0);
+        for (const analysisId of entry.subscribers) subscribeStoreFlight({ flightId: entry.key, analysisId }).unwrapOr(0);
         if (claim.value) batch.push(entry);
         else outcomes.push({ kind: "joined", spec: entry.spec });
     }
-    if (batch.length === 0) return ok({ type: "flew", outcomes });
+    return { outcomes, batch };
+}
+
+/**
+ * Flush the pending set: claim it whole, run ONE provisioner `acquire` for the
+ * batch, run the load check inside the sandbox image, commit the staged nodes,
+ * and extend the farm of each subscribed analysis.
+ *
+ * Per-spec outcomes are the contract: a spec that cannot resolve drops out
+ * with its own refusal, and the rest of the set still lands. A both-hit name
+ * stops with its two candidates, and only its caller can name the ecosystem.
+ *
+ * A refused spec also settles as a terminal `failed` flight row, with the
+ * phase and the whole error text. That row is the surface of a DETACHED
+ * flush, whose stdio nobody reads, and a retry of the spec clears it.
+ *
+ * A flush that cannot run — a live catalog merge, a live reclamation that
+ * outwaits the bound — leaves the entries in the pending set, because an
+ * approval must not vanish into a transient condition. Thus the claim comes
+ * after the wait: a write that puts the entries back can fail.
+ */
+export async function flushPendingStoreAdds(storeRoot: string, deps: FlushDeps = {}): Promise<Result<FlushResult, ProvisionerError>> {
+    if (listPendingStoreAdds().unwrapOr([]).length === 0) return ok({ type: "empty" });
+    const pollMs = deps.pollMs ?? FLIGHT_POLL_MS;
+    const progress = (line: string): void => {
+        try {
+            deps.onProgress?.(line);
+        } catch {
+            // A progress readout is decoration over work that is otherwise succeeding.
+        }
+    };
+
+    // A catalog merge writes into the same pool. The enqueue already refuses
+    // during one, and this covers a merge that started between the enqueue and
+    // the flush.
+    if (readTransferReport("catalog").live) {
+        return ok({ type: "deferred", reason: "a package-store download merges into this store right now — the batch flushes after it" });
+    }
+
+    const blocker = await waitForReclaim(deps.reclaimWaitMs ?? RECLAIM_WAIT_MS, pollMs);
+    if (blocker !== null) {
+        return ok({ type: "deferred", reason: `a package-store reclamation (pid ${blocker}) runs right now — the batch flushes after it` });
+    }
+
+    // One transaction, because a newer CLI can migrate between two: the guard would
+    // refuse the flights of rows that the claim already deleted.
+    const taken = withTransaction("takePendingStoreAdds", () => claimPendingStoreAdds().map(takeFlights));
+    if (taken.isErr()) return ok({ type: "deferred", reason: `the pending set could not be claimed (${describeDbError(taken.error)})` });
+    const { outcomes, batch } = taken.value;
+    if (batch.length === 0) return ok(outcomes.length === 0 ? { type: "empty" } : { type: "flew", outcomes });
 
     const keys = batch.map((entry) => entry.key);
     // The recorded refusals, keyed by flight key: `<phase>: <whole error text>`.
@@ -766,7 +771,7 @@ export async function flushPendingStoreAdds(storeRoot: string, deps: FlushDeps =
         // the pool and the graph whatever the farms do.
         for (const item of acquired) {
             outcomes.push({ kind: "acquired", spec: item.entry.spec, storeDirs: item.storeDirs });
-            const analyses = new Set(item.entry.analysisIds);
+            const analyses = new Set([...item.entry.subscribers].filter((id) => id !== null));
             for (const flight of listStoreFlights().unwrapOr([])) {
                 if (flight.flight.id === item.entry.key) for (const id of flight.analysisIds) analyses.add(id);
             }
@@ -795,8 +800,9 @@ export async function flushPendingStoreAdds(storeRoot: string, deps: FlushDeps =
     }
 }
 
-/** One line of a ledger failure: the variant, with the cause the driver reported. */
+/** One line of a ledger failure: the message for the person, or the variant with the cause the driver reported. */
 function describeDbError(error: DbError): string {
+    if (error.type === "schema_too_new") return error.message;
     const failure = "cause" in error ? errorOf(error.cause) : undefined;
     return `${error.type}${failure === undefined ? "" : `: ${failure.message}`}`;
 }

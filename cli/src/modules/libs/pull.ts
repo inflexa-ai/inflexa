@@ -19,6 +19,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 
+import { exitOnNewerDatabase } from "../../db/guard.ts";
 import { fail } from "../../lib/cli.ts";
 import { ensureRuntime, readConfig, readConfigForWrite, selectedRuntime, writeConfig } from "../../lib/config.ts";
 import { capture, firstReadyRuntime, runtimeIds, runtimes, type ContainerRuntime } from "../../lib/container.ts";
@@ -156,6 +157,7 @@ export async function ensureSandboxImage(image: string): Promise<void> {
 
 /** `inflexa sandbox pull` — start the two detached image transfers and return at once. */
 export function sandboxPull(): void {
+    exitOnNewerDatabase();
     const migrated = migrateRetiredSandboxImageOverride();
     if (migrated !== null) {
         console.log(`The config named the retired image ${migrated}. The override is removed, and the default sandbox-base pair serves.`);
@@ -267,6 +269,7 @@ export async function inspectSandbox(): Promise<SandboxInspection> {
 
 /** `inflexa sandbox status` — the two images, the retired images on the engine, the live transfer states, and the store summary. */
 export async function sandboxStatus(): Promise<void> {
+    exitOnNewerDatabase();
     const status = await inspectSandbox();
     for (const image of status.images) {
         console.log(`  ${image.label}  ${image.image}`);

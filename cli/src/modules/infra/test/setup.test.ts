@@ -108,6 +108,8 @@ import { keysOf } from "../../../lib/types.ts";
 import { EMBEDDING_API_KEY_VAR, env, type DataRoot, type ProviderEnvSnapshot } from "../../../lib/env.ts";
 import { clearEnvVars, unsetEnvVar } from "../../../test_support/env_vars.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
+import { resetDb } from "../../../test_support/db.ts";
+import { databaseBytes, NEWEST_VERSION, placeDatabase } from "../../../test_support/schema_version.ts";
 import { present } from "../../../lib/present.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { awaitOk } from "../../../test_support/result.ts";
@@ -3806,6 +3808,24 @@ describe("setup() — an answered embedding mode runs ahead of the runtime gate"
         // Called exactly once — the answered step ahead of the gate; the in-flow site is guarded and skipped.
         expect(embedSpy).toHaveBeenCalledTimes(1);
         expect(present(embedSpy.mock.calls[0])[1]?.mode).toBe("local");
+    });
+});
+
+describe("setup() with an answer that is not valid", () => {
+    afterEach(() => {
+        process.exitCode = 0;
+        resetDb();
+    });
+
+    test("does not migrate an older database (scenario: A setup with an answer that is not valid)", async () => {
+        resetDb();
+        placeDatabase(env.dbPath, NEWEST_VERSION - 1);
+        const before = databaseBytes(env.dbPath);
+
+        await setup({ auth: false, start: false, force: false, postgres: true, yes: true, flags: { config: join(dirname(env.dbPath), "absent.yml") } });
+
+        expect(process.exitCode).toBe(1);
+        expect(databaseBytes(env.dbPath)).toEqual(before);
     });
 });
 

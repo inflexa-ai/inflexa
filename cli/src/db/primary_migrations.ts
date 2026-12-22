@@ -6,6 +6,7 @@ import { Result, ok, err } from "neverthrow";
 import type { DbError } from "./errors.ts";
 import type { Migration } from "./util.ts";
 import { acquireInstanceLock, instanceLockHolder, releaseInstanceLock } from "../lib/lock.ts";
+import { printable } from "../lib/env.ts";
 import { getLogger } from "../lib/log.ts";
 import { canonicalPath, isRootPath, parentPathOf, pathBaseName, pathFormOf } from "../lib/paths.ts";
 import { projectNameFromFolder } from "../lib/project_name.ts";
@@ -950,7 +951,7 @@ export const DEFAULT_MIGRATE_OPTS: MigrateOpts = {
 
 /**
  * Applies each pending migration of `migrations`, in the order of its version, each in one `IMMEDIATE`
- * transaction with its code step.
+ * transaction with its code step. It refuses a database that {@link supportedVersion} refuses.
  *
  * A database with no pending migration takes no lock and writes no file: the version only grows, thus the read
  * outside the lock never skips a pending migration. Else the runner holds the instance lock `db-migrate`, and
@@ -960,31 +961,62 @@ export const DEFAULT_MIGRATE_OPTS: MigrateOpts = {
  * upgrade, and a failed copy applies no migration.
  */
 export function runMigrations(db: Database, migrations: Migration[], opts: MigrateOpts = DEFAULT_MIGRATE_OPTS): Result<void, DbError> {
-    let version: number;
+    let supported: Result<number, DbError>;
     try {
+        supported = supportedVersion(db, migrations);
+        if (supported.isErr()) return err(supported.error);
         db.run(`
             CREATE TABLE IF NOT EXISTS _migrations (
                 version INTEGER PRIMARY KEY,
                 applied_at INTEGER NOT NULL
             )
         `);
-        version = appliedVersion(db);
     } catch (cause) {
         return err({ type: "migration_failed", message: "the read of the schema version failed", cause });
     }
+    const version = supported.value;
     if (!migrations.some((m) => m.version > version)) return ok(undefined);
 
-    return waitForMigrateLock(db, opts).andThen(() => {
-        try {
-            return migrateUnderLock(db, migrations, opts);
-        } finally {
-            releaseInstanceLock(MIGRATE_LOCK_KEY);
-        }
+    return waitForMigrateLock(db, opts)
+        .orElse((timeout) => refuseNewer(db, migrations).andThen(() => err(timeout)))
+        .andThen(() => {
+            try {
+                return migrateUnderLock(db, migrations, opts);
+            } finally {
+                releaseInstanceLock(MIGRATE_LOCK_KEY);
+            }
+        });
+}
+
+/** The refusal of {@link supportedVersion} for the runner, which reads the version again after a newer process can have migrated. */
+function refuseNewer(db: Database, migrations: Migration[]): Result<void, DbError> {
+    try {
+        return supportedVersion(db, migrations).map(() => undefined);
+    } catch (cause) {
+        return err({ type: "migration_failed", message: "the read of the schema version failed", cause });
+    }
+}
+
+/**
+ * The schema version of `db`, or the refusal of a version above the newest of `migrations`: a newer CLI wrote that
+ * database, and its schema can lack what this CLI reads. It writes nothing. A read that fails throws, as SQLite does.
+ * A caller that holds a prepared read of the version gives `version`.
+ */
+export function supportedVersion(db: Database, migrations: Migration[], version: number = appliedVersion(db)): Result<number, DbError> {
+    const newest = Math.max(0, ...migrations.map((m) => m.version));
+    if (version <= newest) return ok(version);
+    return err({
+        type: "schema_too_new",
+        message:
+            `The database ${printable(db.filename)} has the schema version ${version}, but this Inflexa supports only up to version ${newest}. ` +
+            "A newer Inflexa wrote it. Run `inflexa upgrade`, then start Inflexa again",
+        cause: null,
     });
 }
 
-/** The greatest version that `_migrations` holds, or 0. */
+/** The greatest version that `_migrations` holds, or 0, also when the table does not exist. */
 function appliedVersion(db: Database): number {
+    if (db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_migrations'").get() === null) return 0;
     return db.query<{ v: number | null }, []>("SELECT MAX(version) AS v FROM _migrations").get()?.v ?? 0;
 }
 
@@ -1038,7 +1070,8 @@ function migrateUnderLock(db: Database, migrations: Migration[], opts: MigrateOp
             return err({ type: "migration_failed", message: `migration ${m.version} failed, and the database stays at its last version`, cause });
         }
     }
-    return ok(undefined);
+    // A newer process can migrate while this one waits for the lock, or beside it when the lock fails open.
+    return refuseNewer(db, migrations);
 }
 
 /**

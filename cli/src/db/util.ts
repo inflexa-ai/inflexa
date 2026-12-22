@@ -24,19 +24,14 @@ export function tryMutation<T>(op: string, fn: (conn: Database) => T): Result<T,
 }
 
 /**
- * How a transaction takes the write lock. A `deferred` transaction takes it at its first write. A transaction
- * that reads and then writes must be `immediate`: in WAL mode a deferred one fails with `SQLITE_BUSY_SNAPSHOT`
- * when another connection wrote after its read, and the busy timeout does not apply. The write lock of an
- * immediate transaction also makes its read a guard, because no other connection writes before its commit.
- */
-export type TransactionMode = "deferred" | "immediate";
-
-/**
  * Runs `fn`'s writes in one SQLite transaction: they commit together, or roll back together
  * if `fn` yields an `err`. Reach for this whenever a single logical change spans multiple
  * mutations (e.g. a message and its first part) so a mid-way failure can't leave a partial.
+ *
+ * The transaction is `IMMEDIATE`, because each `tryMutation` in it reads the schema version before it writes. SQLite does
+ * not apply the busy timeout when a deferred transaction that read becomes a writer: the write fails at once.
  */
-export function withTransaction<T>(op: string, fn: () => Result<T, DbError>, mode: TransactionMode = "deferred"): Result<T, DbError> {
+export function withTransaction<T>(op: string, fn: () => Result<T, DbError>): Result<T, DbError> {
     return db().andThen((conn) => {
         try {
             // bun's transaction() rolls back only when its callback throws, but our mutations
@@ -54,8 +49,7 @@ export function withTransaction<T>(op: string, fn: () => Result<T, DbError>, mod
                     },
                 );
             });
-            if (mode === "immediate") tx.immediate();
-            else tx();
+            tx.immediate();
             return ok(value);
         } catch (cause) {
             if (cause instanceof TxAbort) return err(cause.dbError);

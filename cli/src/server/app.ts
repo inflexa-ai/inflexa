@@ -4,6 +4,7 @@ import type { McpServerFailure } from "@inflexa-ai/harness";
 import { Hono, type MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 
+import { db } from "../db/primary.ts";
 import { getLogger } from "../lib/log.ts";
 import { isAsciiDigits } from "../lib/text.ts";
 import { createCustomizationService, defaultCustomizationOpts } from "../modules/customization/service.ts";
@@ -62,6 +63,20 @@ export type AppOpts = {
 export const DEFAULT_APP_OPTS: AppOpts = { license: DEFAULT_LICENSE_GATE_OPTS, updates: DEFAULT_UPDATE_OPTS };
 
 /**
+ * The 500 with the reason for each request of a data route while the database is at a version of a newer CLI. Many
+ * readers turn a failed read into an empty answer, thus the routes cannot show it. Each other failure of the
+ * database passes, because a route can work with a damaged database.
+ */
+function newerDatabaseGate(): MiddlewareHandler<ServerEnv> {
+    return async (c, next) => {
+        const opened = db();
+        if (opened.isErr() && opened.error.type === "schema_too_new") return apiError(c, "internal_error", opened.error.message);
+        await next();
+        return undefined;
+    };
+}
+
+/**
  * The HTTP app of the local server: the Host and Origin check on each path, the credential check on each `/api/`
  * path, the routes of each domain, and the error bodies for an unknown path and for a handler that throws. It
  * binds no port, thus a test drives it with `app.request()`.
@@ -90,6 +105,9 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1/server", serverRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1/setup", setupRoutes(deps.boot, deps.setup, license));
     app.route("/api/v1/setup/connection", setupConnectionRoutes(deps.boot, deps.setup, deps.lifecycle));
+    // The routes above this line work beside a database that a newer CLI wrote: they stop, update, or set up the server.
+    // Each route group that reads the database mounts AFTER it.
+    app.use("/api/v1/*", newerDatabaseGate());
     app.route("/api/v1/fs", fsRoutes(deps.boot));
     app.route("/api/v1/projects", projectRoutes(DEFAULT_PROJECT_ROUTE_OPTS));
     app.route("/api/v1/projects/:projectId/sources", sourceRoutes(deps.boot, DEFAULT_SOURCE_ROUTE_OPTS));

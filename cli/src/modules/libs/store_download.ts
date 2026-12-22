@@ -38,6 +38,7 @@ import { randomUUIDv7 } from "bun";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
+import { exitOnNewerDatabase } from "../../db/guard.ts";
 import { recordTransferProgress, recordTransferResolve, settleTransfer, startTransferRun } from "../../db/primary_mutation.ts";
 import {
     createLivenessWatch,
@@ -1393,6 +1394,7 @@ export async function runCatalogTransfer(params: {
     /** The wall bound of one `tar` run; defaults to the bound that scales with the tar. Injected by a test. */
     readonly tarBoundMs?: number;
 }): Promise<void> {
+    exitOnNewerDatabase();
     const lock = acquireInstanceLock(transferLockKey("catalog"));
     if (!lock.acquired) return;
     startTransferRun("catalog", { state: "running", holderPid: process.pid }).unwrapOr(undefined);

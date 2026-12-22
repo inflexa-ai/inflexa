@@ -47,8 +47,16 @@ import { STORE_FLUSH_FLAG } from "../../lib/child_flags.ts";
 import { env } from "../../lib/env.ts";
 import { hasWhitespace } from "../../lib/text.ts";
 import { runEvery } from "../../lib/timer.ts";
-import { acquireInstanceLock, liveInstanceLockHolds, releaseInstanceLock, PACKAGE_STORE_RECLAIM_LOCK_KEY, TRANSFER_LOCK_KEY_PREFIX } from "../../lib/lock.ts";
+import {
+    acquireInstanceLock,
+    instanceLockHolder,
+    liveInstanceLockHolds,
+    releaseInstanceLock,
+    PACKAGE_STORE_RECLAIM_LOCK_KEY,
+    TRANSFER_LOCK_KEY_PREFIX,
+} from "../../lib/lock.ts";
 import type { IdOrName } from "../../lib/types.ts";
+import { exitOnNewerDatabase } from "../../db/guard.ts";
 import { listAnalyses, listPendingStoreAdds } from "../../db/primary_query.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import { findAnalysis } from "../analysis/analysis.ts";
@@ -74,6 +82,7 @@ import {
     flushPendingStoreAdds,
     packageQuery,
     readStoreFlights,
+    sweepStoreFlights,
     type FlushDeps,
     type FlushSpecOutcome,
     type StoreEnqueueError,
@@ -104,6 +113,8 @@ export const STORE_QUEUED_FLAG = "--queued";
 /** Start the detached flush child. The chat calls this when the asks of a turn settle and the pending set is not empty. */
 export function startPendingFlushChild(): number | null {
     if (listPendingStoreAdds().unwrapOr([]).length === 0) return null;
+    // A flush leaves the adds in the pending set while it waits for a reclamation, thus each later call would start one more child.
+    if (instanceLockHolder(PACKAGE_STORE_RECLAIM_LOCK_KEY) !== null) return null;
     try {
         return spawnDetachedSelf(["store", "add", STORE_FLUSH_FLAG]);
     } catch {
@@ -139,8 +150,9 @@ export const DEFAULT_PENDING_FLUSH_OPTS: PendingFlushOpts = {
 /**
  * The 10-second gate of the pending set, as one step that a timer calls. A step starts the flush child when
  * the oldest pending add is `flushAfterMs` old, and then not again for `flushAfterMs`. The child claims the
- * rows, thus a second start inside that window would only meet a claimed set. A start that could not
- * spawn leaves the set as it is, and the step after the window starts it again.
+ * rows, thus a second start inside that window would only meet a claimed set. A start that gave no child,
+ * because a reclamation runs or the spawn failed, leaves the set as it is, and the step after the window
+ * tries again.
  */
 export function createPendingFlushGate(opts: PendingFlushOpts = DEFAULT_PENDING_FLUSH_OPTS): { step(): void } {
     let lastStart: number | null = null;
@@ -727,7 +739,16 @@ async function waitForNoLiveWork(waitMs: number, pollMs: number): Promise<Result
     for (let waited = 0; ; waited += pollMs) {
         // A `failed` row is a terminal record, not live work: it references
         // nothing, it never advances, and a wait on it would never end.
-        const flights = readStoreFlights().filter((flight) => flight.row.state !== "failed");
+        const swept = sweepStoreFlights();
+        if (swept.isErr()) {
+            const reason = "message" in swept.error ? swept.error.message : swept.error.type;
+            return err({
+                type: "io_failed",
+                message: `The live package acquisitions could not be read, thus nothing was reclaimed. ${reason}`,
+                cause: swept.error.cause,
+            });
+        }
+        const flights = swept.value.filter((flight) => flight.row.state !== "failed");
         const compositions = liveInstanceLockHolds(FARM_LOCK_KEY_PREFIX);
         if (flights.length === 0 && compositions.length === 0) return ok(undefined);
         if (waited >= waitMs) {
@@ -800,7 +821,11 @@ async function runDebrisPass(storeRoot: string, deps: DebrisDeps): Promise<Resul
     const lock = acquireInstanceLock(PACKAGE_STORE_RECLAIM_LOCK_KEY);
     if (!lock.acquired) return ok({ swept: false, dirs: [], reports: 0 });
     try {
-        const liveFlight = readStoreFlights().some((flight) => flight.row.state !== "failed");
+        // A database that does not answer can hold a live flight, thus the pass yields to it.
+        const liveFlight = sweepStoreFlights().match(
+            (flights) => flights.some((flight) => flight.row.state !== "failed"),
+            () => true,
+        );
         if (liveFlight || liveInstanceLockHolds(FARM_LOCK_KEY_PREFIX).length > 0 || liveInstanceLockHolds(TRANSFER_LOCK_KEY_PREFIX).length > 0) {
             return ok({ swept: false, dirs: [], reports: 0 });
         }
@@ -997,6 +1022,7 @@ function printFlushOutcome(outcome: FlushSpecOutcome): void {
  * command routes pass no `deps`, thus production runs the real seams.
  */
 export async function flushAndPrint(storeRoot: string, deps: { readonly flush?: FlushDeps; readonly debris?: DebrisDeps } = {}): Promise<void> {
+    exitOnNewerDatabase();
     const flushed = await flushPendingStoreAdds(storeRoot, { onProgress: (line) => console.log(line), ...deps.flush });
     flushed.match((result) => {
         switch (result.type) {
@@ -1096,6 +1122,7 @@ function ensureStoreRoot(storeRoot: string): Result<void, StoreAddRefusal> {
  * in-process, and streams the provisioner output.
  */
 export async function runStoreAdd(pkg: string | undefined, options: StoreAddOptions & { readonly queued: boolean }): Promise<void> {
+    exitOnNewerDatabase();
     const enqueued = queueStoreAdd(pkg ?? "", options);
     if (enqueued.isErr()) {
         reportError(enqueued.error);
@@ -1238,6 +1265,7 @@ export async function runStoreDownload(
     options: { update?: boolean; foreground?: boolean },
     deps: { transfer?: (params: { storeRoot: string; update: boolean }) => Promise<void> } = {},
 ): Promise<void> {
+    exitOnNewerDatabase();
     const storeRoot = env.packageStoreDir;
     if (options.foreground === true) {
         // The foreground mode exists for a one-shot container: the pod lives as
@@ -1297,6 +1325,7 @@ export async function runStoreDownload(
  * that fact and changes nothing. It removes no installed content.
  */
 export async function runStoreCancel(): Promise<void> {
+    exitOnNewerDatabase();
     const outcome = await cancelCatalogTransfer(env.packageStoreDir);
     if (outcome.type === "no_run") {
         console.log("No package-store download is running. Nothing changed.");
@@ -1313,6 +1342,7 @@ export async function runStoreCancel(): Promise<void> {
 
 /** `inflexa store ls` — report the packages, the farms, the flights, the queue, and the disk use of the store. */
 export async function runStoreLs(): Promise<void> {
+    exitOnNewerDatabase();
     const result = await inspectStore(env.packageStoreDir);
     result.match(
         (inspection) => printInspection(inspection),
@@ -1326,6 +1356,7 @@ export async function runStoreLs(): Promise<void> {
  * thus it lands INSIDE the exclusivity window that `reclaimStore` holds.
  */
 export async function runStoreReclaim(): Promise<void> {
+    exitOnNewerDatabase();
     const result = await reclaimStore(
         { storeRoot: env.packageStoreDir },
         {

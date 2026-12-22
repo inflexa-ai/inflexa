@@ -1,6 +1,6 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { randomUUIDv7 } from "bun";
-import { err, ok, type Result } from "neverthrow";
+import { err, ok, Result } from "neverthrow";
 import { tryMutation, withTransaction } from "./util.ts";
 import { PROJECT_COLS, projectFromRow, type ProjectRow, underPathSql } from "./primary_query.ts";
 import type { TransferKind, TransferPhase } from "../types/store.ts";
@@ -141,37 +141,25 @@ export function insertAnalysis(
     project: AnalysisProjectChoice,
     items: ItemsToAdd = { refs: [], newSourceId: "", copyPaths: new Set() },
 ): Result<InsertAnalysisOutcome | null, DbError> {
-    return withTransaction(
-        "insertAnalysis",
-        () =>
-            tryMutation("insertAnalysis", (conn): InsertAnalysisOutcome | null => {
-                const target = resolveAnalysisProject(conn, analysis, project);
-                if (target === null) return null;
+    return withTransaction("insertAnalysis", () =>
+        tryMutation("insertAnalysis", (conn): InsertAnalysisOutcome | null => {
+            const target = resolveAnalysisProject(conn, analysis, project);
+            if (target === null) return null;
 
-                if (target.created) insertProjectRow(conn, target.project);
-                const added = addItemsIn(conn, target.project.id, items, analysis.createdAt);
-                conn.query(
-                    "INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id, last_activity_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                ).run(
-                    analysis.id,
-                    analysis.createdAt,
-                    analysis.updatedAt,
-                    analysis.name,
-                    analysis.slug,
-                    analysis.anchorId,
-                    target.project.id,
-                    analysis.createdAt,
-                );
-                return {
-                    type: "inserted",
-                    analysis: { ...analysis, projectId: target.project.id },
-                    project: target.project,
-                    projectCreated: target.created,
-                    sourceId: added.sourceId,
-                    items: added.items,
-                };
-            }),
-        "immediate",
+            if (target.created) insertProjectRow(conn, target.project);
+            const added = addItemsIn(conn, target.project.id, items, analysis.createdAt);
+            conn.query(
+                "INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id, last_activity_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ).run(analysis.id, analysis.createdAt, analysis.updatedAt, analysis.name, analysis.slug, analysis.anchorId, target.project.id, analysis.createdAt);
+            return {
+                type: "inserted",
+                analysis: { ...analysis, projectId: target.project.id },
+                project: target.project,
+                projectCreated: target.created,
+                sourceId: added.sourceId,
+                items: added.items,
+            };
+        }),
     );
 }
 
@@ -223,17 +211,14 @@ function resolveAnalysisProject(
  * is gone, else the rows changed — `0` when no such analysis exists.
  */
 export function updateAnalysisProject(id: string, projectId: ProjectId): Result<number | null, DbError> {
-    return withTransaction(
-        "updateAnalysisProject",
-        () =>
-            tryMutation("updateAnalysisProject", (conn) => {
-                if (conn.query("SELECT 1 FROM projects WHERE id = ?").get(projectId) === null) return null;
-                const now = Date.now();
-                return conn
-                    .query("UPDATE analyses SET updated_at = ?, project_id = ?, last_activity_at = MAX(last_activity_at, ?) WHERE id = ?")
-                    .run(now, projectId, now, id).changes;
-            }),
-        "immediate",
+    return withTransaction("updateAnalysisProject", () =>
+        tryMutation("updateAnalysisProject", (conn) => {
+            if (conn.query("SELECT 1 FROM projects WHERE id = ?").get(projectId) === null) return null;
+            const now = Date.now();
+            return conn
+                .query("UPDATE analyses SET updated_at = ?, project_id = ?, last_activity_at = MAX(last_activity_at, ?) WHERE id = ?")
+                .run(now, projectId, now, id).changes;
+        }),
     );
 }
 
@@ -269,7 +254,7 @@ export type ProjectNotEmpty = { type: "project_not_empty"; projectId: ProjectId 
  * Deletes a project in one transaction: its sources, whose items, item states, states, and reports go by the cascade, then
  * the project row. The foreign key of `analyses.project_id` is the guard: it has no `ON DELETE` action, thus SQLite
  * refuses the delete of a project with an analysis in the statement itself, the refusal rolls back the delete of the
- * sources, and it maps to `project_not_empty`. No read comes first, because a read races a move into the project. Returns
+ * sources, and it maps to `project_not_empty`. No read of the analyses comes first, because a read races a move into the project. Returns
  * the rows deleted from `projects` — `0` when no such row exists — and the ids of the deleted sources, whose leftovers the
  * caller cleans up after the commit.
  */
@@ -531,11 +516,7 @@ export function addItems(
     newSourceId: string,
     copyPaths: ReadonlySet<string>,
 ): Result<AddItemsOutcome, DbError> {
-    return withTransaction(
-        "addItems",
-        () => tryMutation("addItems", (conn) => addItemsIn(conn, projectId, { refs, newSourceId, copyPaths }, Date.now())),
-        "immediate",
-    );
+    return withTransaction("addItems", () => tryMutation("addItems", (conn) => addItemsIn(conn, projectId, { refs, newSourceId, copyPaths }, Date.now())));
 }
 
 /** What {@link removeItem} made a tombstone: the item, its source, and its entry, whose staged files and records the pass of the source removes. */
@@ -748,56 +729,53 @@ export function relocateAnchors(relocations: readonly AnchorRelocation[], fromPr
     const separator = pathSeparator(form);
     const temp = relocateTempPrefix(fromPrefix);
 
-    return withTransaction(
-        "relocateAnchors",
-        () =>
-            tryMutation("relocateAnchors", (conn): RelocateOutcome => {
-                const now = Date.now();
-                const anchors =
-                    relocations.length === 0
-                        ? 0
-                        : conn
-                              .query(
-                                  `UPDATE anchors SET updated_at = $now, cached_path = r.value ->> 'path'
+    return withTransaction("relocateAnchors", () =>
+        tryMutation("relocateAnchors", (conn): RelocateOutcome => {
+            const now = Date.now();
+            const anchors =
+                relocations.length === 0
+                    ? 0
+                    : conn
+                          .query(
+                              `UPDATE anchors SET updated_at = $now, cached_path = r.value ->> 'path'
                                    FROM json_each($anchors) r WHERE anchors.id = r.value ->> 'id'`,
-                              )
-                              .run({ $now: now, $anchors: JSON.stringify(relocations) }).changes;
-                conn.query("CREATE TEMP TABLE relocate_items (id TEXT NOT NULL PRIMARY KEY, path TEXT NOT NULL, keep_entry INTEGER)").run();
-                const moved = conn
-                    .query(
-                        `INSERT INTO relocate_items (id, path)
+                          )
+                          .run({ $now: now, $anchors: JSON.stringify(relocations) }).changes;
+            conn.query("CREATE TEMP TABLE relocate_items (id TEXT NOT NULL PRIMARY KEY, path TEXT NOT NULL, keep_entry INTEGER)").run();
+            const moved = conn
+                .query(
+                    `INSERT INTO relocate_items (id, path)
                          SELECT i.id, $new || substr(i.path, length($old) + 1)
                          FROM sources s CROSS JOIN source_items i INDEXED BY uq_source_items_path
                          WHERE i.source_id = s.id AND i.removed_at IS NULL AND ${underPathSql("i.path", "$old")}`,
-                    )
-                    .run({ $sep: separator, $bound: pathBound(form), $old: fromPrefix, $new: toPrefix }).changes;
-                const merged = conn
-                    .query<{ id: string; source_id: string; entry: string }, [number]>(
-                        `UPDATE source_items SET updated_at = ?1, removed_at = ?1, path = p.path
+                )
+                .run({ $sep: separator, $bound: pathBound(form), $old: fromPrefix, $new: toPrefix }).changes;
+            const merged = conn
+                .query<{ id: string; source_id: string; entry: string }, [number]>(
+                    `UPDATE source_items SET updated_at = ?1, removed_at = ?1, path = p.path
                          FROM relocate_items p WHERE source_items.id = p.id
                            AND EXISTS (SELECT 1 FROM source_items e WHERE e.removed_at IS NULL AND e.source_id = source_items.source_id
                                        AND e.path = p.path AND NOT EXISTS (SELECT 1 FROM relocate_items q WHERE q.id = e.id))
                          RETURNING source_items.id, source_id, entry`,
-                    )
-                    .all(now)
-                    .map((row) => ({ id: row.id, sourceId: row.source_id, entry: row.entry }));
-                decideRelocateMounts(conn, fromPrefix, separator);
-                // Vacate the live paths before publishing any targets, since a target can be another moved row's old path.
-                conn.query(
-                    `UPDATE source_items SET updated_at = $now,
+                )
+                .all(now)
+                .map((row) => ({ id: row.id, sourceId: row.source_id, entry: row.entry }));
+            decideRelocateMounts(conn, fromPrefix, separator);
+            // Vacate the live paths before publishing any targets, since a target can be another moved row's old path.
+            conn.query(
+                `UPDATE source_items SET updated_at = $now,
                         path = iif(p.keep_entry = 1, $temp || substr(source_items.path, length($old) + 1), source_items.path),
                         removed_at = iif(p.keep_entry = 1, NULL, $now)
                      FROM relocate_items p WHERE source_items.id = p.id AND p.keep_entry IS NOT NULL`,
-                ).run({ $now: now, $old: fromPrefix, $temp: temp });
-                conn.query(
-                    `UPDATE source_items SET path = p.path
+            ).run({ $now: now, $old: fromPrefix, $temp: temp });
+            conn.query(
+                `UPDATE source_items SET path = p.path
                      FROM relocate_items p WHERE source_items.id = p.id AND p.keep_entry = 1`,
-                ).run();
-                insertRelocatedItems(conn, now);
-                conn.query("DROP TABLE relocate_items").run();
-                return { type: "relocated", anchors, items: moved - merged.length, merged };
-            }),
-        "immediate",
+            ).run();
+            insertRelocatedItems(conn, now);
+            conn.query("DROP TABLE relocate_items").run();
+            return { type: "relocated", anchors, items: moved - merged.length, merged };
+        }),
     );
 }
 
@@ -1249,13 +1227,30 @@ export function deleteStoreFlight(id: string): Result<number, DbError> {
  * Remove the flight row that a killed owner left, but only while `holderPid` still holds it. Returns rows
  * changed: `0` when a different holder claimed the key after the sweep read the row.
  *
+ * A `queued` flight acquired nothing, thus its approvals go back to the pending set, one for each subscriber. Its owner
+ * cannot put them back: it is dead, or a newer CLI migrated the database and the owner can write nothing.
+ *
  * The sweep reads the row, probes the pid, and then deletes. A second process can sweep the same row and
  * claim the key again in that window, and a delete by id alone would then remove the row of a live flight.
  */
 export function deleteDeadStoreFlight(params: { id: string; holderPid: number }): Result<number, DbError> {
-    return tryMutation("deleteDeadStoreFlight", (conn) => {
-        return countDeleted(conn, "DELETE FROM package_store_flights WHERE id = ? AND holder_pid = ? RETURNING id", params.id, params.holderPid);
-    });
+    return withTransaction("deleteDeadStoreFlight", () =>
+        tryMutation("deleteDeadStoreFlight", (conn) =>
+            conn
+                .query<{ spelling: string; specifier: string; ecosystem: "python" | "r" | null; analysisId: string | null }, [string, number]>(
+                    `SELECT f.spelling, f.specifier, f.ecosystem, s.analysis_id AS analysisId
+                     FROM package_store_flights f JOIN package_store_flight_subscriptions s ON s.flight_id = f.id
+                     WHERE f.id = ? AND f.holder_pid = ? AND f.state = 'queued'`,
+                )
+                .all(params.id, params.holderPid),
+        )
+            .andThen((approvals) => Result.combine(approvals.map(enqueuePendingStoreAdd)))
+            .andThen(() =>
+                tryMutation("deleteDeadStoreFlight", (conn) =>
+                    countDeleted(conn, "DELETE FROM package_store_flights WHERE id = ? AND holder_pid = ? RETURNING id", params.id, params.holderPid),
+                ),
+            ),
+    );
 }
 
 /**
@@ -1344,8 +1339,8 @@ export function claimPendingStoreAdds(): Result<
     { id: string; createdAt: number; spelling: string; specifier: string; ecosystem: "python" | "r" | null; analysisId: string | null }[],
     DbError
 > {
-    return tryMutation("claimPendingStoreAdds", (conn) => {
-        const take = conn.transaction(() => {
+    return withTransaction("claimPendingStoreAdds", () =>
+        tryMutation("claimPendingStoreAdds", (conn) => {
             const rows = conn
                 .query<
                     {
@@ -1360,17 +1355,16 @@ export function claimPendingStoreAdds(): Result<
                 >("SELECT id, created_at, spelling, specifier, ecosystem, analysis_id FROM pending_store_adds ORDER BY created_at, id")
                 .all();
             conn.query("DELETE FROM pending_store_adds").run();
-            return rows;
-        });
-        return take().map((r) => ({
-            id: r.id,
-            createdAt: r.created_at,
-            spelling: r.spelling,
-            specifier: r.specifier,
-            ecosystem: r.ecosystem,
-            analysisId: r.analysis_id,
-        }));
-    });
+            return rows.map((r) => ({
+                id: r.id,
+                createdAt: r.created_at,
+                spelling: r.spelling,
+                specifier: r.specifier,
+                ecosystem: r.ecosystem,
+                analysisId: r.analysis_id,
+            }));
+        }),
+    );
 }
 
 /**
