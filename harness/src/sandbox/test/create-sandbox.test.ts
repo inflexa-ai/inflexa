@@ -474,13 +474,17 @@ describe("createSandboxClient — the label hook", () => {
         await rm(root, { recursive: true, force: true });
     });
 
-    const clientWith = (resolveSandboxLabels?: Parameters<typeof createSandboxClient>[0]["resolveSandboxLabels"]) =>
+    const clientWith = (
+        resolveSandboxLabels?: Parameters<typeof createSandboxClient>[0]["resolveSandboxLabels"],
+        store?: { backend: "docker" | "k8s"; sessionPvc?: string },
+    ) =>
         createSandboxClient({
-            env: { backend: "docker", namespace: "default" },
+            env: { backend: store?.backend ?? "docker", namespace: "default" },
             image: "sandbox-base:latest",
             resourceLimits: { maxCpu: 8, maxMemoryGb: 32, maxGpuCount: 0 },
             farmSource: { kind: "fixed", location: { farmPath: "/mnt/libs/farms/catalog" } },
             resolveSandboxLabels,
+            sessionPvc: store?.sessionPvc,
         });
 
     test("a client with no hook gives the backend no host labels", async () => {
@@ -516,6 +520,39 @@ describe("createSandboxClient — the label hook", () => {
         await expect(stat(join(root, "runs", "run-1", "step-a"))).rejects.toThrow();
         await expect(stat(join(root, RECORD_TAIL))).rejects.toThrow();
         expect(keepSuspendingRefusal(err(refusal))._unsafeUnwrapErr()).toMatchObject({ type: "labels_refused", suspend: true });
+    });
+
+    test.each([
+        ["a docker client", { backend: "docker", sessionPvc: "sessions" }],
+        ["a k8s client with no session claim", { backend: "k8s" }],
+        ["a k8s client with an empty session claim", { backend: "k8s", sessionPvc: "" }],
+    ] as const)("%s refuses a read volume before the hook, the step tree, and the backend", async (_name, store) => {
+        const k8sSpy = spyOn(k8sClient, "createK8sSandboxOps").mockImplementation(unusedOps);
+        try {
+            const seen: RunSession[] = [];
+            const client = clientWith((session) => {
+                seen.push(session);
+                return okAsync({});
+            }, store);
+            const [session, spec] = splitSpawn(ownSpawn());
+            const volume = { volume: { emptyDir: {} }, mounts: [], localFolders: [] };
+
+            const refusal = await client.createSandbox(
+                session,
+                { ...spec, readMounts: { ...spec.readMounts, volume } },
+                keyedSandboxIdentity("run-1", "lease#1"),
+            );
+
+            expect(refusal._unsafeUnwrapErr()).toMatchObject({
+                type: "container_create_failed",
+                cause: { message: "a read volume of the host needs the Kubernetes backend with a session volume" },
+            });
+            expect(seen).toEqual([]);
+            expect(calls).toEqual([]);
+            expect(await readdir(root)).toEqual([]);
+        } finally {
+            k8sSpy.mockRestore();
+        }
     });
 });
 

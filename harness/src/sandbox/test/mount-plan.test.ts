@@ -6,7 +6,8 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { buildMountPlan, buildSessionSubPaths, sandboxWriteTail } from "../mount-plan.js";
+import { buildMountPlan, buildSessionSubPaths, sandboxWriteTail, type MountPlanCoords } from "../mount-plan.js";
+import type { SandboxReadVolume } from "../types.js";
 
 const RECORD_TAIL = ".sandbox/exec-records/0123456789abcdef";
 const COORDS = { analysisId: "an-1", runId: "run-1", stepId: "step-a", recordTail: RECORD_TAIL };
@@ -252,6 +253,8 @@ describe("the declared write tail", () => {
             recordTail: RECORD_TAIL,
             indexRootMounts: [],
             siblingMounts: [],
+            hostMounts: [],
+            localFolderMounts: [],
             env: stepPlan.env,
         });
         expect(buildSessionSubPaths(COORDS, "an-1")).toEqual({ ro: "an-1", rw: "an-1/runs/run-1/step-a/work", records: `an-1/${RECORD_TAIL}` });
@@ -341,5 +344,96 @@ describe("buildMountPlan read mounts", () => {
 
     test("watches only the own tree when the view gives nothing more", () => {
         expect(buildMountPlan(COORDS, { libs: false }, NO_READ_MOUNTS).env.PROVENANCE_WATCH_DIRS).toBe("/an-1");
+    });
+});
+
+describe("buildMountPlan with a read volume of the host", () => {
+    const plan = (volume: Partial<SandboxReadVolume>, coords: MountPlanCoords = COORDS) =>
+        buildMountPlan(coords, { libs: true }, { ...NO_READ_MOUNTS, volume: { volume: { emptyDir: {} }, mounts: [], localFolders: [], ...volume } });
+
+    test("keeps the writable folder of the step below a mount of the host", () => {
+        const { hostMounts, localFolderMounts, writableStepPath } = plan({
+            mounts: [{ mountPath: "/an-1/runs", subPath: "runs" }],
+            localFolders: ["runs/run-1/step-0", "runs/run-1/step-a"],
+        });
+
+        expect(hostMounts).toEqual([{ containerPath: "/an-1/runs", subPath: "runs" }]);
+        expect(localFolderMounts).toEqual([
+            { containerPath: "/an-1/runs/run-1/step-0", tail: "runs/run-1/step-0" },
+            { containerPath: "/an-1/runs/run-1/step-a", tail: "runs/run-1/step-a" },
+        ]);
+        expect(writableStepPath).toBe("/an-1/runs/run-1/step-a/work");
+    });
+
+    test("keeps a read-only sandbox and a declared write tail as they are", () => {
+        const mounts = [{ mountPath: "/an-1/runs", subPath: "runs" }];
+        expect(plan({ mounts }, { ...COORDS, readOnly: true }).writableStepPath).toBeUndefined();
+        expect(plan({ mounts }, { ...COORDS, writableTail: TAIL }).writableStepPath).toBe(`/an-1/${TAIL}`);
+        expect(() => plan({ localFolders: [TAIL] }, { ...COORDS, writableTail: TAIL })).toThrow("would cover the writable folder");
+    });
+
+    test("refuses an index root or a sibling of the session volume beside it", () => {
+        const volume = { volume: { emptyDir: {} }, mounts: [], localFolders: [] };
+        const indexRoots = [{ indexRootId: "ir-1", hostPath: "/host/ir-1" }];
+        const siblings = [{ analysisId: "an-2", hostPath: "/host/an-2", hasPrivateDir: false }];
+        expect(() => buildMountPlan(COORDS, { libs: false }, { indexRoots, siblings: [], volume })).toThrow("come from the volume");
+        expect(() => buildMountPlan(COORDS, { libs: false }, { indexRoots: [], siblings, volume })).toThrow("come from the volume");
+    });
+
+    test("watches the top directory of each mount one time", () => {
+        const { env } = plan({
+            mounts: [
+                { mountPath: "/an-1/runs", subPath: "runs" },
+                { mountPath: "/project/ir-1", subPath: "project/ir-1" },
+                { mountPath: "/project/ir-2", subPath: "project/ir-2" },
+                { mountPath: "/an-2", subPath: "analyses/an-2" },
+            ],
+        });
+        expect(env.PROVENANCE_WATCH_DIRS).toBe("/an-1,/project,/an-2");
+    });
+
+    test.each([
+        ["a relative mount path", { mounts: [{ mountPath: "project/ir-1", subPath: "a" }] }, "is not absolute"],
+        ["a mount path that leaves its folder", { mounts: [{ mountPath: "/project/../etc", subPath: "a" }] }, "Invalid mountPath"],
+        ["the root of the container", { mounts: [{ mountPath: "/", subPath: "a" }] }, "Invalid mountPath"],
+        ["a subPath that leaves the volume", { mounts: [{ mountPath: "/project/ir-1", subPath: "../a" }] }, "Invalid subPath"],
+        ["a local folder that leaves the own tree", { localFolders: ["../an-2"] }, "Invalid localFolder"],
+        ["the package store", { mounts: [{ mountPath: "/mnt/libs", subPath: "a" }] }, "would cover an entry of the sandbox image"],
+        ["the exec records", { mounts: [{ mountPath: "/mnt/exec-records", subPath: "a" }] }, "would cover an entry of the sandbox image"],
+        ["a hidden entry of the image", { mounts: [{ mountPath: "/.dockerenv", subPath: "a" }] }, "would cover an entry of the sandbox image"],
+        ["the records of the own tree", { mounts: [{ mountPath: "/an-1/.sandbox", subPath: "a" }] }, "names the records of the harness"],
+        ["the records in the volume", { mounts: [{ mountPath: "/an-2", subPath: "analyses/.Sandbox" }] }, "names the records of the harness"],
+        ["a local folder in the records", { localFolders: [".sandbox/exec-records"] }, "names the records of the harness"],
+        ["the root of the volume", { mounts: [{ mountPath: "/an-2", subPath: "" }] }, "Invalid subPath"],
+        [
+            "one path two times",
+            {
+                mounts: [
+                    { mountPath: "/an-2", subPath: "a" },
+                    { mountPath: "/an-2", subPath: "b" },
+                ],
+            },
+            "/an-2 has two mounts",
+        ],
+        [
+            "a mount below a local folder",
+            { mounts: [{ mountPath: "/an-1/runs/r0/s0", subPath: "a" }], localFolders: ["runs/r0"] },
+            "would cover a part of a local folder",
+        ],
+        ["the root of the own tree", { mounts: [{ mountPath: "/an-1", subPath: "a" }] }, "/an-1 has two mounts"],
+        ["the writable folder", { mounts: [{ mountPath: "/an-1/runs/run-1/step-a/work", subPath: "a" }] }, "would cover the writable folder"],
+        [
+            "a folder in the writable folder",
+            { mounts: [{ mountPath: "/an-1/runs/run-1/step-a/work/output", subPath: "a" }] },
+            "would cover the writable folder",
+        ],
+        ["a local folder at the writable folder", { localFolders: ["runs/run-1/step-a/work"] }, "would cover the writable folder"],
+        [
+            "a mount and a local folder at one path",
+            { mounts: [{ mountPath: "/an-1/runs", subPath: "runs" }], localFolders: ["runs"] },
+            "/an-1/runs has two mounts",
+        ],
+    ] satisfies [string, Partial<SandboxReadVolume>, string][])("refuses %s", (_name, volume, message) => {
+        expect(() => plan(volume)).toThrow(message);
     });
 });

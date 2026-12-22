@@ -73,6 +73,7 @@ export type GateName =
     | "ArtifactRegistry.register"
     | "resolveRequestHeaders"
     | "resolveSandboxLabels"
+    | "resolveReadVolume"
     | "resolveProjectView"
     | "ProjectDownloads.folderOf"
     | "ProjectDownloads.filesComplete";

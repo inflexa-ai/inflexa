@@ -290,7 +290,7 @@ never branches on which realization is bound, and a unit test passes a fake.
   `auth` (`makeLocalAuth`, `auth/local-auth-context.ts`), and the local harness
   never inspects it.
 
-### The four seams and the three hooks
+### The capability seams and the hooks
 
 The harness declares each seam as an interface. An embedder binds one realization
 at the composition root.
@@ -337,8 +337,7 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   host-neutral realization, `createDbosRunLauncher`
   (`execution/dbos-run-launcher.ts`), is shared by each embedder.
 
-The first two hooks are optional gates, and the third is an optional notice. The
-harness does not read the values that the gates give:
+Each hook is optional. `syncSessionFile` is a notice, and each other one is a gate:
 
 - **`resolveRequestHeaders`** (`providers/request-headers.ts`) — a gate on each
   model provider and on the embedding provider. The provider adds the headers
@@ -348,6 +347,13 @@ harness does not read the values that the gates give:
   of the sandbox client. The client calls it at each spawn, on the Docker backend
   and on the K8s backend. It stamps each host label as the host gives it. If the
   hook is absent, the sandbox has only the harness labels.
+- **`resolveReadVolume`** (`sandbox/types.ts`) — a gate on the sandbox part of
+  `assembleCoreRuntime`, for the K8s backend. The sandbox module calls it before
+  it makes a machine, with the session, the lease key, and the name of the
+  machine. The hook gives a volume of the host. The machine mounts its
+  index roots, its siblings, and its stored outputs from this volume, read-only.
+  The writable folder of the step stays on the session volume. If the hook is
+  absent, the session volume holds each tree.
 - **`syncSessionFile`** (`workspace/session-files.ts`) — a notice for each file
   that a chat thread or a report session writes outside a run, with its bytes and
   its owner: the thread for a scratch file of the session, and the analysis for a

@@ -7,10 +7,11 @@
  * `harness/state/schema.ts`).
  */
 
+import type { V1Volume } from "@kubernetes/client-node";
 import type { ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import type { ResourceCoordinates, RunSession } from "../auth/types.js";
+import type { ResourceCoordinates, RunSession, SpawnSession } from "../auth/types.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
 import type { GateFailure } from "../lib/hooks.js";
 import type { PackageQuery } from "./package-identity.js";
@@ -327,7 +328,33 @@ export type SandboxReadMounts = {
      * tells whether the tree holds `.sandbox`: only then is there a mountpoint for the mount that hides it.
      */
     readonly siblings: readonly { readonly analysisId: string; readonly hostPath: string; readonly hasPrivateDir: boolean }[];
+    /** The volume of the host with the index roots, the siblings, and the stored outputs. With it, the two lists are empty. */
+    readonly volume?: SandboxReadVolume;
 };
+
+/**
+ * A volume of the host for one machine on Kubernetes, read-only. The writable folder and each local folder mount over
+ * it, thus the volume holds a directory at each of their paths that lies below a mount. It shows no `.sandbox` of an
+ * analysis, because the exec records are there.
+ */
+export type SandboxReadVolume = {
+    readonly volume: Omit<V1Volume, "name">;
+    /** `subPath` names a folder of the volume. The root of the volume has no mount. */
+    readonly mounts: readonly { readonly mountPath: string; readonly subPath: string }[];
+    /** Folders of the own tree, relative to its root, that mount from the session volume over the mounts. */
+    readonly localFolders: readonly string[];
+};
+
+/**
+ * The gate (`lib/hooks.ts`) that gives a machine its read volume. The sandbox module calls it before it makes the machine.
+ * `leaseKey` stays the same for each machine of one consumer. `sandboxId` names the machine, and a rerun of the spawn
+ * gives the same one. The label gate comes after this one, thus a machine that got a volume can still be refused.
+ */
+export type ResolveReadVolume = (machine: {
+    readonly session: SpawnSession;
+    readonly leaseKey: string;
+    readonly sandboxId: string;
+}) => ResultAsync<SandboxReadVolume, GateFailure>;
 
 /** The labels that the host adds to a sandbox. The harness stamps each one as the host gives it. */
 export type SandboxLabels = Readonly<Record<string, string>>;

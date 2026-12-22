@@ -394,7 +394,8 @@ describe("k8s createSandbox — the sources and the sibling analyses", () => {
         result._unsafeUnwrap();
         const podSpec = presentAt(stub.createdJobs, 0).spec?.template.spec;
         if (podSpec === undefined) throw new Error("podSpec is absent");
-        return { volumes: podSpec.volumes ?? [], mounts: presentAt(podSpec.containers, 0).volumeMounts ?? [] };
+        const { volumeMounts, env } = presentAt(podSpec.containers, 0);
+        return { volumes: podSpec.volumes ?? [], mounts: volumeMounts ?? [], env: env ?? [] };
     }
 
     test("a source and a sibling mount read-only through the session claim, and an empty read-only volume covers the .sandbox of the sibling", async () => {
@@ -434,6 +435,37 @@ describe("k8s createSandbox — the sources and the sibling analyses", () => {
         expect(presentFind(mounts, (m) => m.mountPath === "/an-3")).toEqual({ name: "session", mountPath: "/an-3", subPath: "an-3", readOnly: true });
         expect(mounts.some((m) => m.name === "shadow")).toBe(false);
         expect(volumes.map((v) => v.name)).toEqual(["session"]);
+    });
+
+    test("a read volume of the host lies over the own tree, and under the local folders and the writable folder", async () => {
+        const csi = { driver: "files.example.com", readOnly: true, volumeAttributes: { mount: "m-1" } };
+        const { volumes, mounts, env } = await podSpecOf({
+            ownRoot: OWN_ROOT,
+            indexRoots: [],
+            siblings: [],
+            volume: {
+                volume: { csi },
+                mounts: [
+                    { mountPath: "/an-1/runs", subPath: "runs" },
+                    { mountPath: "/project/ir-1", subPath: "project/ir-1" },
+                ],
+                localFolders: ["runs/run-1/step-0"],
+            },
+        });
+
+        expect(presentFind(env, (each) => each.name === "PROVENANCE_WATCH_DIRS").value).toBe("/an-1,/project");
+        expect(volumes).toEqual([
+            { name: "session", persistentVolumeClaim: { claimName: "cortex-sessions" } },
+            { csi, name: "read" },
+        ]);
+        expect(mounts).toEqual([
+            { name: "session", mountPath: "/an-1", subPath: "an-1", readOnly: true },
+            { name: "read", mountPath: "/an-1/runs", subPath: "runs", readOnly: true },
+            { name: "read", mountPath: "/project/ir-1", subPath: "project/ir-1", readOnly: true },
+            { name: "session", mountPath: "/an-1/runs/run-1/step-0", subPath: "an-1/runs/run-1/step-0", readOnly: true },
+            { name: "session", mountPath: "/an-1/runs/run-1/step-a/work", subPath: "an-1/runs/run-1/step-a/work", readOnly: false },
+            { name: "session", mountPath: "/mnt/exec-records", subPath: `an-1/${RECORD_TAIL}`, readOnly: false },
+        ]);
     });
 
     test("a spawn with no sibling gets no shadow volume", async () => {

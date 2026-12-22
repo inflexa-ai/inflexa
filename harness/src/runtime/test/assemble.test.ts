@@ -1,14 +1,14 @@
 import { takeRegistrations } from "../../__tests__/setup/registrations.js";
 import { testTurnScope, createInMemoryCatalog } from "../../catalog/memory.js";
 import { singleCatalog } from "../../catalog/owner.js";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { okAsync } from "neverthrow";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { errAsync, okAsync } from "neverthrow";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool } from "pg";
 
-import type { ThreadAgentResolver, UnregisteredThreadType } from "@inflexa-ai/harness";
+import type { ResolveReadVolume, ThreadAgentResolver, UnregisteredThreadType } from "@inflexa-ai/harness";
 
 import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
 import { createReportSessionRuntime } from "../../app/report-session-runtime.js";
@@ -26,6 +26,7 @@ import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { assembleCoreRuntime, createThreadAgentResolver, type CoreRuntime, type CoreRuntimeDeps } from "../assemble.js";
 import { fixedTurnAgent, type TurnAgent } from "../../agents/turn-agent.js";
 import type { ThreadType } from "../../memory/thread-store.js";
+import * as leasesModule from "../../sandbox/leases.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 // A fixed turn agent over a bare `AgentDefinition` stands in for the assembled conversation agent: the
@@ -149,6 +150,21 @@ describe("the tool output store of the composition", () => {
             catalogs: singleCatalog(createInMemoryCatalog()),
         };
     }
+
+    it("gives the read volume gate of the host to the sandbox module", () => {
+        const registrations = takeRegistrations();
+        const module = spyOn(leasesModule, "createSandboxLeases");
+        try {
+            const resolveReadVolume: ResolveReadVolume = () => errAsync({ reason: "no machine starts in this case", suspend: false });
+            const deps = coreDeps();
+            assembleCoreRuntime({ ...deps, sandbox: { ...deps.sandbox, resolveReadVolume } });
+
+            expect(module.mock.calls.map(([config]) => config.resolveReadVolume)).toEqual([resolveReadVolume]);
+        } finally {
+            module.mockRestore();
+            registrations.restore();
+        }
+    });
 
     it("gives the conversation agent and the report agent read_tool_output", async () => {
         const registrations = takeRegistrations();

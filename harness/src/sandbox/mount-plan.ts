@@ -28,8 +28,8 @@
  */
 
 import { scopeResource, type SpawnSession } from "../auth/types.js";
-import { assertSafeId, assertSafeTail, HARNESS_PRIVATE_DIR, STEP_WORK_DIR } from "../workspace/paths.js";
-import type { SandboxReadMounts, SandboxSpec, ToolchainSource } from "./types.js";
+import { assertSafeId, assertSafeTail, HARNESS_PRIVATE_DIR, isPrivate, STEP_WORK_DIR } from "../workspace/paths.js";
+import type { SandboxReadMounts, SandboxReadVolume, SandboxSpec, ToolchainSource } from "./types.js";
 
 /**
  * Container mountpoint of the package store. Exported because it is also the
@@ -128,6 +128,10 @@ export type MountPlan = {
      * holds its exec records. A tree with no `.sandbox` has no `privatePath`: its read-only mount gives no mountpoint.
      */
     siblingMounts: readonly { readonly analysisId: string; readonly hostPath: string; readonly containerPath: string; readonly privatePath?: string }[];
+    /** Each mount of the read volume of the host. */
+    hostMounts: readonly { readonly containerPath: string; readonly subPath: string }[];
+    /** Each folder of the own tree that mounts over the read volume, with its path relative to the root of the tree. */
+    localFolderMounts: readonly { readonly containerPath: string; readonly tail: string }[];
     /** Env merged into the sandbox container: provenance + lib-store vars. */
     env: Record<string, string>;
 };
@@ -284,7 +288,48 @@ function libStoreEnv(toolchainSource: ToolchainSource | undefined, cache: boolea
     return env;
 }
 
-export function buildMountPlan(coords: MountPlanCoords, stores: MountPlanStores, readMounts: Pick<SandboxReadMounts, "indexRoots" | "siblings">): MountPlan {
+/**
+ * The mounts of a read volume of the host, and of the local folders over it. A mount above the writable folder is the
+ * normal case. Each refusal is a defect of the host, thus it throws, the same as for a crafted id.
+ */
+function readVolumeMountsOf(
+    volume: SandboxReadVolume,
+    treePath: string,
+    writablePath: string | undefined,
+): Pick<MountPlan, "hostMounts" | "localFolderMounts"> {
+    const segmentsOf = (path: string, label: string): string[] => {
+        const segments = assertSafeTail(path, label);
+        if (segments.some(isPrivate)) throw new Error(`read volume: ${path} names the records of the harness`);
+        return segments;
+    };
+    const hostMounts = volume.mounts.map(({ mountPath, subPath }) => {
+        if (!mountPath.startsWith("/")) throw new Error(`read volume: the mount path ${mountPath} is not absolute`);
+        const [top = "", ...rest] = segmentsOf(mountPath.slice(1), "mountPath");
+        if (top.startsWith(".") || IMAGE_ROOT_DIRS.includes(top)) throw new Error(`read volume: ${mountPath} would cover an entry of the sandbox image`);
+        return { containerPath: ["", top, ...rest].join("/"), subPath: segmentsOf(subPath, "subPath").join("/") };
+    });
+    const localFolderMounts = volume.localFolders.map((folder) => {
+        const tail = segmentsOf(folder, "localFolder").join("/");
+        return { containerPath: `${treePath}/${tail}`, tail };
+    });
+    const taken = new Set([treePath]);
+    for (const { containerPath } of [...hostMounts, ...localFolderMounts]) {
+        if (taken.has(containerPath)) throw new Error(`read volume: ${containerPath} has two mounts`);
+        taken.add(containerPath);
+        if (writablePath !== undefined && `${containerPath}/`.startsWith(`${writablePath}/`)) {
+            throw new Error(`read volume: ${containerPath} would cover the writable folder of the sandbox`);
+        }
+    }
+    const localPaths = new Set(localFolderMounts.map(({ containerPath }) => containerPath));
+    for (const { containerPath } of hostMounts) {
+        if (containerPath.split("/").some((_, index, segments) => localPaths.has(segments.slice(0, index + 1).join("/")))) {
+            throw new Error(`read volume: ${containerPath} would cover a part of a local folder`);
+        }
+    }
+    return { hostMounts, localFolderMounts };
+}
+
+export function buildMountPlan(coords: MountPlanCoords, stores: MountPlanStores, readMounts: Omit<SandboxReadMounts, "ownRoot">): MountPlan {
     const { analysisId } = coords;
     // `analysisId` becomes the RO mount point `/{analysisId}` even in read-only
     // mode (where `stepTail` — which validates runId/stepId — is not reached).
@@ -320,12 +365,16 @@ export function buildMountPlan(coords: MountPlanCoords, stores: MountPlanStores,
             containerPath: `/${sibling.analysisId}`,
             privatePath: sibling.hasPrivateDir ? `/${sibling.analysisId}/${HARNESS_PRIVATE_DIR}` : undefined,
         }));
-    const watched = [
+    if (readMounts.volume !== undefined && readMounts.indexRoots.length + readMounts.siblings.length > 0) {
+        throw new Error("read volume: the index roots and the siblings come from the volume, and the session volume gives none");
+    }
+    const { hostMounts, localFolderMounts } =
+        readMounts.volume === undefined ? { hostMounts: [], localFolderMounts: [] } : readVolumeMountsOf(readMounts.volume, readonlyTreePath, writableStepPath);
+    const watched = new Set([
         readonlyTreePath,
-        ...(indexRootMounts.length > 0 ? [PROJECT_CONTAINER_PATH] : []),
-        ...siblingMounts.map((sibling) => sibling.containerPath),
-    ];
-    const env: Record<string, string> = { PROVENANCE_WATCH_DIRS: watched.join(","), EXEC_RECORD_DIR: EXEC_RECORDS_CONTAINER_PATH };
+        ...[...indexRootMounts, ...siblingMounts, ...hostMounts].map(({ containerPath }) => containerPath.split("/", 2).join("/")),
+    ]);
+    const env: Record<string, string> = { PROVENANCE_WATCH_DIRS: [...watched].join(","), EXEC_RECORD_DIR: EXEC_RECORDS_CONTAINER_PATH };
     if (stores.libs) Object.assign(env, libStoreEnv(stores.toolchainSource, cache));
 
     return {
@@ -339,6 +388,8 @@ export function buildMountPlan(coords: MountPlanCoords, stores: MountPlanStores,
         recordTail,
         indexRootMounts,
         siblingMounts,
+        hostMounts,
+        localFolderMounts,
         env,
     };
 }

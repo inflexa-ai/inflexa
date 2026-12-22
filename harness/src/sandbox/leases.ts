@@ -26,11 +26,13 @@ import type { PausePart, PauseWaiter, WorkKind } from "../contracts/chat-parts.j
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Connectable } from "../lib/db-result.js";
+import { passGate } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { recordLeaseWait, recordMachineReplaced, recordMachineStart, type MachineReplacementCause } from "../lib/metrics.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
+import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { ACTIVE_STATUSES, DurableObject, methodIdPrefix, registerObject, throwIfCanceled } from "../runtime/mailbox.js";
 import type { Querier } from "../state/db.js";
 import { clearPauses, pauseOwnerOf, queryPausesOfWork, type PauseRecord } from "../state/paused-work.js";
@@ -38,7 +40,7 @@ import {
     activeLease,
     clearIdleMachine,
     clearMachine,
-    leasesOfAnalysis,
+    leasesOfOwner,
     leasesOwnedBy,
     machineNamesOfKey,
     nameMachine,
@@ -50,6 +52,7 @@ import {
     tryGrant,
     wakeIdleLease,
     type LeaseOwner,
+    type LeaseOwnerId,
     type LeaseRecord,
 } from "../state/sandbox-leases.js";
 import { pauseAtGate, workPause } from "../workflows/pause.js";
@@ -63,7 +66,7 @@ import { LEASE_OBJECT, leaseIdPrefix, leaseRecordsDirOf, leaseRecordTail, newLea
 import { readMountsOf } from "./read-mounts.js";
 import { registerSandboxReconciler } from "./reconciler.js";
 import { SandboxFailure } from "./sandbox-error.js";
-import type { ExecEmit, ExecRequest, ExecResult, SandboxRef, ToolchainSource } from "./types.js";
+import type { ExecEmit, ExecRequest, ExecResult, ResolveReadVolume, SandboxReadMounts, SandboxRef, ToolchainSource } from "./types.js";
 
 /** The poll of a consumer that waits for its grant. */
 const GRANT_POLL_MS = 1_000;
@@ -147,10 +150,10 @@ export type SandboxLeases = {
      */
     releaseOwnedBy(ownerWorkflowIds: readonly string[]): Promise<void>;
     /**
-     * Whether a sandbox of the analysis, or of one lease of it, can still read and write its files. A host asks before
+     * Whether a sandbox of the owner, or of one lease of it, can still read and write its files. A host asks before
      * it deletes them, and it stops the work first: a later acquire can start a machine after the answer.
      */
-    hasLiveSandbox(of: { readonly analysisId: string; readonly leaseKey?: string }): Promise<boolean>;
+    hasLiveSandbox(of: LeaseOwnerId & { readonly leaseKey?: string }): Promise<boolean>;
 };
 
 export type SandboxLeasesConfig = {
@@ -162,6 +165,8 @@ export type SandboxLeasesConfig = {
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
     /** The view of the session of a lease, which decides the sources and the other analyses that a machine mounts. */
     readonly resolveProjectView: ResolveProjectView;
+    /** The volume of the host that takes the place of the sources and the other analyses. Kubernetes only. */
+    readonly resolveReadVolume?: ResolveReadVolume;
     readonly runAuthorizer: RunAuthorizer;
     /** Default {@link DEFAULT_IDLE_PERIOD_MS}. */
     readonly idlePeriodMs?: number;
@@ -182,6 +187,7 @@ type StartInput = Pick<LeaseBinding, "session" | "work" | "spawn"> & {
 type StartOutcome = { readonly kind: "ready" } | { readonly kind: "refused"; readonly reason: string } | { readonly kind: "failed"; readonly detail: string };
 
 type SpawnOutcome = StartOutcome | { readonly kind: "suspended"; readonly reason: string };
+type SpawnFailure = Exclude<SpawnOutcome, { readonly kind: "ready" }>;
 
 function sameSize(a: ResourceSpec, b: ResourceSpec): boolean {
     return a.cpu === b.cpu && a.memoryGb === b.memoryGb && (a.gpu?.count ?? 0) === (b.gpu?.count ?? 0);
@@ -236,6 +242,21 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         }
     };
 
+    /** The trees of a machine, or how the start of the machine ends without them. */
+    const readMountsFor = async (lease: LeaseRecord, session: SpawnSession, sandboxId: string): Promise<Result<SandboxReadMounts, SpawnFailure>> => {
+        const { leaseId, leaseKey } = lease;
+        const ownRoot = lease.analysisId !== undefined ? await config.resolveWorkspaceRoot(lease.analysisId) : lease.rootPath;
+        if (config.resolveReadVolume !== undefined) {
+            return await passGate("resolveReadVolume", config.resolveReadVolume({ session, leaseKey, sandboxId }))
+                .map((volume): SandboxReadMounts => ({ ownRoot, indexRoots: [], siblings: [], volume }))
+                .mapErr(({ kind, reason }): SpawnFailure => ({ kind: kind === "suspended" ? "suspended" : "refused", reason }));
+        }
+        return await readMountsOf(config, session, ownRoot).mapErr((failure): SpawnFailure => {
+            logger.warn("the view of the session could not be resolved for a machine", { leaseId, failure: failure.kind });
+            return { kind: "failed", detail: "the view of the project of the session could not be resolved" };
+        });
+    };
+
     /**
      * Give a granted lease its machine. The name of the machine comes from the workflow id of the method, thus a rerun of
      * the step adopts the machine of the earlier attempt. The row gets the name before the spawn, thus a sweep knows it.
@@ -265,12 +286,8 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         if (!unwrapOrThrow(await nameMachine(pool, leaseId, identity.sandboxId))) return { kind: "refused", reason: "released" };
 
         const startedAt = Date.now();
-        const ownRoot = lease.analysisId !== undefined ? await config.resolveWorkspaceRoot(lease.analysisId) : lease.rootPath;
-        const readMounts = await readMountsOf(config, session, ownRoot);
-        if (readMounts.isErr()) {
-            logger.warn("the view of the session could not be resolved for a machine", { leaseId, failure: readMounts.error.kind });
-            return { kind: "failed", detail: "the view of the project of the session could not be resolved" };
-        }
+        const readMounts = await readMountsFor(lease, session, identity.sandboxId);
+        if (readMounts.isErr()) return readMounts.error;
         const created = await client.createSandbox(
             session,
             {
@@ -348,7 +365,14 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         async start(input: StartInput): Promise<StartOutcome> {
             const leaseId = this.objectID;
             for (;;) {
-                const spawned = await DBOS.runStep(() => spawn(leaseId, DBOS.workflowID ?? leaseId, input), { name: "lease.spawn" });
+                let spawned: SpawnOutcome;
+                try {
+                    spawned = await DBOS.runStep(() => spawn(leaseId, DBOS.workflowID ?? leaseId, input), { name: "lease.spawn" });
+                } catch (failure) {
+                    if (isWorkflowCancellation(failure)) throw failure;
+                    await DBOS.runStep(() => end(leaseId), { name: "lease.release" });
+                    throw failure;
+                }
                 if (spawned.kind === "ready") return spawned;
                 const { scope } = input.session;
                 // An index root has no person who can resume a pause, thus the refusal ends its lease.
@@ -587,12 +611,12 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
             await cancelStarts(owned);
             for (const lease of owned) await sendRelease(lease);
         },
-        hasLiveSandbox: async ({ analysisId, leaseKey }) => {
-            const leases = unwrapOrThrow(await leasesOfAnalysis(pool, analysisId, leaseKey));
+        hasLiveSandbox: async ({ leaseKey, ...owner }) => {
+            const leases = unwrapOrThrow(await leasesOfOwner(pool, owner, leaseKey));
             if (leases.some((lease) => lease.state === "granted")) return true;
             // The rows come before the list: a machine that goes after the read of its row is still in the list.
             // The prefix finds a machine whose row is gone, and the row finds a machine whose id the migration kept.
-            const prefix = leaseIdPrefix({ analysisId }, leaseKey);
+            const prefix = leaseIdPrefix(owner, leaseKey);
             const leaseIds = new Set(leases.map((lease) => lease.leaseId));
             return (await client.listManagedSandboxes()).some(({ leaseId }) => leaseId !== null && (leaseIds.has(leaseId) || leaseId.startsWith(prefix)));
         },
