@@ -34,6 +34,7 @@
 - [x] 5.3 Claim the pending adds after the wait, in `withTransaction`
 - [x] 5.4 Put the approvals of a dead `queued` flight back into the pending set
 - [x] 5.5 Claim the adds and write their flights in one transaction
+- [x] 5.6 Start no flush child while a reclamation runs
 
 ## 6. Proof
 

@@ -2,16 +2,18 @@
 
 ## Purpose
 The connection of the CLI to its SQLite database. The `db()` function opens the connection at the first call, applies the production PRAGMAs, runs the pending migrations, and keeps the connection for the process. A failure comes back as a `DbError` on the `Result` channel.
+
 ## Requirements
+
 ### Requirement: Lazy singleton database connection
-The system SHALL open a SQLite database connection lazily on first access and reuse the same connection for all subsequent calls within the process. The `db()` function SHALL return `Result<Database, DbError>` instead of `Database`. On successful initialization, the `Database` instance SHALL be cached so subsequent calls return `ok(cachedDb)` without re-initialization. On failure, the error SHALL NOT be cached — subsequent calls SHALL retry initialization.
+The system SHALL open a SQLite database connection lazily on first access and reuse the same connection for all subsequent calls within the process. The `db()` function SHALL return `Result<Database, DbError>` instead of `Database`. On successful initialization, the `Database` instance SHALL be cached so subsequent calls return `ok(cachedDb)` without re-initialization, while the schema version is supported. On failure, the error SHALL NOT be cached — subsequent calls SHALL retry initialization.
 
 #### Scenario: First access creates the database
 - **WHEN** `db()` is called for the first time and the database opens successfully
 - **THEN** the system returns `ok(database)` with a usable connection and caches the instance
 
 #### Scenario: Subsequent access reuses connection
-- **WHEN** `db()` is called after a successful initialization
+- **WHEN** `db()` is called after a successful initialization, and the schema version is supported
 - **THEN** the system returns `ok(cachedDatabase)` without opening a new connection
 
 #### Scenario: Connection failure
@@ -56,17 +58,19 @@ The value of `INFLEXA_DATA_DIR` and of `dataDir` is the data root itself, not a 
 - **THEN** the system creates the parent directory before opening the database
 
 ### Requirement: Production PRAGMAs on connection
-The system SHALL execute the following PRAGMAs in order on every new connection:
+The system SHALL execute the following PRAGMAs in order on every new connection. A connection that it refuses for its schema version SHALL get only the first one.
 
-1. `PRAGMA journal_mode = WAL` — enable write-ahead logging for concurrent reads during writes
-2. `PRAGMA synchronous = NORMAL` — reduce fsyncs while remaining safe under WAL
-3. `PRAGMA busy_timeout = 5000` — wait up to 5 seconds instead of returning SQLITE_BUSY
+1. `PRAGMA busy_timeout = 5000` — wait up to 5 seconds instead of returning SQLITE_BUSY
+2. `PRAGMA journal_mode = WAL` — enable write-ahead logging for concurrent reads during writes
+3. `PRAGMA synchronous = NORMAL` — reduce fsyncs while remaining safe under WAL
 4. `PRAGMA cache_size = -64000` — use ~64MB of page cache
 5. `PRAGMA foreign_keys = ON` — enforce foreign key constraints
 
+The read of the schema version comes after `busy_timeout` and before `journal_mode`, because `journal_mode` writes to a database in a different mode.
+
 #### Scenario: PRAGMAs applied on fresh connection
-- **WHEN** a new database connection is opened
-- **THEN** all five PRAGMAs are applied before any query or migration runs
+- **WHEN** a new database connection is opened, and its schema version is supported
+- **THEN** all five PRAGMAs are applied before any migration or application query runs
 
 ### Requirement: Migrations run on connection setup
 The system SHALL run pending migrations after PRAGMAs are applied and before the connection is returned for use.
@@ -75,3 +79,82 @@ The system SHALL run pending migrations after PRAGMAs are applied and before the
 - **WHEN** the database connection is established for the first time
 - **THEN** all pending migrations are applied before any application query can execute
 
+### Requirement: The connection refuses a newer database and writes nothing
+
+`db()` MUST compare the schema version with the newest migration before it writes to the database, thus before `PRAGMA journal_mode = WAL`. When the version is above the newest migration, at the open or after the wait for the migration lock, `db()` MUST give `schema_too_new`, MUST close the connection, and MUST NOT cache it. The bytes of the database file and of a WAL that a crash left MUST stay the same, also after the close and after the exit of the process. A failure of that close MUST NOT replace the error. Each other failure of the open MUST close the connection in the same way.
+
+#### Scenario: A newer database with a WAL of a crash
+
+- **GIVEN** a database above the newest migration, whose last commits are only in its `-wal` file
+- **WHEN** `db()` is called
+- **THEN** it gives `schema_too_new`, and the bytes of the database file and of the `-wal` file do not change
+
+#### Scenario: A newer database in a different journal mode
+
+- **GIVEN** a database above the newest migration, in the journal mode `DELETE` with no journal of a crash
+- **WHEN** `db()` is called
+- **THEN** it gives `schema_too_new`, and the bytes of the database file do not change
+
+#### Scenario: A refusal after the wait for the lock
+
+- **GIVEN** a process that waits in `db()` for the lock `db-migrate`
+- **WHEN** a newer CLI migrates the database above the newest version of that process and crashes, and the lock is released
+- **THEN** `db()` gives `schema_too_new`, and the bytes of the database file and of the `-wal` file do not change after the exit of the process
+
+#### Scenario: The read of the schema version fails
+
+- **GIVEN** a database with a WAL of a crash, whose table `_migrations` has no column `version`
+- **WHEN** `db()` is called
+- **THEN** it gives `connection_failed`, and the bytes of the database file and of the `-wal` file do not change after the exit of the process
+
+### Requirement: An open connection refuses a database that a newer CLI migrated
+
+Each call of `db()` on a cached connection MUST read the schema version, and MUST give `schema_too_new` when it is above the newest migration. Thus each later read, write, and transaction of the process is refused.
+
+#### Scenario: A newer CLI migrates under an open connection
+
+- **GIVEN** a process with an open connection
+- **WHEN** a newer CLI records a version above the newest migration of that process
+- **THEN** the next read, the next write, and the next transaction each give `schema_too_new`, and no row is written
+
+### Requirement: A transaction waits for the write lock
+
+`withTransaction` MUST take the write lock at its start, thus its read of the schema version runs under that lock. While a second connection holds the lock, the transaction MUST wait, at most the busy timeout.
+
+#### Scenario: Two processes write
+
+- **GIVEN** a second process that holds the write lock for less than the busy timeout
+- **WHEN** this process starts a transaction that writes
+- **THEN** the transaction waits, and its writes commit
+
+### Requirement: A data route shows the refusal
+
+While the database is at a version above the newest migration, each `/api/v1` route group that reads the database MUST give a 500 `internal_error` whose message is the message of the refusal, before the route does work. The routes of the server state, the stop, the restart, the updates, the license, and the setup MUST still answer. The response to a request with no credential MUST NOT hold the path of the database.
+
+#### Scenario: A request meets a database of a newer CLI
+
+- **GIVEN** a server with an open connection, and a newer CLI that migrated the database
+- **WHEN** a client lists the projects, reads the store, or starts a transfer
+- **THEN** the response is a 500 whose message names the two versions and `inflexa upgrade`, and `GET /api/v1/server` gives 200
+
+#### Scenario: A request with no credential meets a database of a newer CLI
+
+- **GIVEN** the same server
+- **WHEN** a client with no credential lists the projects
+- **THEN** the response is a 401, with no path and no version
+
+### Requirement: A command that opens the database in its own process shows the refusal
+
+A `store`, `sandbox`, or `setup` command that uses the database with no server MUST test it before its work. `setup` MUST validate its answers first, because the open migrates an older database. On `schema_too_new` it MUST print the message and exit with status 1. On each other failure of the open it MUST go on, because the machine stays usable with a damaged database.
+
+#### Scenario: A store command meets a database of a newer CLI
+
+- **GIVEN** a database above the newest migration
+- **WHEN** the person runs `inflexa store ls`
+- **THEN** the command exits with status 1, its stderr names the two versions and `inflexa upgrade`, and the bytes of the database do not change
+
+#### Scenario: A setup with an answer that is not valid
+
+- **GIVEN** a database below the newest migration
+- **WHEN** the person runs `inflexa setup` with an answer that is not valid
+- **THEN** the command exits with status 1, and the bytes of the database do not change
