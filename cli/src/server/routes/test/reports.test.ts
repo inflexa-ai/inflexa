@@ -36,14 +36,19 @@ let current = true;
 
 /** The routes over a runtime whose thread `t1` holds a version and a later draft, whose thread `draft` holds a draft alone, and whose thread `broken` does not read. */
 function app(): Hono {
+    const unreadable = err({ type: "report_unavailable" as const, detail: "the database is gone" });
     const runtime: Reports = {
         reports: {
             draftView: ({ scope }) => {
                 const threadId = "threadId" in scope ? scope.threadId : undefined;
-                if (threadId === "broken") return Promise.resolve(err({ type: "report_unavailable", detail: "the database is gone" }));
+                if (threadId === "broken") return Promise.resolve(unreadable);
                 return Promise.resolve(ok(threadId === "t1" || threadId === "draft" ? { view: VIEW, current } : null));
             },
-            versionView: ({ scope }) => Promise.resolve(ok("threadId" in scope && scope.threadId === "t1" ? { view: RECORDED, versionId: "v1" } : null)),
+            versionView: ({ scope }) => {
+                const threadId = "threadId" in scope ? scope.threadId : undefined;
+                if (threadId === "broken") return Promise.resolve(unreadable);
+                return Promise.resolve(ok(threadId === "t1" ? { view: RECORDED, versionId: "v1" } : null));
+            },
             ...createReportFiles(),
         },
     };
@@ -97,6 +102,28 @@ describe("GET /:threadId/view", () => {
 
     test("a report that does not read gives 500, and the response does not name the cause", async () => {
         const response = await app().request("/a1/report-sessions/broken/view");
+        expect(response.status).toBe(500);
+        expect((await errorBody(response)).message).not.toContain("database");
+    });
+});
+
+describe("GET /:threadId/recorded", () => {
+    test("gives the view of the recorded version with its id, also when a later draft exists", async () => {
+        const response = await app().request("/a1/report-sessions/t1/recorded");
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual({ view: RECORDED, versionId: "v1" });
+    });
+
+    test("a session with a draft alone, an unknown analysis, and an id that is no name give 404", async () => {
+        for (const path of ["/a1/report-sessions/draft/recorded", "/nope/report-sessions/t1/recorded", "/a1/report-sessions/t%5C1/recorded"]) {
+            const response = await app().request(path);
+            expect(response.status).toBe(404);
+            expect((await errorBody(response)).error).toBe("not_found");
+        }
+    });
+
+    test("a recorded version that does not show gives 500, and the response does not name the cause", async () => {
+        const response = await app().request("/a1/report-sessions/broken/recorded");
         expect(response.status).toBe(500);
         expect((await errorBody(response)).message).not.toContain("database");
     });
