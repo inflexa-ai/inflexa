@@ -45,19 +45,18 @@ than re-implemented per tool.
 The harness SHALL expose a workspace filesystem read seam —
 `createWorkspaceFilesystem(deps)` returning `{ readFile, list, stat }` over the
 analysis workspace tree — injected at the composition root as a construction-time
-dependency (see the harness-durable-runtime spec). Its deps SHALL carry the
-`resolveWorkspaceRoot` seam (workspace-root-resolution), not a global base path.
+dependency (see the harness-durable-runtime spec). Its deps SHALL carry the port
+`HostFiles` (see the host-files spec) and the port of the read view, and no host path.
 It SHALL NOT be retrieved from an ambient context magic
 key. A tool that depends on the seam SHALL receive it through a factory closure
 (e.g. `createReadFileTool(fs, workingDir?)`) so the dependency is visible in the
 factory signature and replaceable with a fake in tests.
 
-Reads SHALL resolve from the resolved workspace root when the file is
-materialized, falling back to an optional embedder-supplied presigned fetch when
-it is not. The seam SHALL NOT write provenance and SHALL NOT depend on any
-sandbox. Relative paths resolve against the caller-supplied `workingDir`
-(frame-local); when omitted they resolve against the analysis root, which is the
-conversation-agent behaviour.
+Each read SHALL go through `ReadAccess` and then through `HostFiles`. The seam SHALL NOT write provenance and SHALL NOT depend on any
+sandbox. Relative paths resolve against the caller-supplied `workingDir`, a canonical
+path (`/{analysisId}/...`), the same path that a command of the agent sees; when omitted
+they resolve against the analysis root, which is the conversation-agent behaviour. A host
+path SHALL NOT be a working directory of a read.
 
 #### Scenario: A tool factory takes the filesystem as a parameter
 
@@ -75,10 +74,16 @@ conversation-agent behaviour.
 
 #### Scenario: A materialized file is read from the workspace root
 
-- **GIVEN** an analysis whose input file is materialized on the host
+- **GIVEN** an analysis whose input file is on the disk of the host, and the realization of `HostFiles` for a disk
 - **WHEN** the seam's `readFile` is called with that path
 - **THEN** it returns the file content read from under the analysis's resolved
   workspace root without a remote round-trip
+
+#### Scenario: A relative path resolves below the own tree
+
+- **GIVEN** a step whose working directory is `/A/runs/r1/de/work`
+- **WHEN** the seam's `readFile` is called with `output/de.csv`
+- **THEN** the port gets a read of `runs/r1/de/work/output/de.csv` of the own tree
 
 ### Requirement: Frame-aware path resolution
 
@@ -157,7 +162,9 @@ variant — not a throw. The result payload SHALL be bounded by a maximum byte
 count (default 256 KiB); a read that exceeds the bound SHALL return a `truncated`
 data variant carrying the partial content and the total size.
 
-Only unexpected failures (genuine I/O error, presigned fetch throw) SHALL throw,
+A file that changes at each read SHALL be a `changed` data variant.
+
+Only unexpected failures (a failure of the port) SHALL throw,
 so the harness loop's error contract can wrap them as `is_error` results.
 
 #### Scenario: A present file is read back as data
@@ -220,31 +227,6 @@ the whole file into memory.
 - **THEN** the tool result is an `invalid_input` data variant and no read is
   performed
 
-### Requirement: The read seam accepts an optional embedder-supplied presigned fallback
-
-The `WorkspaceFilesystem` read seam SHALL accept an optional `PresignedFallback`
-whose `fetch(...)` returns a `Buffer` or `null`. When a file is absent on the
-host session directory and a fallback is configured, the seam SHALL attempt it; a
-`null` return SHALL surface as `not_found`. The OSS build omits the fallback —
-inputs are materialized locally by the embedder (see the data-profile-init spec) — so a not-materialized
-read returns `not_found`. Any content-length / RAM ceiling on the presigned
-download is the **managed embedder's realization** of the fallback, not a behavior
-the OSS seam ships or guarantees.
-
-#### Scenario: OSS build with no fallback returns not_found
-
-- **GIVEN** a `WorkspaceFilesystem` built with no `presignedFallback`
-- **WHEN** `readFile` is called for a path not present on the host
-- **THEN** it SHALL return `not_found`, performing no remote fetch
-
-#### Scenario: A configured fallback supplies absent content
-
-- **GIVEN** a `WorkspaceFilesystem` built with a `presignedFallback`
-- **WHEN** `readFile` is called for a path not present on the host and the
-  fallback returns a Buffer
-- **THEN** the seam SHALL return that content (subject to the byte cap); a `null`
-  return SHALL become `not_found`
-
 ### Requirement: grep tool searches workspace files with bounded results
 
 The harness SHALL expose a `grep` tool over the workspace read seam. It SHALL
@@ -252,6 +234,11 @@ accept a pattern and a workspace path (file or directory). It SHALL return
 matches as data, including the empty-result case as a data variant rather than a
 throw. Both the match count and the per-match payload SHALL be bounded; results
 exceeding either bound SHALL carry a truncation marker.
+
+A folder SHALL be searched with each folder below it. A search of a folder SHALL stop at 5,000 files, at 256 MiB of read bytes, or after 30 seconds. The answer
+SHALL then hold the matches so far, the limit that stopped it, the count of the searched files, and how to
+continue: a narrower path, or a script in a sandbox. When a file of the folder changes at each read, the answer
+SHALL also be `incomplete`, and it SHALL name such files.
 
 #### Scenario: A pattern with matches returns match data
 
@@ -266,6 +253,19 @@ exceeding either bound SHALL carry a truncation marker.
 - **WHEN** the model invokes `grep` with that pattern and the file's path
 - **THEN** the tool result is an empty-match data variant and `execute` does not
   throw
+
+#### Scenario: A search of a very large folder stops with a clear answer
+
+- **GIVEN** a folder with 20,000 text files and no match
+- **WHEN** the model invokes `grep` on that folder
+- **THEN** the search stops at 5,000 files
+- **AND** the answer names that limit and the 5,000 searched files, and it does not say that there is no match
+
+#### Scenario: A file changes during a search of a folder
+
+- **GIVEN** a folder with a file that a script writes during the search
+- **WHEN** the model invokes `grep` on that folder, and no other file has a match
+- **THEN** the answer is `incomplete` and names the file, and it does not say that there is no match
 
 ### Requirement: list_files states its scope in its own description
 
@@ -515,19 +515,19 @@ throw — and no bytes land.
 
 ### Requirement: The read seam refuses a symlink escape
 
-The read seam MUST refuse a read whose real target escapes the analysis tree.
+The read seam MUST refuse a read whose real target escapes the root of its path.
 The lexical resolver compares path strings, and a symbolic link can turn an
-in-tree string into an out-of-tree target. Thus, after the lexical resolution,
-the seam MUST compare the realpath of the resolved path against the realpath
-of the workspace root. If the real target escapes the workspace root, the
-seam MUST return the `out_of_scope` data variant.
+in-tree string into an out-of-tree target. The seam holds no host path, thus the
+realization of `HostFiles` for a disk makes this check on the open descriptor
+(see the host-files spec) and answers `refused`. The seam MUST give the
+`out_of_scope` data variant for `refused`. This covers `read_file`, `grep`,
+`list_files`, and `file_stat`, because each one reads through the port.
 
-One seam chokepoint MUST hold the check. Thus the check covers `read_file`,
-`grep`, `list_files`, and `file_stat`. A content read MUST open the final
-component with `O_NOFOLLOW`. Thus the seam refuses a symbolic link in the
-final component in the same operation that opens the file. As a result, a
-link swap after the realpath check cannot open an out-of-tree target. The
-refusal is the same `out_of_scope` data variant.
+A symbolic link at the end of a path MUST NOT be followed by a content read.
+The listing of its folder gives the link as an entry with its own size, and
+`file_stat` gives that entry, with no fact of the target. A listing of the path
+of the link itself gives the entries of the target on Linux, when the real
+target is a directory inside the tree. On macOS it gives `out_of_scope`.
 
 A symbolic link in a parent segment of the path, with a real target inside
 the tree, stays readable. A symbolic link with a target that does not exist
@@ -787,3 +787,13 @@ records nothing, and the write itself continues unchanged.
 
 - **WHEN** a chat write returns `out_of_scope` or `out_of_prefix`
 - **THEN** the session emit receives no event
+
+### Requirement: list_files gives a bounded listing
+
+`list_files` SHALL give at most 1,000 entries, sorted by name. When the folder holds more, the answer SHALL hold a cursor and SHALL say that the same call with that cursor gives the next entries. `/project` SHALL give each index root of the view, also one that holds no file.
+
+#### Scenario: A folder with more entries than one answer
+
+- **GIVEN** a folder with 2,500 files
+- **WHEN** an agent lists it, then calls the tool again with the cursor of each answer
+- **THEN** the three answers give each file one time, and the last answer has no cursor

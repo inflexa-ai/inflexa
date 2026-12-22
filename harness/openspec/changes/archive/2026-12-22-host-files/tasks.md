@@ -24,4 +24,4 @@
 
 - [x] 4.1 The count of requests and bytes against the double: a listing of 5,000 files, the first lines of a file of 1 GB, and the profile of a drive with 3,000 files
 - [x] 4.2 Remove what no caller uses, and update `CONTEXT.md` and `CLAUDE.md` where they name a removed thing
-- [ ] 4.3 The evals that the change of the scan touches, one time before and one time after
+- [x] 4.3 The evals that the change of the scan touches, one time before and one time after

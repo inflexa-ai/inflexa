@@ -48,15 +48,18 @@ make several groups of one set, one group of several sets, or a group of explici
 The harness SHALL provide an input scan that walks a staged input tree and returns a
 structured manifest without invoking a language model. Per file the manifest SHALL carry
 the path relative to the analysis root, the byte size, the extension chain, and a format
-identified from magic bytes rather than extension alone. For formats the scan recognises
+identified from magic bytes where the scan reads the file, else from its set or its extension.
+The names and the sizes SHALL come from the listing. The scan SHALL read the first bytes of one
+member for each format and wrapper that the names of a set show, up to 16 for one set, and of each file of no
+set, up to the bound of the leftovers. The other members with the same names of format and wrapper SHALL take
+what the read member is. A file that no read speaks for SHALL keep the format and the wrapper of its name. For formats the scan recognises
 it SHALL additionally carry a header readout obtained by reading a bounded prefix or a
 bounded document — never by decoding a file in full.
 
 Decoding SHALL be split by what it needs. Prefix-sufficient readouts — magic-byte
 identification, delimiter sniffing, compressed-prefix peeks, text header lines — SHALL run
 in the harness process over the workspace read seam, as ordinary linted TypeScript.
-The Parquet readout, which reads the table metadata on the path of `read_table` under its
-16 MiB cap, and the DOCX and XLSX readouts, which read a document under a byte cap and a zip
+The Parquet readout, which reads the footer under a cap of 16 MiB, and the DOCX and XLSX readouts, which read a document under a byte cap and a zip
 entry under a cap, SHALL run in a decode worker of the host (see the host-memory-bounds
 spec). The HDF5 family (HDF5, h5ad, loom) and PDF SHALL decode in the sandbox. That decoder SHALL ship as a linted, test-covered Python package
 asset — not as an inline source string assembled at runtime, which is unlintable,
@@ -83,7 +86,7 @@ issue one command per input file to discover structure.
 #### Scenario: The scan reports format from content, not extension
 
 - **WHEN** the scan encounters a gzip-compressed VCF whose name ends `.vcf.gz`
-- **THEN** the manifest entry SHALL name the format from the file's magic bytes
+- **THEN** the manifest entry SHALL name the format and the wrapper from the first bytes of one file of its set
 - **AND** SHALL carry the header fields read from a bounded prefix of the decompressed stream
 
 #### Scenario: A prefix-decodable format needs no sandbox
@@ -94,8 +97,8 @@ issue one command per input file to discover structure.
 
 #### Scenario: A Parquet schema reads in the host
 
-- **WHEN** the scan reads the schema of a Parquet file of at most 16 MiB
-- **THEN** the readout SHALL run in a decode worker of the host on the path of `read_table`, with no row decoded
+- **WHEN** the scan reads the schema of a Parquet file whose footer is at most 16 MiB
+- **THEN** the readout SHALL run in a decode worker of the host, with no row decoded
 - **AND** SHALL carry the column names and the row count
 - **AND** SHALL NOT require a sandbox round trip
 
@@ -132,6 +135,25 @@ issue one command per input file to discover structure.
 - **WHEN** the decoder runs
 - **THEN** every other container in the batch SHALL still carry its readout
 - **AND** the unreadable one SHALL carry a reason naming what failed
+
+#### Scenario: The reads of a scan do not grow with the count of the files
+
+- **GIVEN** a drive with 3,000 files of one set and a sample sheet
+- **WHEN** the scan runs
+- **THEN** it reads the first bytes of at most two files
+- **AND** each of the 3,000 files has the format and the wrapper of the member that was read
+
+#### Scenario: Files with no extension
+
+- **GIVEN** a folder with 200 gzip files whose names have no extension and form one set
+- **WHEN** the scan runs
+- **THEN** it reads one of them, and each one has the wrapper `gzip`
+
+#### Scenario: Compressed and plain members in one set
+
+- **GIVEN** a set whose members end in `.csv` and in `.csv.gz`
+- **WHEN** the scan runs
+- **THEN** it reads one member of each, and only the `.csv.gz` members have the wrapper `gzip`
 
 ### Requirement: A decoder line that is not complete JSON costs only its own readout
 The input scan MUST skip a decoder output line that is not complete JSON. It MUST keep each readout that a complete line gives.
@@ -462,7 +484,7 @@ per-member completeness so a member missing an expected companion is visible.
 
 ### Requirement: A host container readout reads a bounded part of the file
 
-A container readout in the host MUST read only a bounded part of its file. A Parquet readout MUST read the file only up to the table cap of `read_table`, and a DOCX or XLSX readout only up to a byte cap. A zip entry MUST decompress to at most a cap. The readouts of one scan MUST hold at most one decode slot. A readout past a bound MUST give a reason and MUST NOT fail the scan. The reason of a file past its byte cap MUST tell the agent to acquire a sandbox to read the file.
+A container readout in the host MUST read only a bounded part of its file. A Parquet readout MUST read only the footer of its file, up to the table cap of `read_table`, and a DOCX or XLSX readout only up to a byte cap. A zip entry MUST decompress to at most a cap. The readouts of one scan MUST hold at most one decode slot. A readout past a bound MUST give a reason and MUST NOT fail the scan. The reason of a file past its byte cap MUST tell the agent to acquire a sandbox to read the file.
 
 #### Scenario: A zip bomb in a document
 
@@ -482,3 +504,9 @@ A container readout in the host MUST read only a bounded part of its file. A Par
 - **GIVEN** a scan with many DOCX targets
 - **WHEN** the scan reads their headers
 - **THEN** at most one decode slot is in use for them at a time
+
+#### Scenario: The schema of a large Parquet file
+
+- **GIVEN** a Parquet file of 2 GB with a footer of 40 KB
+- **WHEN** the scan reads its header
+- **THEN** the readout gives the columns and the row count, and it reads no row group
