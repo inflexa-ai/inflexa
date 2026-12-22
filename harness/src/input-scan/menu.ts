@@ -232,6 +232,8 @@ export function buildSetMenu(detected: DetectedSets, options: BuildSetMenuOption
     };
 }
 
+const DATASET_LINE = "a member with the format zarr, 10x, or dicom is a folder that is one dataset: its path is the folder, and its files are not listed";
+
 function renderHeader(readout: HeaderReadout | undefined): string | undefined {
     if (!readout) return undefined;
     const fields = Object.entries(readout.fields)
@@ -283,6 +285,7 @@ function renderSet(set: DetectedSet, headers: ReadonlyMap<string, HeaderReadout>
     if (set.origin === "catch-all" || set.origin === "prefix" || set.formats.length > 1) {
         lines.push("  - residue: these members are what no sharper template explained. Consider a group for each part of it.");
     }
+    if (set.members.some((member) => member.dataset !== undefined)) lines.push(`  - ${DATASET_LINE}`);
     const header = renderHeader([...set.members].map((member) => headers.get(member.path)).find((readout) => readout !== undefined));
     if (header) lines.push(header);
     // A small set is a handful of distinct artifacts, and member annotations are keyed by
@@ -362,7 +365,8 @@ export function renderSetMenu(menu: SetMenu, root: string): string {
             `Files no set speaks for (${menu.leftovers.memberCount} members, ${menu.leftovers.fileCount} files, ${formatBytes(menu.leftovers.totalBytes)}):`,
         );
         for (const entry of menu.leftovers.sample) {
-            lines.push(`- ${entry.path} (${entry.format}, ${formatBytes(entry.size)})`);
+            const of = entry.dataset === undefined ? entry.format : `one ${entry.dataset.kind} dataset of ${entry.dataset.members} files`;
+            lines.push(`- ${entry.path} (${of}, ${formatBytes(entry.size)})`);
             const header = renderHeader(menu.headers.get(entry.path));
             if (header) lines.push(header);
         }

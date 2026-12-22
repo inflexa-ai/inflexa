@@ -14,7 +14,7 @@
  * because reporting it twice would invent a second thing that varies.
  */
 
-import { assessCompleteness, attachCompanions } from "./companions.js";
+import { assessCompleteness, attachCompanions, fileCountOf } from "./companions.js";
 import type { ContentSimilarity, DirectoryEntry } from "./clustering.js";
 import { buildTree, clusterChildren, computeSignatures } from "./clustering.js";
 import { applyMarkers } from "./markers.js";
@@ -43,10 +43,6 @@ type DraftSet = {
     readonly slots: readonly DraftSlot[];
     readonly members: readonly MemberFile[];
 };
-
-function fileCountOf(members: readonly MemberFile[]): number {
-    return members.reduce((total, member) => total + 1 + member.companions.length, 0);
-}
 
 function bytesOf(members: readonly MemberFile[]): number {
     return members.reduce((total, member) => total + member.size + member.companions.reduce((sum, companion) => sum + companion.size, 0), 0);
@@ -227,13 +223,15 @@ function sampleLeftovers(members: readonly MemberFile[]): UnstructuredEntry[] {
         if (picked.length >= MAX_LEFTOVER_SAMPLE) break;
         if (!picked.includes(member)) picked.push(member);
     }
-    return picked.map((member) => ({ path: member.path, size: member.size, format: member.format }));
+    return picked.map(({ path, dataset, size, format }) => ({ path, dataset, size, format }));
 }
 
 /** Observe the detected sets of a scanned tree. Pure — no I/O, no container, no model. */
 export function detectSets(files: readonly ScannedFile[], options: DetectSetsOptions = {}): DetectedSets {
     const { kept, summary } = quarantine(files);
-    const { units, unclaimed } = applyMarkers(attachCompanions(kept));
+    const members = attachCompanions(kept);
+    const keptFileCount = fileCountOf(members);
+    const { units, unclaimed } = applyMarkers(members);
 
     const drafts: DraftSet[] = [];
     for (const unit of units) {
@@ -308,9 +306,9 @@ export function detectSets(files: readonly ScannedFile[], options: DetectSetsOpt
     };
 
     return {
-        fileCount: files.length,
-        keptFileCount: kept.length,
-        coverage: kept.length === 0 ? 1 : coveredFiles / kept.length,
+        fileCount: keptFileCount + summary.count,
+        keptFileCount,
+        coverage: keptFileCount === 0 ? 1 : coveredFiles / keptFileCount,
         quarantine: summary,
         sets,
         leftovers: leftoverFiles,

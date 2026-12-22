@@ -19,6 +19,7 @@ import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { MAX_LIST_PAGE } from "../workspace/host-files.js";
 import type { ReadableFile } from "../workspace/read-access.js";
 
+import { findDatasets, type FolderDataset } from "./datasets.js";
 import { detectSets } from "./detect-sets.js";
 import { MAGIC_PREFIX_BYTES, detectFormat, extensionChain } from "./formats.js";
 import type { DetectedSets, MemberFile } from "./set-types.js";
@@ -45,7 +46,17 @@ export type ScanInputTreeArgs = {
     readonly signal?: AbortSignal;
 };
 
-type ListedInput = { readonly path: string; readonly file: ReadableFile };
+export type ListedInput = { readonly path: string; readonly file: ReadableFile };
+
+/** A tree as the host lists it, with the folders that are one dataset taken out of its files. */
+export type TreeListing = {
+    readonly files: readonly ListedInput[];
+    readonly datasets: readonly FolderDataset<ListedInput>[];
+    /** The walk stopped at its ceiling. */
+    readonly truncated: boolean;
+    /** The dataset candidates that no read proved, because the listing holds too many. */
+    readonly unreadCandidates: number;
+};
 
 /** Each file below the root, sorted by path, up to the ceiling. */
 async function listInputs({ session, fs, root, signal, limit = MAX_SCANNED_FILES }: ScanInputTreeArgs): Promise<{ files: ListedInput[]; truncated: boolean }> {
@@ -84,14 +95,33 @@ function readGroups({ sets, leftoverMembers, readout }: DetectedSets): (readonly
     return [...ofSets, ...leftoverMembers.filter(({ path }) => individual.has(path)).map((member) => [member])];
 }
 
-/** The listed files with their formats: from the bytes of the file that speaks for each group, else from the name. */
-async function withFormats({ session, fs }: ScanInputTreeArgs, listed: readonly ListedInput[]): Promise<ScannedFile[]> {
-    const files = new Map(
+/** List a tree and find its datasets. */
+export async function listTree(args: ScanInputTreeArgs): Promise<TreeListing> {
+    const { files, truncated } = await listInputs(args);
+    const found = await findDatasets({ root: args.root, files }, async (wanted, length) => {
+        const read = await args.fs.readAccess.firstBytes(
+            args.session,
+            wanted.map(({ file }) => file),
+            length,
+            (bytes) => bytes,
+        );
+        return read.map((outcome) => (outcome.kind === "ok" ? outcome.value : undefined));
+    });
+    return { files: found.files, datasets: found.datasets, truncated, unreadCandidates: found.unread };
+}
+
+/** The files and the datasets with their formats: from the bytes of the file that speaks for each group, else from the name. */
+async function withFormats({ session, fs }: ScanInputTreeArgs, { files: listed, datasets }: TreeListing): Promise<ScannedFile[]> {
+    const files = new Map<string, ScannedFile>(
         listed.map(({ path, file }) => {
             const extensions = extensionChain(path.slice(path.lastIndexOf("/") + 1));
-            return [path, { path, size: file.size, extensions, ...detectFormat({ path, extensions, prefix: null }) } satisfies ScannedFile];
+            return [path, { path, size: file.size, extensions, ...detectFormat({ extensions, prefix: null }) }];
         }),
     );
+    for (const { kind, path, members } of datasets) {
+        const size = members.reduce((sum, { file }) => sum + file.size, 0);
+        files.set(path, { path, dataset: { kind, members: members.length }, size, extensions: [], format: kind });
+    }
     const readable = new Map(listed.map(({ path, file }) => [path, file]));
     const reads = readGroups(detectSets([...files.values()])).flatMap((members) => {
         const read = members.find(({ size }) => size > 0);
@@ -104,7 +134,7 @@ async function withFormats({ session, fs }: ScanInputTreeArgs, listed: readonly 
         MAGIC_PREFIX_BYTES,
         (prefix, _file, index) => {
             const { path } = presentAt(reads, index, "a file that speaks for its group");
-            return detectFormat({ path, extensions: files.get(path)?.extensions ?? [], prefix });
+            return detectFormat({ extensions: files.get(path)?.extensions ?? [], prefix });
         },
     );
     for (const [index, { members }] of reads.entries()) {
@@ -130,7 +160,7 @@ export function buildManifest(root: string, files: readonly ScannedFile[], trunc
     const observed = observeShapes(files);
     const base: InputScanManifest = {
         root,
-        fileCount: files.length,
+        fileCount: files.reduce((sum, { dataset }) => sum + (dataset?.members ?? 1), 0),
         totalBytes: files.reduce((sum, f) => sum + f.size, 0),
         truncated,
         shapesTruncated: observed.shapesTruncated,
@@ -143,11 +173,13 @@ export function buildManifest(root: string, files: readonly ScannedFile[], trunc
     return { files, manifest, positionValues: observed.positionValues };
 }
 
-/** List a staged input tree and observe its shapes. No model, no container. */
+/** Observe the shapes of a listed tree. No model, no container. */
+export async function scanListing(args: ScanInputTreeArgs, listing: TreeListing): Promise<InputScan> {
+    return buildManifest(args.root, await withFormats(args, listing), listing.truncated, args.limit ?? MAX_SCANNED_FILES);
+}
+
 export async function scanInputTree(args: ScanInputTreeArgs): Promise<InputScan> {
-    const limit = args.limit ?? MAX_SCANNED_FILES;
-    const { files, truncated } = await listInputs(args);
-    return buildManifest(args.root, await withFormats(args, files), truncated, limit);
+    return scanListing(args, await listTree(args));
 }
 
 export function formatBytes(bytes: number): string {

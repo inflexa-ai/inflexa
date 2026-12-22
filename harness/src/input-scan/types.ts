@@ -10,9 +10,16 @@
  * into its submission would make its central judgement invisible.
  */
 
+import type { FolderDatasetKind } from "./datasets.js";
+
 /** One file the walk found. `path` is relative to the analysis root. */
+/** What a folder that is one dataset holds. */
+export type ScannedDataset = { readonly kind: FolderDatasetKind; readonly members: number };
+
+/** One file, or one folder that is a dataset: its path is then the folder, and its size is that of its members together. */
 export type ScannedFile = {
     readonly path: string;
+    readonly dataset?: ScannedDataset;
     readonly size: number;
     /** Trailing extension components, outermost last: `sample.vcf.gz` → `["vcf", "gz"]`. */
     readonly extensions: readonly string[];
@@ -110,6 +117,7 @@ export type ShapeValueOverlap = {
 /** One member of the no-shared-structure aggregate. */
 export type UnstructuredEntry = {
     readonly path: string;
+    readonly dataset?: ScannedDataset;
     readonly size: number;
     readonly format: string;
 };

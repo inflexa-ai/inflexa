@@ -13,7 +13,7 @@
  * spec).
  */
 
-import type { FormatCount, UnstructuredEntry } from "./types.js";
+import type { FormatCount, ScannedDataset, UnstructuredEntry } from "./types.js";
 import type { SlotTokenClass } from "./tokens.js";
 
 /** Why a file never reached the menu. */
@@ -51,6 +51,8 @@ export type CompanionFile = {
  */
 export type MemberFile = {
     readonly path: string;
+    /** Present when the path is a folder that is one dataset. */
+    readonly dataset?: ScannedDataset;
     readonly name: string;
     readonly size: number;
     readonly format: string;

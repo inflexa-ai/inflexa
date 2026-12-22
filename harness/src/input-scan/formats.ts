@@ -247,14 +247,9 @@ export type DetectedFormat = {
  * extension chain — which is all a wrapped file can offer the host, since reading
  * the inner format's magic would mean decompressing. A `null` prefix is a file that
  * nothing read: its name alone gives its format and its wrapper.
- *
- * A path segment ending `.zarr` names a chunked store whose members are individually
- * meaningless, so every file beneath one reports `zarr`.
  */
-export function detectFormat(args: { readonly path: string; readonly extensions: readonly string[]; readonly prefix: Buffer | null }): DetectedFormat {
-    const { path, extensions, prefix } = args;
-
-    if (path.split("/").some((segment) => segment.toLowerCase().endsWith(".zarr"))) return { format: "zarr" };
+export function detectFormat(args: { readonly extensions: readonly string[]; readonly prefix: Buffer | null }): DetectedFormat {
+    const { extensions, prefix } = args;
 
     const wrapper = prefix === null ? WRAPPER_EXTENSIONS.get(extensions.at(-1) ?? "") : detectWrapper(prefix);
     const inner = innerExtensions(extensions);

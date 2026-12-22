@@ -76,7 +76,7 @@ function withWrapper(readout: PrefixReadout, wrapper: string): PrefixReadout {
  * compressible prefix from expanding without bound. `cut` says that the output has more bytes than the cap, or that
  * the stream broke.
  */
-async function decompressBounded(raw: Buffer, wrapper: string): Promise<{ readonly bytes: Buffer; readonly cut: boolean } | undefined> {
+export async function decompressBounded(raw: Buffer, wrapper: string): Promise<{ readonly bytes: Buffer; readonly cut: boolean } | undefined> {
     const stream = decompressorFor(wrapper);
     if (stream === undefined) return undefined;
     return await new Promise((resolve) => {

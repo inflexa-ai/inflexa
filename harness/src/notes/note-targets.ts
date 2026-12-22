@@ -8,7 +8,7 @@
 
 import type { DataProfileFacts, DataProfileHeader, DataProfileMembers, DataProfileSlot, DataProfileTarget } from "../contracts/data-profile.js";
 import type { FileNote, NoteTarget } from "../contracts/file-notes.js";
-import { assessCompleteness } from "../input-scan/companions.js";
+import { assessCompleteness, fileCountOf } from "../input-scan/companions.js";
 import type { SetMenu } from "../input-scan/menu.js";
 import type { DetectedSet, DetectedSets, MemberFile } from "../input-scan/set-types.js";
 import { MAX_SLOT_SAMPLE_VALUES } from "../input-scan/tuning.js";
@@ -196,18 +196,30 @@ export function resolveTargets(entries: readonly NotedTarget[], detected: Detect
     let selections = 0;
     const bound = Math.max(members.size * MAX_SELECTIONS_PER_FILE, MIN_SELECTION_BOUND);
 
+    /** A note on one member of the scan. A group can hold that member too. */
+    const addSingle = (member: ScanMember, note: FileNote | null): void => {
+        const { path, dataset } = member.file;
+        const kind = dataset === undefined ? "file" : "dataset";
+        if (files.some((file) => file.members[0] === member)) errors.push(`${kind}: two notes speak about ${path}.`);
+        else files.push({ id: dataset === undefined ? path : `dataset/${path}`, target: { kind, path }, note, members: [member], pattern: path });
+    };
+
     for (const { target, note } of entries) {
         if (selections > bound) break;
         switch (target.kind) {
             case "file": {
                 const member = members.get(target.path);
                 if (member === undefined) errors.push(`file: the scan holds no file at ${target.path}. An index or checksum file is a part of its data file.`);
-                else if (files.some((file) => file.id === target.path)) errors.push(`file: two notes speak about ${target.path}.`);
-                else files.push({ id: target.path, target: { kind: "file", path: target.path }, note, members: [member], pattern: target.path });
+                else addSingle(member, note);
                 break;
             }
             case "dataset": {
                 const path = target.path.endsWith("/") ? target.path.slice(0, -1) : target.path;
+                const found = members.get(path);
+                if (found?.file.dataset !== undefined) {
+                    addSingle(found, note);
+                    break;
+                }
                 const id = `dataset/${path}`;
                 const held = [...members.values()].filter((member) => member.file.path.startsWith(`${path}/`));
                 selections += held.length;
@@ -260,7 +272,7 @@ export function resolveTargets(entries: readonly NotedTarget[], detected: Detect
             ...holders
                 .map((holder): ResolvedTarget => ({ ...holder, members: holder.members.filter(({ file }) => ownerOf(file.path) === holder.id), within: null }))
                 .filter((holder) => holder.members.length > 0),
-            ...files.map((file): ResolvedTarget => ({ ...file, within: ownerOf(file.id) })),
+            ...files.map((file): ResolvedTarget => ({ ...file, within: ownerOf(file.pattern) })),
         ],
         errors,
         contested: contested.map(([path]) => path).sort((a, b) => a.localeCompare(b, "en")),
@@ -307,7 +319,7 @@ export function factsOf(detected: DetectedSets, menu: SetMenu, item: { readonly 
     return {
         pattern: item.pattern,
         members: files.length,
-        files: files.reduce((sum, file) => sum + 1 + file.companions.length, 0),
+        files: fileCountOf(files),
         bytes: files.reduce((sum, file) => sum + file.size + file.companions.reduce((total, companion) => total + companion.size, 0), 0),
         formats: [...formats].map(([format, count]) => ({ format, count })).sort((a, b) => b.count - a.count || a.format.localeCompare(b.format, "en")),
         slots: files.length > 1 ? slotsOf(detected, item.members) : [],
