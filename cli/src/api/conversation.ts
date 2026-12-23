@@ -16,7 +16,7 @@ import type { ListEnvelope } from "./common.ts";
 /** The kind of session that a thread holds. `planner` and `analogy` are the agent instances of a conversation. */
 export type ThreadType = HarnessThreadType;
 
-/** A thread on the wire: the Cortex `ThreadPayload`, plus `archivedAt`. An absent optional value omits its key. */
+/** A thread on the wire: the Cortex `ThreadPayload`. An absent optional value omits its key. */
 export type ThreadSummary = {
     id: string;
     /** The harness seeds it from the first user message, thus a new thread can have none. */
@@ -29,10 +29,8 @@ export type ThreadSummary = {
     /** The `messages.seq` of the parent at the spawn. It is present exactly when `parentThreadId` is. */
     parentSeq?: number;
     createdAt: string;
-    /** The last activity of the thread. An archive and a restore do not change it. */
+    /** The last activity of the thread. */
     updatedAt: string;
-    /** When the thread left view. Only a list with `includeArchived=true` gives an archived thread. */
-    archivedAt?: string;
     /** The id of the newest turn of this thread that runs now, or `null` when none runs. */
     runningTurnId: string | null;
     /** The count of the open asks of this thread. */

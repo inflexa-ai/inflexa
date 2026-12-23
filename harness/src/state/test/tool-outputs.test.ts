@@ -66,4 +66,11 @@ describe("createToolOutputStore", () => {
     it("gives null for an unknown reference", async () => {
         expect((await store.get("analysis-a", "to_unknown"))._unsafeUnwrap()).toBeNull();
     });
+
+    it("has no index but the primary key after the migrations", async () => {
+        const { rows } = await pool.query<{ indexname: string }>(
+            "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'cortex_tool_outputs'",
+        );
+        expect(rows).toEqual([{ indexname: "cortex_tool_outputs_pkey" }]);
+    });
 });

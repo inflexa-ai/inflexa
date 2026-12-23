@@ -107,9 +107,8 @@ const UNUSED: DbError = {
 const T = "thread-conversation";
 
 /** A thread store over rows in memory: the subset of the harness store that the routes call. */
-function memoryStore(rows: Thread[], pages: ReadonlyMap<string, ReportPageState> = new Map()): ThreadStore & { listed: unknown[]; purged: string[] } {
+function memoryStore(rows: Thread[], pages: ReadonlyMap<string, ReportPageState> = new Map()): ThreadStore & { listed: unknown[] } {
     const listed: unknown[] = [];
-    const purged: string[] = [];
     const live = (id: string): Thread | undefined => rows.find((r) => r.threadId === id && r.deletedAt === null);
     const store: ThreadStore = {
         createThread: () => errAsync(UNUSED),
@@ -123,28 +122,9 @@ function memoryStore(rows: Thread[], pages: ReadonlyMap<string, ReportPageState>
             rows.splice(rows.indexOf(row), 1, renamed);
             return okAsync(renamed);
         },
-        archiveThread: (id) => {
-            const row = live(id);
-            if (row !== undefined)
-                rows.splice(rows.indexOf(row), 1, {
-                    ...row,
-                    deletedAt: new Date("2026-07-09T00:00:00.000Z"),
-                });
-            return okAsync(undefined);
-        },
-        unarchiveThread: (id) => {
-            const row = rows.find((r) => r.threadId === id);
-            if (row !== undefined) rows.splice(rows.indexOf(row), 1, { ...row, deletedAt: null });
-            return okAsync(undefined);
-        },
-        purgeThread: (id) => {
-            purged.push(id);
-            const erased = rows.filter((r) => r.threadId === id || r.parentThreadId === id).map((r) => r.threadId);
-            return okAsync(erased);
-        },
         listThreads: (input) => {
             listed.push(input);
-            const threads = rows.filter((r) => r.analysisId === input.analysisId && (input.includeArchived === true || r.deletedAt === null));
+            const threads = rows.filter((r) => r.analysisId === input.analysisId && r.deletedAt === null);
             const page: ThreadPage = {
                 threads: threads.map((thread) => ({
                     ...thread,
@@ -170,7 +150,7 @@ function memoryStore(rows: Thread[], pages: ReadonlyMap<string, ReportPageState>
         },
         listRecentThreads: () => errAsync(UNUSED),
     };
-    return Object.assign(store, { listed, purged });
+    return Object.assign(store, { listed });
 }
 
 /** An ask gateway over a fixed pending set, which records each answer. */
@@ -351,8 +331,8 @@ afterEach(() => {
 
 describe("the thread routes", () => {
     test("GET {A}/threads gives the envelope of thread summaries, and passes the filters to the store", async () => {
-        const store = memoryStore([conversationThread({ title: null }), reportThread({ deletedAt: new Date("2026-07-09T00:00:00.000Z") })]);
-        const response = await routesWith({ store }).request(`/${A}/threads?type=conversation&parentThreadId=p1&includeArchived=true&perPage=5`);
+        const store = memoryStore([conversationThread({ title: null }), reportThread()]);
+        const response = await routesWith({ store }).request(`/${A}/threads?type=conversation&parentThreadId=p1&perPage=5`);
         expect(response.status).toBe(200);
         const list = threadList.parse(await jsonBody(response));
         expect(list).toMatchObject({ total: 2, page: 0, perPage: 5, hasMore: false });
@@ -373,14 +353,12 @@ describe("the thread routes", () => {
             id: "thread-report",
             parentThreadId: T,
             parentSeq: 2,
-            archivedAt: "2026-07-09T00:00:00.000Z",
         });
         expect(store.listed).toEqual([
             {
                 analysisId: A,
                 page: 0,
                 perPage: 5,
-                includeArchived: true,
                 type: "conversation",
                 parentThreadId: "p1",
             },

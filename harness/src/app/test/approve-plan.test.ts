@@ -19,6 +19,7 @@ import type { AuthorizeRunInput, RunAuthorizer } from "../../execution/run-autho
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
+import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
 import { setAnalysisProject } from "../../state/items.js";
 import { insertRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
 import type { ProvenanceSeam } from "../../provenance/seam.js";
@@ -258,7 +259,7 @@ describe("approvePlan", () => {
     it("refuses an archived thread, an unknown thread, and a thread of another analysis with thread_not_found", async () => {
         const store = createThreadStore(pool);
         (await store.createThread({ userId: "u-1", threadId: "thread-archived", analysisId: ANALYSIS_ID }))._unsafeUnwrap();
-        (await store.archiveThread("thread-archived"))._unsafeUnwrap();
+        await archiveThreadRow(pool, "thread-archived");
         (await store.createThread({ userId: "u-1", threadId: "thread-foreign", analysisId: OTHER_ANALYSIS_ID }))._unsafeUnwrap();
         const d = doubles();
 

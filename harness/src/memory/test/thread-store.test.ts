@@ -1,18 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { sleep } from "../../lib/async-utils.js";
 import type { Pool } from "pg";
-import type { ResultAsync } from "neverthrow";
 
 import { createReportSessionRuntime } from "../../app/report-session-runtime.js";
-import type { DbError } from "../../lib/db-result.js";
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { createToolOutputStore } from "../../state/tool-outputs.js";
 import { createThreadStore, type ThreadStore, type ThreadType } from "../thread-store.js";
 import { createThreadHistory } from "../thread-history.js";
+import { archiveThreadRow } from "../__fixtures__/archive-thread.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 import { upsertAnalysis } from "../../state/analyses.js";
-import { seedSessionItem, seedStepItem } from "../../state/__fixtures__/items.js";
 import { createReportSessionStateStore } from "../../state/report-session-state.js";
 import { createReportVersionStore } from "../../state/report-versions.js";
 import { citedSnapshot, validDocument, validDraftDocument } from "../../state/test/__fixtures__/report-docs.js";
@@ -49,30 +46,7 @@ afterEach(async () => {
 });
 
 // --- storage probes ---------------------------------------------------------
-// The lifecycle verbs differ only in what they leave on disk, so every one of
-// them is asserted against the raw rows rather than through the store's own
-// filtered reads.
-
-/** Persist one two-message turn, giving a thread messages a verb must keep or take. */
-function appendTwoMessageTurn(threadId: string): ResultAsync<void, DbError> {
-    return createThreadHistory(pool).appendTurn(threadId, {
-        modelMessages: [
-            { role: "user", content: [{ type: "text", text: "hi" }] },
-            { role: "assistant", content: [{ type: "text", text: "hello" }] },
-        ],
-        displayMessages: [],
-    });
-}
-
-async function messageCount(threadId: string): Promise<number> {
-    const { rows } = await pool.query<{ count: string }>("SELECT COUNT(*)::text AS count FROM messages WHERE thread_id = $1", [threadId]);
-    return Number(presentAt(rows, 0).count);
-}
-
-async function turnRecordCount(threadId: string): Promise<number> {
-    const { rows } = await pool.query<{ count: string }>("SELECT COUNT(*)::text AS count FROM cortex_thread_turns WHERE thread_id = $1", [threadId]);
-    return Number(presentAt(rows, 0).count);
-}
+// These read the raw rows, past the filters of the store's own reads.
 
 async function threadRowCount(threadId: string): Promise<number> {
     const { rows } = await pool.query<{ count: string }>("SELECT COUNT(*)::text AS count FROM cortex_analysis_threads WHERE thread_id = $1", [threadId]);
@@ -103,19 +77,6 @@ async function storedThread(threadId: string) {
 }
 
 /**
- * The tombstone as text, or `null` for a live/absent row. Text, not a `Date`:
- * the driver parses `timestamptz` at millisecond resolution, where two stamps
- * taken this close together compare equal and a re-stamp would go unnoticed.
- */
-async function readTombstone(threadId: string): Promise<string | null> {
-    const { rows } = await pool.query<{ deleted_at: string | null }>(
-        "SELECT deleted_at::text AS deleted_at FROM cortex_analysis_threads WHERE thread_id = $1",
-        [threadId],
-    );
-    return rows[0]?.deleted_at ?? null;
-}
-
-/**
  * A thread's timestamps, read twice over for two different jobs. The text
  * copies detect a write at all — the driver parses `timestamptz` at millisecond
  * resolution, so a stamp rewritten within the same tick reads back as the value
@@ -131,26 +92,6 @@ async function readStamps(threadId: string): Promise<{ createdAt: string; update
     );
     const row = presentAt(rows, 0);
     return { createdAt: row.created_at, updatedAt: row.updated_at, updatedAtDate: row.updated_at_date, deletedAt: row.deleted_at };
-}
-
-// --- subtree fixture --------------------------------------------------------
-// Three generations plus an unrelated thread, shared by the archive and purge
-// suites because both verbs walk the same recursive definition. The third
-// generation is the load-bearing part: a one-level sweep is indistinguishable
-// from a subtree walk in a tree that stops at a child, and the unrelated thread
-// is what says the walk stops.
-
-const GENERATIONS = ["root", "child", "grandchild"] as const;
-
-async function seedGenerations(): Promise<void> {
-    (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
-    (
-        await store.createThread({ userId: "u-1", threadId: "child", analysisId: ANALYSIS_A, title: "Child", parentThreadId: "root", parentSeq: 2 })
-    )._unsafeUnwrap();
-    (
-        await store.createThread({ userId: "u-1", threadId: "grandchild", analysisId: ANALYSIS_A, title: "Grandchild", parentThreadId: "child", parentSeq: 4 })
-    )._unsafeUnwrap();
-    (await store.createThread({ userId: "u-1", threadId: "unrelated", analysisId: ANALYSIS_A, title: "Unrelated" }))._unsafeUnwrap();
 }
 
 describe("createThread + getThread", () => {
@@ -253,8 +194,14 @@ describe("updateTitle", () => {
         expect(updated?.updatedAt.getTime()).toBe(before.updatedAtDate.getTime());
     });
 
-    it("is a no-op on a missing thread", async () => {
+    it("is a no-op on a missing or archived thread", async () => {
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Report 1" }))._unsafeUnwrap();
+        await archiveThreadRow(pool, "t1");
+
         expect((await store.updateTitle("missing", "x"))._unsafeUnwrap()).toBeNull();
+        expect((await store.updateTitle("t1", "x"))._unsafeUnwrap()).toBeNull();
+        const { rows } = await pool.query<{ title: string | null }>("SELECT title FROM cortex_analysis_threads WHERE thread_id = $1", ["t1"]);
+        expect(presentAt(rows, 0).title).toBe("Report 1");
     });
 });
 
@@ -276,7 +223,7 @@ describe("setAutoTitle", () => {
 
     it("is a no-op on a missing or archived thread", async () => {
         (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Report 1" }))._unsafeUnwrap();
-        (await store.archiveThread("t1"))._unsafeUnwrap();
+        await archiveThreadRow(pool, "t1");
 
         expect((await store.setAutoTitle("missing", "Findings"))._unsafeUnwrap()).toBeNull();
         expect((await store.setAutoTitle("t1", "Findings"))._unsafeUnwrap()).toBeNull();
@@ -311,180 +258,12 @@ describe("setModel", () => {
 
     it("changes no missing or archived thread", async () => {
         (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
-        (await store.archiveThread("t1"))._unsafeUnwrap();
+        await archiveThreadRow(pool, "t1");
 
         expect((await store.setModel("missing", "claude-opus-5"))._unsafeUnwrap()).toBeNull();
         expect((await store.setModel("t1", "claude-opus-5"))._unsafeUnwrap()).toBeNull();
         const { rows } = await pool.query<{ model: string | null }>("SELECT model FROM cortex_analysis_threads WHERE thread_id = $1", ["t1"]);
         expect(presentAt(rows, 0).model).toBeNull();
-    });
-});
-
-describe("archiveThread (soft delete)", () => {
-    it("excludes the thread from get/list while the row and messages persist (2.2, 2.3)", async () => {
-        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Archived" }))._unsafeUnwrap();
-        (await appendTwoMessageTurn("t1"))._unsafeUnwrap();
-
-        (await store.archiveThread("t1"))._unsafeUnwrap();
-
-        // Absent from get + list.
-        expect((await store.getThread("t1"))._unsafeUnwrap()).toBeNull();
-        const page = (await store.listThreads({ analysisId: ANALYSIS_A }))._unsafeUnwrap();
-        expect(page.threads.find((t) => t.threadId === "t1")).toBeUndefined();
-
-        // Row still exists (with deleted_at set).
-        const rowResult = await pool.query<{ deleted_at: Date | null }>("SELECT deleted_at FROM cortex_analysis_threads WHERE thread_id = $1", ["t1"]);
-        expect(rowResult.rows).toHaveLength(1);
-        expect(presentAt(rowResult.rows, 0).deleted_at).not.toBeNull();
-
-        expect(await messageCount("t1")).toBe(2);
-    });
-
-    it("preserves the original tombstone when archived twice", async () => {
-        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Archived" }))._unsafeUnwrap();
-        (await store.archiveThread("t1"))._unsafeUnwrap();
-        const first = await readTombstone("t1");
-        expect(first).not.toBeNull();
-
-        (await store.archiveThread("t1"))._unsafeUnwrap();
-
-        expect(await readTombstone("t1")).toBe(first);
-    });
-
-    it("is a no-op on an absent thread", async () => {
-        (await store.archiveThread("missing"))._unsafeUnwrap();
-        expect(await threadRowCount("missing")).toBe(0);
-    });
-});
-
-describe("unarchiveThread", () => {
-    it("returns the thread to get/list with its messages readable", async () => {
-        const history = createThreadHistory(pool);
-        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Back" }))._unsafeUnwrap();
-        (await appendTwoMessageTurn("t1"))._unsafeUnwrap();
-        const before = (await history.loadRecent("t1"))._unsafeUnwrap();
-        (await store.archiveThread("t1"))._unsafeUnwrap();
-
-        (await store.unarchiveThread("t1"))._unsafeUnwrap();
-
-        const read = (await store.getThread("t1"))._unsafeUnwrap();
-        expect(read).not.toBeNull();
-        expect(read?.title).toBe("Back");
-        const page = (await store.listThreads({ analysisId: ANALYSIS_A }))._unsafeUnwrap();
-        expect(page.threads.map((t) => t.threadId)).toContain("t1");
-        expect(await readTombstone("t1")).toBeNull();
-        expect((await history.loadRecent("t1"))._unsafeUnwrap()).toEqual(before);
-    });
-
-    it("is a no-op on a live thread", async () => {
-        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Live" }))._unsafeUnwrap();
-        const before = (await store.getThread("t1"))._unsafeUnwrap();
-
-        (await store.unarchiveThread("t1"))._unsafeUnwrap();
-
-        const after = (await store.getThread("t1"))._unsafeUnwrap();
-        expect(after).toEqual(before);
-    });
-
-    it("is a no-op on an absent thread", async () => {
-        (await store.unarchiveThread("missing"))._unsafeUnwrap();
-        expect(await threadRowCount("missing")).toBe(0);
-    });
-});
-
-describe("purgeThread (hard delete)", () => {
-    it("removes the inbox, the wake records, the subscriptions, and the dead letters of each thread of the subtree", async () => {
-        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Doomed" }))._unsafeUnwrap();
-        (await store.createThread({ userId: "u-1", threadId: "t2", analysisId: ANALYSIS_A, title: "Spared" }))._unsafeUnwrap();
-        for (const threadId of ["t1", "t2"]) {
-            await pool.query(
-                "INSERT INTO cortex_inbox_items (item_id, thread_id, kind, source, wake, priority, payload) VALUES ($1 || ':i', $1, 'call.done', 'call', true, 1, '{}')",
-                [threadId],
-            );
-            await pool.query("INSERT INTO cortex_inbox_item_ids (item_id, thread_id) VALUES ($1 || ':i', $1)", [threadId]);
-            await pool.query("INSERT INTO cortex_thread_wakes (thread_id, turn_id) VALUES ($1, 'notify')", [threadId]);
-            await pool.query("INSERT INTO cortex_run_subscriptions (run_id, thread_id, mode) VALUES ('run', $1, 'wake')", [threadId]);
-            await pool.query(
-                "INSERT INTO cortex_agent_dead_letters (thread_id, handle, kind, reason, payload) VALUES ($1, 'planner', 'agent.answer', 'already_answered', '{}')",
-                [threadId],
-            );
-        }
-
-        (await store.purgeThread("t1"))._unsafeUnwrap();
-
-        const counts = async (threadId: string): Promise<number[]> => {
-            const out: number[] = [];
-            for (const table of [
-                "cortex_inbox_items",
-                "cortex_inbox_item_ids",
-                "cortex_thread_wakes",
-                "cortex_run_subscriptions",
-                "cortex_agent_dead_letters",
-            ]) {
-                const { rows } = await pool.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${table} WHERE thread_id = $1`, [threadId]);
-                out.push(rows[0]?.n ?? 0);
-            }
-            return out;
-        };
-        expect(await counts("t1")).toEqual([0, 0, 0, 0, 0]);
-        expect(await counts("t2")).toEqual([1, 1, 1, 1, 1]);
-    });
-
-    it("removes the thread row and every one of its messages", async () => {
-        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Doomed" }))._unsafeUnwrap();
-        (await store.createThread({ userId: "u-1", threadId: "t2", analysisId: ANALYSIS_A, title: "Spared" }))._unsafeUnwrap();
-        (await appendTwoMessageTurn("t1"))._unsafeUnwrap();
-        (await appendTwoMessageTurn("t2"))._unsafeUnwrap();
-
-        (await store.purgeThread("t1"))._unsafeUnwrap();
-
-        expect((await store.getThread("t1"))._unsafeUnwrap()).toBeNull();
-        expect(await threadRowCount("t1")).toBe(0);
-        expect(await messageCount("t1")).toBe(0);
-        // The purge is thread-scoped: a sibling thread keeps its row and messages.
-        expect(await threadRowCount("t2")).toBe(1);
-        expect(await messageCount("t2")).toBe(2);
-    });
-
-    it("succeeds on an absent thread", async () => {
-        const purged = await store.purgeThread("missing");
-        expect(purged.isOk()).toBe(true);
-        // Absence is a success with no member, thus a host that reclaims the
-        // storage of each erased thread has nothing to remove.
-        expect(purged._unsafeUnwrap()).toEqual([]);
-    });
-
-    it("makes no claim on a turn that commits after it", async () => {
-        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Raced" }))._unsafeUnwrap();
-        (await appendTwoMessageTurn("t1"))._unsafeUnwrap();
-
-        (await store.purgeThread("t1"))._unsafeUnwrap();
-        // A writer the store cannot observe lands its turn after the purge. It
-        // neither errors nor is prevented, and what it writes is past the reach of
-        // any later thread- or analysis-scoped reclamation — which is why a host
-        // stops writes to a thread before purging it.
-        (await appendTwoMessageTurn("t1"))._unsafeUnwrap();
-
-        expect(await messageCount("t1")).toBe(2);
-        expect(await threadRowCount("t1")).toBe(0);
-    });
-
-    it("leaves the row and its messages intact when the purge fails partway", async () => {
-        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Survivor" }))._unsafeUnwrap();
-        (await appendTwoMessageTurn("t1"))._unsafeUnwrap();
-
-        // Fail the metadata-row delete only, so the messages delete has already
-        // succeeded inside the transaction when the failure lands — the partway
-        // state the shared transaction exists to undo.
-        await pool.query(`CREATE FUNCTION boom() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'simulated delete failure'; END; $$ LANGUAGE plpgsql`);
-        await pool.query("CREATE TRIGGER boom_trg BEFORE DELETE ON cortex_analysis_threads FOR EACH ROW EXECUTE FUNCTION boom()");
-
-        // The failing statement names which half broke, so the surviving messages
-        // below are the rollback's work and not a messages delete that never ran.
-        expect((await store.purgeThread("t1"))._unsafeUnwrapErr()).toMatchObject({ op: "thread-store.purgeThread.thread" });
-
-        expect(await threadRowCount("t1")).toBe(1);
-        expect(await messageCount("t1")).toBe(2);
     });
 });
 
@@ -611,16 +390,6 @@ describe("listRecentThreads", () => {
         expect(threads.map((t) => t.threadId)).toEqual(["tie-a", "tie-b"]);
     });
 
-    it("leaves out an archived thread, even the newest", async () => {
-        await seedAt("live", ANALYSIS_A, "2026-10-01T10:00:00.000Z");
-        await seedAt("archived", ANALYSIS_A, "2026-10-01T12:00:00.000Z");
-        (await store.archiveThread("archived"))._unsafeUnwrap();
-
-        const threads = (await store.listRecentThreads({ limit: 10 }))._unsafeUnwrap();
-
-        expect(threads.map((t) => t.threadId)).toEqual(["live"]);
-    });
-
     it("narrows to one type, and an omitted type narrows nothing", async () => {
         await seedAt("conv", ANALYSIS_A, "2026-10-01T10:00:00.000Z");
         await seedAt("report", ANALYSIS_A, "2026-10-01T12:00:00.000Z", "report");
@@ -709,86 +478,19 @@ describe("listRecentThreads", () => {
     });
 });
 
-describe("listThreads includeArchived", () => {
-    /** One live thread and one archived thread under the same analysis. */
-    async function seedLiveAndArchived(): Promise<void> {
-        (await store.createThread({ userId: "u-1", threadId: "live", analysisId: ANALYSIS_A, title: "Live" }))._unsafeUnwrap();
-        (await store.createThread({ userId: "u-1", threadId: "archived", analysisId: ANALYSIS_A, title: "Archived" }))._unsafeUnwrap();
-        (await store.archiveThread("archived"))._unsafeUnwrap();
-    }
-
-    it("omits the archived thread and counts only the live one when the flag is absent", async () => {
-        await seedLiveAndArchived();
+describe("a stored row with deleted_at", () => {
+    it("is in no listing, and getThread gives null", async () => {
+        (await store.createThread({ userId: "u-1", threadId: "live", analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "archived", analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        await archiveThreadRow(pool, "archived");
 
         const page = (await store.listThreads({ analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        const recent = (await store.listRecentThreads({ limit: 10 }))._unsafeUnwrap();
 
         expect(page.threads.map((t) => t.threadId)).toEqual(["live"]);
         expect(page.total).toBe(1);
-        expect(presentAt(page.threads, 0).deletedAt).toBeNull();
-    });
-
-    it("returns live and archived together when asked", async () => {
-        await seedLiveAndArchived();
-
-        const page = (await store.listThreads({ analysisId: ANALYSIS_A, includeArchived: true }))._unsafeUnwrap();
-
-        expect(page.threads.map((t) => t.threadId).sort()).toEqual(["archived", "live"]);
-        expect(page.total).toBe(2);
-        // Once both states share one result set, the tombstone is the only thing
-        // that tells them apart — a caller has nothing else to render or filter on.
-        expect(presentFind(page.threads, (t) => t.threadId === "archived").deletedAt).toBeInstanceOf(Date);
-        expect(presentFind(page.threads, (t) => t.threadId === "live").deletedAt).toBeNull();
-    });
-
-    it("counts and pages the whole widened set", async () => {
-        for (let i = 0; i < 3; i++) {
-            (await store.createThread({ userId: "u-1", threadId: `live-${i}`, analysisId: ANALYSIS_A, title: `Live ${i}` }))._unsafeUnwrap();
-        }
-        for (let i = 0; i < 2; i++) {
-            (await store.createThread({ userId: "u-1", threadId: `arch-${i}`, analysisId: ANALYSIS_A, title: `Archived ${i}` }))._unsafeUnwrap();
-            (await store.archiveThread(`arch-${i}`))._unsafeUnwrap();
-        }
-
-        // A `perPage` below the five-row set forces both statements to answer for
-        // the same rows: a count still excluding the archived pair would report
-        // three, and a page still excluding them would run dry before this offset.
-        const first = (await store.listThreads({ analysisId: ANALYSIS_A, includeArchived: true, page: 0, perPage: 2 }))._unsafeUnwrap();
-        expect(first.total).toBe(5);
-        expect(first.threads).toHaveLength(2);
-        expect(first.hasMore).toBe(true);
-
-        const middle = (await store.listThreads({ analysisId: ANALYSIS_A, includeArchived: true, page: 1, perPage: 2 }))._unsafeUnwrap();
-        const last = (await store.listThreads({ analysisId: ANALYSIS_A, includeArchived: true, page: 2, perPage: 2 }))._unsafeUnwrap();
-        expect(last.total).toBe(5);
-        expect(last.threads).toHaveLength(1);
-        expect(last.hasMore).toBe(false);
-
-        // Paging to exhaustion yields exactly what the total promised, archived
-        // rows included and none of them visited twice.
-        const paged = [...first.threads, ...middle.threads, ...last.threads].map((t) => t.threadId).sort();
-        expect(paged).toEqual(["arch-0", "arch-1", "live-0", "live-1", "live-2"]);
-    });
-
-    it("restores a thread reached through the widened listing", async () => {
-        (await store.createThread({ userId: "u-1", threadId: "kept", analysisId: ANALYSIS_A, title: "Kept" }))._unsafeUnwrap();
-        (await store.createThread({ userId: "u-1", threadId: "restore-me", analysisId: ANALYSIS_A, title: "Restore me" }))._unsafeUnwrap();
-        (await store.archiveThread("restore-me"))._unsafeUnwrap();
-
-        // The id handed to the restore comes out of the listing rather than from
-        // the test's own knowledge of it: a host has no other way to obtain one,
-        // which is what makes the archive recoverable in practice and not just in
-        // the API's own terms.
-        const widened = (await store.listThreads({ analysisId: ANALYSIS_A, includeArchived: true }))._unsafeUnwrap();
-        const archived = widened.threads.filter((t) => t.deletedAt !== null);
-        expect(archived).toHaveLength(1);
-
-        (await store.unarchiveThread(presentAt(archived, 0).threadId))._unsafeUnwrap();
-
-        const page = (await store.listThreads({ analysisId: ANALYSIS_A }))._unsafeUnwrap();
-        expect(page.total).toBe(2);
-        const restored = page.threads.find((t) => t.threadId === "restore-me");
-        expect(restored).toBeDefined();
-        expect(restored?.deletedAt).toBeNull();
+        expect(recent.map((t) => t.threadId)).toEqual(["live"]);
+        expect((await store.getThread("archived"))._unsafeUnwrap()).toBeNull();
     });
 });
 
@@ -863,8 +565,8 @@ describe("createThread integrity rules", () => {
             parentThreadId: "b-root",
             parentAnalysisId: ANALYSIS_B,
         });
-        // Refused before the insert, not rolled back after it — a subtree walk
-        // that could cross analyses is the thing the rule exists to prevent.
+        // Refused before the insert, not rolled back after it: a cascade must never
+        // cross into another analysis.
         expect(await threadRowCount("child")).toBe(0);
     });
 
@@ -930,7 +632,7 @@ describe("createThread integrity rules", () => {
 
     it("accepts an archived parent in the same analysis", async () => {
         (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
-        (await store.archiveThread("root"))._unsafeUnwrap();
+        await archiveThreadRow(pool, "root");
 
         const created = (
             await store.createThread({ userId: "u-1", threadId: "spawned", analysisId: ANALYSIS_A, parentThreadId: "root", parentSeq: 3 })
@@ -1072,284 +774,6 @@ describe("listThreads type and parent filters", () => {
 
         expect(page.total).toBe(1);
         expect(page.threads.map((t) => t.threadId)).toEqual(["child-report"]);
-    });
-});
-
-describe("archiveThread across a subtree", () => {
-    it("hides every generation while leaving an unrelated thread live", async () => {
-        await seedGenerations();
-
-        (await store.archiveThread("root"))._unsafeUnwrap();
-
-        for (const threadId of GENERATIONS) {
-            expect((await store.getThread(threadId))._unsafeUnwrap()).toBeNull();
-            expect(await readTombstone(threadId)).not.toBeNull();
-            // Recoverable, so every row stays exactly where it was.
-            expect(await threadRowCount(threadId)).toBe(1);
-        }
-        const page = (await store.listThreads({ analysisId: ANALYSIS_A }))._unsafeUnwrap();
-        expect(page.threads.map((t) => t.threadId)).toEqual(["unrelated"]);
-        expect(await readTombstone("unrelated")).toBeNull();
-    });
-
-    it("preserves the stamp on a descendant archived before its ancestor", async () => {
-        await seedGenerations();
-        (await store.archiveThread("child"))._unsafeUnwrap();
-        const childStamp = await readTombstone("child");
-        const grandchildStamp = await readTombstone("grandchild");
-        expect(childStamp).not.toBeNull();
-
-        (await store.archiveThread("root"))._unsafeUnwrap();
-
-        // Re-stamping would push forward the one fact a tombstone carries — the
-        // moment the thread left view. The sweep still has to descend past the
-        // already-archived child to reach anything live beneath it, which is why
-        // the guard sits on the write and not on the walk.
-        expect(await readTombstone("child")).toBe(childStamp);
-        expect(await readTombstone("grandchild")).toBe(grandchildStamp);
-        expect(await readTombstone("root")).not.toBeNull();
-    });
-
-    it("moves no activity clock, on the way out or back", async () => {
-        await seedGenerations();
-        const before = new Map<string, string>();
-        for (const threadId of GENERATIONS) {
-            before.set(threadId, (await readStamps(threadId)).updatedAt);
-        }
-
-        (await store.archiveThread("root"))._unsafeUnwrap();
-
-        // `updated_at` orders the listing by conversation activity, and neither
-        // leaving view nor returning to it is activity — a restored thread lands
-        // back where its last turn left it.
-        for (const threadId of GENERATIONS) {
-            const expected = before.get(threadId);
-            if (expected === undefined) throw new Error(`no stamp recorded for ${threadId}`);
-            expect((await readStamps(threadId)).updatedAt).toBe(expected);
-        }
-
-        (await store.unarchiveThread("root"))._unsafeUnwrap();
-
-        for (const threadId of GENERATIONS) {
-            const expected = before.get(threadId);
-            if (expected === undefined) throw new Error(`no stamp recorded for ${threadId}`);
-            expect((await readStamps(threadId)).updatedAt).toBe(expected);
-        }
-    });
-});
-
-describe("unarchiveThread across a subtree", () => {
-    it("restores the named ancestor alone, leaving its descendants hidden", async () => {
-        await seedGenerations();
-        (await store.archiveThread("root"))._unsafeUnwrap();
-
-        (await store.unarchiveThread("root"))._unsafeUnwrap();
-
-        expect((await store.getThread("root"))._unsafeUnwrap()).not.toBeNull();
-        // The asymmetry against the archive is the point: a cascade here would
-        // restore a child the user had archived deliberately beforehand, and no
-        // column records which of the two set a tombstone.
-        expect((await store.getThread("child"))._unsafeUnwrap()).toBeNull();
-        expect((await store.getThread("grandchild"))._unsafeUnwrap()).toBeNull();
-    });
-
-    it("restores a descendant named on its own", async () => {
-        await seedGenerations();
-        (await store.archiveThread("root"))._unsafeUnwrap();
-
-        (await store.unarchiveThread("child"))._unsafeUnwrap();
-
-        const restored = (await store.getThread("child"))._unsafeUnwrap();
-        expect(restored).not.toBeNull();
-        expect(restored?.title).toBe("Child");
-        expect(await readTombstone("root")).not.toBeNull();
-        expect(await readTombstone("grandchild")).not.toBeNull();
-    });
-});
-
-describe("purgeThread across a subtree", () => {
-    /** A turn on every seeded thread, so a stranded transcript has something to strand. */
-    async function appendTurnsToEveryThread(): Promise<void> {
-        for (const threadId of [...GENERATIONS, "unrelated"]) {
-            (await appendTwoMessageTurn(threadId))._unsafeUnwrap();
-        }
-    }
-
-    /** A kept tool output of analysis A. A text of a run names no thread. */
-    async function keepText(ref: string, threadId?: string): Promise<void> {
-        const output = { analysisId: ANALYSIS_A, ref, toolName: "read_file", toolCallId: `call-${ref}`, content: "text", totalLength: 4 };
-        (await createToolOutputStore(pool).put(threadId === undefined ? output : { ...output, threadId }))._unsafeUnwrap();
-    }
-
-    async function messageIdCount(threadId: string): Promise<number> {
-        const { rows } = await pool.query<{ count: string }>("SELECT COUNT(*)::text AS count FROM cortex_message_ids WHERE thread_id = $1", [threadId]);
-        return Number(presentAt(rows, 0).count);
-    }
-
-    async function keptCount(ref: string): Promise<number> {
-        const { rows } = await pool.query<{ count: string }>("SELECT COUNT(*)::text AS count FROM cortex_tool_outputs WHERE ref = $1", [ref]);
-        return Number(presentAt(rows, 0).count);
-    }
-
-    it("takes the rows and messages of every generation, leaving an unrelated thread whole", async () => {
-        await seedGenerations();
-        await appendTurnsToEveryThread();
-
-        (await store.purgeThread("root"))._unsafeUnwrap();
-
-        for (const threadId of GENERATIONS) {
-            expect(await threadRowCount(threadId)).toBe(0);
-            // No foreign key ties `messages` to a thread, so a cascade alone
-            // would leave a descendant's transcript behind with nothing naming
-            // it — the explicit delete has to reach the same depth.
-            expect(await messageCount(threadId)).toBe(0);
-        }
-        expect(await threadRowCount("unrelated")).toBe(1);
-        expect(await messageCount("unrelated")).toBe(2);
-    });
-
-    it("takes the turn records of every generation, leaving an unrelated thread whole", async () => {
-        await seedGenerations();
-        const history = createThreadHistory(pool);
-        for (const threadId of [...GENERATIONS, "unrelated"]) {
-            (
-                await history.writeTurn(threadId, {
-                    opening: { modelMessages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], displayMessages: [] },
-                    rounds: [{ modelMessages: [{ role: "assistant", content: [{ type: "text", text: "hello" }] }], displayMessages: [] }],
-                    close: { status: "done" },
-                })
-            )._unsafeUnwrap();
-        }
-
-        (await store.purgeThread("root"))._unsafeUnwrap();
-
-        for (const threadId of GENERATIONS) {
-            expect(await turnRecordCount(threadId)).toBe(0);
-        }
-        expect(await turnRecordCount("unrelated")).toBe(1);
-    });
-
-    it("takes the recorded message ids of every generation, leaving an unrelated thread whole", async () => {
-        await seedGenerations();
-        const history = createThreadHistory(pool);
-        for (const threadId of [...GENERATIONS, "unrelated"]) {
-            (
-                await history.appendTurn(threadId, {
-                    modelMessages: [
-                        { role: "user", content: [{ type: "text", text: "hi" }] },
-                        { role: "assistant", content: [{ type: "text", text: "hello" }] },
-                    ],
-                    displayMessages: [
-                        { id: `user-${threadId}`, role: "user", parts: [{ type: "text", text: "hi", state: "done" }] },
-                        { id: `assistant-${threadId}`, role: "assistant", parts: [{ type: "text", text: "hello", state: "done" }] },
-                    ],
-                })
-            )._unsafeUnwrap();
-        }
-        const recordedCount = async (threadId: string): Promise<number> => {
-            const { rows } = await pool.query<{ count: string }>("SELECT COUNT(*)::text AS count FROM cortex_message_ids WHERE thread_id = $1", [threadId]);
-            return Number(presentAt(rows, 0).count);
-        };
-        for (const threadId of [...GENERATIONS, "unrelated"]) expect(await recordedCount(threadId)).toBe(2);
-
-        (await store.purgeThread("root"))._unsafeUnwrap();
-
-        for (const threadId of GENERATIONS) expect(await recordedCount(threadId)).toBe(0);
-        expect(await recordedCount("unrelated")).toBe(2);
-    });
-
-    it("takes only the named descendant's own subtree", async () => {
-        await seedGenerations();
-        await appendTurnsToEveryThread();
-
-        (await store.purgeThread("child"))._unsafeUnwrap();
-
-        expect(await threadRowCount("child")).toBe(0);
-        expect(await messageCount("child")).toBe(0);
-        expect(await threadRowCount("grandchild")).toBe(0);
-        expect(await messageCount("grandchild")).toBe(0);
-        // The walk descends and never climbs: the ancestor keeps its row, its
-        // transcript and its parent edge, and so does the thread beside it.
-        expect(await threadRowCount("root")).toBe(1);
-        expect(await messageCount("root")).toBe(2);
-        expect((await storedThread("root")).title).toBe("Root");
-        expect(await threadRowCount("unrelated")).toBe(1);
-        expect(await messageCount("unrelated")).toBe(2);
-    });
-
-    it("takes the kept tool outputs of a thread and its child, and leaves the kept text of a run", async () => {
-        await seedGenerations();
-        await keepText("to_root", "root");
-        await keepText("to_child", "child");
-        await keepText("to_run");
-
-        (await store.purgeThread("root"))._unsafeUnwrap();
-
-        expect(await keptCount("to_root")).toBe(0);
-        expect(await keptCount("to_child")).toBe(0);
-        expect(await keptCount("to_run")).toBe(1);
-    });
-
-    it("gives back the parent and both of its children", async () => {
-        (await store.createThread({ userId: "u-1", threadId: "parent", analysisId: ANALYSIS_A, title: "Parent" }))._unsafeUnwrap();
-        (
-            await store.createThread({ userId: "u-1", threadId: "left", analysisId: ANALYSIS_A, title: "Left", parentThreadId: "parent", parentSeq: 2 })
-        )._unsafeUnwrap();
-        (
-            await store.createThread({ userId: "u-1", threadId: "right", analysisId: ANALYSIS_A, title: "Right", parentThreadId: "parent", parentSeq: 4 })
-        )._unsafeUnwrap();
-
-        const erased = (await store.purgeThread("parent"))._unsafeUnwrap();
-
-        // The store promises no order, thus the assertion sorts before it compares.
-        expect([...erased].sort()).toEqual(["left", "parent", "right"]);
-    });
-
-    it("gives back one id for every generation it erased", async () => {
-        await seedGenerations();
-        await appendTurnsToEveryThread();
-
-        const erased = (await store.purgeThread("root"))._unsafeUnwrap();
-
-        // The value must reach the depth the rows go to. The unrelated thread
-        // keeps its row, thus its id must stay out of the array.
-        expect([...erased].sort()).toEqual([...GENERATIONS].sort());
-    });
-
-    it("leaves every generation whole when the subtree delete fails partway", async () => {
-        await seedGenerations();
-        for (const threadId of [...GENERATIONS, "unrelated"]) {
-            (
-                await createThreadHistory(pool).appendTurn(threadId, {
-                    modelMessages: [
-                        { role: "user", content: [{ type: "text", text: "hi" }] },
-                        { role: "assistant", content: [{ type: "text", text: "hello" }] },
-                    ],
-                    displayMessages: [
-                        { id: `user-${threadId}`, role: "user", parts: [{ type: "text", text: "hi", state: "done" }] },
-                        { id: `assistant-${threadId}`, role: "assistant", parts: [{ type: "text", text: "hello", state: "done" }] },
-                    ],
-                })
-            )._unsafeUnwrap();
-        }
-        for (const threadId of GENERATIONS) await keepText(`to_${threadId}`, threadId);
-
-        // The messages statement sweeps the whole subtree before the rows statement
-        // runs, so a failure on the second one is the widest partway state the shared
-        // transaction has to undo: three generations of transcript already deleted.
-        // A rollback that recovered only the named thread would leave the descendants
-        // stripped of their messages while their rows still stood.
-        await pool.query(`CREATE FUNCTION boom() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'simulated delete failure'; END; $$ LANGUAGE plpgsql`);
-        await pool.query("CREATE TRIGGER boom_trg BEFORE DELETE ON cortex_analysis_threads FOR EACH ROW EXECUTE FUNCTION boom()");
-
-        expect((await store.purgeThread("root"))._unsafeUnwrapErr()).toMatchObject({ op: "thread-store.purgeThread.thread" });
-
-        for (const threadId of GENERATIONS) {
-            expect(await threadRowCount(threadId)).toBe(1);
-            expect(await messageCount(threadId)).toBe(2);
-            expect(await keptCount(`to_${threadId}`)).toBe(1);
-            expect(await messageIdCount(threadId)).toBe(2);
-        }
     });
 });
 
@@ -1537,60 +961,6 @@ describe("listThreads gives the page state of each report", () => {
     });
 });
 
-describe("purgeThread gives the analysis each item that the subtree owns", () => {
-    /** The path, the origin, and the thread of each item of the analysis. */
-    async function sessionRows(): Promise<[string, string, string | null][]> {
-        const { rows } = await pool.query<{ path: string; origin: string; thread_id: string | null }>(
-            "SELECT path, origin, thread_id FROM cortex_items WHERE owner_id = $1 ORDER BY path",
-            [ANALYSIS_A],
-        );
-        return rows.map((row) => [row.path, row.origin, row.thread_id]);
-    }
-
-    async function seedSubtree(): Promise<void> {
-        (await upsertAnalysis(pool, ANALYSIS_A, null))._unsafeUnwrap();
-        (await store.createThread({ userId: "u-1", threadId: "c-1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
-        (
-            await store.createThread({ userId: "u-1", threadId: "r-1", analysisId: ANALYSIS_A, type: "report", parentThreadId: "c-1", parentSeq: 0 })
-        )._unsafeUnwrap();
-        (await store.createThread({ userId: "u-1", threadId: "c-2", analysisId: ANALYSIS_A }))._unsafeUnwrap();
-        for (const [threadId, path] of [
-            ["c-1", "conversation-sessions/c-1/scripts/a.js"],
-            ["c-1", "notes/summary.md"],
-            ["r-1", "report-sessions/r-1/derived/by_group.csv"],
-            ["c-2", "conversation-sessions/c-2/scripts/b.js"],
-        ] as const) {
-            await seedSessionItem(pool, ANALYSIS_A, path, threadId);
-        }
-        await seedStepItem(pool, ANALYSIS_A, "runs/r/s/output/x.csv");
-    }
-
-    it("keeps each item of an erased thread with the analysis as its origin, and keeps the others", async () => {
-        await seedSubtree();
-
-        (await store.purgeThread("c-1"))._unsafeUnwrap();
-
-        expect(await sessionRows()).toEqual([
-            ["conversation-sessions/c-1/scripts/a.js", "analysis", null],
-            ["conversation-sessions/c-2/scripts/b.js", "thread", "c-2"],
-            ["notes/summary.md", "analysis", null],
-            ["report-sessions/r-1/derived/by_group.csv", "analysis", null],
-            ["runs/r/s/output/x.csv", "step", null],
-        ]);
-    });
-
-    it("keeps each session row when the purge fails partway", async () => {
-        await seedSubtree();
-        const before = await sessionRows();
-        await pool.query(`CREATE FUNCTION boom() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'simulated delete failure'; END; $$ LANGUAGE plpgsql`);
-        await pool.query("CREATE TRIGGER boom_trg BEFORE DELETE ON cortex_analysis_threads FOR EACH ROW EXECUTE FUNCTION boom()");
-
-        expect((await store.purgeThread("c-1"))._unsafeUnwrapErr()).toMatchObject({ op: "thread-store.purgeThread.thread" });
-
-        expect(await sessionRows()).toEqual(before);
-    });
-});
-
 describe("resolveConversationThread gives one conversation for each person in an analysis", () => {
     async function conversationIdsOf(analysisId: string, userId: string): Promise<string[]> {
         const { rows } = await pool.query<{ thread_id: string }>(
@@ -1632,7 +1002,7 @@ describe("resolveConversationThread gives one conversation for each person in an
         (await store.createThread({ threadId: "c-u2", analysisId: ANALYSIS_A, userId: "u2" }))._unsafeUnwrap();
         (await store.createThread({ threadId: "r-u1", analysisId: ANALYSIS_A, userId: "u1", type: "report" }))._unsafeUnwrap();
         (await store.createThread({ threadId: "c-archived", analysisId: ANALYSIS_A, userId: "u1" }))._unsafeUnwrap();
-        (await store.archiveThread("c-archived"))._unsafeUnwrap();
+        await archiveThreadRow(pool, "c-archived");
         (await store.createThread({ threadId: "c-other-analysis", analysisId: ANALYSIS_B, userId: "u1" }))._unsafeUnwrap();
 
         const thread = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();

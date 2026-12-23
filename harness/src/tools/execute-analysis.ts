@@ -250,7 +250,7 @@ export type LaunchPlanRunRefusal =
     | { type: "agent_unavailable"; planId: string; steps: { stepId: string; agentId: string }[] }
     | { type: "packages_missing"; missing: string[]; collisions: string[]; unavailable?: string }
     | { type: "run_not_found"; runId: string }
-    /** The thread of a retry was archived before the start. A launch that is not a retry never gives it. */
+    /** The thread of a retry is archived. A launch that is not a retry never gives it. */
     | { type: "thread_not_found" }
     | { type: "not_authorized"; kind: "failed"; transient: boolean; reason: string }
     | { type: "not_authorized"; kind: "credential"; reason: string }
@@ -596,7 +596,7 @@ function isRunOfLaunch(run: CortexRunRow, launch: LaunchIdentity): boolean {
         run.planId === launch.planId &&
         run.userId === launch.userId &&
         run.retriedFromRunId === launch.retriedFromRunId &&
-        // A retry that named no thread starts with no thread when a person archived the thread of its source run.
+        // A retry that named no thread starts with no thread when the thread of its source run is archived.
         (run.threadId === launch.threadId || (launch.retriedFromRunId !== null && (run.threadId === null || launch.threadId === null)))
     );
 }
@@ -685,7 +685,7 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
         reusedStepRunById: args.reusedStepRunById,
         approval: args.approvedAtMs === undefined || threadId === null ? undefined : { threadId, atMs: args.approvedAtMs, approvedBy: userId },
     });
-    // A person can archive the thread of a retry during its authorization, and a retry never subscribes an archived thread.
+    // The thread of the source run can be archived, and a retry never subscribes an archived thread.
     const retryThread = identity.retriedFromRunId === null || threadId === null ? undefined : { threadId, userId };
     const committed = await deps.runLauncher.launchWith(deps.executeAnalysisWorkflow, { workflowId: runId }, (client) =>
         // Without the lock, a run that starts and ends between the read and the insert is in neither the read nor the index.

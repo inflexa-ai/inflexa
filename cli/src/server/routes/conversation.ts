@@ -281,7 +281,6 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
             analysisId,
             page: page.page,
             perPage: page.perPage,
-            includeArchived: c.req.query("includeArchived") === "true",
             type,
             parentThreadId,
         });
@@ -921,7 +920,6 @@ export function toThreadSummary(thread: Thread, activity: ThreadActivity): Threa
         parentSeq: thread.parentSeq ?? undefined,
         createdAt: thread.createdAt.toISOString(),
         updatedAt: thread.updatedAt.toISOString(),
-        archivedAt: thread.deletedAt?.toISOString(),
         ...activity,
     };
 }
