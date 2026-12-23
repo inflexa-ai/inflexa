@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -126,12 +126,31 @@ const publicKeys = keyFile.parse(load("keys.json"));
 
 const bytes = (hex: string): Uint8Array<ArrayBuffer> => new Uint8Array(Buffer.from(hex, "hex"));
 
-const keys = new Map<string, TrustedKey>();
-for (const { publicKeyHex } of dsse.keys) {
-    const key = (await trustedKey({ kty: "OKP", crv: "Ed25519", x: Buffer.from(publicKeyHex, "hex").toString("base64url") }))._unsafeUnwrap();
-    keys.set(key.id, key);
+async function dsseKeys(): Promise<Map<string, TrustedKey>> {
+    const made = dsse.keys.map(async ({ publicKeyHex }) =>
+        (await trustedKey({ kty: "OKP", crv: "Ed25519", x: Buffer.from(publicKeyHex, "hex").toString("base64url") }))._unsafeUnwrap(),
+    );
+    return new Map((await Promise.all(made)).map((key) => [key.id, key]));
 }
-const trusted = (ids: string[]): TrustedKey[] => [...keys.values()].filter((key) => ids.includes(key.id));
+
+/** Runs `make` in a runtime with another `crypto`. */
+async function withCrypto<T>(other: object, make: () => Promise<T>): Promise<T> {
+    const { crypto } = globalThis;
+    Object.defineProperty(globalThis, "crypto", { value: other, configurable: true, writable: true });
+    try {
+        return await make();
+    } finally {
+        Object.defineProperty(globalThis, "crypto", { value: crypto, configurable: true, writable: true });
+    }
+}
+
+const keys = await dsseKeys();
+const noEd25519 = { subtle: { importKey: async () => Promise.reject(new DOMException("no Ed25519", "NotSupportedError")) } };
+const runtimes = [
+    { runtime: "WebCrypto", known: keys },
+    { runtime: "WebCrypto with no Ed25519", known: await withCrypto(noEd25519, dsseKeys) },
+    { runtime: "a page with no WebCrypto", known: await withCrypto({}, dsseKeys) },
+];
 
 /** Reads a full log from index 0. */
 function readLog(records: string[]): string {
@@ -144,6 +163,16 @@ function readLog(records: string[]): string {
     }
     return "ok";
 }
+
+test("a runtime that throws for a signature of another length", async () => {
+    const spy = spyOn(crypto.subtle, "verify").mockRejectedValue(new DOMException("the length", "DataError"));
+    try {
+        const [key] = keys.values();
+        for (const length of [0, 63, 65]) expect(await key.verify(new Uint8Array(1), new Uint8Array(length))).toBe(false);
+    } finally {
+        spy.mockRestore();
+    }
+});
 
 describe("dsse.json", () => {
     test.each(dsse.keys)("the seed gives the public key: $name", (v) => {
@@ -158,16 +187,27 @@ describe("dsse.json", () => {
         expect(pae(v.payloadType, bytes(v.payloadHex))).toEqual(bytes(v.paeHex));
     });
 
-    test.each(dsse.accept)("accepts: $name", async (v) => {
-        const opened = (await openEnvelope(utf8(v.envelope), trusted(v.trustedKeys)))._unsafeUnwrap();
-        expect(opened.payload).toEqual(bytes(v.payloadHex));
-        expect(pae("application/vnd.in-toto+json", bytes(v.payloadHex))).toEqual(bytes(v.paeHex));
-        expect(new Set(opened.signedBy.map((key) => key.id))).toEqual(new Set(v.signedBy));
+    describe.each(runtimes)("$runtime", ({ known }) => {
+        const trusted = (ids: string[]): TrustedKey[] => [...known.values()].filter((key) => ids.includes(key.id));
+
+        test.each(dsse.accept)("accepts: $name", async (v) => {
+            const opened = (await openEnvelope(utf8(v.envelope), trusted(v.trustedKeys)))._unsafeUnwrap();
+            expect(opened.payload).toEqual(bytes(v.payloadHex));
+            expect(pae("application/vnd.in-toto+json", bytes(v.payloadHex))).toEqual(bytes(v.paeHex));
+            expect(new Set(opened.signedBy.map((key) => key.id))).toEqual(new Set(v.signedBy));
+        });
+
+        test.each(dsse.refuse)("refuses: $name", async (v) => {
+            const opened = await openEnvelope("envelope" in v ? utf8(v.envelope) : bytes(v.envelopeHex), trusted(v.trustedKeys));
+            expect<string>(opened._unsafeUnwrapErr().type).toBe(v.reason);
+        });
     });
 
-    test.each(dsse.refuse)("refuses: $name", async (v) => {
-        const opened = await openEnvelope("envelope" in v ? utf8(v.envelope) : bytes(v.envelopeHex), trusted(v.trustedKeys));
-        expect<string>(opened._unsafeUnwrapErr().type).toBe(v.reason);
+    test("another failure of WebCrypto is not a runtime with no Ed25519", async () => {
+        const broken = { subtle: { importKey: async () => Promise.reject(new DOMException("broken", "OperationError")) } };
+        const { x } = publicKeySchema.parse(publicKeys.accept[0].publicKey);
+        const made = await withCrypto(broken, async () => await trustedKey({ kty: "OKP", crv: "Ed25519", x }));
+        expect(made._unsafeUnwrapErr()).toMatchObject({ type: "crypto_failed", op: "importPublicKeyJwk" });
     });
 });
 

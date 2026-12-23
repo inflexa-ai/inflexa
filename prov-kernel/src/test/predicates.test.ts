@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
 import { okAsync } from "neverthrow";
+import { z } from "zod";
 
 import { canonicalText } from "../canonical.js";
-import { MAX_ENTRY_PAYLOAD, openEnvelope, signEnvelope } from "../dsse.js";
+import { MAX_ENTRY_PAYLOAD, openEnvelope, parseEnvelope, signEnvelope } from "../dsse.js";
 import { openStatement, type ProvStatement, readStatement, signStatement } from "../predicates.js";
 import type { ProvSigner } from "../signing.js";
 import { ANALYSIS_ID, entry, gap, makeAuthor, noSigner, ORIGIN, payloadOf, readEnvelope, utf8 } from "./log_entries.js";
@@ -139,6 +140,27 @@ describe("the limits", () => {
         expect(await refusalOf(entry({ delta: { a: "x".repeat(MAX_ENTRY_PAYLOAD - base + 1) } }))).toEqual({ type: "size" });
         const envelope = { ...readEnvelope(largest), payload: Buffer.alloc(MAX_ENTRY_PAYLOAD + 1, " ").toString("base64") };
         expect((await openEnvelope(utf8(canonicalText(envelope) ?? ""), [key]))._unsafeUnwrapErr()).toEqual({ type: "size" });
+    });
+
+    // Each error of zod is an object with a text. A million of them is a gigabyte from a small file.
+    test("a list with very many wrong items does not make an error for each one", async () => {
+        const wrong = JSON.stringify(Array(1000).fill(0));
+        const text = payloadOf(await signed(gap({ scope: "run:1", orders: [0] })));
+        const lists = {
+            eventIds: utf8(text.replace(/"eventIds":\[.*?\]/, `"eventIds":${wrong}`)),
+            orders: utf8(text.replace(/"orders":\[.*?\]/, `"orders":${wrong.replaceAll("0", '""')}`)),
+            signatures: utf8(`{"payload":"","payloadType":"application/vnd.in-toto+json","signatures":${wrong}}`),
+        };
+        let errors = 0;
+        z.config({ customError: () => void errors++ });
+        try {
+            expect(readStatement(lists.eventIds)._unsafeUnwrapErr()).toEqual({ type: "predicate", field: "eventIds.0" });
+            expect(readStatement(lists.orders)._unsafeUnwrapErr()).toEqual({ type: "predicate", field: "orders.0" });
+            expect(parseEnvelope(lists.signatures)._unsafeUnwrapErr()).toEqual({ type: "envelope" });
+        } finally {
+            z.config({ customError: undefined });
+        }
+        expect(errors).toBeLessThan(10);
     });
 });
 

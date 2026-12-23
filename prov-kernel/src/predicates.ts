@@ -21,8 +21,8 @@ const text = z
     .min(1)
     .refine((value) => !/\p{Cc}/u.test(value) && utf8.encode(value).length <= 256);
 const word = z.string().regex(/^[a-z](?:[a-z-]{0,62}[a-z])?$/);
-const count = z.int().min(0);
-const hash = z.string().regex(/^[0-9a-f]{64}$/);
+export const count = z.int().min(0);
+export const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const analysisId = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 /** Printable ASCII with no space and no plus. Each such text can be the first line of a checkpoint. */
 export const originSchema = z.string().regex(/^[!-*,-~]{1,255}$/);
@@ -43,11 +43,15 @@ const part = z
         return index <= total && total > 1;
     });
 
-const listOf = <T extends z.ZodType>(item: T): z.ZodArray<T> =>
+/** The list has no maximum, and `z.array` makes an error for each wrong item. Thus this schema stops at the first one. */
+const listOf = <T extends z.ZodType>(item: T): z.ZodType<z.infer<T>[]> =>
     z
-        .array(item)
-        .min(1)
-        .refine((values) => new Set(values).size === values.length);
+        .custom<z.infer<T>[]>((value) => Array.isArray(value) && value.length > 0)
+        .superRefine((values, context) => {
+            const wrong = values.findIndex((value) => !item.safeParse(value).success);
+            if (wrong !== -1) context.addIssue({ code: "custom", path: [wrong] });
+            else if (new Set(values).size !== values.length) context.addIssue({ code: "custom" });
+        });
 
 const event = { origin: originSchema, analysisId, eventId: text };
 const operator = { origin: originSchema };
@@ -130,12 +134,18 @@ function fieldOf({ issues: [issue] }: z.ZodError): string {
 
 const isKind = (value: string): value is LeafKind => Object.hasOwn(predicates, value);
 
-/** Reads the payload of an entry. */
-export function readStatement(payload: Uint8Array): Result<ReadStatement, StatementError> {
+function parseStatement(payload: Uint8Array): Result<{ predicateType: string; predicate: JsonObject }, StatementError> {
     const value = parseCanonical(decodeText(payload) ?? "");
     const statement = statementSchema.safeParse(value);
-    if (!statement.success || !isWhole(statement.data, value)) return err({ type: "statement" });
-    const { predicateType, predicate } = statement.data;
+    return statement.success && isWhole(statement.data, value) ? ok(statement.data) : err({ type: "statement" });
+}
+
+/** Reads the payload of an entry. */
+export function readStatement(payload: Uint8Array): Result<ReadStatement, StatementError> {
+    return parseStatement(payload).andThen(({ predicateType, predicate }) => readPredicate(predicateType, predicate));
+}
+
+function readPredicate(predicateType: string, predicate: JsonObject): Result<ReadStatement, StatementError> {
     const kind = predicateType.slice(TYPE_PREFIX.length, -TYPE_SUFFIX.length);
     if (predicateType !== `${TYPE_PREFIX}${kind}${TYPE_SUFFIX}` || !isKind(kind)) return err({ type: "kind" });
     if (kind === "operator" && !operatorTypes.has(predicate.type)) {
@@ -149,6 +159,23 @@ export function readStatement(payload: Uint8Array): Result<ReadStatement, Statem
     // SAFETY: the schema of `kind` gave the predicate, and the compiler does not connect the two.
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a union of kinds loses the relation (see SAFETY)
     return ok({ kind, typeKnown: true, predicate: parsed.data } as ReadStatement);
+}
+
+const headClaim = z
+    .strictObject({ origin: originSchema, treeSize: count, rootHash: hash, subjectKey: hash, subjectSeq: count, leafIndex: count, leafHash: hash })
+    .refine(({ treeSize, subjectSeq, leafIndex }) => subjectSeq <= leafIndex && leafIndex < treeSize, { path: ["leafIndex"] });
+
+/** The statement of the operator of a log that one leaf is the last one of its subject. The rules are in `vectors/README.md`, "The head claim". */
+type HeadClaim = z.infer<typeof headClaim>;
+
+/** Reads the payload of a head claim. */
+export function readHeadClaim(payload: Uint8Array): Result<HeadClaim, StatementError> {
+    return parseStatement(payload).andThen(({ predicateType, predicate }): Result<HeadClaim, StatementError> => {
+        if (predicateType !== `${TYPE_PREFIX}head${TYPE_SUFFIX}`) return err({ type: "kind" });
+        const parsed = headClaim.safeParse(predicate);
+        if (!parsed.success) return err({ type: "predicate", field: fieldOf(parsed.error) });
+        return isWhole(parsed.data, predicate) ? ok(parsed.data) : err({ type: "predicate", field: "__proto__" });
+    });
 }
 
 /** `json`: the predicate has no JSON text, a parse changes the text, it is too deep, or it has a string that is not well-formed Unicode. */

@@ -10,8 +10,8 @@ const vectorFiles = (directory: string): string[] =>
         .filter((name) => name.endsWith(".json"))
         .sort();
 
-// The deltas of this file come from the events of the kernel, thus a program with no code of the kernel cannot make it.
-const FROM_THE_KERNEL = "fold.json";
+// This file has no source in the repository. A change of its rows is a change by hand.
+const NO_SOURCE = "fold.json";
 
 test("the program makes each other committed vector file, with no code of the kernel", () => {
     const copy = mkdtempSync(join(tmpdir(), "prov-vectors-"));
@@ -22,7 +22,7 @@ test("the program makes each other committed vector file, with no code of the ke
         expect(run.stderr.toString()).toBe("");
         expect(run.exitCode).toBe(0);
         const committed = join(root, "vectors");
-        const made = vectorFiles(committed).filter((name) => name !== FROM_THE_KERNEL);
+        const made = vectorFiles(committed).filter((name) => name !== NO_SOURCE);
         expect(vectorFiles(copy)).toEqual(made);
         // `Buffer.equals` and not `toEqual`: a difference prints a name, not a file of one megabyte.
         for (const name of made) expect([name, readFileSync(join(copy, name)).equals(readFileSync(join(committed, name)))]).toEqual([name, true]);

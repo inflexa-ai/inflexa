@@ -1,6 +1,6 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { errAsync, type ResultAsync } from "neverthrow";
+import { err, errAsync, ok, okAsync, type Result, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { decodeBase64, encodeBase64Url } from "./base64.js";
@@ -47,19 +47,43 @@ export function keyIdOf({ crv, kty, x }: Ed25519PublicJwk): string {
 
 declare const checked: unique symbol;
 
+type Verify = (message: Uint8Array<ArrayBuffer>, signature: Uint8Array<ArrayBuffer>) => boolean | Promise<boolean>;
+
 /** A key that can open an envelope. Only {@link trustedKey} makes it, thus no key skips the check. */
 export type TrustedKey = {
     id: string;
-    key: CryptoKey;
+    verify: Verify;
     readonly [checked]: true;
 };
 
 export type PublicKeyError = { type: "public-key" };
 
+const SIGNATURE_SIZE = 64;
+
+function verifierOf(publicKey: Ed25519PublicJwk): ResultAsync<Verify, ProvSigningError> {
+    const bytes = publicKeyBytes(publicKey);
+    // RFC 8032, and not the ZIP 215 rules that the library has by default: they accept an encoding that WebCrypto refuses.
+    const fallback: Verify = (message, signature) => ed25519.verify(signature, message, bytes, { zip215: false });
+    // A page that is not a secure context has no `subtle`.
+    if (!("subtle" in crypto)) return okAsync(fallback);
+    return importPublicKeyJwk(publicKey)
+        .map(
+            (key): Verify =>
+                async (message, signature) =>
+                    crypto.subtle.verify("Ed25519", key, signature, message),
+        )
+        .orElse((error): Result<Verify, ProvSigningError> =>
+            "cause" in error && error.cause instanceof DOMException && error.cause.name === "NotSupportedError" ? ok(fallback) : err(error),
+        );
+}
+
 export function trustedKey(jwk: ProvPublicKeyJwk): ResultAsync<TrustedKey, PublicKeyError | ProvSigningError> {
     const parsed = publicKeySchema.safeParse(jwk);
     if (!parsed.success) return errAsync({ type: "public-key" });
-    // SAFETY: the schema accepted the key above, and `checked` has no value at runtime.
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the mark exists only in the type
-    return importPublicKeyJwk(parsed.data).map((key) => ({ id: keyIdOf(parsed.data), key }) as TrustedKey);
+    return verifierOf(parsed.data).map((run) => {
+        const verify: Verify = (message, signature) => signature.length === SIGNATURE_SIZE && run(message, signature);
+        // SAFETY: the schema accepted the key above, and `checked` has no value at runtime.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the mark exists only in the type
+        return { id: keyIdOf(parsed.data), verify } as TrustedKey;
+    });
 }

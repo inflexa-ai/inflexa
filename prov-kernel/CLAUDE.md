@@ -27,6 +27,11 @@ Inflexa PROV dialect, and nothing else:
   the predicates (`src/predicates.ts`), the public keys (`src/public_key.ts`),
   and the trust file (`src/trust_file.ts`).
   `@inflexa-ai/tlog` owns the tree hashes, the note, and the checkpoint
+- the verifier of a proof bundle (`src/bundle.ts`), which reads each chain folder
+  with `src/chain_folder.ts` and gives the reasons of `src/verdict.ts`. The front
+  door does not export it yet. The verifier is a sequence: a step takes the values
+  of the steps before it. A new relation needs a rule in `vectors/README.md`, a
+  code, and a case in `scripts/vectors/bundle.mjs`, in the same commit
 - the fold of the log (`src/fold.ts`): the document of an analysis from its
   entries, and the division of a large delta. Its bytes are frozen under the
   name `inflexa.ai/prov/fold/v1`. A change of the bytes is a new version in a
@@ -46,8 +51,9 @@ QName derivations, and tsprov interop. The package has no dependency on
 If you change a derivation, an identifier scheme, the chain rule, or the
 attestation shape, change `SPEC.md` in the same commit, and expect the golden
 fixture test to fail until you regenerate the fixture on purpose.
-[`vectors/README.md`](vectors/README.md) is the contract of the log formats. If
-you change a rule of a log format, change it there in the same commit.
+The vectors are the contract of the log formats: a vector decides a rule, and
+[`vectors/README.md`](vectors/README.md) explains it. If you change a rule of a
+log format, change the vector and the text in the same commit.
 
 ### Public interface
 
@@ -144,10 +150,10 @@ fixture and record the change in `SPEC.md`.
   implementation.
 - **Log formats**: [`vectors/README.md`](vectors/README.md) — the rules of the leaf
   record, the DSSE profile, the predicates, the fold, the keys, the trust file, the
-  head claim, and the bundle, and the vectors that the Go implementation shares. A
-  published vector does not change. `scripts/vectors/` makes each vector file except
-  `fold.json`. It must not import the kernel, thus a defect of the kernel cannot come
-  into these vectors.
+  head claim, the bundle, and the relations of a bundle, and the vectors that the Go
+  implementation shares. A published vector does not change. `scripts/vectors/` makes
+  each vector file except `fold.json`. It must not import the kernel, thus a defect of
+  the kernel cannot come into these vectors.
 - **Specs**: [`openspec/specs/`](openspec/specs/) — the feature
   specifications, and the source of truth for the design decisions.
 - **Package README**: [`README.md`](README.md) — the surface a consumer faces.
