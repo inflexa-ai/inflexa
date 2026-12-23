@@ -773,8 +773,14 @@ export type {
     DataProfileVariationPlace,
 } from "./contracts/data-profile.js";
 // The grouped reads that summarize a page of analyses: one statement for the whole list.
-export { queryLatestRunsByAnalyses, queryRunProgressByRuns, queryRunsEndedSince, queryRunsInFlightByAnalyses } from "./state/analyses-metrics.js";
-export type { EndedRunSummary, LatestRunSummary, RunProgressSummary, RunsInFlightInput } from "./state/analyses-metrics.js";
+export {
+    queryDatasetTotalsByAnalyses,
+    queryLatestRunsByAnalyses,
+    queryRunProgressByRuns,
+    queryRunsEndedSince,
+    queryRunsInFlightByAnalyses,
+} from "./state/analyses-metrics.js";
+export type { DatasetTotals, EndedRunSummary, LatestRunSummary, RunProgressSummary, RunsInFlightInput } from "./state/analyses-metrics.js";
 
 export { queryAnalysisTimeline, TIMELINE_KINDS } from "./state/timeline.js";
 export type { InvalidCursor } from "./lib/cursor.js";
@@ -797,6 +803,8 @@ export type {
     ArtifactPageSort,
     RunArtifactCount,
 } from "./state/items.js";
+// The own notes of the files of a list of paths, for a host that lists the files from another store.
+export { queryFileNotes } from "./state/file-notes.js";
 
 // The validated synthesis record of a run as the flat `data-run-synthesis` part of the run stream, or null.
 export { readRunSynthesis } from "./execution/run-synthesis.js";
@@ -819,7 +827,29 @@ export type { AnalysisPurge, AnalysisPurgeDeps, AnalysisPurgeOutcome } from "./s
 export type { ResolveWorkspaceRoot } from "./workspace/paths.js";
 // The read view of a session: the port of the embedder, its shape, and the checks of the harness.
 export { EMPTY_PROJECT_VIEW, MAX_ASKED_ANALYSES, MAX_LISTED_SIBLINGS } from "./workspace/project-view.js";
-export type { OutputFolder, ProjectIndexRoot, ProjectSibling, ProjectView, ProjectViewAsk, ResolveProjectView } from "./workspace/project-view.js";
+export type {
+    OutputFolder,
+    ProjectIndexRoot,
+    ProjectScope,
+    ProjectSibling,
+    ProjectView,
+    ProjectViewAsk,
+    ReaderSession,
+    ReadScope,
+    ResolveProjectView,
+} from "./workspace/project-view.js";
+// The search over the files that a session or a person can read, for a route of a host. It calls no model.
+export { searchReadableFiles } from "./workspace/file-search.js";
+export type {
+    FileSearchFailure,
+    ReadableFileHit,
+    ReadableFilePage,
+    ReadableFileQuery,
+    ReadableFileSearchDeps,
+    TooManyAnalyses,
+} from "./workspace/file-search.js";
+export { FILE_HIT_TYPES } from "./state/file-search.js";
+export type { FileHit, FileHitMatch, FileHitType } from "./state/file-search.js";
 export { createSandboxClient } from "./sandbox/create-sandbox.js";
 export type { CreateSandboxClientConfig, SandboxBackendConfig } from "./sandbox/create-sandbox.js";
 export type { ExecutorUser, SandboxExecutor } from "./sandbox/workload-identity.js";

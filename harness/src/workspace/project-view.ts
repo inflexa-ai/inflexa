@@ -54,10 +54,18 @@ export type ProjectViewAsk = { readonly analysisIds: readonly string[] };
  * an empty view. A host that refuses its credential rejects with `CredentialRefused`: work that starts while a pause holds
  * the credential of its run suspended then waits for the resume.
  */
-export type ResolveProjectView = (session: ViewSession, ask?: ProjectViewAsk) => Promise<ProjectView>;
+export type ResolveProjectView = (session: ReaderSession, ask?: ProjectViewAsk) => Promise<ProjectView>;
 
-/** What the port reads of a session: the person, the scope, and the credential. */
+/** What a port reads of a session: the person, the scope, and the credential. */
 export type ViewSession = Pick<AgentSession, "identity" | "scope" | "auth">;
+
+/** What a person reads with no analysis open: the project. Its view has no own analysis, thus its `output` is `null`. */
+export type ProjectScope = { readonly kind: "project"; readonly projectId: string };
+
+export type ReadScope = Scope | ProjectScope;
+
+/** A {@link ViewSession} that can also have the scope of a project. Only the view and the decision of a path take one. */
+export type ReaderSession = Omit<ViewSession, "scope"> & { readonly scope: ReadScope };
 
 export const MAX_LISTED_SIBLINGS = 50;
 export const MAX_ASKED_ANALYSES = 50;
@@ -101,7 +109,7 @@ const ProjectViewSchema = z.object({
     siblings: z.array(ProjectSiblingSchema),
 });
 
-export function checkProjectView(rawView: unknown, scope: Scope, ask: ProjectViewAsk | undefined, logger: Logger): Result<ProjectView, ProjectViewFailure> {
+export function checkProjectView(rawView: unknown, scope: ReadScope, ask: ProjectViewAsk | undefined, logger: Logger): Result<ProjectView, ProjectViewFailure> {
     const parsed = ProjectViewSchema.safeParse(rawView);
     if (!parsed.success) {
         return err({ kind: "invalid", reason: `the view has the wrong form: ${z.prettifyError(parsed.error)}` });
@@ -144,24 +152,25 @@ export function checkProjectView(rawView: unknown, scope: Scope, ask: ProjectVie
     const project = { indexRoots };
     if (scope.kind === "index_root") return ok({ project, output: null, siblings: [] });
 
+    const ownId = scope.kind === "analysis" ? scope.analysisId : undefined;
     const siblings: ProjectSibling[] = [];
     const seenSiblings = new Set<string>();
     for (const sibling of view.siblings) {
         const id = sibling.analysisId;
-        if (id === scope.analysisId || id === RESERVED_RESOURCE_ID || seenSiblings.has(id)) {
-            log.warn("a sibling of the view is dropped", { siblingId: id, analysisId: scope.analysisId });
+        if (id === ownId || id === RESERVED_RESOURCE_ID || seenSiblings.has(id)) {
+            log.warn("a sibling of the view is dropped", { siblingId: id, analysisId: ownId, projectId: scope.projectId });
             continue;
         }
         seenSiblings.add(id);
         siblings.push(sibling);
     }
-    return ok({ project, output: view.output, siblings });
+    return ok({ project, output: ownId === undefined ? null : view.output, siblings });
 }
 
 /** Resolve the view of a session through the port, and check it. A rejection of the port is a failure value. */
 export function resolveProjectViewOf(
     resolve: ResolveProjectView,
-    session: ViewSession,
+    session: ReaderSession,
     ask: ProjectViewAsk | undefined,
     logger: Logger,
 ): ResultAsync<ProjectView, ProjectViewFailure> {

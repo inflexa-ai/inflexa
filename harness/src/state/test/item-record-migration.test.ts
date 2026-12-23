@@ -237,7 +237,7 @@ describe("the migration that keeps one item for each file", () => {
 
         const found = (
             await searchFiles(pool, {
-                reach: { kind: "analysis", projectId: "p1", analysisId: "a1", indexRootIds: ["d1"], outputs: [] },
+                reach: { analysisIds: ["a1"], indexRootIds: ["d1"], outputs: [] },
                 vector: [1, 0, 0],
                 text: "padj",
                 limit: 10,

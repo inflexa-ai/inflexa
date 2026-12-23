@@ -26,7 +26,7 @@ import {
     type ItemOf,
     type ListedItem,
 } from "../../../state/items.js";
-import type { OutputFolder, ProjectView, ProjectViewAsk, ViewSession } from "../../../workspace/project-view.js";
+import type { OutputFolder, ProjectView, ProjectViewAsk, ReaderSession } from "../../../workspace/project-view.js";
 import { createReadAccess } from "../../../workspace/read-access.js";
 import type { ToolContext } from "../../define-tool.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
@@ -64,7 +64,7 @@ type ViewOf = {
  * session. An analysis that left the project is never named.
  */
 function portOf(viewOf: ViewOf, asks: ProjectViewAsk[] = []) {
-    return (session: ViewSession, ask?: ProjectViewAsk): Promise<ProjectView> => {
+    return (session: ReaderSession, ask?: ProjectViewAsk): Promise<ProjectView> => {
         if (ask !== undefined) asks.push(ask);
         const scope = session.scope;
         if (scope.kind === "index_root") {
@@ -75,8 +75,9 @@ function portOf(viewOf: ViewOf, asks: ProjectViewAsk[] = []) {
             });
         }
         const analyses = PROJECTS[scope.projectId] ?? {};
+        const ownId = scope.kind === "analysis" ? scope.analysisId : undefined;
         const outputOf = (analysisId: string): OutputFolder | null => viewOf.outputs?.[analysisId] ?? null;
-        const named = [...(viewOf.listed ?? []), ...(ask?.analysisIds ?? [])].filter((id) => id !== scope.analysisId && analyses[id] !== undefined);
+        const named = [...(viewOf.listed ?? []), ...(ask?.analysisIds ?? [])].filter((id) => id !== ownId && analyses[id] !== undefined);
         return Promise.resolve({
             project: {
                 indexRoots: (viewOf.indexRoots ?? []).map((indexRootId) => ({
@@ -85,7 +86,7 @@ function portOf(viewOf: ViewOf, asks: ProjectViewAsk[] = []) {
                     root: { hostPath: `/index-roots/${indexRootId}` },
                 })),
             },
-            output: outputOf(scope.analysisId),
+            output: ownId === undefined ? null : outputOf(ownId),
             siblings: [...new Set(named)].map((analysisId) => ({ analysisId, name: analyses[analysisId] ?? analysisId, output: outputOf(analysisId) })),
         });
     };
@@ -211,7 +212,7 @@ describe("workspace_search over the view of the session", () => {
         expect(await search({}, { query: "de" })).toEqual([]);
     });
 
-    it("drops a hit of an analysis that the port does not name after the ask, for example an analysis that left the project", async () => {
+    it("gives no hit of an analysis that the port does not name after the ask, for example an analysis that left the project", async () => {
         // The record of E still names P: no host opened E since the embedder moved it to Q.
         await output("E", "P", DE);
         await output("B", "P", DE);
@@ -428,5 +429,113 @@ describe("workspace_search past the bound of the files that one search reads", (
 
         expect(hits).toHaveLength(3);
         expect(logger.records).toEqual([]);
+    });
+});
+
+describe("the hits of an agent over a project with each kind of file", () => {
+    const TABLE = { columns: ["gene", "padj"] };
+    const VIEW: ViewOf = {
+        listed: ["B"],
+        indexRoots: ["src1"],
+        outputs: { A: { indexRootId: "src1", folder: "out/A" }, B: { indexRootId: "src1", folder: "out/B" }, C: { indexRootId: "src1", folder: "out/C" } },
+    };
+
+    async function storedOutput(analysisId: string, file: OutputFile): Promise<void> {
+        const place = { analysisId, indexRootId: "src1", folder: `out/${analysisId}` };
+        await output(analysisId, "P", DE, { ...TABLE, ...file });
+        (await recordStoredFiles(pool, place, [{ path: DE, sizeBytes: 10, version: "v1" }]))._unsafeUnwrap();
+        await driveFiles("src1", [{ path: `${place.folder}/${DE}` }]);
+        (await copyOutputColumns(pool, "src1", [place]))._unsafeUnwrap();
+    }
+
+    beforeEach(async () => {
+        await storedOutput("A", { embedding: [0.9, 0.1, 0] });
+        // The list of the view names B, only an ask names C, and no view names E, which left the project.
+        await storedOutput("B", { embedding: [0.8, 0.2, 0] });
+        await storedOutput("C", { embedding: [0.7, 0.3, 0] });
+        await storedOutput("E", { embedding: [1, 0, 0] });
+        await output("A", "P", "runs/r1/de/figures/volcano.png", { embedding: [0.6, 0.4, 0] });
+        await output("A", "P", ".sandbox/padj.json", { note: null });
+        await output("D", "Q", "runs/r1/de/output/padj.csv");
+        await driveFiles("src1", [{ path: "meta/padj_limits.csv" }, { path: "raw/s1.fastq" }]);
+        await driveFiles("src2", [{ path: "padj_elsewhere.csv" }]);
+        const reads = { target: "group", key: "group/raw", name: "Raw reads", pattern: "raw/{sample}.fastq", files: 4, header: null } as const;
+        await driveNotes("src1", [{ note: { ...reads, note: { description: "One file for each sample", kind: "reads" } }, embedding: [0.5, 0.5, 0] }]);
+    });
+
+    const lineOf = (hit: WorkspaceSearchHit): string =>
+        [hit.path ?? hit.pattern, hit.type, hit.match, ...(hit.fromAnalysis === undefined ? [] : [`from ${hit.fromAnalysis.analysisId}`])].join(" | ");
+
+    const cases: [name: string, input: { query: string; type?: FileHitType; limit?: number }, lines: string[]][] = [
+        [
+            "a column name",
+            { query: "padj", limit: 20 },
+            [
+                "/A/runs/r1/de/output/de.csv | output | column",
+                "/B/runs/r1/de/output/de.csv | output | column | from B",
+                "/C/runs/r1/de/output/de.csv | output | column | from C",
+                "/project/src1/out/E/runs/r1/de/output/de.csv | project-file | column",
+                "/project/src1/meta/padj_limits.csv | project-file | path",
+                "/A/runs/r1/de/figures/volcano.png | output | semantic",
+                "group/raw | project-file-group | semantic",
+            ],
+        ],
+        [
+            "a column name with a small limit",
+            { query: "padj", limit: 3 },
+            [
+                "/A/runs/r1/de/output/de.csv | output | column",
+                "/B/runs/r1/de/output/de.csv | output | column | from B",
+                "/C/runs/r1/de/output/de.csv | output | column | from C",
+            ],
+        ],
+        [
+            "a part of a path",
+            { query: "runs/r1", limit: 20 },
+            [
+                "/A/runs/r1/de/output/de.csv | output | path",
+                "/B/runs/r1/de/output/de.csv | output | path | from B",
+                "/C/runs/r1/de/output/de.csv | output | path | from C",
+                "/A/runs/r1/de/figures/volcano.png | output | path",
+                "/project/src1/out/E/runs/r1/de/output/de.csv | project-file | path",
+                "group/raw | project-file-group | semantic",
+            ],
+        ],
+        [
+            "a part of a path with a small limit",
+            { query: "de.csv", limit: 2 },
+            ["/A/runs/r1/de/output/de.csv | output | path", "/B/runs/r1/de/output/de.csv | output | path | from B"],
+        ],
+        [
+            "the meaning only",
+            { query: "treated samples", limit: 20 },
+            [
+                "/A/runs/r1/de/output/de.csv | output | semantic",
+                "/B/runs/r1/de/output/de.csv | output | semantic | from B",
+                "/C/runs/r1/de/output/de.csv | output | semantic | from C",
+                "/A/runs/r1/de/figures/volcano.png | output | semantic",
+                "group/raw | project-file-group | semantic",
+            ],
+        ],
+        [
+            "the outputs only",
+            { query: "padj", type: "output", limit: 20 },
+            [
+                "/A/runs/r1/de/output/de.csv | output | column",
+                "/B/runs/r1/de/output/de.csv | output | column | from B",
+                "/C/runs/r1/de/output/de.csv | output | column | from C",
+                "/A/runs/r1/de/figures/volcano.png | output | semantic",
+            ],
+        ],
+        // The copies of A, of the listed B, and of the asked C are hidden. Nobody can read E, thus its copy is a drive file.
+        [
+            "the project files only",
+            { query: "padj", type: "project-file", limit: 20 },
+            ["/project/src1/out/E/runs/r1/de/output/de.csv | project-file | column", "/project/src1/meta/padj_limits.csv | project-file | path"],
+        ],
+    ];
+
+    it.each(cases)("The hits of the agent: %s", async (_name, input, lines) => {
+        expect((await search(VIEW, input)).map(lineOf)).toEqual(lines);
     });
 });

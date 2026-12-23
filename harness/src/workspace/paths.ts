@@ -28,6 +28,8 @@
 
 import { posix as posixPath, relative as relativePath, resolve as resolvePath, sep } from "node:path";
 
+import { HARNESS_PRIVATE_DIR } from "../lib/private-dir.js";
+
 /**
  * The workspace-root resolution seam (see the workspace-root-resolution spec).
  *
@@ -391,11 +393,7 @@ export function assertSafeId(value: string, label: string): void {
     }
 }
 
-/**
- * The directory of the harness under each workspace root: the exec records of the sandbox leases. No workspace tool
- * lists or reads it, and no artifact walk reaches it.
- */
-export const HARNESS_PRIVATE_DIR = ".sandbox";
+export { HARNESS_PRIVATE_DIR } from "../lib/private-dir.js";
 
 /** Whether a path below a root is in the records of the harness. A disk can ignore the case of a name, thus the case does not count. */
 export function isPrivate(relative: string): boolean {

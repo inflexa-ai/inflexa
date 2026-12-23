@@ -78,6 +78,15 @@ describe("checkProjectView", () => {
         expect(checkProjectView(EMPTY_PROJECT_VIEW, SCOPE_A, { analysisIds: ids(51) }, createCapturingLogger())._unsafeUnwrapErr().kind).toBe("invalid");
     });
 
+    it("The view of a project: names its index roots and each analysis, and no analysis is the own one", () => {
+        const view: ProjectView = { project: { indexRoots: [indexRoot("ir1")] }, output: null, siblings: [sibling("A"), sibling("B")] };
+        const scope = { kind: "project", projectId: "P" } as const;
+
+        expect(checkProjectView(view, scope, undefined, createCapturingLogger())._unsafeUnwrap()).toEqual(view);
+        const withOutput = { ...view, output: { indexRootId: "ir1", folder: "" } };
+        expect(checkProjectView(withOutput, scope, undefined, createCapturingLogger())._unsafeUnwrap().output).toBeNull();
+    });
+
     it("narrows the view of an index root scope to the index root of its scope", () => {
         const view: ProjectView = { project: { indexRoots: [indexRoot("ir1"), indexRoot("ir2")] }, output: null, siblings: [sibling("B")] };
         expect(checkProjectView(view, { kind: "index_root", indexRootId: "ir1" }, undefined, createCapturingLogger())._unsafeUnwrap()).toEqual({

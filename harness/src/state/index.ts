@@ -97,6 +97,7 @@ export type {
 } from "./index-root-profiles.js";
 
 export {
+    queryDatasetTotalsByAnalyses,
     queryRunCountsByAnalyses,
     queryThreadCountsByAnalyses,
     queryLatestRunsByAnalyses,
@@ -104,7 +105,7 @@ export {
     queryRunsEndedSince,
     queryRunsInFlightByAnalyses,
 } from "./analyses-metrics.js";
-export type { EndedRunSummary, LatestRunSummary, RunProgressSummary, RunsInFlightInput } from "./analyses-metrics.js";
+export type { DatasetTotals, EndedRunSummary, LatestRunSummary, RunProgressSummary, RunsInFlightInput } from "./analyses-metrics.js";
 
 export { queryAnalysisTimeline, TIMELINE_KINDS } from "./timeline.js";
 export type { TimelineEvent, TimelineKind, TimelinePage } from "./timeline.js";
