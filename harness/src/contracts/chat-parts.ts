@@ -177,10 +177,13 @@ export type PlanApprovalPart = {
     approvedBy?: string;
 };
 
-// ── File reference (artifact-store-backed, resolved at render time) ──────────
+// ── File reference (resolved at render time) ────────────────────────
 
 export type FileReferenceEntry = {
-    /** The path in the analysis that made the file: the own analysis, or the analysis of `fromAnalysis`. */
+    /**
+     * The path below the root of the analysis that made the file: the own analysis, or the analysis of `fromAnalysis`.
+     * A file of the project has its canonical path, `/project/{indexRootId}/...`, and no `fromAnalysis`.
+     */
     path: string;
     runId?: string;
     caption?: string;

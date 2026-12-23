@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
-import type { AnalogyReportPart, PausePart, PlanApprovalPart, SubAgentActivityPart } from "../../contracts/chat-parts.js";
+import type { AnalogyReportPart, FileReferencePart, PausePart, PlanApprovalPart, SubAgentActivityPart } from "../../contracts/chat-parts.js";
 import type { ToolCallPart } from "../../contracts/message.js";
 import {
     conversationDisplayPart,
@@ -61,6 +61,19 @@ describe("stored conversation display envelope", () => {
         };
         const parsed = await parseStoredDisplayEnvelope(value, "thread-1/0/display");
         expect(presentAt(parsed.messages, 0).parts).toHaveLength(1);
+    });
+
+    it("keeps the analysis of a file through a store and a reload", async () => {
+        const card = {
+            type: "data-file-reference",
+            id: "files-1",
+            files: [{ path: "reports/r1/report.html", fromAnalysis: { analysisId: "B", name: "Cohort B" } }],
+        } satisfies FileReferencePart;
+        const stored = envelopeDisplayMessages([{ id: "a1", role: "assistant", parts: [conversationDisplayPart(card)] }]);
+
+        const { messages: read } = await parseStoredDisplayEnvelope(stored, "thread-1/0/display");
+
+        expect(conversationUIToChatMessages(read)).toMatchObject([{ parts: [card] }]);
     });
 });
 
