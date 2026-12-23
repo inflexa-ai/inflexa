@@ -59,7 +59,7 @@ function analysis(id: string, anchorId: string, createdAt = 1_000): Omit<Analysi
 
 /** Inserts an analysis into a named project. */
 function seed(id: string, anchorId: string, projectId: string, createdAt = 1_000): void {
-    const outcome = insertAnalysis(analysis(id, anchorId, createdAt), { type: "named", projectId })._unsafeUnwrap();
+    const outcome = insertAnalysis(analysis(id, anchorId, createdAt), { type: "named", projectId, becomesHome: false })._unsafeUnwrap();
     expect(outcome?.type).toBe("inserted");
 }
 
@@ -169,15 +169,99 @@ describe("insertAnalysis", () => {
         insertAnalysis(analysis("qc", "anc"), { type: "folder", newProjectId: "prj-folder" })._unsafeUnwrap();
         const cohort = newProject("cohort");
 
-        const outcome = insertAnalysis(analysis("de", "anc"), { type: "named", projectId: cohort.id })._unsafeUnwrap();
+        const outcome = insertAnalysis(analysis("de", "anc"), { type: "named", projectId: cohort.id, becomesHome: false })._unsafeUnwrap();
 
         expect(outcome).toMatchObject({ type: "inserted", projectCreated: false, project: { id: cohort.id }, analysis: { projectId: cohort.id } });
+    });
+
+    test("a named project with no home folder gets the folder of the analysis as its home", () => {
+        const project = newProject("cohort");
+        const later = project.updatedAt + 5_000;
+
+        const outcome = insertAnalysis(analysis("qc", "anc", later), { type: "named", projectId: project.id, becomesHome: true })._unsafeUnwrap();
+
+        const stored = present(getProjectOfAnchor("anc")._unsafeUnwrap());
+        expect(stored).toEqual({ ...project, updatedAt: later, anchorId: "anc" });
+        expect(outcome).toMatchObject({ type: "inserted", projectCreated: false, project: stored, analysis: { projectId: project.id } });
+    });
+
+    test("a new home folder never moves updated_at of the project back", () => {
+        const project = newProject("cohort");
+
+        const outcome = insertAnalysis(analysis("qc", "anc", 5_000), { type: "named", projectId: project.id, becomesHome: true })._unsafeUnwrap();
+
+        expect(outcome).toMatchObject({ type: "inserted", project: { updatedAt: project.updatedAt, anchorId: "anc" } });
+        expect(present(getProjectOfAnchor("anc")._unsafeUnwrap()).updatedAt).toBe(project.updatedAt);
+    });
+
+    test("a named project with a home folder gives project_has_folder, and nothing is written", () => {
+        const project = newProject("cohort");
+        anchor("anc-other", "/other/trial");
+        conn.run("UPDATE projects SET anchor_id = 'anc' WHERE id = ?", [project.id]);
+        const stored = present(getProjectOfAnchor("anc")._unsafeUnwrap());
+
+        const outcome = insertAnalysis(
+            analysis("de", "anc-other", project.updatedAt + 5_000),
+            { type: "named", projectId: project.id, becomesHome: true },
+            itemsOf("/data/x"),
+        )._unsafeUnwrap();
+
+        expect(outcome).toEqual({ type: "project_has_folder" });
+        expect(getProjectOfAnchor("anc")._unsafeUnwrap()).toEqual(stored);
+        expect(getProjectOfAnchor("anc-other")._unsafeUnwrap()).toBeNull();
+        for (const table of ["analyses", "sources", "source_items"]) expect(count(`SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
+    });
+
+    test("a named project with an analysis and no home folder gives project_has_folder, and nothing is written", () => {
+        const project = newProject("cohort");
+        seed("qc", "anc", project.id);
+        const row = conn.query("SELECT anchor_id, updated_at FROM projects WHERE id = ?");
+        const before = row.get(project.id);
+
+        const outcome = insertAnalysis(
+            analysis("de", "anc", project.updatedAt + 5_000),
+            { type: "named", projectId: project.id, becomesHome: true },
+            itemsOf("/data/x"),
+        )._unsafeUnwrap();
+
+        expect(outcome).toEqual({ type: "project_has_folder" });
+        expect(row.get(project.id)).toEqual(before);
+        expect(count("SELECT COUNT(*) AS n FROM analyses")).toBe(1);
+        for (const table of ["sources", "source_items"]) expect(count(`SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
+    });
+
+    test("a named project keeps no home folder when the caller does not ask for one", () => {
+        const project = newProject("cohort");
+
+        const outcome = insertAnalysis(analysis("qc", "anc", 5_000), { type: "named", projectId: project.id, becomesHome: false })._unsafeUnwrap();
+
+        expect(outcome).toMatchObject({ type: "inserted", project });
+        expect(getProjectOfAnchor("anc")._unsafeUnwrap()).toBeNull();
+    });
+
+    test("a home folder of another project is refused, and nothing is written", () => {
+        insertAnalysis(analysis("qc", "anc"), { type: "folder", newProjectId: "prj" })._unsafeUnwrap();
+        const cohort = newProject("cohort");
+
+        const error = insertAnalysis(
+            analysis("de", "anc", 5_000),
+            { type: "named", projectId: cohort.id, becomesHome: true },
+            itemsOf("/data/x"),
+        )._unsafeUnwrapErr();
+
+        expect(error).toMatchObject({ type: "constraint_violation", constraint: "unique" });
+        expect(count("SELECT COUNT(*) AS n FROM analyses")).toBe(1);
+        for (const table of ["sources", "source_items"]) expect(count(`SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
+        expect(conn.query("SELECT anchor_id, updated_at FROM projects WHERE id = ?").get(cohort.id)).toEqual({
+            anchor_id: null,
+            updated_at: cohort.updatedAt,
+        });
     });
 
     test("the row equals the entity, with the caller's id, and its activity time is its creation time", () => {
         const project = newProject("P");
 
-        insertAnalysis(analysis("a1", "anc", 5_000), { type: "named", projectId: project.id })._unsafeUnwrap();
+        insertAnalysis(analysis("a1", "anc", 5_000), { type: "named", projectId: project.id, becomesHome: false })._unsafeUnwrap();
 
         const row = conn.query("SELECT id, created_at, updated_at, name, slug, anchor_id, project_id, last_activity_at FROM analyses").get();
         expect(row).toEqual({
@@ -193,14 +277,14 @@ describe("insertAnalysis", () => {
     });
 
     test("a missing project gives null on the ok channel, and no row changes", () => {
-        expect(insertAnalysis(analysis("a1", "anc"), { type: "named", projectId: "p9" })._unsafeUnwrap()).toBeNull();
+        expect(insertAnalysis(analysis("a1", "anc"), { type: "named", projectId: "p9", becomesHome: true })._unsafeUnwrap()).toBeNull();
         expect(count("SELECT COUNT(*) AS n FROM analyses")).toBe(0);
     });
 
     test("a missing anchor is a foreign_key violation, not a missing project, for a named and a folder project", () => {
         const project = newProject("P");
 
-        const named = insertAnalysis(analysis("a1", "pruned"), { type: "named", projectId: project.id })._unsafeUnwrapErr();
+        const named = insertAnalysis(analysis("a1", "pruned"), { type: "named", projectId: project.id, becomesHome: false })._unsafeUnwrapErr();
         const folder = insertAnalysis(analysis("a2", "pruned"), { type: "folder", newProjectId: "prj-x" })._unsafeUnwrapErr();
 
         for (const error of [named, folder]) expect(error).toMatchObject({ type: "constraint_violation", constraint: "foreign_key" });
@@ -230,8 +314,8 @@ describe("insertAnalysis", () => {
             { type: "folder", newProjectId: "prj" },
             { ...itemsOf("/a/x/counts.csv"), copyPaths: new Set(["/a/x/counts.csv"]) },
         )._unsafeUnwrap();
-        insertAnalysis(analysis("de", "anc"), { type: "named", projectId: "prj" }, itemsOf("/b/y/counts.csv"))._unsafeUnwrap();
-        insertAnalysis(analysis("gs", "anc"), { type: "named", projectId: "prj" }, itemsOf("/a/x/counts.csv"))._unsafeUnwrap();
+        insertAnalysis(analysis("de", "anc"), { type: "named", projectId: "prj", becomesHome: false }, itemsOf("/b/y/counts.csv"))._unsafeUnwrap();
+        insertAnalysis(analysis("gs", "anc"), { type: "named", projectId: "prj", becomesHome: false }, itemsOf("/a/x/counts.csv"))._unsafeUnwrap();
 
         expect(conn.query("SELECT path, copy_allowed FROM source_items ORDER BY path").all()).toEqual([
             { path: "/a/x/counts.csv", copy_allowed: 1 },
@@ -250,7 +334,11 @@ describe("insertAnalysis", () => {
         const p1 = newProject("P1");
         const first = addItems(p1.id, itemsOf("/a/x/counts.csv").refs, "src-first", new Set())._unsafeUnwrap();
 
-        const outcome = insertAnalysis(analysis("qc", "anc"), { type: "named", projectId: p1.id }, itemsOf("/b/y/counts.csv"))._unsafeUnwrap();
+        const outcome = insertAnalysis(
+            analysis("qc", "anc"),
+            { type: "named", projectId: p1.id, becomesHome: false },
+            itemsOf("/b/y/counts.csv"),
+        )._unsafeUnwrap();
 
         expect(first.sourceId).toBe("src-first");
         expect(outcome).toMatchObject({ type: "inserted", sourceId: "src-first", items: [{ entry: "y/counts.csv" }] });
@@ -277,7 +365,11 @@ describe("insertAnalysis", () => {
     test("a failed creation writes no project, no analysis, no source, and no item", () => {
         const project = newProject("P1");
 
-        const error = insertAnalysis(analysis("qc", "pruned"), { type: "named", projectId: project.id }, itemsOf("/data/x"))._unsafeUnwrapErr();
+        const error = insertAnalysis(
+            analysis("qc", "pruned"),
+            { type: "named", projectId: project.id, becomesHome: false },
+            itemsOf("/data/x"),
+        )._unsafeUnwrapErr();
 
         expect(error).toMatchObject({ type: "constraint_violation", constraint: "foreign_key" });
         for (const table of ["analyses", "sources", "source_items"]) expect(count(`SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);

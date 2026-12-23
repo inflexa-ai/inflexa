@@ -36,6 +36,9 @@ const projectTails: LockTails = new Map();
 // The lock of each folder that gets a new analysis, by canonical path.
 const folderTails: LockTails = new Map();
 
+// The lock of each project that gets its first folder, by project id.
+const firstFolderTails: LockTails = new Map();
+
 async function lockOne(tails: LockTails, key: string): Promise<() => void> {
     const previous = tails.get(key) ?? Promise.resolve();
     let release = (): void => {};
@@ -57,6 +60,14 @@ async function lockOne(tails: LockTails, key: string): Promise<() => void> {
  */
 export function lockFolder(path: string): Promise<() => void> {
     return lockOne(folderTails, path);
+}
+
+/**
+ * Take the lock of a project that gets its first folder, by the id of the project: the path of the folder has more
+ * than one form while a folder above it is new or is a link. Take it before {@link lockFolder}.
+ */
+export function lockFirstFolder(projectId: string): Promise<() => void> {
+    return lockOne(firstFolderTails, projectId);
 }
 
 /**

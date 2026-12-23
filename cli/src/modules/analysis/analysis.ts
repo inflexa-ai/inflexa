@@ -1,5 +1,7 @@
 import { randomUUIDv7 } from "bun";
-import { join } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { err, ok, Result, ResultAsync } from "neverthrow";
 import type { Analysis } from "../../types/analysis.ts";
 import type { Project, ProjectId } from "../../types/project.ts";
@@ -15,25 +17,26 @@ import {
     listAnalyses,
     listAnalysisPage,
 } from "../../db/primary_query.ts";
-import { insertAnalysis, NEUTRAL_ANALYSIS_NAME, type AddedItem } from "../../db/primary_mutation.ts";
+import { deleteAnchor, insertAnalysis, NEUTRAL_ANALYSIS_NAME, type AddedItem } from "../../db/primary_mutation.ts";
 import { currentUserActor } from "../prov/prov.ts";
 import { analysisFarmPath, describeFarmCompositionError, makeEmptyFarm, removeAnalysisFarm } from "../libs/composition.ts";
 import { Bus } from "../../lib/bus.ts";
 import { env } from "../../lib/env.ts";
 import { getLogger } from "../../lib/log.ts";
-import { isDirWritable, pathExistsAsync } from "../../lib/fs.ts";
-import { canonicalPathAsync } from "../../lib/paths.ts";
+import { isDirWritable, mkdirNewAsync, mkdirResultAsync, pathExistsAsync, rmdirIfEmptyAsync, unlinkResultAsync } from "../../lib/fs.ts";
+import { displayPath, folderNameOfProject } from "../../lib/project_name.ts";
+import { canonicalPathAsync, markerPath } from "../../lib/paths.ts";
 import { ASCII_DIGITS, ASCII_LOWERCASE, consistsOf } from "../../lib/text.ts";
-import { getOrCreateAnchorForCwd, resolveAnchor } from "../anchor/anchor.ts";
-import { findMarkerUpwards } from "../anchor/marker.ts";
-import { DEFAULT_JOIN_CHECK_OPTS, folderOnOtherFileSystem, lockFolder, lockProjects, type JoinCheckOpts } from "../project/project.ts";
+import { anchorNewFolder, getOrCreateAnchorForCwd, resolveAnchor } from "../anchor/anchor.ts";
+import { findMarkerUpwards, readMarker } from "../anchor/marker.ts";
+import { DEFAULT_JOIN_CHECK_OPTS, folderOnOtherFileSystem, lockFirstFolder, lockFolder, lockProjects, type JoinCheckOpts } from "../project/project.ts";
 import { copyConsented, copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts, type CopyWarning } from "../staging/link.ts";
 import { checkSourcePaths, type RefusedSource } from "../staging/rules.ts";
 import { defaultOutputSubdir, type WorkspaceError } from "./output.ts";
 
 /** Args for {@link createAnalysis}. `name` is validated to {@link Str256} at the CLI boundary. */
 export type CreateAnalysisInput = {
-    /** Becomes the analysis's home anchor. Must be writable — the workspace lives under it. Absent: the folder of the named project ({@link folderOfProject}). */
+    /** Becomes the analysis's home anchor. Must be writable — the workspace lives under it. Absent: the folder of the named project, which the creation makes when the project has none. */
     cwd?: string;
     /** Human label; drives the slug. Absent: the first free `Untitled analysis` name of the project, until the goal gives a name. */
     name?: Str256;
@@ -64,6 +67,7 @@ export type CreatedAnalysis = {
  *
  * - `source_refused` — a source rule refused a path of `sourcePaths`.
  * - `project_gone` — the named project was deleted before the write.
+ * - `project_has_folder` — the project got its first folder from another creation, and lost it again before this one read it.
  * - `other_file_system` — `folder` holds an analysis of the project on another file system than the new analysis.
  * - `copy_unconsented` — staging must copy `sourcePaths`, and `copyPaths` does not name each path of the copy warning.
  */
@@ -71,6 +75,7 @@ export type CreateAnalysisError =
     | WorkspaceError
     | ({ type: "source_refused" } & RefusedSource)
     | { type: "project_gone" }
+    | { type: "project_has_folder" }
     | { type: "other_file_system"; folder: string }
     | { type: "copy_unconsented"; copyWarning: CopyWarning };
 
@@ -121,27 +126,90 @@ export function uniqueSlugForAnchor(anchor: { id: string; path: string | null },
     });
 }
 
+/** The folder that holds the folder of each project that a person made by name. */
+export const DEFAULT_PROJECTS_DIR = join(homedir(), "Inflexa");
+
+/** The most numbers that {@link makeProjectFolder} tries for one name. */
+const MAX_FOLDER_TRIES = 100;
+
+/** The refusal of a folder: the server maps it to the field `folder` of the request. */
+function folderRefused(message: string, cause?: unknown): CreateAnalysisError {
+    return { type: "workspace_unavailable", message, cause };
+}
+
 /**
  * The folder of a new analysis whose creation names none: the home folder of the project, else the folder of its newest
- * analysis. It makes no folder.
+ * analysis, else `null` with the project that has none. It makes no folder.
  */
-async function folderOfProject(projectId: ProjectId | undefined): Promise<Result<string, CreateAnalysisError>> {
-    const missing = (message: string): Result<string, CreateAnalysisError> => err({ type: "workspace_unavailable", message });
-    if (projectId === undefined) return missing("Name a folder or a project for the analysis.");
-    const project = findProjectByRef(projectId);
-    if (project.isErr()) return err(project.error);
-    if (project.value === null) return err({ type: "project_gone" });
-    let anchorId = project.value.anchorId;
+async function folderOfProject(projectId: ProjectId | undefined): Promise<Result<{ path: string } | { path: null; project: Project }, CreateAnalysisError>> {
+    if (projectId === undefined) return err(folderRefused("Name a folder or a project for the analysis."));
+    const found = findProjectByRef(projectId);
+    if (found.isErr()) return err(found.error);
+    const project = found.value;
+    if (project === null) return err({ type: "project_gone" });
+    let anchorId = project.anchorId;
     if (anchorId === null) {
         const newest = listAnalysisPage({ projectId, sort: "created", limit: 1, offset: 0 });
         if (newest.isErr()) return err(newest.error);
         anchorId = newest.value.items[0]?.analysis.anchorId ?? null;
     }
-    if (anchorId === null) return missing(`The project "${project.value.name}" has no folder yet. Name a folder for the analysis.`);
+    if (anchorId === null) return ok({ path: null, project });
     const anchor = await resolveAnchor(anchorId, { touch: false });
     if (anchor.isErr()) return err(anchor.error);
-    if (anchor.value?.path == null) return missing(`The folder of the project "${project.value.name}" is not on the disk now. Name a folder for the analysis.`);
-    return ok(anchor.value.path);
+    if (anchor.value?.path == null) {
+        return err(folderRefused(`The folder of the project "${displayPath(project.name)}" is not on the disk now. Name a folder for the analysis.`));
+    }
+    return ok({ path: anchor.value.path });
+}
+
+/** Make the folder of a project in `projectsDir`. A path that exists is never taken, because it can hold files of the person. */
+async function makeProjectFolder(projectsDir: string, project: Project): Promise<Result<string, CreateAnalysisError>> {
+    const refused = (cause?: unknown): Result<string, CreateAnalysisError> =>
+        err(
+            folderRefused(
+                `The folder of the project "${displayPath(project.name)}" could not be made in ${displayPath(projectsDir)}. Name a folder for the analysis.`,
+                cause,
+            ),
+        );
+    const parent = await mkdirResultAsync(projectsDir, "make the folder of the projects");
+    if (parent.isErr()) return refused(parent.error);
+    const root = await ResultAsync.fromPromise(realpath(projectsDir), (cause) => cause);
+    if (root.isErr()) return refused(root.error);
+    const name = folderNameOfProject(project.name);
+    for (let n = 1; n <= MAX_FOLDER_TRIES; n += 1) {
+        const path = join(root.value, n === 1 ? name : `${name} ${n}`);
+        const made = await mkdirNewAsync(path, "make the folder of a project");
+        if (made.isErr()) return refused(made.error);
+        if (!made.value) continue;
+        // A link that took the place of the new folder would send the marker and the workspace to its target.
+        const facts = await ResultAsync.fromPromise(lstat(path), (cause) => cause);
+        return facts.isOk() && facts.value.isDirectory() ? ok(path) : refused(facts.isErr() ? facts.error : undefined);
+    }
+    return refused();
+}
+
+/**
+ * Remove what a failed creation left in the folder that it made: its anchor, its marker, and the folder. It removes no
+ * file of a person and no marker of another anchor. The caller holds the lock of the folder.
+ */
+async function removeNewFolder(path: string, anchorId: string): Promise<void> {
+    const warn = (e: unknown): void => getLogger("anchor").warn({ err: e, path }, "could not remove the folder of an analysis that was not made");
+    // The row goes first: its foreign key refuses the delete when an analysis uses the anchor, and the marker then stays.
+    const marker = await deleteAnchor(anchorId).asyncAndThen(() => readMarker(path));
+    if (marker.isErr()) {
+        warn(marker.error);
+        return;
+    }
+    if (marker.value?.anchorId === anchorId) (await unlinkResultAsync(markerPath(path), "remove the marker of a new folder")).match(() => undefined, warn);
+    for (const folder of [dirname(markerPath(path)), path]) (await rmdirIfEmptyAsync(folder, "remove a new folder")).match(() => undefined, warn);
+}
+
+/** The refusal of a folder that cannot hold a workspace. */
+function notWritable(path: string): CreateAnalysisError {
+    return folderRefused(
+        `${displayPath(path)} is not writable, so the analysis workspace cannot live there. ` +
+            `Create the analysis in a writable folder (the added files can be anywhere).`,
+    );
 }
 
 /**
@@ -161,18 +229,12 @@ export async function createAnalysis(
     input: CreateAnalysisInput,
     opts: JoinCheckOpts = DEFAULT_JOIN_CHECK_OPTS,
     copyProbe: CopyProbeOpts = DEFAULT_COPY_PROBE_OPTS,
+    projectsDir: string = DEFAULT_PROJECTS_DIR,
 ): Promise<Result<CreatedAnalysis, CreateAnalysisError>> {
-    const folder = input.cwd === undefined ? await folderOfProject(input.projectId) : ok(input.cwd);
+    const folder = input.cwd === undefined ? await folderOfProject(input.projectId) : ok({ path: input.cwd });
     if (folder.isErr()) return err(folder.error);
-    const cwd = folder.value;
-    if (!(await isDirWritable(cwd))) {
-        return err({
-            type: "workspace_unavailable",
-            message:
-                `${cwd} is not writable, so the analysis workspace cannot live there. ` +
-                `Create the analysis in a writable folder (the added files can be anywhere).`,
-        });
-    }
+    const target = folder.value;
+    if (target.path !== null && !(await isDirWritable(target.path))) return err(notWritable(target.path));
     const sources = await checkSourcePaths(input.sourcePaths ?? [], null);
     if (sources.isErr()) return err({ type: "source_refused", ...sources.error });
     const copyWarning = await copyWarningOf(
@@ -181,28 +243,59 @@ export async function createAnalysis(
     );
     if (copyWarning !== null && !copyConsented(copyWarning, input.copyPaths)) return err({ type: "copy_unconsented", copyWarning });
 
-    // Two creations in one folder must not mint two identities for it, or pick one slug.
-    const folderPath = await canonicalPathAsync(cwd);
-    const releaseFolder = await lockFolder(folderPath);
+    const createAt = async (path: string, isNew: boolean): Promise<Result<CreatedAnalysis, CreateAnalysisError>> => {
+        // Two creations in one folder must not mint two identities for it, or pick one slug.
+        // The path of a new folder is real already, and a second look could go through a link that took its place.
+        const folderPath = isNew ? path : await canonicalPathAsync(path);
+        const newAnchorId = isNew ? randomUUIDv7() : null;
+        const releaseFolder = await lockFolder(folderPath);
+        try {
+            const created = await createInFolder(input, { path: folderPath, newAnchorId }, sources.value, copyWarning, opts);
+            if (created.isErr() && newAnchorId !== null) await removeNewFolder(folderPath, newAnchorId);
+            return created;
+        } finally {
+            releaseFolder();
+        }
+    };
+    if (target.path !== null) return await createAt(target.path, false);
+
+    const first = target.project;
+    // The first of two first analyses of a project makes the folder, and the second waits here and finds it.
+    const releaseFirst = await lockFirstFolder(first.id);
     try {
-        return await createInFolder(input, folderPath, sources.value, copyWarning, opts);
+        let known = await folderOfProject(first.id);
+        if (known.isErr()) return err(known.error);
+        if (known.value.path === null) {
+            const made = await makeProjectFolder(projectsDir, known.value.project);
+            if (made.isErr()) return err(made.error);
+            const created = await createAt(made.value, true);
+            // A creation that names a folder takes no lock of the project here, thus it can write the first folder in between.
+            if (created.isOk() || created.error.type !== "project_has_folder") return created;
+            known = await folderOfProject(first.id);
+            if (known.isErr()) return err(known.error);
+            if (known.value.path === null) return created;
+        }
+        const path = known.value.path;
+        return (await isDirWritable(path)) ? await createAt(path, false) : err(notWritable(path));
     } finally {
-        releaseFolder();
+        releaseFirst();
     }
 }
 
 /** The steps of {@link createAnalysis} under the lock of the folder, from the anchor to the transaction. */
 async function createInFolder(
     input: CreateAnalysisInput,
-    folderPath: string,
+    folder: { path: string; newAnchorId: string | null },
     refs: ItemRef[],
     copyWarning: CopyWarning | null,
     opts: JoinCheckOpts,
 ): Promise<Result<CreatedAnalysis, CreateAnalysisError>> {
-    const anchor = await getOrCreateAnchorForCwd(folderPath);
+    const anchor = folder.newAnchorId === null ? await getOrCreateAnchorForCwd(folder.path) : await anchorNewFolder(folder.path, folder.newAnchorId);
     if (anchor.isErr()) {
         const e = anchor.error;
         switch (e.type) {
+            case "folder_unusable":
+                return err(folderRefused(`The new folder ${displayPath(folder.path)} cannot hold an analysis. Name a folder for the analysis.`, e.cause));
             case "folder_is_copy":
                 return err({
                     type: "workspace_unavailable",
@@ -232,12 +325,14 @@ async function createInFolder(
     if (joined.isErr()) return err(joined.error);
     const release = joined.value === null ? (): void => undefined : await lockProjects([joined.value]);
     try {
-        if (joined.value !== null) {
+        // The insert into a new folder needs a project with no analysis, and else tells that the project has a folder. A check
+        // here would refuse the folder of that other analysis first.
+        if (joined.value !== null && folder.newAnchorId === null) {
             const other = await folderOnOtherFileSystem(joined.value, anchor.value.cachedPath, opts);
             if (other.isErr()) return err(other.error);
             if (other.value !== null) return err({ type: "other_file_system", folder: other.value });
         }
-        return await insertWithFarm(input, anchor.value.id, slug.value, refs, copyWarning);
+        return await insertWithFarm(input, { id: anchor.value.id, becomesHome: folder.newAnchorId !== null }, slug.value, refs, copyWarning);
     } finally {
         release();
     }
@@ -251,13 +346,13 @@ async function createInFolder(
  */
 async function insertWithFarm(
     input: CreateAnalysisInput,
-    anchorId: string,
+    anchor: { id: string; becomesHome: boolean },
     slug: string,
     refs: ItemRef[],
     copyWarning: CopyWarning | null,
 ): Promise<Result<CreatedAnalysis, CreateAnalysisError>> {
     const now = Date.now();
-    const analysis = { id: randomUUIDv7(), anchorId, name: input.name ?? null, slug, createdAt: now, updatedAt: now };
+    const analysis = { id: randomUUIDv7(), anchorId: anchor.id, name: input.name ?? null, slug, createdAt: now, updatedAt: now };
     const farm = await makeEmptyFarm({ storeRoot: env.packageStoreDir, analysisId: analysis.id });
     if (farm.isErr()) {
         return err({
@@ -270,10 +365,13 @@ async function insertWithFarm(
     }
     const inserted = insertAnalysis(
         analysis,
-        input.projectId === undefined ? { type: "folder", newProjectId: randomUUIDv7() } : { type: "named", projectId: input.projectId },
+        input.projectId === undefined
+            ? { type: "folder", newProjectId: randomUUIDv7() }
+            : { type: "named", projectId: input.projectId, becomesHome: anchor.becomesHome },
         { refs, newSourceId: randomUUIDv7(), copyPaths: new Set(copyWarning?.paths) },
     ).andThen((outcome): Result<CreatedAnalysis, CreateAnalysisError> => {
         if (outcome === null) return err({ type: "project_gone" });
+        if (outcome.type === "project_has_folder") return err(outcome);
         return ok({
             analysis: outcome.analysis,
             project: outcome.project,

@@ -1,8 +1,22 @@
+import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    readlinkSync,
+    realpathSync,
+    renameSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Hono } from "hono";
 import { errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 import type { AnalysisPurgeOutcome, DbError as PgError, LatestRunSummary } from "@inflexa-ai/harness";
@@ -12,15 +26,18 @@ import { z } from "zod";
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { ServerBootState } from "../../../api/server.ts";
 import { createProject, insertAnchor, recordAnalysisActivity, upsertLlmUsage } from "../../../db/primary_mutation.ts";
-import { getAnalysis, getAnchor, listAnalyses, listItemsOfSource } from "../../../db/primary_query.ts";
+import { findProjectByRef, getAnalysis, getAnchor, listAnalyses, listAnchors, listItemsOfSource } from "../../../db/primary_query.ts";
+import { env } from "../../../lib/env.ts";
 import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir, disposeWorkspace, type WorkspaceDisposal, type WorkspaceError } from "../../../modules/analysis/output.ts";
 import { lockProjects } from "../../../modules/project/project.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
+import { analysisFarmPath } from "../../../modules/libs/composition.ts";
 import { loadOrGenerateKeypair, resetSigningForTests } from "../../../modules/prov/signing.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { until } from "../../../test_support/until.ts";
 import { stringContaining } from "../../../test_support/matchers.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
@@ -82,6 +99,8 @@ const queuedPasses: [string, string][] = [];
 /** The production list reads, with the reads of Postgres replaced: a test that reaches one of them without a replacement fails. */
 const LIST_DEFAULT: AnalysisListOpts<PoolRuntime> = {
     ...DEFAULT_ANALYSIS_LIST_OPTS,
+    // A path below a file: a test that makes the folder of a project without its own `projectsDir` fails, and writes nothing.
+    projectsDir: join(import.meta.path, "Inflexa"),
     work: {
         pass: (sourceId, cause) => {
             queuedPasses.push([sourceId, cause]);
@@ -150,8 +169,9 @@ async function seedAnalysis(dir: string, name = "Alpha", over: Partial<Analysis>
     });
 }
 
+let conn: Database;
 beforeEach(() => {
-    freshDb();
+    conn = freshDb();
     queuedPasses.length = 0;
 });
 
@@ -633,10 +653,20 @@ describe("POST /api/v1/analyses with no name and no folder", () => {
         name: z.string(),
         slug: z.string(),
         outputDir: z.string(),
+        anchor: z.looseObject({ path: z.string() }),
         project: z.looseObject({ id: z.string() }),
     });
 
-    const send = (body: unknown): Promise<Response> => Promise.resolve(appWith(idleBoot()).request("/api/v1/analyses", json("POST", body)));
+    let projectsDir = "";
+    beforeEach(() => {
+        projectsDir = join(tmp(), "Inflexa");
+    });
+
+    const send = (body: unknown): Promise<Response> =>
+        Promise.resolve(appWith(idleBoot(), IDLE, { ...LIST_DEFAULT, projectsDir }).request("/api/v1/analyses", json("POST", body)));
+
+    /** A project that a person made by name: it has no folder. */
+    const named = (name: string): string => createProject({ name: asStr256(name), description: null, tags: [] })._unsafeUnwrap().id;
 
     async function create(body: unknown): Promise<z.infer<typeof createdAnalysis>> {
         const response = await send(body);
@@ -654,6 +684,22 @@ describe("POST /api/v1/analyses with no name and no folder", () => {
             .parse(await jsonBody(response));
         expect(listAnalyses()._unsafeUnwrap()).toHaveLength(count);
         return refused.details.fieldErrors.folder[0];
+    }
+
+    /** Run `meanwhile` when a creation with only `project` made its new folder and its anchor, and before it writes its analysis. */
+    async function createWith(project: string, meanwhile: () => Promise<void>, listOpts: Partial<AnalysisListOpts<PoolRuntime>> = {}): Promise<Response> {
+        const app = appWith(idleBoot(), IDLE, { ...LIST_DEFAULT, projectsDir, ...listOpts });
+        const before = listAnchors()._unsafeUnwrap().length;
+        const release = await lockProjects([project]);
+        try {
+            const waiting = Promise.resolve(app.request("/api/v1/analyses", json("POST", { project })));
+            await until(() => listAnchors()._unsafeUnwrap().length > before);
+            await meanwhile();
+            release();
+            return await waiting;
+        } finally {
+            release();
+        }
     }
 
     test("scenario: Only a project", async () => {
@@ -700,10 +746,197 @@ describe("POST /api/v1/analyses with no name and no folder", () => {
         expect((await create({ project: project.id })).outputDir).toBe(join(b, defaultOutputSubdir("untitled-analysis")));
     });
 
+    test("scenario: The first analysis of a project with no folder", async () => {
+        const project = named("Melanoma cohort");
+        const first = await create({ project });
+        const folder = join(projectsDir, "Melanoma cohort");
+        expect(first.anchor.path).toBe(folder);
+        expect(first.outputDir).toBe(join(folder, defaultOutputSubdir("untitled-analysis")));
+        expect(getAnchor(findProjectByRef(project)._unsafeUnwrap()?.anchorId ?? "")._unsafeUnwrap()?.cachedPath).toBe(folder);
+
+        expect((await create({ project })).outputDir).toBe(join(folder, defaultOutputSubdir("untitled-analysis-2")));
+        expect(readdirSync(projectsDir)).toEqual(["Melanoma cohort"]);
+    });
+
+    test("scenario: Two first analyses at the same time", async () => {
+        const project = named("Melanoma cohort");
+        const made = await Promise.all(Array.from({ length: 5 }, () => create({ project })));
+        expect(new Set(made.map((a) => dirname(a.outputDir)))).toEqual(new Set([join(projectsDir, "Melanoma cohort", ".inflexa", "analyses")]));
+        expect(new Set(made.map((a) => a.outputDir)).size).toBe(5);
+        expect(readdirSync(projectsDir)).toEqual(["Melanoma cohort"]);
+    });
+
+    test("scenario: Two first analyses at the same time, and `~/Inflexa` is new below a link", async () => {
+        const real = tmp();
+        const link = join(tmp(), "home");
+        symlinkSync(real, link);
+        projectsDir = join(link, "Inflexa");
+        const project = named("Melanoma cohort");
+
+        const others: Promise<z.infer<typeof createdAnalysis>>[] = [];
+        const first = await createWith(project, async () => {
+            others.push(...Array.from({ length: 4 }, () => create({ project })));
+            // Time for the others to reach the lock. A shorter time can hide a second folder, and it can fail no correct server.
+            await Bun.sleep(50);
+        });
+        const made = [createdAnalysis.parse(await jsonBody(first)), ...(await Promise.all(others))];
+
+        expect(readdirSync(join(real, "Inflexa"))).toEqual(["Melanoma cohort"]);
+        expect(new Set(made.map((a) => dirname(a.outputDir)))).toEqual(new Set([join(real, "Inflexa", "Melanoma cohort", ".inflexa", "analyses")]));
+    });
+
+    test("scenario: A folder of that name exists, with files or empty, or a file or a link has the name", async () => {
+        mkdirSync(join(projectsDir, "Cohort"), { recursive: true });
+        writeFileSync(join(projectsDir, "Cohort", "counts.csv"), "mine");
+        mkdirSync(join(projectsDir, "Cohort 2"));
+        writeFileSync(join(projectsDir, "Cohort 3"), "a file");
+        symlinkSync(join(projectsDir, "gone"), join(projectsDir, "Cohort 4"));
+
+        const first = await create({ project: named("Cohort") });
+
+        expect(first.outputDir).toBe(join(projectsDir, "Cohort 5", defaultOutputSubdir("untitled-analysis")));
+        expect(readdirSync(join(projectsDir, "Cohort"))).toEqual(["counts.csv"]);
+        expect(readdirSync(join(projectsDir, "Cohort 2"))).toEqual([]);
+        expect(readFileSync(join(projectsDir, "Cohort 3"), "utf8")).toBe("a file");
+        expect(readlinkSync(join(projectsDir, "Cohort 4"))).toBe(join(projectsDir, "gone"));
+        expect(existsSync(join(projectsDir, "gone"))).toBe(false);
+    });
+
+    test("a folder whose name differs only in its case is not taken", async () => {
+        mkdirSync(join(projectsDir, "COHORT"), { recursive: true });
+        // The disk decides if the two names are one path.
+        const folder = existsSync(join(projectsDir, "cohort")) ? "cohort 2" : "cohort";
+        expect((await create({ project: named("cohort") })).anchor.path).toBe(join(projectsDir, folder));
+        expect(readdirSync(join(projectsDir, "COHORT"))).toEqual([]);
+    });
+
+    test("99 folders of that name leave the number 100, and 100 folders leave none", async () => {
+        for (let n = 1; n <= 99; n += 1) mkdirSync(join(projectsDir, n === 1 ? "Cohort" : `Cohort ${n}`), { recursive: true });
+        expect((await create({ project: named("Cohort") })).anchor.path).toBe(join(projectsDir, "Cohort 100"));
+
+        expect(await folderError({ project: named("Cohort.") })).toContain(`could not be made in ${projectsDir}`);
+        expect(readdirSync(projectsDir)).toHaveLength(100);
+    });
+
+    test("two projects whose names give one folder name get two folders", async () => {
+        const made = await Promise.all([create({ project: named("IL6/IL8") }), create({ project: named("IL6:IL8") })]);
+        expect(new Set(made.map((a) => a.outputDir)).size).toBe(2);
+        expect(readdirSync(projectsDir).sort()).toEqual(["IL6-IL8", "IL6-IL8 2"]);
+    });
+
+    test("scenario: A failed creation", async () => {
+        const response = await send({ project: named("Cohort"), sources: [join(tmp(), "gone.csv")] });
+        expect(response.status).toBe(400);
+        expect(existsSync(projectsDir)).toBe(false);
+    });
+
+    test("a copy with no consent makes no folder", async () => {
+        const source = join(tmp(), "a.csv");
+        writeFileSync(source, "x");
+        const copyProbe = { sourcesDir: "/sources", links: () => Promise.resolve(false), deviceOf: () => Promise.resolve(1) };
+        const app = appWith(idleBoot(), IDLE, { ...LIST_DEFAULT, projectsDir, copyProbe });
+        const response = await app.request("/api/v1/analyses", json("POST", { project: named("Cohort"), sources: [source] }));
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toMatchObject({ details: { copyPaths: [source] } });
+        expect(listAnalyses()._unsafeUnwrap()).toEqual([]);
+        expect(existsSync(projectsDir)).toBe(false);
+    });
+
+    test("scenario: A failure after the folder is made", async () => {
+        const project = named("Cohort");
+        // A file at the path of the farms fails the creation after the marker and the anchor row.
+        const farms = dirname(analysisFarmPath(env.packageStoreDir, "x"));
+        rmSync(farms, { recursive: true, force: true });
+        mkdirSync(dirname(farms), { recursive: true });
+        writeFileSync(farms, "a file");
+        try {
+            expect(await folderError({ project })).toContain("package farm");
+        } finally {
+            rmSync(farms);
+        }
+        expect(readdirSync(projectsDir)).toEqual([]);
+        expect(listAnchors()._unsafeUnwrap()).toEqual([]);
+
+        expect((await create({ project })).anchor.path).toBe(join(projectsDir, "Cohort"));
+    });
+
+    test("scenario: Another creation gives the project its folder first, also on another volume", async () => {
+        const project = named("Cohort");
+        const other = tmp();
+        const joinCheck = { deviceOf: (path: string) => Promise.resolve(path === other ? 1 : 2), deadlineMs: 2_000 };
+
+        const response = await createWith(project, async () => void (await seedAnalysis(other, "With a folder", { projectId: project })), { joinCheck });
+
+        expect(response.status).toBe(201);
+        expect(createdAnalysis.parse(await jsonBody(response)).anchor.path).toBe(other);
+        expect(readdirSync(projectsDir)).toEqual([]);
+        expect(listAnchors()._unsafeUnwrap()).toHaveLength(1);
+    });
+
+    test("scenario: The folder of the other creation is gone again", async () => {
+        const project = named("Cohort");
+        const response = await createWith(project, async () => {
+            await seedAnalysis(tmp(), "With a folder", { projectId: project });
+            // The delete of the anchor of the new folder is the step before the project is read again.
+            conn.run("CREATE TRIGGER gone AFTER DELETE ON anchors BEGIN DELETE FROM analyses; END");
+        });
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toMatchObject({ error: "conflict" });
+        expect(readdirSync(projectsDir)).toEqual([]);
+        expect(listAnalyses()._unsafeUnwrap()).toEqual([]);
+    });
+
+    test("scenario: The new folder holds something else", async () => {
+        const project = named("Cohort");
+        const folder = join(projectsDir, "Cohort");
+        await createWith(project, async () => {
+            writeFileSync(join(folder, "counts.csv"), "mine");
+            await seedAnalysis(tmp(), "With a folder", { projectId: project });
+        });
+        expect(readdirSync(folder)).toEqual(["counts.csv"]);
+        expect(readFileSync(join(folder, "counts.csv"), "utf8")).toBe("mine");
+    });
+
+    test("scenario: The marker of the new folder is of another folder", async () => {
+        const project = named("Cohort");
+        const lab = tmp();
+        const { project: labProject } = await create({ name: "Lab", folder: lab });
+        const labAnchor = findProjectByRef(labProject.id)._unsafeUnwrap()?.anchorId;
+        // With no analysis, no foreign key keeps the anchor of the other folder.
+        conn.run("DELETE FROM analyses");
+        const id = readFileSync(join(lab, ".inflexa", "id"), "utf8");
+        const marker = join(projectsDir, "Cohort", ".inflexa", "id");
+        await createWith(project, async () => {
+            writeFileSync(marker, id);
+            await seedAnalysis(tmp(), "With a folder", { projectId: project });
+        });
+        expect(readFileSync(marker, "utf8")).toBe(id);
+        expect(findProjectByRef(labProject.id)._unsafeUnwrap()?.anchorId).toBe(labAnchor);
+        expect(id).toContain(String(labAnchor));
+    });
+
+    test.skipIf(process.getuid?.() === 0)("a folder that is not writable is refused: the parent of a new folder, and the known folder", async () => {
+        const known = tmp();
+        const { project } = await create({ name: "First", folder: known });
+        mkdirSync(projectsDir);
+        for (const dir of [known, projectsDir]) chmodSync(dir, 0o555);
+        try {
+            expect(await folderError({ project: project.id })).toContain(`${known} is not writable`);
+            expect(await folderError({ project: named("Cohort") })).toContain(`could not be made in ${projectsDir}`);
+        } finally {
+            for (const dir of [known, projectsDir]) chmodSync(dir, 0o755);
+        }
+    });
+
+    test("scenario: The new folder cannot be made", async () => {
+        writeFileSync(projectsDir, "a file");
+        expect(await folderError({ project: named("Cohort") })).toContain(`could not be made in ${projectsDir}`);
+        expect(readFileSync(projectsDir, "utf8")).toBe("a file");
+    });
+
     test("scenario: No folder is known", async () => {
-        const project = createProject({ name: asStr256("Cohort"), description: null, tags: [] })._unsafeUnwrap();
-        expect(await folderError({ project: project.id })).toContain('"Cohort" has no folder yet');
         expect(await folderError({})).toBe("Name a folder or a project for the analysis.");
+        expect(existsSync(projectsDir)).toBe(false);
     });
 
     test("scenario: The folder is not on the disk", async () => {
