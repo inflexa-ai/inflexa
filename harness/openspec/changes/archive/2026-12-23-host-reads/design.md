@@ -63,7 +63,7 @@ The statement never joins an analysis to a drive file for a reader that cannot r
 
 #### The cost of a search
 
-A page costs the same at each position, and the cost grows with the files of the reach. Measured on PostgreSQL 18 with 1,050,000 items and 200,000 notes, a limit of 20, median of 9, with the buffers of `EXPLAIN (ANALYZE, BUFFERS)`:
+A page costs the same at each position, and the cost grows with the files of the reach. The numbers of this decision are for a search by name, with the default settings of PostgreSQL (`shared_buffers` 128 MB, `work_mem` 4 MB). A restart clears only the shared buffers, not the file cache of the system, thus the column "after a restart" is no cold disk. Measured on PostgreSQL 18 with 1,050,000 items and 200,000 notes, a limit of 20, median of 9, with the buffers of `EXPLAIN (ANALYZE, BUFFERS)`:
 
 | Reach | Warm | Buffers hit / read | After a restart |
 | --- | --- | --- | --- |
@@ -72,7 +72,7 @@ A page costs the same at each position, and the cost grows with the files of the
 | The same with a drive that holds a copy of each file | 121 ms | 11,313 / 0 | 150 ms |
 | 100 analyses, 500,000 files, the first page | 548 ms | 16,200 / 50,198 | 630 ms |
 
-The copies are left out with `NOT EXISTS`, which Postgres runs as an anti-join that can go to the disk. With `NOT IN`, a list of copies that does not fit in the hash memory is read through for each file. Measured on 1,000,000 items (2,000 analyses of 250 files, and a copy of each in a drive), a limit of 20, median of 3:
+The copies are left out with `NOT EXISTS`, which Postgres runs as an anti-join that can go to the disk (the temporary blocks in the table). With `NOT IN`, a list of copies that does not fit in the hash memory is read through for each file. Measured on 1,000,000 items (2,000 analyses of 250 files, and a copy of each in a drive), a limit of 20, median of 3:
 
 | Reach | `NOT IN` | `NOT EXISTS` | `NOT EXISTS` after a restart | Buffers hit / read | Temporary blocks written |
 | --- | --- | --- | --- | --- | --- |
@@ -100,7 +100,7 @@ There is no new index. Measured on PostgreSQL 18 with 1,000,000 items (200 analy
 | 50 | 17 ms | 0.4 ms |
 | 200 | 37 ms | 0.6 ms |
 
-The cost grows with the items of the listed analyses. The caller gives a page of analyses, thus the page is the bound. A second measurement, on the database of decision 4, gives 18 ms and 10,006 buffers for 50 analyses (a scan of the index of the runs), and 50 ms and 40,305 buffers for 200 (a parallel scan of the table). After a restart of the database it is 20 ms and 54 ms, thus the read does not depend on a warm cache.
+The cost grows with the items of the listed analyses. The caller gives a page of analyses, thus the page is the bound. A second measurement, on the database of decision 4, gives 18 ms and 10,006 buffers for 50 analyses (a scan of the index of the runs), and 50 ms and 40,305 buffers for 200 (a parallel scan of the table). After a restart of the database, with empty shared buffers, it is 20 ms and 54 ms.
 
 ### 6. The preferences are read newest first by one function
 
