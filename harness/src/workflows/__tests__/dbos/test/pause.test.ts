@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { errAsync, ok, okAsync } from "neverthrow";
-import type { Pool } from "pg";
+import type { Pool, QueryConfig, QueryResultRow } from "pg";
 import { z } from "zod";
 
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
@@ -26,7 +26,8 @@ import type { RunAuthorizer } from "../../../../execution/run-authorizer.js";
 import { CONTINUE_REQUEST, finalText, runLoop } from "../../../../loop/run-loop.js";
 import { registerSubAgent } from "../../../../loop/sub-agent.js";
 import { makeSession } from "../../../../providers/__fixtures__/session.js";
-import { queryPausesOfWork, type PauseRecord } from "../../../../state/paused-work.js";
+import type { Querier } from "../../../../state/db.js";
+import { queryPausesOfWork, readRunCredentialState, type PauseRecord } from "../../../../state/paused-work.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { createCallLock } from "../../../../loop/call-lock.js";
 import { defineTool } from "../../../../tools/define-tool.js";
@@ -117,6 +118,30 @@ const pausingLoop = DBOS.registerWorkflow(
         };
     },
     { name: "pause-loop" },
+);
+
+/** Waits for the renewal of a credential that no pause suspended. The first read of the wait fails. */
+const renewalAfterFailedRead = DBOS.registerWorkflow(
+    async (workId: string): Promise<boolean> => {
+        let reads = 0;
+        const failsOnce: Querier = {
+            query: <R extends QueryResultRow>(query: string | QueryConfig, values?: unknown[]) => {
+                reads += 1;
+                return reads === 1 ? Promise.reject(new Error("the database restarts")) : pool.query<R>(query, values);
+            },
+        };
+        const pause = workPause({
+            pool: failsOnce,
+            workId,
+            workKind: "run",
+            waiter: WAITER,
+            analysisId: ANALYSIS_ID,
+            userId: null,
+            emit: () => Promise.resolve(),
+        });
+        return await pause.untilRenewed();
+    },
+    { name: "pause-renewal-after-failed-read" },
 );
 
 /** The model of the sub-agent of the current test. */
@@ -538,10 +563,17 @@ describe("the run credential of paused work", () => {
         expect(row.runSession).toEqual(runSessionOf(workId));
         await waitFor(() => authorizer.suspended.length === 1);
         expect(authorizer.suspended).toEqual([`${workId}:paused:outage`]);
+        expect((await readRunCredentialState(pool, { workflowId: workId, workId }))._unsafeUnwrap()).toEqual({ live: true, suspended: true });
 
         expect(await surface.resume(session, workId)).toEqual({ kind: "resumed", workflows: 1 });
         expect(authorizer.renewed).toEqual([workId]);
         expect(await handle.getResult()).toEqual({ reason: "stop", text: "held and renewed" });
+    });
+
+    it("keeps the wait for a renewal through a failed read, and tells that it waited", async () => {
+        const workId = rig.nextWorkflowId("pause-");
+        const handle = await DBOS.startWorkflow(renewalAfterFailedRead, { workflowID: workId })(workId);
+        expect(await handle.getResult()).toBe(true);
     });
 
     it("does not suspend a wait that the timer ends", async () => {
