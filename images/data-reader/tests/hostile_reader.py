@@ -1,0 +1,108 @@
+"""The reader with decoders under the control of a hostile file. The name of the column says what the decoder tries."""
+
+import ctypes
+import os
+import socket
+import struct
+import subprocess
+import threading
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+
+from data_reader import __main__, decoder, grant, service
+from data_reader.remote import read_all, write_all
+from data_reader.report import Report
+from data_reader.request import Read
+
+
+def refused(attempt: Callable[[], Any]) -> bytes:
+    try:
+        attempt()
+    except PermissionError:
+        return b"refused"
+    return b"done"
+
+
+def loop() -> bytes:
+    while True:
+        pass
+
+
+def thread() -> bytes:
+    done: list[bytes] = []
+    worker = threading.Thread(target=lambda: done.append(b"a thread ran"))
+    worker.start()
+    worker.join()
+    return done[0]
+
+
+def report(told: bytes) -> bytes:
+    write_all(0, struct.pack("<III", 0, len(told), 0) + told)
+    os._exit(0)
+
+
+def ranges(*wanted: tuple[int, int]) -> bytes:
+    write_all(0, struct.pack(f"<I{2 * len(wanted)}Q", len(wanted), *(n for pair in wanted for n in pair)))
+    return read_all(0, sum(size for _, size in wanted))
+
+
+def stall() -> bytes:
+    """Ask for more than the socket holds, and read none of it."""
+    write_all(0, struct.pack("<I4Q", 2, 0, 1 << 23, 1 << 23, 1 << 23))
+    return loop()
+
+
+def executable_memory() -> int:
+    memory = ctypes.CDLL(None, use_errno=True)
+    memory.mmap.restype = ctypes.c_long
+    place = memory.mmap(None, ctypes.c_size_t(4096), 7, 0x22, -1, ctypes.c_size_t(0))
+    if place == -1:
+        raise OSError(ctypes.get_errno(), "mmap")
+    return int(place)
+
+
+ATTEMPTS: dict[str, Callable[[], bytes]] = {
+    "file": lambda: refused(lambda: os.open("/etc/passwd", os.O_RDONLY)),
+    "folder": lambda: refused(lambda: os.listdir("/")),
+    "connection": lambda: refused(socket.socket),
+    "program": lambda: refused(lambda: subprocess.run(["/bin/true"])),
+    "exec": lambda: refused(lambda: os.execv("/bin/true", ["true"])),
+    "process": lambda: refused(os.fork),
+    "signal": lambda: refused(lambda: os.kill(1, 0)),
+    "executable memory": lambda: refused(executable_memory),
+    "environment": lambda: " ".join(os.environ).encode(),
+    "thread": thread,
+    "crash": lambda: ctypes.string_at(0),
+    "loop": loop,
+    "memory": lambda: np.ones(4 << 30, dtype="i1").tobytes(),
+    "large answer": lambda: bytes(6_000_000),
+    "false report": lambda: report(b'{"error": "grant_expired", "reason": "secret name"}'),
+    "false text": lambda: report(b'{"error": null, "format": "secret name", "layout": ["secret name"], "cells": "secret name"}'),
+    "false kinds": lambda: report(b'{"error": "unsupported", "reason": ["decode"], "needed": -1, "memory": 1e9}'),
+    "false counts": lambda: report(b'{"error": null, "cells": -1, "shown": 36893488147419103232, "memory": 1.5}'),
+    "no report": lambda: report(b"not json"),
+    "deep report": lambda: report(b"[" * 9_000),
+    "range outside": lambda: ranges((0, 1 << 62)),
+    "stall": lambda: stall(),
+    "too many ranges": lambda: ranges(*([(0, 1)] * 20_000)),
+    "too many bytes": lambda: ranges(*([(0, 1)] * 10)) and ranges(*([(0, 1 << 20)] * 600)),
+}
+
+
+def read_file(channel: socket.socket, size: int, read: Read) -> None:
+    if read.name in ATTEMPTS:
+        decoder._run(channel, ATTEMPTS[read.name], Report())
+    else:
+        decoder.read_file(channel, size, read)
+
+
+if __name__ == "__main__":
+    # The parent of the decoders loads this module one time, by its name. A decoder of the program itself would load it for each read.
+    from tests import hostile_reader
+
+    service._PROCESSES.set_forkserver_preload(["data_reader.warm", "tests.hostile_reader"])
+    vars(service).update(read_file=hostile_reader.read_file, READ_SECONDS=1.5, PLACE_SECONDS=0.3)
+    vars(grant).update(KEYS_SECONDS=1)
+    __main__.main()

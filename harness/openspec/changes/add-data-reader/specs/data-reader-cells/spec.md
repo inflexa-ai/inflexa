@@ -110,6 +110,10 @@ The reader SHALL answer `unsupported` for a file that is cut, is not HDF5, has a
 - **WHEN** a client asks for the facts of an H5AD file whose end is missing
 - **THEN** the answer is `unsupported`
 
+#### Scenario: Places, codes, or a mask of another form
+- **WHEN** an array of the file that holds places, codes, or a mask has another kind of numbers, another shape, or a number outside of its bounds
+- **THEN** no read that uses this array gives an answer with values
+
 #### Scenario: The storage fails one time
 - **WHEN** the storage answers one range with 503 and then answers it
 - **THEN** the read succeeds

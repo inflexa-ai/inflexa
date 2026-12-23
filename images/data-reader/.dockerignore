@@ -1,0 +1,6 @@
+*
+!pyproject.toml
+!uv.lock
+!data_reader
+!tests
+**/__pycache__

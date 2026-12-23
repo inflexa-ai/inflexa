@@ -30,6 +30,34 @@ The reader SHALL answer a read only with a grant that a host signed for the data
 - **WHEN** the key of a grant is not in the set, and the last fetch was less than 10 seconds ago
 - **THEN** the answer is 503 `busy` with the time to wait, and not `grant_invalid`
 
+#### Scenario: A key that the host removed
+- **WHEN** a grant has a key that the host removed from the set more than 300 seconds ago
+- **THEN** the answer is 401 `grant_invalid`
+
+#### Scenario: A client that goes away during the fetch of the keys
+- **WHEN** a client with an unknown key ends its request while the reader fetches the keys
+- **THEN** the fetch runs to its end, and each other client gets the same answer as when no client goes away
+
+#### Scenario: A link-local address
+- **WHEN** the address of a storage is link-local, or its name leads to such an address at the time of the connection
+- **THEN** the reader opens no connection, and the answer is 502 `storage_failed`
+
+#### Scenario: An `http` address outside of a private network
+- **WHEN** an `http` address, or the address that its name leads to at the time of the connection, is not in a private network of IPv4
+- **THEN** the reader opens no connection, and the answer is 502 `storage_failed`
+
+#### Scenario: An `http` address on the machine of the reader
+- **WHEN** an `http` address leads to loopback
+- **THEN** the reader connects only when the address of the key set of the host is on loopback too
+
+#### Scenario: An `https` storage that does not prove its name
+- **WHEN** the certificate of a storage does not prove its name
+- **THEN** the reader sends no request, and the answer is 502 `storage_failed`
+
+#### Scenario: A request of another type
+- **WHEN** the `Content-Type` of a request is not `application/json`
+- **THEN** the answer is 400 `bad_request`, thus a page of an unknown origin cannot start a read
+
 #### Scenario: A request that is too large
 - **WHEN** the body of a request is larger than 1 MB
 - **THEN** the answer is 413 `bad_request`, and the reader does not read the rest

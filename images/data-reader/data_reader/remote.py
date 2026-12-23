@@ -1,0 +1,161 @@
+"""The file of one read, as a decoder sees it. Its bytes come from the service, over the one descriptor that the process has."""
+
+import os
+import struct
+from collections.abc import Iterable, Sequence
+
+from data_reader.errors import ReadError
+from data_reader.limits import KIB, RANGE_BYTES, READ_BYTES
+
+Range = tuple[int, int]
+
+_BLOCK = 256 * KIB
+_BLOCKS_AT_ONCE = 16
+_GAP = 64 * KIB
+
+# A node of the index of the chunks (B-tree, version 1): its head, then a key before and after each of its 64 children.
+_NODE_HEAD = 24
+_NODE_CHILDREN = 64
+
+
+def write_all(descriptor: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(descriptor, view) :]
+
+
+def read_all(descriptor: int, count: int) -> bytes:
+    data = bytearray(count)
+    view = memoryview(data)
+    while view:
+        got = os.readv(descriptor, [view])
+        if got == 0:
+            raise EOFError
+        view = view[got:]
+    return bytes(data)
+
+
+def joined(ranges: Iterable[Range]) -> list[Range]:
+    """The ranges as few requests: near ones together, and none above the size of a request."""
+    out: list[Range] = []
+    for start, end in sorted(ranges):
+        if out and start - out[-1][1] <= _GAP and end - out[-1][0] <= RANGE_BYTES:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+            continue
+        while end - start > RANGE_BYTES:
+            out.append((start, start + RANGE_BYTES))
+            start += RANGE_BYTES
+        out.append((start, end))
+    return out
+
+
+class Remote:
+    """A read-only file object.
+
+    `plan` gets known ranges at the same time and keeps them until the next plan. A read outside of the plan takes a block, and more
+    blocks at a time while the reads go forward. HDF5 reads the index of the chunks one node at a time, from everywhere in the file.
+    Thus a node that goes by brings all its children at the same time.
+
+    HDF5 can hide an error of this object, thus the object also keeps it in `error`.
+    """
+
+    def __init__(self, descriptor: int, size: int) -> None:
+        self.size = size
+        self.error: ReadError | None = None
+        self._descriptor = descriptor
+        self._position = 0
+        self._fetched = 0
+        self._planned: list[tuple[int, int, bytes]] = []
+        self._blocks: dict[int, bytes] = {}
+        self._ahead = 1
+        self._nodes: dict[int, bytes] = {}
+
+    def plan(self, ranges: Iterable[Range]) -> None:
+        self._planned = []
+        wanted = joined(ranges)
+        self._planned = [(start, end, data) for (start, end), data in zip(wanted, self._fetch(wanted), strict=True)]
+
+    def _fetch(self, ranges: Sequence[Range]) -> list[bytes]:
+        if not ranges:
+            return []
+        needed = self._fetched + sum(end - start for start, end in ranges)
+        try:
+            if any(start < 0 or end <= start or end > self.size for start, end in ranges):
+                raise ReadError("unsupported", "outside_file")
+            if needed > READ_BYTES:
+                raise ReadError("too-large", "source_bytes", needed=needed)
+        except ReadError as error:
+            self.error = error
+            raise
+        self._fetched = needed
+        write_all(self._descriptor, struct.pack(f"<I{2 * len(ranges)}Q", len(ranges), *(n for r in ranges for n in (r[0], r[1] - r[0]))))
+        return [read_all(self._descriptor, end - start) for start, end in ranges]
+
+    def _block(self, number: int) -> bytes:
+        if number not in self._blocks:
+            self._ahead = min(2 * self._ahead, _BLOCKS_AT_ONCE) if number - 1 in self._blocks else 1
+            start = number * _BLOCK
+            [data] = self._fetch([(start, min(start + self._ahead * _BLOCK, self.size))])
+            for at in range(0, len(data), _BLOCK):
+                self._blocks[number + at // _BLOCK] = data[at : at + _BLOCK]
+        return self._blocks[number]
+
+    def _bring_children(self, node: bytes) -> None:
+        kind, level, count = struct.unpack_from("<BBH", node, 4)
+        key, rest = divmod(len(node) - _NODE_HEAD - 8 * _NODE_CHILDREN, _NODE_CHILDREN + 1)
+        if kind != 1 or level == 0 or rest or key <= 0 or count > _NODE_CHILDREN:
+            return
+        places = (struct.unpack_from("<Q", node, _NODE_HEAD + key + at * (key + 8))[0] for at in range(count))
+        # This is only a hint. HDF5 reads a node that is not here on its own, and finds what is wrong with it.
+        children = [(place, place + len(node)) for place in places if place not in self._nodes and place + len(node) <= self.size]
+        wanted = joined(children)
+        if self._fetched + sum(end - start for start, end in wanted) > READ_BYTES:
+            return
+        got = list(zip(wanted, self._fetch(wanted), strict=True))
+        for start, end in children:
+            for (first, last), data in got:
+                if first <= start and end <= last:
+                    self._nodes[start] = data[start - first : end - first]
+
+    def readinto(self, buffer: memoryview) -> int:
+        view = memoryview(buffer).cast("B")
+        if len(node := self._nodes.get(self._position, b"")) == len(view) > 0:
+            view[:] = node
+            self._position += len(node)
+        else:
+            node = b""
+        done = len(node) or self._read(view)
+        if done == len(view) > _NODE_HEAD and bytes(view[:4]) == b"TREE":
+            self._bring_children(bytes(view))
+        return done
+
+    def _read(self, view: memoryview) -> int:
+        end = min(self._position + len(view), self.size)
+        done = 0
+        while self._position < end:
+            for start, stop, data in self._planned:
+                if start <= self._position < stop:
+                    piece = memoryview(data)[self._position - start : end - start]
+                    break
+            else:
+                number, offset = divmod(self._position, _BLOCK)
+                piece = memoryview(self._block(number))[offset : offset + end - self._position]
+            view[done : done + len(piece)] = piece
+            done += len(piece)
+            self._position += len(piece)
+        return done
+
+    def read(self, count: int = -1) -> bytes:
+        data = bytearray(max(0, self.size - self._position) if count < 0 else count)
+        return bytes(data[: self.readinto(memoryview(data))])
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        base = {os.SEEK_SET: 0, os.SEEK_CUR: self._position, os.SEEK_END: self.size}[whence]
+        self._position = base + offset
+        return self._position
+
+    def tell(self) -> int:
+        return self._position
+
+    def flush(self) -> None:
+        pass

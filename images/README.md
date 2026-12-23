@@ -1,14 +1,19 @@
-# Sandbox images
+# Images
 
 The container images that analyses execute in, and the manifest that decides
-what the package store holds. Everything here builds from one package-set
+what the package store holds. The sandbox images build from one package-set
 source of truth — [`package-store/manifest.yaml`](./package-store/manifest.yaml).
 [`.github/workflows/sandbox-images-build.yml`](../.github/workflows/sandbox-images-build.yml)
 publishes the images, and
 [`.github/workflows/package-store-build.yml`](../.github/workflows/package-store-build.yml)
 publishes the store.
 
-## The two images
+[`data-reader/`](./data-reader) is separate. It is a small service that reads a
+part of a large scientific file for a viewer. It runs no code of an agent, and it
+shares nothing with the sandbox images. Refer to its
+[README](./data-reader/README.md).
+
+## The two sandbox images
 
 Two images, two roles. No variant exists, and no image layers on another.
 
