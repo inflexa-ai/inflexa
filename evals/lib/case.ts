@@ -74,7 +74,7 @@ export type Trial = {
 };
 
 /** The text that a search finds, and the working-directory-relative paths that it speaks for. */
-export type DescribedFiles = { readonly paths: readonly string[]; readonly text: string };
+export type DescribedFiles = { readonly paths: readonly string[]; readonly title?: string; readonly text: string };
 
 export type Grade = { readonly pass: boolean; readonly detail: string };
 
