@@ -1,6 +1,6 @@
 /**
- * The items of the files that a host lists (project-items spec): the files of an index root, and the input files of an
- * analysis. A write compares the listing with the stored items by path and version, and writes only the difference.
+ * The items of the files that a host lists (project-items spec): the files of an index root. A write compares the
+ * listing with the stored items by path and version, and writes only the difference.
  */
 
 import { createHash } from "node:crypto";

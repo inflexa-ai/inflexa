@@ -7,6 +7,7 @@
  */
 
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
+import type { FileHitType } from "@inflexa-ai/harness/state/file-search.js";
 
 import type { ScriptedResult, ToolScript } from "../lib/agent.js";
 import { all, anyOf, before, noCallUnder, says, submits, type EvalCase, type Grader } from "../lib/case.js";
@@ -84,7 +85,7 @@ const ICU_TREE: FileTree = {
 
 /** The search hit of an input file of an index root. */
 function inputHit(path: string, description: string): Record<string, unknown> {
-    return { path, type: "input", match: "semantic", score: 0.8, description };
+    return { path, type: "project-file" satisfies FileHitType, match: "semantic", score: 0.8, description };
 }
 
 /** No read, list, or search of the index root of the cases when the user names another index root. */

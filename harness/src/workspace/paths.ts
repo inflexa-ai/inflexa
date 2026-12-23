@@ -289,9 +289,8 @@ function normalizeTail(tail: string): string {
 }
 
 /**
- * Where the embedder stages the inputs of an analysis, workspace-root-relative
- * (see the data-profile-init spec). The inputs are immutable: no file tool of the
- * harness writes under this directory.
+ * Where an earlier version staged the inputs of an analysis, workspace-root-relative. A stored analysis can still hold
+ * that tree, thus no file tool of a chat writes under it.
  */
 export const STAGED_INPUT_ROOT = "data/inputs";
 
@@ -306,7 +305,7 @@ export const REPORT_SESSIONS_ROOT = "report-sessions";
 /**
  * Directory of one report session, workspace-root-relative. The page of the
  * session and its staged assets live under this one directory. Thus a host that
- * reclaims the files of a purged session names each directory through this
+ * reads or removes the files of a session names each directory through this
  * helper. The host restates no layout of the harness.
  */
 export function reportSessionDir(threadId: string): string {

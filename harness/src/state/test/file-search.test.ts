@@ -229,7 +229,7 @@ describe("searchFiles", () => {
 
         const found = (await search({ text: "padj" }))._unsafeUnwrap().hits;
 
-        expect(found.map((hit) => [hit.type, hit.entry, hit.match, hit.headerPath])).toEqual([["input-group", "raw-tables", "column", "raw/s1.csv"]]);
+        expect(found.map((hit) => [hit.type, hit.entry, hit.match, hit.headerPath])).toEqual([["project-file-group", "raw-tables", "column", "raw/s1.csv"]]);
     });
 
     it("gives only the exact matches with no vector, and ranks no note of another width", async () => {
@@ -257,7 +257,7 @@ describe("searchFiles", () => {
 
         expect(found.items).toBe(3);
         expect(found.hits.map((hit) => hit.entry)).toEqual([DE, "a.csv", "drive.csv"]);
-        expect(await hits({ reach: { kind: "index_root", indexRootId: "d1" }, text: ".csv" })).toEqual([["d1", "input", "drive.csv", "path"]]);
+        expect(await hits({ reach: { kind: "index_root", indexRootId: "d1" }, text: ".csv" })).toEqual([["d1", "project-file", "drive.csv", "path"]]);
         (await setAnalysisProject(pool, "B", "Q"))._unsafeUnwrap();
         expect((await search({ text: ".csv" }))._unsafeUnwrap().items).toBe(2);
         await notes(B, [itemNote(DE, "updated by a writer of the old project")]);
@@ -299,12 +299,12 @@ describe("searchFiles", () => {
             (await hits({ types: selected, text: ".csv" })).map(([, , entry]) => entry).sort();
 
         expect(await types(["output"])).toEqual(["notes/s.csv", "out.csv"]);
-        expect(await types(["input"])).toEqual(["data/inputs/in.csv", "drive.csv"]);
-        const inputs = (await search({ types: ["input"], text: ".csv" }))._unsafeUnwrap().hits;
-        expect(inputs.map((hit) => hit.version)).toEqual(["v1", "v1"]);
+        expect(await types(["project-file"])).toEqual(["data/inputs/in.csv", "drive.csv"]);
+        const projectFiles = (await search({ types: ["project-file"], text: ".csv" }))._unsafeUnwrap().hits;
+        expect(projectFiles.map((hit) => hit.version)).toEqual(["v1", "v1"]);
         expect(await types(["output-group"])).toEqual(["step-g"]);
-        expect(await types(["input-group", "input-dimension"])).toEqual(["dimension/visit", "profile-g"]);
-        const [dimension] = (await search({ types: ["input-dimension"] }))._unsafeUnwrap().hits;
+        expect(await types(["project-file-group", "dimension"])).toEqual(["dimension/visit", "profile-g"]);
+        const [dimension] = (await search({ types: ["dimension"] }))._unsafeUnwrap().hits;
         expect(dimension).toMatchObject({ version: null, descriptionOf: "none", words: "", facts: { kind: "dimension", name: "visit", seenIn: [] } });
         const [thread] = (await search({ types: ["output"], text: "s.csv" }))._unsafeUnwrap().hits;
         expect(thread?.origin).toEqual({ runId: null, stepId: null, stepTitle: null, threadId: "t1" });
@@ -386,7 +386,7 @@ describe("one file gives one hit", () => {
 
         expect(await hits({ reach: reachOfA([place]), text: "out/A/", limit: 2 })).toEqual([
             ["A", "output", DE, "semantic"],
-            ["d1", "input", "other.csv", "semantic"],
+            ["d1", "project-file", "other.csv", "semantic"],
         ]);
     });
 
@@ -416,14 +416,14 @@ describe("one file gives one hit", () => {
         expect((await hits({ reach, text: "cells.zarr", vector: null })).sort()).toEqual([
             ["A", "output", chunk, "path"],
             ["A", "output", metadata, "path"],
-            ["d1", "input", `out/A/${store}`, "path"],
+            ["d1", "project-file", `out/A/${store}`, "path"],
         ]);
     });
 
     it("keeps the drive file when its analysis is excluded", async () => {
         const reach: FileSearchReach = { kind: "analysis", projectId: "P", analysisId: "B", indexRootIds: ["d1"], outputs: [place] };
 
-        expect(await hits({ reach, text: "padj", excludeAnalysisIds: ["A"] })).toEqual([["d1", "input", COPY, "column"]]);
+        expect(await hits({ reach, text: "padj", excludeAnalysisIds: ["A"] })).toEqual([["d1", "project-file", COPY, "column"]]);
     });
 
     it("takes a folder at the root of a drive", async () => {
@@ -432,7 +432,7 @@ describe("one file gives one hit", () => {
 
         expect(await hits({ reach: reachOfA([rootPlace]), text: "de.csv" })).toEqual([
             ["A", "output", DE, "path"],
-            ["d1", "input", COPY, "path"],
+            ["d1", "project-file", COPY, "path"],
         ]);
     });
 });

@@ -87,8 +87,8 @@ const WorkspaceSearchInputSchema = z.object({
         .enum(FILE_HIT_TYPES)
         .optional()
         .describe(
-            'Restrict results to one type: "input-group" (a group of input files, with its count, its path pattern, and what varies in the names), ' +
-                '"input-dimension" (something that varies across the data, with each column or file name that shows it), "input" (one input file), ' +
+            'Restrict results to one type: "project-file-group" (a group of files of the project, with its count, its path pattern, and what varies in the names), ' +
+                '"dimension" (something that varies across the data, with each column or file name that shows it), "project-file" (one file of the project), ' +
                 '"output" (a file that a step or a chat produced), "output-group" (equal files that a step produced), "summary" (the summary of a step), and "synthesis" (the synthesis of a run).',
         ),
     limit: z.number().int().min(1).max(50).default(8).describe("Maximum number of results to return"),
