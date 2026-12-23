@@ -920,7 +920,8 @@ requirements.
   thread at its close only when the inbox holds no new item. Otherwise the turn
   runs its loop again.
 - **Wake turn** — a turn that an item starts on a free thread, with the id
-  `notify-<itemId>` and the origin `notification`. It waits a short time, and
+  `notify-<hash>`, a hash of the id of the item (`wakeTurnIdOf`), and the origin
+  `notification`. It waits a short time, and
   then it takes the items as its opening, with no user message. A cap for each
   hour (`cortex_thread_wakes`) limits the wake turns of a thread. A thread with
   no credential gets no wake turn, and `CoreRuntime.work` reports that it waits

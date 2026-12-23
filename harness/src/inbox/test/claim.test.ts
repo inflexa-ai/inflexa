@@ -8,10 +8,11 @@
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Pool } from "pg";
+import { z } from "zod";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { unwrapOrThrow } from "../../lib/result.js";
-import { claimThreadForUser, claimThreadForWake, releaseThread, wakeTurnIdOf } from "../claim.js";
+import { claimThreadForUser, claimThreadForWake, holdWakeItem, releaseThread, wakeTurnIdOf } from "../claim.js";
 import { putItem, takeItems, type InboxItemInput } from "../items.js";
 
 setDefaultTimeout(600_000);
@@ -155,15 +156,15 @@ describe("the claim and the release of a thread", () => {
         unwrapOrThrow(await putItem(pool, doneItem(threadId, "done:c1")));
         unwrapOrThrow(await putItem(pool, doneItem(threadId, "done:c2")));
         const first = unwrapOrThrow(await claimThreadForWake(pool, { threadId, capPerHour: 20, hasCredential: () => true, stillRuns }));
-        expect(first).toEqual({ kind: "claimed", turnId: wakeTurnIdOf("done:c1") });
+        expect(first).toEqual({ kind: "claimed", turnId: wakeTurnIdOf("done:c1"), itemId: "done:c1" });
         running.add(wakeTurnIdOf("done:c1"));
         expect(unwrapOrThrow(await claimThreadForWake(pool, { threadId, capPerHour: 20, hasCredential: () => true, stillRuns }))).toEqual({
             kind: "held",
-            turnId: "notify-done:c1",
+            turnId: wakeTurnIdOf("done:c1"),
         });
         expect(unwrapOrThrow(await claimThreadForUser(pool, { threadId, turnId: "user-1", userId: "u1", stillRuns }))).toEqual({
             kind: "held",
-            turnId: "notify-done:c1",
+            turnId: wakeTurnIdOf("done:c1"),
         });
         // A holder that no longer runs gives way, after the grace of its start.
         running.clear();
@@ -209,7 +210,7 @@ describe("the claim and the release of a thread", () => {
         await pool.query("UPDATE cortex_thread_wakes SET claimed_at = claimed_at - interval '2 hours' WHERE thread_id = $1", [threadId]);
         expect(unwrapOrThrow(await releaseThread(pool, threadId, "user-m1"))).toBe("released");
         unwrapOrThrow(await putItem(pool, doneItem(threadId, "b7")));
-        expect(unwrapOrThrow(await claim())).toEqual({ kind: "claimed", turnId: wakeTurnIdOf("b7") });
+        expect(unwrapOrThrow(await claim())).toEqual({ kind: "claimed", turnId: wakeTurnIdOf("b7"), itemId: "b7" });
     });
 
     it("starts no wake turn for a thread with no credential, and marks that the thread waits for a person", async () => {
@@ -241,5 +242,98 @@ describe("the claim and the release of a thread", () => {
         expect((await holderOf(threadId)).active_turn_id).toBe("turn-1");
         expect(unwrapOrThrow(await releaseThread(pool, threadId, "turn-other"))).toBe("released");
         expect((await holderOf(threadId)).active_turn_id).toBe("turn-1");
+    });
+});
+
+describe("the id of a wake turn", () => {
+    it("has one length and no text of the item id, thus no id continues the id of another turn", () => {
+        const ids = ["a", "a-b", "%", "_", "\\", "", "call.done:turn:call", "x".repeat(500)].map(wakeTurnIdOf);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(new Set(ids.map((id) => id.length)).size).toBe(1);
+        expect(ids.every((id) => id.startsWith("notify-") && z.hash("sha256").safeParse(id.slice("notify-".length)).success)).toBe(true);
+        expect(wakeTurnIdOf("a")).toBe(wakeTurnIdOf("a"));
+    });
+});
+
+describe("the hold of a wake item", () => {
+    const waitsAndWakes = async (threadId: string): Promise<{ waits: boolean; wake: boolean[] }> => {
+        const { rows } = await pool.query<{ wake: boolean }>("SELECT wake FROM cortex_inbox_items WHERE thread_id = $1", [threadId]);
+        return { waits: (await holderOf(threadId)).waits_for_person_since !== null, wake: rows.map((row) => row.wake) };
+    };
+
+    it("holds a new item of its thread, and the thread waits for a person", async () => {
+        const threadId = await newThread();
+        unwrapOrThrow(await putItem(pool, doneItem(threadId, "done:c1")));
+        unwrapOrThrow(await holdWakeItem(pool, threadId, "done:c1"));
+        expect(await waitsAndWakes(threadId)).toEqual({ waits: true, wake: [false] });
+    });
+
+    it("changes nothing for an item that a turn took, and for an item of a different thread", async () => {
+        const threadId = await newThread();
+        const other = await newThread();
+        unwrapOrThrow(await putItem(pool, doneItem(threadId, "done:taken")));
+        unwrapOrThrow(await takeItems(pool, threadId, { turnId: "turn-1", step: "0" }));
+        unwrapOrThrow(await putItem(pool, doneItem(other, "done:other")));
+        unwrapOrThrow(await holdWakeItem(pool, threadId, "done:taken"));
+        unwrapOrThrow(await holdWakeItem(pool, threadId, "done:other"));
+        expect(await waitsAndWakes(threadId)).toEqual({ waits: false, wake: [true] });
+        expect(await waitsAndWakes(other)).toEqual({ waits: false, wake: [true] });
+    });
+
+    it("sets no new mark for an item that is held already, after a person took the thread", async () => {
+        const threadId = await newThread();
+        unwrapOrThrow(await putItem(pool, doneItem(threadId, "done:c1")));
+        unwrapOrThrow(await holdWakeItem(pool, threadId, "done:c1"));
+        const stillRuns = (): Promise<boolean> => Promise.resolve(false);
+        unwrapOrThrow(await claimThreadForUser(pool, { threadId, turnId: "user-1", userId: "u1", stillRuns }));
+        unwrapOrThrow(await holdWakeItem(pool, threadId, "done:c1"));
+        expect(await waitsAndWakes(threadId)).toEqual({ waits: false, wake: [false] });
+    });
+});
+
+/** The database of an earlier release, whose wake turns have the id `notify-<item id>`. */
+describe("a wake turn of an earlier release", () => {
+    const OLD_TURN = "notify-done:c1";
+    const claim = (threadId: string, running: readonly string[]) =>
+        claimThreadForWake(pool, { threadId, capPerHour: 20, hasCredential: () => true, stillRuns: (turnId) => Promise.resolve(running.includes(turnId)) });
+    /** A thread with one new item, and the claim of the old turn, older than the grace of a claim. */
+    async function heldByOldTurn(): Promise<string> {
+        const threadId = await newThread();
+        unwrapOrThrow(await putItem(pool, doneItem(threadId, "done:c1")));
+        await pool.query("UPDATE cortex_analysis_threads SET active_turn_id = $2, active_turn_claimed_at = now() - interval '1 hour' WHERE thread_id = $1", [
+            threadId,
+            OLD_TURN,
+        ]);
+        return threadId;
+    }
+
+    it("keeps its thread while it runs, takes its item one time, and leaves nothing to wake", async () => {
+        const threadId = await heldByOldTurn();
+        expect(unwrapOrThrow(await claim(threadId, [OLD_TURN]))).toEqual({ kind: "held", turnId: OLD_TURN });
+
+        expect(unwrapOrThrow(await takeItems(pool, threadId, { turnId: OLD_TURN, step: "0" })).map((item) => item.id)).toEqual(["done:c1"]);
+        expect(unwrapOrThrow(await releaseThread(pool, threadId, OLD_TURN))).toBe("released");
+        expect(unwrapOrThrow(await claim(threadId, []))).toEqual({ kind: "idle" });
+    });
+
+    it("gives way when it does not run, and its new item starts one turn", async () => {
+        const threadId = await heldByOldTurn();
+        const turnId = wakeTurnIdOf("done:c1");
+        expect(unwrapOrThrow(await claim(threadId, []))).toEqual({ kind: "claimed", turnId, itemId: "done:c1" });
+        expect(unwrapOrThrow(await claim(threadId, [turnId]))).toEqual({ kind: "held", turnId });
+
+        expect(unwrapOrThrow(await takeItems(pool, threadId, { turnId, step: "0" })).map((item) => item.id)).toEqual(["done:c1"]);
+        expect(unwrapOrThrow(await takeItems(pool, threadId, { turnId: OLD_TURN, step: "0" }))).toEqual([]);
+        expect(unwrapOrThrow(await releaseThread(pool, threadId, turnId))).toBe("released");
+        expect(unwrapOrThrow(await claim(threadId, []))).toEqual({ kind: "idle" });
+    });
+
+    it("leaves its held item for the turn of a person", async () => {
+        const threadId = await newThread();
+        unwrapOrThrow(await putItem(pool, doneItem(threadId, "done:c1")));
+        unwrapOrThrow(await holdWakeItem(pool, threadId, "done:c1"));
+
+        expect(unwrapOrThrow(await claim(threadId, []))).toEqual({ kind: "idle" });
+        expect(unwrapOrThrow(await takeItems(pool, threadId, { turnId: "user-1", step: "0" })).map((item) => item.id)).toEqual(["done:c1"]);
     });
 });
