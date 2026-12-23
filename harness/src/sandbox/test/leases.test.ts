@@ -44,6 +44,8 @@ if (DBOS.isInitialized()) {
 
 let rig: DbosTestRig;
 let root: string;
+/** From this time on, only `sweep` starts a sweep. */
+let pausedAt = 0;
 
 function livePool(): Pool {
     return rig.pool;
@@ -322,11 +324,19 @@ beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), "harness-leases-"));
     if (!DBOS.isInitialized()) await DBOS.launch();
     await applyWorkflowSchedules();
+    // The schedule sweeps each minute, also while a test expects a machine to stay. `sweep` also starts a paused schedule.
+    await DBOS.pauseSchedule("sandbox-reconciler");
+    // The scheduler drops a paused schedule at its next poll, and a new engine polls each second.
+    await sleep(1_500);
+    pausedAt = Date.now();
 });
 
 afterAll(async () => {
+    const sweeps = await DBOS.listWorkflows({ workflow_id_prefix: "sched-sandbox-reconciler-" });
     await rig.drop();
     await rm(root, { recursive: true, force: true });
+    const scheduled = sweeps.filter(({ workflowID, createdAt }) => !workflowID.includes("-trigger-") && createdAt > pausedAt);
+    expect(scheduled.map(({ workflowID }) => workflowID)).toEqual([]);
 });
 
 beforeEach(() => {
@@ -1224,7 +1234,7 @@ describe("a crash in a method", () => {
 
     it("continues a release, and does not end the lease that the consumer requested in the meantime", async () => {
         const analysisId = rig.nextWorkflowId("an-");
-        // The scheduled sweep releases each lease of an ended owner, thus the consumer stays until the last assertion.
+        // A sweep releases each lease of an ended owner, thus the consumer stays until the last assertion.
         const done = gate();
         const run = start(analysisId, async (lease) => {
             await lease.acquire(SMALL);
