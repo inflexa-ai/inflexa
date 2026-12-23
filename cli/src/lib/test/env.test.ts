@@ -29,11 +29,13 @@ import {
     stackPorts,
     stackSettings,
     type StackSettings,
+    terminalText,
     visibleText,
     walkChildEnv,
 } from "../env.ts";
 import { clearEnvVars, unsetEnvVar } from "../../test_support/env_vars.ts";
 import { parsedJson } from "../../test_support/json.ts";
+import { isRemovedCodePoint } from "../project_name.ts";
 import { keysOf } from "../types.ts";
 
 // The truth table behind env.isDevelopment: a build is development unless the baked channel is exactly
@@ -888,6 +890,21 @@ describe("the file pool of a server", () => {
 
     test.skipIf(process.platform === "win32")("a process with the default pool blocks there, thus the proof can fail", async () => {
         expect(await readFolderUnderHungOpens(unsizedEnv())).toBe("BLOCKED");
+    });
+});
+
+describe("terminalText", () => {
+    test("removes the characters that a project name removes, and keeps each other one, the line break, and the tab", () => {
+        const breaks = ["\r", "\u2028", "\u2029"];
+        for (let code = 0; code <= 0xffff; code++) {
+            const char = String.fromCharCode(code);
+            const expected = char === "\n" || char === "\t" ? char : breaks.includes(char) ? "\n" : isRemovedCodePoint(code) ? "" : char;
+            if (terminalText(char) !== expected) throw new Error(`U+${code.toString(16)} gives ${JSON.stringify(terminalText(char))}`);
+        }
+    });
+
+    test("a carriage return before a line break makes no second line", () => {
+        expect(terminalText("a\r\nb\rc\r\r\nd")).toBe("a\nb\nc\n\nd");
     });
 });
 
