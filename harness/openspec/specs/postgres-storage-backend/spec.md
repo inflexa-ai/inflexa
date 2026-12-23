@@ -337,7 +337,7 @@ any point after the start of the script removes the container.
 - `total_length`: the length of the whole text of the result
 - `created_at`: the time of the first write
 
-The primary key MUST be `(analysis_id, ref)`. The init MUST also make a partial index on `thread_id` for the rows where it is not null, for the delete of a thread purge.
+The primary key MUST be `(analysis_id, ref)`. The table MUST have no other index, because each read and each delete starts from the analysis.
 
 `createToolOutputStore(pool)` in `src/state/tool-outputs.ts` MUST realize the tool output store of the loop over the application pool (refer to the harness-agent-loop capability). `put` MUST be an upsert on the primary key. A second `put` of one key MUST replace the text, and it MUST keep `created_at`. `get` MUST read one row by the analysis id and the reference, and it MUST give `null` when no row exists. A failure MUST be an `err` of `DbError`, and neither method throws.
 
@@ -360,6 +360,11 @@ The table holds conversation data, the same as `messages`: the text of a tool re
 - **GIVEN** a row of analysis A with the reference `to_3f9a2c41b8d605e7a1c0`
 - **WHEN** `get` runs with analysis B and the same reference
 - **THEN** it gives `null`
+
+#### Scenario: The primary key is the only index
+
+- **WHEN** the migrations ran
+- **THEN** the primary key is the only index of `cortex_tool_outputs`
 
 ### Requirement: Versioned migrations for the cortex tables
 

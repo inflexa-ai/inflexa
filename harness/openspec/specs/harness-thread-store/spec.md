@@ -48,122 +48,6 @@ Conversation thread metadata SHALL be persisted in the harness-owned `cortex_ana
 - **WHEN** a thread is created
 - **THEN** its `model` reads null
 
-### Requirement: The thread store exposes thread operations via a DI factory
-
-A `ThreadStore` SHALL be created via a dependency-injected factory bound to a Postgres pool (`createThreadStore(pool)`), exposing `createThread`, `getThread`, `updateTitle`, `setAutoTitle`, `setModel`, `archiveThread`, `unarchiveThread`, `purgeThread`, `listThreads`, `listRecentThreads`, and `resolveConversationThread`. Every returned `Thread` SHALL carry `deletedAt` — the archive tombstone, `null` on a live thread — so a caller can tell the two apart without inferring it from which query returned the row. `createThread` SHALL accept an optional `type`, an optional `parentThreadId`, and an optional `parentSeq` alongside the existing inputs. `getThread` SHALL return the row by `thread_id` and treat an archived row (`deleted_at` not null) as absent. `updateTitle` is the rename by a person: it SHALL change only the `title`, set `title_set_by_user` to `true` in the same statement, and bump `updated_at`. `archiveThread` SHALL be a soft delete — it SHALL set `deleted_at` rather than removing the row, and SHALL leave the thread's `messages` rows intact; applied to an already-archived thread it SHALL be a no-op that preserves the original `deleted_at`. `unarchiveThread` SHALL clear `deleted_at` so the thread returns to `getThread` and `listThreads`, and SHALL be a no-op on a live or absent thread. `purgeThread` SHALL be a hard delete — it SHALL remove the thread's `messages` rows and its `cortex_analysis_threads` row in a single transaction, and SHALL succeed as a no-op when no such thread exists. How each of these three verbs acts on a thread's descendants is specified separately. `listThreads` SHALL return threads whose `analysis_id` matches the supplied scope, ordered by `updated_at` descending, with pagination (`page`, `perPage`) plus a total count and a `hasMore` flag; it SHALL return only live threads unless the caller asks for archived ones. `listThreads` SHALL accept an optional `type` filter and an optional `parentThreadId` filter, each an exact match that narrows the result; an omitted filter SHALL NOT narrow anything, so a caller that supplies neither receives every type. `listRecentThreads` lists the newest live threads over each analysis, as its own requirement specifies. `resolveConversationThread` gives the conversation of one person in one analysis, as its own requirement specifies. `updated_at` SHALL reflect thread activity: it is bumped by title updates and by turn appends (the thread-history `appendTurn` touches it in the turn's transaction — see `harness-thread-history`), so the listing order is most-recently-active first. The bump SHALL only move `updated_at` forward — never to a value earlier than the row already holds, so a slower writer cannot rewind a fresher one's timestamp — and SHALL NOT touch an archived row.
-
-#### Scenario: Listing is scoped to one analysis
-
-- **GIVEN** threads exist under analysis A and analysis B
-- **WHEN** `listThreads` is called with analysis A's scope
-- **THEN** only analysis A's live threads are returned, newest-updated first
-
-#### Scenario: Listing paginates
-
-- **GIVEN** more threads than one page holds
-- **WHEN** `listThreads` is called with a `page` and `perPage`
-- **THEN** it returns that page's threads plus the total count and a `hasMore` flag
-
-#### Scenario: Update changes only the title
-
-- **GIVEN** a live thread
-- **WHEN** `updateTitle` is called
-- **THEN** only the `title`, `title_set_by_user`, and `updated_at` change, `title_set_by_user` is `true`, and no other field is persisted
-
-#### Scenario: Archive hides the thread and keeps everything
-
-- **GIVEN** a live thread with persisted messages
-- **WHEN** `archiveThread` is called
-- **THEN** the thread no longer appears in the default `listThreads` or in `getThread`, and its row and every one of its `messages` rows remain in storage
-
-#### Scenario: Archiving twice preserves the original tombstone
-
-- **GIVEN** a thread archived at time T
-- **WHEN** `archiveThread` is called again
-- **THEN** the call succeeds and the row's `deleted_at` still reads T
-
-#### Scenario: Unarchive returns the thread to view
-
-- **GIVEN** an archived thread with persisted messages
-- **WHEN** `unarchiveThread` is called
-- **THEN** the thread is returned by `getThread`, appears in `listThreads` for its analysis, and its messages are readable as before
-
-#### Scenario: A live thread reports no tombstone
-
-- **GIVEN** a live thread
-- **WHEN** it is returned by `getThread` or `listThreads`
-- **THEN** its `deletedAt` is null
-
-#### Scenario: Delete removes the thread and its messages
-
-- **GIVEN** a live thread with persisted messages
-- **WHEN** `purgeThread` is called
-- **THEN** the `cortex_analysis_threads` row is gone, no `messages` row remains for that `thread_id`, and `getThread` returns null
-
-#### Scenario: Delete leaves no partial state when it fails
-
-- **GIVEN** a thread whose delete fails partway
-- **WHEN** the failure is observed
-- **THEN** neither the thread row nor any of its messages have been removed
-
-#### Scenario: Deleting an absent thread succeeds
-
-- **GIVEN** a `thread_id` with no row and no messages
-- **WHEN** `purgeThread` is called
-- **THEN** the call succeeds and reports no error
-
-#### Scenario: Activity reorders the listing
-
-- **GIVEN** two live threads where the older-updated one receives a new appended turn
-- **WHEN** `listThreads` runs for their analysis
-- **THEN** the thread with the newer turn lists first
-
-#### Scenario: An unfiltered listing returns every type
-
-- **GIVEN** an analysis holding a conversation thread and two report threads, all live
-- **WHEN** `listThreads` runs with neither a `type` nor a `parentThreadId` filter
-- **THEN** all three threads are returned
-
-#### Scenario: The type filter narrows to one kind of thread
-
-- **GIVEN** an analysis holding a conversation thread and two report threads
-- **WHEN** `listThreads` runs with the `conversation` type filter
-- **THEN** only the conversation thread is returned, and the total count describes that narrowed set
-
-#### Scenario: The parent filter lists one thread's children
-
-- **GIVEN** a conversation thread with two child threads, and another conversation thread with one child, all under one analysis
-- **WHEN** `listThreads` runs with the first conversation thread as the `parentThreadId` filter
-- **THEN** only its two children are returned
-
-#### Scenario: Both filters narrow together
-
-- **GIVEN** a conversation thread with one report child and one conversation child
-- **WHEN** `listThreads` runs with that thread as the `parentThreadId` filter and `report` as the `type` filter
-- **THEN** only the report child is returned, and the total count describes that narrowed set
-
-### Requirement: Hard delete reclaims only what the host has stopped writing
-
-`purgeThread` SHALL guarantee that it creates no orphaned `messages` rows of its own — for the named thread or for any of its descendants — and SHALL NOT be specified as serialized against concurrent writers. The database cascade on `parent_thread_id` removes a descendant's metadata row but cannot reach that descendant's `messages`, because `messages` carries no foreign key to `cortex_analysis_threads`; the explicit subtree delete is therefore what prevents the orphan, and the cascade stands behind it as a backstop. A turn append that commits after the delete transaction persists messages under a `thread_id` with no metadata row, because `appendTurn` deliberately tolerates a missing metadata row (see `harness-thread-history`). Such rows are not attributable to any analysis and are therefore unreachable by any later thread-scoped or analysis-scoped reclamation. A host SHALL therefore stop writes to every thread in the subtree — unbinding each from any live conversation — before invoking `purgeThread`; the store SHALL NOT attempt to enforce that, since it cannot observe the host's in-flight turns.
-
-#### Scenario: Delete creates no orphan of its own
-
-- **GIVEN** a live thread with persisted messages and no concurrent writer
-- **WHEN** `purgeThread` completes
-- **THEN** no `messages` row for that `thread_id` remains
-
-#### Scenario: A descendant's messages go with the descendant
-
-- **GIVEN** a parent thread with a child thread, each carrying messages, and no concurrent writer
-- **WHEN** `purgeThread` runs on the parent
-- **THEN** no `messages` row remains for the parent or for the child
-
-#### Scenario: A turn committing after a delete is not recovered
-
-- **GIVEN** a thread deleted while a turn append was in flight
-- **WHEN** the append commits afterwards
-- **THEN** its messages persist with no metadata row, and the store reports no error and makes no claim to have removed them
-
 ### Requirement: A child thread names an existing parent in the same analysis and pins an anchor
 
 `createThread` SHALL reject a create whose named parent carries a different `analysis_id` than the child, a create that supplies a `parentThreadId` without a `parentSeq`, and a create that supplies a `parentSeq` without a `parentThreadId`. Every one of these rules SHALL be conditional on the caller supplying a parent or an anchor: a create that names neither is untouched by them, so first-turn conversation creation keeps working exactly as it does today. These are data-integrity rules, not authorization: they keep a parent edge inside one analysis and keep the checkpoint anchor paired with the edge it belongs to, and they SHALL NOT be read as the store comparing a caller's request scope against a row.
@@ -237,120 +121,9 @@ The set is closed rather than free-form because the thread's type selects the ag
 - **WHEN** `createThread` is called with a `type` that is in no member of the set
 - **THEN** the create fails and no row is written
 
-### Requirement: Archive acts on the whole subtree and unarchive acts on one thread
-
-`archiveThread` SHALL stamp `deleted_at` on the named thread and on every descendant reachable through `parent_thread_id`, at any depth, so a hidden thread never leaves a visible child behind. It SHALL preserve the existing tombstone of any thread in the subtree that was already archived. `unarchiveThread` SHALL clear `deleted_at` on the named thread alone and SHALL leave every descendant as it found it. Neither verb SHALL touch `updated_at` on any row it reaches, for the reason `unarchiveThread` already carries: that column orders the listing by conversation activity, and moving a thread out of view or back into it is not activity.
-
-The asymmetry is deliberate. A symmetric cascade would restore a child that a user had archived on its own before the parent was archived, so the schema would have to record whether a cascade or a deliberate action set each tombstone. With the asymmetry no row carries that distinction, and every archived thread is recovered the same way — by naming it, which a listing widened with `includeArchived` supplies.
-
-#### Scenario: Archiving a parent hides its children
-
-- **GIVEN** a live conversation thread with two live report threads as children
-- **WHEN** `archiveThread` runs on the conversation thread
-- **THEN** none of the three appear in `getThread` or in a default `listThreads`, and every row and message remains in storage
-
-#### Scenario: Archiving reaches a grandchild
-
-- **GIVEN** a live thread with a child, and that child with a child of its own
-- **WHEN** `archiveThread` runs on the top thread
-- **THEN** all three carry a `deleted_at` stamp
-
-#### Scenario: A child archived earlier keeps its own tombstone
-
-- **GIVEN** a child archived at time T, whose parent is archived later at time U
-- **WHEN** the child's row is read
-- **THEN** its `deleted_at` still reads T
-
-#### Scenario: A cascade archive leaves the activity clock alone
-
-- **GIVEN** a live conversation thread with a live child, each carrying an `updated_at` stamp
-- **WHEN** `archiveThread` runs on the conversation thread and `unarchiveThread` runs on it afterwards
-- **THEN** both rows carry the `updated_at` value they held before the archive
-
-#### Scenario: Unarchiving a parent leaves its children archived
-
-- **GIVEN** a conversation thread and its two child threads, all archived by one archive of the parent
-- **WHEN** `unarchiveThread` runs on the conversation thread
-- **THEN** the conversation thread returns to `getThread` and to a default `listThreads`, and both children stay archived
-
-#### Scenario: An archived child is recovered by naming it
-
-- **GIVEN** an archived child thread whose parent is live
-- **WHEN** `unarchiveThread` runs on the child
-- **THEN** the child returns to `getThread` and appears in a default `listThreads` for its analysis
-
-### Requirement: Hard delete reclaims the whole subtree
-
-`purgeThread` MUST remove the named thread and each descendant that `parent_thread_id` reaches, at any depth. It MUST also remove the `messages` rows, the recorded message ids, the turn records, and the kept tool outputs of each thread in that set. It does this in the one transaction that it opens.
-
-Each of these deletes MUST cover the depth that the database cascade covers. The cascade removes the descendant thread rows recursively. The messages, the recorded message ids, the turn records, and the kept tool outputs have no foreign key to a thread row. Thus a shallower delete leaves the rows of a deeper thread with nothing that names them.
-
-The purge reaches a kept tool output by its `thread_id` (refer to the postgres-storage-backend capability). The delete MUST use the subtree walk of the other deletes, before the delete of the thread rows. A kept text of a run names no thread, thus a thread purge does not reach it.
-
-A failure partway MUST leave the whole subtree intact. No thread loses its transcript, and no transcript loses the thread that names it.
-
-`purgeThread` MUST give back the ids of the threads that it erased, as a readonly array in no promised order. The transaction walks that set already, thus the value restates nothing that the store must compute again. The array MUST carry the named thread and each descendant. A purge that removes nothing MUST give back an empty array, thus an absent thread stays a success with no member.
-
-The store MUST give the ids alone. It holds a Postgres pool and no filesystem seam, thus it names no file and it removes none. A host that reclaims the bytes of a purged thread makes each path from these ids, with the layout helper of the workspace.
-
-#### Scenario: Purging a parent removes its children
-
-- **GIVEN** a conversation thread with two child threads, each with messages
-- **WHEN** `purgeThread` runs on the conversation thread
-- **THEN** no `cortex_analysis_threads` row and no `messages` row remains for any of the three
-
-#### Scenario: Purging reaches a grandchild's messages
-
-- **GIVEN** a thread with a child, and that child with a child of its own, each with messages
-- **WHEN** `purgeThread` runs on the top thread
-- **THEN** no `messages` row remains for any of the three threads
-
-#### Scenario: Purging removes the recorded message ids of the subtree
-
-- **GIVEN** a conversation thread with a child thread, and each thread with a written chat turn
-- **WHEN** `purgeThread` runs on the conversation thread
-- **THEN** no `cortex_message_ids` row remains for either thread
-
-#### Scenario: Purging removes the turn records
-
-- **GIVEN** a conversation thread with a child thread, and each thread with a closed chat turn
-- **WHEN** `purgeThread` runs on the conversation thread
-- **THEN** no `cortex_thread_turns` row remains for either thread
-
-#### Scenario: Purging removes the kept tool outputs of the subtree
-
-- **GIVEN** a conversation thread with a child thread, and each thread with a kept text of a chat turn
-- **AND** a kept text of a run of the same analysis
-- **WHEN** `purgeThread` runs on the conversation thread
-- **THEN** no `cortex_tool_outputs` row remains for either thread, and the kept text of the run stays
-
-#### Scenario: Purging a child leaves its parent standing
-
-- **GIVEN** a conversation thread with two child threads
-- **WHEN** `purgeThread` runs on one child
-- **THEN** that child and its messages are gone, and the conversation thread and the other child do not change
-
-#### Scenario: A failed subtree delete leaves everything
-
-- **GIVEN** a subtree whose delete fails partway
-- **WHEN** the failure occurs
-- **THEN** each thread row, each message, each recorded message id, each turn record, and each kept tool output of the subtree remains
-
-#### Scenario: The purge names every thread that it erased
-
-- **GIVEN** a conversation thread with two child threads
-- **WHEN** `purgeThread` runs on the conversation thread
-- **THEN** it gives back the three thread ids
-
-#### Scenario: A purge of an absent thread names nothing
-
-- **GIVEN** a thread id with no row
-- **WHEN** `purgeThread` runs on it
-- **THEN** the call succeeds, and it gives back an empty array
-
 ### Requirement: Authorization is owned by the host
 
-The thread store SHALL operate by `thread_id` alone for thread detail, title update, and delete; it SHALL NOT compare a thread's `analysis_id` against a request scope. Any caller-authorization policy SHALL be owned by the host and applied before it invokes the store.
+The thread store SHALL operate by `thread_id` alone for the thread detail and the title update; it SHALL NOT compare a thread's `analysis_id` against a request scope. Any caller-authorization policy SHALL be owned by the host and applied before it invokes the store.
 
 #### Scenario: getThread is keyed by thread id alone
 
@@ -393,34 +166,6 @@ Completed analysis outputs SHALL remain represented by Cortex-native ledgers, ty
 - **GIVEN** a completed step with its `summary.md`
 - **WHEN** the AI SDK message migration has run
 - **THEN** the step summary remains available as a Cortex-native file/artifact result
-
-### Requirement: An archived thread is discoverable so it can be restored
-
-`listThreads` SHALL accept an `includeArchived` flag that widens the listing to archived threads alongside live ones, so a host can offer a restore surface without holding thread ids it obtained elsewhere. The flag SHALL default to omitted-or-`false`, which returns live threads only — the behaviour every existing caller already depends on. When it is set, archived and live threads SHALL be returned together in the same `updated_at` descending order, and the total count and `hasMore` flag SHALL describe the same widened set the page was drawn from, so a caller can page through everything the listing reports. An archived thread in the result SHALL carry its `deletedAt` timestamp, which is the only thing distinguishing it from a live one. The store SHALL NOT offer a way to list archived threads to the exclusion of live ones; a caller wanting that filters on `deletedAt`, which the returned shape makes possible.
-
-#### Scenario: The default listing still excludes archived threads
-
-- **GIVEN** an analysis with one live and one archived thread
-- **WHEN** `listThreads` is called without `includeArchived`
-- **THEN** only the live thread is returned, and the total counts one
-
-#### Scenario: Asking for archived threads returns both
-
-- **GIVEN** an analysis with one live and one archived thread
-- **WHEN** `listThreads` is called with `includeArchived` set
-- **THEN** both threads are returned, and the archived one carries a non-null `deletedAt`
-
-#### Scenario: The widened listing counts what it can page to
-
-- **GIVEN** an analysis with more live-plus-archived threads than one page holds
-- **WHEN** `listThreads` is called with `includeArchived` and a `perPage` smaller than that set
-- **THEN** the total counts every live and archived thread, and `hasMore` is true
-
-#### Scenario: A restored thread rejoins the default listing
-
-- **GIVEN** an archived thread found through the widened listing
-- **WHEN** `unarchiveThread` is called with the id it reported
-- **THEN** the thread appears in a subsequent default `listThreads` with a null `deletedAt`
 
 ### Requirement: The automatic title write
 
@@ -619,23 +364,6 @@ A recorded version MUST win over a draft. The order of the threads MUST stay the
 - **WHEN** `listThreads` runs for a page of 50 report threads
 - **THEN** the read sends 2 statements, the same as a listing of 50 conversation threads
 
-### Requirement: Hard delete gives the ledger rows of the subtree to the analysis
-
-In its one transaction, `purgeThread` MUST give each ledger row whose owner is an erased thread to the owner `analysis`, with no owner id, and it MUST keep the row. The store removes no file, and the host decides about the bytes, thus a row stays while its file can stay. The purge MUST NOT change a run row, a row of the owner analysis, or a row of a thread outside the subtree.
-
-#### Scenario: The purge clears the session of the rows
-
-- **GIVEN** a conversation thread `c-1` with a report thread `r-1`, a scratch row of each, a `write_file` row `notes/summary.md` of the owner analysis, a run row, and a scratch row of a different thread `c-2`
-- **WHEN** `purgeThread` runs on `c-1`
-- **THEN** each scratch row of `c-1` and `r-1` stays with the owner `analysis` and no owner id
-- **AND** the row of `notes/summary.md`, the run row, and the row of `c-2` do not change
-
-#### Scenario: A failed purge keeps the session of the rows
-
-- **GIVEN** a subtree whose delete fails partway
-- **WHEN** the failure occurs
-- **THEN** each ledger row of the subtree keeps its owner thread
-
 ### Requirement: The store resolves the conversation of one person in one analysis
 
 `ThreadStore` MUST give `resolveConversationThread(analysisId, userId)`. It MUST give the newest live thread of the type `conversation` of that person in that analysis, by the update time. When no such thread exists, the store MUST make a new `conversation` thread for that person in that analysis, with a new random id, and give it. Concurrent calls for one pair MUST make at most one thread at the isolation level READ COMMITTED, the Postgres default.
@@ -669,3 +397,67 @@ In its one transaction, `purgeThread` MUST give each ledger row whose owner is a
 - **GIVEN** an analysis with no thread of `u1`
 - **WHEN** two calls of `resolveConversationThread` for the analysis and `u1` run at the same time
 - **THEN** both give the same thread id, and the analysis has one conversation of `u1`
+
+### Requirement: The thread store reads, makes, and names the threads of an analysis
+
+A `ThreadStore` SHALL be created via a dependency-injected factory bound to a Postgres pool (`createThreadStore(pool)`), exposing `createThread`, `getThread`, `updateTitle`, `setAutoTitle`, `setModel`, `listThreads`, `listRecentThreads`, and `resolveConversationThread`. Every returned `Thread` SHALL carry `deletedAt` — the archive tombstone, `null` on a live thread — so a caller of `createThread` can tell that the row that it got back is archived. A row can be archived from an earlier version, and its messages stay in storage. `createThread` SHALL accept an optional `type`, an optional `parentThreadId`, and an optional `parentSeq` alongside the existing inputs. `getThread` SHALL return the row by `thread_id` and treat an archived row (`deleted_at` not null) as absent. `updateTitle` is the rename by a person: it SHALL change only the `title`, set `title_set_by_user` to `true` in the same statement, and bump `updated_at`. The store SHALL offer no operation that archives, restores, or deletes one thread, because a conversation is a part of its analysis and only the purge of the analysis removes it. `listThreads` SHALL return threads whose `analysis_id` matches the supplied scope, ordered by `updated_at` descending, with pagination (`page`, `perPage`) plus a total count and a `hasMore` flag; it SHALL return only live threads, and the total count SHALL count only them. `listThreads` SHALL accept an optional `type` filter and an optional `parentThreadId` filter, each an exact match that narrows the result; an omitted filter SHALL NOT narrow anything, so a caller that supplies neither receives every type. `listRecentThreads` lists the newest live threads over each analysis, as its own requirement specifies. `resolveConversationThread` gives the conversation of one person in one analysis, as its own requirement specifies. `updated_at` SHALL reflect thread activity: it is bumped by title updates and by turn appends (the thread-history `appendTurn` touches it in the turn's transaction — see `harness-thread-history`), so the listing order is most-recently-active first. The bump SHALL only move `updated_at` forward — never to a value earlier than the row already holds, so a slower writer cannot rewind a fresher one's timestamp — and SHALL NOT touch an archived row.
+
+#### Scenario: Listing is scoped to one analysis
+
+- **GIVEN** threads exist under analysis A and analysis B
+- **WHEN** `listThreads` is called with analysis A's scope
+- **THEN** only analysis A's live threads are returned, newest-updated first
+
+#### Scenario: Listing paginates
+
+- **GIVEN** more threads than one page holds
+- **WHEN** `listThreads` is called with a `page` and `perPage`
+- **THEN** it returns that page's threads plus the total count and a `hasMore` flag
+
+#### Scenario: Update changes only the title
+
+- **GIVEN** a live thread
+- **WHEN** `updateTitle` is called
+- **THEN** only the `title`, `title_set_by_user`, and `updated_at` change, `title_set_by_user` is `true`, and no other field is persisted
+
+#### Scenario: A live thread reports no tombstone
+
+- **GIVEN** a live thread
+- **WHEN** it is returned by `getThread` or `listThreads`
+- **THEN** its `deletedAt` is null
+
+#### Scenario: Activity reorders the listing
+
+- **GIVEN** two live threads where the older-updated one receives a new appended turn
+- **WHEN** `listThreads` runs for their analysis
+- **THEN** the thread with the newer turn lists first
+
+#### Scenario: An unfiltered listing returns every type
+
+- **GIVEN** an analysis holding a conversation thread and two report threads, all live
+- **WHEN** `listThreads` runs with neither a `type` nor a `parentThreadId` filter
+- **THEN** all three threads are returned
+
+#### Scenario: The type filter narrows to one kind of thread
+
+- **GIVEN** an analysis holding a conversation thread and two report threads
+- **WHEN** `listThreads` runs with the `conversation` type filter
+- **THEN** only the conversation thread is returned, and the total count describes that narrowed set
+
+#### Scenario: The parent filter lists one thread's children
+
+- **GIVEN** a conversation thread with two child threads, and another conversation thread with one child, all under one analysis
+- **WHEN** `listThreads` runs with the first conversation thread as the `parentThreadId` filter
+- **THEN** only its two children are returned
+
+#### Scenario: Both filters narrow together
+
+- **GIVEN** a conversation thread with one report child and one conversation child
+- **WHEN** `listThreads` runs with that thread as the `parentThreadId` filter and `report` as the `type` filter
+- **THEN** only the report child is returned, and the total count describes that narrowed set
+
+#### Scenario: A stored archived thread stays out of view
+
+- **GIVEN** an analysis with a live thread and a thread whose `deleted_at` is set
+- **WHEN** `listThreads` runs for the analysis, and `getThread` runs with the id of the archived thread
+- **THEN** the listing gives the live thread only with a total of 1, and `getThread` gives null
