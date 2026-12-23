@@ -16,10 +16,11 @@
  */
 
 import { err, ok, okAsync, ResultAsync, type Result } from "neverthrow";
+import { z } from "zod";
 
 import type { DataProfileVariationPlace } from "../contracts/data-profile.js";
-import type { FileNote } from "../contracts/file-notes.js";
-import { tryMutation, type DbError } from "../lib/db-result.js";
+import { FILE_KIND_IDS, type FileNote } from "../contracts/file-notes.js";
+import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
 import { presentFirst } from "../lib/present.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
@@ -401,4 +402,29 @@ export function setItemGroups(
         );
 
     return tryMutation("fileNotes.clearGroups", clear).andThen(set);
+}
+
+const ItemNoteRowSchema = z.object({ path: z.string(), words: z.string(), kind: z.enum(FILE_KIND_IDS), watch_out: z.string().nullable() });
+
+/**
+ * The own note of each file of `paths` in an analysis, by path. A file with no own note has no entry, because the words
+ * of its group do not say what the one file is.
+ */
+export function queryFileNotes(q: Querier, analysisId: string, paths: readonly string[]): ResultAsync<ReadonlyMap<string, FileNote>, DbError> {
+    return eachPage(paths, (page) =>
+        tryQuery("fileNotes.queryFileNotes", async () => {
+            const { rows } = await q.query({
+                // `scope` completes the prefix of the primary key, thus the index condition reaches down to the path.
+                text: `SELECT key AS path, words, kind, watch_out FROM cortex_file_notes
+                       WHERE owner_id = $1 AND owner_kind = 'analysis' AND scope = 'item' AND target = 'item' AND key = ANY($2::text[])`,
+                values: [analysisId, page],
+            });
+            return rows.map((row): [string, FileNote] => {
+                const { path, words, kind, watch_out } = ItemNoteRowSchema.parse(row);
+                const note: FileNote = { description: words, kind };
+                if (watch_out !== null) note.watchOut = watch_out;
+                return [path, note];
+            });
+        }),
+    ).map((pages) => new Map(pages.flat()));
 }

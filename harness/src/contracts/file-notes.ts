@@ -43,6 +43,8 @@ export const FILE_KIND_IDS: readonly FileKind[] = FILE_KINDS.map((kind) => kind.
 
 /** What an agent wrote about a file, a dataset, or a group. It holds no fact that the host computes. */
 export type FileNote = {
+    /** A short name of the file for a person. The store does not hold it: a write drops it, and no read gives it. */
+    title?: string;
     /** What one item is, and what is in it. */
     description: string;
     kind: FileKind;
