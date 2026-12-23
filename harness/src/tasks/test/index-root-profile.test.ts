@@ -889,6 +889,8 @@ describe("the start of a profile", () => {
         expect(outcomes.filter((outcome) => outcome === "requested")).toHaveLength(7);
         const [first] = await attemptsOf(indexRootId);
         await nextSettled(indexRootId, first?.id ?? "");
+        // The row settles inside the body, and DBOS writes the status of the workflow after the body.
+        for (const { id } of await attemptsOf(indexRootId)) await DBOS.retrieveWorkflow(id).getResult();
         expect((await attemptsOf(indexRootId)).map((attempt) => attempt.status)).toEqual(["SUCCESS", "SUCCESS"]);
         await until("the revoke of each session", () => openSessions(indexRootId).length === 0);
     }, 30_000);
