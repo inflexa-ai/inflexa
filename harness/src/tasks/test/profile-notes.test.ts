@@ -25,7 +25,12 @@ import { profileNotes, writeProfileNotes, type NotedProfile } from "../profile-n
 
 const ROOT = "/project/src1";
 const GROUP_NOTE = { description: "The glucose readings of one subject at one visit.", kind: "measurements" } as const;
-const SHEET_NOTE = { description: "The arm of each subject.", kind: "sample-sheet", watchOut: "Subject 7 has two arms." } as const;
+const SHEET_NOTE = {
+    title: "Arms of the subjects",
+    description: "The arm of each subject.",
+    kind: "sample-sheet",
+    watchOut: "Subject 7 has two arms.",
+} as const;
 const ARM: DataProfileVariationPlace = {
     kind: "column",
     path: `${ROOT}/meta/sheet.csv`,
@@ -61,11 +66,13 @@ describe("the notes of a profile", () => {
         expect(groups).toEqual([{ path: "cgm/subject_1.csv", key: group.id }]);
     });
 
-    it("embed the path, the kind, the format, the words with the warning, and the columns of a table", () => {
+    it("embed the path, the kind, the format, the title, the words with the warning, and the columns of a table", () => {
         const path = `${ROOT}/meta/sheet.csv`;
         const columns = new Map([[path, { path: "meta/sheet.csv", version: "1", columns: ["subject", "arm"] }]]);
         const { notes } = profileNotes(profileOf(profileResult([fileItem(path, SHEET_NOTE)])), below, columns);
-        expect(notes[0]?.text).toBe("meta/sheet.csv | sample-sheet | csv | The arm of each subject. Watch out: Subject 7 has two arms. | subject, arm");
+        expect(notes[0]?.text).toBe(
+            "meta/sheet.csv | sample-sheet | csv | Arms of the subjects | The arm of each subject. Watch out: Subject 7 has two arms. | subject, arm",
+        );
     });
 
     it("hold no cell of a column that varies", () => {

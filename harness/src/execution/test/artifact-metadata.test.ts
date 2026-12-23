@@ -48,7 +48,7 @@ function toolResults(call: LanguageModelV4CallOptions): LanguageModelV4ToolResul
 
 /** A note on one file. */
 function desc(path: string, description = `desc ${path}`) {
-    return { target: { kind: "file", path }, description, kind: "result-table" };
+    return { target: { kind: "file", path, title: `title ${path}` }, description, kind: "result-table" };
 }
 
 const files = (...paths: string[]): OutputFile[] => paths.map((path) => ({ path, size: 10 }));
@@ -121,7 +121,12 @@ describe("the notes of a step on its output files", () => {
         expect(notes[2]).toEqual({
             target: { kind: "item" },
             paths: ["output/clustered.h5ad"],
-            note: { description: "The cells with their clusters.", kind: "single-cell", watchOut: "X is log-normalized." },
+            note: {
+                title: "title output/clustered.h5ad",
+                description: "The cells with their clusters.",
+                kind: "single-cell",
+                watchOut: "X is log-normalized.",
+            },
         });
         // The request lists the 40 plots on one line, and no format is out.
         const asked = JSON.stringify(presentAt(calls, 0).prompt.at(-1));
@@ -133,16 +138,38 @@ describe("the notes of a step on its output files", () => {
     it.each(["file", "dataset"] as const)("a store is one line of the request, and a target of the kind %s gives its item one note", async (kind) => {
         const store: OutputFile = { path: "output/cells.zarr", size: 5000, dataset: { kind: "zarr", members: 501 } };
         const { provider, calls } = scriptedModel([
-            submitCall("t1", [{ ...desc("", "The cells with their clusters."), target: { kind, path: "output/cells.zarr" }, kind: "single-cell" }]),
+            submitCall("t1", [
+                { ...desc("", "The cells with their clusters."), target: { kind, path: "output/cells.zarr", title: "Cells" }, kind: "single-cell" },
+            ]),
             stopTurn(),
         ]);
 
         const { notes } = await generateFileMetadata(options(provider, [store, ...files("output/de.csv")]));
 
         expect(notes).toEqual([
-            { target: { kind: "item" }, paths: ["output/cells.zarr"], note: { description: "The cells with their clusters.", kind: "single-cell" } },
+            {
+                target: { kind: "item" },
+                paths: ["output/cells.zarr"],
+                note: { title: "Cells", description: "The cells with their clusters.", kind: "single-cell" },
+            },
         ]);
         expect(JSON.stringify(presentAt(calls, 0).prompt.at(-1))).toContain("`output/cells.zarr`: one zarr dataset of 501 files");
+    });
+
+    it("a folder that no metadata proves as a dataset gives a group with the name of its title", async () => {
+        const parts = Array.from({ length: 3 }, (_, i) => `output/model/part_${i}.bin`);
+        const target = { kind: "dataset", path: "output/model", title: "Fitted model, all donors" };
+        const { provider } = scriptedModel([submitCall("t1", [{ target, description: "The parts of the model.", kind: "model" }]), stopTurn()]);
+
+        const { notes } = await generateFileMetadata(options(provider, files(...parts)));
+
+        expect(notes).toEqual([
+            {
+                target: { kind: "group", id: "dataset/output/model", name: "Fitted model, all donors", pattern: "output/model/" },
+                paths: parts,
+                note: { description: "The parts of the model.", kind: "model" },
+            },
+        ]);
     });
 
     it("continues the conversation of the step agent and returns only the messages of the exchange", async () => {

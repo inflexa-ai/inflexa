@@ -49,12 +49,23 @@ The harness SHALL give, for one analysis and a list of paths below it, the own n
 
 ### Requirement: The title of a file is stored with its note
 
-The store SHALL keep the title of the note of a file or a dataset, cleaned the same as its description. Each other note SHALL hold none.
+The store SHALL keep the title of the note of a file or a dataset, cleaned the same as its description, and with no space at its start and its end. Each other note SHALL hold none. A folder that a step calls a dataset, and that no metadata proves, has no item: its note is the note of a group, and its title SHALL be the name of the group.
 
 #### Scenario: A title with a control character
 
 - **WHEN** a note with a title that holds a line break or a bidi format character is written
 - **THEN** the stored title does not hold that character
+
+#### Scenario: A title of spaces and control characters
+
+- **WHEN** a note whose title holds nothing after the cleaning is written
+- **THEN** the note is stored with no title
+
+#### Scenario: A folder that is no known dataset
+
+- **GIVEN** the step outputs `output/model/part_0.bin` and `output/model/part_1.bin`
+- **WHEN** the step submits a note on the dataset `output/model` with the title `Fitted model, all donors`
+- **THEN** the two files have one group note, and its name is `Fitted model, all donors`
 
 #### Scenario: A database of the earlier release
 

@@ -58,9 +58,18 @@ export type ResolvedTargets = {
     readonly contested: readonly string[];
 };
 
-/** The target and the note of an entry of a submission. */
-export function notedTargetOf({ target, description, kind, watchOut }: Note): NotedTarget {
-    return { target, note: watchOut === undefined ? { description, kind } : { description, kind, watchOut } };
+/** The target and the note of an entry of a submission. The title is words of the agent, thus it goes into the note. */
+export function notedTargetOf({ target, ...words }: Note): NotedTarget {
+    if (target.kind === "group") return { target, note: words };
+    const { title, ...named } = target;
+    return { target: named, note: { title, ...words } };
+}
+
+/** The inverse of {@link notedTargetOf}. A note with no title gives an entry that the form refuses until it has one. */
+export function noteFormOf({ target, note }: NotedTarget): unknown {
+    if (target.kind === "group" || note === null) return { target, ...note };
+    const { title, ...words } = note;
+    return { target: { ...target, title }, ...words };
 }
 
 /** Each kept file of a scan by path. A companion file is a part of its data file. */

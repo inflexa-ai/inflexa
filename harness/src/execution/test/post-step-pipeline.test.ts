@@ -35,6 +35,7 @@ import { stepEntries, type StepEntry } from "../step-datasets.js";
 import type { PostStepArtifacts, PostStepContext, SandboxStepInput } from "../../workflows/sandbox-step.js";
 import { presentAt } from "../../lib/present.js";
 import { testStepSetup } from "../../catalog/memory.js";
+import { queryFileNotes } from "../../state/file-notes.js";
 import { searchFiles, type FileHit, type FileSearchQuery } from "../../state/file-search.js";
 import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
@@ -232,24 +233,32 @@ async function stepDirWith(files: Record<string, string | Buffer>): Promise<stri
 }
 
 describe("writeStepNotes", () => {
-    it("embeds the words of a table with its path, kind, format, step title, and column names", async () => {
+    it("embeds the title and the words of a table with its path, kind, format, step title, and column names", async () => {
         const analysisId = uniqueAnalysisId();
         const pool = await schema("notes-table");
         const stepDir = await stepDirWith({ "work/output/de.csv": "gene,log2FoldChange,padj\nTP53,2.1,0.001\n" });
         const embedding = recordingEmbedding();
 
         await registerAndNote(makeDeps(pool, embedding, createCapturingLogger()), makePostCtx(analysisId, { stepDir }), {
-            notes: [fileNote("output/de.csv", "Treated against control")],
+            notes: [
+                {
+                    target: { kind: "item" },
+                    paths: ["output/de.csv"],
+                    note: { title: "Treated vs control, all genes", description: "Treated against control", kind: "result-table" },
+                },
+            ],
             entries: [manifestEntry("work/output/de.csv")].map(fileEntry),
             summary: undefined,
         });
 
         expect(embedding.texts).toEqual([
-            `${entryOf("work/output/de.csv")} | result-table | csv | Differential expression | Treated against control | gene, log2FoldChange, padj`,
+            `${entryOf("work/output/de.csv")} | result-table | csv | Differential expression | Treated vs control, all genes | Treated against control | gene, log2FoldChange, padj`,
         ]);
         expect(await readNotes(pool, analysisId)).toMatchObject([
             { target: "item", key: entryOf("work/output/de.csv"), words: "Treated against control", kind: "result-table", embedded: true },
         ]);
+        const stored = (await queryFileNotes(pool, analysisId, [entryOf("work/output/de.csv")]))._unsafeUnwrap();
+        expect(stored.get(entryOf("work/output/de.csv"))?.title).toBe("Treated vs control, all genes");
     });
 
     it("asks for no embedding for a file with no note, and a search by its name gives it", async () => {
@@ -367,16 +376,16 @@ describe("writeStepNotes", () => {
         await registerAndNote(makeDeps(pool, recordingEmbedding(), createCapturingLogger()), makePostCtx(analysisId), {
             notes: [
                 { target: { kind: "group", id: "group/parts", name: "Parts", pattern: "a/…" }, paths: ["a/part_1.csv", "a/x.csv"], note },
-                { target: { kind: "dataset", id: "dataset/parts", path: "parts" }, paths: ["parts/x.bin"], note },
+                { target: { kind: "group", id: "dataset/parts", name: "Parts", pattern: "parts/" }, paths: ["parts/x.bin"], note },
                 { target: { kind: "group", id: "group/gone", name: "Gone", pattern: "tmp/<digits>.csv" }, paths: ["tmp/1.csv"], note },
             ],
             entries: ["a/part_1.csv", "parts/x.bin"].map((path) => manifestEntry(`work/${path}`)).map(fileEntry),
             summary: undefined,
         });
 
-        expect((await readNotes(pool, analysisId)).map((row) => [row.key, row.pattern, row.files])).toEqual([
-            [entryOf("dataset/parts"), entryOf("work/parts/"), 1],
-            [entryOf("group/parts"), entryOf("work/a/…"), 1],
+        expect((await readNotes(pool, analysisId)).map((row) => [row.key, row.name, row.pattern, row.files])).toEqual([
+            [entryOf("dataset/parts"), "Parts", entryOf("work/parts/"), 1],
+            [entryOf("group/parts"), "Parts", entryOf("work/a/…"), 1],
         ]);
     });
 
@@ -513,7 +522,7 @@ describe("writeStepNotes — a failure", () => {
 
 describe("generateStepFileMetadata", () => {
     it("lists each output by its path in the working directory of the agent, a log and an object too", async () => {
-        const note = { target: { kind: "file", path: "output/cells.h5ad" }, description: "The cells.", kind: "single-cell" };
+        const note = { target: { kind: "file", path: "output/cells.h5ad", title: "Cells" }, description: "The cells.", kind: "single-cell" };
         const { provider, calls } = scriptedModel([callTools(toolCall("t1", "submit_file_metadata", { notes: [note] })), reply([text("done")])]);
         const deps = makeDeps(new Pool(), recordingEmbedding(), createCapturingLogger(), provider);
 
@@ -525,7 +534,9 @@ describe("generateStepFileMetadata", () => {
         const request = JSON.stringify(presentAt(calls, 0).prompt);
         expect(request).toContain("`output/cells.h5ad`");
         expect(request).toContain("`logs/run.log`");
-        expect(notes.map((entry) => [entry.paths, entry.note.description])).toEqual([[["output/cells.h5ad"], "The cells."]]);
+        expect(notes.map((entry) => [entry.paths, entry.note])).toEqual([
+            [["output/cells.h5ad"], { title: "Cells", description: "The cells.", kind: "single-cell" }],
+        ]);
     });
 });
 

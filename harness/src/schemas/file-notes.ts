@@ -9,6 +9,7 @@
 import { z } from "zod";
 
 import { FILE_KIND_IDS, FILE_KINDS } from "../contracts/file-notes.js";
+import { cleanFreeText } from "../lib/text.js";
 
 /** The most notes of one submission: a note for each set of a full menu, and room for single files. */
 export const MAX_NOTES = 60;
@@ -17,8 +18,19 @@ export const MAX_SLOT_VALUES = 50;
 export const MAX_GROUP_PATHS = 50;
 
 const MAX_NOTE_TEXT = 1_000;
+const MAX_TITLE = 60;
 
 const PATH = "The path as the scan gives it.";
+
+const TitleSchema = z
+    .string()
+    .overwrite((title) => cleanFreeText(title, title.length))
+    .trim()
+    .min(1)
+    .max(MAX_TITLE)
+    .describe(
+        `The short name that a person reads in a list, at most ${MAX_TITLE} characters: what it is, and what it compares, for example "Volcano, basaloid vs SCC". No file name and no step name.`,
+    );
 
 const GroupMembersSchema = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("set"), setId: z.string().describe("Each file of this set.") }),
@@ -32,8 +44,12 @@ const GroupMembersSchema = z.discriminatedUnion("kind", [
 ]);
 
 export const NoteTargetSchema = z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("file"), path: z.string().describe(PATH) }),
-    z.strictObject({ kind: z.literal("dataset"), path: z.string().describe("The folder of many files that are one thing, for example a Zarr store.") }),
+    z.strictObject({ kind: z.literal("file"), path: z.string().describe(PATH), title: TitleSchema }),
+    z.strictObject({
+        kind: z.literal("dataset"),
+        path: z.string().describe("The folder of many files that are one thing, for example a Zarr store."),
+        title: TitleSchema,
+    }),
     z.strictObject({
         kind: z.literal("group"),
         name: z.string().min(1).describe("A short name for files that are the same sort of thing."),

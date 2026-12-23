@@ -8,6 +8,7 @@ import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
+import type { FileNote } from "../../contracts/file-notes.js";
 import { queryFileNotes, replaceProfileNotes, setItemGroups, upsertNotes, type NoteWrite, type StoredNote } from "../file-notes.js";
 import { completeEmpty } from "../__fixtures__/index-root-profiles.js";
 import { deleteIndexRootProfiles } from "../index-root-profiles.js";
@@ -109,6 +110,13 @@ describe("the checks of cortex_file_notes", () => {
             pool.query(`INSERT INTO cortex_file_notes (owner_kind, owner_id, ${columns}) VALUES ('index_root', 'src1', ${values})`);
 
         await expect(insert("target, key, words, kind, name", "'item', 'a.csv', 'w', 'other', 'n'")).rejects.toMatchObject({
+            constraint: "cortex_file_notes_target_check",
+        });
+        await expect(insert("target, key, name, pattern, files, title", "'group', 'g', 'n', 'p', 1, 't'")).rejects.toMatchObject({
+            constraint: "cortex_file_notes_target_check",
+        });
+        await expect(insert("target, key, words, title", "'text', 'a.csv', 'w', 't'")).rejects.toMatchObject({ constraint: "cortex_file_notes_target_check" });
+        await expect(insert("target, key, name, seen_in, title", "'dimension', 'd', 'n', '[]', 't'")).rejects.toMatchObject({
             constraint: "cortex_file_notes_target_check",
         });
         await expect(insert("target, key, name, pattern", "'group', 'g', 'n', 'p'")).rejects.toMatchObject({ constraint: "cortex_file_notes_target_check" });
@@ -386,6 +394,36 @@ describe("queryFileNotes", () => {
         expect(notes.size).toBe(2);
         expect(notes.get(TABLE)).toStrictEqual(warned);
         expect(notes.get(PLOT)).toStrictEqual({ description: "the volcano plot", kind: "result-table" });
+    });
+
+    it("gives the title of a note that has one, with no control or bidi format character and no space around it", async () => {
+        await stepItems([TABLE, PLOT]);
+        const plot = (title: string): NoteWrite => ({
+            note: { target: "item", path: PLOT, note: { title, description: "the volcano plot", kind: "figure" } },
+            embedding: null,
+        });
+        (
+            await upsertNotes(pool, ANALYSIS, [itemNote(TABLE, "from before the titles"), plot("\u0007 Volcano,\n basaloid\u202e vs SCC\u0007 ")])
+        )._unsafeUnwrap();
+
+        const notes = (await queryFileNotes(pool, "a1", [TABLE, PLOT]))._unsafeUnwrap();
+
+        expect(notes.get(PLOT)).toStrictEqual({ title: "Volcano, basaloid vs SCC", description: "the volcano plot", kind: "figure" });
+        expect(notes.get(TABLE)).toStrictEqual({ description: "from before the titles", kind: "result-table" });
+    });
+
+    it.each([
+        ["no title", undefined],
+        ["a title of control characters and spaces only", " \u0007 \u202e"],
+    ])("gives no title after a new note with %s", async (_what, title) => {
+        await stepItems([PLOT]);
+        const plot = (note: FileNote): NoteWrite => ({ note: { target: "item", path: PLOT, note }, embedding: null });
+        const words = { description: "the volcano plot", kind: "figure" } as const;
+        (await upsertNotes(pool, ANALYSIS, [plot({ ...words, title: "Volcano" })]))._unsafeUnwrap();
+
+        (await upsertNotes(pool, ANALYSIS, [plot(title === undefined ? words : { ...words, title })]))._unsafeUnwrap();
+
+        expect((await queryFileNotes(pool, "a1", [PLOT]))._unsafeUnwrap().get(PLOT)).toStrictEqual(words);
     });
 
     it("gives no entry for a path with no note of its own", async () => {

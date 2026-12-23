@@ -606,7 +606,7 @@ describe("sandbox-step file-metadata output tool", () => {
         const { provider, calls } = scriptedModel([
             callTools(
                 toolCall("tu-meta", "submit_file_metadata", {
-                    notes: [{ target: { kind: "file", path: "output/result.csv" }, description: "counts", kind: "result-table" }],
+                    notes: [{ target: { kind: "file", path: "output/result.csv", title: "Counts" }, description: "counts", kind: "result-table" }],
                 }),
             ),
             reply([text("done")]),
@@ -643,7 +643,7 @@ describe("sandbox-step post-step continuations", () => {
             reply([text("done")]),
             callTools(
                 toolCall("m1", "submit_file_metadata", {
-                    notes: [{ target: { kind: "file", path: "output/result.csv" }, description: "gene counts", kind: "count-matrix" }],
+                    notes: [{ target: { kind: "file", path: "output/result.csv", title: "Counts" }, description: "gene counts", kind: "count-matrix" }],
                 }),
             ),
             reply([text("described")]),
