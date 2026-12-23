@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { assessCompleteness, attachCompanions } from "../companions.js";
+import { assessCompleteness, attachCompanions, indexFilesOf } from "../companions.js";
 import type { MemberFile } from "../set-types.js";
 import { basenameOf } from "../tokens.js";
 import type { ScannedFile } from "../types.js";
@@ -41,6 +41,34 @@ describe("attachCompanions", () => {
 
         expect(members).toHaveLength(1);
         expect(presentAt(members, 0).companions.map((companion) => companion.suffix)).toEqual([".bai"]);
+    });
+
+    it("folds the spectra of an imzML file into it, for each case of its extension", () => {
+        for (const [data, spectra] of [
+            ["inputs/tissue.imzML", "inputs/tissue.ibd"],
+            ["inputs/tissue.imzml", "inputs/tissue.ibd"],
+            ["inputs/tissue.IMZML", "inputs/tissue.IBD"],
+        ] as const) {
+            const files = [file(data), file(spectra, 4096)];
+
+            expect(attachCompanions(files).map(({ path, companions }) => [path, companions.map((companion) => companion.path)])).toEqual([[data, [spectra]]]);
+            expect([...indexFilesOf(files).keys()]).toEqual([data]);
+        }
+    });
+
+    it.each([
+        ["inputs/genome.FASTA", "inputs/genome.fai"],
+        ["inputs/S01.BAM", "inputs/S01.bai"],
+        ["inputs/S01.CRAM", "inputs/S01.CRAI"],
+    ])("folds the index of %s into it when its name replaces the extension", (data, index) => {
+        expect(attachCompanions([file(data), file(index)]).map(({ path }) => path)).toEqual([data]);
+    });
+
+    it("keeps an .ibd file of genetics apart from the file whose name it extends", () => {
+        const files = [file("inputs/hap.vcf"), file("inputs/hap.vcf.ibd"), file("inputs/pairs.ibd")];
+
+        expect(attachCompanions(files)).toHaveLength(3);
+        expect(indexFilesOf(files).size).toBe(0);
     });
 
     it("follows a chain to the file that is data", () => {

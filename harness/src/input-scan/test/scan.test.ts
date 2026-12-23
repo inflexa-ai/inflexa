@@ -71,6 +71,61 @@ describe("scanInputTree", () => {
         expect(scan.manifest.fileCount).toBe(502);
     });
 
+    it("gives the datasets, the groups, and the missing index files of one mixed listing", async () => {
+        const slice = Buffer.concat([Buffer.alloc(128), Buffer.from("DICM"), Buffer.from([0x20, 0x00, 0x0e, 0x00]), Buffer.from("UI\x04\x001.2\0", "latin1")]);
+        const matrix = (sample: string): Record<string, string> => ({
+            [`cells/${sample}/matrix.mtx`]: "%%MatrixMarket matrix coordinate integer general\n",
+            [`cells/${sample}/barcodes.tsv`]: "AAAC-1\n",
+            [`cells/${sample}/genes.tsv`]: "g1\n",
+        });
+        const files: Record<string, string | Uint8Array> = {
+            ...matrix("S01"),
+            ...matrix("S02"),
+            "derived/store/zarr.json": '{"zarr_format":3}',
+            "derived/store/c/0": "x",
+            "images/ct/1.dcm": slice,
+            "images/ct/2.dcm": slice,
+            "bam/S01.bam": GZIP,
+            "bam/S01.bam.bai": "x",
+            "bam/S02.bam": GZIP,
+            "bam/S02.bam.bai": "x",
+            "bam/S03.bam": GZIP,
+            "spectra/tissue.imzML": '<?xml version="1.0"?>\n<mzML>',
+            "spectra/tissue.ibd": "x",
+            "genetics/hap.vcf": "##fileformat=VCFv4.3\n",
+            "genetics/hap.vcf.ibd": "x",
+            "plates/layout of the wells.txt": "A1\n",
+            ...Object.fromEntries(["001", "002", "003"].map((plate) => [`plates/plate_${plate}.csv`, "well,signal\nA1,1\n"])),
+        };
+        const { fs } = memoryWorkspace(Object.fromEntries(Object.entries(files).map(([path, bytes]) => [`in/${path}`, bytes])));
+        const scan = await scanInputTree({ session: SESSION, fs, root: "in" });
+        const detected = detectSets(scan.files);
+
+        expect(Object.fromEntries(scan.files.flatMap(({ path, dataset }) => (dataset === undefined ? [] : [[path, dataset]])))).toEqual({
+            "in/cells/S01": { kind: "10x", members: 3 },
+            "in/cells/S02": { kind: "10x", members: 3 },
+            "in/images/ct": { kind: "dicom", members: 2 },
+            "in/derived/store": { kind: "zarr", members: 2 },
+        });
+        expect(detected.sets.map(({ members }) => members.map(({ path }) => path)).sort()).toEqual([
+            ["in/bam/S01.bam", "in/bam/S02.bam", "in/bam/S03.bam"],
+            ["in/cells/S01", "in/cells/S02"],
+            ["in/plates/plate_001.csv", "in/plates/plate_002.csv", "in/plates/plate_003.csv"],
+        ]);
+        expect(detected.sets.flatMap(({ completeness }) => completeness.incompleteSample)).toEqual([{ path: "in/bam/S03.bam", missingCompanions: [".bai"] }]);
+        expect(detected.leftoverMembers.map(({ path, format }) => [path, format]).sort()).toEqual([
+            ["in/derived/store", "zarr"],
+            ["in/genetics/hap.vcf", "vcf"],
+            ["in/genetics/hap.vcf.ibd", "unknown"],
+            ["in/images/ct", "dicom"],
+            ["in/plates/layout of the wells.txt", "text"],
+            ["in/spectra/tissue.imzML", "imzml"],
+        ]);
+        expect(detected.leftoverMembers.flatMap(({ path, companions }) => companions.map((companion) => [path, companion.path]))).toEqual([
+            ["in/spectra/tissue.imzML", "in/spectra/tissue.ibd"],
+        ]);
+    });
+
     it("finds what files with no extension are from one file of their set", async () => {
         const { fs, calls } = workspaceOf(
             Array.from({ length: 200 }, (_, i) => `data/inputs/part_${String(i).padStart(3, "0")}`),
