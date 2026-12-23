@@ -1,0 +1,131 @@
+# Spec Delta
+
+## Purpose
+
+The data reader reads files that anyone can make. This capability says who can ask it for a file, what a hostile file can reach, and what the reader records.
+
+## ADDED Requirements
+
+### Requirement: Only a grant opens a file
+
+The reader SHALL answer a read only with a grant that a host signed for the data reader, that has not expired, that lives at most 5 minutes, and that names the files of one artifact, each with its exact version, its size, and its signed download. The reader SHALL take the address of the storage only from the grant. It SHALL hold no credential of a storage and no secret of the host.
+
+#### Scenario: A valid grant
+- **WHEN** a client sends a read with a grant that is valid
+- **THEN** the reader reads only the file versions that the grant names
+
+#### Scenario: A grant that is not valid
+- **WHEN** the grant is missing, has a wrong signature, names no algorithm or another one, or is for another service
+- **THEN** the answer is 401 `grant_invalid`, and the reader sends no request to the storage
+
+#### Scenario: An expired grant
+- **WHEN** the grant has expired
+- **THEN** the answer is 401 `grant_expired`, and the client can ask the host for a new one
+
+#### Scenario: A new signing key
+- **WHEN** the host signs with a key that the reader has not seen
+- **THEN** the reader fetches the public keys again, at most one time in 10 seconds, and answers the read
+
+#### Scenario: A key that is still unknown
+- **WHEN** the key of a grant is not in the set, and the last fetch was less than 10 seconds ago
+- **THEN** the answer is 503 `busy` with the time to wait, and not `grant_invalid`
+
+#### Scenario: A key that the host removed
+- **WHEN** a grant has a key that the host removed from the set more than 300 seconds ago
+- **THEN** the answer is 401 `grant_invalid`
+
+#### Scenario: A client that goes away during the fetch of the keys
+- **WHEN** a client with an unknown key ends its request while the reader fetches the keys
+- **THEN** the fetch runs to its end, and each other client gets the same answer as when no client goes away
+
+#### Scenario: A link-local address
+- **WHEN** the address of a storage is link-local, or its name leads to such an address at the time of the connection
+- **THEN** the reader opens no connection, and the answer is 502 `storage_failed`
+
+#### Scenario: An `http` address outside of a private network
+- **WHEN** an `http` address, or the address that its name leads to at the time of the connection, is not in a private network of IPv4
+- **THEN** the reader opens no connection, and the answer is 502 `storage_failed`
+
+#### Scenario: An `http` address on the machine of the reader
+- **WHEN** an `http` address leads to loopback
+- **THEN** the reader connects only when the address of the key set of the host is on loopback too
+
+#### Scenario: An `https` storage that does not prove its name
+- **WHEN** the certificate of a storage does not prove its name
+- **THEN** the reader sends no request, and the answer is 502 `storage_failed`
+
+#### Scenario: A request of another type
+- **WHEN** the `Content-Type` of a request is not `application/json`
+- **THEN** the answer is 400 `bad_request`, thus a page of an unknown origin cannot start a read
+
+#### Scenario: A request that is too large
+- **WHEN** the body of a request is larger than 1 MB
+- **THEN** the answer is 413 `bad_request`, and the reader does not read the rest
+
+### Requirement: A read ends before its grant
+
+The reader SHALL stop a read 1 second before the end of its grant. When the reader enforces the deadline, it SHALL cancel pending storage work. File data leaves the reader when the operating system accepts it into the socket.
+
+#### Scenario: A grant that ends during a read
+- **WHEN** the deadline interrupts an authorized read before the reader prepares the success response
+- **THEN** the reader sends no request to the storage after the end of the grant, and the answer is 401 `grant_expired`
+
+#### Scenario: A grant that ends while the answer leaves
+- **WHEN** the deadline interrupts a prepared success response
+- **THEN** the reader aborts the connection and discards bytes still buffered in its transport
+
+#### Scenario: The service stops for a moment
+- **WHEN** event-loop delays and forward clock corrections exceed the one-second margin
+- **THEN** the reader can enforce the deadline after grant expiry
+
+### Requirement: The version of the file stays the same
+
+Each range that the reader fetches SHALL be exactly the asked range of the version of the grant, with the declared full size. The reader SHALL follow no redirect.
+
+#### Scenario: The file changes between two ranges
+- **WHEN** the storage answers that the version no longer exists, refuses the condition of the version, or gives another full size
+- **THEN** the read ends with `file_changed`, and no mixed answer goes out
+
+#### Scenario: The storage ignores a range
+- **WHEN** the storage answers a range with the whole file
+- **THEN** the reader ends the transfer and answers `storage_failed`
+
+### Requirement: A hostile file reaches nothing
+
+The code that decodes a file SHALL run in a process of its own for each read. This process SHALL have no way to open a file, to open a network connection, to start a program, or to see the environment of the service. It SHALL get bytes only from the file versions of the grant. The reader SHALL refuse to start when it cannot lock this process.
+
+#### Scenario: A file that names another file
+- **WHEN** an HDF5 file stores its map as external data in `/etc/passwd`
+- **THEN** the answer is `unsupported`, and no byte of `/etc/passwd` goes out
+
+#### Scenario: The lock is missing
+- **WHEN** the platform refuses the lock of the process
+- **THEN** the service does not start and says why
+
+### Requirement: One file does not stop the others
+
+A read SHALL end after 20 seconds, and its process SHALL have a limit of 1 GiB of memory. When a decoder crashes, does not end, or takes too much memory, only its own read SHALL fail. When all places are in use, the reader SHALL answer 503 `busy` after 5 seconds. A read SHALL end when its client goes away.
+
+#### Scenario: Four hostile files and one good one
+- **WHEN** one file crashes the decoder, one never ends, one asks for 4 GiB, and one has a loop in its index, while a good file is read
+- **THEN** the good read succeeds, and each hostile read gives `unsupported` or `too-large`
+
+#### Scenario: The person closes the view
+- **WHEN** a client ends its request during a read
+- **THEN** the process of the read ends, and no more ranges are fetched
+
+### Requirement: Each read leaves one log line
+
+The reader SHALL write one JSON line for each read with: the kind of the read, the format, the layout of the matrix, the counts of cells, the bytes and requests to the storage, the bytes of the answer, the time in the storage, in the decoder, and in total, the memory, and the result with its reason. The line SHALL hold no address, grant, file name, column name, or feature name.
+
+#### Scenario: A gene that is refused
+- **WHEN** a read of a gene is refused with `too-large`
+- **THEN** its line has the layout of the matrix, the bytes that the read needed, and the reason
+
+### Requirement: The browser can call the reader
+
+The reader SHALL permit browser calls only from the origins of its settings.
+
+#### Scenario: Another origin
+- **WHEN** a page of an origin that is not in the settings sends a read
+- **THEN** the browser gets no permission to read the answer
