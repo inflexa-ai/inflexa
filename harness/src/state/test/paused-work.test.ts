@@ -3,14 +3,18 @@
  * from before the pause.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { DBOS } from "@dbos-inc/dbos-sdk";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
+import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
+import type { RunSession } from "../../auth/types.js";
 import type { PauseWaiter } from "../../contracts/chat-parts.js";
 import { Kysely, PostgresDialect } from "kysely";
 import type { Migration } from "kysely/migration";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { HOLD_MESSAGE, RESUME_MESSAGE } from "../../workflows/pause.js";
 import { initCortexState } from "../init.js";
 import { endTheSuspendedRuns } from "../migrations/20261028120100_end_the_suspended_runs.js";
 import { recordThePausedWork } from "../migrations/20261028120000_record_the_paused_work.js";
@@ -22,8 +26,10 @@ import {
     queryPauses,
     queryPausesOfWork,
     recordPause,
+    readRunCredentialState,
     type AnalysisPauseRecord,
     type PauseRecord,
+    type RunCredentialState,
 } from "../paused-work.js";
 import { forgetMigrationsForReplay } from "./migration-replay.js";
 
@@ -241,6 +247,139 @@ describe("the rows of the paused work", () => {
 
         expect(await workflowsOf("run-1")).toEqual([]);
         expect(await workflowsOf("run-2")).toEqual(["wf-other"]);
+    });
+});
+
+describe("the state of the run credential that a waiting workflow reads", () => {
+    let rig: DbosTestRig;
+    /** The workflow rows of one test, which go after it, because `dbos.workflow_status` is shared. */
+    const workflows: string[] = [];
+
+    const runSession: RunSession = {
+        identity: { user: "u-1", org: "org-1" },
+        scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
+        provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
+        runFrame: { runId: "run-1" },
+        auth: {},
+    };
+
+    // The rig launches DBOS, which makes the `dbos` schema that the statement reads.
+    beforeAll(async () => {
+        rig = await setupDbosForTests("paused_work_credential");
+    });
+
+    afterEach(async () => {
+        // The delete of a workflow row also deletes its messages.
+        await pool.query("DELETE FROM dbos.workflow_status WHERE workflow_uuid = ANY($1)", [workflows.splice(0)]);
+    });
+
+    afterAll(async () => {
+        await rig.drop();
+    });
+
+    async function workflow(status = "PENDING"): Promise<string> {
+        const workflowId = rig.nextWorkflowId("credential-");
+        workflows.push(workflowId);
+        await pool.query("INSERT INTO dbos.workflow_status (workflow_uuid, status, name) VALUES ($1, $2, 'paused-work-test')", [workflowId, status]);
+        return workflowId;
+    }
+
+    async function waiting(overrides: Partial<AnalysisPauseRecord> = {}, status?: string): Promise<AnalysisPauseRecord> {
+        const row = pause({ runSession, ...overrides, workflowId: await workflow(status) });
+        await record(row);
+        return row;
+    }
+
+    /** The send of `work.resume`: the key of the send is the topic of the pause. */
+    const resume = (row: PauseRecord): Promise<void> => DBOS.send(row.workflowId, RESUME_MESSAGE, row.topic, row.topic);
+
+    /** The send of `work.hold`. */
+    const hold = (row: PauseRecord): Promise<void> => DBOS.send(row.workflowId, HOLD_MESSAGE, row.topic, `${row.topic}:hold`);
+
+    async function read(workflowId: string, workId = "run-1"): Promise<RunCredentialState> {
+        return (await readRunCredentialState(pool, { workflowId, workId }))._unsafeUnwrap();
+    }
+
+    it("is suspended for a paused row with a run session and a live workflow, also for a sibling of the work that has no row", async () => {
+        await waiting();
+        const sibling = await workflow();
+
+        expect(await read(sibling)).toEqual({ live: true, suspended: true });
+    });
+
+    it("is not live but suspended for a canceled workflow while a sibling of the work still waits", async () => {
+        await waiting();
+        const canceled = await waiting({}, "CANCELLED");
+
+        expect(await read(canceled.workflowId)).toEqual({ live: false, suspended: true });
+    });
+
+    it("is not live for an unknown workflow id", async () => {
+        expect(await read("credential-unknown")).toEqual({ live: false, suspended: false });
+    });
+
+    it("is not suspended for a work with no row", async () => {
+        const own = await workflow();
+
+        expect(await read(own)).toEqual({ live: true, suspended: false });
+    });
+
+    it("is not suspended for a wait that retries on a timer", async () => {
+        const row = await waiting({ state: "retrying", cause: { kind: "outage" }, retryAt: "2026-10-28T10:05:00.000Z" });
+
+        expect(await read(row.workflowId)).toEqual({ live: true, suspended: false });
+    });
+
+    it("is not suspended for a row with no run session", async () => {
+        const row = await waiting({ runSession: undefined });
+
+        expect(await read(row.workflowId)).toEqual({ live: true, suspended: false });
+    });
+
+    it("is not live and not suspended for the row of a canceled workflow", async () => {
+        const row = await waiting({}, "CANCELLED");
+
+        expect(await read(row.workflowId)).toEqual({ live: false, suspended: false });
+    });
+
+    it("is not suspended while the message of a resume waits", async () => {
+        const row = await waiting();
+        await resume(row);
+
+        expect(await read(row.workflowId)).toEqual({ live: true, suspended: false });
+    });
+
+    it("is not suspended after the workflow consumed the message of a resume", async () => {
+        const row = await waiting();
+        await resume(row);
+        // `DBOS.recv` runs only in a workflow, and it marks the row that it consumes.
+        const consumed = await pool.query("UPDATE dbos.notifications SET consumed = true WHERE destination_uuid = $1", [row.workflowId]);
+
+        expect(consumed.rowCount).toBe(1);
+        expect(await read(row.workflowId)).toEqual({ live: true, suspended: false });
+    });
+
+    it("is suspended when only the message of a hold is there", async () => {
+        const row = await waiting();
+        await hold(row);
+
+        expect(await read(row.workflowId)).toEqual({ live: true, suspended: true });
+    });
+
+    it("is suspended when a resume reached one row of the work and not the other", async () => {
+        const resumed = await waiting();
+        await resume(resumed);
+        await waiting();
+
+        expect(await read(resumed.workflowId)).toEqual({ live: true, suspended: true });
+    });
+
+    it("does not count the row of a different work", async () => {
+        const other = await waiting({ workId: "run-2" });
+        const own = await workflow();
+
+        expect(await read(own)).toEqual({ live: true, suspended: false });
+        expect(await read(other.workflowId, "run-2")).toEqual({ live: true, suspended: true });
     });
 });
 

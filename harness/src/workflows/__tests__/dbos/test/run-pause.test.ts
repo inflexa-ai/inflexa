@@ -15,6 +15,8 @@ import { singleCatalog } from "../../../../catalog/owner.js";
  *   - A refused registration with the suspend flag pauses the step at the gate, and the step calls
  *     the gate again after the resume.
  *   - The text `budget_exceeded` in a failed request with the status 400 never pauses: the step fails.
+ *   - A host refuses the catalog of a run whose mandate a pause suspended. A recovery during the pause
+ *     fails no step of the run, and the resume completes the run.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -36,9 +38,11 @@ import { retryRun, type RetryRunInput } from "../../../../app/retry-run.js";
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
 import type { RunChargeOutcome } from "../../../../billing/run-charge.js";
 import { createInMemoryCatalog, testCatalogServices, testRunSetup, TEST_RUN_MODELS } from "../../../../catalog/memory.js";
+import { CredentialRefused } from "../../../../catalog/sign-in.js";
 import type { ArtifactRegistry } from "../../../../execution/artifact-registry.js";
 import { createAgentInstances, type AgentInstances } from "../../../../agents/instances.js";
 import { createThreadWatches, readThread, type ThreadEvent } from "../../../../app/thread-stream.js";
+import type { RunAuthorizer } from "../../../../execution/run-authorizer.js";
 import { createRunCanceler } from "../../../../execution/run-canceler.js";
 import { createDbosRunLauncher } from "../../../../execution/dbos-run-launcher.js";
 import { RUN_AGENT_OUTCOME_TOPIC } from "../../../../agents/run-agent-turn.js";
@@ -55,7 +59,7 @@ import type { SandboxRef } from "../../../../sandbox/types.js";
 import type { AnalysisStep } from "../../../../schemas/workflow-state.js";
 import { insertRun, queryRun, queryRunsByAnalysis, queryStepsByRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../../../state/index.js";
 import { queryPausesOfWork, type PauseRecord } from "../../../../state/paused-work.js";
-import { reply, scriptedModel, text, type ScriptStep } from "../../../../testing.js";
+import { reply, scriptedModel, text, type ScriptedFailure, type ScriptStep } from "../../../../testing.js";
 import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
 import { runSandboxStepBody, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../../../sandbox-step.js";
 import { EMPTY_PROJECT_VIEW } from "../../../../workspace/project-view.js";
@@ -86,9 +90,11 @@ const AGENT_ID = "analyst";
 const ONE_REPLY_STEP_REQUESTS = 3;
 const completesStep = (): ScriptStep[] => Array.from({ length: ONE_REPLY_STEP_REQUESTS }, () => reply([text("done")]));
 
-const failedRequest = (statusCode: number, message: string): ScriptStep => ({
+const failedRequest = (statusCode: number, message: string): ScriptedFailure => ({
     fail: new APICallError({ message, url: "https://model.test/v1/messages", requestBodyValues: {}, statusCode, isRetryable: false }),
 });
+
+const PAYMENT_REQUIRED = failedRequest(402, "Payment Required");
 
 const SANDBOX_REF: SandboxRef = { sandboxId: "sbx-run-pause", host: "127.0.0.1", port: 8765, backend: "docker" };
 
@@ -102,8 +108,12 @@ type RunCase = {
     readonly runCharge: ExecuteAnalysisDeps["runCharge"];
     /** The agent instances of the steps. Absent: a step claims no thread. */
     readonly instances?: AgentInstances;
+    /** The mandate of the run, for a host that refuses each catalog of the run while it is suspended, and counts the refusals. Absent: the host refuses none. */
+    readonly mandate?: { suspended: boolean; refusals: number };
     /** The ids of the steps whose child workflow started, in start order. */
     readonly childStarts: string[];
+    /** The ids of the steps whose body ended, one for each execution. */
+    readonly childEnds: string[];
     /** The charge closes and the revokes, in order. */
     readonly ends: string[];
 };
@@ -118,12 +128,22 @@ function caseOf(runId: string): RunCase {
     return found;
 }
 
+/** The authorizer of a host that suspends and renews the mandate of the run. */
+function mandateAuthorizer({ mandate }: RunCase): RunAuthorizer {
+    const set = (suspended: boolean) => () => {
+        if (mandate !== undefined) mandate.suspended = suspended;
+        return okAsync(undefined);
+    };
+    return { ...createLocalRunAuthorizer(), suspend: set(true), renew: set(false) };
+}
+
 function stepDeps(current: RunCase, stepId: string): SandboxStepDeps {
     const script = current.scripts.get(stepId);
     if (script === undefined) throw new Error(`no script for the step ${stepId}`);
+    const services = testCatalogServices(createInMemoryCatalog());
     return {
         pool: rig.pool,
-        runAuthorizer: createLocalRunAuthorizer(),
+        runAuthorizer: mandateAuthorizer(current),
         provider: script.provider,
         embedding: { dimensions: 3, embed: (texts: readonly string[]) => okAsync(texts.map(() => [0, 0, 0])) },
         leases: fakeLeases(leaseOverClient(current.sandboxClient, SANDBOX_REF)),
@@ -132,7 +152,18 @@ function stepDeps(current: RunCase, stepId: string): SandboxStepDeps {
         workspaceFs: makeFakeWorkspaceFs(),
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
         model: "test-step-model",
-        services: testCatalogServices(createInMemoryCatalog()),
+        services: {
+            ...services,
+            catalogs: {
+                for: (owner, session) => {
+                    if (current.mandate?.suspended === true) {
+                        current.mandate.refusals += 1;
+                        throw new CredentialRefused("the mandate is suspended");
+                    }
+                    return services.catalogs.for(owner, session);
+                },
+            },
+        },
         agentDeps: { provider: script.provider, pool: rig.pool, toolchainSource: "store", workspaceFs: makeFakeWorkspaceFs(), model: "test-step-model" },
         resolveStepDir: (input) => Promise.resolve(join(workspaceRoot, "runs", input.runId, input.stepId)),
     };
@@ -142,7 +173,11 @@ const sandboxStep = DBOS.registerWorkflow(
     async (input: SandboxStepInput): Promise<SandboxStepResult> => {
         const current = caseOf(input.runId);
         current.childStarts.push(input.stepId);
-        return runSandboxStepBody(input, stepDeps(current, input.stepId));
+        try {
+            return await runSandboxStepBody(input, stepDeps(current, input.stepId));
+        } finally {
+            current.childEnds.push(input.stepId);
+        }
     },
     { name: "run-pause-sandbox-step" },
 );
@@ -271,7 +306,7 @@ const acceptingRegistry: ArtifactRegistry = {
 /** Make the analysis, the plan, and the run row, and the case of the run. The run id is the id of the parent workflow. */
 async function prepareRun(
     prefix: string,
-    values: Partial<Pick<RunCase, "sandboxClient" | "artifactRegistry" | "runCharge" | "instances">> & {
+    values: Partial<Pick<RunCase, "sandboxClient" | "artifactRegistry" | "runCharge" | "instances" | "mandate">> & {
         readonly scripts: Readonly<Record<string, readonly ScriptStep[]>>;
     },
 ): Promise<{ runId: string; planId: string; current: RunCase }> {
@@ -309,7 +344,9 @@ async function prepareRun(
             },
         },
         instances: values.instances,
+        mandate: values.mandate,
         childStarts: [],
+        childEnds: [],
         ends,
     };
     cases.set(runId, current);
@@ -499,6 +536,85 @@ describe("the pause of a run", () => {
                 { kind: "step", stepId },
             ]);
         }
+    }, 60_000);
+
+    /**
+     * Start a run whose step S1 waits in `paused` and whose step S2 waits for its first reply, and recover the run and
+     * its steps. A resume of a `PENDING` workflow writes the row that the recovery at a launch writes: a new execution
+     * owns the workflow and replays it, and each write of the old one fails. At the end, the host refused the build of
+     * each recovered step one time, and the old execution of S2 ended.
+     */
+    async function recoverDuringPause(prefix: string): Promise<{ runId: string; current: RunCase; row: PauseRecord; sibling: string }> {
+        const asked = Promise.withResolvers<undefined>();
+        const openRequest = Promise.withResolvers<never>();
+        const mandate = { suspended: false, refusals: 0 };
+        const { runId, planId, current } = await prepareRun(prefix, {
+            mandate,
+            scripts: {
+                // The pause suspends the mandate of both steps, thus the sibling builds its agent first.
+                S1: [() => asked.promise.then(() => PAYMENT_REQUIRED), ...completesStep()],
+                S2: [
+                    () => {
+                        asked.resolve(undefined);
+                        return openRequest.promise;
+                    },
+                    ...completesStep(),
+                ],
+            },
+        });
+        await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+        const row = await waitForPause(current, runId);
+        await waitFor("the suspension of the mandate", () => Promise.resolve(mandate.suspended || undefined));
+        const sibling = (await queryStepsByRun(rig.pool, runId))._unsafeUnwrap().find((step) => step.stepId === "S2")?.childWorkflowId;
+        if (sibling === null || sibling === undefined) throw new Error("the sibling has no workflow");
+
+        for (const workflowId of [runId, row.workflowId, sibling]) await DBOS.resumeWorkflow(workflowId);
+        await waitFor("the refused builds of the recovered steps", () => Promise.resolve(mandate.refusals === 2 || undefined));
+        // A stop of the process ends the request of the old execution, and two open requests of one workflow are refused.
+        openRequest.reject(new Error("the process stopped"));
+        await waitFor("the end of the old execution of the sibling", () => Promise.resolve(current.childEnds.includes("S2") || undefined));
+        return { runId, current, row, sibling };
+    }
+
+    it("a recovery during a pause fails no step of the run, and the resume completes the run", async () => {
+        const { runId, current, row, sibling } = await recoverDuringPause("run-pause-restart");
+
+        const ends = await Promise.all([row.workflowId, sibling, runId].map((workflowId) => DBOS.getWorkflowStatus(workflowId)));
+        expect(ends.map((end) => ({ status: end?.status, error: end?.error }))).toEqual(ends.map(() => ({ status: "PENDING", error: undefined })));
+        expect(await waitForPause(current, runId)).toEqual(row);
+        expect(current.scripts.get("S1")?.calls).toHaveLength(1);
+
+        expect(
+            await createWork({ pool: rig.pool, ...WORK_DEPS, runAuthorizer: mandateAuthorizer(current) }).resume(sessionOf(current.analysisId), runId),
+        ).toEqual({
+            kind: "resumed",
+            workflows: 1,
+        });
+        const result = await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(runId).getResult();
+
+        expect(result.status).toBe("completed");
+        expect([...result.completedSteps].sort()).toEqual(["S1", "S2"]);
+        expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
+    }, 60_000);
+
+    it("a cancel ends the wait of a recovered step with no more build, alone and with its run", async () => {
+        const { runId, current, row, sibling } = await recoverDuringPause("run-pause-restart-cancel");
+        const endsOf = (stepId: string): number => current.childEnds.filter((ended) => ended === stepId).length;
+
+        // S1 still waits in `paused`, thus the credential stays suspended.
+        await DBOS.cancelWorkflow(sibling);
+        await waitFor("the end of the canceled sibling", () => Promise.resolve(endsOf("S2") === 2 || undefined));
+        expect(await waitForPause(current, runId)).toEqual(row);
+        expect(endsOf("S1")).toBe(0);
+
+        const runCanceler = createRunCanceler({ pool: rig.pool, runCharge: current.runCharge, runAuthorizer: mandateAuthorizer(current) });
+        expect((await runCanceler.cancel(runId, { ...sessionOf(current.analysisId), provenance: { agentId: "t", callPath: ["t"] } })).outcome).toBe("canceled");
+        await waitFor("the end of both executions of the paused step", () => Promise.resolve(endsOf("S1") === 2 || undefined));
+
+        expect(current.mandate?.refusals).toBe(2);
+        const ends = await Promise.all([runId, row.workflowId, sibling].map((workflowId) => DBOS.getWorkflowStatus(workflowId)));
+        expect(ends.map((end) => end?.status)).toEqual(["CANCELLED", "CANCELLED", "CANCELLED"]);
+        expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
     }, 60_000);
 
     it("a refused charge with the suspend flag pauses the run before any step, and the steps run after the resume", async () => {

@@ -13,6 +13,7 @@ import type { AnalysisWorkKind, PauseCause, PauseWaiter, WorkKind } from "../con
 import { PauseCauseSchema, PauseWaiterSchema } from "../contracts/schemas/chat-parts.js";
 import { withThreadSignalSql } from "../inbox/thread-events.js";
 import { tryMutation, tryQuery, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
 
 /** The owner of a paused workflow: an analysis, or an index root whose profile waits. */
@@ -214,5 +215,39 @@ export function queryPausesOfWork(pool: PauseRowQuerier, owner: PauseOwner, work
             [owner.analysisId ?? null, owner.indexRootId ?? null, workId],
         );
         return rows.map(recordOf);
+    });
+}
+
+export type RunCredentialState = {
+    /** The waiting workflow itself has a status of `ACTIVE_STATUSES`. A workflow with no status row is not live. */
+    readonly live: boolean;
+    /** A live workflow of the work waits in a pause that no resume reached. */
+    readonly suspended: boolean;
+};
+
+/**
+ * What a waiting workflow reads about itself and about the run credential of its work, in one statement. `suspended`
+ * asks for the work and not for one workflow, because one credential serves each workflow of a run. Thus `live` asks
+ * for the waiting workflow: it can be canceled alone while a sibling keeps the credential suspended.
+ */
+export function readRunCredentialState(
+    pool: Querier,
+    waiting: { readonly workflowId: string; readonly workId: string },
+): ResultAsync<RunCredentialState, DbError> {
+    return tryQuery("pausedWork.credentialState", async () => {
+        // `DBOS.send` stores an idempotency key as `<key>::<destination>`, the key of a resume is the topic of its pause,
+        // and `DBOS.recv` keeps the row of a consumed message. The key of a hold is `<topic>:hold`, thus it does not match.
+        const { rows } = await pool.query<RunCredentialState>(
+            `SELECT EXISTS (
+                 SELECT FROM dbos.workflow_status WHERE workflow_uuid = $1 AND status = ANY($3::text[])
+             ) AS live, EXISTS (
+                 SELECT FROM cortex_paused_work p
+                 JOIN dbos.workflow_status w ON w.workflow_uuid = p.workflow_id AND w.status = ANY($3::text[])
+                 WHERE p.work_id = $2 AND p.state = 'paused' AND p.run_session IS NOT NULL
+                   AND NOT EXISTS (SELECT FROM dbos.notifications n WHERE n.message_uuid = p.topic || '::' || p.workflow_id)
+             ) AS suspended`,
+            [waiting.workflowId, waiting.workId, ACTIVE_STATUSES],
+        );
+        return { live: rows[0]?.live === true, suspended: rows[0]?.suspended === true };
     });
 }
