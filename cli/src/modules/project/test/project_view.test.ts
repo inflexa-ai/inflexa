@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 
 import { createNoopLogger, EMPTY_PROJECT_VIEW, MAX_LISTED_SIBLINGS, type ProjectView } from "@inflexa-ai/harness";
-import { checkProjectView, type ViewSession } from "@inflexa-ai/harness/workspace/project-view.js";
+import { checkProjectView, type ReaderSession } from "@inflexa-ai/harness/workspace/project-view.js";
 
 import { db } from "../../../db/primary.ts";
 import { addItems, createProject, deleteProject, insertAnchor, recordAnalysisActivity, removeItem, writeSourceState } from "../../../db/primary_mutation.ts";
@@ -14,16 +14,20 @@ import { projectViewOf, type ProjectViewOpts } from "../project.ts";
 
 const OPTS: ProjectViewOpts = { sourcesDir: "/data-root/sources" };
 
-function session(analysisId: string, projectId: string): ViewSession {
+function session(analysisId: string, projectId: string): ReaderSession {
     return { identity: { user: "local", org: "local" }, scope: { kind: "analysis", analysisId, projectId }, auth: {} };
 }
 
-function sourceSession(indexRootId: string): ViewSession {
+function sourceSession(indexRootId: string): ReaderSession {
     return { identity: { user: "local", org: "local" }, scope: { kind: "index_root", indexRootId }, auth: {} };
 }
 
+function projectSession(projectId: string): ReaderSession {
+    return { identity: { user: "local", org: "local" }, scope: { kind: "project", projectId }, auth: {} };
+}
+
 /** The view of `s`, which must also pass the check of the harness with no drop. */
-function viewOf(s: ViewSession, asked?: readonly string[]): ProjectView {
+function viewOf(s: ReaderSession, asked?: readonly string[]): ProjectView {
     const ask = asked === undefined ? undefined : { analysisIds: asked };
     const view = projectViewOf(s, ask, OPTS)._unsafeUnwrap();
     expect(checkProjectView(view, s.scope, ask, createNoopLogger())._unsafeUnwrap()).toEqual(view);
@@ -164,6 +168,23 @@ describe("the view of an index root scope", () => {
 
         expect(projectViewOf(sourceSession(s1), undefined, OPTS)._unsafeUnwrapErr()).toEqual({ type: "source_not_viewable", sourceId: s1 });
         expect(projectViewOf(sourceSession(fresh), undefined, OPTS)._unsafeUnwrapErr()).toEqual({ type: "source_not_viewable", sourceId: fresh });
+    });
+
+    test("The view of a project: names its source and each analysis, and an asked one past the list, but none of another project", () => {
+        const p1 = project("trial");
+        const p2 = project("other");
+        const s1 = source(p1, "/data/trial/counts");
+        const oldest = analysis(p1, 1);
+        const listed = Array.from({ length: MAX_LISTED_SIBLINGS }, (_, index) => analysis(p1, 10 + index)).reverse();
+        const foreign = analysis(p2, 99);
+
+        const view = viewOf(projectSession(p1));
+        const asked = viewOf(projectSession(p1), [oldest, foreign]);
+
+        expect(view.project.indexRoots.map((root) => root.indexRootId)).toEqual([s1]);
+        expect(view.output).toBeNull();
+        expect(view.siblings.map((sibling) => sibling.analysisId)).toEqual(listed);
+        expect(asked.siblings.map((sibling) => sibling.analysisId)).toEqual([...listed, oldest]);
     });
 
     test("both scopes omit a source while it holds a tombstone", () => {

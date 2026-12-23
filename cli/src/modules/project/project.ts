@@ -8,9 +8,9 @@ import {
     type ProjectIndexRoot,
     type ProjectView,
     type ProjectViewAsk,
+    type ReaderSession,
     type ResolveProjectView,
 } from "@inflexa-ai/harness";
-import type { ViewSession } from "@inflexa-ai/harness/workspace/project-view.js";
 import { err, ok, type Result } from "neverthrow";
 
 import type { DbError } from "../../db/errors.ts";
@@ -236,7 +236,7 @@ function describeViewRefusal(e: ViewRefusal | DbError): string {
  * asked ids, and a readable set of at most {@link MAX_READABLE_IDS} ids.
  */
 export function projectViewOf(
-    session: ViewSession,
+    session: ReaderSession,
     ask: ProjectViewAsk | undefined,
     opts: ProjectViewOpts = DEFAULT_PROJECT_VIEW_OPTS,
 ): Result<ProjectView, ViewRefusal | DbError> {
@@ -244,6 +244,8 @@ export function projectViewOf(
     switch (scope.kind) {
         case "analysis":
             return analysisView(scope, ask?.analysisIds ?? [], opts);
+        case "project":
+            return projectView(scope.projectId, null, ask?.analysisIds ?? [], opts);
         case "index_root":
             return getViewSource(scope.indexRootId).andThen((source): Result<ProjectView, ViewRefusal | DbError> =>
                 source === null
@@ -262,21 +264,26 @@ function analysisView(scope: AnalysisScope, asked: readonly string[], opts: Proj
         if (analysis === null) return ok(EMPTY_PROJECT_VIEW);
         const { id, projectId } = analysis;
         if (projectId !== scope.projectId) return err({ type: "project_replaced", analysisId: id, sessionProjectId: scope.projectId, projectId });
-        return listViewSources(projectId).andThen((sources) =>
-            listProjectSiblings(projectId, id, MAX_LISTED_SIBLINGS).andThen((listed) =>
-                (asked.length === 0 ? ok([]) : listAskedSiblings(projectId, id, asked)).map((askedSiblings): ProjectView => ({
-                    project: { indexRoots: sources.map((source) => viewSourceOf(source, opts.sourcesDir)) },
-                    // The outputs of an analysis stay in its own tree, and no source holds a copy of them.
-                    output: null,
-                    siblings: [
-                        ...new Map(
-                            [...listed, ...askedSiblings].map((sibling) => [sibling.id, { analysisId: sibling.id, name: sibling.name, output: null }]),
-                        ).values(),
-                    ],
-                })),
-            ),
-        );
+        return projectView(projectId, id, asked, opts);
     });
+}
+
+/** The sources of a project, its newest analyses, and each asked one, without the own analysis `ownId`. */
+function projectView(projectId: string, ownId: string | null, asked: readonly string[], opts: ProjectViewOpts): Result<ProjectView, DbError> {
+    return listViewSources(projectId).andThen((sources) =>
+        listProjectSiblings(projectId, ownId, MAX_LISTED_SIBLINGS).andThen((listed) =>
+            (asked.length === 0 ? ok([]) : listAskedSiblings(projectId, ownId, asked)).map((askedSiblings): ProjectView => ({
+                project: { indexRoots: sources.map((source) => viewSourceOf(source, opts.sourcesDir)) },
+                // The outputs of an analysis stay in its own tree, and no source holds a copy of them.
+                output: null,
+                siblings: [
+                    ...new Map(
+                        [...listed, ...askedSiblings].map((sibling) => [sibling.id, { analysisId: sibling.id, name: sibling.name, output: null }]),
+                    ).values(),
+                ],
+            })),
+        ),
+    );
 }
 
 function viewSourceOf(source: ViewSource, sourcesDir: string): ProjectIndexRoot {

@@ -1826,7 +1826,7 @@ export function listProjectIdsUnderPrefix(prefix: string): Result<string[], DbEr
 
 // --- Data model: the siblings of an analysis, and the legacy marks ---
 
-/** Another analysis of the project of an analysis, with the cached path of its folder. */
+/** An analysis of a project that a reader can name beside its own one, with the cached path of its folder. */
 export type ProjectSibling = {
     id: AnalysisId;
     name: Str256;
@@ -1850,19 +1850,20 @@ function projectSiblingFromRow(r: ProjectSiblingRow): ProjectSibling {
 }
 
 /**
- * The other analyses of a project, the newest activity first, with the id to break a tie, at most `limit`, in one
- * statement on `idx_analyses_project_activity` with no sort. It leaves out an analysis with a legacy mark, until the
- * legacy move deletes the mark, and an analysis whose anchor row is gone, because its workspace root is not known.
+ * The analyses of a project without the own analysis `analysisId`, the newest activity first, with the id to break a
+ * tie, at most `limit`, in one statement on `idx_analyses_project_activity` with no sort. With `null` no analysis is the
+ * own one, thus each analysis of the project can come. It leaves out an analysis with a legacy mark, until the legacy
+ * move deletes the mark, and an analysis whose anchor row is gone, because its workspace root is not known.
  * The range stops at `limit` kept rows, thus each marked analysis above the last kept row is read too. It reads no
  * file system.
  */
-export function listProjectSiblings(projectId: string, analysisId: string, limit: number): Result<ProjectSibling[], DbError> {
+export function listProjectSiblings(projectId: string, analysisId: string | null, limit: number): Result<ProjectSibling[], DbError> {
     return tryQuery("listProjectSiblings", (conn) => {
         const rows = conn
-            .query<ProjectSiblingRow, [string, string, number]>(
+            .query<ProjectSiblingRow, [string, string | null, number]>(
                 `SELECT a.id, a.name, a.slug, a.last_activity_at, n.cached_path
                  FROM analyses a JOIN anchors n ON n.id = a.anchor_id
-                 WHERE a.project_id = ?1 AND a.id <> ?2
+                 WHERE a.project_id = ?1 AND a.id IS NOT ?2
                    AND NOT EXISTS (SELECT 1 FROM legacy_input_moves m WHERE m.analysis_id = a.id)
                  ORDER BY a.last_activity_at DESC, a.id DESC LIMIT ?3`,
             )
@@ -1872,24 +1873,25 @@ export function listProjectSiblings(projectId: string, analysisId: string, limit
 }
 
 /**
- * The analyses among `ids` that {@link listProjectSiblings} can give: another analysis of the project, with no legacy
- * mark and with an anchor row, the newest activity first, in one statement. An id of another project, the own id, a
- * marked id, and an unknown id give no row. An empty list sends no query.
+ * The analyses among `ids` that {@link listProjectSiblings} can give: an analysis of the project that is not the own one
+ * `analysisId`, with no legacy mark and with an anchor row, the newest activity first, in one statement. With `null` no
+ * analysis is the own one. An id of another project, the own id, a marked id, and an unknown id give no row. An empty
+ * list sends no query.
  *
  * The `CROSS JOIN` fixes `json_each` as the outer loop, thus each id probes the primary key of `analyses`. The
  * database has no statistics, and with a plain `JOIN` SQLite drives from `idx_analyses_project_activity` and reads
  * each analysis of the project. The sort reads only the rows of the ids.
  */
-export function listAskedSiblings(projectId: string, analysisId: string, ids: readonly string[]): Result<ProjectSibling[], DbError> {
+export function listAskedSiblings(projectId: string, analysisId: string | null, ids: readonly string[]): Result<ProjectSibling[], DbError> {
     return tryQuery("listAskedSiblings", (conn) => {
         const param = jsonIdsParam(ids);
         if (param === null) return [];
         const rows = conn
-            .query<ProjectSiblingRow, [string, string, string]>(
+            .query<ProjectSiblingRow, [string, string | null, string]>(
                 `SELECT a.id, a.name, a.slug, a.last_activity_at, n.cached_path
                  FROM json_each(?3) j CROSS JOIN analyses a ON a.id = j.value
                  JOIN anchors n ON n.id = a.anchor_id
-                 WHERE a.project_id = ?1 AND a.id <> ?2
+                 WHERE a.project_id = ?1 AND a.id IS NOT ?2
                    AND NOT EXISTS (SELECT 1 FROM legacy_input_moves m WHERE m.analysis_id = a.id)
                  ORDER BY a.last_activity_at DESC, a.id DESC`,
             )
