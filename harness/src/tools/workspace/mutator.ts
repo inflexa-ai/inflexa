@@ -24,9 +24,9 @@
  * agent, which runs under no run and no step).
  *
  * The landing is hardened beyond the lexical resolver: missing parent
- * directories are created only inside the write prefix, the deepest existing
- * ancestor is realpath-checked against the realpath'd prefix (a symlinked
- * ancestor cannot re-aim the write), and a symlinked final component is
+ * directories are created only inside the write prefix, no symlink on the way
+ * to the prefix or below it can aim the write outside the prefix, the write
+ * goes through the open target directory, and a symlinked final component is
  * refused, never followed.
  *
  * The landing is atomic: the bytes go to a temporary file in the target's
@@ -37,18 +37,21 @@
 
 import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join as joinPath, relative as relativePath, resolve as resolvePath, sep } from "node:path";
+
+import { ok, ResultAsync } from "neverthrow";
 
 import { analysisScopeOf, type AgentSession } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
-import { tryFs, tryFsWrite } from "../../lib/fs-result.js";
+import { errnoOf, isAbsent, tryFs, tryFsWrite } from "../../lib/fs-result.js";
 import type { Logger } from "../../lib/logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { ProvenanceCollector } from "../../provenance/collector.js";
 import type { TemplateRender } from "../../provenance/types.js";
 import { bindSessionEmit, type ProvenanceSeam, type SessionProvenanceEvent } from "../../provenance/seam.js";
+import { NO_SYMLINK_FLAG, openBelow, pathThrough, type OpenedBelow } from "../../workspace/confined-open.js";
 import { syncWrittenFile, type SyncSessionFile } from "../../workspace/session-files.js";
 import {
     conversationSessionDir,
@@ -115,6 +118,8 @@ export type WorkspaceMutatorDeps = {
      * write itself proceeds unchanged.
      */
     readonly lineageCollector?: ProvenanceCollector;
+    /** Absent: {@link DEFAULT_LANDING_FILES}. */
+    readonly files?: LandingFiles;
 };
 
 export type WorkspaceMutator = {
@@ -151,6 +156,25 @@ export type WorkspaceMutator = {
      * fold, thus the record reaches process-local state on each replay too.
      */
     recordWrite(record: WriteRecord): void;
+};
+
+/** The file calls of a landing. A test wraps them to change the disk between two calls. */
+export type LandingFiles = {
+    readonly lstat: (path: string) => Promise<Stats>;
+    readonly makeDirectories: (path: string) => Promise<unknown>;
+    readonly open: (path: string, flags: number) => Promise<FileHandle>;
+    readonly realpath: (path: string) => Promise<string>;
+    readonly remove: (path: string) => Promise<void>;
+    readonly rename: (from: string, to: string) => Promise<void>;
+};
+
+export const DEFAULT_LANDING_FILES: LandingFiles = {
+    lstat: (path) => lstat(path),
+    makeDirectories: (path) => mkdir(path, { recursive: true }),
+    open: (path, flags) => open(path, flags),
+    realpath: (path) => realpath(path),
+    remove: unlink,
+    rename,
 };
 
 /** Outcome of the hardened landing — the disk-touching half of a confined write. */
@@ -191,98 +215,154 @@ function isWithinAnyCase(dir: string, path: string): boolean {
     return isWithin(dir.toLowerCase(), path.toLowerCase());
 }
 
+/** The real path of `path`, or `null` when nothing is there or a symlink leads to itself. */
+async function realPathOrNull(files: LandingFiles, op: string, path: string): Promise<string | null> {
+    const real = await tryFs<string | null>(op, () => files.realpath(path), { path, onAbsent: () => null });
+    if (real.isErr() && errnoOf(real.error.cause) === "ELOOP") return null;
+    return unwrapOrThrow(real);
+}
+
+type Landing = {
+    readonly root: string;
+    readonly prefix: string;
+    readonly absolute: string;
+    readonly bytes: Buffer;
+    readonly stagingKey: string;
+    readonly beforeRename: (() => Promise<void>) | undefined;
+    readonly readOnlyDirs: readonly ReadOnlyDir[];
+    readonly files: LandingFiles;
+};
+
 /**
  * Land `bytes` at `absolute`, hardened against a symlink re-aiming the write.
- * `absolute` is already lexically confined under `prefix` by the resolver;
- * this function guards the physical path:
+ * `absolute` is already lexically confined under `prefix` by the resolver, and
+ * `prefix` is `root` or a directory under it. This function guards the
+ * physical path:
  *
- *   1. Realpath the prefix (created if absent — it is workflow-owned
- *      infrastructure, not agent input).
- *   2. Realpath the deepest existing ancestor of the target and refuse when it
- *      lands outside the realpath'd prefix — a symlinked ancestor inside the
- *      prefix cannot point the write elsewhere. A dangling-symlink ancestor
- *      has no landing at all and is refused too.
- *   3. Create the missing parents under that canonical ancestor, then realpath
- *      the created directory and refuse when it lands outside the prefix — a
- *      symlink raced into a missing segment between the ancestor check and the
- *      recursive mkdir would re-aim the tail of the path.
- *   4. Refuse a symlinked final component (lstat), then stage the bytes in a
- *      temporary file beside it and rename that file over it. The rename
+ *   1. Realpath the root of the workspace. No directory between the root and
+ *      the prefix is a symlink, thus the real prefix is the same relative path
+ *      under the real root.
+ *   2. Realpath the deepest existing ancestor of the target, and refuse a
+ *      target directory outside the real prefix. A symlink inside the prefix,
+ *      or in place of the prefix itself, cannot point the write elsewhere. A
+ *      dangling symlink and a symlink loop have no landing and are refused too.
+ *   3. Create the missing parents under that canonical ancestor.
+ *   4. Open the target directory ({@link openBelow}) and prove, from the real
+ *      root, that the open directory is inside the real prefix. Each later call goes through it
+ *      ({@link pathThrough}), thus a directory that a script swaps after the
+ *      proof receives no byte. macOS has no such path: there the open of the
+ *      temporary file refuses a symlink at each place, and a later swap finds
+ *      no temporary file. The mkdir of step 3 takes a path that can change: a
+ *      swap there can leave an empty directory in another place.
+ *   5. Refuse a symlinked final component (lstat), then stage the bytes in a
+ *      new temporary file beside it and rename that file over it. The rename
  *      replaces a symlink raced in after the check, and never follows it.
  *
  * Each `readOnlyDirs` entry is a directory that takes no write. The landing
  * refuses a canonical target under one with the refusal of that entry, before
- * the mkdir of step 3 and again before step 4. Thus a symlinked ancestor cannot
- * aim a write into it.
+ * step 3 and again for the open directory of step 4.
  *
  * Refusals are data; a genuine I/O failure throws (the loop's dispatch catch
  * maps it to an error tool result). A throw removes the temporary file.
  */
-async function landBytes(
-    prefix: string,
-    absolute: string,
-    bytes: Buffer,
-    stagingKey: string,
-    beforeRename: (() => Promise<void>) | undefined,
-    readOnlyDirs: readonly ReadOnlyDir[],
-): Promise<LandingStatus | ReadOnlyDir["refusal"]> {
-    unwrapOrThrow(await tryFsWrite("mutator.mkdirPrefix", () => mkdir(prefix, { recursive: true }), { path: prefix }));
-    const realPrefix = unwrapOrThrow(await tryFs("mutator.realpathPrefix", () => realpath(prefix), { path: prefix }));
+async function landBytes({ root, prefix, absolute, readOnlyDirs, ...landing }: Landing): Promise<LandingStatus | ReadOnlyDir["refusal"]> {
+    const { files } = landing;
+    unwrapOrThrow(await tryFsWrite("mutator.mkdirRoot", () => files.makeDirectories(root), { path: root }));
+    const realRoot = unwrapOrThrow(await tryFs("mutator.realpathRoot", () => files.realpath(root), { path: root }));
+    const realPrefix = joinPath(realRoot, relativePath(root, prefix));
     const realReadOnly: ReadOnlyDir[] = [];
     for (const { dir, refusal } of readOnlyDirs) {
-        const real = unwrapOrThrow(await tryFs<string | null>("mutator.realpathReadOnly", () => realpath(dir), { path: dir, onAbsent: () => null }));
-        realReadOnly.push({ dir: real ?? joinPath(realPrefix, relativePath(prefix, dir)), refusal });
+        realReadOnly.push({ dir: (await realPathOrNull(files, "mutator.realpathReadOnly", dir)) ?? joinPath(realRoot, relativePath(root, dir)), refusal });
     }
     const readOnlyRefusal = (path: string): ReadOnlyDir["refusal"] | undefined => realReadOnly.find(({ dir }) => isWithinAnyCase(dir, path))?.refusal;
 
-    // Deepest existing ancestor of the target. The walk stops at the prefix,
+    // Deepest existing ancestor of the target. The walk stops at the root,
     // which exists — the resolver already confined the lexical path under it.
     let deepest = dirname(absolute);
-    while (deepest !== prefix) {
-        const stat = unwrapOrThrow(await tryFs<Stats | null>("mutator.lstatAncestor", () => lstat(deepest), { path: deepest, onAbsent: () => null }));
+    let deepestIsFile = false;
+    while (deepest !== root) {
+        const found = await tryFs<Stats | null>("mutator.lstatAncestor", () => files.lstat(deepest), { path: deepest, onAbsent: () => null });
+        if (found.isErr() && errnoOf(found.error.cause) === "ELOOP") return "symlink_denied";
+        const stat = unwrapOrThrow(found);
+        deepestIsFile = stat?.isFile() === true;
         if (stat !== null) break;
         deepest = dirname(deepest);
     }
 
-    const realDeepest = unwrapOrThrow(await tryFs<string | null>("mutator.realpathAncestor", () => realpath(deepest), { path: deepest, onAbsent: () => null }));
+    const realDeepest = await realPathOrNull(files, "mutator.realpathAncestor", deepest);
     if (realDeepest === null) return "symlink_denied";
-    if (realDeepest !== realPrefix && !realDeepest.startsWith(realPrefix + sep)) return "out_of_prefix";
-
     const targetDir = joinPath(realDeepest, relativePath(deepest, dirname(absolute)));
-    const targetRefusal = readOnlyRefusal(joinPath(targetDir, basename(absolute)));
+    if (!isWithin(realPrefix, targetDir)) return "out_of_prefix";
+    const name = basename(absolute);
+    const targetRefusal = readOnlyRefusal(joinPath(targetDir, name));
     if (targetRefusal !== undefined) return targetRefusal;
-    let landingDir = realDeepest;
-    if (targetDir !== realDeepest) {
-        unwrapOrThrow(await tryFsWrite("mutator.mkdirParents", () => mkdir(targetDir, { recursive: true }), { path: targetDir }));
-        // Recursive mkdir follows a symlink that already occupies a segment, so
-        // a symlink raced into a missing segment after the ancestor check would
-        // re-aim the tail. The canonical path of the created directory exposes
-        // it; a directory that vanished before the check is hostile too. The
-        // staging below uses the canonical path, so the write never traverses
-        // the raced segment again.
-        const realTarget = unwrapOrThrow(
-            await tryFs<string | null>("mutator.realpathTarget", () => realpath(targetDir), { path: targetDir, onAbsent: () => null }),
-        );
-        if (realTarget === null) return "symlink_denied";
-        if (realTarget !== realPrefix && !realTarget.startsWith(realPrefix + sep)) return "out_of_prefix";
-        landingDir = realTarget;
+    // A plain file in the place of a directory needs the mkdir too: its error names the failure.
+    if (targetDir !== realDeepest || deepestIsFile) {
+        const made = await tryFsWrite("mutator.mkdirParents", () => files.makeDirectories(targetDir), { path: targetDir });
+        // With no plain file there, a script put a symlink in the free place after the look at it.
+        if (made.isErr() && !deepestIsFile && (isSwap(made.error.cause) || errnoOf(made.error.cause) === "EEXIST")) return "symlink_denied";
+        unwrapOrThrow(made);
     }
 
-    const finalPath = joinPath(landingDir, basename(absolute));
-    const finalRefusal = readOnlyRefusal(finalPath);
-    if (finalRefusal !== undefined) return finalRefusal;
-    const finalStat = unwrapOrThrow(await tryFs<Stats | null>("mutator.lstatFinal", () => lstat(finalPath), { path: finalPath, onAbsent: () => null }));
+    const landed = unwrapOrThrow(
+        await openBelow(realRoot, relativePath(realRoot, targetDir).split(sep).join("/"), "directory", async (opened) => {
+            if (!isWithin(realPrefix, opened.realPath)) return ok("out_of_prefix" as const);
+            const refusal = readOnlyRefusal(joinPath(opened.realPath, name));
+            // The caller gets each rejection as it is, also the one of `beforeRename`, and `openBelow` would wrap it.
+            return refusal !== undefined ? ok(refusal) : ResultAsync.fromPromise(landIn(opened, name, landing), (cause) => cause);
+        }),
+    );
+    if (landed.kind === "out_of_scope") return "out_of_prefix";
+    // The directory went after the mkdir: a swap, thus no landing.
+    if (landed.kind === "not_found") return "symlink_denied";
+    if (landed.value.isErr()) {
+        if (landed.value.error instanceof SwappedDirectoryError) return "symlink_denied";
+        throw landed.value.error;
+    }
+    return landed.value.value;
+}
+
+/** A script swapped the directory during the landing: a call found nothing there, or a symlink in its place. */
+class SwappedDirectoryError extends Error {}
+
+/** Whether a file call failed because its path leads nowhere, or through a symlink. */
+function isSwap(cause: unknown): boolean {
+    return isAbsent(cause) || errnoOf(cause) === "ELOOP";
+}
+
+/** One file call of the landing in the open directory. A swap throws {@link SwappedDirectoryError}, and each other failure throws as it is. */
+async function landingCall<T>(op: string, path: string, call: () => Promise<T>): Promise<T> {
+    const done = await tryFsWrite(op, call, { path });
+    if (done.isErr() && isSwap(done.error.cause)) throw new SwappedDirectoryError(op);
+    return unwrapOrThrow(done);
+}
+
+/** Stage `bytes` beside the entry `name` of the open directory, and rename them over it. */
+async function landIn(
+    opened: OpenedBelow,
+    name: string,
+    { bytes, stagingKey, beforeRename, files }: Pick<Landing, "bytes" | "stagingKey" | "beforeRename" | "files">,
+): Promise<LandingStatus> {
+    const directory = pathThrough(opened);
+    const finalPath = joinPath(directory, name);
+    const finalStat = await landingCall("mutator.lstatFinal", finalPath, () =>
+        files.lstat(finalPath).catch((cause: unknown) => {
+            if (isAbsent(cause)) return null;
+            throw cause;
+        }),
+    );
     if (finalStat !== null && finalStat.isSymbolicLink()) return "symlink_denied";
 
-    const stagingPath = joinPath(landingDir, stagingNameFor(stagingKey, finalPath));
+    const stagingPath = joinPath(directory, stagingNameFor(stagingKey, joinPath(opened.realPath, name)));
+    const staging = await openStaging(files, stagingPath);
     let landed = false;
     try {
-        await stageBytes(stagingPath, bytes, finalStat?.isFile() === true ? finalStat.mode : undefined);
+        await stageBytes(staging, stagingPath, bytes, finalStat?.isFile() === true ? finalStat.mode : undefined);
         if (beforeRename !== undefined) await beforeRename();
-        unwrapOrThrow(await tryFsWrite("mutator.rename", () => rename(stagingPath, finalPath), { path: finalPath }));
+        await landingCall("mutator.rename", finalPath, () => files.rename(stagingPath, finalPath));
         landed = true;
     } finally {
-        if (!landed) await tryFsWrite("mutator.removeStaging", () => unlink(stagingPath), { path: stagingPath }).unwrapOr(undefined);
+        if (!landed) await tryFsWrite("mutator.removeStaging", () => files.remove(stagingPath), { path: stagingPath }).unwrapOr(undefined);
     }
     return "ok";
 }
@@ -296,17 +376,28 @@ function stagingNameFor(stagingKey: string, finalPath: string): string {
 }
 
 /**
- * Write `bytes` to the temporary file. The file takes the permission bits of
- * the file that it replaces, thus an edit keeps, for example, the execute bit
- * of a script.
+ * Make the temporary file and open it. The open never takes a file that is there already: a script can put a hard link or
+ * a pipe at that name. Such an entry goes, and so does the file of a dead process.
  */
-async function stageBytes(stagingPath: string, bytes: Buffer, replacedMode: number | undefined): Promise<void> {
-    // `O_NOFOLLOW` refuses a symlink planted at the staging name (`ELOOP`).
-    const handle = unwrapOrThrow(
-        await tryFsWrite("mutator.openStaging", () => open(stagingPath, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW), {
-            path: stagingPath,
-        }),
-    );
+async function openStaging(files: LandingFiles, stagingPath: string): Promise<FileHandle> {
+    const make = (): Promise<FileHandle> => files.open(stagingPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_SYMLINK_FLAG);
+    return landingCall("mutator.openStaging", stagingPath, async () => {
+        try {
+            return await make();
+        } catch (cause) {
+            if (errnoOf(cause) !== "EEXIST") throw cause;
+            await files.remove(stagingPath);
+            return make();
+        }
+    });
+}
+
+/**
+ * Write `bytes` to the open temporary file, and close it. The file takes the
+ * permission bits of the file that it replaces, thus an edit keeps, for
+ * example, the execute bit of a script.
+ */
+async function stageBytes(handle: FileHandle, stagingPath: string, bytes: Buffer, replacedMode: number | undefined): Promise<void> {
     try {
         unwrapOrThrow(await tryFsWrite("mutator.writeBytes", () => handle.writeFile(bytes), { path: stagingPath }));
         if (replacedMode !== undefined) {
@@ -357,6 +448,8 @@ export async function confinedWrite(args: {
     readonly beforeLand: ((staged: ConfinedWriteOk) => Promise<void>) | undefined;
     /** The directory of the session that writes, workspace-root-relative. `null`: a step writes, and its working directory excludes each read-only root. */
     readonly sessionDir: string | null;
+    /** Absent: {@link DEFAULT_LANDING_FILES}. */
+    readonly files?: LandingFiles;
 }): Promise<ConfinedWriteRefusal | ConfinedWriteOk> {
     const scoped = resolveForWrite({
         workspaceRoot: args.workspaceRoot,
@@ -384,14 +477,16 @@ export async function confinedWrite(args: {
         { dir: resolvePath(args.workspaceRoot, HARNESS_PRIVATE_DIR), refusal: PRIVATE_DIR_REFUSAL },
         ...readOnlyRoots.map(({ root, refusal }) => ({ dir: resolvePath(args.workspaceRoot, root), refusal })),
     ];
-    const landed = await landBytes(
+    const landed = await landBytes({
+        root: resolvePath(args.workspaceRoot),
         prefix,
-        scoped.absolute,
+        absolute: scoped.absolute,
         bytes,
-        args.invocationId,
-        beforeLand === undefined ? undefined : () => beforeLand(confined),
+        stagingKey: args.invocationId,
+        beforeRename: beforeLand === undefined ? undefined : () => beforeLand(confined),
         readOnlyDirs,
-    );
+        files: args.files ?? DEFAULT_LANDING_FILES,
+    });
     if (typeof landed !== "string") return landed;
     if (landed !== "ok") return { status: landed };
     return confined;
@@ -426,6 +521,7 @@ export function createWorkspaceMutator(deps: WorkspaceMutatorDeps): WorkspaceMut
                 invocationId,
                 beforeLand: beforeLand === undefined ? undefined : (staged) => beforeLand(landedWrite(staged)),
                 sessionDir: null,
+                files: deps.files,
             });
             if (landed.status !== "ok") return { ...landed, path };
             return landedWrite(landed);

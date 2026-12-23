@@ -9,10 +9,10 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { isSha256Hash } from "../../../lib/test/text-shapes.js";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { mkdir, symlink } from "node:fs/promises";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdir, rename, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { okAsync } from "neverthrow";
 
 import { makeSession } from "../../../providers/__fixtures__/session.js";
@@ -242,6 +242,113 @@ describe("the atomic landing of a confined write", () => {
 
         expect(readdirSync(outputDir)).toEqual(["x.csv"]);
         expect(lstatSync(join(outputDir, "x.csv")).isDirectory()).toBe(true);
+    });
+});
+
+describe("a step write below a directory that is a symbolic link", () => {
+    let basePath: string;
+    let workspaceRoot: string;
+    let workingDir: string;
+    let inputs: string;
+
+    beforeEach(() => {
+        basePath = mkdtempSync(join(tmpdir(), "mutator-step-link-test-"));
+        workspaceRoot = join(basePath, ANALYSIS);
+        workingDir = stepWritePrefix({ workspaceRoot, runId: RUN, stepId: STEP });
+        inputs = join(workspaceRoot, "data", "inputs", "f1");
+        mkdirSync(inputs, { recursive: true });
+        writeFileSync(join(inputs, "counts.csv"), "a,b\n");
+    });
+    afterEach(() => {
+        rmSync(basePath, { recursive: true, force: true });
+    });
+
+    const write = (path: string, beforeLand?: () => Promise<void>) =>
+        createWorkspaceMutator({ workspaceRoot, analysisId: ANALYSIS, workingDir }).writeFile({
+            path,
+            content: "new\n",
+            toolName: "write_file",
+            invocationId: "inv-1",
+            session,
+            beforeLand,
+        });
+
+    test("refuses the write when the working directory of the step is a link into the staged inputs", async () => {
+        mkdirSync(dirname(workingDir), { recursive: true });
+        symlinkSync(inputs, workingDir);
+
+        for (const path of ["counts.csv", "new.csv", "output/new.csv"]) expect(await write(path)).toEqual({ status: "out_of_prefix", path });
+
+        expect(readdirSync(inputs)).toEqual(["counts.csv"]);
+        expect(readFileSync(join(inputs, "counts.csv"), "utf8")).toBe("a,b\n");
+    });
+
+    test("refuses the write and makes no directory when the directory of the run is a link into the staged inputs", async () => {
+        mkdirSync(join(workspaceRoot, "runs"), { recursive: true });
+        symlinkSync(inputs, join(workspaceRoot, "runs", RUN));
+
+        expect(await write("output/new.csv")).toEqual({ status: "out_of_prefix", path: "output/new.csv" });
+
+        expect(readdirSync(inputs)).toEqual(["counts.csv"]);
+    });
+
+    test("writes when the root of the workspace itself is behind a link", async () => {
+        const link = join(basePath, "link");
+        symlinkSync(workspaceRoot, link);
+        const linked = createWorkspaceMutator({
+            workspaceRoot: link,
+            analysisId: ANALYSIS,
+            workingDir: stepWritePrefix({ workspaceRoot: link, runId: RUN, stepId: STEP }),
+        });
+
+        const result = await linked.writeFile({ path: "output/x.csv", content: "new\n", toolName: "write_file", invocationId: "inv-1", session });
+
+        expect(result.status).toBe("ok");
+        expect(readFileSync(join(workingDir, "output", "x.csv"), "utf8")).toBe("new\n");
+    });
+
+    test("lands no byte in the staged inputs when the directory becomes a link into them before the rename", async () => {
+        const output = join(workingDir, "output");
+        const kept = join(workingDir, "kept");
+
+        const result = await write("output/counts.csv", async () => {
+            await rename(output, kept);
+            await symlink(inputs, output);
+        });
+
+        // Linux renames in the directory that the write holds open. Each other platform finds no temporary file behind the link.
+        expect(result.status).toBe(process.platform === "linux" ? "ok" : "symlink_denied");
+        expect(existsSync(join(kept, "counts.csv"))).toBe(process.platform === "linux");
+        expect(readdirSync(inputs)).toEqual(["counts.csv"]);
+        expect(readFileSync(join(inputs, "counts.csv"), "utf8")).toBe("a,b\n");
+    });
+
+    for (const [kind, plant] of [
+        ["hard link", linkSync],
+        ["symbolic link", (target: string, path: string) => symlinkSync(target, path)],
+    ] as const) {
+        test(`a ${kind} at the name of the temporary file does not aim the bytes into the staged inputs`, async () => {
+            const output = join(workingDir, "output");
+            let stagingName = "";
+            await write("output/x.csv", () => {
+                stagingName = readdirSync(output).find((name) => name.endsWith(".tmp")) ?? "";
+                return Promise.resolve();
+            });
+            plant(join(inputs, "counts.csv"), join(output, stagingName));
+
+            expect((await write("output/x.csv")).status).toBe("ok");
+
+            expect(readFileSync(join(inputs, "counts.csv"), "utf8")).toBe("a,b\n");
+            expect(readFileSync(join(output, "x.csv"), "utf8")).toBe("new\n");
+            expect(readdirSync(output)).toEqual(["x.csv"]);
+        });
+    }
+
+    test("names the failure when a plain file is in the place of a parent directory", async () => {
+        mkdirSync(workingDir, { recursive: true });
+        writeFileSync(join(workingDir, "plain"), "x");
+
+        await expect(write("plain/child.csv")).rejects.toThrow("write_failed");
     });
 });
 
@@ -525,6 +632,20 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         expect(readFileSync(join(inputDir, "counts.csv"), "utf8")).toBe("gene,count\n");
         expect(readdirSync(inputDir)).toEqual(["counts.csv"]);
         expect(events).toHaveLength(0);
+    });
+
+    test("a symbolic link at data/inputs that leads to itself stops no write outside it", async () => {
+        const { mutator } = buildSessionMutator();
+        mkdirSync(join(basePath, ANALYSIS, "data"), { recursive: true });
+        symlinkSync("inputs", join(basePath, ANALYSIS, "data", "inputs"));
+
+        const write = (path: string) => mutator.writeFile({ path, content: "x", toolName: "write_file", invocationId: `inv-${path}`, session: chatSession });
+
+        expect(await write("notes/a.md")).toMatchObject({ status: "ok" });
+        expect(readFileSync(join(basePath, ANALYSIS, "notes", "a.md"), "utf8")).toBe("x");
+        expect(refusalOf(await write("data/inputs/a.md"))).toEqual({ status: "read_only", path: "data/inputs/a.md", namesInputs: true });
+        await symlink("../data/inputs", join(basePath, ANALYSIS, "notes", "loop"));
+        for (const path of ["notes/loop/a.md", "notes/loop/sub/a.md"]) expect(await write(path)).toEqual({ status: "symlink_denied", path });
     });
 
     test("a write or an edit below runs/ is read_only, names the folder of the chat, and changes no file of a run", async () => {

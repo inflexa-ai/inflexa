@@ -141,6 +141,17 @@ function openFlags(rule: ConfinementRule, access: Access): number {
 
 type Access = "read" | "list" | "write";
 
+/** The flag that refuses a symlink at the end of a path, on macOS at each place of it. Node has none on win32, and a bitwise OR reads that as `0`. */
+export const NO_SYMLINK_FLAG = CONFINEMENT_RULE === "darwin" ? O_NOFOLLOW_ANY : fsConstants.O_NOFOLLOW;
+
+/**
+ * The path that names the open directory itself. On Linux it leads through the descriptor, thus a directory that a
+ * script swaps for a symlink after the open cannot re-aim a call on an entry. Each other platform has only the real path.
+ */
+export function pathThrough({ handle, realPath }: Pick<OpenedBelow, "handle" | "realPath">, rule: ConfinementRule = CONFINEMENT_RULE): string {
+    return rule === "linux" ? `/proc/self/fd/${handle.fd}` : realPath;
+}
+
 type Opened = { readonly kind: "ok"; readonly handle: FileHandle; readonly realPath: string } | typeof OUT_OF_SCOPE | typeof NOT_FOUND;
 
 /** Open `relative` below `root` by the rule, and prove that the descriptor is inside the real root. */
@@ -315,7 +326,7 @@ export function listBelow(
                 const stats = await handle.stat();
                 if (!stats.isDirectory()) return ok(NOT_FOUND);
                 if (rule === "linux") {
-                    const through = `/proc/self/fd/${handle.fd}`;
+                    const through = pathThrough({ handle, realPath }, rule);
                     const dirents = await readdir(through, { withFileTypes: true });
                     return ok({ kind: "ok", value: await partOf(through, dirents, part) });
                 }
