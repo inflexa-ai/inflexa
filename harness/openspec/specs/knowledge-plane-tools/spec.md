@@ -532,7 +532,7 @@ The run input MUST carry the claim views of the stored plan. At dispatch the par
 
 ### Requirement: The methods of a step are built on read
 
-The host MUST build the methods of a step when a reader asks for them. The inputs are the grounding of the plan step, the claim views of the stored plan, and the rows of the step in `cortex_artifacts` whose `template` column is set. The methods MUST hold these items:
+The host MUST build the methods of a step when a reader asks for them. The inputs are the grounding of the plan step, the claim views of the stored plan, and the items of the step whose `template` is set. The methods MUST hold these items:
 
 - the grounding status, and the snapshot digest of the grounding, else of the first template row
 - one template entry for each template row, in path order, with the method, the environment match, and the script path relative to the step directory

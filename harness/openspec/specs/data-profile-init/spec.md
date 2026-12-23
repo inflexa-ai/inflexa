@@ -342,7 +342,7 @@ The write MUST change only a row that is `running`. A clear of the profile MUST 
 
 ### Requirement: A variation names where it shows
 
-A variation SHALL have a name and at least one place where it shows: a column of a file, or a varying position of a set. The harness SHALL compute the values and their count for each place. It SHALL read a column from one bounded prefix of the file, and it SHALL say when the values cover only that prefix. The header of a file, the values of its column, and the column names in the file index SHALL come from one reader of the table. A record that the prefix cuts SHALL give no value. A table with a record of another width than its header SHALL keep its column names and SHALL give no values.
+A variation SHALL have a name and at least one place where it shows: a column of a file, or a varying position of a set. The harness SHALL compute the values and their count for each place. It SHALL read a column from one bounded prefix of the file, and it SHALL say when the values cover only that prefix. The header of a file, the values of its column, and the column names of an item SHALL come from one reader of the table. A record that the prefix cuts SHALL give no value. A table with a record of another width than its header SHALL keep its column names and SHALL give no values.
 
 #### Scenario: A column of a sample sheet
 
@@ -430,7 +430,7 @@ The header readouts run in the body, not in a step. One step MUST record that th
 
 ### Requirement: A completed profile is stored and indexed
 
-On success the body SHALL write the rows of the profile into the file index of the project, and store the result in the ledger of the profile. A text that the store refuses (a NUL, or a half of a surrogate pair after a cut) SHALL go from the stored text, and it SHALL NOT fail the write. The scratch of the profiler SHALL be confined to `runs/data-profile/profile`.
+On success the body SHALL write the notes of the profile, and store the result in the ledger of the profile. A text that the store refuses (a NUL, or a half of a surrogate pair after a cut) SHALL go from the stored text, and it SHALL NOT fail the write. The scratch of the profiler SHALL be confined to `runs/data-profile/profile`.
 
 The body MUST revoke the run authorization on each terminal path: success, no-op, failure, and a cancel. A pause is not a terminal path (see "The profile pauses in place"). On a cancel, the body revokes and then passes the cancel through (see "A host stops the profile"). `RunAuthorizer.revoke` is a notice (see the `host-hooks` capability). If `revoke` gives an `err`, the body MUST log the reason at the error level. The terminal outcome of the profile MUST NOT change.
 

@@ -45,7 +45,7 @@ The embedder SHALL write the bytes of a file outside `files/` and SHALL move the
 #### Scenario: A download that fails leaves the earlier version
 
 - **WHEN** a download of a file fails after half of its bytes
-- **THEN** no partial file of that path appears under `files/`, the earlier version, if any, stays readable, and its record keeps its hash
+- **THEN** no partial file of that path appears under `files/`, the earlier version, if any, stays readable
 
 ### Requirement: A path under a source is confined
 
@@ -62,40 +62,6 @@ The embedder SHALL treat each object key as untrusted. It SHALL stage an object 
 - **GIVEN** a source with the object `raw` and the objects under `raw/`
 - **WHEN** the embedder stages the source
 - **THEN** it refuses only the object that clashes, reports it, and stages each other object
-
-### Requirement: Each staged file has a record that names its bytes
-
-The embedder SHALL record each staged file in `cortex_index_root_files` with its version tag, its size, the SHA-256 of its bytes, and its staged time from the clock of the database. The version tag SHALL be the version that the storage gives, and it SHALL change with each change of the bytes. The embedder SHALL compute the hash while the bytes stream.
-
-#### Scenario: An edit with the same size is staged again
-
-- **GIVEN** a staged file of 100 bytes with the version tag `v1`
-- **WHEN** the object changes to other bytes of 100 bytes, with the version tag `v2`
-- **THEN** the embedder stages the file again and records `v2` and the new SHA-256
-
-#### Scenario: An unchanged file is not downloaded
-
-- **WHEN** the embedder finds the same version tag as the staged one
-- **THEN** it downloads nothing for that file
-
-### Requirement: A record with a hash names exactly the bytes at its path
-
-The embedder SHALL clear the hash of a record in a committed write before it replaces or deletes the bytes of that path, and SHALL write the new hash and the staged time after the rename. A record with no hash SHALL name no bytes.
-
-#### Scenario: A stop between the rename and the record
-
-- **WHEN** the embedder stops after the rename of a file and before it writes the new hash
-- **THEN** the record of that file has no hash, and a reader of the record treats the file as unknown
-
-### Requirement: A linked file can change between two passes
-
-An embedder that stages a file as a hard link, because it never copies a file when a link is possible, SHALL obey the requirement above for each change that it makes. An edit in place of the linked file changes the bytes with no write of the embedder, thus the record keeps the old hash until the next pass of the source. This limit is accepted: a lineage edge of a read in that interval names the hash of the last pass.
-
-#### Scenario: An edit in place of a linked file between two passes
-
-- **GIVEN** an embedder that staged the file `raw/a.csv` of source `S` as a hard link, and a record with its hash
-- **WHEN** the person edits `raw/a.csv` in place, and a step reads it before the next pass of `S`
-- **THEN** the lineage edge of that read names the hash of the record, and the next pass of `S` writes the new hash
 
 ### Requirement: Analysis outputs are never staged
 
@@ -115,24 +81,24 @@ The embedder SHALL exclude each output location of an analysis from the staged f
 
 ### Requirement: A file that leaves the storage leaves the staged files
 
-The embedder SHALL delete a staged file and its record when its object no longer exists. An index root that leaves one project SHALL keep its staged files, its records, and its profile. When the embedder deletes an index root, it SHALL call `removeIndexRootProfiles` for it first, and then SHALL delete the root of the index root and each record of the index root.
+The embedder SHALL delete a staged file when its object no longer exists. An index root that leaves one project SHALL keep its staged files, its items, and its profile. When the embedder deletes an index root, it SHALL call `removeIndexRootProfiles` for it first, which deletes its items, and then SHALL delete the root of the index root.
 
 #### Scenario: A deleted object is removed
 
 - **GIVEN** a staged file `raw/a.fastq` of `src1`
 - **WHEN** a person deletes the object, and the embedder stages the change
-- **THEN** `/project/src1/raw/a.fastq` reads as `not_found`, and the record of that path is gone
+- **THEN** `/project/src1/raw/a.fastq` reads as `not_found`, and the next trigger deletes its item
 
 #### Scenario: A source that leaves one project stays staged
 
 - **GIVEN** a source `src2` that the projects `P` and `Q` attach
 - **WHEN** a person removes `src2` from `P`
-- **THEN** the staged files, the records, and the profile of `src2` stay, and an analysis of `Q` reads them
+- **THEN** the staged files, the items, and the profile of `src2` stay, and an analysis of `Q` reads them
 
 #### Scenario: A deleted source leaves no staged file
 
 - **WHEN** the embedder deletes the source `src2`
-- **THEN** it calls `removeIndexRootProfiles` for `src2`, and then it deletes the root of `src2` and each record of `src2`
+- **THEN** it calls `removeIndexRootProfiles` for `src2`, and then it deletes the root of `src2`
 
 ### Requirement: Staging never blocks a turn or a run
 
@@ -142,16 +108,6 @@ No turn and no run launch SHALL wait for staging. A file SHALL become readable w
 
 - **WHEN** a person uploads `raw/b.fastq` to the source `src1`
 - **THEN** the embedder stages it, and `/project/src1/raw/b.fastq` becomes readable when its bytes are complete
-
-### Requirement: One writer changes a source at a time
-
-At most one writer of the embedder SHALL change the files and the records of a source at a time, thus the clear, the rename, and the write of a hash of one path never interleave with those of another writer.
-
-#### Scenario: A retry during a stage does not pair a hash with other bytes
-
-- **GIVEN** a writer that stages a new version of `raw/a.fastq` of `src1`, and a retry of the same change that starts before the writer completes
-- **WHEN** both reach the path
-- **THEN** only one of them changes the file and its record at a time, and the record holds the hash of the bytes at the path
 
 ### Requirement: Staging has no size bound
 
@@ -182,3 +138,13 @@ The embedder SHALL write and delete no byte outside the `files` directory of a s
 - **GIVEN** the storage of a source with the key `../../src9/files/x.csv`
 - **WHEN** the embedder stages the source
 - **THEN** it stages nothing for that key, writes and deletes nothing outside the `files` directory of the source, and reports the key as refused
+
+### Requirement: One writer changes the files of an index root at a time
+
+At most one writer of the embedder SHALL change the files of a source at a time, thus the changes of one path never interleave with those of another writer.
+
+#### Scenario: A retry during a stage
+
+- **GIVEN** a writer that stages a new version of `raw/a.fastq` of `src1`, and a retry of the same change that starts before the writer completes
+- **WHEN** both reach the path
+- **THEN** only one of them changes the file at a time

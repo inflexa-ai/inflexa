@@ -7,7 +7,7 @@ The tool `download` brings files of the internet into the project: files by URL,
 
 ### Requirement: The host binds the download folder of the project
 
-The harness MUST take an optional port `projectDownloads` with two calls. `folderOf(session)` MUST give the host path of the download folder, and it can give the most bytes of one file and the most bytes that the call can add. `filesComplete(session, folder, files)` MUST get the folder that `folderOf` gave to the call, and each completed file with its path in the folder, its size, and its SHA-256, and MUST give for each file its index root and its path in that index root, or the reason that no agent can read it. The harness MUST call `filesComplete` only for complete files at their final path. It MUST NOT name a host. The conversation agent and each executor MUST get the tool `download` only when the port is bound. The planner and the data profiler MUST NOT get it.
+The harness MUST take an optional port `projectDownloads` with two calls. `folderOf(session)` MUST give the host path of the download folder, and it can give the most bytes of one file and the most bytes that the call can add. `filesComplete(session, folder, files)` MUST get the folder that `folderOf` gave to the call, and each completed file with its path in the folder, its size, and its SHA-256, and MUST give for each file its index root, its path in that index root, and its version, or the reason that no agent can read it. The version MUST be the text that `HostFiles` gives as the version of the file. The harness MUST call `filesComplete` only for complete files at their final path. It MUST NOT name a host. The conversation agent and each executor MUST get the tool `download` only when the port is bound. The planner and the data profiler MUST NOT get it.
 
 #### Scenario: A host with the port
 
@@ -253,13 +253,19 @@ The tool MUST NOT write an entry of an archive or of a repository whose path has
 
 ### Requirement: The ledger holds the source of each file
 
-For each completed file that an agent can read, the harness MUST write one row with the index root, the path, the hash, the source, the analysis, and the time from the clock of the database. A stored or shown URL MUST hold no value of a credential parameter of its query, for example `X-Amz-Signature` or `token`: the ledger, the lineage, the ask, the result, and the detail of the call. Two URLs that differ only in such a value MUST be two sources, because the value can also name the file. The source MUST be the URL, the accession with the URL, the repository with the commit and the path in it, or the dataset with its version and the URL. A row MUST go when the record of its staged file goes. The row MUST stay when the analysis is deleted.
+For each completed file that an agent can read, the harness MUST write one row with the index root, the path, the version that the host gives for the file, the source, the analysis, and the time from the clock of the database. A stored or shown URL MUST hold no value of a credential parameter of its query, for example `X-Amz-Signature` or `token`: the ledger, the lineage, the ask, the result, and the detail of the call. Two URLs that differ only in such a value MUST be two sources, because the value can also name the file. The source MUST be the URL, the accession with the URL, the repository with the commit and the path in it, or the dataset with its version and the URL. A row MUST go when a listing of the index root that started after the write of the row does not name its file, and it MUST stay when its file becomes a member of a dataset. The row MUST stay when the analysis is deleted.
 
 #### Scenario: A person deletes a downloaded file
 
 - **GIVEN** a downloaded file with its row
-- **WHEN** a person deletes the file, and the host removes its staged record
+- **WHEN** a person deletes the file, and a trigger of the profile runs
 - **THEN** the row is gone
+
+#### Scenario: A download during a listing
+
+- **GIVEN** a sync whose listing of the index root started
+- **WHEN** a download places a file and writes its row before the sync ends
+- **THEN** the row stays, also when the listing does not name the file
 
 #### Scenario: A signed URL
 
@@ -278,7 +284,7 @@ When the host gives a reason in place of a path, the result MUST name the file w
 
 ### Requirement: The listing and the search show the source of a downloaded file
 
-`list_files`, `file_stat`, and each file hit of `workspace_search` MUST give the source of a file under `/project/` when the ledger names the file with the hash of its staged record. The source MUST be the URL, the accession, the repository with the commit, or the name of the dataset. A listing MUST read the sources of its page in one statement. A file with no such row MUST carry no source.
+`list_files`, `file_stat`, and each file hit of `workspace_search` MUST give the source of a file under `/project/` when the ledger names the file with the version that the file has now. The source MUST be the URL, the accession, the repository with the commit, or the name of the dataset. A listing MUST read the sources of its page in one statement. A file with no such row MUST carry no source.
 
 #### Scenario: An agent of another analysis lists a download
 
@@ -298,7 +304,7 @@ When the host gives a reason in place of a path, the result MUST name the file w
 
 ### Requirement: A source that the project has is not downloaded again
 
-Before a transfer, the tool MUST look for the source in the ledger, in the index roots of the view of the session. Each row MUST hold the count of the files of its request, thus a row that went shows. When the count of the staged files with the hash of their row is that count, the call MUST give those paths and MUST transfer nothing. Two calls for one source at the same time in one process MUST make one transfer.
+Before a transfer, the tool MUST look for the source in the ledger, in the index roots of the view of the session. Each row MUST hold the count of the files of its request, thus a row that went shows. When the count of the files whose version now is the version of their row is that count, the call MUST give those paths and MUST transfer nothing. Two calls for one source at the same time in one process MUST make one transfer.
 
 #### Scenario: A second analysis asks for the same URL
 
@@ -317,6 +323,12 @@ Before a transfer, the tool MUST look for the source in the ledger, in the index
 - **GIVEN** a downloaded file whose bytes a person changed
 - **WHEN** an agent downloads its URL again
 - **THEN** the call does not give the changed file as the download
+
+#### Scenario: A 10x download after a sync
+
+- **GIVEN** a downloaded folder with a matrix, its barcodes, and its features, and a sync that recorded the folder as one dataset
+- **WHEN** an agent of another analysis downloads the same source
+- **THEN** the call gives the existing paths and transfers nothing, and `list_files` gives the source of each of the three files
 
 ### Requirement: The agents look before a download
 

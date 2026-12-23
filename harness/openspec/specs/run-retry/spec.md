@@ -117,35 +117,6 @@ When the source run has status `partial` or `canceled`, `retryRun` MUST map each
 - **WHEN** a person calls `retryRun` on `r-1`
 - **THEN** the new run has an empty `reusedStepRunById` and runs each step
 
-### Requirement: The run reads a reused step from the run that ran it
-
-Each reader of a summary, an artifact, or the methods of a step MUST resolve the run of the step as the own value `reusedStepRunById[stepId]`, else `runId`: the seed of a downstream step, the steps-ended item of the run agent, and the synthesis inputs. `readRunMethods` and `inspect_run` MUST read the reuse from `cortex_step_executions.reused_from_run_id`. A reused step MUST emit no `step_completed` provenance event in the new run.
-
-#### Scenario: The synthesis checks accept a reused summary
-
-- **GIVEN** a retry run `r-2` that reuses `s1` from `r-1`
-- **WHEN** the run agent submits a synthesis that cites `s1`
-- **THEN** the synthesis inputs hold the summary of `s1` from `runs/r-1/s1/`
-- **AND** the known files hold the indexed files of `(r-1, s1)` and of `r-2`, and no other file of `r-1`
-
-#### Scenario: The run agent gets the path of each reused summary
-
-- **GIVEN** a retry run `r-2` that reuses `s1` from `r-1`
-- **WHEN** the steps of `r-2` end
-- **THEN** the steps-ended item of the run agent names `s1` with the path of its summary in `runs/r-1/s1/`
-
-#### Scenario: The known files stay open when the fresh steps indexed nothing
-
-- **GIVEN** a retry run whose reused step indexed files and whose fresh steps indexed none
-- **WHEN** the run agent submits a synthesis
-- **THEN** the check of the cited files is off, as for a run that indexed no file
-
-#### Scenario: A reused step needs no executor
-
-- **GIVEN** a partial run whose completed step names an agent that is no longer an executor
-- **WHEN** a person calls `retryRun`
-- **THEN** the launch resolves the executors, the templates, and the packages of the unfinished steps only, and the retry starts
-
 ### Requirement: The attempt id of a retry is the id of its run
 
 A direct retry MUST require an `attemptId` UUID. The run of the retry MUST have that id, in lower case, as its `run_id` and thus as its workflow id. A replay of the attempt MUST give that run, also after the run ended, and it MUST NOT authorize, start, or write anything. An attempt that started nothing MUST leave nothing, thus a replay of it is a new launch.
@@ -184,3 +155,38 @@ The harness MUST compare the analysis, the person, and the source run of the req
 - **GIVEN** a retry that started a run
 - **WHEN** a request repeats the id with a different analysis, person, source run, or thread
 - **THEN** it gets `retry_attempt_conflict`, and it starts no work
+
+#### Scenario: A replay moves no analysis
+
+- **GIVEN** a retry that started a run, and an analysis that later moved to another project
+- **WHEN** the caller repeats the request with the earlier project
+- **THEN** it gets the run, and the analysis stays in its project
+
+### Requirement: Each reader takes a reused step from the run that ran it
+
+Each reader of a summary, an artifact, or the methods of a step MUST resolve the run of the step as the own value `reusedStepRunById[stepId]`, else `runId`: the seed of a downstream step, the steps-ended item of the run agent, and the synthesis inputs. `readRunMethods` and `inspect_run` MUST read the reuse from `cortex_step_executions.reused_from_run_id`. A reused step MUST emit no `step_completed` provenance event in the new run.
+
+#### Scenario: The synthesis checks accept a reused summary
+
+- **GIVEN** a retry run `r-2` that reuses `s1` from `r-1`
+- **WHEN** the run agent submits a synthesis that cites `s1`
+- **THEN** the synthesis inputs hold the summary of `s1` from `runs/r-1/s1/`
+- **AND** the known files hold the files of `(r-1, s1)` and of `r-2`, and no other file of `r-1`
+
+#### Scenario: The run agent gets the path of each reused summary
+
+- **GIVEN** a retry run `r-2` that reuses `s1` from `r-1`
+- **WHEN** the steps of `r-2` end
+- **THEN** the steps-ended item of the run agent names `s1` with the path of its summary in `runs/r-1/s1/`
+
+#### Scenario: A fresh step wrote no file
+
+- **GIVEN** a retry run whose reused step wrote files and whose fresh steps wrote none
+- **WHEN** the run agent submits a synthesis that cites a file of neither one
+- **THEN** the check refuses the cited file, because the known files hold those of the reused step
+
+#### Scenario: A reused step needs no executor
+
+- **GIVEN** a partial run whose completed step names an agent that is no longer an executor
+- **WHEN** a person calls `retryRun`
+- **THEN** the launch resolves the executors, the templates, and the packages of the unfinished steps only, and the retry starts

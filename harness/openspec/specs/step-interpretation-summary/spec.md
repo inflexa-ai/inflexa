@@ -85,41 +85,6 @@ continue.
 - **WHEN** writing `summary.md` throws
 - **THEN** the failure is logged as a warning and the step is not marked failed
 
-### Requirement: The summary registers under its own role
-
-The registration of a step MUST add the written summary to the artifacts of the step, with the role `step_summary`. The walk of the step directory MUST leave the summary out, because the host writes it after the walk. The file list of the step outputs MUST NOT hold the summary. A reader MUST find the summary of a step at `runs/{runId}/{stepId}/summary.md`. When that file is absent, the reader MUST read `runs/{runId}/{stepId}/output/summary.md`, because a step that ran before the work directory existed holds its summary there.
-
-#### Scenario: A summary registers as step_summary
-
-- **WHEN** a step writes a non-empty summary
-- **THEN** `cortex_artifacts` holds `runs/{runId}/{stepId}/summary.md` with the role `step_summary`
-
-#### Scenario: A step of an earlier version
-
-- **GIVEN** a completed step that holds only `runs/{runId}/{stepId}/output/summary.md`
-- **WHEN** the synthesis reads the summaries of the run
-- **THEN** it reads that file
-
-### Requirement: The summary is vector-indexed as type "summary"
-
-When a non-empty summary exists, `vectorIndexStepOutputs` SHALL write it as a row
-of the file index of the project, owned by the analysis, with the type `summary`,
-the run, the step, the step title, and the entry
-`runs/{runId}/{stepId}/summary.md`. The markdown SHALL be the description of the
-row, and the embedded text SHALL be composed from the columns of the row (see the
-`project-file-index` spec). Indexing SHALL be best-effort — any failure is logged
-and swallowed without failing the step.
-
-#### Scenario: Summary embedded with type summary
-
-- **WHEN** indexing runs for a step with a non-empty summary
-- **THEN** the row has the type `summary`, the run, the step, and the summary path, and its embedded text holds the markdown
-
-#### Scenario: Indexing failure is swallowed
-
-- **WHEN** embedding or upsert throws
-- **THEN** the error is logged and the step still completes
-
 ### Requirement: The step summary continues the conversation of the step agent
 
 `generateStepSummary` MUST run a continuation of the conversation of the step agent (refer to the harness-agent-loop capability), under the accounting agent id `"step-summary-writer"`. The continuation derives its session through `forSubAgent(session, "step-summary-writer")`. It MUST use the agent definition, the provider, and the transcript of the task. When a file-metadata exchange exists, the conversation MUST also hold the messages of that exchange.
@@ -142,3 +107,30 @@ The transcript is the in-memory `runLoop` `messages` array of the workflow body,
 - **GIVEN** a transcript whose last assistant message carried a tool call that the loop answered with the not-run result
 - **WHEN** the summary continuation sends its request
 - **THEN** the request holds each message of the transcript unchanged, and the summary request comes after them
+
+### Requirement: The summary is an item with its own role
+
+The registration of a step MUST add the written summary to the artifacts of the step, with the role `summary`. The walk of the step directory MUST leave the summary out, because the host writes it after the walk. The file list of the step outputs MUST NOT hold the summary. A reader MUST find the summary of a step at `runs/{runId}/{stepId}/summary.md`. When that file is absent, the reader MUST read `runs/{runId}/{stepId}/output/summary.md`, because a step that ran before the work directory existed holds its summary there.
+
+#### Scenario: A summary registers as a summary
+
+- **WHEN** a step writes a non-empty summary
+- **THEN** the item `runs/{runId}/{stepId}/summary.md` has the role `summary`
+
+#### Scenario: A step of an earlier version
+
+- **GIVEN** a completed step that holds only `runs/{runId}/{stepId}/output/summary.md`
+- **WHEN** the synthesis reads the summaries of the run
+- **THEN** it reads that file
+
+### Requirement: The summary is a note that a search finds
+
+When a non-empty summary exists, the pipeline SHALL write the markdown as the words of the note on the item of the summary, with an embedding of the composed text (see the `project-file-index` spec). A failure SHALL be logged and SHALL NOT fail the step.
+
+#### Scenario: A summary is found by its meaning
+- **WHEN** the pipeline ends for a step with a non-empty summary, and an agent searches for a finding of it
+- **THEN** a hit gives the summary path, the type `summary`, the run, and the step
+
+#### Scenario: A failed embedding keeps the summary
+- **WHEN** the embedding fails
+- **THEN** the note lands with no embedding, the failure goes to the log, and the step completes

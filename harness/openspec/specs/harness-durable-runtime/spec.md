@@ -115,7 +115,7 @@ hosted-service dependency. The external seams MUST be these:
   `revokeByMandateId`, and `suspend` are notices. The OSS realization is `createLocalRunAuthorizer`.
 - `ArtifactRegistry`: the post-step record of the artifacts of a step. `register` is a gate, and `sync` is a notice.
   The OSS realization `createNoopArtifactRegistry` registers nothing outside the harness, and it reports zero
-  failures. The harness itself writes the local `cortex_artifacts` ledger around the seam. An embedder without an
+  failures. The harness itself writes the items of the step around the seam. An embedder without an
   external provenance system has nothing to register.
 - `RunCharge`: the run-level billing bracket. `open` is a gate, and `close` is a notice. The OSS realization is
   `createNoopRunCharge`.

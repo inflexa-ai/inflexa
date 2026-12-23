@@ -56,7 +56,7 @@ settlement:
   revision.
 - The result SHALL report each emitted entry in `registered` with the file's
   deterministic PROV QName as `externalId`; `sync()` SHALL be a local no-op; the
-  adapter SHALL NOT write to `cortex_artifacts` or any harness-owned table and SHALL
+  adapter SHALL NOT write to a harness-owned table and SHALL
   NOT emit `prov.step_completed`.
 
 #### Scenario: Registration emits command groups before their files

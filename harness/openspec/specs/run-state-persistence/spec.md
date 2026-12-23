@@ -165,30 +165,6 @@ helper.
 - **WHEN** `queryRun(pool, runId)` is called for a run with `parts IS NULL`
 - **THEN** the returned `parts` field is `null`
 
-### Requirement: file_type column on cortex_artifacts
-
-The `cortex_artifacts.file_type` (TEXT, nullable) column SHALL be added on
-startup and populated by `registerStepArtifacts` from each
-`ArtifactManifestEntry.type` (mapped at the bind site as `fileType: a.type`). On
-upsert conflict the column SHALL be preserved via `COALESCE(EXCLUDED.file_type,
-cortex_artifacts.file_type)`, and `updateArtifactId` MAY backfill it. The column
-feeds the `fileType` of the report-model artifact snapshot and the order of the
-upstream artifacts in a step briefing. The per-file `fileType` of the
-`data-step-output` part comes from the step manifest, not from this column. It
-is not consumed by any parts-reconstruction routine (none exists).
-
-#### Scenario: file_type populated during registration
-
-- **GIVEN** a step produces an artifact with manifest type `"figure"`
-- **WHEN** `registerStepArtifacts` inserts it into `cortex_artifacts`
-- **THEN** `file_type` is `"figure"`
-
-#### Scenario: file_type preserved on upsert conflict
-
-- **GIVEN** an artifact row with `file_type = "script"` already exists
-- **WHEN** the same path is upserted with `fileType: null`
-- **THEN** `file_type` remains `"script"` (COALESCE preserves the existing value)
-
 ### Requirement: The state module gives the run query helpers
 
 The state module MUST export these helpers. Each helper takes a `pg.Pool` or a
@@ -313,3 +289,12 @@ and no code can resume it.
 - **GIVEN** a run row with the status `suspended_insufficient_funds` and the error `payment_required`
 - **WHEN** the pending migrations run
 - **THEN** the row has the status `failed`, the error `payment_required`, and its `completed_at` unchanged
+
+### Requirement: The type of an output is a fact of its item
+
+The registration of a step SHALL write the type of the manifest entry into the item of each file. The type gives the `fileType` of the report-model snapshot and the order of the upstream artifacts in the briefing of a step.
+
+#### Scenario: A figure keeps its type
+- **GIVEN** a step that produces an artifact with the manifest type `figure`
+- **WHEN** the step registers it
+- **THEN** its item has the type `figure`
