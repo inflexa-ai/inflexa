@@ -880,15 +880,18 @@ function queueOf(globalConcurrency: number): LaunchQueue {
 
 describe("the start of a profile", () => {
     it("Eight triggers at one time: one starts, the others request, and one more attempt runs", async () => {
-        const indexRootId = await newSource({});
-        caseOf(indexRootId, []);
+        const indexRootId = await newSource(READS);
+        // The first attempt holds until each trigger returned, or a late trigger would request or start one more attempt.
+        const held = gate();
+        caseOf(indexRootId, [held.step(submission(indexRootId, await setIdOf(indexRootId, "raw/"))), reply([text("done")])]);
 
         const outcomes = await Promise.all(Array.from({ length: 8 }, () => trigger(indexRootId)));
 
         expect(outcomes.filter((outcome) => outcome === "started")).toHaveLength(1);
         expect(outcomes.filter((outcome) => outcome === "requested")).toHaveLength(7);
-        const [first] = await attemptsOf(indexRootId);
-        await nextSettled(indexRootId, first?.id ?? "");
+        const first = await runningWorkflowOf(indexRootId);
+        held.open();
+        await nextSettled(indexRootId, first);
         // The row settles inside the body, and DBOS writes the status of the workflow after the body.
         for (const { id } of await attemptsOf(indexRootId)) await DBOS.retrieveWorkflow(id).getResult();
         expect((await attemptsOf(indexRootId)).map((attempt) => attempt.status)).toEqual(["SUCCESS", "SUCCESS"]);
