@@ -14,6 +14,7 @@
  */
 
 import { isUnknownArray } from "./lib/unknown-array.js";
+import { isWhitespace } from "./lib/text.js";
 import { parseUnknownRecord } from "./lib/unknown-containers.js";
 
 /**
@@ -85,12 +86,12 @@ const SECRET_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp }> = [
         // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the three dot-separated base64url JWT segments after the eyJ signature prefix.
         pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
     },
-    // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the Bearer scheme with its token characters and padding, the header form of a leaked credential.
-    { name: "Bearer Token", pattern: /\bBearer\s+[A-Za-z0-9_\-.~+/]+=*/gi },
+    // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the Bearer scheme with its token characters and padding, the header form of a leaked credential. The token has a digit and 8 characters, or 20 characters, because a bearer of a mutation is normal text.
+    { name: "Bearer Token", pattern: /\bBearer\s+(?:(?=[A-Za-z_\-.~+/]*\d)[A-Za-z0-9_\-.~+/]{8,}|[A-Za-z0-9_\-.~+/]{20,})=*/gi },
     {
         name: "Connection String",
         // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the DB connection schemes with their :// and unquoted authority, the connection-string form of a leaked credential.
-        pattern: /\b(?:postgres|postgresql|mysql|mongodb|redis|amqp|mssql):\/\/[^\s"'`]+/gi,
+        pattern: /\b(?:postgres|postgresql|mysql|mongodb|rediss?|amqps?|mssql)(?:\+[a-z0-9._-]{1,20})?:\/\/[^\s"'`]+/gi,
     },
 ];
 
@@ -106,6 +107,337 @@ export function redactSecrets(text: string): string {
         out = out.replace(pattern, `[REDACTED: ${name}]`);
     }
     return out;
+}
+
+/** A key format that {@link redactSplitSecrets} finds by its shape. `name` is the name of the format in {@link SECRET_PATTERNS}. */
+type SplitKeyFormat = {
+    readonly name: string;
+    /** In small letters when `word` is set. */
+    readonly prefix: string;
+    /** The characters of the body that are no letter and no digit. */
+    readonly marks: string;
+    /** The least count of characters after the prefix. */
+    readonly least: number;
+    /** The least count is the length of each key. */
+    readonly fixedLength?: true;
+    /** The most characters whose shape the search reads, thus each start costs a bounded scan. */
+    readonly most: number;
+    /** The dots of the body. The first one comes in the first {@link FIRST_PART_CHARS} characters. */
+    readonly dots?: number;
+    /** The prefix is a word in any case: a gap is after it, and the first piece is no ordinary word. */
+    readonly word?: true;
+};
+
+/** The first format whose prefix is at a place decides, thus `sk-ant-` comes before `sk-`. */
+const SPLIT_KEY_FORMATS: readonly SplitKeyFormat[] = [
+    { name: "Anthropic API Key", prefix: "sk-ant-", marks: "-_", least: 20, most: 200 },
+    { name: "OpenAI API Key", prefix: "sk-", marks: "-_", least: 20, most: 200 },
+    ...["ghp_", "gho_", "ghs_", "ghr_", "ghu_"].map((prefix) => ({
+        name: "GitHub Token",
+        prefix,
+        marks: "_",
+        least: 36,
+        fixedLength: true as const,
+        most: 200,
+    })),
+    { name: "JWT Token", prefix: "eyJ", marks: "-_.", least: 32, most: 4_096, dots: 2 },
+    // A shorter least length would take a list of gene names after the word "bearer".
+    { name: "Bearer Token", prefix: "bearer", marks: "-_.~+/=", least: 16, most: 200, word: true },
+];
+
+const AWS_KEY = { name: "AWS Access Key", prefix: "AKIA", length: 16 } as const;
+
+/** The least share of neighbors that change between a small letter, a capital, and a digit. A random key has about 0.6, and a list of gene names has less than 0.4. */
+const KEY_CHANGE_SHARE = 0.4;
+
+/** A next piece of a key that is not in groups has this length and this share. A technical name is shorter or has less. */
+const NEXT_PIECE = { least: 16, share: 0.5 } as const;
+
+/** The groups of a key that can look like a word before two groups that do not. More of them are a sentence. */
+const MAX_WORD_GROUPS = 3;
+
+/** A piece of a `Bearer` token has a digit and this length: a token in hexadecimal has few changes. */
+const TOKEN_PIECE_CHARS = 8;
+
+/** The most characters of the first part of a JWT. A text with no dot there, or with another shape, costs no longer scan. */
+const FIRST_PART_CHARS = 300;
+
+/** A blank symbol: a person sees a space, but Unicode calls it a symbol. */
+const BLANK_SYMBOLS: readonly string[] = ["\u2800", "\u{1D159}"];
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- only a Unicode property names each character that a person does not see.
+const HIDDEN_CHAR = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+
+/** A character that a person sees, with its place in the text and what is between it and the seen character before it. */
+type SeenChar = { readonly char: string; readonly from: number; readonly to: number; readonly before: "nothing" | "hidden" | "space" };
+
+function seenCharsOf(text: string): SeenChar[] {
+    const seen: SeenChar[] = [];
+    let before: SeenChar["before"] = "nothing";
+    let from = 0;
+    for (const char of text) {
+        const to = from + char.length;
+        if (isWhitespace(char) || BLANK_SYMBOLS.includes(char)) before = "space";
+        else if (HIDDEN_CHAR.test(char)) before = before === "space" ? "space" : "hidden";
+        else {
+            seen.push({ char, from, to, before });
+            before = "nothing";
+        }
+        from = to;
+    }
+    return seen;
+}
+
+type CharKind = "small" | "capital" | "digit" | "other";
+
+function kindOf(char: string): CharKind {
+    if (char >= "a" && char <= "z") return "small";
+    if (char >= "A" && char <= "Z") return "capital";
+    return char >= "0" && char <= "9" ? "digit" : "other";
+}
+
+function startsWord(seen: readonly SeenChar[], start: number): boolean {
+    const previous = seen[start - 1];
+    if (previous === undefined || seen[start]?.before !== "nothing") return true;
+    return kindOf(previous.char) === "other" && previous.char !== "_";
+}
+
+function startsAt(seen: readonly SeenChar[], start: number, prefix: string, anyCase = false): boolean {
+    for (let i = 0; i < prefix.length; i++) {
+        const char = seen[start + i]?.char;
+        if (char !== prefix[i] && (!anyCase || char?.toLowerCase() !== prefix[i])) return false;
+    }
+    return startsWord(seen, start);
+}
+
+/** What one piece of a key, the characters between two gaps, says about its shape. */
+type Piece = {
+    /** The index after the last character that the scan read. */
+    readonly end: number;
+    readonly pairs: number;
+    readonly changes: number;
+    readonly dots: number;
+    readonly hasDigit: boolean;
+    /** Letters with a digit, or a capital after a small letter. An ordinary word or number has neither. */
+    readonly mixed: boolean;
+};
+
+function isBodyChar(char: string, { marks }: SplitKeyFormat): boolean {
+    return kindOf(char) !== "other" || marks.includes(char);
+}
+
+/** The piece from `start` to the next gap, to the first character that no body of the format holds, or to the most characters of the format. */
+function pieceAt(seen: readonly SeenChar[], start: number, format: SplitKeyFormat): Piece {
+    let end = start;
+    let pairs = 0;
+    let changes = 0;
+    let dots = 0;
+    let hasDigit = false;
+    let mixed = false;
+    let previous: CharKind = "other";
+    for (let next = seen[end]; next !== undefined && end - start < format.most; next = seen[end]) {
+        if ((end > start && next.before === "space") || !isBodyChar(next.char, format)) break;
+        const kind = kindOf(next.char);
+        if (next.char === ".") dots++;
+        if (kind === "digit") hasDigit = true;
+        if (kind !== "other" && previous !== "other") {
+            pairs++;
+            if (kind !== previous) changes++;
+            if (kind !== previous && !(previous === "capital" && kind === "small")) mixed = true;
+        }
+        previous = kind;
+        end++;
+    }
+    return { end, pairs, changes, dots, hasDigit, mixed };
+}
+
+/** The end of the piece that goes on at `at`. Only a found key reads it, and the search continues behind it, thus the cost stays linear. */
+function endOfPiece(seen: readonly SeenChar[], at: number, format: SplitKeyFormat): number {
+    let end = at;
+    for (let next = seen[end]; next !== undefined && next.before !== "space" && isBodyChar(next.char, format); next = seen[end]) end++;
+    return end;
+}
+
+function hasDotInFirstPart(seen: readonly SeenChar[], start: number, format: SplitKeyFormat): boolean {
+    for (let at = start; at < start + FIRST_PART_CHARS; at++) {
+        const next = seen[at];
+        if (next === undefined || !isBodyChar(next.char, format)) return false;
+        if (next.char === ".") return true;
+    }
+    return false;
+}
+
+/** The pieces of a body up to its least length, when their shape is the shape of a key. */
+type KeyStart = {
+    readonly end: number;
+    /** The size of the groups, when the pieces after the first one have one size. */
+    readonly groupSize?: number;
+    /** Each piece is a piece of a token: see {@link TOKEN_PIECE_CHARS}. */
+    readonly tokenPieces: boolean;
+};
+
+function keyStartAt(seen: readonly SeenChar[], bodyStart: number, format: SplitKeyFormat): KeyStart | undefined {
+    if (format.word === true && seen[bodyStart]?.before === "nothing") return undefined;
+    if (format.dots !== undefined && !hasDotInFirstPart(seen, bodyStart, format)) return undefined;
+    let pairs = 0;
+    let changes = 0;
+    let dots = 0;
+    let tokenPieces = format.word === true;
+    const lengths: number[] = [];
+    for (let at = bodyStart; at - bodyStart <= format.most;) {
+        const piece = pieceAt(seen, at, format);
+        const length = piece.end - at;
+        if (length === 0) return undefined;
+        tokenPieces &&= piece.hasDigit && length >= TOKEN_PIECE_CHARS;
+        if (format.word === true && lengths.length === 0 && !piece.mixed && !tokenPieces) return undefined;
+        lengths.push(length);
+        pairs += piece.pairs;
+        changes += piece.changes;
+        dots += piece.dots;
+        at = piece.end;
+        const read = at - bodyStart;
+        const hasKeyShape = tokenPieces || changes >= pairs * KEY_CHANGE_SHARE;
+        // An ordinary word does not complete a key that is too short, unless each key of the format has that length.
+        const canEnd = piece.mixed || tokenPieces || (format.fixedLength === true && read === format.least);
+        if (read >= format.least && hasKeyShape && canEnd && dots >= (format.dots ?? 0)) {
+            // The prefix is a part of the first group, thus the rest of that group is shorter.
+            const groups = lengths.length > 1 ? lengths.slice(1) : lengths;
+            const inGroups = (lengths.length > 1 || tokenPieces) && groups.every((size) => size === groups[0]);
+            return { end: endOfPiece(seen, at, format), groupSize: inGroups ? groups[0] : undefined, tokenPieces };
+        }
+        if (seen[at]?.before !== "space" || (read > FIRST_PART_CHARS && !hasKeyShape)) return undefined;
+    }
+    return undefined;
+}
+
+/**
+ * The index after the last character of the key of `format`, whose prefix is at `start`, or `undefined` when the text
+ * there is no key.
+ *
+ * After the least length, normal text can come, thus a next piece must show that it belongs to the key. It is long and
+ * changes often, or it has the size of the groups before it. A group that looks like a word goes only with two groups
+ * behind it that do not, thus a sentence after a key stays.
+ */
+function endOfKey(seen: readonly SeenChar[], start: number, format: SplitKeyFormat): number | undefined {
+    const key = keyStartAt(seen, start + format.prefix.length, format);
+    if (key === undefined) return undefined;
+    let end = key.end;
+    let wordGroups = 0;
+    let keyGroups = 0;
+    for (let at = end; seen[at]?.before === "space";) {
+        const piece = pieceAt(seen, at, format);
+        const length = piece.end - at;
+        at = piece.end;
+        if (length >= NEXT_PIECE.least && piece.changes >= piece.pairs * NEXT_PIECE.share) {
+            at = endOfPiece(seen, at, format);
+            end = at;
+            continue;
+        }
+        if (length === 0 || length !== key.groupSize) break;
+        if (piece.mixed || (key.tokenPieces && piece.hasDigit)) {
+            keyGroups++;
+            if (wordGroups > 0 && keyGroups < 2) continue;
+            wordGroups = 0;
+            end = at;
+        } else {
+            wordGroups++;
+            keyGroups = 0;
+            if (wordGroups > MAX_WORD_GROUPS) break;
+        }
+    }
+    // A period at the end of a sentence is no part of a key.
+    while (seen[end - 1]?.char === ".") end--;
+    return end;
+}
+
+/**
+ * The end of an AWS key at `start`. Its one alphabet of capitals and digits also spells a protein, thus the count of its
+ * characters is exact, and one of them is a digit.
+ */
+function endOfAwsKey(seen: readonly SeenChar[], start: number): number | undefined {
+    if (!startsAt(seen, start, AWS_KEY.prefix)) return undefined;
+    const end = start + AWS_KEY.prefix.length + AWS_KEY.length;
+    const kinds = seen.slice(start + AWS_KEY.prefix.length, end).map(({ char }) => kindOf(char));
+    if (kinds.length < AWS_KEY.length || !kinds.includes("digit") || kinds.some((kind) => kind === "small" || kind === "other")) return undefined;
+    const after = seen[end];
+    return after === undefined || after.before === "space" || kindOf(after.char) === "other" ? end : undefined;
+}
+
+function splitKeyAt(seen: readonly SeenChar[], start: number): { readonly name: string; readonly end: number } | undefined {
+    const awsEnd = endOfAwsKey(seen, start);
+    if (awsEnd !== undefined) return { name: AWS_KEY.name, end: awsEnd };
+    const format = SPLIT_KEY_FORMATS.find(({ prefix, word }) => startsAt(seen, start, prefix, word));
+    const end = format === undefined ? undefined : endOfKey(seen, start, format);
+    return format === undefined || end === undefined ? undefined : { name: format.name, end };
+}
+
+const SPLIT_CONNECTION =
+    // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a connection string whose password has gaps, over a text with one space for each gap: the scheme, a user with at most one gap, a colon, and a password that is in quotes or has at most three gaps. Each part excludes the character that ends it, thus the match has one reading, and each start costs a bounded scan.
+    /(?<scheme>(?:postgres|postgresql|mysql|mongodb|rediss?|amqps?|mssql)(?:\+[a-z0-9._-]{1,20})? ?:\/\/) ?(?<user>[^ @:/"'`]*(?: [^ @:/"'`]*)?):(?<password> ?(?:"(?:[^"\\]|\\.){1,200}"|'(?:[^'\\]|\\.){1,200}'|[^ @"'`]{0,200}(?: [^ @"'`]{0,200}){0,3}))@[^ "'`]+/gi;
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- digits that end where a port ends, then the words after them: a path or a punctuation mark can come before the first gap.
+const PORT_AND_WORDS = /^\d{1,5}(?<after>[/?#][^ ]*|[,;.)\]]+)?(?<words> .*)$/;
+
+/**
+ * Whether the text between the colon and the `@` is the port of a host and the words after it, and the `@` belongs to
+ * the address of a person. `cache:6379 bob@lab.org` alone reads as a user and a password.
+ */
+function isPort(user: string, password: string): boolean {
+    const port = PORT_AND_WORDS.exec(password)?.groups;
+    if (port === undefined) return false;
+    return user === "localhost" || user.includes(".") || port["after"] !== undefined || port["words"]?.trim().includes(" ") === true;
+}
+
+/** The connection strings in the seen characters: the index after the last character of each one, by the index of its first. */
+function splitConnectionsOf(seen: readonly SeenChar[]): ReadonlyMap<number, number> {
+    let visible = "";
+    const indexAt: number[] = [];
+    for (const [index, { char, before }] of seen.entries()) {
+        if (before === "space") {
+            visible += " ";
+            indexAt.push(index);
+        }
+        visible += char;
+        for (let unit = 0; unit < char.length; unit++) indexAt.push(index);
+    }
+    const endByStart = new Map<number, number>();
+    // The pattern carries `lastIndex`, and this function runs to its end with no await, thus no other call reads it.
+    SPLIT_CONNECTION.lastIndex = 0;
+    for (let match = SPLIT_CONNECTION.exec(visible); match !== null; match = SPLIT_CONNECTION.exec(visible)) {
+        const { scheme = "", user = "", password = "" } = match.groups ?? {};
+        const start = indexAt[match.index];
+        const last = indexAt[match.index + match[0].length - 1];
+        if (start === undefined || last === undefined) break;
+        if (startsWord(seen, start) && !isPort(user, password)) endByStart.set(start, last + 1);
+        // The words after a port can hold the next connection string.
+        else SPLIT_CONNECTION.lastIndex = match.index + scheme.length;
+    }
+    return endByStart;
+}
+
+/**
+ * Replace each secret that white space, an invisible character, or a blank symbol splits, with the marker of
+ * {@link redactSecrets}. Run it before `redactSecrets`, which sees only the first piece of such a secret.
+ *
+ * To delete the gaps first would join normal words into a key. Thus a key counts by its shape: see
+ * {@link KEY_CHANGE_SHARE}.
+ */
+export function redactSplitSecrets(text: string): string {
+    const seen = seenCharsOf(text);
+    const connections = splitConnectionsOf(seen);
+    let out = "";
+    let copied = 0;
+    for (let i = 0; i < seen.length; i++) {
+        const connectionEnd = connections.get(i);
+        const secret = connectionEnd === undefined ? splitKeyAt(seen, i) : { name: "Connection String", end: connectionEnd };
+        const first = seen[i];
+        const last = secret === undefined ? undefined : seen[secret.end - 1];
+        if (secret === undefined || first === undefined || last === undefined) continue;
+        out += `${text.slice(copied, first.from)}[REDACTED: ${secret.name}]`;
+        copied = last.to;
+        i = secret.end - 1;
+    }
+    return out + text.slice(copied);
 }
 
 /**

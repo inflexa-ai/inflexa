@@ -11,6 +11,7 @@ import { reply, scriptedModel, text } from "../../testing.js";
 import { syntheticUserMessage } from "../ai-sdk-message-storage.js";
 import { createAnalysisPurge } from "../../state/purge-analysis.js";
 import { findQuotedUserTurn } from "../postgres-store.js";
+import type { MemoryWriteInput } from "../port.js";
 import { createPostgresMemory } from "../postgres-memory.js";
 import { MEMORY_DELTA_MAX_CHARS } from "../render.js";
 import { createThreadHistory } from "../thread-history.js";
@@ -944,5 +945,98 @@ describe("createPostgresMemory", () => {
         });
         (await purge.purgeAnalysis(ANALYSIS_A))._unsafeUnwrap();
         expect(adapter.purgedIds).toEqual([ANALYSIS_A]);
+    });
+
+    it("stores and embeds no secret of an entry, of a preference, or of a run, and keeps normal text", async () => {
+        const embedded: string[] = [];
+        const embedding: EmbeddingProvider = {
+            dimensions: 3,
+            embed: (texts) => {
+                embedded.push(...texts);
+                return okAsync(texts.map(() => [1, 0, 0]));
+            },
+        };
+        const memory = createPostgresMemory({ pool, embedding });
+        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "p1", threadId: "t1" } });
+        const scope = { kind: "analysis", analysisId: ANALYSIS_A } as const;
+        const author = { kind: "agent", id: "conversation-agent" } as const;
+        const whole = ["ghp_", "x7Kq2ZmR9tLw4VbN8cYh3JpGd6TsXe1UaWo5"].join("");
+        const split = `${whole.slice(0, 20)}\u2800${whole.slice(20)}`;
+        const normal = "a bearer of the BRCA1 mutation in sk-mel-28 GRCh38 DESeq2 log2FC";
+        await seedRun(ANALYSIS_A, "run-secret");
+        const quote = await seedUserMessage(ANALYSIS_A, "thread-secret", "Let us map the resistance drivers.");
+        const splitBy = (gap: string): string => `${whole.slice(0, 20)}${gap}${whole.slice(20)}`;
+
+        const writes: MemoryWriteInput[] = [
+            {
+                scope,
+                author,
+                session,
+                draft: {
+                    kind: "entry",
+                    type: "constraint",
+                    title: `Use ${whole}`,
+                    text: `Upload with ${split}, or ${[0, 10, 20, 30].map((at) => whole.slice(at, at + 10)).join(" ")}.`,
+                },
+            },
+            {
+                scope,
+                author,
+                session,
+                draft: {
+                    kind: "entry",
+                    type: "goal",
+                    title: `Map with ${splitBy(" ")}`,
+                    text: `Map the drivers with ${splitBy("\n")} and ${splitBy("\u200b")}`,
+                    links: [{ relation: "quote_turn", target: quote }],
+                },
+            },
+            {
+                scope,
+                author,
+                session,
+                draft: { kind: "entries", items: [{ type: "caveat", text: normal }] },
+            },
+            { scope: { kind: "user", orgId: ORG_A, userId: USER_1 }, author, draft: { kind: "preference", text: `Sign in with ${split}` } },
+            {
+                scope,
+                author,
+                session,
+                draft: {
+                    kind: "run-ended",
+                    runId: "run-secret",
+                    synthesis: {
+                        runId: "run-secret",
+                        findings: [
+                            {
+                                title: `The table loads with ${split}`,
+                                description: "It comes from postgres://admin:hunt er2@db/x.",
+                                verdict: "supported",
+                                confidence: "high",
+                                confirmation: "read",
+                                stepId: "T1S1",
+                                references: [],
+                                files: [],
+                                deliverables: [],
+                            },
+                        ],
+                        limitations: [`The key ${split} was in the log`],
+                    },
+                },
+            },
+        ];
+        for (const write of writes) expect((await memory.write(write))._unsafeUnwrap()).toMatchObject({ accepted: true });
+
+        const { rows } = await pool.query<{ row: string }>(
+            "SELECT to_jsonb(e)::text AS row FROM cortex_memory_entries e UNION ALL SELECT to_jsonb(l)::text FROM cortex_memory_links l UNION ALL SELECT to_jsonb(u)::text FROM cortex_user_memory u",
+        );
+        const stored = rows.map(({ row }) => row).join("\n");
+        for (const { row } of rows.filter(({ row: shown }) => !shown.includes(normal) && !shown.includes('"relation"'))) expect(row).toContain("[REDACTED: ");
+        for (const text of [stored, embedded.join("\n")]) {
+            expect(text).toContain("[REDACTED: GitHub Token]");
+            expect(text).toContain("[REDACTED: Connection String]");
+            expect(text).toContain(normal);
+            for (const part of [whole.slice(4, 20), whole.slice(20), whole.slice(20, 30), "hunt er2", "er2@db"]) expect(text).not.toContain(part);
+        }
     });
 });
