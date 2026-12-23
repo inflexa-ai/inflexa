@@ -272,7 +272,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "mh.all.v2026.1.Mm.symbols.gmt",
                 url: "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2026.1.Mm/mh.all.v2026.1.Mm.symbols.gmt",
                 contents:
-                    "Mouse hallmark sets, one per line, tab-separated: set name, source URL, then member gene symbols (MGI). Hallmark only; GO, oncogenic and immunologic sets are separate datasets, and the remaining MSigDB collections are not staged at all.",
+                    "Mouse hallmark sets, one per line, tab-separated: set name, source URL, then member gene symbols (MGI). Hallmark only; GO, oncogenic and immunologic sets are separate datasets, and no dataset holds the remaining MSigDB collections.",
             },
         ],
     },
@@ -922,7 +922,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "master_table.tsv",
                 url: "https://raw.githubusercontent.com/carmonalab/scGate_models/v0.17/human/generic/master_table.tsv",
                 contents:
-                    "Two columns, tab-separated: `name`, `signature`. Signatures are semicolon-separated gene symbols with a trailing `-` marking a negative marker (`KRT18-`). Every model in this dataset carries an EMPTY signature column and resolves against this file by name, so it must be staged with them and its path passed explicitly when loading — the loader resolves the default bare filename against the working directory, not against the model's folder.",
+                    "Two columns, tab-separated: `name`, `signature`. Signatures are semicolon-separated gene symbols with a trailing `-` marking a negative marker (`KRT18-`). Every model in this dataset carries an EMPTY signature column and resolves against this file by name, so it must be on disk with them and its path passed explicitly when loading — the loader resolves the default bare filename against the working directory, not against the model's folder.",
             },
             {
                 path: "panDC_scGate_Model.tsv",
@@ -1026,7 +1026,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "master_table.tsv",
                 url: "https://raw.githubusercontent.com/carmonalab/scGate_models/v0.17/human/HiTME/master_table.tsv",
                 contents:
-                    "Two columns, tab-separated: `name`, `signature`. Signatures are semicolon-separated gene symbols with a trailing `-` marking a negative marker (`KRT18-`). Every model in this dataset carries an EMPTY signature column and resolves against this file by name, so it must be staged with them and its path passed explicitly when loading — the loader resolves the default bare filename against the working directory, not against the model's folder.",
+                    "Two columns, tab-separated: `name`, `signature`. Signatures are semicolon-separated gene symbols with a trailing `-` marking a negative marker (`KRT18-`). Every model in this dataset carries an EMPTY signature column and resolves against this file by name, so it must be on disk with them and its path passed explicitly when loading — the loader resolves the default bare filename against the working directory, not against the model's folder.",
             },
             {
                 path: "panDC_scGate_Model.tsv",
@@ -1094,7 +1094,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "master_table.tsv",
                 url: "https://raw.githubusercontent.com/carmonalab/scGate_models/v0.17/human/CD8_TIL/master_table.tsv",
                 contents:
-                    "Two columns, tab-separated: `name`, `signature`. Signatures are semicolon-separated gene symbols with a trailing `-` marking a negative marker (`KRT18-`). Every model in this dataset carries an EMPTY signature column and resolves against this file by name, so it must be staged with them and its path passed explicitly when loading — the loader resolves the default bare filename against the working directory, not against the model's folder.",
+                    "Two columns, tab-separated: `name`, `signature`. Signatures are semicolon-separated gene symbols with a trailing `-` marking a negative marker (`KRT18-`). Every model in this dataset carries an EMPTY signature column and resolves against this file by name, so it must be on disk with them and its path passed explicitly when loading — the loader resolves the default bare filename against the working directory, not against the model's folder.",
             },
         ],
     },
@@ -1324,7 +1324,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "hg19ToHg38.over.chain.gz",
                 url: "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/liftOver/hg19ToHg38.over.chain.gz",
                 contents:
-                    "UCSC chain format, gzipped, 1,278 chain blocks, 'chr'-prefixed on both sides. GUNZIP IT INTO A WRITABLE DIRECTORY BEFORE READING: the standard R chain reader is plain C stdio with no gzip support and rejects a non-local path, so it fails on the staged .gz — loudly, with a header-parse error rather than a wrong result, but it does fail. Conversion is lossy in both directions: intervals in regions that were rearranged between builds drop out entirely, so count what went in against what came out and report the loss rather than assuming a complete mapping.",
+                    "UCSC chain format, gzipped, 1,278 chain blocks, 'chr'-prefixed on both sides. GUNZIP IT INTO A WRITABLE DIRECTORY BEFORE READING: the standard R chain reader is plain C stdio with no gzip support and rejects a non-local path, so it fails on the .gz — loudly, with a header-parse error rather than a wrong result, but it does fail. Conversion is lossy in both directions: intervals in regions that were rearranged between builds drop out entirely, so count what went in against what came out and report the loss rather than assuming a complete mapping.",
             },
             {
                 path: "hg38ToHg19.over.chain.gz",
@@ -1344,7 +1344,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "mm10ToMm39.over.chain.gz",
                 url: "https://hgdownload.soe.ucsc.edu/goldenPath/mm10/liftOver/mm10ToMm39.over.chain.gz",
                 contents:
-                    "UCSC chain format, gzipped, 236 chain blocks, 'chr'-prefixed both sides. Decompress into a writable directory before reading — the standard R chain reader has no gzip support and errors on the staged .gz. This is the direction to use for the mm10-only blacklist: lift it forward to mm39 once, rather than pulling GRCm39 data back to mm10.",
+                    "UCSC chain format, gzipped, 236 chain blocks, 'chr'-prefixed both sides. Decompress into a writable directory before reading — the standard R chain reader has no gzip support and errors on the .gz. This is the direction to use for the mm10-only blacklist: lift it forward to mm39 once, rather than pulling GRCm39 data back to mm10.",
             },
             {
                 path: "mm39ToMm10.over.chain.gz",
@@ -1404,7 +1404,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "unite_general_release_eukaryotes_2025.02.19.tgz",
                 url: "https://s3.hpc.ut.ee/plutof-public/original/e861a3d6-54f4-42dc-882a-5f129beac39a.tgz",
                 contents:
-                    "Gzipped tar holding two FASTAs: sh_general_release_dynamic_all_19.02.2025.fasta (use this one) and a *_dev.fasta variant. Extract to a writable directory first — the store is read-only and dada2 cannot read inside the archive. Headers are pipe-delimited then semicolon-delimited with rank prefixes: '>Abrothallus_subhalei|MT153946|SH1227328.10FU|refs|k__Fungi;p__Ascomycota;...;s__Abrothallus_subhalei'. Matched to ITS: running it against 16S reads completes and returns nonsense.",
+                    "Gzipped tar holding two FASTAs: sh_general_release_dynamic_all_19.02.2025.fasta (use this one) and a *_dev.fasta variant. Extract to a writable directory first — the project files are read-only and dada2 cannot read inside the archive. Headers are pipe-delimited then semicolon-delimited with rank prefixes: '>Abrothallus_subhalei|MT153946|SH1227328.10FU|refs|k__Fungi;p__Ascomycota;...;s__Abrothallus_subhalei'. Matched to ITS: running it against 16S reads completes and returns nonsense.",
             },
         ],
     },
@@ -1446,7 +1446,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "PharmCAT_GRCh38_reference_fasta.tar",
                 url: "https://zenodo.org/records/7288118/files/GRCh38_reference_fasta.tar?download=1",
                 contents:
-                    "Tar bundle of the GRCh38.p13 bgzip-compressed FASTA with its .fai and .gzi indexes. Extract to a writable directory first, then point the tool at the extracted .fna.bgz — the store is read-only, and nothing reads this tar in place.",
+                    "Tar bundle of the GRCh38.p13 bgzip-compressed FASTA with its .fai and .gzi indexes. Extract to a writable directory first, then point the tool at the extracted .fna.bgz — the project files are read-only, and nothing reads this tar in place.",
             },
         ],
     },
@@ -1488,7 +1488,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr1.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr1.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 1, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr1'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr1.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 1, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr1'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr1.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr1.genotypes.vcf.gz.tbi",
@@ -1500,7 +1500,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr2.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr2.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 2, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr2'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr2.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 2, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr2'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr2.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr2.genotypes.vcf.gz.tbi",
@@ -1512,7 +1512,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr3.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr3.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 3, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr3'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr3.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 3, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr3'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr3.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr3.genotypes.vcf.gz.tbi",
@@ -1524,7 +1524,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr4.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr4.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 4, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr4'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr4.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 4, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr4'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr4.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr4.genotypes.vcf.gz.tbi",
@@ -1536,7 +1536,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr5.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr5.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 5, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr5'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr5.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 5, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr5'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr5.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr5.genotypes.vcf.gz.tbi",
@@ -1548,7 +1548,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr6.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr6.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 6, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr6'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr6.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 6, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr6'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr6.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr6.genotypes.vcf.gz.tbi",
@@ -1560,7 +1560,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr7.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr7.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 7, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr7'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr7.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 7, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr7'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr7.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr7.genotypes.vcf.gz.tbi",
@@ -1572,7 +1572,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr8.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr8.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 8, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr8'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr8.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 8, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr8'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr8.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr8.genotypes.vcf.gz.tbi",
@@ -1584,7 +1584,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr9.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr9.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 9, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr9'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr9.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 9, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr9'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr9.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr9.genotypes.vcf.gz.tbi",
@@ -1596,7 +1596,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr10.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr10.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 10, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr10'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr10.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 10, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr10'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr10.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr10.genotypes.vcf.gz.tbi",
@@ -1608,7 +1608,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr11.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr11.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 11, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr11'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr11.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 11, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr11'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr11.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr11.genotypes.vcf.gz.tbi",
@@ -1620,7 +1620,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr12.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr12.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 12, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr12'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr12.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 12, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr12'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr12.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr12.genotypes.vcf.gz.tbi",
@@ -1632,7 +1632,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr13.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr13.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 13, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr13'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr13.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 13, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr13'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr13.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr13.genotypes.vcf.gz.tbi",
@@ -1644,7 +1644,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr14.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr14.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 14, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr14'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr14.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 14, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr14'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr14.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr14.genotypes.vcf.gz.tbi",
@@ -1656,7 +1656,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr15.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr15.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 15, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr15'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr15.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 15, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr15'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr15.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr15.genotypes.vcf.gz.tbi",
@@ -1668,7 +1668,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr16.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr16.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 16, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr16'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr16.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 16, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr16'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr16.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr16.genotypes.vcf.gz.tbi",
@@ -1680,7 +1680,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr17.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr17.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 17, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr17'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr17.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 17, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr17'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr17.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr17.genotypes.vcf.gz.tbi",
@@ -1692,7 +1692,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr18.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr18.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 18, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr18'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr18.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 18, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr18'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr18.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr18.genotypes.vcf.gz.tbi",
@@ -1704,7 +1704,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr19.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr19.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 19, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr19'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr19.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 19, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr19'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr19.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr19.genotypes.vcf.gz.tbi",
@@ -1716,7 +1716,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr20.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr20.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 20, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr20'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr20.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 20, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr20'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr20.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr20.genotypes.vcf.gz.tbi",
@@ -1728,7 +1728,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr21.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr21.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 21, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr21'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr21.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 21, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr21'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr21.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr21.genotypes.vcf.gz.tbi",
@@ -1740,7 +1740,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "chr22.genotypes.vcf.gz",
                 url: "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000_genomes_project/release/20190312_biallelic_SNV_and_INDEL/ALL.chr22.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz",
                 contents:
-                    "Phased genotypes for chromosome 22, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr22'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr22.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The store is read-only, so the conversion cannot be written back here, and re-converting per step wastes the whole cost.",
+                    "Phased genotypes for chromosome 22, 2,548 samples, bgzipped VCF. Contig IDs ARE 'chr'-prefixed ('chr22'), unlike the common-SNP site list used with it. Phasing tools want BCF: convert once into a writable directory with 'bcftools view -Ob' and name the output chr22.genotypes.bcf, which is the layout haplotype-aware callers expect to find beside its siblings. The project files are read-only, so the conversion cannot be written beside them, and re-converting per step wastes the whole cost.",
             },
             {
                 path: "chr22.genotypes.vcf.gz.tbi",

@@ -12,7 +12,7 @@ egress — the call **will fail**. This holds for `gp.enrich()`, `gp.gsea()`,
 to you instead.
 
 **Resolve the file before you write the script.** Ask for the *dataset* by what
-it is, not by a path — reference data is provisioned per-environment, so the
+it is, not by a path — each project holds its own reference data, so the
 directory, the filename, and the format all vary and none of them are yours to
 assume:
 
@@ -46,8 +46,8 @@ res = gp.enrich(
 )
 ```
 
-**KEGG is not available.** Its license forbids redistribution, so KEGG gene sets
-are not staged, and every route to them (`"KEGG_2021_Human"` via Enrichr,
+**KEGG is not available.** Its license forbids redistribution, so there is no
+gene-set file to resolve, and every route to its sets (`"KEGG_2021_Human"` via Enrichr,
 `clusterProfiler::enrichKEGG()`, KEGGREST) needs network access it will not get.
 Use Reactome or WikiPathways for canonical pathway coverage instead.
 
@@ -75,7 +75,7 @@ Tests whether a gene list is enriched for specific gene sets compared to a backg
 gene_list = ["BRCA1", "TP53", "EGFR", "MYC", "KRAS", "PTEN"]
 
 # Basic ORA against a resolved GMT
-# `hallmark_gmt_path` was resolved from the reference inventory.
+# `hallmark_gmt_path` is a path that you resolved, not a literal.
 # gp.enrich() takes no `organism` argument — that belongs to the web-only
 # gp.enrichr(). Passing it here raises TypeError. Match the organism by
 # resolving a gene set file for that organism instead.
@@ -239,11 +239,11 @@ scores_df = ss_res.res2d
 
 ### Resolved gene set files (the only option here)
 
-Pass a path you resolved from the reference inventory, or an in-memory dict.
+Pass a path you resolved, or an in-memory dict.
 These are the only sources that work without network access:
 
 ```python
-# `hallmark_gmt_path` was resolved from the reference inventory.
+# `hallmark_gmt_path` is a path that you resolved, not a literal.
 res = gp.prerank(
     rnk=rnk,
     gene_sets=hallmark_gmt_path,
@@ -269,7 +269,7 @@ listed only so you can recognise and avoid them:
 | `"GO_Biological_Process_2023"` | An MSigDB GO collection *if* your environment has one |
 | `"GO_Molecular_Function_2023"` | An MSigDB GO collection *if* your environment has one |
 | `"GO_Cellular_Component_2023"` | An MSigDB GO collection *if* your environment has one |
-| `"KEGG_2021_Human"` | None — KEGG cannot be redistributed and is not staged |
+| `"KEGG_2021_Human"` | None — KEGG cannot be redistributed, so there is no file to resolve |
 | `"Transcription_Factor_PPIs"` | A TF-target regulon network via decoupler |
 | `"ENCODE_and_ChEA_Consensus_TFs_from_ChIP-X"` | A TF-target regulon network via decoupler |
 

@@ -5,7 +5,7 @@ R clusterProfiler called from Python via rpy2. Universal interface for GO, KEGG,
 **The KEGG entry points do not work here.** `enrichKEGG()`, `gseKEGG()`, and
 `compareCluster(fun = "enrichKEGG")` fetch pathway data from the KEGG REST API at
 run time, and there is no network egress — every one of them fails outright.
-KEGG gene sets are not staged either, because their license forbids
+There is no KEGG gene-set file to resolve either, because the license forbids
 redistribution. The KEGG sections below are kept so you can recognise the calls
 and avoid them; use `enrichGO()`/`gseGO()`, or Reactome/WikiPathways gene sets,
 for canonical pathway coverage instead.

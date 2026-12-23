@@ -20,7 +20,7 @@ Choose the method based on your input data and analytical goal:
    - Rank by signed statistic (e.g., `sign(log2FC) * -log10(pvalue)`), not by p-value alone.
 
 2. **Input is an unranked gene list (e.g., DE genes at FDR < 0.05)**
-   - Use **ORA** via `gseapy.enrich()` (Python) or `clusterProfiler::enrichGO()` (R via rpy2). Do NOT use `enrichKEGG()` — KEGG is not staged and the call needs network access it will not get.
+   - Use **ORA** via `gseapy.enrich()` (Python) or `clusterProfiler::enrichGO()` (R via rpy2). Do NOT use `enrichKEGG()` — there is no KEGG gene-set file, and the call needs network access it will not get.
    - Pass gene sets as a file resolved from the reference data available to you, never as an Enrichr library name string — those trigger HTTP requests and fail.
    - ALWAYS supply the background gene set (all expressed/detected genes).
 
@@ -45,24 +45,22 @@ Choose the method based on your input data and analytical goal:
 ## Gene Set Database Selection
 
 Ask for a database by name and resolve it from the reference data available to
-you — never assume a path, a filename, or a format. What is provisioned varies
-per environment, so confirm what you have before committing to a method.
+you — never assume a path, a filename, or a format. Each project holds its own
+reference data, so confirm what you have before committing to a method.
 
-| Database | When to Use | Availability |
+| Database | When to Use | Coverage |
 |-|-|-|
 | MSigDB Hallmark (H) | First pass, curated, low redundancy (50 gene sets) | The reliable default — human and mouse |
-| Reactome | Detailed pathway hierarchy, good for mechanistic interpretation | Normally available |
-| WikiPathways | Community-curated pathways, per species | Normally available |
-| MSigDB C5:GO | Gene Ontology — the mechanism-level step down from hallmark, when "which process" needs a real answer | In the inventory, human and mouse, split into BP / CC / MF |
-| MSigDB C6 oncogenic | Which oncogene or tumour-suppressor perturbation a tumour profile resembles | In the inventory, human only — upstream publishes no mouse counterpart |
-| MSigDB C7 immunologic | Immune cell state, stimulation and activation contrasts | In the inventory, human and mouse |
-| KEGG | Metabolic and signaling pathways with topology | **Not available.** License forbids redistribution, so KEGG is not staged; `enrichKEGG()`, `gseKEGG()`, KEGGREST, and Enrichr's KEGG libraries all need network access and will fail. Use Reactome or WikiPathways instead. |
+| Reactome | Detailed pathway hierarchy, good for mechanistic interpretation | Many species in one collection — filter to yours |
+| WikiPathways | Community-curated pathways | One collection per species |
+| MSigDB C5:GO | Gene Ontology — the mechanism-level step down from hallmark, when "which process" needs a real answer | Human and mouse, split into BP / CC / MF |
+| MSigDB C6 oncogenic | Which oncogene or tumour-suppressor perturbation a tumour profile resembles | Human only — upstream publishes no mouse counterpart |
+| MSigDB C7 immunologic | Immune cell state, stimulation and activation contrasts | Human and mouse |
+| KEGG | Metabolic and signaling pathways with topology | **Not available.** The license forbids redistribution, so there is no KEGG gene-set file to resolve; `enrichKEGG()`, `gseKEGG()`, KEGGREST, and Enrichr's KEGG libraries all need network access and will fail. Use Reactome or WikiPathways instead. |
 
-Start with hallmark unless the question demands finer granularity. Everything
-above other than KEGG is resolvable from the reference inventory, but like every
-reference dataset it is provisioned per environment — resolve what you need
-before committing to a method, and if it is absent say so rather than silently
-substituting a different database.
+Start with hallmark unless the question demands finer granularity. Resolve the
+collection before committing to a method, and if you cannot get it, say so rather
+than silently substituting a different database.
 
 GO sets are nested, so a parent and its children share most of their members and
 surface together as a block of correlated hits. Collapse them before reporting a
@@ -85,9 +83,9 @@ After enrichment, collapse redundant terms with **rrvgo** (R via rpy2, GO semant
 
 - **An Enrichr library name in place of a gene set file**: A name such as `"MSigDB_Hallmark_2020"` makes an HTTP request, and the sandbox has no network. Pass the gene sets of a file that you resolved from the reference data.
 - **`organism=` in `gp.enrich()`**: Only the web-only `gp.enrichr()` takes that argument. `gp.enrich()` raises `TypeError`. Select the organism through the gene set file that you resolve.
-- **KEGG entry points**: KEGG is not staged. `enrichKEGG()`, `gseKEGG()`, and KEGGREST use the network and fail. Use Reactome or WikiPathways.
+- **KEGG entry points**: `enrichKEGG()`, `gseKEGG()`, and KEGGREST use the network and fail. Use Reactome or WikiPathways.
 - **Gene ID mismatch**: Make sure that the identifiers match the organism and the ID type of the gene sets. Map offline with the ID-mapping tables in the reference data (NCBI gene info, UniProt ID mapping), or with `org.Hs.eg.db` through rpy2. `biomaRt` cannot be used, because it queries Ensembl over the network.
-- **No database release in the report**: Write the gene set database and the release that the reference inventory gives for the file that you resolved.
+- **No database release in the report**: Write the gene set database and the release of the file that you resolved.
 - **ORA without a background**: The default background is the whole genome, and it inflates the significance. Always set `background=` to all expressed or detected genes.
 - **Ignoring direction**: Separate up- and down-regulated genes for ORA, or use a signed ranking for GSEA.
 - **GSEA on an unranked list**: GSEA needs a continuous ranking. If you have only a gene list, use ORA.
@@ -98,7 +96,7 @@ After enrichment, collapse redundant terms with **rrvgo** (R via rpy2, GO semant
 ## Additional Available Packages
 
 - **singscore** (R via rpy2): Rank-based single-sample gene set scoring. Alternative to ssGSEA, stable for small gene sets.
-- **babelgene** (R via rpy2): Ortholog mapping. MSigDB is catalogued as human and mouse gene sets, so this is how a collection reaches any other species.
+- **babelgene** (R via rpy2): Ortholog mapping. MSigDB publishes human and mouse gene sets, so this is how a collection reaches any other species.
 
 ## References
 

@@ -6,13 +6,12 @@ network-based and causal methods consume.
 **Nothing here is fetched.** The OmniPath web service is unreachable, the
 `omnipath` Python package is not installed and cannot be, and every `dc.op.*()`
 loader in decoupler is a web fetcher. There is no retry, proxy or timeout that
-changes this. Everything below reads a file you resolved from the reference
-inventory.
+changes this. Everything below reads a file you resolved.
 
 ## Resolve the File Before You Write the Script
 
-Ask for the *dataset* by what it is, not by a path — reference data is
-provisioned per environment, so the directory, the filename and the format all
+Ask for the *dataset* by what it is, not by a path — each project
+holds its own reference data, so the directory, the filename and the format all
 vary and none are yours to assume:
 
 | You need | Ask for | Standard sources |
@@ -26,10 +25,10 @@ and R `.rda`, and a wrong-format read fails immediately. Match the organism too:
 a human network over mouse data runs happily and returns meaningless results.
 
 Two properties of the OmniPath interaction export decide whether your code is
-correct, and both are stated in its inventory entry rather than here: it carries
+correct: it carries
 several organisms in one table and must be filtered to yours, and it has two
-identifier columns where only one holds gene symbols. It is an opt-in download —
-if it does not resolve, say so and scope the analysis to the networks that did,
+identifier columns where only one holds gene symbols.
+If you cannot get it, say so and scope the analysis to the networks that did,
 rather than substituting a different network or fabricating edges.
 
 The interaction subsets the web API exposed are properties of the *data*, so ask
@@ -76,7 +75,7 @@ rename before passing it on:
 collectri = collectri.rename(columns={"tf": "source", "mor": "weight"})[["source", "target", "weight"]]
 ```
 
-Prefer CollecTRI over DoRothEA where the inventory offers both — DoRothEA is
+Prefer CollecTRI over DoRothEA where you can get both — DoRothEA is
 superseded.
 
 Interaction networks are wider. The columns that decide an analysis:
@@ -105,7 +104,7 @@ exist in decoupler 2.x.
 - **Do not call `dc.op.*()`.** Those are the web fetchers — `dc.op.collectri()`,
   `dc.op.progeny()`, `dc.op.msigdb()` and the rest all query omnipathdb.org.
   decoupler itself is installed and fine; only these loaders are unusable.
-- **Never assume a format.** Use the reader the inventory reports for the file.
+- **Never assume a format.** Use the reader for the format that the file has.
 - **Organism must match the data**, or the run returns meaningless scores with no
   error.
 - **A full interaction network is millions of rows.** Filter to your genes or

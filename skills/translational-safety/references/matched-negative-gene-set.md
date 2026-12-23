@@ -21,7 +21,7 @@ When the briefing names one definition, make that set. When the briefing names n
 
 ## The data
 
-Ask the reference inventory available to you for each dataset by what it is. Read the format and the columns of the entry before you pick a reader. Never assume a path, and never hardcode one.
+Find each dataset by what it is, in the project or as a download. Read the format and the columns of the file before you pick a reader. Never assume a path, and never hardcode one.
 
 | The item | Ask for | It gives |
 | --- | --- | --- |

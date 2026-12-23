@@ -52,7 +52,7 @@ gene_stats.names = gene_names
 ### Gene Sets (Named List of Character Vectors)
 
 ```python
-# From a GMT file you resolved from the reference inventory (see Loading Gene Sets below).
+# From a GMT file you resolved (see Loading Gene Sets below).
 # `gmt_path` is a Python variable holding the resolved path — never a literal.
 ro.r.assign("gmt_path", gmt_path)
 ro.r('pathways <- gmtPathways(gmt_path)')
@@ -197,7 +197,7 @@ res_collapsed = res_df[res_df["pathway"].isin(main_pathways)]
 ### Resolved GMT files (the only option without network)
 
 **Resolve the file before you write the script.** Ask for the *dataset* by what
-it is, not by a path — reference data is provisioned per-environment, so the
+it is, not by a path — each project holds its own reference data, so the
 directory, the filename, and the format all vary and none of them are yours to
 assume:
 
@@ -210,14 +210,14 @@ assume:
 
 `gmtPathways()` reads GMT and nothing else: one gene set per line,
 tab-separated, with the set name first, then a description or source URL, then
-the member gene symbols. If the inventory reports a different format for what
-you resolved, parse it in Python and build the R named list yourself (see
-"Gene Sets" above). Match the organism and the identifier space — these files
+the member gene symbols. If the file that you
+resolved has a different format, parse it in Python and build the R named list
+yourself (see "Gene Sets" above). Match the organism and the identifier space — these files
 carry HGNC symbols for human and MGI symbols for mouse, and they must agree with
 the names in your `stats` vector or every pathway drops out at `minSize`.
 
 ```python
-# `gmt_path` was resolved from the reference inventory; do not hardcode it.
+# `gmt_path` is a path that you resolved; do not hardcode it.
 ro.r.assign("gmt_path", gmt_path)
 ro.r('pathways <- gmtPathways(gmt_path)')
 pathways = ro.r("pathways")
@@ -231,8 +231,8 @@ cat(length(pathways), "sets;",
 
 ### KEGG
 
-KEGG gene sets cannot be redistributed under their license, so they are not
-staged. `KEGGREST`, `clusterProfiler::gseKEGG()`, and Enrichr's KEGG libraries
+KEGG gene sets cannot be redistributed under their license, so there is no file
+to resolve. `KEGGREST`, `clusterProfiler::gseKEGG()`, and Enrichr's KEGG libraries
 all reach for the network and fail. Use Reactome or WikiPathways for canonical
 pathway coverage instead.
 

@@ -122,7 +122,7 @@ dataset = loader.create_dataset("compounds.csv")
 **These loaders will fail in the sandbox.** Every `dc.molnet.load_*` call
 downloads its dataset on first use, and sandbox egress is blocked at the
 firewall — the call raises a network error rather than returning data. Use them
-only against a pre-staged local copy; otherwise build the dataset from workspace
+only against a local copy; otherwise build the dataset from workspace
 files with `CSVLoader` or `NumpyDataset`. The signatures below are for reference
 when a local copy exists.
 

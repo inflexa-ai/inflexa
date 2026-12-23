@@ -61,7 +61,7 @@ const ReadFileInputSchema = z.object({
         .describe(
             "Workspace path. Relative paths resolve against your working directory; " +
                 "an absolute '/<analysisId>/...' path is resolved against the analysis " +
-                "root (use absolute to read input data or other steps' outputs).",
+                "root (use absolute to read project files or other steps' outputs).",
         ),
     headLines: z
         .number()
@@ -103,7 +103,7 @@ export function createReadFileTool(
         id: "read_file",
         concurrent: true,
         description:
-            "Read a workspace file: input data, prior-run outputs, current-run " +
+            "Read a workspace file: project files, prior-run outputs, current-run " +
             "outputs, step summaries, or run syntheses. It reads the workspace directly and runs no sandbox command. Returns the file content " +
             "as UTF-8 text. Output is capped at " +
             `${DEFAULT_MAX_BYTES} bytes; pass headLines or tailLines to read a ` +

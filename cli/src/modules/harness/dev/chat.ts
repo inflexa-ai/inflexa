@@ -35,7 +35,7 @@ import { planToDag } from "../plan_dag.ts";
 import { present } from "../../../lib/present.ts";
 
 /** The `empty`-context hint specific to `inflexa chat`. */
-const CHAT_EMPTY_HINT = "No analysis here. Run `inflexa` to start one, add inputs, then `inflexa chat`.";
+const CHAT_EMPTY_HINT = "No analysis here. Run `inflexa` to start one, then `inflexa chat`.";
 
 /**
  * The outcome of resolving which thread a chat invocation runs on. `new` and

@@ -14,7 +14,7 @@ import numpy as np
 
 Never call `dc.op.progeny()`, `dc.op.collectri()`, `dc.op.ksn_omnipath()`, or any other `dc.op.*()` loader: they fetch from the OmniPath web API, and there is no network egress. Load the network from a file already available to you.
 
-**Resolve the file before you write the script.** Ask for the *dataset* by what it is, not by a path — reference data is provisioned per-environment, so the directory, the filename, and the format all vary and none of them are yours to assume:
+**Resolve the file before you write the script.** Ask for the *dataset* by what it is, not by a path — each project holds its own reference data, so the directory, the filename, and the format all vary and none of them are yours to assume:
 
 | You need | Ask for | Standard sources |
 |-|-|-|
@@ -22,11 +22,11 @@ Never call `dc.op.progeny()`, `dc.op.collectri()`, `dc.op.ksn_omnipath()`, or an
 | TF activity | A TF-target regulon network for your organism | CollecTRI; or DoRothEA filtered to confidence A-C |
 | Kinase activity | A kinase-substrate network for your organism | OmniPath enzyme-substrate; PhosphoSitePlus |
 
-Then read it with the reader its format actually calls for — these circulate as CSV, TSV, and R `.rda` depending on the source, and a wrong-format read fails immediately. Match the organism too: a human regulon set over mouse counts runs happily and returns meaningless activities. A kinase-substrate network is the least commonly provisioned of the three: confirm one is in the inventory before planning a kinase-activity step, rather than discovering its absence mid-script.
+Then read it with the reader its format actually calls for — these circulate as CSV, TSV, and R `.rda` depending on the source, and a wrong-format read fails immediately. Match the organism too: a human regulon set over mouse counts runs happily and returns meaningless activities. A kinase-substrate network is the hardest of the three to get: confirm that you have one before planning a kinase-activity step, rather than discovering its absence mid-script.
 
 Pathway-weight and regulon files are frequently distributed as R `.rda` (this is
 how PROGENy and DoRothEA are published), which pandas cannot open — those need
-rpy2. Check the format the inventory reports and pick the reader from it:
+rpy2. Check the format of the file and pick the reader from it:
 
 ```python
 import pandas as pd
@@ -285,5 +285,5 @@ tf_sig = tf_acts.loc[:, (tf_pvals < 0.05).any(axis=0)]
 - PROGENy weights are signed (positive = activation, negative = repression). The activity score direction reflects pathway activation/repression.
 - CollecTRI weights are +1 (activation) or -1 (repression). This is critical for correct TF activity inference.
 - For sparse AnnData (e.g., single-cell), decoupler handles sparse matrices internally. No need to convert to dense first.
-- `dc.op.progeny()` and `dc.op.collectri()` query the OmniPath web API and require internet access. In sandbox environments, always load a network resolved from the reference inventory, using the reader its format calls for — formats vary by source, so do not assume one.
+- `dc.op.progeny()` and `dc.op.collectri()` query the OmniPath web API and require internet access. In sandbox environments, always load a network from a file that you resolved, using the reader its format calls for — formats vary by source, so do not assume one.
 - For large single-cell datasets, consider running on pseudobulk profiles rather than individual cells to reduce noise and compute time.

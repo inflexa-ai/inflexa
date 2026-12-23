@@ -8,7 +8,7 @@ models and custom model training.
 
 Never call `models.download_models()`: it fetches from the CellTypist model server, and there is no network egress. Do not fall back on CellTypist's own cache either — `models.models_description()` and `models.models_path` describe that download cache, which is not populated here. Load the model from a file already available to you.
 
-**Resolve the model before you write the script.** Ask for the *model* by what it is, not by a path — reference data is provisioned per-environment, so the directory and the filename both vary and neither is yours to assume:
+**Resolve the model before you write the script.** Ask for the *model* by what it is, not by a path — each project holds its own reference data, so the directory and the filename both vary and neither is yours to assume:
 
 | You need | Ask for | Standard models |
 |-|-|-|

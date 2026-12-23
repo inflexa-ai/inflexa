@@ -31,7 +31,7 @@ Alternative: QIIME2 artifacts
 ```
 
 - **DADA2 is installed**, so raw demultiplexed FASTQ is a supported entry point: the chain above runs end to end through `removeBimeraDenovo` and yields an ASV table, the ASV sequences, and per-step read tracking. Taxonomy assignment is the one step that may not complete — it needs a training set, which is a separate question covered below. QIIME2 is **not** installed, so that branch is import-only: bring an exported feature table rather than expecting a `.qza` to be read natively. A pre-computed feature table (BIOM, QIIME2 export, or counts matrix plus taxonomy) is still a perfectly good entry point when that is what you were handed — the rest of this pack (phyloseq, vegan, mia, ANCOM-BC2, ALDEx2, MaAsLin2, biom-format, scikit-bio) runs from it normally.
-- **SILVA (16S/18S) and UNITE (ITS) training sets are opt-in downloads in the reference inventory.** Resolve the set and its release before you plan the taxonomy step. Do not assume a version.
+- **The training set matches the marker: SILVA for 16S/18S, UNITE for ITS.** Resolve the set and its release before you plan the taxonomy step. Do not assume a version.
 
 ### 2. Shotgun Metagenomics
 
@@ -125,7 +125,7 @@ Should I rarefy?
 
 - **SparCC or `propr` for a compositional correlation**: Neither is installed. CLR-transform the counts (log of each value over the geometric mean of the sample, after a pseudocount or zero replacement). Then take the correlation of the CLR values, or compute rho proportionality as `1 - var(clr_i - clr_j) / (var(clr_i) + var(clr_j))` in numpy. State which measure you used.
 - **A native read of a QIIME2 `.qza`**: QIIME2 is not installed. Ask for the exported feature table.
-- **Taxonomy without a resolved training set**: The SILVA and UNITE training sets are opt-in downloads. If they are absent, report that taxonomy assignment cannot run and that the sets can be provisioned. Deliver the ASV table, the sequences, and the read tracking. Do not use a different sequence database.
+- **Taxonomy without a resolved training set**: If you cannot get the SILVA or the UNITE training set, report that taxonomy assignment cannot run, and name the set that it needs. Deliver the ASV table, the sequences, and the read tracking. Do not use a different sequence database.
 - **Ignoring taxonomy assignment confidence**: Do NOT report taxa assigned with low bootstrap confidence (<70%).
 - **t-test or Wilcoxon on proportions**: A taxon can look different only because another taxon changed. Use ANCOM-BC2, ALDEx2, or MaAsLin2.
 - **Pearson or Spearman on relative abundances**: Compositional data gives spurious negative correlations. Use the CLR measure above.

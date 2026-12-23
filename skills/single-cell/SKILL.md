@@ -83,7 +83,7 @@ Resolution selection:
 
 ```
 Annotation approach?
-├── A matching annotated reference resolves from the inventory — PREFER THIS
+├── You can get a matching annotated reference — PREFER THIS
 │   └── Reference-based label transfer (see below)
 ├── Automated, model-based (fast, reproducible)
 │   └── CellTypist with tissue-appropriate model
@@ -101,7 +101,7 @@ per-cell prediction scores you can threshold on.
 
 | Route | Use when |
 |-|-|
-| **Azimuth** (R via rpy2) | An `azimuth-*` reference resolves from the inventory. Its reference object and Annoy index must sit in the same directory — resolve both, and pass the directory rather than assuming a layout. |
+| **Azimuth** (R via rpy2) | An Azimuth reference exists for the tissue. Its reference object and Annoy index must sit in the same directory — resolve both, and pass the directory rather than assuming a layout. |
 | **Seurat `FindTransferAnchors` + `TransferData`** (R via rpy2) | Any annotated reference, including one you were given. No external database — this is the general route when the reference is not an Azimuth one. `MapQuery` additionally projects the query onto the reference embedding. |
 | **symphonypy** (Python) | The same, staying in scanpy: build the reference embedding, `map_embedding` the query onto it, then `transfer_labels_kNN`. |
 
@@ -125,9 +125,9 @@ annotated reference exists to transfer from, or to isolate a population cleanly
 before sub-clustering it.
 
 **Its own model downloader (`get_scGateDB()`) needs network and fails here, and
-the package bundles no models** — so resolve a gating model set from the
-reference inventory instead. Curated sets are catalogued for broad human cell
-types, the tumour microenvironment, and CD8 TIL states.
+the package bundles no models** — so resolve a gating model set before the
+script runs. scGate publishes curated sets for broad human cell types, the tumour
+microenvironment, and CD8 TIL states.
 
 - Load a model with `load_scGate_model()`, passing the **signature table's path
   explicitly**. Model files carry an empty signature column by design and fill it
@@ -147,9 +147,9 @@ phenotyping — exhaustion and precursor-exhausted in particular, which
 unsupervised clustering names inconsistently between runs.
 
 **Its own downloader (`load.reference.map()` with no argument) fetches from
-figshare and fails here.** Resolve an atlas from the reference inventory and pass
-its path — the loader takes a local file directly. Human CD8 TIL, human CD4 TIL
-and mouse TIL atlases are catalogued as opt-in downloads.
+figshare and fails here.** Resolve an atlas before the script runs and pass its
+path — the loader takes a local file directly. ProjecTILs publishes human CD8 TIL,
+human CD4 TIL and mouse TIL atlases.
 
 - **Match the atlas to the species and the lineage.** The atlas the package
   downloads by default, and that every published example therefore assumes, is
@@ -189,9 +189,8 @@ Haplotype-aware — ONLY when the median-ploidy assumption is unsafe
 └── Resolve the phasing references from the reference data available to
     you. Do NOT assume they are present: they are large downloads, and a
     new project has none of them.
-    ├── Read each entry's own notes before using it — one of them needs a
-    │   one-off preparation step into writable space, and the project files
-    │   are read-only. The notes state what; do not guess.
+    ├── The panel arrives as VCF, and a phasing tool wants BCF. The project
+    │   files are read-only, thus convert it once into writable space.
     ├── Site list and panel disagree on chromosome naming. Check both and
     │   reconcile, or the overlap is silently empty.
     └── If any of the three is absent, say which one and fall back to the
@@ -241,7 +240,7 @@ Filter by magnitude_rank and specificity_rank
 ```
 Resolve a TF-target regulon network for your organism (CollecTRI, or DoRothEA
   confidence A-C) from the reference data available to you — never dc.op.collectri()
-  (no network egress). Formats vary; read it the way the inventory reports.
+  (no network egress). Formats vary; read the format that the file has.
 collectri = pd.read_csv(regulon_path)   # regulon_path resolved, not a literal
   → CollecTRI is CSV; DoRothEA ships as R .rda and needs rpy2, not pandas
   → normalise columns to source / target / weight; targets are HGNC (human) / MGI (mouse)
@@ -268,9 +267,9 @@ See `references/cytof-pipeline.md`.
 
 ## Anti-Patterns
 
-- **A package downloader for reference data**: The sandbox has no network. `get_scGateDB()`, `load.reference.map()` with no argument, and `dc.op.collectri()` fail. Resolve the models, the atlases, and the regulons from the reference inventory, and pass the path.
+- **A package downloader for reference data**: The sandbox has no network. `get_scGateDB()`, `load.reference.map()` with no argument, and `dc.op.collectri()` fail. Resolve the models, the atlases, and the regulons before the script runs, and pass the path.
 - **CellRank 1.x code**: The `cr.tl.*` entry points do not exist in CellRank 2. Code that uses them fails on import.
-- **Phasing references that you assume are there**: The haplotype panel, the SNP site list, and the recombination map are opt-in downloads. A default environment has none of them. If one is absent, use the expression-only route and say why.
+- **Phasing references that you assume are there**: The haplotype panel, the SNP site list, and the recombination map are large downloads, and a new project has none of them. If you cannot get one, use the expression-only route and say why.
 - **Per-cell DE between conditions**: Treating each cell as an independent sample inflates p-values due to pseudoreplication. Always use pseudobulk aggregation (sum counts per sample per cell type, then DESeq2/edgeR/limma).
 - **Ignoring ambient RNA in droplet data**: High ambient RNA inflates expression of highly expressed genes across all cells, creating false marker genes.
 

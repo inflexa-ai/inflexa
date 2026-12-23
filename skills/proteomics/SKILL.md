@@ -91,7 +91,7 @@ Phosphoproteomics workflow:
 ├── DE: limma on log2 site-level intensities
 ├── Kinase activity: decoupler with a kinase-substrate network you resolved
 │   ├── dc.mt.ulm(adata, net=ksn) where ksn = kinase-substrate network
-│   └── NOTE: no kinase-substrate network is in the reference inventory, and
+│   └── NOTE: a kinase-substrate network must come from a file, because
 │       every decoupler built-in fetcher (dc.op.*) reaches the network, which
 │       is blocked — so Omnipath/PhosphoSitePlus retrieval fails outright.
 │       If none is available, report it and deliver site-level DE without
@@ -105,7 +105,7 @@ Phosphoproteomics workflow:
 │   ├── Compare only a site numbered on the canonical accession. A site table can
 │   │   number a site on an isoform of the protein group ('-N' suffix): report
 │   │   such a site without context
-│   └── If the resource is not in the reference inventory, report it and deliver
+│   └── If you cannot get the resource, report it and deliver
 │       the sites without context
 └── Critical: Do NOT roll up phospho-sites to protein level — this loses site-specific information
 ```
@@ -127,7 +127,7 @@ The goal is a DE table of the proteins or the sites, from a matrix that you norm
 
 ## Anti-Patterns
 
-- **A kinase-substrate network from a fetcher**: No kinase-substrate network is in the reference inventory, and each `dc.op.*` fetcher uses the network. Deliver the site-level DE without kinase activity, and say why. Do not use a TF regulon in its place.
+- **A kinase-substrate network from a fetcher**: Each `dc.op.*` fetcher uses the network and fails. With no network file, deliver the site-level DE without kinase activity, and say why. Do not use a TF regulon in its place.
 - **Site context on an isoform**: The UniProt protein features use the canonical sequence. Report a site on an isoform accession ('-N' suffix) without context.
 - **Treating protein intensities like RNA-seq counts**: Protein intensities are continuous, not discrete counts. Do NOT use DESeq2/edgeR/PyDESeq2 on proteomics data. Use limma, DEP, or MSstats.
 - **Normalizing already-normalized data**: Olink NPX values are pre-normalized. SomaScan with ANML is pre-normalized. Double-normalization distorts the data.

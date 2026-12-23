@@ -119,9 +119,9 @@ CMap-style analysis code.
 
 The goal is a connectivity score for each drug against a query signature of the top up and the top down genes (gene symbols, typically N = 100-500 each).
 
-- A drug-perturbation signature collection is in the reference inventory as an opt-in download. Resolve it by what it is, and expect that it can be absent. ChEMBL is not a substitute, because it holds bioactivity, not transcriptomic perturbation profiles.
+- The profiles come from a drug-perturbation signature collection, for example LINCS L1000. Resolve it by what it is, and expect that it can be absent. ChEMBL is not a substitute, because it holds bioactivity, not transcriptomic perturbation profiles.
 - The collection arrives as directional gene sets, one up and one down set per experiment. **Score the up and down halves of a pair separately and subtract**, because connectivity is that difference. Pair them by their shared term prefix rather than by position.
-- If nothing resolves, use perturbation experiments already staged in the workspace. If there are none, report that CMap-style scoring cannot be run, and say what would be needed. Never invent a reference path.
+- If nothing resolves, use perturbation experiments that the project holds. If there are none, report that CMap-style scoring cannot be run, and say what would be needed. Never invent a reference path.
 - Never substitute drug-target gene lists for perturbation signatures. Scoring target sets against a disease ranking is target enrichment, not connectivity, and must not be reported as a connectivity score.
 - Signatures are cell-line responses. Report the cell line with the score, because a reversal in one line is a hypothesis about that context only.
 - Score with `gseapy.prerank` and its permutation FDR.

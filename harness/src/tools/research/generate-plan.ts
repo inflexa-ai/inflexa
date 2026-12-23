@@ -486,7 +486,7 @@ export function renderDataContext(grounding: DataGrounding): string {
                 "## Data Context",
                 "",
                 "From the persisted data profiles of the index roots of the project — the authoritative record of what the " +
-                    "input data is, derived by profiling the files themselves. Nobody typed it; ground your plan in it. " +
+                    "data is, derived by profiling the files themselves. Nobody typed it; ground your plan in it. " +
                     "An index root marked PROVISIONAL may not describe its current files: plan on it, but keep the plan robust to any fact of it having moved.",
                 "",
                 buildIndexRootProfilesOrientation(grounding.indexRoots, DATA_PROFILE_ORIENTATION_MAX_CHARS) ?? "",

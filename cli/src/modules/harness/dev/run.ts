@@ -44,7 +44,7 @@ export function replaySession(analysisId: string, projectId: string): AgentSessi
 // ── The `inflexa run` command ────────────────────────
 
 /** The `empty`-context hint specific to `inflexa run` (see {@link resolveSingleAnalysis}). */
-const RUN_EMPTY_HINT = "No analysis here. Run `inflexa` to start one, add inputs, then `inflexa run`.";
+const RUN_EMPTY_HINT = "No analysis here. Run `inflexa` to start one, then `inflexa run`.";
 
 /** Each plan-intake rejection, as one actionable line naming the offending file and the verbatim errors. */
 function describePlanIntakeError(e: PlanIntakeError): string {
