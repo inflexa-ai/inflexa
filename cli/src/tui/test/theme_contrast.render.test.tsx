@@ -33,6 +33,7 @@ import {
     mockAskPrompts,
     mockAnalogyReports,
     mockPausedWaits,
+    mockFailedRunDetail,
     mockFileEdit,
     mockLongRun,
     mockPlanCard,
@@ -396,6 +397,7 @@ const BLOCKS: BlockCase[] = [
                 analysisId="mock-analysis"
                 runId={mockRunningRun.runId}
                 focusOnMount={false}
+                onOpenRun={noop}
                 onConfirmCancel={noop}
                 onDiagnoseInChat={noop}
                 onReference={noop}
@@ -403,6 +405,22 @@ const BLOCKS: BlockCase[] = [
             />
         ),
         until: "fit-de-model",
+    },
+    {
+        name: "RunDetailPane of a failed run",
+        node: () => (
+            <RunDetailPane
+                analysisId="mock-analysis"
+                runId={mockFailedRunDetail.runId}
+                focusOnMount={false}
+                onOpenRun={noop}
+                onConfirmCancel={noop}
+                onDiagnoseInChat={noop}
+                onReference={noop}
+                opts={{ ...mockRunDetailOpts, loadRun: () => okAsync(mockFailedRunDetail) }}
+            />
+        ),
+        until: "[r] Retry",
     },
     {
         name: "ActivityPanel",

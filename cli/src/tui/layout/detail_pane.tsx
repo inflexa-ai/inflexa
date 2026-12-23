@@ -128,6 +128,7 @@ export function DetailPane(props: DetailPaneProps): JSX.Element {
                                 runId={target.runId}
                                 title={target.title}
                                 initialStepId={target.selectedStepId}
+                                onOpenRun={props.onOpenRun}
                                 onConfirmCancel={props.onConfirmCancel}
                                 onAnswerRunAsk={props.onAnswerRunAsk}
                                 onDiagnoseInChat={props.onDiagnoseInChat}

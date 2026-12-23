@@ -774,6 +774,16 @@ export const mockRunDetail: RunDetail = {
     unattributedUsage: { calls: 15, inputTokens: 284_900, outputTokens: 15_500 },
 };
 
+/** MOCK: {@link mockRunDetail} after its step failed, a run that a person can retry. */
+export const mockFailedRunDetail: RunDetail = {
+    ...mockRunDetail,
+    planId: "plan-8f21",
+    status: "failed",
+    completedAt: "2026-12-17T10:05:00Z",
+    error: "Step pathway-enrichment failed.",
+    steps: mockRunDetail.steps.map((step) => (step.status === "running" ? { ...step, status: "canceled" } : step)),
+};
+
 /** MOCK: {@link mockRunDetail} after each step completed, the run that the findings exhibits show. */
 export const mockFinishedRunDetail: RunDetail = {
     ...mockRunDetail,
@@ -1199,6 +1209,7 @@ export const mockRunDetailOpts: RunDetailOpts = {
             finalStatus: "canceled",
             converged: { steps: true, charge: true, mandate: true },
         }),
+    retryRun: () => okAsync({ runId: "run-retried", retriedFromRunId: mockRunningRun.runId, planId: "plan-8f21" }),
     resumePaused: () => okAsync({ workId: mockRunningRun.runId, workflows: 1 }),
     holdPaused: () => okAsync({ workId: mockRunningRun.runId, workflows: 1 }),
     pausedOf: () => undefined,

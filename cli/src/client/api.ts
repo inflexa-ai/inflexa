@@ -4,7 +4,7 @@ import { z } from "zod";
 import { apiErrorSchema, type ApiError } from "../api/common.ts";
 import { INSTALL_CHANNELS, type ServerDiscovery } from "../api/server.ts";
 import type { JsonParseError } from "../extensions/json.ext.ts";
-import { env, visibleText } from "../lib/env.ts";
+import { env, visibleRow, visibleText } from "../lib/env.ts";
 import { errnoCode, readFileResult, type FsError } from "../lib/fs.ts";
 import { withoutPrefix, withoutSuffix } from "../lib/text.ts";
 
@@ -279,7 +279,7 @@ function send(
 /** The parsed JSON body. A body that is not JSON is a `bad_json` error that carries the start of the text. */
 function readJsonBody(response: Response, baseUrl: string, signal: AbortSignal | undefined): ResultAsync<unknown, ClientError> {
     return ResultAsync.fromPromise(response.text(), (cause) => connectionError(baseUrl, signal, cause)).andThen((text) =>
-        parseJson(text).mapErr((): ClientError => ({ type: "bad_json", status: response.status, detail: text.slice(0, 200) })),
+        parseJson(text).mapErr((): ClientError => ({ type: "bad_json", status: response.status, detail: visibleRow(text.slice(0, 200)) })),
     );
 }
 
@@ -312,10 +312,12 @@ function trustWireBody<T>(value: unknown): T {
 function parseFrame<T>(data: string): Result<T, ClientError> {
     return parseJson(data)
         .map((frame) => trustWireBody<T>(frame))
-        .mapErr((): ClientError => ({ type: "bad_json", status: 200, detail: data.slice(0, 200) }));
+        .mapErr((): ClientError => ({ type: "bad_json", status: 200, detail: visibleRow(data.slice(0, 200)) }));
 }
 
 function errorFromBody(status: number, body: unknown): ClientError {
     const parsed = apiErrorSchema.safeParse(body);
-    return parsed.success ? { type: "http", status, body: parsed.data } : { type: "bad_json", status, detail: "the error body is not an API error" };
+    return parsed.success
+        ? { type: "http", status, body: { ...parsed.data, message: visibleRow(parsed.data.message) } }
+        : { type: "bad_json", status, detail: "the error body is not an API error" };
 }
