@@ -18,6 +18,7 @@ import type { LogFields, Logger } from "../lib/logger.js";
 import type { Querier } from "../state/db.js";
 import {
     FILE_SEARCH_BOUND,
+    POSITION_RANKS,
     queryProjectAnalysisIds,
     searchFiles,
     type FileHit,
@@ -25,17 +26,20 @@ import {
     type FileSearchPosition,
     type FileSearchReach,
 } from "../state/file-search.js";
-import type { ReadScope } from "./project-view.js";
+import { queryUnreadIndexRoots, type UnreadIndexRootReason } from "../state/index-root-profiles.js";
+import { needleOf, searchWordsOf, type SearchWord, type TooManyWords } from "../state/search-words.js";
+import { cleanDisplayName, type ReadScope } from "./project-view.js";
 import { PROJECT_ROOT, type DecisionSession, type ReadAccess, type ReadTarget, type SessionReader } from "./read-access.js";
 
 const MAX_SEARCH_LIMIT = 100;
 
 /**
- * With `vector`, the embedding of the text, the notes that are near in meaning fill the limit after the exact matches.
+ * With `vector`, the embedding of the text, the notes that are near in meaning come after the matches by words, and half of
+ * the limit is theirs.
  * Without it, the search calls no model, and its hits come in pages.
  */
 export type ReadableFileQuery = {
-    /** A part of a path or a column name. An empty text gives no hit. */
+    /** The words that a file must hold in its path, its columns, or its note. A text with no word gives no hit by words. */
     readonly text: string;
     /** Only hits of these types. Absent: each type. */
     readonly types?: readonly FileHitType[];
@@ -46,13 +50,18 @@ export type ReadableFileQuery = {
 /** A hit that the session can read. The target of a group or a dimension is the root of its owner. */
 export type ReadableFileHit = { readonly hit: FileHit; readonly target: ReadTarget };
 
+/** An index root of the view whose files the search did not have, or did not have since its last index. */
+export type UnreadIndexRoot = { readonly indexRootId: string; readonly name: string; readonly reason: UnreadIndexRootReason };
+
 export type ReadableFilePage = {
     readonly hits: readonly ReadableFileHit[];
+    /** Empty: the search had the files of each index root of the view. */
+    readonly unread: readonly UnreadIndexRoot[];
     /** The cursor of the next page, or `null` when no match is left. */
     readonly nextCursor: string | null;
 };
 
-export type FileSearchFailure = DbError | FsError | InvalidCursor | TooManyAnalyses;
+export type FileSearchFailure = DbError | FsError | InvalidCursor | TooManyAnalyses | TooManyWords;
 
 export type ReadableFileSearchDeps = {
     readonly pool: Querier;
@@ -80,7 +89,7 @@ function decidedPathOf(hit: FileHit): string {
 }
 
 const PositionSchema = z.tuple([
-    z.enum(["0", "1"]).transform((rank) => (rank === "0" ? 0 : 1)),
+    z.enum(["0", "1", "2", "3", "4"]).transform(Number).pipe(z.literal(POSITION_RANKS)),
     z.enum(["analysis", "index_root"]),
     z.enum(["item", "group", "dimension"]),
     z.string().min(1),
@@ -153,19 +162,30 @@ function scopeFields(scope: ReadScope): LogFields {
     }
 }
 
+/** An empty vector is no embedding. */
+function vectorOf({ vector }: ReadableFileQuery): readonly number[] | null {
+    return vector === undefined || vector.length === 0 ? null : vector;
+}
+
 async function search(
     deps: ReadableFileSearchDeps,
     session: DecisionSession,
     query: ReadableFileQuery,
+    words: readonly SearchWord[],
     after: FileSearchPosition | undefined,
 ): Promise<Result<ReadableFilePage, FileSearchFailure>> {
     const readable = await readableOf(deps, session);
     if (readable.isErr()) return err(readable.error);
     const { reach, reader } = readable.value;
-    const matched = query.vector === undefined ? { vector: null, after } : { vector: query.vector };
-    const found = await searchFiles(deps.pool, { reach, text: query.text, limit: clampLimit(query.limit, MAX_SEARCH_LIMIT), types: query.types, ...matched });
-    if (found.isErr()) return err(found.error);
-    const { hits, items, last } = found.value;
+    const vector = vectorOf(query);
+    const matched = vector === null ? { vector, after } : { vector };
+    const limit = clampLimit(query.limit, MAX_SEARCH_LIMIT);
+    // Before the search: an index that saves its files between the two reads then gives a reason too many, not a missing file.
+    const unread = await queryUnreadIndexRoots(deps.pool, reach.indexRootIds);
+    if (unread.isErr()) return err(unread.error);
+    const searched = await searchFiles(deps.pool, { reach, words, phrase: needleOf(query.text), limit, types: query.types, ...matched });
+    if (searched.isErr()) return err(searched.error);
+    const { hits, items, last } = searched.value;
     const itemBound = deps.itemBound ?? FILE_SEARCH_BOUND;
     if (items > itemBound) {
         (deps.logger ?? createNoopLogger()).warn(`a search reads more files than the bound of ${itemBound}`, { items, ...scopeFields(session.scope) });
@@ -174,6 +194,10 @@ async function search(
         hits: hits.flatMap((hit, index) => {
             const target = decisions[index];
             return target?.kind === "ok" ? [{ hit, target }] : [];
+        }),
+        unread: reader.view.project.indexRoots.flatMap(({ indexRootId, name }) => {
+            const reason = unread.value.get(indexRootId);
+            return reason === undefined ? [] : [{ indexRootId, name: cleanDisplayName(name), reason }];
         }),
         nextCursor: last === null ? null : cursorOf(last),
     }));
@@ -187,6 +211,8 @@ export function searchReadableFiles(
 ): ResultAsync<ReadableFilePage, FileSearchFailure> {
     const after = query.cursor === undefined ? undefined : positionOf(query.cursor);
     if (after === null) return errAsync({ type: "invalid_cursor" });
-    if (query.text === "" && query.vector === undefined) return okAsync({ hits: [], nextCursor: null });
-    return new ResultAsync(search(deps, session, query, after));
+    const words = searchWordsOf(query.text);
+    if (words.isErr()) return errAsync(words.error);
+    if (words.value.length === 0 && vectorOf(query) === null) return okAsync({ hits: [], unread: [], nextCursor: null });
+    return new ResultAsync(search(deps, session, query, words.value, after));
 }

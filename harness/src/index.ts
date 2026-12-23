@@ -847,9 +847,12 @@ export type {
     ReadableFileQuery,
     ReadableFileSearchDeps,
     TooManyAnalyses,
+    UnreadIndexRoot,
 } from "./workspace/file-search.js";
 export { FILE_HIT_TYPES } from "./state/file-search.js";
-export type { FileHit, FileHitMatch, FileHitType } from "./state/file-search.js";
+export type { FileHit, FileHitType, FilePlace, WordMatch } from "./state/file-search.js";
+export type { TooManyWords } from "./state/search-words.js";
+export type { UnreadIndexRootReason } from "./state/index-root-profiles.js";
 export { createSandboxClient } from "./sandbox/create-sandbox.js";
 export type { CreateSandboxClientConfig, SandboxBackendConfig } from "./sandbox/create-sandbox.js";
 export type { ExecutorUser, SandboxExecutor } from "./sandbox/workload-identity.js";

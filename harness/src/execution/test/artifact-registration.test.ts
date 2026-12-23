@@ -26,6 +26,7 @@ import { registerStepArtifacts } from "../artifact-registration.js";
 import type { ArtifactRegistry, ExternalRegistrationResult } from "../artifact-registry.js";
 import { presentAt } from "../../lib/present.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { searchedText } from "../../__tests__/setup/search-query.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { searchFiles } from "../../state/file-search.js";
 import { queryStepSummaryPaths, queryStepTemplateArtifacts } from "../../state/items.js";
@@ -241,11 +242,11 @@ describe("registerStepArtifacts — the items", () => {
                 await searchFiles(pool, {
                     reach: { analysisIds: [RID], indexRootIds: [], outputs: [] },
                     vector: null,
-                    text: "score",
+                    ...searchedText("score"),
                     limit: 10,
                 })
             )._unsafeUnwrap();
-            expect(found.hits.map(({ entry, match }) => [entry, match])).toEqual([[`runs/${RUN}/${STEP}/${path}`, "column"]]);
+            expect(found.hits.map(({ entry, why }) => [entry, why.map(({ place }) => place)])).toEqual([[`runs/${RUN}/${STEP}/${path}`, ["column"]]]);
             expect((await itemsOf(pool)).map(({ format, columns }) => ({ format, columns }))).toEqual([
                 { format: "parquet", columns: ["gene", "score", "rank"] },
             ]);

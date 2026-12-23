@@ -12,7 +12,7 @@ import type { ReadAccess } from "./read-access.js";
 
 /**
  * The most column names of one file. A wide matrix names a sample or a cell in each column, thus the bound keeps the
- * item small and its embedded text below the input limit of an embedding model. An exact match finds no name past it.
+ * item small and its embedded text below the input limit of an embedding model. A search by words finds no name past it.
  */
 export const MAX_TABLE_COLUMNS = 200;
 

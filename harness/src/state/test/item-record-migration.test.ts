@@ -15,6 +15,7 @@ import type { Pool } from "pg";
 
 import { createDbosLedgerSeeder, type DbosLedgerSeeder } from "../../__tests__/setup/dbos-ledger.js";
 import { newDatabase, workflowStatuses, type OwnDatabase } from "../../__tests__/setup/own-database.js";
+import { searchedText } from "../../__tests__/setup/search-query.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { errorOf } from "../../lib/thrown.js";
 import { textOf } from "../../lib/unknown-text.js";
@@ -239,12 +240,16 @@ describe("the migration that keeps one item for each file", () => {
             await searchFiles(pool, {
                 reach: { analysisIds: ["a1"], indexRootIds: ["d1"], outputs: [] },
                 vector: [1, 0, 0],
-                text: "padj",
+                ...searchedText("padj"),
                 limit: 10,
             })
         )._unsafeUnwrap();
         expect(found.items).toBe(7);
-        expect(found.hits[0]).toMatchObject({ entry: "runs/r1/de/output/de.csv", match: "column", words: "the genes Watch out: log2" });
+        expect(found.hits[0]).toMatchObject({
+            entry: "runs/r1/de/output/de.csv",
+            why: [{ place: "column", text: "padj" }],
+            words: "the genes Watch out: log2",
+        });
         expect(found.hits.map((hit) => hit.type).sort()).toEqual(["output", "output", "output-group", "summary", "synthesis"]);
     });
 

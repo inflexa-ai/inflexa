@@ -1,14 +1,16 @@
 /**
- * `workspace_search` over the items and the notes, within the view of the session: the reach of the view, the exact match
- * first, the ask of the port for the analyses of the hits, the drop of each hit whose analysis the view does not name,
+ * `workspace_search` over the items and the notes, within the view of the session: the reach of the view, the match by
+ * words first, the ask of the port for the analyses of the hits, the drop of each hit whose analysis the view does not name,
  * one hit for an output and its copy in a drive, the marker of a hit of another analysis, and the hit shape.
  */
+
+import { randomUUID } from "node:crypto";
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
-import { withSchema } from "../../../__tests__/setup/postgres.js";
+import { setupDbosForTests } from "../../../__tests__/setup/dbos.js";
 import { createCapturingLogger, silentLogger } from "../../../__tests__/setup/logger.js";
 import type { AgentSession, Scope } from "../../../auth/types.js";
 import { presentFirst } from "../../../lib/present.js";
@@ -35,14 +37,19 @@ import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
+let dropWorkflow: () => Promise<unknown> = () => Promise.resolve();
 
 beforeEach(async () => {
-    ({ pool, drop } = await withSchema("workspace-search"));
+    const rig = await setupDbosForTests("workspace-search");
+    pool = rig.pool;
+    drop = () => rig.drop();
     // The items of an index root reference its profile row.
     await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('src1', 'pending'), ('src2', 'pending')");
 });
 
 afterEach(async () => {
+    await dropWorkflow();
+    dropWorkflow = () => Promise.resolve();
     await drop();
 });
 
@@ -92,7 +99,7 @@ function portOf(viewOf: ViewOf, asks: ProjectViewAsk[] = []) {
     };
 }
 
-/** The embedding of a text: the query and each note share one direction, thus the cosine rank is a tie that the exact match orders. */
+/** The embedding of a text: the query and each note share one direction, thus the cosine rank is a tie that the match by words orders. */
 const embedding: EmbeddingProvider = { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) };
 
 function toolFor(viewOf: ViewOf, asks?: ProjectViewAsk[], opts?: WorkspaceSearchOpts, provider: EmbeddingProvider = embedding) {
@@ -189,13 +196,13 @@ describe("workspace_search over the view of the session", () => {
             note: { ...NOTE, watchOut: "padj is raw." },
         });
 
-        const { score, ...facts } = presentFirst(await search({}, { query: "treated" }));
+        const { score, fileTime, ...facts } = presentFirst(await search({}, { query: "differential expression" }));
 
         expect(score).toBeCloseTo(1);
+        expect(new Date(fileTime ?? "").toISOString()).toBe(fileTime ?? "");
         expect(facts).toEqual({
             path: `/A/${DE}`,
             type: "output",
-            match: "semantic",
             description: "Treated against control Watch out: padj is raw.",
             runId: "r1",
             stepId: "de",
@@ -260,7 +267,7 @@ describe("workspace_search over the view of the session", () => {
             description: "One file for each sample",
             facts: { name: "Raw reads", count: 4, pathPattern: "raw/{sample}.fastq" },
         });
-        expect(presentFirst(byName)).toMatchObject({ path: "/project/src1/raw/s1.fastq", match: "path", format: "fastq" });
+        expect(presentFirst(byName)).toMatchObject({ path: "/project/src1/raw/s1.fastq", why: [{ place: "name" }, { place: "name" }], format: "fastq" });
     });
 
     it("reads the files of its index root only in a session of an index root scope", async () => {
@@ -273,14 +280,14 @@ describe("workspace_search over the view of the session", () => {
         expect(hits.map((hit) => hit.path)).toEqual(["/project/src1/raw/s1.fastq"]);
     });
 
-    it("gives the table with a column equal to the query first, also when the model wraps the query in spaces", async () => {
+    it("gives the table with a column of the query before a note that holds it, also when the model wraps the query in spaces", async () => {
         await output("A", "P", "runs/r1/de/output/notes.txt", { note: { ...NOTE, description: "padj is discussed here" } });
         await output("A", "P", DE, { columns: ["gene", "padj"] });
         const tool = toolFor({});
 
         const hits = (await tool.execute(tool.inputSchema.parse({ query: " padj\n", limit: 8 }), contextOf()))._unsafeUnwrap().results;
 
-        expect(presentFirst(hits)).toMatchObject({ path: `/A/${DE}`, match: "column" });
+        expect(presentFirst(hits)).toMatchObject({ path: `/A/${DE}`, why: [{ place: "column", text: "padj" }] });
     });
 
     it("says that the columns of a group come from one file of it, and gives no other file of the group", async () => {
@@ -292,7 +299,12 @@ describe("workspace_search over the view of the session", () => {
         const hits = await search({ indexRoots: ["src1"] }, { query: "padj" });
 
         expect(hits).toHaveLength(1);
-        expect(presentFirst(hits)).toMatchObject({ pattern: "group/de", match: "column", columnsReadFrom: "/project/src1/de/s1.csv", facts: { count: 2 } });
+        expect(presentFirst(hits)).toMatchObject({
+            pattern: "group/de",
+            why: [{ place: "column" }],
+            columnsReadFrom: "/project/src1/de/s1.csv",
+            facts: { count: 2 },
+        });
         expect(presentFirst(hits).score).toBeUndefined();
     });
 
@@ -340,15 +352,59 @@ describe("workspace_search over the view of the session", () => {
         expect((await search({}, { query: "x" })).map((hit) => hit.path)).toEqual([`/A/${DE}`]);
     });
 
-    it("gives the matches on a path with a note about the missing part when the query gets no embedding", async () => {
+    it("takes a query of at most 1,000 characters", () => {
+        const { inputSchema } = toolFor({});
+
+        expect(inputSchema.safeParse({ query: "a".repeat(1_000) }).success).toBe(true);
+        expect(inputSchema.safeParse({ query: "a".repeat(1_001) }).success).toBe(false);
+    });
+
+    it("says that the search by meaning failed when the embedding is empty", async () => {
+        const empty: EmbeddingProvider = { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [])) };
+
+        const result = (await toolFor({}, undefined, undefined, empty).execute({ query: "de.csv", limit: 8 }, contextOf()))._unsafeUnwrap();
+
+        expect(result.notes?.join()).toContain("search by meaning failed");
+    });
+
+    it("gives the matches by words with a note about the missing part when the query gets no embedding", async () => {
         await output("A", "P", DE);
         await output("A", "P", "runs/r1/de/output/other.txt");
         const down: EmbeddingProvider = { dimensions: 3, embed: () => errAsync({ type: "provider", retryable: true, message: "down" }) };
 
         const result = (await toolFor({}, undefined, undefined, down).execute({ query: "de.csv", limit: 8 }, contextOf()))._unsafeUnwrap();
 
-        expect(result.results).toMatchObject([{ path: `/A/${DE}`, match: "path", description: "Treated against control" }]);
-        expect(result.note).toContain("search by meaning failed");
+        expect(result.results).toMatchObject([{ path: `/A/${DE}`, why: [{ place: "name" }, { place: "name" }], description: "Treated against control" }]);
+        expect(result.notes?.join()).toContain("search by meaning failed");
+    });
+
+    it("An agent searches while the first index runs", async () => {
+        await output("A", "P", DE, { note: null });
+        const workflowId = `first-index-${randomUUID()}`;
+        await pool.query("INSERT INTO dbos.workflow_status (workflow_uuid, status, name) VALUES ($1, 'PENDING', 'index-root-profile')", [workflowId]);
+        // The schema of DBOS is shared, thus its row goes after the test.
+        dropWorkflow = () => pool.query("DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1", [workflowId]);
+        await pool.query("UPDATE cortex_index_root_profiles SET status = 'running', started_at = now(), workflow_id = $1 WHERE index_root_id = 'src1'", [
+            workflowId,
+        ]);
+        const readsOf = async (indexRoots: string[]) =>
+            (await toolFor({ indexRoots }).execute({ query: "sample sheet", limit: 8 }, contextOf()))._unsafeUnwrap();
+
+        const result = await readsOf(["src1"]);
+
+        expect(result.results).toEqual([]);
+        expect(result.unread).toEqual([{ indexRootId: "src1", name: "src1", reason: "indexing" }]);
+        expect(result.notes?.join()).toContain("A file that no result shows can be in one of them");
+        expect(await readsOf([])).toEqual({ results: [], unread: undefined, notes: undefined });
+    });
+
+    it("says where each word of the query is, with no position", async () => {
+        await output("A", "P", DE, { columns: ["gene", "Padj"], note: null });
+
+        expect(presentFirst(await search({}, { query: "de padj" })).why).toEqual([
+            { word: "de", place: "name", text: "de.csv" },
+            { word: "padj", place: "column", text: "Padj" },
+        ]);
     });
 });
 
@@ -377,7 +433,7 @@ describe("workspace_search over an output and its copy in a drive", () => {
         expect(own).toMatchObject([{ path: `/A/${DE}`, description: "Treated against control" }]);
         expect(own[0]?.fromAnalysis).toBeUndefined();
         expect(sibling).toMatchObject([{ path: `/A/${DE}`, description: "Treated against control", fromAnalysis: { analysisId: "A", name: "Own analysis" } }]);
-        expect(elsewhere).toMatchObject([{ path: `/project/src1/out/A/${DE}`, match: "column", description: "" }]);
+        expect(elsewhere).toMatchObject([{ path: `/project/src1/out/A/${DE}`, why: [{ place: "column" }], description: "" }]);
     });
 
     it("gives one hit for an analysis past the list of the view, whose place only the ask names", async () => {
@@ -464,18 +520,23 @@ describe("the hits of an agent over a project with each kind of file", () => {
     });
 
     const lineOf = (hit: WorkspaceSearchHit): string =>
-        [hit.path ?? hit.pattern, hit.type, hit.match, ...(hit.fromAnalysis === undefined ? [] : [`from ${hit.fromAnalysis.analysisId}`])].join(" | ");
+        [
+            hit.path ?? hit.pattern,
+            hit.type,
+            hit.why?.map(({ place }) => place).join() ?? "semantic",
+            ...(hit.fromAnalysis === undefined ? [] : [`from ${hit.fromAnalysis.analysisId}`]),
+        ].join(" | ");
 
     const cases: [name: string, input: { query: string; type?: FileHitType; limit?: number }, lines: string[]][] = [
         [
             "a column name",
             { query: "padj", limit: 20 },
             [
+                "/project/src1/meta/padj_limits.csv | project-file | name",
                 "/A/runs/r1/de/output/de.csv | output | column",
                 "/B/runs/r1/de/output/de.csv | output | column | from B",
                 "/C/runs/r1/de/output/de.csv | output | column | from C",
                 "/project/src1/out/E/runs/r1/de/output/de.csv | project-file | column",
-                "/project/src1/meta/padj_limits.csv | project-file | path",
                 "/A/runs/r1/de/figures/volcano.png | output | semantic",
                 "group/raw | project-file-group | semantic",
             ],
@@ -484,27 +545,27 @@ describe("the hits of an agent over a project with each kind of file", () => {
             "a column name with a small limit",
             { query: "padj", limit: 3 },
             [
+                "/project/src1/meta/padj_limits.csv | project-file | name",
                 "/A/runs/r1/de/output/de.csv | output | column",
-                "/B/runs/r1/de/output/de.csv | output | column | from B",
-                "/C/runs/r1/de/output/de.csv | output | column | from C",
+                "/A/runs/r1/de/figures/volcano.png | output | semantic",
             ],
         ],
         [
             "a part of a path",
             { query: "runs/r1", limit: 20 },
             [
-                "/A/runs/r1/de/output/de.csv | output | path",
-                "/B/runs/r1/de/output/de.csv | output | path | from B",
-                "/C/runs/r1/de/output/de.csv | output | path | from C",
-                "/A/runs/r1/de/figures/volcano.png | output | path",
-                "/project/src1/out/E/runs/r1/de/output/de.csv | project-file | path",
+                "/A/runs/r1/de/output/de.csv | output | path,path",
+                "/B/runs/r1/de/output/de.csv | output | path,path | from B",
+                "/C/runs/r1/de/output/de.csv | output | path,path | from C",
+                "/A/runs/r1/de/figures/volcano.png | output | path,path",
+                "/project/src1/out/E/runs/r1/de/output/de.csv | project-file | path,path",
                 "group/raw | project-file-group | semantic",
             ],
         ],
         [
-            "a part of a path with a small limit",
+            "a name with a small limit",
             { query: "de.csv", limit: 2 },
-            ["/A/runs/r1/de/output/de.csv | output | path", "/B/runs/r1/de/output/de.csv | output | path | from B"],
+            ["/A/runs/r1/de/output/de.csv | output | name,name", "/A/runs/r1/de/figures/volcano.png | output | semantic"],
         ],
         [
             "the meaning only",
@@ -531,7 +592,7 @@ describe("the hits of an agent over a project with each kind of file", () => {
         [
             "the project files only",
             { query: "padj", type: "project-file", limit: 20 },
-            ["/project/src1/out/E/runs/r1/de/output/de.csv | project-file | column", "/project/src1/meta/padj_limits.csv | project-file | path"],
+            ["/project/src1/meta/padj_limits.csv | project-file | name", "/project/src1/out/E/runs/r1/de/output/de.csv | project-file | column"],
         ],
     ];
 
