@@ -22,5 +22,4 @@ None.
 
 - `src/workflows/pause.ts`: the retry of `buildPausing` becomes a function that the reads use too.
 - `src/workflows/execute-analysis.ts`, `src/workflows/sandbox-step.ts`, `src/agents/run-agent-turn.ts`: the three reads.
-- `src/workspace/project-map.ts`: the seed of a step renders the map from the view that it read. A chat turn keeps `readProjectMap`.
 - A host must reject `ResolveProjectView` with `CredentialRefused` when it refuses its credential, the same as a catalog read. No migration and no new method of a port.
