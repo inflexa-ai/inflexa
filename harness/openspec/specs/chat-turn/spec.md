@@ -686,7 +686,7 @@ The record of a turn in `cortex_thread_turns` MUST hold the id of the turn workf
 
 #### Scenario: The record of a wake turn
 
-- **WHEN** the turn `notify-<itemId>` opens
+- **WHEN** the wake turn of an item opens
 - **THEN** its turn record holds the turn id and the origin `notification`
 
 ### Requirement: The host withdraws a queued message
