@@ -11,6 +11,7 @@ import type { KnowledgeClient } from "@inflexa-ai/harness/tools/knowledge/client
 import type { TemplateCatalog } from "@inflexa-ai/harness/catalog/templates.js";
 import type { EvalRun } from "./runner.js";
 import { inferArtifactType } from "@inflexa-ai/harness/schemas/artifact-manifest.js";
+import { DRAW_CHART_TOOL_ID } from "@inflexa-ai/harness/tools/display/draw-chart.js";
 import { RUN_TEMPLATE_TOOL_ID } from "@inflexa-ai/harness/tools/knowledge/run-template.js";
 import { isDeepStrictEqual } from "node:util";
 
@@ -33,7 +34,7 @@ export type TrialCall = {
     readonly refused: boolean;
     /** The call ran, and its result is ok. Absent for a nested call of a script. */
     readonly ok?: boolean;
-    /** The ok value of a terminal `submit_` call, of a `run_template` call, or of a call of a script, which a grader reads. Absent for each other call. */
+    /** The ok value of a terminal `submit_` call, of a `run_template` or a `draw_chart` call, or of a call of a script, which a grader reads. Absent for each other call. */
     readonly value?: unknown;
     /** The call record of an ok `submit_` call: what the host keeps, for example the stored plan. Absent for each other call. */
     readonly record?: unknown;
@@ -286,7 +287,9 @@ export function trialOf(
                 error: ok ? undefined : callError(call),
                 value:
                     ok &&
-                    (isSubmitTool(call.toolName) || call.toolName === RUN_TEMPLATE_TOOL_ID) &&
+                    (isSubmitTool(call.toolName) ||
+                        call.toolName === RUN_TEMPLATE_TOOL_ID ||
+                        call.toolName === DRAW_CHART_TOOL_ID) &&
                     call.output?.outcome === "ok"
                         ? call.output.value
                         : undefined,

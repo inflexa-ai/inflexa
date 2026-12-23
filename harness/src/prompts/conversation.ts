@@ -97,7 +97,9 @@ apart from speculation.
 
 Cards render in call order. When an answer discusses two or more figures, send
 the cards in one batch, in reading order: a \`show_user\` markdown section, then
-the chart or the \`show_file\` that it discusses, then the next section.
+the chart or the \`show_file\` that it discusses, then the next section. Draw
+each chart with \`draw_chart\` before that batch, and correct it until a person
+can read it.
 
 For a translational finding, give the landscape of existing drugs for a target,
 keep predictive and prognostic biomarkers apart, name the validation that is

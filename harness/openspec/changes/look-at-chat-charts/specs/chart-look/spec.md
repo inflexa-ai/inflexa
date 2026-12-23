@@ -4,21 +4,46 @@
 
 ### Requirement: The chat agent draws a chart before it shows it
 
-The chat agent MUST have the tool `draw_chart`, which takes a `title`, an ECharts option as `spec`, and an optional `dataPath`. The tool MUST give the picture of the chart to the model and a `chartId`. It MUST NOT emit a card. The picture MUST show the option after the layout rules of `echart-layout`.
+The chat agent MUST have the tool `draw_chart`, which takes an ECharts option as the object `spec`, an optional `title`, and an optional `dataPath`. The tool MUST give the picture of the chart to the model and a `chartId`. It MUST NOT emit a card. The picture MUST show the option of the card, after the layout rules of `echart-layout` and with no other change of the layout.
 
 #### Scenario: A chart draws
 
 - **WHEN** the agent calls `draw_chart` with an option that holds its rows
 - **THEN** the result holds a `chartId` and one PNG picture, and the turn emits no card
 
+#### Scenario: Names that overlap in the card overlap in the picture
+
+- **GIVEN** ten categories with long names on the x axis, and no rotation
+- **WHEN** the agent draws the chart
+- **THEN** the picture shows the names with no rotation, as the card does
+
 #### Scenario: A chart that does not draw
 
 - **WHEN** the chart runtime refuses the option
 - **THEN** the result holds the reason and no `chartId`
 
+#### Scenario: Two charts whose rows name their members in another order
+
+- **WHEN** the agent draws two charts whose row objects hold equal members in a different order
+- **THEN** each chart has its own `chartId`, because the order gives the columns
+
+### Requirement: A chart has a bounded draw
+
+`draw_chart` MUST draw the chart in a decode worker, thus the memory and the deadline of the worker bound each option, and the host process does not block. A chart whose JSON is longer than 1,048,576 characters MUST give the reason and no `chartId`, before the draw.
+
+#### Scenario: A chart that is too long
+
+- **WHEN** the agent calls `draw_chart` with an option over the limit
+- **THEN** the result holds the reason, and the store holds no chart
+
+#### Scenario: A draw that passes the memory of its worker
+
+- **WHEN** the draw of an option passes the memory of the decode worker
+- **THEN** the result holds the reason and no `chartId`, and the host process continues
+
 ### Requirement: show_user shows only a drawn chart
 
-`show_user` with `kind: "echart"` MUST take the `chartId` of a drawn chart of the same analysis, and it MUST take no option and no data path. The card MUST hold the title, the normalized option, and the data path of the drawn chart. An id that names no drawn chart MUST give `shown: false` with the reason `chart_not_drawn`, and no card.
+`show_user` with `kind: "echart"` MUST take the `chartId` of a drawn chart of the same analysis, and it MUST take no option and no data path. The title is the one of the drawing, and a `title` of the `show_user` call has no effect on a chart. The card MUST hold the title, the normalized option, and the data path of the drawn chart. An id that names no drawn chart MUST give `shown: false` with the reason `chart_not_drawn`, and no card.
 
 #### Scenario: The agent shows the drawn chart
 
@@ -33,7 +58,7 @@ The chat agent MUST have the tool `draw_chart`, which takes a `title`, an EChart
 
 ### Requirement: The look reads the rows of the data file
 
-For a chart with a `dataPath`, `draw_chart` MUST read the CSV file through the read access of the session, and draw its rows as the source of the first dataset. The picture MUST take a maximum of 50,000 rows, and the result MUST say when the file has more. A file that the read refuses MUST give its reason and no `chartId`.
+For a chart with a `dataPath`, `draw_chart` MUST read the CSV file through the read access of the session, and draw its rows as the source of the first dataset. The picture MUST take a maximum of 20,000 rows, and the result MUST say when the file has more. A file that the read refuses MUST give its reason and no `chartId`.
 
 #### Scenario: A chart of a CSV file
 
@@ -48,10 +73,10 @@ For a chart with a `dataPath`, `draw_chart` MUST read the CSV file through the r
 
 ### Requirement: The look names the missing columns
 
-When an `encode` of a series names a column that the data does not have, the result of `draw_chart` MUST name the column and the columns of the data. The check covers an option with one dataset and no transform.
+When an `encode` of a series names a column that the data does not have, the result of `draw_chart` MUST name the column and the columns of the data, beside the picture and the `chartId`. The check covers an option with one dataset, whose rows come from the data file or from `dataset.source`. It does not cover a series with its own rows, its own dimensions, or `seriesLayoutBy: "row"`. An inline source with `sourceHeader: false` has no column names.
 
 #### Scenario: A wrong column name
 
 - **GIVEN** a dataset with the columns `gene` and `lfc`
 - **WHEN** a series encodes `y: "log2fc"`
-- **THEN** the result names `log2fc` as a missing column, and gives `gene` and `lfc` as the columns of the data
+- **THEN** the result names `log2fc` as a missing column, gives `gene` and `lfc` as the columns of the data, and still holds the picture and a `chartId`

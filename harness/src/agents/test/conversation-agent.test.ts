@@ -3,11 +3,11 @@ import { describe, test, expect } from "bun:test";
 import { inProcessSubAgent } from "../../loop/sub-agent.js";
 import { collapseWhitespace } from "../../lib/text.js";
 import { join } from "node:path";
-import { ok, okAsync } from "neverthrow";
+import { ok } from "neverthrow";
 import { z } from "zod";
 import { Pool } from "pg";
 
-import type { ToolOutputStore } from "../../loop/tool-output.js";
+import { EMPTY_TOOL_OUTPUT_STORE } from "../../tools/__fixtures__/tool-outputs.js";
 import { createConversationAgent, CONVERSATION_AGENT_ID, type ConversationAgentDeps, type HostToolTurn } from "../conversation-agent.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { conversationPrompt } from "../../prompts/conversation.js";
@@ -57,21 +57,11 @@ const unusedEmbedding: EmbeddingProvider = {
     },
 };
 
-function makeAgent(
-    hostTools?: readonly Tool[],
-    toolOutputStore?: ToolOutputStore,
-    webSearch?: WebSearchEngine,
-    catalog: AgentCatalog = createInMemoryCatalog(),
-) {
-    return createConversationAgent(makeAgentDeps(hostTools, toolOutputStore, webSearch, catalog));
+function makeAgent(hostTools?: readonly Tool[], webSearch?: WebSearchEngine, catalog: AgentCatalog = createInMemoryCatalog()) {
+    return createConversationAgent(makeAgentDeps(hostTools, webSearch, catalog));
 }
 
-function makeAgentDeps(
-    hostTools?: readonly Tool[],
-    toolOutputStore?: ToolOutputStore,
-    webSearch?: WebSearchEngine,
-    catalog: AgentCatalog = createInMemoryCatalog(),
-): ConversationAgentDeps {
+function makeAgentDeps(hostTools?: readonly Tool[], webSearch?: WebSearchEngine, catalog: AgentCatalog = createInMemoryCatalog()): ConversationAgentDeps {
     return {
         provider: unusedChatProvider(),
         registerSubAgent: inProcessSubAgent,
@@ -87,14 +77,14 @@ function makeAgentDeps(
         runLauncher: refuseRunLauncher,
         endDeadRun: () => Promise.reject(new Error("no run is dead in this test")),
         runModels: TEST_RUN_MODELS,
-        services: testCatalogServices(catalog, { citationResolver: unusedCitationResolver, toolOutputStore, webSearch }),
+        services: testCatalogServices(catalog, { citationResolver: unusedCitationResolver, toolOutputStore: EMPTY_TOOL_OUTPUT_STORE, webSearch }),
         hostTools: hostTools === undefined ? undefined : () => hostTools,
-        toolOutputStore,
+        toolOutputStore: EMPTY_TOOL_OUTPUT_STORE,
     };
 }
 
-function buildAgent(hostTools?: readonly Tool[], toolOutputStore?: ToolOutputStore, webSearch?: WebSearchEngine, catalog?: AgentCatalog) {
-    return makeAgent(hostTools, toolOutputStore, webSearch, catalog).forTurn(testTurnScope());
+function buildAgent(hostTools?: readonly Tool[], webSearch?: WebSearchEngine, catalog?: AgentCatalog) {
+    return makeAgent(hostTools, webSearch, catalog).forTurn(testTurnScope());
 }
 
 const disabled = (id: "analogy" | "drug-analyst"): AgentEntry => ({ kind: "builtin", id, enabled: false, add: {}, remove: {} });
@@ -207,7 +197,9 @@ describe("createConversationAgent", () => {
             "inspect_data_profile",
             "execute_analysis",
             "start_report_session",
+            "draw_chart",
             "show_user",
+            "read_tool_output",
             "show_plan",
             "read_plan",
             "show_file",
@@ -317,19 +309,8 @@ describe("createConversationAgent", () => {
         expect(ids).toContain("read_file");
     });
 
-    test("a tool output store adds read_tool_output after grep, and no store leaves it out", async () => {
-        const store: ToolOutputStore = { put: () => okAsync(undefined), get: () => okAsync(null) };
-
-        const withStore = (await buildAgent(undefined, store)).tools.map((t) => t.id);
-        const withoutStore = (await buildAgent()).tools.map((t) => t.id);
-
-        expect(withStore[withStore.indexOf("grep") + 1]).toBe("read_tool_output");
-        expect(withoutStore).not.toContain("read_tool_output");
-        expect(withStore.filter((id) => id !== "read_tool_output")).toEqual(withoutStore);
-    });
-
     test("an injected web-search engine adds web_search before web_fetch; no engine leaves web_fetch alone", async () => {
-        const withEngine = ((await buildAgent(undefined, undefined, unusedWebSearchEngine)).scriptTools ?? []).map((t) => t.id);
+        const withEngine = ((await buildAgent(undefined, unusedWebSearchEngine)).scriptTools ?? []).map((t) => t.id);
         const withoutEngine = ((await buildAgent()).scriptTools ?? []).map((t) => t.id);
 
         // The description of an unattached tool never enters a model context, so
@@ -349,7 +330,7 @@ describe("createConversationAgent", () => {
     test("a connector that the host disables leaves the script tools of the turn", async () => {
         const catalog = createInMemoryCatalog({ connectors: [{ id: "chembl", enabled: false }] });
 
-        const ids = ((await buildAgent(undefined, undefined, undefined, catalog)).scriptTools ?? []).map((t) => t.id);
+        const ids = ((await buildAgent(undefined, undefined, catalog)).scriptTools ?? []).map((t) => t.id);
 
         expect(ids).not.toContain("chembl");
         expect(ids).toContain("pubchem");
@@ -360,15 +341,20 @@ describe("createConversationAgent", () => {
             agents: [{ kind: "builtin", id: "inflexa", enabled: true, add: { connectors: ["github"] }, remove: { connectors: ["pubmed"] } }],
         });
 
-        const ids = ((await buildAgent(undefined, undefined, undefined, catalog)).scriptTools ?? []).map((t) => t.id);
+        const ids = ((await buildAgent(undefined, undefined, catalog)).scriptTools ?? []).map((t) => t.id);
 
         expect(ids).toContain("search_github_repos");
         expect(ids).not.toContain("pubmed");
     });
 
+    test("draw_chart and show_user show no block for their call", async () => {
+        const { tools } = await buildAgent();
+        for (const id of ["draw_chart", "show_user"]) expect("view" in presentFind(tools, (tool) => tool.id === id)).toBe(false);
+    });
+
     test("start_agent takes the analogy role only when the analogy agent is enabled", async () => {
-        const startOf = async (catalog?: Parameters<typeof buildAgent>[3]) => {
-            const tool = (await buildAgent(undefined, undefined, undefined, catalog)).tools.find((candidate) => candidate.id === "start_agent");
+        const startOf = async (catalog?: Parameters<typeof buildAgent>[2]) => {
+            const tool = (await buildAgent(undefined, undefined, catalog)).tools.find((candidate) => candidate.id === "start_agent");
             if (tool === undefined) throw new Error("the agent has no start_agent");
             return tool;
         };
@@ -384,7 +370,7 @@ describe("createConversationAgent", () => {
     test("the ad hoc agent of execute_analysis is one of the enabled executors", async () => {
         const adhoc = { mode: "adhoc", title: "Compound scores", request: "Score the compounds.", agent: "drug-analyst" };
         const schemaOf = async (catalog?: AgentCatalog) =>
-            presentFind((await buildAgent(undefined, undefined, undefined, catalog)).tools, (t) => t.id === "execute_analysis").inputSchema;
+            presentFind((await buildAgent(undefined, undefined, catalog)).tools, (t) => t.id === "execute_analysis").inputSchema;
 
         expect((await schemaOf()).safeParse(adhoc).success).toBe(true);
         expect((await schemaOf()).safeParse({ ...adhoc, agent: "data-profiler" }).success).toBe(false);

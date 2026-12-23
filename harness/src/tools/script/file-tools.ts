@@ -601,7 +601,7 @@ const renderChartInput = z.object({
     name: z.string().min(1).describe("File name of the SVG, for example 'volcano.svg'."),
     spec: z
         .record(z.string(), z.unknown())
-        .describe("ECharts option, the same as `show_user` takes, with the rows inline in `dataset.source` or `series[].data`."),
+        .describe("ECharts option, the same as `draw_chart` takes, with the rows inline in `dataset.source` or `series[].data`."),
     width: z.enum(["single", "double"]).optional().describe("Journal column: single (89 mm) or double (183 mm). Default double."),
 });
 
@@ -622,7 +622,7 @@ export function createRenderChartTool(deps: ScriptFileToolsDeps): Tool<z.infer<t
         id: "render_chart",
         description:
             "Render an ECharts option to an SVG file at a journal column width, in the derived directory of this conversation, for a document. " +
-            "To show a chart in the chat, use `show_user`.",
+            "To show a chart in the chat, use `draw_chart`.",
         inputSchema: renderChartInput,
         outputSchema: WrittenOutputSchema,
         view: "none",

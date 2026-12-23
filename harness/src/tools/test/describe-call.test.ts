@@ -13,7 +13,9 @@ import { normalizeDetail } from "../../loop/tool-detail.js";
 import { createExecuteAnalysisTool } from "../execute-analysis.js";
 import { createPubMedTool } from "../bio/pubmed.js";
 import { searchGeneTool } from "../bio/search-gene.js";
-import { showUserTool } from "../display/show-user.js";
+import { createDrawChartTool } from "../display/draw-chart.js";
+import { createShowUserTool } from "../display/show-user.js";
+import { EMPTY_TOOL_OUTPUT_STORE } from "../__fixtures__/tool-outputs.js";
 import { createRecallMemoryTool, createRememberTool } from "../memory/index.js";
 import { createPlannerRole } from "../research/generate-plan.js";
 import { createAgentTools } from "../agents.js";
@@ -321,8 +323,16 @@ describe("describeCall — conversation roster", () => {
     });
 
     it("show_user names the kind, plus the title when the call carries one", () => {
-        expect(describeCall(showUserTool, { kind: "markdown", body: "## Results" })).toBe("markdown");
-        expect(describeCall(showUserTool, { kind: "echart", title: "PCA by batch", spec: {} })).toBe("echart: PCA by batch");
+        const tool = createShowUserTool({ toolOutputStore: EMPTY_TOOL_OUTPUT_STORE });
+        expect(describeCall(tool, { kind: "markdown", body: "## Results" })).toBe("markdown");
+        expect(describeCall(tool, { kind: "markdown", title: "Results", body: "b" })).toBe("markdown: Results");
+        expect(describeCall(tool, { kind: "echart", title: "Results", chartId: "chart_1" })).toBe("echart");
+    });
+
+    it("draw_chart names the title, or says that it is a chart", () => {
+        const tool = createDrawChartTool({ workspaceFs: makeFakeWorkspaceFs(), toolOutputStore: EMPTY_TOOL_OUTPUT_STORE });
+        expect(describeCall(tool, { title: "PCA by batch", spec: {} })).toBe("PCA by batch");
+        expect(describeCall(tool, { spec: {} })).toBe("chart");
     });
 });
 

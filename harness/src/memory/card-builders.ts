@@ -9,17 +9,16 @@
  * same: it is what a re-emission of the same card reconciles on.
  *
  * The builders return the FLAT wire `data` payload (no `type` wrapper, no
- * `source`): the tool emits `{ type, source, data }` (the emit pipeline
- * flattens `data` onto the wire), while the read path spreads the payload
- * under the part `type` directly.
+ * `source`): the tool emits `{ type, source, data }`, and the emit pipeline
+ * flattens `data` onto the wire.
  */
 
 import { createHash } from "node:crypto";
 
-import { okAsync, type ResultAsync } from "neverthrow";
+import type { ResultAsync } from "neverthrow";
 import type { Querier } from "../state/db.js";
 
-import { tryQuery, type DbError } from "../lib/db-result.js";
+import type { DbError } from "../lib/db-result.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import type { PlanClaimView, PlanPart } from "../contracts/chat-parts.js";
 import { PlanPartSchema } from "../contracts/schemas/chat-parts.js";
@@ -57,10 +56,13 @@ export type RunCardData = {
     stepCount: number;
 };
 
-/** Deterministic presentation id — must match `show_user`'s. */
+/**
+ * The id of a presentation. The order of the top-level members does not count. The order of the nested members does,
+ * because the members of a row object of a chart give its columns in their order.
+ */
 function presentationId(input: Record<string, unknown>): string {
     const hash = createHash("sha256")
-        .update(JSON.stringify(input, Object.keys(input).sort()))
+        .update(JSON.stringify(Object.fromEntries(Object.entries(input).sort(([a], [b]) => (a < b ? -1 : 1)))))
         .digest("hex")
         .slice(0, 16);
     return `pres-${hash}`;
@@ -135,62 +137,32 @@ export function buildPlanCardData(pool: PlanRowQuerier, planId: string, analysis
     return loadPlanRecord(pool, planId, { analysisId }).map((record) => (record ? planCardOf(record, title) : null));
 }
 
-/** Build the `data-run-card` payload for a started analysis run. Loads the
- *  plan (for `title` + `stepCount`) the same way `buildPlanCardData` does. The
- *  live emit path passes the freshly-minted `runId`; the reconstruct-on-read
- *  path omits it and the most recent run for `(analysisId, planId)` is looked
- *  up from `cortex_runs`. Null when the plan or run cannot be resolved — the
- *  caller falls back to a chip. */
-export function buildRunCardData(pool: Querier, opts: { planId: string; analysisId: string; runId?: string }): ResultAsync<RunCardData | null, DbError> {
-    const { planId, analysisId } = opts;
-    return loadPlan(pool, planId, { analysisId }).andThen((plan) => {
-        if (!plan) return okAsync(null);
+/** Build the `data-run-card` payload of a started run, with the title and the step count of its plan. `null` when the
+ *  plan is absent or does not parse. */
+export function buildRunCardData(
+    pool: Querier,
+    { planId, analysisId, runId }: { planId: string; analysisId: string; runId: string },
+): ResultAsync<RunCardData | null, DbError> {
+    return loadPlan(pool, planId, { analysisId }).map((plan) => {
         const parsed = AnalysisPlanSchema.safeParse(plan);
-        if (!parsed.success) return okAsync(null);
-
-        const finalize = (runId: string | undefined): RunCardData | null => {
-            if (!runId) return null;
-            const omicsType = parsed.data.omicsType;
-            const title = parsed.data.title?.trim() || (omicsType ? `${omicsType} analysis` : "Analysis run");
-            const id = `pres-${createHash("sha256").update(runId).digest("hex").slice(0, 16)}`;
-            return {
-                id,
-                runId,
-                planId,
-                title,
-                stepCount: parsed.data.steps.length,
-            };
+        if (!parsed.success) return null;
+        const { title, omicsType, steps } = parsed.data;
+        return {
+            id: `pres-${createHash("sha256").update(runId).digest("hex").slice(0, 16)}`,
+            runId,
+            planId,
+            title: title?.trim() || (omicsType ? `${omicsType} analysis` : "Analysis run"),
+            stepCount: steps.length,
         };
-
-        if (opts.runId) return okAsync(finalize(opts.runId));
-
-        return tryQuery("cardBuilders.buildRunCardData.latestRun", async () => {
-            const result = await pool.query<{ run_id: string }>({
-                text: `SELECT run_id FROM cortex_runs
-               WHERE analysis_id = $1 AND plan_id = $2
-               ORDER BY started_at DESC LIMIT 1`,
-                values: [analysisId, planId],
-            });
-            return result.rows[0]?.run_id;
-        }).map(finalize);
     });
 }
 
-/** Build the `data-presentation` payload from the `show_user` tool input.
- *  Self-contained — the card lives entirely in the input.
+/** Build the `data-presentation` payload of one presentation: the input of `show_user`, or a chart that `draw_chart` drew.
  *
- *  An `echart` spec passes through `normalizeEchartSpec` HERE rather than in the tool body, because
- *  this builder is the single construction site of a `PresentationContent`: normalizing in
- *  `show_user.execute` alone would leave the reconstruct-on-read path (which sees only the persisted
- *  raw `tool_use` input) rendering the un-normalized chart, breaking the byte-identical live/replay
- *  card this module exists to guarantee. The `id` stays keyed to the raw input, which both paths
- *  hold identically, so normalization cannot move a card's identity.
+ *  The `id` covers the content as the agent wrote it, thus a change of a layout rule moves no id.
  *
- *  A `structure` is normalized here for the same reason: the URL the model named is parsed by the one
- *  grammar (`parseStructureUrl`) and the content is built from the parse alone — never by spreading the
- *  flat tool input, so a stray field cannot ride along. A URL the grammar refuses yields `null` on BOTH
- *  paths; the transcript persists the raw `tool_use` input, and this is what keeps a refused URL from
- *  being resurrected into a card on reload. */
+ *  The content of a `structure` comes from the parse of its URL alone, never from a spread of the flat tool input, so a
+ *  stray field cannot ride along. A URL that the grammar refuses gives `null`. */
 export function buildPresentationCardData(input: Record<string, unknown>): PresentationCardData | null {
     const { kind, title, ...rest } = input;
     if (typeof kind !== "string") return null;
@@ -202,10 +174,9 @@ export function buildPresentationCardData(input: Record<string, unknown>): Prese
         content = { kind, format: source.format, url: source.url, provider: source.provider, accession: source.accession, version: source.version };
     } else if (kind === "echart") {
         const spec = parseUnknownRecord(rest.spec);
-        content = spec !== undefined ? { kind, ...rest, spec: normalizeEchartSpec(spec, { title: cardTitle }) } : { kind, ...rest };
+        if (spec === undefined) return null;
+        content = { kind, ...rest, spec: normalizeEchartSpec(spec, { title: cardTitle }) };
     } else {
-        // Every other kind (and an echart the model called without a `spec`) is carried through
-        // untouched — there is no layout to normalize, and no spec to invent.
         content = { kind, ...rest };
     }
     return {
@@ -251,13 +222,8 @@ export function fileGroupHash(paths: string[], title: string | undefined): strin
 }
 
 /**
- * Build the `data-file-reference` payload from the `show_file` tool input. Shared by the live emit
- * and the reconstruct-on-read path so both cards are byte-identical (same group-hash id, per-entry
- * `runId` derivation, captions). `null` when no valid group can be built — no files, too many, or ANY
- * path failing the shared shape rules (leading slash / `..` traversal). The live tool maps `null` to
- * its `invalid_path` variant and emits nothing; the read path falls back to a generic tool chip.
- * Validating here is load-bearing: the transcript persists the raw tool_use, so without it a traversal
- * path the live tool rejected would be resurrected into a card on reload.
+ * Build the `data-file-reference` payload of the files that a script derived. `null` for no file, for too many files,
+ * and for a path that is not analysis-rooted.
  */
 export function buildFileReferenceCardData(input: Record<string, unknown>): FileReferenceCardData | null {
     const title = typeof input.title === "string" ? input.title : undefined;

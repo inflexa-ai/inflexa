@@ -93,6 +93,21 @@ function measurePageFont(echarts: ChartRuntime): void {
  * disposed in every case, thus no render leaves a timer behind.
  */
 export function renderChartSvg(echarts: ChartRuntime, option: EchartOption, size: ChartExportSize): Result<string, string> {
+    return stillSvg(echarts, () => exportOption(option, size.textPx, size.widthPx, size.heightPx), size);
+}
+
+/**
+ * Render the option of a chat card to SVG text, with the layout that a host gives it. A host draws the option as it is,
+ * thus the axis and legend fit of an export would hide a label that a person sees cut.
+ *
+ * The runtime does not escape each style of the option in its SVG, and it keeps the URL of an image. Thus the SVG of an
+ * untrusted option goes only to a renderer that runs no script and loads no resource, never to a browser.
+ */
+export function renderCardSvg(echarts: ChartRuntime, option: EchartOption, size: ChartExportSize): Result<string, string> {
+    return stillSvg(echarts, () => ({ ...option, tooltip: undefined, toolbox: undefined, animation: false }), size);
+}
+
+function stillSvg(echarts: ChartRuntime, optionOf: () => EchartOption, size: ChartExportSize): Result<string, string> {
     let chart: Echarts.ECharts | undefined;
     // The axis jitter of the chart runtime places a point that finds no free place with `Math.random`. The
     // render below runs to its end in one synchronous call, thus the seeded sequence serves this render alone,
@@ -100,7 +115,7 @@ export function renderChartSvg(echarts: ChartRuntime, option: EchartOption, size
     const random = Math.random;
     Math.random = seededRandom(EXPORT_RANDOM_SEED);
     try {
-        chart = drawnChart(echarts, exportOption(option, size.textPx, size.widthPx, size.heightPx), size);
+        chart = drawnChart(echarts, optionOf(), size);
         return ok(finishedSvg(chart.renderToSVGString(), size));
     } catch (cause) {
         return err(errorMessageOf(cause) ?? textOf(cause));

@@ -148,9 +148,6 @@ describe("planPartOf", () => {
 });
 
 describe("buildPresentationCardData", () => {
-    // The builder is the single construction site of a PresentationContent — the live `show_user`
-    // emit and the reconstruct-on-read path both go through it, so normalizing here is what makes the
-    // ECharts layout an invariant rather than a rule the model has to remember.
     it("normalizes an echart spec: strips the duplicate title, places the legend, injects grid + toolbox", () => {
         const card = buildPresentationCardData({
             kind: "echart",
@@ -188,9 +185,16 @@ describe("buildPresentationCardData", () => {
         expect(card?.content).toEqual({ kind: "markdown", body: "## Hello" });
     });
 
-    it("carries an echart without a spec through untouched (there is no spec to invent)", () => {
-        const card = buildPresentationCardData({ kind: "echart", dataPath: "runs/run-a/step-1/output/de.csv" });
-        expect(card?.content).toEqual({ kind: "echart", dataPath: "runs/run-a/step-1/output/de.csv" });
+    it("gives two charts with one title and different options two ids", () => {
+        const idOf = (type: string) => buildPresentationCardData({ kind: "echart", title: "T", spec: { series: [{ type }] } })?.id;
+        expect(idOf("bar")).toBe(idOf("bar"));
+        expect(idOf("bar")).not.toBe(idOf("line"));
+    });
+
+    it("gives one id for each order of the top-level members", () => {
+        const id = buildPresentationCardData({ kind: "markdown", title: "T", body: "b" })?.id;
+        expect(buildPresentationCardData({ body: "b", title: "T", kind: "markdown" })?.id).toBe(id);
+        expect(buildPresentationCardData({ body: "b", title: "T", kind: "markdown", caption: undefined })?.id).toBe(id);
     });
 });
 
@@ -203,7 +207,7 @@ describe("buildPresentationCardData — structure", () => {
         expect(card?.content).toEqual({ kind: "structure", format: "mmcif", url, provider: "alphafold", accession: "P38398", version: 6 });
     });
 
-    it("refuses a URL the grammar does not admit — no card on the live path or on replay", () => {
+    it("refuses a URL that the grammar does not admit", () => {
         expect(buildPresentationCardData({ kind: "structure", url: "https://example.org/model.pdb" })).toBeNull();
         expect(buildPresentationCardData({ kind: "structure" })).toBeNull();
     });
@@ -213,7 +217,7 @@ describe("buildPresentationCardData — structure", () => {
         expect(Object.keys(card?.content ?? {}).sort()).toEqual(["accession", "format", "kind", "provider", "url", "version"]);
     });
 
-    it("keys the id off the raw input and rebuilds identically from a clone", () => {
+    it("gives equal cards for equal input", () => {
         const input = { kind: "structure", title: "BRCA1", url };
         const a = buildPresentationCardData(input);
         const b = buildPresentationCardData(structuredClone(input));

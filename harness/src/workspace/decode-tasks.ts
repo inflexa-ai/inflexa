@@ -1,7 +1,7 @@
 /**
  * The decodes of untrusted file content that run in a decode worker (`lib/host-workers.ts`): a table, the columns of a
  * Parquet file, the files of a compressed file, the text of a PDF, the start of a gzip file, the header readout of a
- * container, and the PNG of an SVG. The host reads the bytes through the read of the workspace, which confines the path,
+ * container, the PNG of an SVG, and the PNG of a chart card. The host reads the bytes through the read of the workspace, which confines the path,
  * and sends a copy. The decode worker opens a named entry of a compressed file, decodes it, and sends the answer.
  *
  * An expected outcome (a missing entry, a table over the budget, a damaged file) is a variant of the answer. Only a
@@ -16,6 +16,8 @@ import { readPdfText, type PdfText } from "../lib/pdf-text.js";
 import { svgPng, type SvgPng } from "../lib/svg-png.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { parquetColumns, type ParquetColumns } from "../report-model/parquet-footer.js";
+import { loadChartRuntime, renderCardSvg } from "../report-render/chart-export.js";
+import type { ChartExportSize } from "../report-render/design.js";
 import { decodeTable, type TableDecode, type TableDecodeOptions, type TabularFormat } from "../report-model/production-resolver.js";
 import { listArchive, readArchiveEntry, type ArchiveEntry, type ArchiveKind, type EntryRefusal } from "../tools/script/archive.js";
 
@@ -62,10 +64,19 @@ export type SvgPngTask = {
     readonly fonts: readonly string[];
 };
 
+/** The PNG of the option of a chart card, which a model wrote. The draw blocks its process for as long as the option asks. */
+export type CardPngTask = {
+    readonly kind: "card-png";
+    readonly option: Record<string, unknown>;
+    readonly size: ChartExportSize;
+    readonly wasm: string;
+    readonly fonts: readonly string[];
+};
+
 /** The columns and the count of the rows of a Parquet file, from the bytes of its footer. */
 export type ParquetColumnsTask = { readonly kind: "parquet-columns"; readonly bytes: ArrayBuffer };
 
-export type HostTask = TableTask | ParquetColumnsTask | ArchiveListTask | PdfTextTask | GzipStartsTask | ContainerReadoutTask | SvgPngTask;
+export type HostTask = TableTask | ParquetColumnsTask | ArchiveListTask | PdfTextTask | GzipStartsTask | ContainerReadoutTask | SvgPngTask | CardPngTask;
 
 /** A named entry that did not open. */
 export type EntryAnswer = { readonly kind: "entry"; readonly refusal: EntryRefusal };
@@ -94,7 +105,7 @@ export type HostTaskAnswer<T extends HostTask> = T extends TableTask
             ? GzipStartsAnswer
             : T extends ContainerReadoutTask
               ? ContainerReadoutAnswer
-              : T extends SvgPngTask
+              : T extends SvgPngTask | CardPngTask
                 ? SvgPng
                 : never;
 
@@ -160,6 +171,11 @@ export async function runDecodeTask(task: HostTask): Promise<HostTaskAnswer<Host
             return { kind: "readout", readout: readContainer(task.format, task.path, task.bytes) };
         case "svg-png":
             return svgPng({ svg: new Uint8Array(task.bytes), widthPx: task.widthPx, wasm: task.wasm, fonts: task.fonts });
+        case "card-png": {
+            const svg = renderCardSvg(await loadChartRuntime(), task.option, task.size);
+            if (svg.isErr()) return { kind: "unreadable", detail: `the chart runtime refused the option: ${svg.error}` };
+            return svgPng({ svg: new TextEncoder().encode(svg.value), widthPx: task.size.widthPx, wasm: task.wasm, fonts: task.fonts });
+        }
         default: {
             const unhandled: never = task;
             throw new Error(`unhandled decode task: ${JSON.stringify(unhandled)}`);

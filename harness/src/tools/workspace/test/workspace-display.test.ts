@@ -1,16 +1,18 @@
 import { describe, expect, it } from "bun:test";
 
 import type { PlanRowQuerier } from "../../../state/plans.js";
+import { EMPTY_TOOL_OUTPUT_STORE } from "../../__fixtures__/tool-outputs.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createShowFileTool } from "../show-file.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { createShowPlanTool } from "../show-plan.js";
 import { createReadPlanTool } from "../read-plan.js";
-import { showUserTool } from "../../display/show-user.js";
-import { awaitOk } from "../../../lib/test/result-assert.js";
+import { createShowUserTool } from "../../display/show-user.js";
 import { makeFakeWorkspaceFs } from "../../../agents/sandbox/__fixtures__/deps.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
+
+const showUserTool = createShowUserTool({ toolOutputStore: EMPTY_TOOL_OUTPUT_STORE });
 
 const showFileTool = createShowFileTool(makeFakeWorkspaceFs());
 
@@ -33,7 +35,7 @@ function recordOf(value: unknown): Record<string, unknown> {
 
 /** Narrows a `show_user` result to the shown variant, failing the test otherwise. */
 function shownId(result: { shown: false; reason: string } | { id: string }): string {
-    if (!("id" in result)) throw new Error(`show_user returned invalid_path: ${result.reason}`);
+    if (!("id" in result)) throw new Error(`show_user showed nothing: ${result.reason}`);
     return result.id;
 }
 
@@ -57,61 +59,6 @@ describe("showUser", () => {
         const r1 = (await showUserTool.execute({ kind: "code", code: "x <- 1" }, a.ctx))._unsafeUnwrap();
         const r2 = (await showUserTool.execute({ kind: "code", code: "x <- 1" }, b.ctx))._unsafeUnwrap();
         expect(shownId(r1)).toBe(shownId(r2));
-    });
-
-    it("carries dataPath into the deterministic id — identical input matches, differing dataPath differs", async () => {
-        const base = {
-            kind: "echart" as const,
-            title: "DE genes",
-            spec: { series: [{ type: "scatter" }] },
-            dataPath: "runs/run-abc/step-2/output/de-summary.csv",
-        };
-        const a = makeToolContext();
-        const b = makeToolContext();
-        const c = makeToolContext();
-        const r1 = (await showUserTool.execute(base, a.ctx))._unsafeUnwrap();
-        const r2 = (await showUserTool.execute(base, b.ctx))._unsafeUnwrap();
-        const r3 = (await showUserTool.execute({ ...base, dataPath: "runs/run-abc/step-2/output/other.csv" }, c.ctx))._unsafeUnwrap();
-
-        expect(shownId(r1)).toBe(shownId(r2));
-        expect(shownId(r1)).not.toBe(shownId(r3));
-        // The emitted card content carries the dataPath reference.
-        const event = emittedEvent(a.emitted);
-        expect(recordOf(recordOf(event.data.content)).dataPath).toBe(base.dataPath);
-    });
-
-    it("returns the invalid_path variant for a traversal dataPath and does not emit", async () => {
-        const { ctx, emitted } = makeToolContext();
-        const result = (await showUserTool.execute({ kind: "echart", spec: {}, dataPath: "../outside.csv" }, ctx))._unsafeUnwrap();
-
-        expect("id" in result).toBe(false);
-        if (!("id" in result)) expect(result.reason).toBe("invalid_path");
-        expect(emitted).toHaveLength(0);
-    });
-
-    it("emits an echart whose spec is layout-normalized (the renderer owns the layout, not the model)", async () => {
-        const { ctx, emitted } = makeToolContext();
-        await awaitOk(
-            showUserTool.execute(
-                {
-                    kind: "echart",
-                    title: "Top Variable Genes",
-                    spec: {
-                        title: { text: "Top Variable Genes" },
-                        xAxis: { type: "category", data: Array.from({ length: 24 }, (_, i) => `gene-${i}`) },
-                        yAxis: { type: "value" },
-                        series: [{ type: "bar", name: "vst" }],
-                    },
-                },
-                ctx,
-            ),
-        );
-
-        const spec = recordOf(recordOf(emittedEvent(emitted).data.content).spec);
-        expect("title" in spec).toBe(false);
-        expect(recordOf(spec.xAxis).axisLabel).toEqual({ interval: 0, rotate: 90 });
-        expect(recordOf(spec.grid).bottom).toBe("25%");
-        expect(spec.toolbox).toEqual({ right: 0, top: 0, feature: { saveAsImage: { type: "png", name: "top-variable-genes" } } });
     });
 });
 
