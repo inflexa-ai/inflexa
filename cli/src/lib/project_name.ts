@@ -48,6 +48,50 @@ export function projectNameFromFolder(folderName: string): string {
     return trimmed === "" ? EMPTY_PROJECT_NAME : trimmed;
 }
 
+/** The characters that a file name cannot hold on Windows. macOS and Linux refuse only `/`. */
+const NOT_IN_FOLDER_NAME = '/\\:*?"<>|';
+
+/** The device names of Windows. A file name with one of them before its first dot names the device. */
+const DEVICE_NAMES: ReadonlySet<string> = new Set([
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    "conin$",
+    "conout$",
+    "clock$",
+    ...["com", "lpt"].flatMap((device) => Array.from("123456789¹²³", (port) => device + port)),
+]);
+
+/** The most UTF-8 bytes of a folder name from a project name. A number after it stays in the 255 bytes of a file name. */
+const FOLDER_NAME_MAX_BYTES = 200;
+
+/**
+ * The name of a folder for a project, by one rule on each system: no control or bidi character, no byte order mark, `-` for each character
+ * that Windows refuses, no dot at the start (a hidden folder), and no dot or space at the end (Windows drops them).
+ * {@link EMPTY_PROJECT_NAME} when nothing is left, and before a device name of Windows.
+ */
+export function folderNameOfProject(projectName: string): string {
+    let kept = "";
+    let bytes = 0;
+    for (const char of projectName) {
+        const code = char.codePointAt(0) ?? 0;
+        // The source rules refuse a path with a byte order mark, and the folder of a project is a source of files.
+        if (isRemovedCodePoint(code) || code === 0xfeff) continue;
+        const next = NOT_IN_FOLDER_NAME.includes(char) ? "-" : char;
+        if (kept === "" && (next === "." || next.trim() === "")) continue;
+        bytes += Buffer.byteLength(next);
+        if (bytes > FOLDER_NAME_MAX_BYTES) break;
+        kept += next;
+    }
+    let end = kept.length;
+    while (end > 0 && (kept[end - 1] === "." || kept[end - 1]?.trim() === "")) end -= 1;
+    const name = kept.slice(0, end);
+    if (name === "") return EMPTY_PROJECT_NAME;
+    const stem = name.split(".", 1)[0]?.trim().toLowerCase() ?? "";
+    return DEVICE_NAMES.has(stem) ? folderNameOfProject(`${EMPTY_PROJECT_NAME} ${name}`) : name;
+}
+
 /**
  * A path or a name for a person: each code point that the name rule removes (a control character, a line or
  * paragraph separator, or a bidi format character) written as `\u{hex}`, and each other character as it is, with no

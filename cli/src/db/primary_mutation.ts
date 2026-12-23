@@ -104,24 +104,38 @@ export function deleteAnchor(id: string): Result<number, DbError> {
 
 /** How {@link insertAnalysis} picks the project of a new analysis. */
 export type AnalysisProjectChoice =
-    /** The project that the person named, by its id. */
-    | { type: "named"; projectId: ProjectId }
+    /**
+     * The project that the person named, by its id. With `becomesHome`, the folder of the analysis becomes the home
+     * folder of the project, and the insert needs a project with no home folder and no analysis.
+     */
+    | { type: "named"; projectId: ProjectId; becomesHome: boolean }
     /**
      * The project of the folder of the analysis. When the folder has no project, a new project with that folder as
      * its home, the id that the caller minted, and a name from the base name of the folder by the name rule.
      */
     | { type: "folder"; newProjectId: ProjectId };
 
-/** What {@link insertAnalysis} wrote: the analysis, its project, whether that project is new, and the items that it added. */
-export type InsertAnalysisOutcome = {
-    type: "inserted";
-    analysis: Analysis;
-    project: Project;
-    projectCreated: boolean;
-    /** The id of the Local files source of the project after the add, or `null` when no path was added and the project has no source made by this call. */
-    sourceId: string | null;
-    items: AddedItem[];
-};
+/**
+ * The refusal of a `becomesHome` choice: the named project has a home folder or an analysis, thus the folder of this
+ * analysis does not become its home, and nothing is written.
+ */
+type ProjectHasFolder = { type: "project_has_folder" };
+
+/**
+ * What {@link insertAnalysis} did. `inserted` gives the analysis, its project, whether that project is new, and the
+ * items that it added.
+ */
+export type InsertAnalysisOutcome =
+    | {
+          type: "inserted";
+          analysis: Analysis;
+          project: Project;
+          projectCreated: boolean;
+          /** The id of the Local files source of the project after the add, or `null` when no path was added and the project has no source made by this call. */
+          sourceId: string | null;
+          items: AddedItem[];
+      }
+    | ProjectHasFolder;
 
 /** The name that the server gives an analysis with no name. A taken name gets a number from 2 up after a space. */
 export const NEUTRAL_ANALYSIS_NAME = "Untitled analysis";
@@ -148,6 +162,9 @@ function freeAnalysisName(conn: Database, projectId: string): Str256 {
  *
  * - A named project is read in the transaction, and its write lock makes the read a guard: no other connection
  *   deletes the project before the commit. A project row that is gone gives `null` on the ok channel.
+ * - A `becomesHome` choice sets the home folder only of a project with no home folder and no analysis, and else gives
+ *   `project_has_folder` on the ok channel, with nothing written. A folder that is the home of another project is a
+ *   `constraint_violation` of kind `unique` (`uq_projects_anchor`), and it rolls back the whole call.
  * - A folder choice joins the project of the anchor, else it inserts a new folder project.
  * - A `null` name gives the first free neutral name of the project, and marks the analysis to take the name of its
  *   goal ({@link nameAnalysisFromGoal}). The outcome carries the name that the row holds.
@@ -165,7 +182,7 @@ export function insertAnalysis(
     return withTransaction("insertAnalysis", () =>
         tryMutation("insertAnalysis", (conn): InsertAnalysisOutcome | null => {
             const target = resolveAnalysisProject(conn, analysis, project);
-            if (target === null) return null;
+            if (target === null || "type" in target) return target;
 
             if (target.created) insertProjectRow(conn, target.project);
             const added = addItemsIn(conn, target.project.id, items, analysis.createdAt);
@@ -200,16 +217,29 @@ export function insertAnalysis(
 type FolderHomeRow = { cached_path: string } & (ProjectRow | { [K in keyof ProjectRow]: null });
 
 /**
- * The project of a new analysis, read in the transaction of the insert: the named project, else the project of
- * the folder, else a new folder project that the caller inserts after the cap check. `null` when the named project
- * row is gone.
+ * The project of a new analysis, in the transaction of the insert: the named project, with its new home folder when
+ * the choice asks for one, else the project of the folder, else a new folder project that the caller inserts. `null`
+ * when the named project row is gone. `project_has_folder` when the choice asks for a home folder and the project has
+ * a home folder or an analysis.
  */
 function resolveAnalysisProject(
     conn: Database,
     analysis: Pick<Analysis, "createdAt" | "anchorId">,
     choice: AnalysisProjectChoice,
-): { project: Project; created: boolean } | null {
+): { project: Project; created: boolean } | ProjectHasFolder | null {
     if (choice.type === "named") {
+        if (choice.becomesHome) {
+            const homed = conn
+                .query<ProjectRow, [number, string, string]>(
+                    `UPDATE projects SET updated_at = MAX(updated_at, ?), anchor_id = ?
+                     WHERE id = ? AND anchor_id IS NULL AND NOT EXISTS (SELECT 1 FROM analyses WHERE project_id = projects.id)
+                     RETURNING ${PROJECT_COLS}`,
+                )
+                .get(analysis.createdAt, analysis.anchorId, choice.projectId);
+            if (homed !== null) return { project: projectFromRow(homed), created: false };
+            // No row from the write means that a condition of it failed or that the project is gone, and the read tells the two apart.
+            return conn.query("SELECT 1 FROM projects WHERE id = ?").get(choice.projectId) === null ? null : { type: "project_has_folder" };
+        }
         const row = conn.query<ProjectRow, [string]>(`SELECT ${PROJECT_COLS} FROM projects WHERE id = ?`).get(choice.projectId);
         return row ? { project: projectFromRow(row), created: false } : null;
     }

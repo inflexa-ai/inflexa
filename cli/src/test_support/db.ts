@@ -45,7 +45,7 @@ export function freshDb(): Database {
 export function insertTestAnalysis(analysis: Analysis): Analysis {
     const { projectId, ...rest } = analysis;
     const named = findProjectByRef(projectId)._unsafeUnwrap()?.id === projectId;
-    const outcome = insertAnalysis(rest, named ? { type: "named", projectId } : { type: "folder", newProjectId: projectId })._unsafeUnwrap();
+    const outcome = insertAnalysis(rest, named ? { type: "named", projectId, becomesHome: false } : { type: "folder", newProjectId: projectId })._unsafeUnwrap();
     if (outcome?.type !== "inserted") throw new Error(`the test analysis ${analysis.id} was not inserted: ${JSON.stringify(outcome)}`);
     return outcome.analysis;
 }

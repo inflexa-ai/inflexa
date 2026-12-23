@@ -113,8 +113,8 @@ export type CreateAnalysisRequest = {
     name?: string;
     /**
      * The absolute path of the folder that becomes the anchor of the analysis. It must be writable. Absent: the home
-     * folder of the project, else the folder of its newest analysis. With neither, the server gives 400
-     * `validation_error` on `folder`.
+     * folder of the project, else the folder of its newest analysis, else a new folder of the project in `~/Inflexa`,
+     * whose path is in `anchor.path` of the answer.
      */
     folder?: string;
     /** A project by id or by name. Absent: the project of the folder, else a new project of the folder. */

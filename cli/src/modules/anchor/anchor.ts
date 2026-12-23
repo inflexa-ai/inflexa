@@ -6,10 +6,10 @@ import type { Anchor, AnchorMarker } from "../../types/anchor.ts";
 import type { DbError } from "../../db/errors.ts";
 import { getAnchor, listAnchors } from "../../db/primary_query.ts";
 import { insertAnchor, touchAnchor, updateAnchorCachedPath } from "../../db/primary_mutation.ts";
-import { isDirWritable } from "../../lib/fs.ts";
-import { canonicalPathAsync } from "../../lib/paths.ts";
+import { isDirWritable, mkdirNewAsync } from "../../lib/fs.ts";
+import { canonicalPathAsync, markerPath } from "../../lib/paths.ts";
 import { withinDeadline } from "../../lib/timer.ts";
-import { findMarkerUpwards, readMarker, replaceMarker, writeMarker, type MarkerError } from "./marker.ts";
+import { findMarkerUpwards, readMarker, replaceMarker, writeMarker, writeNewMarker, type MarkerError } from "./marker.ts";
 
 /** Bridge a marker-layer failure into the db-layer error type so callers that return `Result<T, DbError>` can propagate it without widening their error union. */
 function markerToDbError(op: string, e: MarkerError, kind: "query_failed" | "mutation_failed" = "query_failed"): DbError {
@@ -113,6 +113,23 @@ async function mintAnchor(abs: string, write: (anchorId: string) => ResultAsync<
         if (writeResult.isErr()) return err(markerToDbError("getOrCreateAnchorForCwd:writeMarker", writeResult.error, "mutation_failed"));
     }
     return insertAnchor(await makeAnchor(anchorId, abs, writable));
+}
+
+/** Why {@link anchorNewFolder} gave no anchor: the folder cannot hold a marker, or something is in its `.inflexa` already. */
+export type NewFolderError = DbError | { type: "folder_unusable"; cause: unknown };
+
+/**
+ * Give `anchorId` to a folder that the caller just made. It never takes the identity of a marker that it finds, thus an
+ * undo that names `anchorId` touches the anchor of this call only. A failure can leave the marker without its row.
+ */
+export async function anchorNewFolder(dir: string, anchorId: string): Promise<Result<Anchor, NewFolderError>> {
+    const unusable = (cause: unknown): Result<Anchor, NewFolderError> => err({ type: "folder_unusable", cause });
+    const made = await mkdirNewAsync(dirname(markerPath(dir)), "make the marker folder of a new folder");
+    if (made.isErr()) return unusable(made.error);
+    if (!made.value) return unusable("the new folder has a .inflexa already");
+    const written = await writeNewMarker(dir, anchorId);
+    if (written.isErr()) return unusable(written.error);
+    return insertAnchor(await makeAnchor(anchorId, dir, true));
 }
 
 /**
