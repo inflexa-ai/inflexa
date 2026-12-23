@@ -101,7 +101,7 @@ The view of an analysis SHALL hold each index root of the project, and every oth
 
 ### Requirement: The project files are readable at /project
 
-The harness SHALL make the staged files of each source of the view readable at `/project/{indexRootId}/{path in source}` in each frame: in each sandbox as one read-only mount for each source, and on the host through the read tools. `/project/...` SHALL be a canonical, frame-independent path, the same as `/{resourceId}/...`. A sandbox SHALL mount a source only when its directory of staged files exists. The read tools SHALL give an index root of the view with no file as an empty folder.
+The harness SHALL make the staged files of each source of the view readable at `/project/{indexRootId}/{path in source}` in each frame: in each sandbox as one read-only mount for each source, and on the host through the read tools. `/project/...` SHALL be a canonical, frame-independent path, the same as `/{resourceId}/...`. A sandbox SHALL mount a source only when its directory of staged files exists. When a volume of the host gives the read-only trees of a sandbox (see the sandbox-read-volume spec), the host SHALL give the mounts of the sources and of the siblings, and the harness SHALL add none. The read tools SHALL give an index root of the view with no file as an empty folder.
 
 #### Scenario: An index root that is not staged yet is absent
 

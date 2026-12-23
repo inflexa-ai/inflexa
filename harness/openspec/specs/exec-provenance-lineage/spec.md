@@ -185,7 +185,9 @@ SHALL fall outside the prefixes and SHALL NOT appear in the frame.
 When the sandbox mounts the project read view, `PROVENANCE_WATCH_DIRS` SHALL also
 name `/project` and each mounted sibling root `/{siblingId}`, thus a read under
 them appears in the frame. A write can occur only under the own resource mount,
-because each other watched root is read-only.
+because each other watched root is read-only. When a volume of the host gives the
+read-only trees (see the sandbox-read-volume spec), `PROVENANCE_WATCH_DIRS` SHALL
+name the top-level directory of each of its mounts.
 
 #### Scenario: Input read under the resource mount is captured
 
@@ -210,6 +212,12 @@ because each other watched root is read-only.
 - **GIVEN** a sandbox of analysis `A` with the sibling `B` mounted
 - **WHEN** a script reads `/B/runs/r1/de/work/output/de.csv`
 - **THEN** the exec frame's `reads` includes that path
+
+#### Scenario: A read from the volume of the host is captured
+
+- **GIVEN** a sandbox whose read volume mounts `/project/ir1` and `/an-2`
+- **WHEN** the harness makes the machine
+- **THEN** `PROVENANCE_WATCH_DIRS` names the own tree, `/project`, and `/an-2`
 
 ### Requirement: File-tool writes produce file-tool provenance records
 
