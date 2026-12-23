@@ -40,6 +40,7 @@ import { setupRoutes } from "./routes/setup.ts";
 import { setupConnectionRoutes } from "./routes/setup_connection.ts";
 import { updateRoutes } from "./routes/updates.ts";
 import { farmLinkRoutes, storeRoutes } from "./routes/store.ts";
+import { structureRoutes } from "./routes/structures.ts";
 import { usageRoutes } from "./routes/usage.ts";
 
 /** What the HTTP app of the server is built from. */
@@ -114,6 +115,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1/projects/:projectId/sources", sourceRoutes(deps.boot, DEFAULT_SOURCE_ROUTE_OPTS));
     app.route("/api/v1", machineRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1", storeRoutes());
+    app.route("/api/v1/structures", structureRoutes());
     // The MCP connections live in the runtime, thus a server that is still booting reports no start failure.
     const mcpFailures = (): ReadonlyMap<string, McpServerFailure> => deps.boot.runtime()?.mcpServerFailures() ?? new Map();
     app.route("/api/v1", customizationRoutes(createCustomizationService(defaultCustomizationOpts(mcpFailures))));

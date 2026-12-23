@@ -22,7 +22,12 @@ export function formatIecBytes(bytes: number): string {
 export type StreamPrefix =
     { readonly text: string; readonly end: "whole" | "bound" } | { readonly text: string; readonly end: "fault"; readonly cause: unknown };
 
-/** Options of {@link readPrefix}. */
+/** A {@link StreamPrefix} with the bytes as they came. */
+export type BytePrefix =
+    | { readonly bytes: Uint8Array<ArrayBuffer>; readonly end: "whole" | "bound" }
+    | { readonly bytes: Uint8Array<ArrayBuffer>; readonly end: "fault"; readonly cause: unknown };
+
+/** Options of {@link readPrefix} and {@link readBytePrefix}. */
 export type ReadPrefixOpts = {
     /** The bytes at the start of the stream that the text keeps. Absent: the bytes up to `maxBytes`. */
     readonly keepBytes?: number;
@@ -37,14 +42,20 @@ export type ReadPrefixOpts = {
  * after the kept ones and drops them, because a cancel closes a pipe that a running command still writes to.
  */
 export async function readPrefix(stream: ReadableStream<Uint8Array> | null, maxBytes: number, opts: ReadPrefixOpts = {}): Promise<StreamPrefix> {
-    if (stream === null) return { text: "", end: "whole" };
+    const { bytes, ...rest } = await readBytePrefix(stream, maxBytes, opts);
+    return { text: new TextDecoder().decode(bytes), ...rest };
+}
+
+/** {@link readPrefix} for content that the caller passes on as bytes. */
+export async function readBytePrefix(stream: ReadableStream<Uint8Array> | null, maxBytes: number, opts: ReadPrefixOpts = {}): Promise<BytePrefix> {
+    if (stream === null) return { bytes: new Uint8Array(), end: "whole" };
     const keepBytes = Math.min(opts.keepBytes ?? maxBytes, maxBytes);
     const { signal } = opts;
     const reader = stream.getReader();
     const chunks: Uint8Array[] = [];
     let kept = 0;
     let bytes = 0;
-    const text = (): string => new TextDecoder().decode(Buffer.concat(chunks).subarray(0, keepBytes));
+    const prefix = (): Uint8Array<ArrayBuffer> => Buffer.concat(chunks).subarray(0, keepBytes);
     // A cancel that fails changes nothing: the read ends either way. A cancel settles the read that waits.
     const cancel = (reason?: unknown): Promise<void> => reader.cancel(reason).catch(() => undefined);
     const abort = (): void => void cancel(signal?.reason);
@@ -53,9 +64,9 @@ export async function readPrefix(stream: ReadableStream<Uint8Array> | null, maxB
     try {
         for (;;) {
             const read = await ResultAsync.fromPromise(reader.read(), (cause) => cause);
-            if (signal?.aborted) return { text: text(), end: "fault", cause: signal.reason };
-            if (read.isErr()) return { text: text(), end: "fault", cause: read.error };
-            if (read.value.done) return { text: text(), end: "whole" };
+            if (signal?.aborted) return { bytes: prefix(), end: "fault", cause: signal.reason };
+            if (read.isErr()) return { bytes: prefix(), end: "fault", cause: read.error };
+            if (read.value.done) return { bytes: prefix(), end: "whole" };
             bytes += read.value.value.byteLength;
             if (kept < keepBytes) {
                 chunks.push(read.value.value);
@@ -63,7 +74,7 @@ export async function readPrefix(stream: ReadableStream<Uint8Array> | null, maxB
             }
             if (bytes > maxBytes) {
                 await cancel();
-                return { text: text(), end: "bound" };
+                return { bytes: prefix(), end: "bound" };
             }
         }
     } finally {
