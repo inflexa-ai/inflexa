@@ -334,6 +334,7 @@ describe("retryRun", () => {
 
     it("starts a new run linked to the failed run under caller authorization and appends no synthetic chat prose", async () => {
         const d = doubles();
+        await pool.query("UPDATE cortex_runs SET approved_at = now() WHERE run_id = $1", [FAILED_RUN_ID]);
         const auth = makeLocalAuth();
         const res = await retryRun(depsOf(d), {
             attemptId: crypto.randomUUID(),
@@ -360,6 +361,10 @@ describe("retryRun", () => {
         expect(row?.planId).toBe(PLAN_ID);
         expect(row?.threadId).toBe(THREAD_ID);
         expect(row?.userId).toBe(OWNER.user);
+
+        // The approval belongs to the run that it started, not to the retry.
+        const { rows: approvals } = await pool.query("SELECT approved_at FROM cortex_runs WHERE run_id = $1", [value.runId]);
+        expect(approvals).toEqual([{ approved_at: null }]);
 
         // No synthetic chat record is appended to the thread.
         const history = (await createThreadHistory(pool).loadRecent(THREAD_ID))._unsafeUnwrap();

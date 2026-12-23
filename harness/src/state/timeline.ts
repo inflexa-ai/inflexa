@@ -1,13 +1,17 @@
 import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
+import type { PauseCause } from "../contracts/chat-parts.js";
+import { PauseCauseSchema } from "../contracts/schemas/chat-parts.js";
 import { decodeCursor, encodeCursor, isBigintText, type InvalidCursor } from "../lib/cursor.js";
 import { tryQuery, type DbError } from "../lib/db-result.js";
+import { CONVERSATION_SESSIONS_ROOT } from "../lib/session-dirs.js";
 import { MEMORY_FINDING_VERDICTS, type MemoryFindingVerdict } from "../memory/port.js";
 import type { Querier } from "./db.js";
+import { TITLE_SQL } from "./plans.js";
 import { RunStatus, type TerminalRunStatus } from "./schema.js";
 
-export const TIMELINE_KINDS = ["runStarted", "runEnded", "reportDrafted", "findingAdded", "figureSaved"] as const;
+export const TIMELINE_KINDS = ["runStarted", "runEnded", "reportDrafted", "findingAdded", "planApproved", "runPaused", "figureSaved", "fileWritten"] as const;
 
 export type TimelineKind = (typeof TIMELINE_KINDS)[number];
 
@@ -52,6 +56,24 @@ export type TimelineEvent =
           readonly path: string;
           readonly runId: string;
           readonly stepId: string | null;
+      })
+    | (TimelineBase & {
+          readonly kind: "planApproved";
+          readonly runId: string;
+          readonly planId: string | null;
+          readonly title: string | null;
+      })
+    | (TimelineBase & {
+          readonly kind: "runPaused";
+          readonly runId: string;
+          readonly planId: string | null;
+          readonly title: string | null;
+          readonly cause: PauseCause["kind"];
+      })
+    | (TimelineBase & {
+          readonly kind: "fileWritten";
+          readonly path: string;
+          readonly threadId: string;
       });
 
 export type TimelinePage = {
@@ -63,7 +85,21 @@ export type TimelinePage = {
 type TimelineRow = TimelineEvent & { readonly atUs: string };
 type TimelineCursor = { readonly atUs: string; readonly id: string };
 
-const COLUMNS = ["user_id", "run_id", "plan_id", "title", "status", "thread_id", "version_id", "entry_id", "text", "verdict", "path", "step_id"] as const;
+const COLUMNS = [
+    "user_id",
+    "run_id",
+    "plan_id",
+    "title",
+    "status",
+    "thread_id",
+    "version_id",
+    "entry_id",
+    "text",
+    "verdict",
+    "path",
+    "step_id",
+    "cause",
+] as const;
 
 type Column = (typeof COLUMNS)[number];
 
@@ -109,6 +145,27 @@ const TimelineRowSchema = z.discriminatedUnion("kind", [
         path: z.string(),
         run_id: z.string(),
         step_id: z.string().nullable(),
+    }),
+    z.object({
+        ...Common,
+        kind: z.literal("planApproved"),
+        run_id: z.string(),
+        plan_id: z.string().nullable(),
+        title: z.string().nullable(),
+    }),
+    z.object({
+        ...Common,
+        kind: z.literal("runPaused"),
+        run_id: z.string(),
+        plan_id: z.string().nullable(),
+        title: z.string().nullable(),
+        cause: z.enum(PauseCauseSchema.options.map((option) => option.shape.kind.value)),
+    }),
+    z.object({
+        ...Common,
+        kind: z.literal("fileWritten"),
+        path: z.string(),
+        thread_id: z.string(),
     }),
 ]);
 
@@ -160,6 +217,12 @@ function rowOf(raw: RawRow): TimelineRow {
             };
         case "figureSaved":
             return { ...base, kind: raw.kind, path: raw.path, runId: raw.run_id, stepId: raw.step_id };
+        case "planApproved":
+            return { ...base, kind: raw.kind, runId: raw.run_id, planId: raw.plan_id, title: trimmedTitle(raw.title) };
+        case "runPaused":
+            return { ...base, kind: raw.kind, runId: raw.run_id, planId: raw.plan_id, title: trimmedTitle(raw.title), cause: raw.cause };
+        case "fileWritten":
+            return { ...base, kind: raw.kind, path: raw.path, threadId: raw.thread_id };
         default: {
             const exhaustive: never = raw;
             return exhaustive;
@@ -201,8 +264,6 @@ function branch(
 
 const RUN_STATUS_ENDED = `(${TerminalStatus.options.map((status) => `'${status}'`).join(", ")})`;
 
-const PLAN_TITLE = `CASE WHEN jsonb_typeof(p.plan->'title') = 'string' THEN p.plan->>'title' END`;
-
 const PLAN_JOIN = `LEFT JOIN cortex_plans p ON p.plan_id = page.plan_id AND p.analysis_id = $1`;
 
 function branchOf(kind: TimelineKind, cursor: boolean): string {
@@ -212,7 +273,7 @@ function branchOf(kind: TimelineKind, cursor: boolean): string {
                 source: `SELECT ${micros("r.started_at::timestamptz")} AS at_us, ${eventId(kind, "r.run_id")} AS id,
                         r.run_id, r.plan_id, r.user_id
                    FROM cortex_runs r WHERE r.analysis_id = $1`,
-                columns: { user_id: "page.user_id", run_id: "page.run_id", plan_id: "page.plan_id", title: PLAN_TITLE },
+                columns: { user_id: "page.user_id", run_id: "page.run_id", plan_id: "page.plan_id", title: TITLE_SQL },
                 join: PLAN_JOIN,
                 cursor,
             });
@@ -226,7 +287,7 @@ function branchOf(kind: TimelineKind, cursor: boolean): string {
                     user_id: "page.user_id",
                     run_id: "page.run_id",
                     plan_id: "page.plan_id",
-                    title: PLAN_TITLE,
+                    title: TITLE_SQL,
                     status: "page.status",
                 },
                 join: PLAN_JOIN,
@@ -274,6 +335,38 @@ function branchOf(kind: TimelineKind, cursor: boolean): string {
                     AND i.artifact_type = 'figure'`,
                 columns: { user_id: "r.user_id", run_id: "page.run_id", path: "page.path", step_id: "page.step_id" },
                 join: `LEFT JOIN cortex_runs r ON r.run_id = page.run_id AND r.analysis_id = $1`,
+                cursor,
+            });
+        case "planApproved":
+            return branch(kind, {
+                source: `SELECT ${micros("r.approved_at")} AS at_us, ${eventId(kind, "r.run_id")} AS id,
+                        r.run_id, r.plan_id, r.user_id
+                   FROM cortex_runs r WHERE r.analysis_id = $1 AND r.approved_at IS NOT NULL`,
+                columns: { user_id: "page.user_id", run_id: "page.run_id", plan_id: "page.plan_id", title: TITLE_SQL },
+                join: PLAN_JOIN,
+                cursor,
+            });
+        case "runPaused":
+            return branch(kind, {
+                source: `SELECT ${micros("w.paused_at")} AS at_us, ${eventId(kind, "w.pause_id")} AS id,
+                        w.run_id, w.cause
+                   FROM cortex_run_pauses w WHERE w.analysis_id = $1`,
+                columns: { user_id: "r.user_id", run_id: "page.run_id", plan_id: "r.plan_id", title: TITLE_SQL, cause: "page.cause" },
+                join: `LEFT JOIN cortex_runs r ON r.run_id = page.run_id AND r.analysis_id = $1
+                       LEFT JOIN cortex_plans p ON p.plan_id = r.plan_id AND p.analysis_id = $1`,
+                cursor,
+            });
+        case "fileWritten":
+            // Filter the thread and the scripts before the limit, thus they do not displace the files that give an event.
+            // `cortex_items_kind_check` gives a `thread` item no run, but only `run_id IS NULL` keeps the planner off the step outputs.
+            return branch(kind, {
+                source: `SELECT ${micros("i.created_at")} AS at_us, ${eventId(kind, "i.path")} AS id,
+                        i.path, i.first_thread_id AS thread_id, t.user_id
+                   FROM cortex_items i
+                   JOIN cortex_analysis_threads t ON t.thread_id = i.first_thread_id AND t.analysis_id = $1 AND t.thread_type = 'conversation'
+                  WHERE i.owner_id = $1 AND i.owner_kind = 'analysis' AND i.origin = 'thread' AND i.run_id IS NULL
+                    AND NOT starts_with(i.path, '${CONVERSATION_SESSIONS_ROOT}/' || i.first_thread_id || '/scripts/')`,
+                columns: { user_id: "page.user_id", thread_id: "page.thread_id", path: "page.path" },
                 cursor,
             });
         default: {

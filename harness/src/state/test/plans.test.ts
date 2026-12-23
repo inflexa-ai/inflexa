@@ -5,14 +5,14 @@ const RUNS_INDEX_DDL = /ON \S*cortex_runs USING btree \(analysis_id, plan_id, st
 
 import { errorMessageOf } from "../../lib/thrown.js";
 import { textOf } from "../../lib/unknown-text.js";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { upsertAnalysis } from "../analyses.js";
 import type { Querier } from "../db.js";
-import { loadPlan, loadPlanRecord, queryPlanPage, upsertPlan } from "../plans.js";
+import { loadPlan, loadPlanRecord, queryPlanPage, queryWaitingPlans, upsertPlan, type WaitingPlanPage } from "../plans.js";
 
 async function countPlans(pool: Pool, planId: string): Promise<number> {
     const r = await pool.query<{ n: number }>({
@@ -115,6 +115,252 @@ async function seedPlan(pool: Pool, row: { planId: string; analysisId: string; p
         values: [row.planId, row.analysisId, JSON.stringify(row.plan ?? { steps: [] }), row.parentPlanId ?? null, row.createdAt],
     });
 }
+
+describe("queryWaitingPlans", () => {
+    // The read compares with the clock of the database, thus each time of a row is an age before now.
+    const NOW = Date.now();
+    const daysAgo = (days: number): string => new Date(NOW - days * 86_400_000).toISOString();
+
+    let pool: Pool;
+    let drop: () => Promise<void>;
+
+    beforeEach(async () => {
+        ({ pool, drop } = await withSchema("plans_waiting"));
+        for (const analysisId of ["a1", "a2"]) (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
+        await seedThread("t1", "a1", "u1");
+        await seedThread("t2", "a2", "u1");
+    });
+
+    afterEach(async () => {
+        await drop();
+    });
+
+    async function seedThread(threadId: string, analysisId: string, userId: string, archived = false): Promise<void> {
+        await pool.query(
+            `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id, deleted_at)
+             VALUES ($1, $2, $3, CASE WHEN $4::boolean THEN now() END)`,
+            [threadId, analysisId, userId, archived],
+        );
+    }
+
+    async function waitingPlan(
+        planId: string,
+        over: { analysisId?: string; threadId?: string | null; createdAt?: string; plan?: unknown; parentPlanId?: string } = {},
+    ): Promise<void> {
+        await pool.query(`INSERT INTO cortex_plans (plan_id, analysis_id, plan, parent_plan_id, created_at, thread_id) VALUES ($1, $2, $3, $4, $5, $6)`, [
+            planId,
+            over.analysisId ?? "a1",
+            JSON.stringify(over.plan ?? {}),
+            over.parentPlanId ?? null,
+            over.createdAt ?? daysAgo(1),
+            over.threadId === undefined ? "t1" : over.threadId,
+        ]);
+    }
+
+    async function seedMessage(threadId: string, seq: number, createdAt: string): Promise<void> {
+        await pool.query("INSERT INTO messages (thread_id, seq, message_envelope, tokens, created_at) VALUES ($1, $2, '{}'::json, 1, $3)", [
+            threadId,
+            seq,
+            createdAt,
+        ]);
+    }
+
+    async function read(over: { userId?: string; limit?: number; cursor?: string; querier?: Querier } = {}): Promise<WaitingPlanPage> {
+        const { querier = pool, userId = "u1", limit = 50, cursor } = over;
+        return (await queryWaitingPlans(querier, { analysisIds: ["a1", "a2"], userId, limit, cursor }))._unsafeUnwrap();
+    }
+
+    const planIds = async (): Promise<string[]> => (await read()).plans.map((plan) => plan.planId);
+
+    it("upsertPlan writes the thread, and a second write does not change it", async () => {
+        const input = { planId: "pln-0000000a", analysisId: "a1", plan: {} };
+        (await upsertPlan(pool, { ...input, threadId: "t1" }))._unsafeUnwrap();
+        (await upsertPlan(pool, { ...input, threadId: "t9" }))._unsafeUnwrap();
+        (await upsertPlan(pool, { ...input, planId: "pln-0000000b" }))._unsafeUnwrap();
+
+        const { rows } = await pool.query("SELECT plan_id, thread_id FROM cortex_plans ORDER BY plan_id");
+
+        expect(rows).toEqual([
+            { plan_id: "pln-0000000a", thread_id: "t1" },
+            { plan_id: "pln-0000000b", thread_id: null },
+        ]);
+    });
+
+    it("A plan with no run waits, also after a later message", async () => {
+        await waitingPlan("pln-0000000a");
+        await seedMessage("t1", 0, daysAgo(2));
+        await seedMessage("t1", 1, daysAgo(0));
+
+        expect(await planIds()).toEqual(["pln-0000000a"]);
+    });
+
+    it("The fields of a waiting plan", async () => {
+        const createdAt = daysAgo(1);
+        await waitingPlan("pln-0000000a", { createdAt, plan: { title: " Liver DE " } });
+        await waitingPlan("pln-0000000b", { createdAt: daysAgo(2), plan: { title: "  " } });
+
+        expect(await read()).toEqual({
+            plans: [
+                { planId: "pln-0000000a", analysisId: "a1", threadId: "t1", createdAt, title: "Liver DE" },
+                { planId: "pln-0000000b", analysisId: "a1", threadId: "t1", createdAt: daysAgo(2), title: null },
+            ],
+            nextCursor: null,
+        });
+    });
+
+    it("A silent chat hides its plan", async () => {
+        await waitingPlan("pln-0000000a", { createdAt: daysAgo(16) });
+        await seedMessage("t1", 0, daysAgo(15));
+        await waitingPlan("pln-0000000b", { createdAt: daysAgo(30), analysisId: "a2", threadId: "t2" });
+        await seedMessage("t2", 0, daysAgo(1));
+
+        expect(await planIds()).toEqual(["pln-0000000b"]);
+    });
+
+    it("A new message shows the plan again", async () => {
+        await waitingPlan("pln-0000000a", { createdAt: daysAgo(16) });
+        await seedMessage("t1", 0, daysAgo(15));
+        expect(await planIds()).toEqual([]);
+
+        await seedMessage("t1", 1, daysAgo(0));
+
+        expect(await planIds()).toEqual(["pln-0000000a"]);
+    });
+
+    it("A page stays full when a silent plan is newer than the plans that show", async () => {
+        await waitingPlan("pln-0000000a", { createdAt: daysAgo(16) });
+        await seedMessage("t1", 0, daysAgo(15));
+        await waitingPlan("pln-0000000b", { createdAt: daysAgo(20), analysisId: "a2", threadId: "t2" });
+        await waitingPlan("pln-0000000c", { createdAt: daysAgo(30), analysisId: "a2", threadId: "t2" });
+        await seedMessage("t2", 0, daysAgo(1));
+
+        const page = await read({ limit: 2 });
+
+        expect(page.plans.map((plan) => plan.planId)).toEqual(["pln-0000000b", "pln-0000000c"]);
+        expect(page.nextCursor).toBeNull();
+    });
+
+    it("counts a chat as silent at 14 days, and takes the age of the plan in a chat with no message", async () => {
+        await waitingPlan("pln-0000000a", { createdAt: daysAgo(14) });
+        await waitingPlan("pln-0000000b", { createdAt: daysAgo(13.9) });
+
+        expect(await planIds()).toEqual(["pln-0000000b"]);
+        await seedMessage("t1", 0, daysAgo(14));
+        expect(await planIds()).toEqual([]);
+    });
+
+    it("gives a null title for a title that is not text", async () => {
+        await waitingPlan("pln-0000000a", { plan: { title: 7 } });
+
+        expect((await read()).plans).toMatchObject([{ planId: "pln-0000000a", title: null }]);
+    });
+
+    it("A plan of a different analysis that names the plan as its parent does not hide it", async () => {
+        await waitingPlan("pln-0000000a", { createdAt: daysAgo(2) });
+        await waitingPlan("pln-0000000b", { analysisId: "a2", threadId: "t2", parentPlanId: "pln-0000000a" });
+
+        expect(await planIds()).toEqual(["pln-0000000b", "pln-0000000a"]);
+    });
+
+    it("A plan whose thread belongs to a different analysis does not show", async () => {
+        await waitingPlan("pln-0000000a", { analysisId: "a1", threadId: "t2" });
+
+        expect(await planIds()).toEqual([]);
+    });
+
+    it("A run ends the wait", async () => {
+        await waitingPlan("pln-0000000a");
+        await pool.query(
+            "INSERT INTO cortex_runs (run_id, analysis_id, plan_id, workflow_name, status, started_at) VALUES ('r1', 'a1', 'pln-0000000a', 'w', 'failed', 'x')",
+        );
+
+        expect(await planIds()).toEqual([]);
+    });
+
+    it("A newer plan replaces the plan", async () => {
+        await waitingPlan("pln-0000000a");
+        await waitingPlan("pln-0000000b", { parentPlanId: "pln-0000000a" });
+
+        expect(await planIds()).toEqual(["pln-0000000b"]);
+    });
+
+    it("The plan of a different person, of a different analysis, with no chat, or of an archived chat does not show", async () => {
+        await seedThread("t-u2", "a1", "u2");
+        await seedThread("t-archived", "a1", "u1", true);
+        (await upsertAnalysis(pool, "a3", null))._unsafeUnwrap();
+        await seedThread("t3", "a3", "u1");
+        await waitingPlan("pln-0000000a", { threadId: "t-u2" });
+        await waitingPlan("pln-0000000b", { threadId: null });
+        await waitingPlan("pln-0000000c", { threadId: "t-archived" });
+        await waitingPlan("pln-0000000d", { analysisId: "a3", threadId: "t3" });
+
+        expect(await planIds()).toEqual([]);
+        expect((await read({ userId: "u2" })).plans.map((plan) => plan.planId)).toEqual(["pln-0000000a"]);
+    });
+
+    it("The pages hold each plan one time", async () => {
+        await waitingPlan("pln-0000000a", { createdAt: daysAgo(2) });
+        await waitingPlan("pln-0000000b", { createdAt: daysAgo(2), analysisId: "a2", threadId: "t2" });
+        await waitingPlan("pln-0000000c", { createdAt: daysAgo(1) });
+
+        const pages: string[][] = [];
+        let cursor: string | undefined;
+        do {
+            const page = await read({ limit: 1, cursor });
+            pages.push(page.plans.map((plan) => plan.planId));
+            cursor = page.nextCursor ?? undefined;
+        } while (cursor !== undefined && pages.length < 4);
+
+        expect(pages).toEqual([["pln-0000000c"], ["pln-0000000b"], ["pln-0000000a"]]);
+    });
+
+    it("clamps the limit to 1 to 200", async () => {
+        await pool.query(
+            `INSERT INTO cortex_plans (plan_id, analysis_id, plan, created_at, thread_id)
+             SELECT 'pln-' || lpad(to_hex(g), 8, '0'), 'a1', '{}'::jsonb, $1, 't1' FROM generate_series(1, 201) g`,
+            [daysAgo(1)],
+        );
+
+        expect((await read({ limit: 0 })).plans).toHaveLength(1);
+        expect((await read({ limit: 1000 })).plans).toHaveLength(200);
+    });
+
+    it("sends one statement for each length of the list, and none for an empty list", async () => {
+        await waitingPlan("pln-0000000a");
+        const { querier, calls } = countingQuerier(pool);
+
+        await read({ querier });
+        expect(calls()).toBe(1);
+        (await queryWaitingPlans(querier, { analysisIds: Array.from({ length: 200 }, (_, i) => `a${i}`), userId: "u1", limit: 50 }))._unsafeUnwrap();
+        expect(calls()).toBe(2);
+        const empty = (await queryWaitingPlans(querier, { analysisIds: [], userId: "u1", limit: 50 }))._unsafeUnwrap();
+        expect(empty).toEqual({ plans: [], nextCursor: null });
+        expect(calls()).toBe(2);
+    });
+
+    it.each([
+        "",
+        "!!",
+        Buffer.from("pln-0000000a").toString("base64url"),
+        Buffer.from("soon:pln-0000000a").toString("base64url"),
+        Buffer.from("2026-12-01T10:00:00Z:pln-0000000a").toString("base64url"),
+    ])("A bad cursor of the waiting plans: %p", async (cursor) => {
+        const { querier, calls } = countingQuerier(pool);
+
+        const result = await queryWaitingPlans(querier, { analysisIds: ["a1"], userId: "u1", limit: 1, cursor });
+
+        expect(result._unsafeUnwrapErr()).toEqual({ type: "invalid_cursor" });
+        expect(calls()).toBe(0);
+    });
+
+    it("gives a failed query as a DbError", async () => {
+        const rejecting: Querier = { query: () => Promise.reject(new Error("connection lost")) };
+
+        const result = await queryWaitingPlans(rejecting, { analysisIds: ["a1"], userId: "u1", limit: 1 });
+
+        expect(result._unsafeUnwrapErr()).toMatchObject({ type: "query_failed", op: "plans.queryWaitingPlans" });
+    });
+});
 
 describe("loadPlanRecord", () => {
     let pool: Pool;

@@ -981,8 +981,8 @@ export type { ValidationResult } from "./schemas/validate-plan.js";
 
 // Plan + run + step ledgers around a trigger. `upsertPlan` takes a
 // caller-derived id and inserts-if-absent (the deterministic-id intake path).
-export { upsertPlan, loadPlan, loadPlanRecord, queryPlanPage } from "./state/plans.js";
-export type { UpsertPlanInput, PlanRecord, PlanPage, PlanPageEntry } from "./state/plans.js";
+export { upsertPlan, loadPlan, loadPlanRecord, queryPlanPage, queryWaitingPlans } from "./state/plans.js";
+export type { UpsertPlanInput, PlanRecord, PlanPage, PlanPageEntry, WaitingPlan, WaitingPlanPage } from "./state/plans.js";
 export {
     insertRun,
     queryActiveRun,

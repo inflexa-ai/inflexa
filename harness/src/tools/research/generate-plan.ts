@@ -299,6 +299,8 @@ type PlannerOutcome =
 
 type PersistContext = {
     analysisId: string;
+    /** The chat that asked for the plan. An instance runs its turn in its own thread, and its session keeps the thread of the chat. */
+    threadId: string | undefined;
     parentPlanId: string | null;
     /** The request of the call, which the stored plan carries to the briefing of each step. */
     request: string;
@@ -540,6 +542,7 @@ async function persistPlan(
             await upsertPlan(pool, {
                 planId,
                 analysisId: ctx.analysisId,
+                threadId: ctx.threadId,
                 plan: { ...hydratePlanSteps(plan), request: ctx.request, claims: claims.length > 0 ? claims : undefined },
                 parentPlanId: ctx.parentPlanId,
             }),
@@ -1674,6 +1677,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
 
             const persistCtx: PersistContext = {
                 analysisId,
+                threadId: ctx.session.scope.kind === "analysis" ? ctx.session.scope.threadId : undefined,
                 parentPlanId: parentPlanId ?? null,
                 invocationId: ctx.invocationId,
                 request: seed.request,

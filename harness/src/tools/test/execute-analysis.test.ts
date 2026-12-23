@@ -1342,6 +1342,18 @@ describe("the launch of a stored plan, over a real database", () => {
 
     const session = () => fakeContext().session;
 
+    it("an ad hoc run stores its plan with no chat, and its row with no approval", async () => {
+        const tool = executeAnalysisTool(deps());
+
+        const run = (await tool.execute({ mode: "adhoc", title: AD_HOC_TITLE, request: "Compare the clusters" }, fakeContext("call-adhoc-db")))._unsafeUnwrap();
+
+        const { rows } = await pool.query(
+            "SELECT p.thread_id AS plan_thread, r.thread_id AS run_thread, r.approved_at FROM cortex_runs r JOIN cortex_plans p USING (plan_id) WHERE r.run_id = $1",
+            [run.runId],
+        );
+        expect(rows).toEqual([{ plan_thread: null, run_thread: "thread-1", approved_at: null }]);
+    });
+
     describe("launchPlanRun", () => {
         it("starts the run of a valid plan and records the plan id and the thread id on the run row", async () => {
             await seedPlan(validPlan);

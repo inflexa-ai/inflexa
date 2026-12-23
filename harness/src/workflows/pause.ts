@@ -31,6 +31,7 @@ import {
 import type { PauseCause, PauseEnd, PauseWaiter, WorkKind, PausePart } from "../contracts/chat-parts.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import { createNoopLogger } from "../lib/console-logger.js";
+import type { Connectable } from "../lib/db-result.js";
 import { deliverNotice } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { trackWorkPaused } from "../lib/metrics.js";
@@ -104,7 +105,7 @@ export function pauseCauseOf(failure: unknown): PauseCause | undefined {
 
 /** The work that a pause belongs to, and where the part of the pause goes. */
 export type PauseScope = PauseOwner & {
-    readonly pool: Querier;
+    readonly pool: Querier & Connectable;
     /** The turn id, the run id, or the id of the profile workflow. A sub-agent names its turn, and a step its run. */
     readonly workId: string;
     readonly workKind: WorkKind;

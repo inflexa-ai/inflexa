@@ -26,12 +26,15 @@ import type { PauseWaiter, PausePart } from "../../../../contracts/chat-parts.js
 import { CredentialRefused, HostOutage } from "../../../../catalog/sign-in.js";
 import type { RunAuthorizer } from "../../../../execution/run-authorizer.js";
 import type { GateFailure } from "../../../../lib/hooks.js";
+import { presentFirst } from "../../../../lib/present.js";
 import { CONTINUE_REQUEST, finalText, runLoop } from "../../../../loop/run-loop.js";
 import { registerSubAgent } from "../../../../loop/sub-agent.js";
 import { makeSession } from "../../../../providers/__fixtures__/session.js";
 import type { ResolveRequestHeaders } from "../../../../providers/request-headers.js";
+import type { Connectable } from "../../../../lib/db-result.js";
 import type { Querier } from "../../../../state/db.js";
 import { queryPausesOfWork, readRunCredentialState, type PauseRecord } from "../../../../state/paused-work.js";
+import { insertRun } from "../../../../state/runs.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { createCallLock } from "../../../../loop/call-lock.js";
 import { defineTool } from "../../../../tools/define-tool.js";
@@ -144,7 +147,8 @@ const pausingLoop = DBOS.registerWorkflow(
 const renewalAfterFailedRead = DBOS.registerWorkflow(
     async (workId: string): Promise<boolean> => {
         let reads = 0;
-        const failsOnce: Querier = {
+        const failsOnce: Querier & Connectable = {
+            connect: () => pool.connect(),
             query: <R extends QueryResultRow>(query: string | QueryConfig, values?: unknown[]) => {
                 reads += 1;
                 return reads === 1 ? Promise.reject(new Error("the database restarts")) : pool.query<R>(query, values);
@@ -165,7 +169,7 @@ const renewalAfterFailedRead = DBOS.registerWorkflow(
 );
 
 /** The current wait for an outage: its database, its stop, and its log. */
-let outageWait: { readonly pool: Querier; readonly stop: AbortSignal; readonly logger: CapturingLogger };
+let outageWait: { readonly pool: Querier & Connectable; readonly stop: AbortSignal; readonly logger: CapturingLogger };
 
 const waitOutOutage = DBOS.registerWorkflow(
     async (workId: string): Promise<boolean> => {
@@ -271,6 +275,11 @@ async function waitForPause(workId: string, state: "retrying" | "paused", timeou
         if (Date.now() > deadline) throw new Error(`timed out: the ${state} pause of ${workId}`);
         await sleep(25);
     }
+}
+
+async function recordedPauses(runId: string): Promise<{ cause: string; paused_at: Date }[]> {
+    const { rows } = await pool.query<{ cause: string; paused_at: Date }>("SELECT cause, paused_at FROM cortex_run_pauses WHERE run_id = $1", [runId]);
+    return rows;
 }
 
 describe("the pause of a loop inside a workflow", () => {
@@ -439,8 +448,9 @@ describe("the pause of a loop inside a workflow", () => {
                 callTools(toolCall("c3", "lookup", {})),
                 reply([text("found")]),
             ],
-            { retryDelaysMs: [300] },
+            { retryDelaysMs: [300], authorizer: createLocalRunAuthorizer() },
         );
+        (await insertRun(pool, { runId: workId, analysisId: ANALYSIS_ID, workflowName: "executeAnalysis" }))._unsafeUnwrap();
         const handle = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
 
         expect(await handle.getResult()).toEqual({ reason: "stop", text: "found" });
@@ -450,6 +460,7 @@ describe("the pause of a loop inside a workflow", () => {
         ]);
         expect(toolRuns).toBe(1);
         const prompt = JSON.stringify(current.script.calls.at(-1)?.prompt);
+        expect(await recordedPauses(workId)).toEqual([]);
         expect(prompt).not.toContain("the vault does not answer");
         expect(prompt).toContain("Not run: the turn ended before this call ran.");
     });
@@ -517,13 +528,22 @@ describe("the pause of a loop inside a workflow", () => {
     });
 
     it("moves a wait in retrying to paused on a hold, and the timer no longer retries", async () => {
-        const { workId, current } = start([failure(503), reply([text("held, then resumed")])], { retryDelaysMs: [60_000] });
+        const { workId, current } = start([failure(503), reply([text("held, then resumed")])], {
+            retryDelaysMs: [60_000],
+            authorizer: createLocalRunAuthorizer(),
+        });
+        (await insertRun(pool, { runId: workId, analysisId: ANALYSIS_ID, workflowName: "executeAnalysis" }))._unsafeUnwrap();
         const handle = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
         await waitForPause(workId, "retrying");
+        expect(await recordedPauses(workId)).toEqual([]);
+        const { rows: before } = await pool.query<{ at: Date }>("SELECT clock_timestamp() AS at");
 
         expect(await createWork({ pool, ...WORK_DEPS }).hold(session, workId)).toEqual({ kind: "held", workflows: 1 });
 
         const row = await waitForPause(workId, "paused");
+        const held = await recordedPauses(workId);
+        expect(held.map(({ cause }) => cause)).toEqual(["outage"]);
+        expect(held[0]?.paused_at.getTime()).toBeGreaterThanOrEqual(presentFirst(before).at.getTime());
         expect(row).toMatchObject({ state: "paused", cause: { kind: "outage" }, attempt: 0 });
         expect(row.retryAt).toBeUndefined();
         await waitFor(() => current.parts.at(-1)?.state === "paused");
@@ -716,7 +736,8 @@ describe("the run credential of paused work", () => {
         it(`a stop ends the wait for an outage while ${when}`, async () => {
             const stop = new AbortController();
             const logger = createCapturingLogger();
-            const stopsAtRead: Querier = {
+            const stopsAtRead: Querier & Connectable = {
+                connect: () => pool.connect(),
                 query: <R extends QueryResultRow>() => {
                     stop.abort();
                     return answer === undefined ? Promise.reject(new Error("the database restarts")) : pool.query<R>(answer);

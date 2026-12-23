@@ -168,6 +168,22 @@ describe("the planner instance", () => {
         expect(turns.rows).toEqual([{ status: "done" }, { status: "done" }]);
     });
 
+    it("writes the thread of the chat into each plan of a planner instance", async () => {
+        const scope = await conversation();
+        const { start, send } = plannerTools([submit("s1", "First plan"), submit("s2", "Revised plan")], instancesOver());
+
+        await call(start, plan("Which genes differ?"), contextOf(scope, "call-1"));
+        await call(send, { to: "planner-1", message: "Use a paired design." }, contextOf(scope, "call-2"));
+
+        const { rows } = await pool.query("SELECT plan->>'title' AS title, thread_id FROM cortex_plans WHERE analysis_id = $1 ORDER BY title", [
+            scope.analysisId,
+        ]);
+        expect(rows).toEqual([
+            { title: "First plan", thread_id: scope.threadId },
+            { title: "Revised plan", thread_id: scope.threadId },
+        ]);
+    });
+
     it("starts a second planner with the next number, and the first one still takes a message", async () => {
         const scope = await conversation();
         const instances = instancesOver();
