@@ -472,6 +472,7 @@ async function describeOutputs(
     });
     const described = result.notes.map(({ target, paths, note }) => ({
         paths,
+        title: note.title,
         text: `${note.kind}: ${target.kind === "group" ? `${target.name}. ` : ""}${noteText(note)}`,
     }));
     const inputs = result.messages.flatMap((message) =>
