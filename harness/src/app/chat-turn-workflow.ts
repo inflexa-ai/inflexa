@@ -509,7 +509,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             }
             // The wake turn of the item ended before it took the item, thus the item waits for a person and the claim runs again.
             logger.warn("the item of an ended wake turn waits for the next turn of a person", { threadId, turnId: claimed });
-            const held = await holdWakeItem(deps.pool, threadId, claimed).andThen(() => releaseThread(deps.pool, threadId, claimed, "always"));
+            const held = await holdWakeItem(deps.pool, threadId, claim.value.itemId).andThen(() => releaseThread(deps.pool, threadId, claimed, "always"));
             if (held.isErr()) {
                 logger.warn("the item of an ended wake turn was not held", { threadId, turnId: claimed, op: held.error.op });
                 return;

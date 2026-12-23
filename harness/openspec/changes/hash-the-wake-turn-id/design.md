@@ -4,7 +4,7 @@ A person's turn has the id `stepUuid("turn:<thread>:<message>")` already. Only t
 
 ## Decisions
 
-**1. Hash the item id in `wakeTurnIdOf`.** The id is `notify-<uuid>`, with the same `stepUuid` as the turn of a person. A sub-agent id starts with a turn id of one length, thus two turns never share the id of a sub-agent. A hash of the sub-agent id was the other place. It leaves the case where a message id gives a wake turn the id of a sub-agent, and the id of a sub-agent is easier to read with its turn in front.
+**1. Hash the item id in `wakeTurnIdOf`.** The id is `notify-` and the SHA-256 of the item id, the hash of the other ids of the harness. A sub-agent id starts with a turn id of one length, thus two turns never share the id of a sub-agent. A hash of the sub-agent id was the other place. It leaves the case where a message id gives a wake turn the id of a sub-agent, and the id of a sub-agent is easier to read with its turn in front.
 
 **2. The claim gives the item id.** `holdWakeItem` cut it out of the turn id. A hash has no way back, and the claim knows the item.
 

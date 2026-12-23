@@ -5,6 +5,8 @@
  * the read sees each item that committed before the lock, and no item stays `new` on a free thread with no turn.
  */
 
+import { createHash } from "node:crypto";
+
 import { okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
@@ -22,18 +24,25 @@ export type ThreadClaim =
  * The outcome of a claim of a wake item. `idle`: no new wake item. `capped`: the thread used its wake turns of the
  * hour. `no_credential`: the host gives no credential for the thread, thus the thread waits for a person.
  */
-export type WakeClaim = ThreadClaim | { readonly kind: "idle" } | { readonly kind: "capped" } | { readonly kind: "no_credential" };
+export type WakeClaim =
+    | { readonly kind: "claimed"; readonly turnId: string; readonly itemId: string }
+    | Exclude<ThreadClaim, { readonly kind: "claimed" }>
+    | { readonly kind: "idle" }
+    | { readonly kind: "capped" }
+    | { readonly kind: "no_credential" };
 
 export type ReleaseOutcome = "released" | "items_waiting";
 
 /** The cap of wake turns for each thread for each hour, when the host sets none. */
 export const DEFAULT_WAKE_CAP_PER_HOUR = 20;
 
-const WAKE_TURN_PREFIX = "notify-";
-
-/** The id of the wake turn that an item starts. A second claim for the same item thus starts no second turn. */
+/**
+ * The id of the wake turn that an item starts. A second claim for the same item thus starts no second turn. A host names
+ * the item of a message, and a sub-agent has the id `<turn>-<call>`. Thus the item id goes in as a hash: with its text,
+ * two turns could give one id to their sub-agents.
+ */
 export function wakeTurnIdOf(itemId: string): string {
-    return `${WAKE_TURN_PREFIX}${itemId}`;
+    return `notify-${createHash("sha256").update(itemId).digest("hex")}`;
 }
 
 /**
@@ -41,11 +50,11 @@ export function wakeTurnIdOf(itemId: string): string {
  * waits for a person. A start with the id of an ended workflow runs nothing, thus the item would claim the thread again
  * and again for no turn. The next turn of a person takes it.
  */
-export function holdWakeItem(pool: Connectable, threadId: string, turnId: string): ResultAsync<void, DbError> {
+export function holdWakeItem(pool: Connectable, threadId: string, itemId: string): ResultAsync<void, DbError> {
     return withTransaction(pool, "inbox.holdWakeItem", (client) =>
         tryMutation("inbox.holdWakeItem.item", () =>
-            client.query("UPDATE cortex_inbox_items SET wake = false WHERE item_id = $1 AND state = 'new'", [turnId.slice(WAKE_TURN_PREFIX.length)]),
-        ).andThen(() => markWaitsForPerson(client, threadId)),
+            client.query("UPDATE cortex_inbox_items SET wake = false WHERE item_id = $1 AND thread_id = $2 AND state = 'new' AND wake", [itemId, threadId]),
+        ).andThen((held) => ((held.rowCount ?? 0) > 0 ? markWaitsForPerson(client, threadId) : okAsync(undefined))),
     );
 }
 
@@ -162,7 +171,9 @@ export function claimThreadForWake(
                     const turnId = wakeTurnIdOf(firstId);
                     return tryMutation("inbox.recordWake", () =>
                         client.query("INSERT INTO cortex_thread_wakes (thread_id, turn_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [request.threadId, turnId]),
-                    ).andThen(() => take(client, request.threadId, turnId, null));
+                    )
+                        .andThen(() => take(client, request.threadId, turnId, null))
+                        .map((): WakeClaim => ({ kind: "claimed", turnId, itemId: firstId }));
                 });
             });
         }),
