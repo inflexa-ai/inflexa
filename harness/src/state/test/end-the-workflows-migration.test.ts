@@ -1,5 +1,5 @@
 /**
- * The migration that ends each workflow of the earlier release, and the script of a rollback that does the same.
+ * The migration that ends each workflow of the earlier release.
  *
  * Each test runs in a database of its own, with its own `dbos.workflow_status`. The migration changes each pending
  * workflow of the harness in that table, thus a test in the shared database of the suite would cancel the workflows
@@ -7,8 +7,6 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 
 import { Pool } from "pg";
 
@@ -22,16 +20,13 @@ import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { queryWorkByAnalyses } from "../active-work.js";
 import { upsertAnalysis } from "../analyses.js";
 import { tryStartDataProfile } from "../data-profile.js";
-import { claimIndexRootProfile } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
-import { HARNESS_WORKFLOW_NAMES, RELEASE_END_REASON, SCHEDULED_WORKFLOW_NAMES } from "../migrations/20261216120000_end_the_workflows_of_the_earlier_release.js";
+import { HARNESS_WORKFLOW_NAMES, RELEASE_END_REASON } from "../migrations/20261216120000_end_the_workflows_of_the_earlier_release.js";
 import { queryPauses } from "../paused-work.js";
-import { requestLease } from "../sandbox-leases.js";
 import { insertStepExecution, seedStepExecutions } from "../step-executions.js";
-import { LEASE_OBJECT, forgetMigrationsFrom, migrateTo } from "./migration-replay.js";
+import { forgetMigrationsFrom } from "./migration-replay.js";
 
 const MIGRATION = "20261216120000_end_the_workflows_of_the_earlier_release";
-const SCRIPT = join(import.meta.dir, "../../../scripts/end-the-workflows-of-the-release.sql");
 
 const WORKFLOWS: readonly (readonly [id: string, name: string, status: string, parent?: string])[] = [
     ["turn-old", "chat-turn", "PENDING"],
@@ -615,131 +610,6 @@ describe("the end of the workflows of the earlier release", () => {
         await seedCoalesceConflicts(pool);
 
         await migrateAgain(pool);
-
-        await expectCoalescedItems(pool);
-    });
-});
-
-describe("the script of a rollback", () => {
-    let database: OwnDatabase;
-
-    beforeEach(async () => {
-        database = await newDatabase();
-    });
-
-    afterEach(async () => {
-        await database.drop();
-    });
-
-    it("names the same workflows as the migration", async () => {
-        const script = await readFile(SCRIPT, "utf8");
-        const start = script.indexOf("ARRAY[") + "ARRAY[".length;
-        const names = script
-            .slice(start, script.indexOf("]", start))
-            .split(",")
-            .map((entry) => entry.trim().replaceAll("'", ""));
-        expect(names).toEqual([...HARNESS_WORKFLOW_NAMES]);
-    });
-
-    it("cancels a pending sandbox-reconciler that no row names, and names the live scheduled workflows of the migration", async () => {
-        const { pool } = database;
-        await makeWorkflowTable(pool);
-        await migrateTo(pool, LEASE_OBJECT);
-        await pool.query(
-            `INSERT INTO dbos.workflow_status (workflow_uuid, name, status)
-             VALUES ('reconciler-unnamed', 'sandbox-reconciler', 'PENDING'), ('reaper-unnamed', 'sandbox-reaper', 'PENDING')`,
-        );
-        const script = await readFile(SCRIPT, "utf8");
-        const first = script.indexOf("ARRAY[");
-        const start = script.indexOf("ARRAY[", first + 1) + "ARRAY[".length;
-        const scheduled = script
-            .slice(start, script.indexOf("]", start))
-            .split(",")
-            .map((entry) => entry.trim().replaceAll("'", ""));
-        expect(scheduled).toEqual(SCHEDULED_WORKFLOW_NAMES.filter((name) => HARNESS_WORKFLOW_NAMES.includes(name)));
-
-        await pool.query(script);
-
-        expect(await workflowStatuses(pool)).toEqual({ "reconciler-unnamed": "CANCELLED", "reaper-unnamed": "PENDING" });
-    });
-
-    it("ends the work of this release, deletes the rows that an earlier release refuses, and forgets the migrations of this release", async () => {
-        const { pool } = database;
-        await makeWorkflowTable(pool);
-        await migrateTo(pool, LEASE_OBJECT);
-        await seedWorkflows(pool);
-        await seedWork(pool);
-        (await claimIndexRootProfile(pool, "src-1", "profile-src"))._unsafeUnwrap();
-        (
-            await requestLease(pool, {
-                indexRootId: "src-1",
-                rootPath: "/srv/src-1/profile",
-                leaseId: "lease-src",
-                leaseKey: "k-src",
-                ownerWorkflowId: "profile-src",
-                workKind: "profile",
-                workId: "profile-src",
-                requested: { cpu: 1, memoryGb: 2 },
-            })
-        )._unsafeUnwrap();
-        // The methods of the object, by the object that they name: a lease of an analysis, a lease of an index root,
-        // and a lease that no row of the schema has.
-        await pool.query(
-            `INSERT INTO dbos.workflow_status (workflow_uuid, name, status, object_name, object_id, deduplication_id)
-             VALUES ('profile-src', 'index-root-profile', 'PENDING', NULL, NULL, NULL),
-                    ('start-a1', 'start', 'PENDING', 'sandboxlease', 'lease-old', NULL),
-                    ('tick-src', 'tick', 'ENQUEUED', 'sandboxlease', 'lease-src', 'lease-src:tick'),
-                    ('release-other', 'release', 'ENQUEUED', 'sandboxlease', 'a2:other', 'a2:other:release')`,
-        );
-
-        await pool.query(await readFile(SCRIPT, "utf8"));
-
-        expect((await workflowStatuses(pool))["other-app"]).toBe("PENDING");
-        expect((await workflowStatuses(pool))["turn-old"]).toBe("CANCELLED");
-        expect((await workflowStatuses(pool))["profile-src"]).toBe("CANCELLED");
-        expect((await workflowStatuses(pool))["start-a1"]).toBe("CANCELLED");
-        expect((await workflowStatuses(pool))["tick-src"]).toBe("CANCELLED");
-        expect((await workflowStatuses(pool))["release-other"]).toBe("ENQUEUED");
-        // A canceled method frees its deduplication key, the same as a cancel of the engine.
-        const keys = await pool.query("SELECT deduplication_id FROM dbos.workflow_status WHERE deduplication_id IS NOT NULL");
-        expect(keys.rows).toEqual([{ deduplication_id: "a2:other:release" }]);
-        await expectWorkEnded(pool);
-        expect((await pool.query("SELECT status FROM cortex_source_profiles")).rows).toEqual([{ status: "failed" }]);
-        const salt = await pool.query(
-            `SELECT data_type, is_nullable, column_default FROM information_schema.columns
-             WHERE table_schema = current_schema() AND table_name = 'cortex_sandbox_leases' AND column_name = 'exec_salt'`,
-        );
-        expect(salt.rows).toEqual([{ data_type: "text", is_nullable: "NO", column_default: "(gen_random_uuid())::text" }]);
-        // The insert of a lease by the earlier release, with its columns.
-        await pool.query(
-            `INSERT INTO cortex_sandbox_leases (lease_workflow_id, lease_key, generation, analysis_id, owner_workflow_id, work_kind, work_id, requested, state)
-             VALUES ('lw-earlier', 'k', 1, 'a1', 'o', 'run', 'w', '{"cpu":1,"memoryGb":2}', 'requested')`,
-        );
-        await pool.query(
-            `UPDATE cortex_sandbox_leases SET state = 'granted', granted = requested, granted_at = now(), last_used_at = NULL,
-                    machine = '{"sandboxId":"sbx"}', machine_generation = 1, release_reason = NULL, released_at = NULL`,
-        );
-        const { rows } = await pool.query<{ name: string }>("SELECT name FROM cortex_migration WHERE name >= $1", [MIGRATION]);
-        expect(rows).toEqual([]);
-
-        // A later start of this release runs those migrations again.
-        await migrateTo(pool, LEASE_OBJECT);
-        expect((await pool.query("SELECT lease_id, state, machine FROM cortex_sandbox_leases")).rows).toEqual([
-            { lease_id: "lw-earlier", state: "released", machine: null },
-        ]);
-        const after = await pool.query(
-            "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'cortex_sandbox_leases' AND column_name = 'exec_salt'",
-        );
-        expect(after.rows).toEqual([]);
-    });
-
-    it("merges returned items that share a coalesce key with a new item or another returned item, and keeps all item ids", async () => {
-        const { pool } = database;
-        await migrateTo(pool, LEASE_OBJECT);
-        await makeWorkflowTable(pool);
-        await seedCoalesceConflicts(pool);
-
-        await pool.query(await readFile(SCRIPT, "utf8"));
 
         await expectCoalescedItems(pool);
     });
