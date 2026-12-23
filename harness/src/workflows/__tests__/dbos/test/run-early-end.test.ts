@@ -24,6 +24,7 @@ import { createRunCanceler, DEAD_RUN_REASON } from "../../../../execution/run-ca
 import type { RunAuthorizer } from "../../../../execution/run-authorizer.js";
 import { defaultKindRegistry } from "../../../../inbox/kinds.js";
 import { createPostgresMemory } from "../../../../memory/postgres-memory.js";
+import { createThreadStore } from "../../../../memory/thread-store.js";
 import { unusedChatProvider } from "../../../../providers/__fixtures__/chat-provider.js";
 import { runAgentThreadIdOf } from "../../../../state/agent-instances.js";
 import { recordPause } from "../../../../state/paused-work.js";
@@ -329,6 +330,7 @@ it(
     "keeps the completed step of a run whose body fails after it, and tells the thread of the launch",
     async () => {
         const threadId = "thread-early-end";
+        (await createThreadStore(rig.pool).createThread({ threadId, analysisId: ANALYSIS_ID, userId: "owner" }))._unsafeUnwrap();
         const { runId } = await launch(await newPlan(), failsAfterStep, { threadId });
         expect(await endOf(runId)).toBe("ERROR");
 

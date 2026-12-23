@@ -13,17 +13,22 @@ export type SubscriptionMode = "wake" | "observe";
 
 export type RunSubscription = { readonly threadId: string; readonly mode: SubscriptionMode };
 
-/** Subscribe a thread to a run. A second subscription of the same thread keeps the first row. */
+/**
+ * Subscribe a thread to a run. A second subscription of the same thread keeps the first row. The run and the thread must
+ * have their rows in one analysis, else there is no subscription: a purge finds it only through the thread of its analysis.
+ */
 export function subscribeThread(
     pool: Querier,
     subscription: { readonly runId: string; readonly threadId: string; readonly mode: SubscriptionMode },
 ): ResultAsync<void, DbError> {
     return tryMutation("runSubscriptions.subscribe", () =>
-        pool.query("INSERT INTO cortex_run_subscriptions (run_id, thread_id, mode) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [
-            subscription.runId,
-            subscription.threadId,
-            subscription.mode,
-        ]),
+        pool.query(
+            `INSERT INTO cortex_run_subscriptions (run_id, thread_id, mode)
+             SELECT r.run_id, t.thread_id, $3 FROM cortex_runs r JOIN cortex_analysis_threads t ON t.analysis_id = r.analysis_id
+              WHERE r.run_id = $1 AND t.thread_id = $2
+             ON CONFLICT DO NOTHING`,
+            [subscription.runId, subscription.threadId, subscription.mode],
+        ),
     ).map(() => undefined);
 }
 

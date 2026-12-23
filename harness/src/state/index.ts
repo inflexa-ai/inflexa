@@ -71,7 +71,7 @@ export {
 } from "./step-executions.js";
 export type { InsertStepExecutionInput, RunStepCounts, SeedStepExecutionRow, UpdateStepExecutionInput } from "./step-executions.js";
 
-export { insertPlan, upsertPlan, loadPlan, loadPlanRecord, queryPlanPage, lockForLaunch } from "./plans.js";
+export { insertPlan, upsertPlan, loadPlan, loadPlanRecord, queryPlanPage, lockAnalysis, lockForLaunch } from "./plans.js";
 export type { InsertPlanInput, UpsertPlanInput, PlanRecord, PlanRowQuerier, PlanPage, PlanPageEntry } from "./plans.js";
 
 export {
