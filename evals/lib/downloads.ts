@@ -13,6 +13,7 @@ import { posix } from "node:path";
 import { makeFakeWorkspaceFs } from "@inflexa-ai/harness/agents/sandbox/__fixtures__/deps.js";
 import { CURATED_DATASETS, unknownDatasetError } from "@inflexa-ai/harness/downloads/datasets.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
+import type { FileHitType } from "@inflexa-ai/harness/state/file-search.js";
 import type { DownloadedItem, DownloadToolBase } from "@inflexa-ai/harness/tools/downloads/download.js";
 
 import type { ScriptedResult, ToolScript } from "./agent.js";
@@ -62,7 +63,7 @@ export function searchDownloads(store: ProjectFiles): ToolScript {
             return [
                 {
                     path: `${DOWNLOADS}/${path}`,
-                    type: "input",
+                    type: "project-file" satisfies FileHitType,
                     match: "semantic",
                     score: matched / words.length,
                     description: `Reference file ${posix.basename(path)}`,

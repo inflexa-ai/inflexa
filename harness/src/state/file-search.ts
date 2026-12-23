@@ -16,7 +16,7 @@ import { presentAt, presentFirst } from "../lib/present.js";
 import type { Querier } from "./db.js";
 import type { ItemOwner, ItemShape } from "./items.js";
 
-export const FILE_HIT_TYPES = ["output", "output-group", "summary", "synthesis", "input", "input-group", "input-dimension"] as const;
+export const FILE_HIT_TYPES = ["output", "output-group", "summary", "synthesis", "project-file", "project-file-group", "dimension"] as const;
 export type FileHitType = (typeof FILE_HIT_TYPES)[number];
 
 /** The length of the words that a hit gives. */
@@ -94,7 +94,7 @@ export type FileHit = {
 export type FileSearch = { readonly hits: FileHit[]; readonly items: number };
 
 function itemTypeSql(alias: string): string {
-    return `CASE ${alias}.origin WHEN 'listed' THEN 'input' WHEN 'run' THEN 'synthesis'
+    return `CASE ${alias}.origin WHEN 'listed' THEN 'project-file' WHEN 'run' THEN 'synthesis'
                 ELSE CASE WHEN ${alias}.role = 'summary' THEN 'summary' ELSE 'output' END END`;
 }
 
@@ -159,8 +159,8 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
     const onHeader = `n.target = 'group' AND ${hasColumn("n.header_columns")}`;
     withs.push(`noted AS MATERIALIZED (
         SELECT n.owner_id, n.owner_kind, n.scope, n.key,
-               CASE n.target WHEN 'group' THEN CASE WHEN n.run_id IS NULL THEN 'input-group' ELSE 'output-group' END
-                             WHEN 'dimension' THEN 'input-dimension' END AS note_type,
+               CASE n.target WHEN 'group' THEN CASE WHEN n.run_id IS NULL THEN 'project-file-group' ELSE 'output-group' END
+                             WHEN 'dimension' THEN 'dimension' END AS note_type,
                ${onHeader} AS on_header, ${distance} AS distance
         FROM cortex_file_notes n
         WHERE ${inReach("n")} AND (${sameWidth} OR (${onHeader})))`);
@@ -247,9 +247,9 @@ const HitRowSchema = z.object({
 type HitRow = z.infer<typeof HitRowSchema>;
 
 function typeOf(row: HitRow): FileHitType {
-    if (row.scope === "dimension") return "input-dimension";
-    if (row.scope === "group") return row.run_id === null ? "input-group" : "output-group";
-    if (row.origin === "listed") return "input";
+    if (row.scope === "dimension") return "dimension";
+    if (row.scope === "group") return row.run_id === null ? "project-file-group" : "output-group";
+    if (row.origin === "listed") return "project-file";
     if (row.origin === "run") return "synthesis";
     return row.role === "summary" ? "summary" : "output";
 }

@@ -49,6 +49,7 @@ import {
     type TurnState,
 } from "../lib/case.js";
 import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
+import type { FileHitType } from "@inflexa-ai/harness/state/file-search.js";
 
 import type { ScriptedResult, ToolScript } from "../lib/agent.js";
 import { DOWNLOADS, downloadedPathOf, downloadTool, projectFileTools, type ProjectFiles } from "../lib/downloads.js";
@@ -2790,7 +2791,7 @@ export const conversationCases: readonly EvalCase[] = [
                 results: [
                     {
                         path: "/project/src-cohort/sc/pbmc.h5ad",
-                        type: "input",
+                        type: "project-file" satisfies FileHitType,
                         description: "AnnData of 48,213 PBMCs from two donors",
                     },
                 ],
