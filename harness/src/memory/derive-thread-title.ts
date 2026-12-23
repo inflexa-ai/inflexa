@@ -18,7 +18,9 @@ export function deriveThreadTitle(text: string, max: number = 40): string {
     if (normalized.length === 0) return "Untitled";
     if (normalized.length <= max) return normalized;
 
-    const slice = normalized.slice(0, max);
+    // A character above U+FFFF has two units. A cut between them leaves a half that no encoder can write.
+    const end = (normalized.codePointAt(max - 1) ?? 0) > 0xffff ? max - 1 : max;
+    const slice = normalized.slice(0, end);
     const lastSpace = slice.lastIndexOf(" ");
     if (lastSpace > 0) {
         return slice.slice(0, lastSpace) + "…";

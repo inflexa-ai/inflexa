@@ -235,6 +235,8 @@ export type GoalChainView = {
     readonly id: string;
     readonly rootId: string;
     readonly rootText: string;
+    /** The title of the current goal, absent when it has none. */
+    readonly title?: string;
     readonly currentText: string;
     readonly refined: boolean;
     readonly state: "active" | "dropped";
