@@ -2843,7 +2843,7 @@ A plan of a different analysis, and an id that names no plan, MUST get 404 `not_
 The route MUST answer in this order:
 
 1. 503 `draining` while the server stops, before it reads the body.
-2. 400 `validation_error` for a body with no non-empty `threadId`, or with a `newestRunId` that is absent, empty, or not a string or `null`.
+2. 400 `validation_error` for a body with no non-empty `threadId`, or with a `newestRunId` that is absent, empty, or not a string or `null`. The same code answers a `threadId` that the harness refuses as an id.
 3. 409 `busy` while a chat turn of the registry runs on the thread. The details carry `reasons: ["chat_turn"]`.
 4. The outcome of the approval, below.
 
@@ -3926,9 +3926,9 @@ The routes MUST be under `/api/v1`, in these groups:
 - the conversation of `{A}`: the threads, the chat, the thread stream, the inbox, and the background calls
 - the agents, the turns, and the asks of `{A}`: the agent instances of a thread, the turns, the asks, and the view, the recorded version, and the export of a report
 - the work of `{A}` (`/api/v1/analyses/:analysisId/work`): the stop of one active work
-- the runs of `{A}`: the runs, one run, its stream, its synthesis, its cancel, its seen mark, the plans, one plan, and its approval
+- the runs of `{A}`: the runs, one run, its stream, its synthesis, its cancel, its retry, its seen mark, the plans, one plan, and its approval
 - the profile of `{A}`: the chat context, the data profile, the sandbox readiness, and the farm heal and link
-- the records of `{A}`: the usage, the provenance, and the artifacts
+- the records of `{A}`: the usage, the provenance, the artifacts, the evidence, and the timeline
 - the package store: the state, the transfers, and the failed flights (retry and delete)
 - the browser sign-in (`/api/v1/session`): the nonce and the sign-in link
 - the file system (`/api/v1/fs`): the home folder, the list of a folder, the bytes of a file, and the preview of a file or a folder
@@ -4018,3 +4018,87 @@ When the child of `inflexa server start` stops before it answers, the command MU
 - **GIVEN** a database above the newest migration, and no running server
 - **WHEN** the person runs `inflexa project ls`
 - **THEN** the command exits with status 1, its stderr names the two versions and `inflexa upgrade` with no stack trace, no server runs, and the bytes of the database do not change
+
+### Requirement: The server gives the evidence of an analysis
+
+`GET {A}/evidence` MUST give the `evidence` view of the memory of the runtime for the analysis. `GET {A}/evidence/catching-up` MUST give its `catching-up` view. The optional query value `since` is an ISO 8601 date-time with an offset, and the view counts the entries after it. A `since` that is not such a time MUST get 400 `validation_error`. The bodies MUST be the views of the harness, with no change. The two routes need the runtime, thus they MUST answer 503 `unavailable` before the phase is `ready`.
+
+#### Scenario: The evidence view
+
+- **GIVEN** an analysis with a goal, an open question, and a confirmed finding
+- **WHEN** a client reads `GET {A}/evidence`
+- **THEN** the body holds the goal chain, the question, and the finding
+
+#### Scenario: The digest counts the entries after a time
+
+- **WHEN** a client reads `GET {A}/evidence/catching-up?since=2026-12-20T10:00:00Z`
+- **THEN** `newEntriesSince` counts only the entries after that time, and `goalChain` is the goal of the analysis
+
+#### Scenario: A time that is not a time
+
+- **WHEN** a client reads the digest with `since=yesterday`
+- **THEN** the server answers 400 `validation_error`
+
+### Requirement: The server gives the timeline of an analysis
+
+`GET {A}/timeline` MUST give one page of the timeline of the harness, `{ events, nextCursor }`. The query values are:
+
+- `kinds`: a comma-separated list of event kinds. An absent value selects each kind. An empty or unknown member MUST get 400 `validation_error`.
+- `limit`: the count of events, 50 by default. A value above 100 gives 100, and a value that is not a positive integer gives the default.
+- `cursor`: the `nextCursor` of the page before. A cursor that the harness refuses MUST get 400 `validation_error`.
+
+The route needs the runtime, thus it MUST answer 503 `unavailable` before the phase is `ready`.
+
+#### Scenario: Two pages
+
+- **GIVEN** an analysis with three events
+- **WHEN** a client reads with `limit=2`, and then with the cursor of that page
+- **THEN** the first page has two events and a cursor, and the second page has the last event and the cursor `null`
+
+#### Scenario: An unknown kind
+
+- **WHEN** a client reads with `kinds=fileWritten`
+- **THEN** the server answers 400 `validation_error`
+
+#### Scenario: A bad cursor
+
+- **WHEN** a client reads with `cursor=not-a-cursor`
+- **THEN** the server answers 400 `validation_error`
+
+### Requirement: The server retries a run
+
+`POST {A}/run/:runId/retry` MUST retry the run through the retry of the harness runtime, with the body `{ attemptId, threadId? }`. `attemptId` is a UUID that the client makes, and it becomes the id of the new run. The server gives the local identity and the local auth. The route MUST NOT call a model. The lock of the project MUST hold while the retry starts the run.
+
+A success MUST answer 201 with `{ runId, retriedFromRunId, planId }`, and it MUST note the activity of the analysis, also for the same request again. The same request again MUST give the same run, with the same 201 body. While the server stops, the route MUST answer 503 `draining`.
+
+A refusal MUST answer as follows:
+
+- 400 `validation_error` for an `attemptId` that is not a UUID, or a `threadId` that the harness refuses as an id
+- 404 `not_found` for an unknown run, a run of a different analysis, or an unknown thread
+- 409 `conflict` with `details.reason` `run_not_failed` and `details.status`, for a run that did not fail
+- 409 `conflict` with `details.reason` `run_has_no_plan` or `retry_attempt_conflict`
+- 409 `conflict` with `details.reason` `plan_already_running` and `details.activeRunId`
+- the answer of the approval of a plan, for each refusal of the launch
+
+#### Scenario: A failed run starts again
+
+- **GIVEN** a failed run `r1` of plan `pln-0000000a`
+- **WHEN** a client sends `POST {A}/run/r1/retry` with a new `attemptId`
+- **THEN** the server answers 201 with `runId` equal to the `attemptId`, `retriedFromRunId` `r1`, and the plan id
+
+#### Scenario: A completed run is not retried
+
+- **WHEN** a client retries a completed run
+- **THEN** the server answers 409 `conflict` with `details.reason` `run_not_failed` and `details.status` `completed`
+
+#### Scenario: The plan runs already
+
+- **GIVEN** a failed run `r1`, and an active run `r2` of the same plan
+- **WHEN** a client retries `r1`
+- **THEN** the server answers 409 `conflict` with `details.reason` `plan_already_running` and `details.activeRunId` `r2`
+
+#### Scenario: A stop refuses a retry
+
+- **GIVEN** a server that stops
+- **WHEN** a client retries a run
+- **THEN** the server answers 503 `draining`, and no run starts
