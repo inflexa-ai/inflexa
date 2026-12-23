@@ -103,7 +103,7 @@ function refuse(): never {
 }
 
 const unusedEmbedding: EmbeddingProvider = { dimensions: 1536, embed: refuse };
-const unusedRunLauncher: RunLauncher = { launch: refuse };
+const unusedRunLauncher: RunLauncher = { launch: refuse, launchWith: refuse };
 const unusedWebSearch: WebSearchEngine = { search: refuse };
 const unusedToolOutputStore: ToolOutputStore = {
     put: () => okAsync(undefined),
@@ -216,6 +216,7 @@ export function conversationAgent(): Promise<AgentDefinition> {
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/eval", id)),
         runAuthorizer: createLocalRunAuthorizer(),
         runLauncher: unusedRunLauncher,
+        endDeadRun: refuse,
         services: evalServices(),
         toolOutputStore: unusedToolOutputStore,
         hostTools: () => cliHostTools(),

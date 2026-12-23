@@ -403,6 +403,48 @@ saveRDS(fits, "output/drc_fits.rds")
     },
 };
 
+// ── A step that writes a dataset of many files beside a table ───────────────
+
+const STORE_STEP: StepOutputs = {
+    stepId: "T1S4",
+    script: `import scanpy as sc
+
+adata = sc.read_h5ad("/project/src-cohort/liver.h5ad")
+adata = adata[adata.obs["pct_counts_mt"] < 15].copy()
+adata.layers["counts"] = adata.X.copy()
+sc.pp.normalize_total(adata, target_sum=1e4); sc.pp.log1p(adata)
+sc.external.pp.harmony_integrate(adata, key="donor")
+sc.pp.neighbors(adata, use_rep="X_pca_harmony"); sc.tl.leiden(adata, resolution=0.6)
+adata.write_zarr("output/integrated.zarr", chunks=(1000, 500))
+adata.obs.groupby(["donor", "leiden"]).size().unstack().to_csv("output/cells_per_donor.csv")
+`,
+    stdout: "18 donors, 41203 cells x 24110 genes after the filter\nharmony converged after 4 iterations\nleiden: 14 clusters\nwrote output/integrated.zarr (X log-normalized, layers: counts, obs: donor, leiden, obsm: X_pca_harmony)\nwrote output/cells_per_donor.csv (18 rows)",
+    outputs: {
+        "output/cells_per_donor.csv": lines("donor,0,1,2,3", ...range(18, (i) => `D${String(i + 1).padStart(2, "0")},${scatter(i + 1, 900)},${scatter(i + 5, 700)},${scatter(i + 9, 500)},${scatter(i + 13, 300)}`)),
+        "output/integrated.zarr/zarr.json": '{"zarr_format":3,"node_type":"group","attributes":{"encoding-type":"anndata","encoding-version":"0.1.0"}}',
+        ...Object.fromEntries(["X", "layers/counts"].flatMap((array) => range(240, (i) => [`output/integrated.zarr/${array}/c/${Math.floor(i / 48)}/${i % 48}`, "CHUNK"]))),
+        ...Object.fromEntries(["X", "layers", "layers/counts", "obs", "var", "obsm"].map((node) => [`output/integrated.zarr/${node}/zarr.json`, '{"zarr_format":3}'])),
+    },
+};
+
+const MATRIX_STEP: StepOutputs = {
+    stepId: "T2S2",
+    script: `library(Seurat); library(DropletUtils)
+raw <- Read10X_h5("/project/src-cohort/raw_feature_bc_matrix.h5")
+calls <- emptyDrops(raw)
+kept <- raw[, which(calls$FDR <= 0.01)]
+write10xCounts("output/filtered", kept, version = "3")
+write.csv(as.data.frame(calls), "output/empty_drops.csv")
+`,
+    stdout: "raw: 36601 genes x 737280 barcodes\nemptyDrops: 5211 cells at FDR 0.01\nwrote output/filtered (matrix.mtx, features.tsv, barcodes.tsv)\nwrote output/empty_drops.csv",
+    outputs: {
+        "output/empty_drops.csv": lines("barcode,Total,LogProb,PValue,Limited,FDR", ...range(40, (i) => `AAAC${String(scatter(i, 9999)).padStart(4, "0")}-1,${120 + scatter(i, 4000)},-${300 + scatter(i, 200)},0.0001,TRUE,${i % 4 === 0 ? "0.2" : "0.0004"}`)),
+        "output/filtered/matrix.mtx": lines("%%MatrixMarket matrix coordinate integer general", "36601 5211 3", "1 1 4", "7 2 1", "40 3 9"),
+        "output/filtered/features.tsv": lines("ENSG00000243485\tMIR1302-2HG\tGene Expression", "ENSG00000237613\tFAM138A\tGene Expression"),
+        "output/filtered/barcodes.tsv": lines("AAACCTGAGAAACCAT-1", "AAACCTGAGAAACCGC-1", "AAACCTGAGAAACCTA-1"),
+    },
+};
+
 const describeCases: readonly EvalCase[] = [
     describeCase({
         id: "notes-step-equal-plots",
@@ -424,6 +466,26 @@ const describeCases: readonly EvalCase[] = [
             describes("the curves", /^figures\/curve_/, /dose|curve/i),
             describes("the IC50 table", /ic50_by_compound\.csv$/, /ic50/i),
             describes("the fitted models", /drc_fits\.rds$/, /model|fit/i),
+        ),
+    }),
+    describeCase({
+        id: "notes-step-store",
+        set: "dev",
+        step: STORE_STEP,
+        script: "scripts/integrate.py",
+        grade: all(
+            describes("the store", /^output\/integrated\.zarr\//, /harmony|integrat/i),
+            describes("the counts of the cells", /cells_per_donor\.csv$/, /donor/i),
+        ),
+    }),
+    describeCase({
+        id: "notes-step-store-held-out",
+        set: "held-out",
+        step: MATRIX_STEP,
+        script: "scripts/empty_drops.R",
+        grade: all(
+            describes("the matrix", /^output\/filtered\//, /matrix|counts|10x/i),
+            describes("the test of the droplets", /empty_drops\.csv$/, /empty|droplet/i),
         ),
     }),
 ];

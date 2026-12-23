@@ -52,7 +52,8 @@ import {
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 import { runSeedOf, withSummaryReads, type EvalRun } from "./runner.js";
 import { generateStepSummary } from "@inflexa-ai/harness/execution/step-summary.js";
-import { generateFileMetadata } from "@inflexa-ai/harness/execution/artifact-metadata.js";
+import { generateFileMetadata, type OutputFile } from "@inflexa-ai/harness/execution/artifact-metadata.js";
+import { findDatasets } from "@inflexa-ai/harness/input-scan/datasets.js";
 import { noteText } from "@inflexa-ai/harness/notes/embed-notes.js";
 import { openSandboxTrial, type ExecMode, type SandboxTrial } from "./sandbox.js";
 import {
@@ -417,9 +418,22 @@ function profileAnswerChars(steps: readonly LoopStep[]): number | undefined {
     return submission === undefined ? undefined : JSON.stringify(submission).length;
 }
 
-/** Each file of the working directory with its size, as the step workflow walks them. */
-async function outputFilesOf(sandbox: SandboxTrial): Promise<{ path: string; size: number }[]> {
-    return Object.entries(await sandbox.files()).map(([path, text]) => ({ path, size: Buffer.byteLength(text) }));
+/** Each output of the working directory with its size, as the step workflow gives them: a dataset is one output. */
+async function outputFilesOf(sandbox: SandboxTrial): Promise<OutputFile[]> {
+    const files = Object.entries(await sandbox.files()).map(([path, text]) => ({ path, bytes: Buffer.from(text) }));
+    const { datasets } = await findDatasets(
+        { root: "output", files: files.filter(({ path }) => path.startsWith("output/")) },
+        async (probes, length) => probes.map(({ bytes }) => bytes.subarray(0, length)),
+    );
+    const members = new Set(datasets.flatMap((dataset) => dataset.members));
+    return [
+        ...files.filter((file) => !members.has(file)).map(({ path, bytes }) => ({ path, size: bytes.length })),
+        ...datasets.map((dataset) => ({
+            path: dataset.path,
+            size: dataset.members.reduce((sum, { bytes }) => sum + bytes.length, 0),
+            dataset: { kind: dataset.kind, members: dataset.members.length },
+        })),
+    ];
 }
 
 /** The request of the step workflow that describes the output files, over the files that the setup left in the step. */
