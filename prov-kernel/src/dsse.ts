@@ -13,7 +13,7 @@ const PAYLOAD_TYPE = "application/vnd.in-toto+json";
 
 /** The maximum size of the payload of one entry, before base64. */
 export const MAX_ENTRY_PAYLOAD = 1024 * 1024;
-const MAX_ENVELOPE = 1.5 * 1024 * 1024;
+export const MAX_ENVELOPE = 1.5 * 1024 * 1024;
 const MAX_SIGNATURES = 8;
 
 export type EnvelopeError =
@@ -25,7 +25,10 @@ export type EnvelopeError =
 const envelopeSchema = z.object({
     payloadType: z.string(),
     payload: z.string(),
-    signatures: z.array(z.object({ keyid: z.string().min(1), sig: z.string() })).max(MAX_SIGNATURES),
+    // `z.array` makes an error for each wrong item before it examines the maximum. Thus the count comes first.
+    signatures: z
+        .custom<unknown[]>((value) => Array.isArray(value) && value.length <= MAX_SIGNATURES)
+        .pipe(z.array(z.object({ keyid: z.string().min(1), sig: z.string() }))),
 });
 
 export type OpenedEnvelope = {
@@ -54,9 +57,10 @@ export function decodeText(bytes: Uint8Array): string | null {
 }
 
 type Signature = { keyid: string; sig: Uint8Array<ArrayBuffer> };
-type Envelope = { payloadType: string; payload: Uint8Array; signatures: Signature[] };
+export type Envelope = { payloadType: string; payload: Uint8Array; signatures: Signature[] };
 
-function parseEnvelope(envelope: Uint8Array): Result<Envelope, EnvelopeError> {
+/** Reads the fields of an envelope, with no check of a signature. */
+export function parseEnvelope(envelope: Uint8Array): Result<Envelope, EnvelopeError> {
     if (envelope.length > MAX_ENVELOPE) return err({ type: "size" });
     const value = parseCanonical(decodeText(envelope) ?? "");
     const fields = envelopeSchema.safeParse(value);
@@ -73,28 +77,38 @@ function parseEnvelope(envelope: Uint8Array): Result<Envelope, EnvelopeError> {
     return ok({ payloadType: fields.data.payloadType, payload, signatures });
 }
 
-function verifySignatures({ payloadType, payload, signatures }: Envelope, trusted: TrustedKey[]): ResultAsync<TrustedKey[], EnvelopeError> {
+/** One signature of an envelope. `key` is absent when the caller does not know the key that the signature names. */
+export type CheckedSignature = { keyid: string; key?: TrustedKey; isValid: boolean };
+
+/** Verifies each signature of an envelope, one after the other. A caller with more envelopes sets how many run at one time. */
+export function checkSignatures(
+    { payloadType, payload, signatures }: Envelope,
+    keyOf: (keyid: string) => TrustedKey | undefined,
+): ResultAsync<CheckedSignature[], ProvSigningError> {
     const message = pae(payloadType, payload);
-    const keys = new Map(trusted.map((key) => [key.id, key]));
-    const candidates = signatures.flatMap(({ keyid, sig }) => {
-        const key = keys.get(keyid);
-        return key === undefined ? [] : [{ key, sig }];
-    });
-    return ResultAsync.fromPromise(
-        Promise.all(candidates.map(async ({ key, sig }) => ((await crypto.subtle.verify("Ed25519", key.key, sig, message)) ? [key] : []))),
-        (cause): EnvelopeError => ({ type: "crypto_failed", op: "openEnvelope", cause }),
-    ).andThen((valid): Result<TrustedKey[], EnvelopeError> => {
-        const signers = new Set(valid.flat());
-        return signers.size > 0 ? ok([...signers]) : err({ type: "signature", keyNamed: candidates.length > 0 });
-    });
+    const check = async (): Promise<CheckedSignature[]> => {
+        const checked: CheckedSignature[] = [];
+        for (const { keyid, sig } of signatures) {
+            const key = keyOf(keyid);
+            checked.push(key === undefined ? { keyid, isValid: false } : { keyid, key, isValid: await key.verify(message, sig) });
+        }
+        return checked;
+    };
+    return ResultAsync.fromPromise(check(), (cause): ProvSigningError => ({ type: "crypto_failed", op: "checkSignatures", cause }));
 }
+
+/** Whether the payload of an envelope is a Statement by its type. */
+export const holdsStatement = ({ payloadType }: Envelope): boolean => payloadType === PAYLOAD_TYPE;
 
 /** Opens an envelope that one or more of the trusted keys signed. It does not read the payload. */
 export function openEnvelope(envelope: Uint8Array, trusted: TrustedKey[]): ResultAsync<OpenedEnvelope, EnvelopeError> {
+    const keys = new Map(trusted.map((key) => [key.id, key]));
     return parseEnvelope(envelope).asyncAndThen((parsed) =>
-        verifySignatures(parsed, trusted).andThen((signedBy): Result<OpenedEnvelope, EnvelopeError> =>
-            parsed.payloadType === PAYLOAD_TYPE ? ok({ signedBy, payload: parsed.payload }) : err({ type: "payload-type" }),
-        ),
+        checkSignatures(parsed, (keyid) => keys.get(keyid)).andThen((checked): Result<OpenedEnvelope, EnvelopeError> => {
+            const signers = new Set(checked.flatMap(({ key, isValid }) => (isValid && key !== undefined ? [key] : [])));
+            if (signers.size === 0) return err({ type: "signature", keyNamed: checked.some(({ key }) => key !== undefined) });
+            return holdsStatement(parsed) ? ok({ signedBy: [...signers], payload: parsed.payload }) : err({ type: "payload-type" });
+        }),
     );
 }
 

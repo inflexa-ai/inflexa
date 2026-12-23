@@ -1,6 +1,6 @@
 # The vectors of the provenance log formats
 
-These files are the contract between the implementations of the provenance log formats. The TypeScript code and the Go code must pass the same vectors. This file is the only source of each format rule. Each other document points to it.
+These files are the contract between the implementations of the provenance log formats. The TypeScript code and the Go code must pass the same vectors. A vector decides each rule, then the code of this package decides, and this text only explains. If only the code decides an input, that input becomes a vector. Each other document points to this file.
 
 | File | Content |
 | --- | --- |
@@ -9,6 +9,7 @@ These files are the contract between the implementations of the provenance log f
 | `keys.json` | The public keys |
 | `leaf-record.json` | The leaf record that the log commits |
 | `fold.json` | The document of an analysis, from its entries |
+| `bundle.json` | A proof bundle, and what a verifier says about it |
 
 A published vector does not change. A change of a format gets a new version and new vectors. The review of a pull request is the control of this rule.
 
@@ -165,7 +166,7 @@ A `bind` after a `revoke` of the same key has no effect. A new start needs a new
 | `throughLeafHash` | a hash: the leaf hash of that leaf |
 | `reason` | a reason |
 
-A `redact` covers each earlier leaf of its chain, and it is the last leaf of the chain. Thus `throughSeq` is the `subjectSeq` of its own leaf minus 1, and `throughLeafHash` is the `prevLeafHash` of its own leaf. Refer to "Open until the verifier". After a `redact`, a new record of that analysis is not possible.
+A `redact` covers each earlier leaf of its chain, and it is the last leaf of the chain. Thus `throughSeq` is the `subjectSeq` of its own leaf minus 1, and `throughLeafHash` is the `prevLeafHash` of its own leaf. A verifier compares them: refer to "The records". After a `redact`, a new record of that analysis is not possible.
 
 `operator`: an act of the operator of the log. Each one has `origin`, and `type` gives the other fields. `type` is a word, as a kind is.
 
@@ -305,14 +306,14 @@ A **chain folder** holds all leaves of one subject below the size of the checkpo
 | `document.prov.json` | when the newest `snapshot` of the history has a stored document that is not above the maximum | the exact bytes that the `sha256` of that `snapshot` names | 256 MiB |
 | `consistency/<m>-<n>.txt` | when a person asks for it with a receipt | the consistency proof from the tree of the size `<m>` to the tree of the size `<n>` (RFC 6962 section 2.1.2), with 1 <= `<m>` <= `<n>`. One hash on each line, in standard base64 with padding. The file is empty when the sizes are equal | 64 KiB |
 
-- **Text.** Each JSON text, and each line of a history, obeys "The text". `document.prov.json` is the exception: its bytes are the bytes of the recorder.
+- **Text.** Each JSON text, and each line of a history, obeys "The text". `document.prov.json` is the exception: its bytes are the bytes of the recorder. The `fold` of its `snapshot` gives the form of that text.
 - **The end of a file.** A line feed ends each line of `policy.txt`, of a history, and of a consistency proof. A file with one JSON text has no line feed at its end. `document.prov.json` is the exception: a writer adds no byte to it and removes none.
-- **Numbers in a name.** `<m>`, `<n>`, and the `<n>` of a key folder are decimals with no leading zero. `<first>` has 12 digits, with leading zeros.
+- **Numbers in a name.** `<m>`, `<n>`, and the `<n>` of a key folder are decimals with no leading zero. `<first>` has a minimum of 12 digits, with leading zeros.
 - **The document can be older than the head.** `document.prov.json` holds the leaves through the `throughSeq` of its `snapshot`. The history can continue after that leaf.
 - **The two sizes of a consistency proof.** One is the size of the receipt, and the other is the size of the checkpoint. A receipt can be older or newer than the checkpoint. The log service writes the file only for a receipt that is not newer.
 - **An extra line.** A writer puts no `extra` line into a `tlog-proof`. A reader takes no fact from one.
 - **Another file.** A reader ignores a file that this section does not name.
-- **The container.** A bundle can be a ZIP file with the method deflate. Each name is in ASCII, and it comes one time. The ZIP file has no entry for a folder. The sizes of a file can come after its data, and Zip64 is only for a file that is too large without it.
+- **The container.** A bundle can be a ZIP file with the method deflate. Each name is in ASCII, and it comes one time. The ZIP file has no entry for a folder. The sizes of a file can come after its data, and Zip64 is only for an archive with a value that the usual fields cannot hold.
 
 ### A line of the history
 
@@ -329,9 +330,219 @@ A history starts at the first leaf of its subject, and it has no hole. `<first>`
 - No leaf record holds its own index. The `prevLeafIndex` of the next leaf names it, and the inclusion proof shows it for the last leaf.
 - **A payload that an erasure removed.** The line has no `envelope` and no `nonce`. The two are absent together. The salt of the subject goes away also, thus that chain folder has no `subject.json`.
 
+## The relations of a bundle
+
+A reader of one record does no check of the relations between two parts. A verifier of a bundle does. It gives an independent result for each of these questions:
+
+| Question | A `pass` says |
+| --- | --- |
+| Inclusion | The history shows the record of each leaf, and the log of the checkpoint holds it |
+| Authorship | A key that the log binds at that place signed each record |
+| Completeness | Each payload, each part of an event, and each `order` is there, or a `gap` declares it |
+| Freshness | The last leaf of the history is the last one of the analysis at the size of the checkpoint |
+
+A result has reasons, and each reason has a code. The code decides the state of the reason:
+
+- `not checked`: a part is absent, or the verifier cannot read it or trust it. More evidence can make it a `pass`.
+- `conflict`: two parts that are there do not agree. A damaged file or a wrong writer can also cause this. Thus a verifier names the place, and it accuses nobody.
+
+A question with no reason is a `pass`. Else its state is the worst state of its reasons: first `conflict`, then `not checked`. An absent part is never a `conflict`, because each person who moves a bundle can remove a file or a line.
+
+### The steps
+
+A verifier does the steps in this order. A step uses only the results of the steps before it. Thus no relation compares a part with a part that an earlier step refused.
+
+1. **The version.** `manifest.json` has the exact text of "The files of a bundle". For each other text, and with no such file, inclusion has the reason `FORMAT_UNSUPPORTED`, and the verifier stops.
+2. **The checkpoint.** It must have a good signature of a key of the trust file. Else inclusion has the reason of "The signatures", and the verifier stops. With no checkpoint file, that reason is `NO_CHECKPOINT`, which is `not checked`. No other part of the bundle then counts, because nothing shows that it is from a log.
+3. **The key folders**, from `keys/0/` to the first number with no history. A key folder needs the trust file only.
+4. **The folder `log/`.**
+5. **The root**, with the keys that step 3 gave.
+6. **The results.** First, each `conflict` of a folder with leaves that are not proven goes away. Then, if inclusion is not a `pass`, each other question with no reason gets `NEEDS_INCLUSION`, which is `not checked`. Without this rule, a new history that is in no log can pass.
+
+The verifier reads each chain folder in one way: `subject.json`, then each line in its order, then the proof, then the head claim.
+
+**Proven leaves.** The leaves of a folder are *proven* when its history files, "The chain", and "The proof" give no reason. Only then the log holds them. Each person can write other leaves, with a false index or a false record, and without this rule such a leaf accuses a signer or the operator. Thus in a folder with leaves that are not proven, the only conflicts that count are `CHAIN_BROKEN` and `PROOF_WRONG`. Each `not checked` stays.
+
+The tables below give the question of a reason in the root. In the other folders, the question depends on the folder:
+
+- `keys/<n>/`: each reason goes to authorship, if "The signer" gives `KEY_STATE_NOT_SHOWN` for this key to the signature that counts of a record. Else it has no effect.
+- `log/`: each reason goes to inclusion.
+
+### The format of a file
+
+| Case | Reason | State | Question |
+| --- | --- | --- | --- |
+| A file, or a line of a history, is not in its format | `FILE_UNREADABLE` | `not checked` | that of the file |
+| A file is above its maximum, or it needs more than a limit of the verifier permits | `LIMIT` | `not checked` | that of the file or of the limit |
+| A leaf record has another first line than version 1 | `FORMAT_UNSUPPORTED` | `not checked` | inclusion |
+| Two folders have a `key` record of one key with a good signature | `FILE_UNREADABLE` | `not checked` | authorship |
+
+- The question of a head claim is freshness. The question of each other file is inclusion.
+- The verifier asks for a history file by its name, with the `subjectSeq` that comes next. If the first line of the file has another number, "The chain" gives the reason.
+- A history file with a byte that is not UTF-8, with no line, or with no line feed at its end is not in its format. None of its lines counts.
+- In each other history file, the lines before the first line that is not in its format count. The history of the folder ends there, because the place of the next leaf is then not known.
+- If no line of a folder counts, the folder has no last leaf. The verifier then reads no proof and no head claim, and it gives no reason for them.
+- Each verifier sets its own limits for the bytes of all files together, for the key folders, and for the values of the events. The question of too many key folders is authorship, and that of too many values is completeness.
+
+### The signatures
+
+The trust file is the only source of the keys of the log. Such a key signs the checkpoint, each head claim, and each `key`, `redact`, and `operator`. The key of an `entry`, a `snapshot`, or a `gap` comes only from a `key` record that a key of the trust file signed. No other text of a bundle gives a key. A key of the wrong source is a key that is not known.
+
+| Signature | Reason | State |
+| --- | --- | --- |
+| It is of a known key, and it is valid. For a recorder, "The signer" then decides | | |
+| It names a key that is not known, and the trust file must have it | `LOG_KEY_UNKNOWN` | `not checked` |
+| It names a key that is not known, and a `bind` must give it | `SIGNER_NOT_BOUND` | `not checked` |
+| It is of a checkpoint or of a head claim, and it names a key with the status `compromised`. It can be valid or not, because each person can hold that key | `LOG_KEY_COMPROMISED` | `not checked` |
+| It names another known key, and it is not valid | `SIGNATURE_WRONG` | `conflict` |
+
+- **The question.** The checkpoint goes to inclusion, a record goes to authorship, and a head claim goes to freshness.
+- **More than one signature.** The mildest one counts, thus one good signature is sufficient. If two have the same state, the first one in the envelope counts. A part with no signature has the reason of a key that is not known.
+- **The note.** The note format refuses a checkpoint with a wrong signature of a known key, also when another signature is valid. Here a `compromised` key is not a known key. Its signature counts only when no other one names a known key, and it then gives `LOG_KEY_COMPROMISED`.
+- **A `compromised` key** can sign a `key`, a `redact`, or an `operator`, because a good checkpoint covers these leaves. No checkpoint covers a head claim. The keys with the status `retired` and `lost` count.
+- **A declaration needs a good signature.** A `bind`, a `revoke`, a `redact`, a `gap`, or a `close` with no good signature declares nothing. An `entry` with no good signature is still a leaf of the log, thus it counts in "The events".
+
+### The chain
+
+These relations use the leaf records and the numbers of the lines only. Thus an absent payload or an absent `subject.json` changes none of them. The question is inclusion.
+
+| Relation | Rule | Reason | State |
+| --- | --- | --- | --- |
+| The folder, and its first history file | The file is there. Else the verifier reads no other file of the folder | `NO_HISTORY` | `not checked` |
+| A leaf, and the leaf before it | The `subjectSeq` is not more than the next number. The first leaf has `0` | `LEAVES_ABSENT` | `not checked` |
+| A leaf, and the leaf before it | "Chain" of the leaf record is true: the number, the index, the hash, and the place of a `redact` | `CHAIN_BROKEN` | `conflict` |
+| A leaf, and its own index | `leafIndex` is more than `prevLeafIndex` | `CHAIN_BROKEN` | `conflict` |
+| A line, and its leaf record | The two have one `subjectSeq` | `CHAIN_BROKEN` | `conflict` |
+| Two leaves of one folder | They have one subject key | `CHAIN_BROKEN` | `conflict` |
+
+- After an absent leaf, the next leaf has no leaf to agree with. The verifier takes the previous leaf that it names, and it continues.
+- No leaf can be absent after a `redact`. Thus a leaf after a `redact` is always `CHAIN_BROKEN`.
+- A reader of a full log gives the reason `chain` for an absent leaf, because it has each leaf.
+
+### The subject
+
+| Relation | Rule | Reason | State | Question |
+| --- | --- | --- | --- | --- |
+| A chain folder, and its `subject.json` | The file is there. An erasure removes it | `SUBJECT_ABSENT` | `not checked` | inclusion |
+| The folder, and the form of the subject id | The root has `analysis:`, `keys/<n>/` has `key:`, and `log/` has `log:` with the origin of the checkpoint | `FILE_UNREADABLE` | `not checked` | inclusion |
+| `subject.json`, and the subject key of the leaves | The salt and the subject id give the subject key | `LEAF_SUBJECT` | `conflict` | inclusion |
+| `subject.json`, and the predicate of a record | The predicate gives the same subject id. A `redact` gives none | `LEAF_SUBJECT` | `conflict` | inclusion |
+
+If one of the first two rows gives a reason, no later row applies.
+
+### The proof
+
+| Relation | Rule | Reason | State | Question |
+| --- | --- | --- | --- | --- |
+| The last leaf, and `head.tlog-proof` | The file is there. It has the index of that leaf, the bytes of `checkpoint.txt`, and the count of hashes for that index and that size | `NO_PROOF` | `not checked` | inclusion |
+| The proof, and the root of the checkpoint | The leaf hash and the proof give the root | `PROOF_WRONG` | `conflict` | inclusion |
+
+- One proof is sufficient for a chain. The last leaf holds the hash of the leaf before it, and so on to the first one.
+- A proof with another count of hashes has an absent or an extra line. That is an absent proof, and not a wrong one.
+- An index at or above the size of the checkpoint has no proof in that tree.
+
+### The records
+
+| Relation | Rule | Reason | State | Question |
+| --- | --- | --- | --- | --- |
+| The envelope and the nonce of a line, and its leaf record | They give the commitment | `COMMITMENT_WRONG` | `conflict` | inclusion |
+| A leaf, and a correct head claim as its envelope | A head claim is never a leaf | `LEAF_KIND` | `conflict` | inclusion |
+| A leaf, and its envelope with its payload | A reader accepts the two. Else it can be a record of a later version, or a record that breaks its format. The verifier does not know what the record says | `RECORD_UNKNOWN` | `not checked` | authorship, completeness |
+| The kind of a leaf, and the predicate type of a known kind | The two are equal, also when the kind of the leaf is not known | `LEAF_KIND` | `conflict` | inclusion |
+| A record, and its folder | The root has `entry`, `snapshot`, `gap`, and `redact`. `keys/<n>/` has `key`. `log/` has `operator` | `LEAF_KIND` | `conflict` | inclusion |
+| The `origin` of a predicate, and the checkpoint | The two origins are equal. A `key` has none | `LEAF_ORIGIN` | `conflict` | inclusion |
+| A `redact`, and its own leaf | `subjectKey` is that of the leaf, `throughSeq` is its `subjectSeq` minus 1, and `throughLeafHash` is its `prevLeafHash` | `REDACT_RANGE` | `conflict` | inclusion |
+| A `snapshot`, and the leaf that it names | The leaf is before the `snapshot`, and its leaf hash is `throughLeafHash`. Thus a `snapshot` is never the first leaf | `SNAPSHOT_LEAF` | `conflict` | inclusion |
+| A line with no payload | The line has its envelope | `PAYLOAD_ABSENT` | `not checked` | inclusion, authorship, completeness |
+| A line with no payload, in a chain with a good `redact` | The operator of the log declared the erasure | `PAYLOAD_REMOVED_DECLARED` | `not checked` | inclusion, authorship, completeness |
+
+- The rows through `LEAF_KIND` are steps: if one gives a reason, no later row and no signature of that line counts.
+- The log commits a record and its leaf together. Thus the later rows apply also to a record with no good signature.
+- A line with no payload gives a reason to inclusion also. Else a person can remove the payload of a record that does not agree with its leaf, and inclusion becomes a `pass`.
+- If the leaf that a `snapshot` names is absent, "The chain" gives the reason `LEAVES_ABSENT`, and this table gives none.
+
+### The log
+
+| Relation | Rule | Reason | State | Question |
+| --- | --- | --- | --- | --- |
+| A `close`, and the checkpoint | The `close` is the last leaf: its index is the size of the checkpoint minus 1 | `LEAF_AFTER_CLOSE` | `conflict` | inclusion |
+| A `replay`, and its own leaf | `last` is less than the index of the `replay` | `REPLAY_RANGE` | `conflict` | inclusion |
+
+- An `operator` with an unknown type has no relation in this table. An `operator` of a later version is `RECORD_UNKNOWN`: it can say that the log is closed.
+- An absent `log/` gives no reason. A person can remove the folder, and with it each reason that it gives, for example a leaf after a `close`. Thus a verifier must not say that the log has no `operator` record.
+
+### The signer
+
+A recorder signed the record. These rows apply to each valid signature, and the question is authorship. The order of two leaves is the order of their indexes in the log.
+
+| Relation | Rule | Reason | State |
+| --- | --- | --- | --- |
+| The key folder, and the record | No table of this section gives a reason in that folder. This includes the head claim of the folder | `KEY_STATE_NOT_SHOWN` | `not checked` |
+| The first `bind`, and the record | The `bind` is before the record | `SIGNER_NOT_BOUND` | `not checked` |
+| Two `bind` before the first `revoke` | They have the same `role` and the same `owner`. An absent `owner` is another value | `KEY_TWO_OWNERS` | `conflict` |
+| A `revoke`, and the record | No `revoke` is before the record | `KEY_REVOKED` | `conflict` |
+| A `revoke` with an `untrusted` for this log | The record is before the index `fromLeaf` | `KEY_COMPROMISE_WINDOW` | `not checked` |
+| A `revoke` with the reason `compromise` and no `untrusted` for this log | No record of the key is trusted | `KEY_COMPROMISE_WINDOW` | `not checked` |
+
+- The first `revoke` ends the key, and the smallest untrusted index counts.
+- If the first row gives a reason, no later row applies. An absent leaf of the folder can be a `revoke`, and the later rows then compare the record with an old state.
+- A `bind` after a `revoke` has no effect, also when the `revoke` is the first leaf of the key.
+- Each `revoke` counts, also one after the record. Thus a `compromise` after a `retired` takes the trust from each record.
+- A `revoke` with another reason and no `untrusted` for this log ends the key, and the earlier records stay good.
+- `KEY_COMPROMISE_WINDOW` is not a conflict: the holder of the key can be the signer, and the record cannot show it.
+
+### The events
+
+The question is completeness. The rows apply to each `entry`, `snapshot`, and `gap` for which "The records" gives no `COMMITMENT_WRONG`, `RECORD_UNKNOWN`, or `LEAF_KIND`.
+
+| Relation | Rule | Reason | State |
+| --- | --- | --- | --- |
+| Two leaves of one event | The log holds one leaf for each kind, `eventId`, and part. The part is the number `i` of `i/n`, and it is 1 when there is no `part` | `EVENT_TWICE` | `conflict` |
+| A part of an event, and the first leaf of that event | They have one `scope`, one `order`, and one count of parts. An `entry` with no `part` has the count 1. This row does not apply to a leaf with `EVENT_TWICE` | `EVENT_PARTS_DIFFER` | `conflict` |
+| Two `entry` events of one scope | They have two `order` values | `ORDER_TWICE` | `conflict` |
+| An event, and its parts | Each part is there, by the count of the first leaf, or a `gap` names the event: in `eventIds`, or as the `eventId` of a `gap` with the `count` 1 | `PART_ABSENT` | `not checked` |
+| The `order` values of a scope | The highest number is that of an `entry` or in the `orders` of a `gap`. Each number from `0` to it has an `entry`, or it is in the `orders` of a good `gap` of that scope | `ORDER_HOLE` | `not checked` |
+
+- Each `entry` gives its own `scope` and `order` to `ORDER_TWICE` and `ORDER_HOLE`, also when another row gives a reason for it.
+- A recorder can send a part or an `entry` after the export of the bundle. Thus an absent one is `not checked`.
+- A `gap` with no good signature declares no number, but its numbers count for the highest one. Else a person can remove the head claim of its signer to hide a hole.
+- A number can be in a `gap` and also have an `entry`, because the recorder can send the `entry` after the `gap`.
+
+### The head claim of a folder
+
+The question is freshness. The rows are steps: the first one that gives a reason is the last one. The order of the steps of "The envelope" applies: the envelope, then the signatures, then the payload. A claim that is not in its format has the reason `FILE_UNREADABLE` at that step.
+
+| Relation | Rule | Reason | State |
+| --- | --- | --- | --- |
+| The folder, and its claim | `head.intoto.json` is there | `NO_HEAD_CLAIM` | `not checked` |
+| The claim, and its signature | "The signatures" gives no reason | that reason | |
+| The claim, and the checkpoint and the folder | The claim has the origin and the size of the checkpoint, and the subject key of the leaves. A claim about another tree or subject says nothing here | `NO_HEAD_CLAIM` | `not checked` |
+| The claim, and the root of the checkpoint | The two roots are equal | `HEAD_CLAIM_WRONG` | `conflict` |
+| The claim, and an earlier leaf | The claim does not name a leaf before the last one | `HEAD_CLAIM_WRONG` | `conflict` |
+| The claim, and a later leaf, when the leaves are not proven | The claim names the last leaf. The later leaves are absent from the bundle | `LEAVES_ABSENT` | `not checked` |
+| The claim, and a later leaf, when the leaves are proven | The claim names the last leaf. The proof shows that a writer made this bundle from an older history | `HEAD_NOT_NEWEST` | `conflict` |
+| The claim, and the last leaf | They have one index and one leaf hash | `HEAD_CLAIM_WRONG` | `conflict` |
+
+### What a bundle does not show
+
+- **A leaf outside its chain.** The operator of the log can keep a record of the analysis outside the chain. Only a read of the full log finds it.
+- **An event with no record.** If the last events of a scope are lost and no `gap` names them, no number is absent.
+- **An `operator` record, when `log/` is absent.** The log can have one, and it can be one that changes a result.
+- **A time.** The log proves an order. A time in a record is a statement of its writer.
+- **The analysis that a person asked for.** A bundle names its log and its analysis. The caller compares the two with the ones that it expects.
+- **Another history.** The operator of the log can sign two trees. Only a receipt that a person kept shows it.
+
+### The open relations
+
+No verifier examines these relations yet (#1104). Each one comes with a rule, a reason, and a vector. An open relation is not a permission: a writer must obey each rule of this file.
+
+- `document.prov.json`, and the history.
+- A receipt, and the checkpoint.
+- A `recovery`, a `rotation`, or a `successor`, and the log.
+
 ## The files
 
-The program `scripts/vectors/generate.mjs` makes each JSON file of this directory from nothing, except `fold.json`. It does not use the code of the kernel. A test compares its output with the files. The deltas of `fold.json` come from the events of the kernel, thus this program cannot make them. A new vector goes to the end of its list.
+The program `scripts/vectors/generate.mjs` makes each JSON file of this directory from nothing, except `fold.json`. It does not use the code of the kernel. A test compares its output with the files. `fold.json` has no source in the repository. A new vector goes to the end of its list.
 
 - A field with a name that ends in `Hex` holds bytes as lowercase hex.
 - `envelope`, `payload`, and `record` are JSON strings. Their UTF-8 bytes are the input. A vector with an input that is not UTF-8 has `envelopeHex`, `payloadHex`, or `recordHex` in its place.
@@ -357,8 +568,16 @@ The program `scripts/vectors/generate.mjs` makes each JSON file of this director
 `fold.json`:
 
 - `accept`: the entries of one analysis in one order of arrival, with the fields that the fold reads. `document` is the text, `sha256` is the digest of its UTF-8 bytes, and `amended` is the report. Each other order of the entries gives the same document.
-- `refuse`: a delta with one wrong thing, and its path.
+  - The fold does no check of the history. Thus some rows have a hole in `order`, a scope that does not start at `0`, or two events with one `order`.
+- `refuse`: a delta with one wrong thing. A row has the `path` of that thing in place of a `reason`.
 - `history`: a snapshot, and later entries that need the entries from the first leaf.
+
+`bundle.json`:
+
+- `trust`: the trust file of each case, if the case has no `trust` of its own.
+- `base`: a good bundle. It maps the path of each file to its text. The first case shows that each question is a `pass`.
+- `cases`: `change` maps a path to the text of that file, or to `null` for an absent file. Each other file is that of `base`. `results` has the state of each question and the set of its codes, sorted. A verifier can give more facts about a reason, for example its place.
+  - Each case comes from a full log with a correct tree, or it changes one thing in the bundle of such a log. Thus only the thing that the name gives is wrong.
 
 `leaf-record.json`:
 
@@ -401,48 +620,14 @@ A test that passes does not show these rules. Each implementation needs its own 
 - A subject id is well-formed Unicode.
 - A writer writes only a known kind, and the log service refuses a leaf kind that does not match the predicate.
 - If an input breaks two rules, a reader gives the first reason of the table.
-- The caller of a reader compares the keys that signed with the kind.
-- The rules of a `revoke`, and of a `bind` after it. These need the chain of the key.
-- The first `order` of a scope, and each next one. These need the full history.
-- The head claim and the bundle. The verifier (#1104) brings their vectors.
 - The trust file.
-
-### Open until the verifier
-
-The verifier of a bundle (#1104) brings these relations between the parts of a log and of a bundle. Each one comes with a rule, a reason, and a vector. Until then, a reader of one record does not do a check of them. An open relation is not a permission: a writer must obey each rule of this file, also a rule that no reader examines.
-
-- The checkpoint, its signatures, and the trust file.
-- The kind of a leaf, and the kind of its envelope.
-- The envelope and the nonce of a line, and the commitment of its leaf record.
-- The `leafIndex` and the `subjectSeq` of a line, its leaf record, the next line, and the size of the checkpoint.
-- The `<first>` of a file name, and the first line of that file.
-- `subject.json`, and the subject key of the leaves.
-- The subject key of a leaf, and the subject id of its predicate.
-- The `origin` of a predicate, and the log that holds it.
-- The `subjectKey`, the `throughSeq`, and the `throughLeafHash` of a `redact`, and its own leaf.
-- A `redact` in the chain of a key, or in the chain of the log.
-- The `throughSeq` and the `throughLeafHash` of a `snapshot`, and the leaf that they name. This includes a `snapshot` that names no earlier leaf.
-- The key that can sign a `key`, a `redact`, or an `operator`, and the `bind` that a recorder needs before its first record.
-- More than one signature on one record.
-- The newest state of a signer key at the checkpoint.
-- A second `bind` of one key with another `role` or `owner`.
-- A `revoke` as the first leaf of a key.
-- A second `revoke` of one key, for example first with the reason `retired` and then with `compromise`.
-- The effect of a `revoke` with no `untrusted` and with another reason than `compromise`.
-- Two leaves of one event, and an absent part of an event.
-- Two parts of one event with another `scope`, `order`, or count of parts.
-- Two events of one scope with one `order`, and an absent number that no `gap` names.
-- A number in the `orders` of a `gap` that also has an `entry`.
-- A leaf after a `close`, and a `replay` before a leaf that it names.
-- A `recovery`, a `rotation`, or a `successor`, and the log.
-- The head claim, the inclusion proof, and the last leaf of a chain folder.
-- The status of the key that signed a head claim, for example `compromised`.
-- A file, a line, or a payload that is absent from a bundle.
-- A manifest of another version, a file that breaks its format or its maximum, and a folder that breaks the layout.
-- `document.prov.json`, and the history.
-- A receipt, and the checkpoint.
-
-The verifier also says what a bundle cannot show, for example a leaf outside its chain, or a lost event after the last `order` of a scope.
+- The division of a delta, and the depth of a delta.
+- A fold that starts from a snapshot and that gives a document, or that refuses the text of the snapshot.
+- The maximum size of each file of a bundle, and the limits of a verifier.
+- A page of a history that comes again for each name. A verifier must stop.
+- A file of a bundle with a byte that is not UTF-8.
+- The files that a writer puts into a bundle, their names, and the ZIP file. A verifier asks for a file by its name, thus it does not see another file.
+- The `leafIndex` of a line before an absent leaf. No part of the bundle shows it, and inclusion is `not checked` there.
 
 ### The open inputs
 
