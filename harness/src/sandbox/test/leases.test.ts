@@ -537,7 +537,6 @@ describe("the label gate", () => {
             runAuthorizer: createLocalRunAuthorizer(),
             stopTurn: () => Promise.reject(new Error("no turn stops in this file")),
             runCanceler: { cancel: () => Promise.reject(new Error("no run stops in this file")) },
-            stopProfile: () => Promise.reject(new Error("no profile stops in this file")),
         });
         const session = { identity: { user: "u-1", org: "org-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
         expect(await work.resume(session, RUN_ID)).toEqual({ kind: "resumed", workflows: 1 });

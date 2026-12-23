@@ -12,10 +12,9 @@
 
 import type { DataProfileFacts, DataProfileItem, DataProfileOrganism, DataProfileResult, DataProfileVariation } from "../contracts/data-profile.js";
 import { collapseWhitespace } from "../lib/text.js";
-import { toAnalysisRootPath } from "../workspace/paths.js";
 import { PROJECT_ROOT, toIndexRootFilePath } from "../workspace/read-access.js";
 import { profileStaleReasons } from "./profile-staleness.js";
-import type { ProfiledIndexRoot, SessionProfiles } from "./session-profiles.js";
+import type { ProfiledIndexRoot } from "./session-profiles.js";
 
 /** The bound of the text. It holds the items of a full submission with short descriptions. */
 export const DATA_PROFILE_ORIENTATION_MAX_CHARS = 6000;
@@ -149,11 +148,6 @@ function projectProfile(result: DataProfileResult, rootPath: (path: string) => s
     return clamp(render(result, rootPath, SMALLEST, 0), maxChars);
 }
 
-/** The orientation of the profile of an analysis. Each path takes the form `/{analysisId}/…`. */
-export function buildDataProfileOrientation(result: DataProfileResult, analysisId: string, maxChars: number = DATA_PROFILE_ORIENTATION_MAX_CHARS): string {
-    return projectProfile(result, (path) => toAnalysisRootPath(analysisId, path), maxChars);
-}
-
 /** The cost of lines once joined. */
 function costOf(block: readonly string[]): number {
     return block.reduce((sum, line) => sum + line.length, 0) + Math.max(0, block.length - 1);
@@ -238,11 +232,4 @@ export function buildIndexRootProfilesOrientation(
         used += separator + block.length;
     }
     return [...blocks, ...(tail.length > 0 ? [tail.join("\n")] : [])].join("\n\n");
-}
-
-/** The orientation of the profiles of a session within one bound, or `undefined` when no profile holds a result. */
-export function buildSessionOrientation(profiles: SessionProfiles, maxChars: number = DATA_PROFILE_ORIENTATION_MAX_CHARS): string | undefined {
-    if (profiles.kind === "index_roots") return buildIndexRootProfilesOrientation(profiles.indexRoots, maxChars);
-    const result = profiles.status?.result;
-    return result ? buildDataProfileOrientation(result, profiles.analysisId, maxChars) : undefined;
 }

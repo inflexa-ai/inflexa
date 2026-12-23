@@ -431,7 +431,6 @@ export type { SuspendOn } from "./providers/errors.js";
 // `data-pause` part of each waiting workflow in the stream of the work.
 export { DEFAULT_PAUSE_RETRY_DELAYS_MS } from "./workflows/pause.js";
 export type { PausedWorkflow, Work, WorkByAnalysesInput, WorkHold, WorkResume, WorkStop, WorkSurface } from "./app/work.js";
-export { DATA_PROFILE_STOPPED } from "./tasks/data-profile.js";
 // Conversation turn + thread memory. A host opens a chat turn with the `open`
 // of `CoreRuntime.chatTurns`, which starts the workflow of the turn, and reads
 // its frames with `read`, live or again after a lost connection. The harness
@@ -629,6 +628,7 @@ export type {
     CredentialOwnerLevel,
     PauseWaiter,
     PauseEnd,
+    AnalysisWorkKind,
     WorkKind,
     PausePart,
     ModelRetryPart,
@@ -679,9 +679,8 @@ export { ReportBriefSchema, formatReportBriefSeed, parseReportBriefSeed } from "
 export type { ReportBrief } from "./contracts/report-brief.js";
 
 // Embedder runtime surface — what a same-process host needs to run durable
-// workflows itself: the DBOS lifecycle, per-workflow registration + triggers,
-// the staged-input manifest contract, and the sandbox/workspace factories over
-// its workspace tree.
+// workflows itself: the DBOS lifecycle, the profile of an index root, and the
+// sandbox/workspace factories over its workspace tree.
 
 // DBOS lifecycle. `sweepEphemeralWorkflows` is a pre-launch upgrade migration:
 // older releases could leave PENDING `ephemeral:*` rows that recovery would
@@ -712,22 +711,6 @@ export { createPool } from "./lib/storage.js";
 export type { PoolConfig } from "./lib/storage.js";
 export type { Pool } from "pg";
 
-// Data-profile workflow: registration + trigger. `triggerDataProfile` claims a
-// startable row (`pending` or NULL status) or a `completed` one, in both cases only
-// when the analysis names a non-empty seeded input set; a failed profile is re-claimed
-// via `tryRetryDataProfile` and then started with `runDataProfile` (the managed retry
-// route's shape — embedders mirror it).
-export { registerDataProfileWorkflow, triggerDataProfile, runDataProfile, describeDataProfileStartError } from "./tasks/data-profile.js";
-export type {
-    DataProfileDeps,
-    DataProfileWorkflowInput,
-    DataProfileTriggerDeps,
-    DataProfileTriggerParams,
-    DataProfileTriggerResult,
-    DataProfileStartError,
-    DataProfileSettlement,
-    NotifyDataProfileSettled,
-} from "./tasks/data-profile.js";
 // The profile of an index root (contract H2). An embedder reaches it through `CoreRuntime.triggerIndexRootProfile`,
 // `CoreRuntime.removeIndexRootProfiles`, and `CoreRuntime.reconcileIndexRootProfiles`. A removal takes at most
 // `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids, thus an embedder with more index roots to remove sends them in chunks of that size.
@@ -764,13 +747,6 @@ export { initCortexState } from "./state/init.js";
 // database records the ids: a row that an earlier version writes behind the cursor gets no record.
 export { backfillMessageIds, type MessageIdBackfillOptions, type MessageIdBackfillOutcome } from "./memory/message-ids.js";
 export { upsertAnalysis } from "./state/analyses.js";
-// `reconcileOrphanedDataProfile` heals a ledger row stuck at `running` with no
-// backing workflow (a host that died between the ledger CAS and the DBOS
-// insert) — the embedder calls it once after launch, when recovery has run.
-// `clearDataProfile` nulls the whole profile ledger back to "no profile" when an
-// analysis's input set empties (deferring on a running workflow), so the UI
-// stops advertising a profile that describes files the analysis no longer has.
-export { clearDataProfile, loadDataProfileStatus, tryRetryDataProfile, reconcileOrphanedDataProfile } from "./state/data-profile.js";
 // The persisted record's shape is declared in `contracts/` — a consumer interpreting a
 // stored profile (a host route, a UI) imports it without taking the ledger's query
 // surface with it. Re-exported here so a consumer already importing from the root need
@@ -795,16 +771,9 @@ export type {
     DataProfileVariation,
     DataProfileVariationPlace,
 } from "./contracts/data-profile.js";
-export type { DataProfileStatus } from "./state/data-profile.js";
 // The grouped reads that summarize a page of analyses: one statement for the whole list.
-export {
-    queryLatestRunsByAnalyses,
-    queryDataProfileStatusByAnalyses,
-    queryRunProgressByRuns,
-    queryRunsEndedSince,
-    queryRunsInFlightByAnalyses,
-} from "./state/analyses-metrics.js";
-export type { DataProfileSummary, EndedRunSummary, LatestRunSummary, RunProgressSummary, RunsInFlightInput } from "./state/analyses-metrics.js";
+export { queryLatestRunsByAnalyses, queryRunProgressByRuns, queryRunsEndedSince, queryRunsInFlightByAnalyses } from "./state/analyses-metrics.js";
+export type { EndedRunSummary, LatestRunSummary, RunProgressSummary, RunsInFlightInput } from "./state/analyses-metrics.js";
 
 export { queryAnalysisTimeline, TIMELINE_KINDS } from "./state/timeline.js";
 export type { InvalidCursor, TimelineEvent, TimelineKind, TimelinePage } from "./state/timeline.js";
@@ -840,17 +809,6 @@ export type { FileKind, FileNote, GroupMembers, NoteTarget } from "./contracts/f
 // footprint from its id alone; workspace files stay the embedder's to dispose of.
 export { createAnalysisPurge } from "./state/purge-analysis.js";
 export type { AnalysisPurge, AnalysisPurgeDeps, AnalysisPurgeOutcome } from "./state/purge-analysis.js";
-
-// Staged-input contract (the embedder stages; the harness only reads). The trigger takes the
-// summary, never the manifest.
-export type { StagedInput, StagedInputSummary } from "./execution/staged-input.js";
-
-// The input signature a completed profile persists. Exported because the embedder computes it
-// for the `StagedInputSummary` — it enumerates the current input set — and a second
-// implementation of the digest would silently disagree with the one on the row, which is
-// the failure a fixed-width comparand exists to prevent.
-export { computeInputSignature } from "./execution/input-signature.js";
-export type { SignableInput } from "./execution/input-signature.js";
 
 // Sandbox + workspace seams over the embedder-resolved workspace roots.
 // `ResolveWorkspaceRoot` is the location seam itself: the embedder maps each

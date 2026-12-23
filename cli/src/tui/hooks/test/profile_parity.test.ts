@@ -21,7 +21,7 @@ const ANALYSIS = buildAnalysis({ id: "a1", name: asStr256("My analysis") });
 /** A 500 of the server, as the client gives it. */
 const SERVER_ERROR: ClientError = { type: "http", status: 500, body: { error: "internal_error", message: "The server failed to handle the request." } };
 
-const CONTEXT: ChatContext = { analysisId: ANALYSIS.id, agentId: "conversation-agent", dataProfile: { status: null } };
+const CONTEXT: ChatContext = { analysisId: ANALYSIS.id, agentId: "conversation-agent" };
 
 /** Driver options whose `check` answers `answer`, and whose `refreshSidebar` and `notify` record calls. */
 function driverOpts(answer: () => ReturnType<ParityDriverOpts["check"]> = () => okAsync(CONTEXT)): {

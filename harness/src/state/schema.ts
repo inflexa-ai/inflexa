@@ -13,10 +13,6 @@ export const AnalysisStateRowSchema = z.object({
     resourceId: z.string(),
     status: z.string(),
     context: z.string().nullable(),
-    dataProfileStatus: z.enum(["pending", "running", "completed", "failed"]),
-    dataProfileError: z.string().nullable(),
-    dataProfileStartedAt: z.string().nullable(),
-    dataProfileCompletedAt: z.string().nullable(),
     createdAt: z.string(),
     updatedAt: z.string(),
 });

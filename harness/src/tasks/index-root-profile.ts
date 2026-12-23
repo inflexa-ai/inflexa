@@ -1,8 +1,7 @@
 /**
  * The data profile of an index root (index-root-data-profile spec): one profile for each index root, over the files that
- * the host lists for it, under an index root scope. The body is the body of the analysis profile, with the parts of
- * an index root: the ledger `cortex_index_root_profiles`, the scan of `/project/{indexRootId}`, the tree of the profile
- * at `{root of the index root}/profile`, no inbox item and no settle notice, and no wait for a person.
+ * the host lists for it, under an index root scope. This module holds the trigger, the end with the next attempt, and
+ * the removal, over the ledger `cortex_index_root_profiles`. The body is in `data-profile.ts`.
  *
  * A trigger lists no file, because an embedder can call it for many index roots in one request, and a listing can take
  * minutes. It repeats two writes until one of them changes the row: it sets the request flag of a running profile, or it
@@ -21,7 +20,6 @@ import type { AuthContext, IndexRootScope, RunSession } from "../auth/types.js";
 import { DATA_PROFILE_RUN_LITERAL } from "../contracts/data-profile.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
-import { scanListing, type TreeListing } from "../input-scan/scan.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Connectable, DbError } from "../lib/db-result.js";
@@ -42,7 +40,6 @@ import {
     requestIndexRootProfile,
 } from "../state/index-root-profiles.js";
 import { resolveProjectViewOf, type ResolveProjectView, type ViewSession } from "../workspace/project-view.js";
-import { resolveSessionRoot } from "../workspace/disk-roots.js";
 import {
     DATA_PROFILE_AGENT_ID,
     DATA_PROFILE_STEP_LITERAL,
@@ -50,10 +47,8 @@ import {
     profileRevoke,
     runProfileBody,
     type DataProfileDeps,
-    type ProfileSubject,
+    type ProfileEnd,
 } from "./data-profile.js";
-import { writeProfileNotes } from "./profile-notes.js";
-import { canonicalRootOf, listIndexRoot, syncIndexRootItems, type IndexRootSyncFailure } from "./index-root-items.js";
 
 /** The name of the workflow of an index root profile. */
 export const INDEX_ROOT_PROFILE_WORKFLOW = "index-root-profile";
@@ -79,9 +74,7 @@ export type IndexRootProfileWorkflowInput = {
 };
 
 /** The construction-time deps of the body of an index root profile. */
-export type IndexRootProfileDeps = Omit<DataProfileDeps, "profileItems" | "notifyDataProfileSettled"> & {
-    /** The view of the index root scope gives the root of the index root. */
-    readonly resolveProjectView: ResolveProjectView;
+export type IndexRootProfileDeps = DataProfileDeps & {
     /** Starts the next attempt of a profile during which a trigger set the request flag. */
     readonly runLauncher: RunLauncher;
 };
@@ -104,78 +97,45 @@ export function registerIndexRootProfileWorkflow(deps: IndexRootProfileDeps): (i
 
 /** The body of one attempt of the profile of an index root. It runs inside its own workflow, whose id the row names. */
 export async function runIndexRootProfileBody(input: IndexRootProfileWorkflowInput, deps: IndexRootProfileBodyDeps): Promise<void> {
-    const logger = (deps.logger ?? createNoopLogger()).named("index-root-profile").with({ indexRootId: input.indexRootId });
-    await runProfileBody(indexRootSubject(input, deps, logger), input.runSession, deps, logger);
-}
-
-function indexRootSubject(input: IndexRootProfileWorkflowInput, deps: IndexRootProfileBodyDeps, logger: Logger): ProfileSubject {
     const { indexRootId, runSession } = input;
     const workflowId = DBOS.workflowID;
     if (workflowId === undefined) throw new Error("the profile of an index root runs inside its workflow, because its row names the workflow");
-    const revoke = profileRevoke(deps, runSession, logger);
-    // The listing of the sync, for the scan after it. A recovery replays the step of the sync, thus it lists again.
-    let described: TreeListing | undefined;
+    const logger = (deps.logger ?? createNoopLogger()).named("index-root-profile").with({ indexRootId });
+    await runProfileBody({ indexRootId, runSession, workflowId, deps, logger, settle: (end) => settleProfile(input, workflowId, end, deps, logger) });
+}
 
-    return {
-        ownId: indexRootId,
-        seedFrame: { indexRootId },
-        inputs: () =>
-            DBOS.runStep(
-                async () => {
-                    const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, runSession, indexRootId);
-                    if (synced.isErr()) throw new Error(syncFailureReason(synced.error.kind), { cause: synced.error.cause });
-                    ({ described } = synced.value);
-                    return synced.value.summary;
-                },
-                { name: "index-root-profile.items" },
-            ),
-        scan: async (session) => {
-            described ??= unwrapOrThrow(await listIndexRoot(deps, session, indexRootId)).described;
-            return scanListing({ session, fs: deps.workspaceFs, root: canonicalRootOf(indexRootId) }, described);
+/** Write the end of the attempt `workflowId`. Then start the next attempt when a trigger asked for one, or give up the run session. */
+async function settleProfile(
+    input: IndexRootProfileWorkflowInput,
+    workflowId: string,
+    end: ProfileEnd,
+    deps: IndexRootProfileBodyDeps,
+    logger: Logger,
+): Promise<void> {
+    const { indexRootId, runSession } = input;
+    const revoke = profileRevoke(deps, runSession, logger);
+    // A step, thus a recovery after the step reads the flag that the write cleared, and starts the next attempt.
+    // A recovery in the window between the commit of the write and the record of the step runs the write again,
+    // and the row gives the outcome that the first run kept on it.
+    const write = await DBOS.runStep(
+        async () => {
+            const written =
+                end.status === "completed"
+                    ? unwrapOrThrow(await completeIndexRootProfile(deps.pool, indexRootId, workflowId, end.result))
+                    : unwrapOrThrow(await failIndexRootProfile(deps.pool, indexRootId, workflowId, end.reason));
+            if (written.stamped) recordRunCompleted({ workflow: "data_profile", status: end.status, durationMs: elapsedSinceIso(written.startedAt) });
+            return written;
         },
-        pauseOwner: { indexRootId },
-        resumable: false,
-        emptySummary: "The index root has no files to describe.",
-        workspaceRoot: () =>
-            resolveSessionRoot({ resolveWorkspaceRoot: deps.resolveWorkspaceRoot, resolveProjectView: deps.resolveProjectView, logger }, runSession),
-        leaseRoot: (workspaceRoot) => workspaceRoot,
-        prior: async () => unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result ?? null,
-        writeNotes: (profile) =>
-            writeProfileNotes({
-                pool: deps.pool,
-                embedding: deps.embedding,
-                readAccess: deps.workspaceFs.readAccess,
-                owner: { kind: "index_root", indexRootId },
-                root: canonicalRootOf(indexRootId),
-                session: runSession,
-                profile,
-                logger,
-            }),
-        settle: async (end) => {
-            // A step, thus a recovery after the step reads the flag that the write cleared, and starts the next attempt.
-            // A recovery in the window between the commit of the write and the record of the step runs the write again,
-            // and the row gives the outcome that the first run kept on it.
-            const write = await DBOS.runStep(
-                async () => {
-                    const written =
-                        end.status === "completed"
-                            ? unwrapOrThrow(await completeIndexRootProfile(deps.pool, indexRootId, workflowId, end.record ?? null))
-                            : unwrapOrThrow(await failIndexRootProfile(deps.pool, indexRootId, workflowId, end.reason));
-                    if (written.stamped) recordRunCompleted({ workflow: "data_profile", status: end.status, durationMs: elapsedSinceIso(written.startedAt) });
-                    return written;
-                },
-                { name: "index-root-profile.settle" },
-            );
-            const reason = end.status === "completed" ? "data-profile-completed" : "data-profile-failed";
-            if (!write.stamped) {
-                logger.warn("terminal write skipped: the row is not running under this attempt", { write: end.status });
-                await revoke(reason);
-                return;
-            }
-            if (write.requested && (await startNextAttempt(input, workflowId, deps, logger))) return;
-            await revoke(reason);
-        },
-    };
+        { name: "index-root-profile.settle" },
+    );
+    const reason = end.status === "completed" ? "data-profile-completed" : "data-profile-failed";
+    if (!write.stamped) {
+        logger.warn("terminal write skipped: the row is not running under this attempt", { write: end.status });
+        await revoke(reason);
+        return;
+    }
+    if (write.requested && (await startNextAttempt(input, workflowId, deps, logger))) return;
+    await revoke(reason);
 }
 
 /**
@@ -207,10 +167,6 @@ async function startNextAttempt(input: IndexRootProfileWorkflowInput, endedBy: s
         name: "index-root-profile.next-failed",
     });
     return false;
-}
-
-function syncFailureReason(kind: IndexRootSyncFailure["kind"]): string {
-    return kind === "scan_failed" ? "the files of the index root did not list" : "the items of the index root were not written";
 }
 
 /**
@@ -361,9 +317,8 @@ export type IndexRootProfileRemovalRefusal = { readonly kind: "invalid"; readonl
 
 /**
  * Remove the profiles of the index roots that the embedder deletes (contract H2), at most
- * {@link INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS} in one call. First cancel the workflow of each running profile, the same
- * as the stop of an analysis profile, {@link REMOVAL_CANCEL_WIDTH} at one time. Then delete the rows of the profiles
- * with one statement. The items, the notes, and the download rows of the index roots reference those rows with `ON DELETE
+ * {@link INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS} in one call. First cancel the workflow of each running profile,
+ * {@link REMOVAL_CANCEL_WIDTH} at one time. Then delete the rows of the profiles with one statement. The items, the notes, and the download rows of the index roots reference those rows with `ON DELETE
  * CASCADE`, thus the same statement deletes them, and a sync or a replace of the notes that a cancel did not stop writes
  * no row after it. The cancelled body revokes its run session on its way out,
  * and a late next attempt claims no row, because a removed row is gone. A failed cancel stops the removal before the

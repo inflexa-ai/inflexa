@@ -1,13 +1,6 @@
-// The wire types of the runs and the data profile of an analysis (draft 2.4). Each harness type below is a
+// The wire types of the runs of an analysis (draft 2.4). Each harness type below is a
 // type-only import: it is erased at compile time, thus a client that imports this file loads no harness code.
-import type {
-    ChatMessage,
-    DataProfileLifecycleStatus,
-    DataProfileResult,
-    PlanGraphStep,
-    PlanPart,
-    RunSynthesisPart,
-} from "@inflexa-ai/harness/contracts/index.js";
+import type { ChatMessage, PlanGraphStep, PlanPart, RunSynthesisPart } from "@inflexa-ai/harness/contracts/index.js";
 import type { CancelRunResult as HarnessCancelRunResult } from "@inflexa-ai/harness/execution/run-canceler.js";
 import type { StepMethods } from "@inflexa-ai/harness/execution/step-methods.js";
 import type { RunDecision } from "@inflexa-ai/harness/state/run-decisions.js";
@@ -239,35 +232,10 @@ export type PlanView = {
     hasMoreRuns: boolean;
 };
 
-/** The ledger row of the data profile of an analysis, when one exists. Timestamps are ISO 8601. */
-export type DataProfileState = {
-    status: DataProfileLifecycleStatus;
-    error: string | null;
-    startedAt: string | null;
-    completedAt: string | null;
-    result: DataProfileResult | null;
-    /**
-     * The DBOS workflow id of the profile attempt, which `GET {A}/run/:runId/stream` accepts. `null` until the
-     * workflow body records it.
-     */
-    workflowId: string | null;
-    /** The count of the input files that the profile must cover, or `null` when the seed was not recorded. */
-    seedInputCount: number | null;
-};
-
-/**
- * The body of `GET {A}/data-profile`. `status: null` is an analysis that was never profiled, or whose profile
- * was cleared. Otherwise the ledger row, and what the calls of the profile consumed.
- */
-export type DataProfileView = { status: null } | (DataProfileState & { usage?: UsageTotals });
-
-/**
- * The body of `GET {A}/chat-context`: the agent of the conversation, and the profile state of the analysis.
- */
+/** The body of `GET {A}/chat-context`: the agent of the conversation. */
 export type ChatContext = {
     analysisId: string;
     agentId: string;
-    dataProfile: DataProfileView;
 };
 
 /** The state of the content of the package store root, from the filesystem. */

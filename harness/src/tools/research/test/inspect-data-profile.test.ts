@@ -1,43 +1,37 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../../__tests__/setup/postgres.js";
 import { fileItem, groupItem, overview, partitionOf, profileResult } from "../../../contracts/__fixtures__/data-profile.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
-import { completeDataProfile, failDataProfile, tryRerunDataProfile, tryStartDataProfile, type DataProfileResult } from "../../../state/index.js";
+import type { DataProfileResult } from "../../../contracts/data-profile.js";
+import { failIndexRootProfile } from "../../../state/index-root-profiles.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createInspectDataProfileTool, MAX_LISTED_INDEX_ROOTS, MAX_OVERVIEW_INDEX_ROOTS, type InspectDataProfileOutput } from "../inspect-data-profile.js";
 import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../../../app/__fixtures__/session-profiles.js";
 import type { Scope } from "../../../auth/types.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
-import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../workspace/project-view.js";
+import type { ProjectView } from "../../../workspace/project-view.js";
 import { createReadAccess } from "../../../workspace/read-access.js";
 import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 
-// `makeToolContext` builds a session scoped to this analysis.
-const ANALYSIS = "analysis-001";
+/** The index root that `run` reads. */
+const ROOT = "src0";
 
 let pool: Pool;
 let drop: () => Promise<void>;
 let tool: ReturnType<typeof createInspectDataProfileTool>;
-/** The view that the port gives each session. A test of the source profiles sets it, and resets it after. */
-let view: ProjectView = EMPTY_PROJECT_VIEW;
+const ONE_ROOT = viewOfSources([{ indexRootId: ROOT, name: "Study" }]);
+/** The view that the port gives each session. */
+let view: ProjectView = ONE_ROOT;
 
-/** Insert the analysis-state row the profile ledger hangs off. */
-async function seedAnalysis(seed: string[] = ["file-aaa", "file-bbb"], status: string | null = "pending"): Promise<void> {
-    const now = new Date().toISOString();
-    await pool.query({
-        text: `INSERT INTO cortex_analysis_state
-           (analysis_id, status, context, data_profile_status, seed_input_count, created_at, updated_at)
-           VALUES ($1, 'active', NULL, $2, $3, $4, $5)`,
-        values: [ANALYSIS, status, seed.length, now, now],
-    });
+async function completeWith(result: DataProfileResult): Promise<void> {
+    await completeProfileOfSource(pool, ROOT, result);
 }
 
-/** Drive the ledger to `completed` with a stored result, the way the workflow does. */
-async function completeWith(result: DataProfileResult): Promise<void> {
-    (await tryStartDataProfile(pool, ANALYSIS))._unsafeUnwrap();
-    (await completeDataProfile(pool, ANALYSIS, result))._unsafeUnwrap();
+async function failAttempt(reason: string): Promise<void> {
+    await startSourceProfile(pool, ROOT, "wf-failing");
+    (await failIndexRootProfile(pool, ROOT, "wf-failing", reason))._unsafeUnwrap();
 }
 
 /** The serialized wire view of one tool answer: the record the model reads. */
@@ -50,7 +44,7 @@ function wireOf(value: unknown): Record<string, unknown> {
 
 async function run(input: { scope?: "overview" | "items"; page?: number; pageSize?: number } = {}): Promise<InspectDataProfileOutput> {
     const { ctx } = makeToolContext();
-    return (await tool.execute(input, ctx))._unsafeUnwrap();
+    return (await tool.execute({ indexRootId: ROOT, ...input }, ctx))._unsafeUnwrap();
 }
 
 const SUMMARY = "Bulk RNA-seq of rectal biopsies, 24 samples.";
@@ -58,11 +52,11 @@ const SUMMARY = "Bulk RNA-seq of rectal biopsies, 24 samples.";
 function makeResult(): DataProfileResult {
     return profileResult(
         [
-            groupItem("reads", "data/inputs/raw/<id>.fastq", { description: "The reads of one sample.", kind: "reads" }, { members: 3000, files: 3000 }),
+            groupItem("reads", "raw/<id>.fastq", { description: "The reads of one sample.", kind: "reads" }, { members: 3000, files: 3000 }),
             fileItem(
-                "data/inputs/f2/metadata.csv",
+                "f2/metadata.csv",
                 { description: "Sample metadata", kind: "sample-sheet", watchOut: "Batch is confounded with the group." },
-                { header: { path: "data/inputs/f2/metadata.csv", fields: { columns: "sample, arm" } } },
+                { header: { path: "f2/metadata.csv", fields: { columns: "sample, arm" } } },
             ),
         ],
         {
@@ -74,7 +68,7 @@ function makeResult(): DataProfileResult {
                         seenIn: [
                             {
                                 kind: "column",
-                                path: "data/inputs/f2/metadata.csv",
+                                path: "f2/metadata.csv",
                                 column: "arm",
                                 values: { distinct: 2, sample: ["UC", "healthy"], wholeFile: true },
                             },
@@ -89,9 +83,7 @@ function makeResult(): DataProfileResult {
 
 /** A profile of `count` files, each with its own note and path. */
 function filesResult(count: number): DataProfileResult {
-    return profileResult(
-        Array.from({ length: count }, (_, i) => fileItem(`data/inputs/f${i}/counts.csv`, { description: `Matrix ${i}`, kind: "count-matrix" })),
-    );
+    return profileResult(Array.from({ length: count }, (_, i) => fileItem(`f${i}/counts.csv`, { description: `Matrix ${i}`, kind: "count-matrix" })));
 }
 
 beforeAll(async () => {
@@ -108,10 +100,10 @@ afterAll(async () => {
     await drop();
 });
 
-/** Each test owns the single analysis row; wipe it between them. */
-async function resetLedger(): Promise<void> {
-    await pool.query("DELETE FROM cortex_analysis_state");
-}
+beforeEach(async () => {
+    await pool.query("DELETE FROM cortex_index_root_profiles");
+    view = ONE_ROOT;
+});
 
 describe("the tool contract", () => {
     it("declares a bounded, paged input surface", () => {
@@ -127,17 +119,13 @@ describe("the tool contract", () => {
 });
 
 describe("lifecycle variants — every one is data, not an error", () => {
-    it("absent: no analysis row at all", async () => {
-        await resetLedger();
+    it("absent: no row at all", async () => {
         const out = await run();
         expect(out.state).toBe("absent");
     });
 
-    it("absent: profiling completed with no result — the analysis has no input files", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        (await tryStartDataProfile(pool, ANALYSIS))._unsafeUnwrap();
-        (await completeDataProfile(pool, ANALYSIS))._unsafeUnwrap();
+    it("absent: profiling completed with no result — the index root has no files", async () => {
+        await completeProfileOfSource(pool, ROOT, null);
 
         const out = await run();
         expect(out.state).toBe("absent");
@@ -145,9 +133,7 @@ describe("lifecycle variants — every one is data, not an error", () => {
     });
 
     it("pending: profiling is running and nothing has been stored yet", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        (await tryStartDataProfile(pool, ANALYSIS))._unsafeUnwrap();
+        await startSourceProfile(pool, ROOT);
 
         const out = await run();
         expect(out.state).toBe("pending");
@@ -155,10 +141,7 @@ describe("lifecycle variants — every one is data, not an error", () => {
     });
 
     it("failed: reports a past attempt with its time, not a verdict on the current inputs", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        (await tryStartDataProfile(pool, ANALYSIS))._unsafeUnwrap();
-        (await failDataProfile(pool, ANALYSIS, "sandbox crashed"))._unsafeUnwrap();
+        await failAttempt("sandbox crashed");
 
         const out = await run();
         expect(out.state).toBe("failed");
@@ -170,14 +153,8 @@ describe("lifecycle variants — every one is data, not an error", () => {
     });
 
     it("failed: a row recording no completion time answers failedAt: null, not a fabricated one", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        (await tryStartDataProfile(pool, ANALYSIS))._unsafeUnwrap();
-        (await failDataProfile(pool, ANALYSIS, "sandbox crashed"))._unsafeUnwrap();
-        await pool.query({
-            text: "UPDATE cortex_analysis_state SET data_profile_completed_at = NULL WHERE analysis_id = $1",
-            values: [ANALYSIS],
-        });
+        await failAttempt("sandbox crashed");
+        await pool.query("UPDATE cortex_index_root_profiles SET completed_at = NULL WHERE index_root_id = $1", [ROOT]);
 
         const wire = wireOf(await run());
         expect(wire.state).toBe("failed");
@@ -186,59 +163,32 @@ describe("lifecycle variants — every one is data, not an error", () => {
     });
 
     it("failed: exposes no staleness verdict, because the row cannot support one", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        (await tryStartDataProfile(pool, ANALYSIS))._unsafeUnwrap();
-        (await failDataProfile(pool, ANALYSIS, "Provider call failed for analysis:001 (HTTP 400): Bad Request"))._unsafeUnwrap();
+        await failAttempt("Provider call failed for analysis:001 (HTTP 400): Bad Request");
 
-        // The tool reads one ledger row; the analysis's current input set is the
-        // embedder's knowledge. A field claiming that comparison would be constant.
         const wire = wireOf(await run());
-        expect(Object.keys(wire).sort()).toEqual(["error", "failedAt", "message", "state"]);
+        expect(Object.keys(wire).sort()).toEqual(["error", "failedAt", "indexRoot", "message", "state"]);
         expect(tool.description).not.toContain("inputSetSinceFailure");
     });
 
     it("absent: carries no staleness verdict either — no producer keeps a comparand", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        (await tryStartDataProfile(pool, ANALYSIS))._unsafeUnwrap();
-        (await completeDataProfile(pool, ANALYSIS))._unsafeUnwrap();
+        await completeProfileOfSource(pool, ROOT, null);
 
         const out = await run();
         expect(out.state).toBe("absent");
-        expect(Object.keys(out).sort()).toEqual(["message", "state"]);
+        expect(Object.keys(out).sort()).toEqual(["indexRoot", "message", "state"]);
     });
 
-    it("ready: a completed profile covering exactly the seeded inputs", async () => {
-        await resetLedger();
-        await seedAnalysis(["file-aaa", "file-bbb"]);
+    it("ready: a completed profile, with no staleness verdict", async () => {
         await completeWith(makeResult());
 
         const out = await run();
         expect(out.state).toBe("ready");
         expect(out).not.toHaveProperty("staleReason");
-    });
-
-    it("ready: a changed input set is not re-derived as stale — the embedder owns re-profiling", async () => {
-        await resetLedger();
-        // The seed names a third file the stored profile never covered. The tool reports
-        // only what the row states, and a row still reading `completed` states that
-        // nothing has superseded this profile.
-        await seedAnalysis(["file-aaa", "file-bbb", "file-ccc"]);
-        await completeWith(makeResult());
-
-        const out = await run();
-        expect(out.state).toBe("ready");
-        expect(out).not.toHaveProperty("staleReason");
-        expect(out).toMatchObject({ itemCount: 2 });
     });
 
     it("stale: a re-profile is in flight over the prior result", async () => {
-        await resetLedger();
-        await seedAnalysis(["file-aaa", "file-bbb"]);
         await completeWith(makeResult());
-        // `tryRerun` preserves data_profile_result on purpose — the prior profile stays servable.
-        (await tryRerunDataProfile(pool, ANALYSIS))._unsafeUnwrap();
+        await startSourceProfile(pool, ROOT, "wf-next");
 
         const out = await run();
         if (out.state !== "stale") throw new Error("expected a stale result");
@@ -247,11 +197,8 @@ describe("lifecycle variants — every one is data, not an error", () => {
     });
 
     it("stale: the last attempt failed, but the prior profile survives and is served", async () => {
-        await resetLedger();
-        await seedAnalysis(["file-aaa", "file-bbb"]);
         await completeWith(makeResult());
-        (await tryRerunDataProfile(pool, ANALYSIS))._unsafeUnwrap();
-        (await failDataProfile(pool, ANALYSIS, "timeout"))._unsafeUnwrap();
+        await failAttempt("timeout");
 
         const out = await run();
         if (out.state !== "stale") throw new Error("expected a stale result");
@@ -264,14 +211,9 @@ describe("lifecycle variants — every one is data, not an error", () => {
 });
 
 /** The absolute form of a stored path, which each agent can open. */
-const at = (path: string): string => `/${ANALYSIS}/${path}`;
+const at = (path: string): string => `/project/${ROOT}/${path}`;
 
 describe("inspect_data_profile gives the profile in two scopes", () => {
-    beforeEach(async () => {
-        await resetLedger();
-        await seedAnalysis();
-    });
-
     it("the overview is the default, with the words of the profiler, what varies, and the accounting", async () => {
         await completeWith(makeResult());
 
@@ -284,7 +226,7 @@ describe("inspect_data_profile gives the profile in two scopes", () => {
             overview: {
                 summary: SUMMARY,
                 organism: { taxonId: "9606" },
-                varies: [{ name: "arm", seenIn: [{ path: at("data/inputs/f2/metadata.csv"), values: { distinct: 2 } }] }],
+                varies: [{ name: "arm", seenIn: [{ path: at("f2/metadata.csv"), values: { distinct: 2 } }] }],
             },
         });
         expect(out).not.toHaveProperty("items");
@@ -303,10 +245,10 @@ describe("inspect_data_profile gives the profile in two scopes", () => {
 
         if (!("scope" in out) || out.scope !== "items" || !("items" in out)) throw new Error("expected the items");
         const [reads, sheet] = out.items;
-        expect(reads).toMatchObject({ facts: { members: 3000, pattern: at("data/inputs/raw/<id>.fastq") }, note: { kind: "reads" } });
+        expect(reads).toMatchObject({ facts: { members: 3000, pattern: at("raw/<id>.fastq") }, note: { kind: "reads" } });
         expect(sheet).toMatchObject({
-            target: { kind: "file", path: at("data/inputs/f2/metadata.csv") },
-            facts: { header: { path: at("data/inputs/f2/metadata.csv"), fields: { columns: "sample, arm" } } },
+            target: { kind: "file", path: at("f2/metadata.csv") },
+            facts: { header: { path: at("f2/metadata.csv"), fields: { columns: "sample, arm" } } },
             note: { description: "Sample metadata", watchOut: "Batch is confounded with the group." },
         });
     });
@@ -317,13 +259,13 @@ describe("inspect_data_profile gives the profile in two scopes", () => {
         const last = await run({ scope: "items", page: 3 });
         expect(await run({ scope: "items" })).toMatchObject({ page: 1, pageSize: 20, total: 45, hasMore: true });
         expect(last).toMatchObject({ page: 3, total: 45, hasMore: false });
-        expect("items" in last && last.items.map((item) => item.id)).toEqual([40, 41, 42, 43, 44].map((n) => `data/inputs/f${n}/counts.csv`));
+        expect("items" in last && last.items.map((item) => item.id)).toEqual([40, 41, 42, 43, 44].map((n) => `f${n}/counts.csv`));
         expect(await run({ scope: "items", page: 9 })).toMatchObject({ total: 45, hasMore: false, items: [] });
         expect(await run({ scope: "items", pageSize: 45 })).toMatchObject({ hasMore: false });
     });
 
     it("serves a tree that the scan kept nothing of as zero items with its quarantine", async () => {
-        const quarantine = { count: 2, totalBytes: 10, reasons: [{ reason: "os-junk", count: 2 }], sample: ["data/inputs/.DS_Store"] };
+        const quarantine = { count: 2, totalBytes: 10, reasons: [{ reason: "os-junk", count: 2 }], sample: [".DS_Store"] };
         await completeWith(profileResult([], { overview: null, partition: partitionOf([], { scannedFiles: 2, quarantine }) }));
 
         expect(await run()).toMatchObject({ state: "ready", overview: null, itemCount: 0, partition: { keptFiles: 0, quarantine } });
@@ -332,7 +274,7 @@ describe("inspect_data_profile gives the profile in two scopes", () => {
 
     it("carries the staleness verdict onto the items", async () => {
         await completeWith(makeResult());
-        (await tryRerunDataProfile(pool, ANALYSIS))._unsafeUnwrap();
+        await startSourceProfile(pool, ROOT, "wf-next");
         expect(await run({ scope: "items" })).toMatchObject({ state: "stale", scope: "items", total: 2 });
     });
 });
@@ -340,23 +282,13 @@ describe("inspect_data_profile gives the profile in two scopes", () => {
 describe("the profiles of the sources of the view", () => {
     const ANALYSIS_OF_Q: Scope = { kind: "analysis", analysisId: "analysis-002", projectId: "Q" };
 
-    beforeEach(async () => {
-        await resetLedger();
-        await pool.query("DELETE FROM cortex_index_root_profiles");
-        view = EMPTY_PROJECT_VIEW;
-    });
-
-    afterEach(() => {
-        view = EMPTY_PROJECT_VIEW;
-    });
-
     /** Call the tool in a session of `scope`. */
     async function runAs(scope: Scope, input: { scope?: "overview" | "items"; indexRootId?: string } = {}): Promise<InspectDataProfileOutput> {
         const { ctx } = makeToolContext();
         return (await tool.execute(input, { ...ctx, session: makeSession({ scope }) }))._unsafeUnwrap();
     }
 
-    const OWN: Scope = { kind: "analysis", analysisId: ANALYSIS, projectId: "P" };
+    const OWN: Scope = { kind: "analysis", analysisId: "analysis-001", projectId: "P" };
 
     it("gives two analyses, also of a second project that attaches the source, the one profile of the source", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
@@ -378,18 +310,6 @@ describe("the profiles of the sources of the view", () => {
             ],
         });
         expect(ofQ).toEqual(ofP);
-    });
-
-    it("gives the source rows and not the analysis row when a source of the view holds a profile", async () => {
-        await seedAnalysis();
-        await completeWith(makeResult());
-        await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
-        view = viewOfSources([{ indexRootId: "src1", name: "Counts" }]);
-
-        const out = await runAs(OWN);
-
-        expect(out).toMatchObject({ state: "index_roots", indexRoots: [{ indexRoot: { indexRootId: "src1" } }] });
-        expect(JSON.stringify(out)).not.toContain(SUMMARY);
     });
 
     it("gives one overview entry for each source, in the order of the view, with its source id and its cleaned name", async () => {
@@ -451,33 +371,15 @@ describe("the profiles of the sources of the view", () => {
 
         const unprofiled = await runAs(OWN);
         expect(unprofiled.state).toBe("absent");
-        expect(JSON.stringify(unprofiled)).toContain("No data profile exists for this analysis");
+        expect(JSON.stringify(unprofiled)).toContain("No index root of this session has a data profile yet");
         expect(JSON.stringify(unprofiled)).not.toContain("src1");
 
         const named = await runAs(OWN, { scope: "items", indexRootId: "src1" });
         expect(named.state).toBe("absent");
         expect(JSON.stringify(named)).not.toContain("src1");
-
-        await seedAnalysis();
-        await completeWith(makeResult());
-        const analysis = await runAs(OWN);
-        expect(analysis).toMatchObject({ state: "ready", scope: "overview", overview: { summary: SUMMARY } });
-        expect(analysis).not.toHaveProperty("indexRoot");
     });
 
-    it("gives the analysis profile while the first profile of an index root of the view runs", async () => {
-        await seedAnalysis();
-        await completeWith(makeResult());
-        await startSourceProfile(pool, "src1");
-        view = viewOfSources([{ indexRootId: "src1", name: "Counts" }]);
-
-        const out = await runAs(OWN);
-
-        expect(out).toMatchObject({ state: "ready", scope: "overview", overview: { summary: SUMMARY } });
-        expect(out).not.toHaveProperty("indexRoot");
-    });
-
-    it("gives the profiler of an index root the row of its own index root only, and no analysis profile", async () => {
+    it("gives the profiler of an index root the row of its own index root only", async () => {
         await startSourceProfile(pool, "src1");
         await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
         view = viewOfSources([

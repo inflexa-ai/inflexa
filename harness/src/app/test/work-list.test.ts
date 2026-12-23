@@ -43,7 +43,7 @@ const waiting = DBOS.registerWorkflow(
     { name: "work-list-waiting" },
 );
 
-/** A workflow that runs until a message releases it: an active turn or an active profile for a test. */
+/** A workflow that runs until a message releases it: an active turn for a test. */
 const parked = DBOS.registerWorkflow(
     async (): Promise<void> => {
         await DBOS.recv("release", 60);
@@ -60,7 +60,6 @@ const work = createWork({
     runAuthorizer: createLocalRunAuthorizer(),
     stopTurn: () => Promise.reject(new Error("no turn stops in this file")),
     runCanceler: { cancel: () => Promise.reject(new Error("no run stops in this file")) },
-    stopProfile: () => Promise.reject(new Error("no profile stops in this file")),
 });
 
 beforeAll(async () => {
@@ -174,18 +173,6 @@ describe("the person of each work, and the active work of a list of analyses", (
         return runId;
     }
 
-    /** A profile that runs with an active workflow. */
-    async function runningProfile(analysisId: string, userId: string | null): Promise<string> {
-        const workflowId = rig.nextWorkflowId("profile-");
-        (await upsertAnalysis(rig.pool, analysisId, null))._unsafeUnwrap();
-        await rig.pool.query(
-            "UPDATE cortex_analysis_state SET data_profile_status = 'running', data_profile_workflow_id = $2, data_profile_user_id = $3 WHERE analysis_id = $1",
-            [analysisId, workflowId, userId],
-        );
-        await park(workflowId);
-        return workflowId;
-    }
-
     /** Start a waiting workflow of a work. A resume of the work at the end of the test ends the wait. */
     async function startPause(spec: Waiting): Promise<string> {
         const workflowId = await startWaiting(spec);
@@ -212,14 +199,6 @@ describe("the person of each work, and the active work of a list of analyses", (
             const { turnId, threadId } = await runningTurn("a-user-turn", "u1");
 
             expect(await work.list("a-user-turn")).toEqual([{ workId: turnId, kind: "turn", analysisId: "a-user-turn", threadId, userId: "u1", waiting: [] }]);
-        });
-
-        it("names the person of a running profile from its row", async () => {
-            const workflowId = await runningProfile("a-user-profile", "u1");
-
-            expect(await work.list("a-user-profile")).toEqual([
-                { workId: workflowId, kind: "profile", analysisId: "a-user-profile", threadId: undefined, userId: "u1", waiting: [] },
-            ]);
         });
 
         it("names the person of a running run from its row, and gives null for a row with no person", async () => {
@@ -251,15 +230,22 @@ describe("the person of each work, and the active work of a list of analyses", (
             const { turnId, threadId } = await runningTurn("a-by-1", "u1");
             const turnWait = await startPause({ workId: turnId, workKind: "turn", waiter: { kind: "turn" }, analysisId: "a-by-1", threadId, userId: "u1" });
             const otherRun = await runningRun("a-by-1", "u2");
-            const profileId = await runningProfile("a-by-2", "u1");
-            const profileWait = await startPause({ workId: profileId, workKind: "profile", waiter: { kind: "run" }, analysisId: "a-by-2", userId: "u1" });
+            const second = await runningTurn("a-by-2", "u1");
+            const secondWait = await startPause({
+                workId: second.turnId,
+                workKind: "turn",
+                waiter: { kind: "turn" },
+                analysisId: "a-by-2",
+                threadId: second.threadId,
+                userId: "u1",
+            });
 
             const items = await work.listByAnalyses({ analysisIds: ["a-by-1", "a-by-2"], userId: "u1", limit: 10 });
 
-            expect(items.map((item) => item.workId)).toEqual([turnId, profileId]);
-            expect(items.map((item) => item.waiting.map((workflow) => workflow.workflowId))).toEqual([[turnWait], [profileWait]]);
+            expect(items.map((item) => item.workId)).toEqual([turnId, second.turnId]);
+            expect(items.map((item) => item.waiting.map((workflow) => workflow.workflowId))).toEqual([[turnWait], [secondWait]]);
             expect(items[0]).toMatchObject({ kind: "turn", analysisId: "a-by-1", threadId, userId: "u1" });
-            expect(items[1]).toMatchObject({ kind: "profile", analysisId: "a-by-2", userId: "u1" });
+            expect(items[1]).toMatchObject({ kind: "turn", analysisId: "a-by-2", threadId: second.threadId, userId: "u1" });
             expect(items.map((item) => item.workId)).not.toContain(otherRun);
         });
 
@@ -291,7 +277,7 @@ describe("the person of each work, and the active work of a list of analyses", (
             expect((await work.listByAnalyses({ analysisIds: ["a-nobody"], limit: 10 })).map((item) => item.workId).sort()).toEqual([named, nobody].sort());
         });
 
-        it("orders the waiting work first with the oldest pause first, then the runs newest first, then the turns and profiles by work id", async () => {
+        it("orders the waiting work first with the oldest pause first, then the runs newest first, then the turns by work id", async () => {
             const waitingNew = rig.nextWorkflowId("run-wait-new-");
             const waitingOld = rig.nextWorkflowId("run-wait-old-");
             await startPause({ workId: waitingOld, workKind: "run", waiter: { kind: "run" }, analysisId: "a-order", userId: "u1" });
@@ -300,11 +286,11 @@ describe("the person of each work, and the active work of a list of analyses", (
             const olderRun = await runningRun("a-order", "u1", "2026-10-01T10:00:00.000Z");
             const newerRun = await runningRun("a-order", "u1", "2026-10-02T10:00:00.000Z");
             const turnA = (await runningTurn("a-order", "u1")).turnId;
-            const profile = await runningProfile("a-order", "u1");
+            const turnB = (await runningTurn("a-order", "u1")).turnId;
 
             const items = await work.listByAnalyses({ analysisIds: ["a-order"], limit: 20 });
 
-            const quiet = [turnA, profile].sort();
+            const quiet = [turnA, turnB].sort();
             expect(items.map((item) => item.workId)).toEqual([waitingOld, waitingNew, newerRun, olderRun, ...quiet]);
         });
 
@@ -372,7 +358,6 @@ describe("the person of each work, and the active work of a list of analyses", (
                 runAuthorizer: createLocalRunAuthorizer(),
                 stopTurn: () => Promise.reject(new Error("no turn stops in this file")),
                 runCanceler: { cancel: () => Promise.reject(new Error("no run stops in this file")) },
-                stopProfile: () => Promise.reject(new Error("no profile stops in this file")),
             });
             const statusRead = spyOn(DBOS, "listWorkflows");
             try {

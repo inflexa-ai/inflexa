@@ -7,7 +7,6 @@
 
 import { okAsync, type ResultAsync } from "neverthrow";
 
-import type { DataProfileLifecycleStatus } from "../contracts/data-profile.js";
 import { TOKEN_USAGE_FIELDS, type TokenUsageRollup } from "../contracts/usage.js";
 import { tryQuery, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
@@ -42,16 +41,6 @@ export type EndedRunSummary = {
     readonly runId: string;
     readonly status: TerminalRunStatus;
     readonly completedAt: string;
-};
-
-/** The data profile state of one analysis that has a profile status. */
-export type DataProfileSummary = {
-    readonly analysisId: string;
-    readonly status: DataProfileLifecycleStatus;
-    /** The start of the latest profile attempt as the ledger stores it, or `null`. */
-    readonly startedAt: string | null;
-    readonly completedAt: string | null;
-    readonly profiledFiles: number | null;
 };
 
 export function queryRunCountsByAnalyses(
@@ -275,38 +264,6 @@ export function queryRunsEndedSince(pool: Querier, input: { since: string; limit
             runId: row.run_id,
             status: row.status,
             completedAt: row.completed_at,
-        }));
-    });
-}
-
-/**
- * The profile state of each analysis of a list, in one statement. An analysis
- * with no ledger row, or with a cleared row whose status is null, has no entry:
- * the same collapsed absence as `loadDataProfileStatus`. The statement selects
- * only the file count of the stored result.
- */
-export function queryDataProfileStatusByAnalyses(pool: Querier, analysisIds: string[]): ResultAsync<DataProfileSummary[], DbError> {
-    if (analysisIds.length === 0) return okAsync([]);
-    return tryQuery("analysesMetrics.queryDataProfileStatusByAnalyses", async () => {
-        const result = await pool.query<{
-            analysis_id: string;
-            data_profile_status: DataProfileLifecycleStatus;
-            data_profile_started_at: string | null;
-            data_profile_completed_at: string | null;
-            kept_files: number | null;
-        }>({
-            text: `SELECT analysis_id, data_profile_status, data_profile_started_at, data_profile_completed_at,
-                    data_profile_result->'partition'->'keptFiles' AS kept_files
-             FROM cortex_analysis_state
-             WHERE analysis_id = ANY($1::text[]) AND data_profile_status IS NOT NULL`,
-            values: [analysisIds],
-        });
-        return result.rows.map((r) => ({
-            analysisId: r.analysis_id,
-            status: r.data_profile_status,
-            startedAt: r.data_profile_started_at ?? null,
-            completedAt: r.data_profile_completed_at ?? null,
-            profiledFiles: r.kept_files,
         }));
     });
 }

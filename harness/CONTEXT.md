@@ -7,21 +7,24 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
 ## Domain
 
 - **Analysis** — A long-lived, resource-scoped entity. It has a conversation
-  thread, an input-file tree under `data/inputs/` (refer to **Input staging**),
-  and zero or more runs. Its identifier is `analysisId`, which is also the
+  thread, the files of its project (refer to **Index root**), and zero or more
+  runs. Its identifier is `analysisId`, which is also the
   `threadId` and the `resourceId`. Its lifecycle is
   `created → active → archived`. Its paused work is in `cortex_paused_work`.
-- **Input staging** — The **embedder** fills the `data/inputs/` tree of an
-  analysis. This work happens *before* a call to the harness, and it is not the
-  work of the harness ([data-profile-init](openspec/specs/data-profile-init/spec.md)).
-  The workflows and the tools of the harness expect a full tree. **The harness has
-  no staging seam, and no harness code calls stage.** The local CLI stages a file
-  when it copies or links a local file in its own repository. An input is
-  immutable, and it is staged one time only, thus a recovered run finds the tree
-  in place. Staging is not a durable step. `executeAnalysis` reads the tree
-  directly. `runDataProfile` receives the `StagedInputSummary` of the staged
-  manifest (the count, the total bytes, and the input signature) in its workflow input. The embedder
-  handles a staging failure, and it marks the profile `failed`.
+- **Index root** — A set of files that a project holds, for example the local files
+  of a person. Its identifier is `indexRootId`, and it belongs to no single
+  analysis. The **embedder** puts the files in place, before a call to the harness.
+  The harness lists and reads them through the `HostFiles` port
+  ([host-files](openspec/specs/host-files/spec.md)). The port
+  `resolveProjectView` of the embedder names the index roots that a session can
+  read. A file has the path `/project/{indexRootId}/…` in each tool and in each
+  sandbox, and it is read-only there.
+- **Data profile** — What the files of one index root are. Each index root has one
+  profile, and each analysis whose view holds the index root reads it
+  ([index-root-data-profile](openspec/specs/index-root-data-profile/spec.md)). The
+  embedder starts it with `CoreRuntime.triggerIndexRootProfile`, and no read starts
+  it. The workflow `index-root-profile` lists the files, and it runs the profiler
+  agent in a sandbox. The work list of an analysis does not hold a profile.
 - **Run** — One execution of a workflow against an analysis. Its identifier is
   `runId`, a bare UUID that *is* the DBOS `workflowID`. There is no composite
   prefix and no separate `workflow_id` column. A run has a run directory at
@@ -146,9 +149,8 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
     `execute_command` defaults its `cwd` to the same working directory.
 - **Workspace working directory** — Each agent run has one writable **working
   directory** that the composition root supplies. A plannable step gets
-  `runs/{runId}/{stepId}`. The data profiler gets `runs/data-profile/profile`. A
-  The conversation agent gets the analysis
-  root. Thus a chat turn can write each file of its own analysis tree, and
+  `runs/{runId}/{stepId}`. The data profiler gets `runs/data-profile/profile`. The
+  conversation agent gets the analysis root. Thus a chat turn can write each file of its own analysis tree, and
   each successful write emits one `write-file` provenance session event. The
   working directory is the `cwd` of `execute_command` for that agent, and it
   is the confinement root for its writes.
@@ -393,7 +395,7 @@ its process bootstrap, and any adapter that is not local.
   process stops in the middle of a turn, a recovery continues the turn from its
   checkpoints. Refer to [chat-turn](openspec/specs/chat-turn/spec.md).
 - **A DBOS workflow** is reserved for a *durable operation*: a chat turn,
-  `executeAnalysis`, and the background `runDataProfile`. **Each run that a
+  `executeAnalysis`, and the data profile of an index root. **Each run that a
   sandbox backs is a DBOS workflow.** A report session is the exception: it
   renders in-process, and it is not a DBOS workflow. There is no in-process sandbox consumer.
   Each sandbox exec is a DBOS step of a workflow.
@@ -421,8 +423,8 @@ its process bootstrap, and any adapter that is not local.
   - no choice of the sink that `emit` writes to
   - no choice of the billing that the injected `embedder` carries.
 
-  Its members include `runOpenTurn`, `prepareChatTurn`,
-  `assembleMessages`, and `data-profile-policy`.
+  Its members include `runOpenTurn`, `prepareChatTurn`, and
+  `assembleMessages`.
 
 ### Decomposition
 
@@ -946,8 +948,7 @@ requirements.
   `observe`. The run agent puts `agent.progress`, `agent.ask`, and
   `agent.report` into the inbox of each subscribed thread. Only a `wake`
   subscription wakes. The run body puts `run.failed` when the run ends
-  `failed` or `canceled` (`inbox/run-items.ts`). A profile whose trigger gave a
-  thread id puts `profile.ended` into that thread.
+  `failed` or `canceled` (`inbox/run-items.ts`).
 
 ### Agent instances
 
@@ -1085,7 +1086,7 @@ The OpenSpec capability `thread-stream` holds the requirements.
   Without the hook, the provider adds no headers.
 - There is no ALS, no fetch-patch, and no wrapper. A read-only route never calls
   the hook, because the hook runs only at the LLM or embedding call site.
-- A background task (a data profile trigger, an async memory write) constructs
+- A background task (the trigger of a data profile, an async memory write) constructs
   an explicit `RunSession` through the `RunAuthorizer` seam. The task then
   carries that session. The scope is whatever resource the task acts against. The
   data profile keeps its synthetic `RunFrame` literals
@@ -1115,8 +1116,11 @@ not fail ([work-pause](openspec/specs/work-pause/spec.md)).
   `paused`, and only a resume or a stop ends it.
 - Each waiting workflow writes a row in `cortex_paused_work` and a `data-pause`
   part in the stream of its work. A host lists the active work, stops it, and
-  resumes or holds paused work with `CoreRuntime.work`. A stop ends a turn, a run,
-  or a data profile in each state. Only a client resumes paused work.
+  resumes or holds paused work with `CoreRuntime.work`. A stop ends a turn or a
+  run in each state. Only a client resumes paused work.
+- A data profile pauses for an outage only. It is no work of an analysis, thus no
+  person resumes it. A cause that needs a person fails the profile, and the next
+  trigger starts it again.
 - A paused step keeps its run `running`, and the other steps go on. Its lease
   stays, and the idle removal takes the machine of a long pause. A refused spawn
   pauses the start of the machine under the work of the consumer, and the wait of the

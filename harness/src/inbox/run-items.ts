@@ -1,7 +1,6 @@
 /**
- * The ends of a run and of a data profile as items of the inbox. A run that fails puts `run.failed` into the inbox of
- * each subscribed thread, and a profile puts its end into the inbox of the thread that started it. The run agent gives
- * each other news of a run. The id of each item derives from the kind and the run, thus a step that runs again puts no
+ * The events of a run as items of the inbox. A run that fails puts `run.failed` into the inbox of each subscribed
+ * thread. The run agent gives each other news of a run. The id of each item derives from the kind and the run, thus a step that runs again puts no
  * second item.
  */
 
@@ -43,7 +42,7 @@ function renderStepStarted(payload: ItemPayload): string {
     return delivered === 0 ? head : `${head} It got ${delivered === 1 ? "the message" : `the ${delivered} messages`} that waited for its start.`;
 }
 
-export const RUN_KINDS: Readonly<Record<RunItemKind | "step.started" | "step.ended" | "profile.ended", KindEntry>> = {
+export const RUN_KINDS: Readonly<Record<RunItemKind | "step.started" | "step.ended", KindEntry>> = {
     "run.failed": entry({
         idOf: (payload) => `run.failed:${textOf(payload.runId)}`,
         wakes: () => true,
@@ -66,18 +65,6 @@ export const RUN_KINDS: Readonly<Record<RunItemKind | "step.started" | "step.end
             title: `${textOf(item.payload.stepId)} ${textOf(item.payload.status)}`,
             detail: textOf(item.payload.summaryPath ?? item.payload.error),
         }),
-    }),
-    "profile.ended": entry({
-        idOf: (payload) => `profile.ended:${textOf(payload.analysisId)}:${textOf(payload.profileId)}`,
-        wakes: () => true,
-        render: (item) =>
-            item.payload.state === "ready"
-                ? `[data profile ready] The profile of the data is ready: ${textOf(item.payload.summary)} inspect_data_profile gives the full profile.`
-                : `[data profile failed] The profile of the data failed: ${textOf(item.payload.error)}`,
-        display: (item) =>
-            item.payload.state === "ready"
-                ? { title: "Data profile ready", detail: textOf(item.payload.summary) }
-                : { title: "Data profile failed", detail: textOf(item.payload.error) },
     }),
 };
 

@@ -896,15 +896,15 @@ describe("GET /api/v1/server/activity", () => {
     test("counts the turns and the durable work of the ledger", async () => {
         const body = await activity(
             readyBoot,
-            counts(() => okAsync({ runs: 3, profiles: 1, turns: 0 })),
+            counts(() => okAsync({ runs: 3, turns: 0 })),
         );
-        expect(body).toEqual({ stopping: null, turns: 1, durable: { state: "counted", runs: 3, profiles: 1 } });
+        expect(body).toEqual({ stopping: null, turns: 1, durable: { state: "counted", runs: 3 } });
     });
 
     test("with no runtime, no workflow runs in the server", async () => {
         const body = await activity(
             heldBoot(STARTING).boot,
-            counts(() => okAsync({ runs: 9, profiles: 9, turns: 9 })),
+            counts(() => okAsync({ runs: 9, turns: 9 })),
         );
         expect(body).toHaveProperty("durable", { state: "no_runtime" });
     });

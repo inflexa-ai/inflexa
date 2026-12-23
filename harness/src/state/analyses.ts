@@ -16,30 +16,25 @@ import type { Querier } from "./db.js";
  *
  * User identity is derived from the ambient credential's JWT `sub` claim
  * at request time — not persisted in this table.
- *
- * `seedInputCount` is the file count of the input set that the next profile must cover. An
- * absent count leaves the stored seed unchanged.
  */
-export function upsertAnalysis(pool: Querier, resourceId: string, context: string | null, seedInputCount?: number): ResultAsync<void, DbError> {
+export function upsertAnalysis(pool: Querier, resourceId: string, context: string | null): ResultAsync<void, DbError> {
     const now = new Date().toISOString();
     return tryMutation("analyses.upsertAnalysis", async () => {
         await pool.query({
             text: `INSERT INTO cortex_analysis_state
-            (analysis_id, status, context, data_profile_status,
-             seed_input_count, created_at, updated_at)
-            VALUES ($1, 'active', $2, 'pending', $3, $4, $5)
+            (analysis_id, status, context, created_at, updated_at)
+            VALUES ($1, 'active', $2, $3, $4)
             ON CONFLICT (analysis_id) DO UPDATE SET
               context = EXCLUDED.context,
-              seed_input_count = COALESCE(EXCLUDED.seed_input_count, cortex_analysis_state.seed_input_count),
               updated_at = EXCLUDED.updated_at`,
-            values: [resourceId, context ?? null, seedInputCount ?? null, now, now],
+            values: [resourceId, context ?? null, now, now],
         });
     });
 }
 
 /**
- * Ensure a `cortex_analysis_state` row exists for `resourceId` without overwriting an existing row or marking
- * `data_profile_status` as pending. Allows analyses created with no input files to persist plans and runs.
+ * Ensure a `cortex_analysis_state` row exists for `resourceId` without overwriting an existing row. Allows a caller that
+ * has no context to persist plans and runs.
  */
 export function ensureAnalysisState(pool: Querier, resourceId: string): ResultAsync<void, DbError> {
     const now = new Date().toISOString();

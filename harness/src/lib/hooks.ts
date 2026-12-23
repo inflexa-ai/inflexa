@@ -85,7 +85,6 @@ export type NoticeName =
     | "RunCharge.close"
     | "ArtifactRegistry.sync"
     | "UsageRecorder.record"
-    | "notifyDataProfileSettled"
     | "syncSessionFile";
 
 export type GateRefusal =

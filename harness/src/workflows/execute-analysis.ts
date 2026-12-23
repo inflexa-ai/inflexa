@@ -717,24 +717,6 @@ export type StepPackage = {
     readonly template?: StepTemplate;
 };
 
-/**
- * Do every read of one step's package and give the data its seed is rendered
- * from. All reads live here, so `composeStepBriefing` stays a pure renderer.
- *
- * Everything read is durable state: written by an already-settled child
- * (`summary.md`, `cortex_items`), by the profilers
- * (`cortex_source_profiles`, `cortex_analysis_state`), or by the conversation agent
- * (`cortex_working_memory`). The working memory is the one read that can
- * change while the run is live — it is read per dispatch, not once per run,
- * so an edit during a run reaches each later step, and two steps of one run
- * can carry different copies.
- *
- * The contract of the template of a template step is read here too, from the
- * template source, and the plan settings are bound to it.
- *
- * A read failure throws (house rules): a swallowed error would be frozen into
- * the checkpointed seed and served to every replay of this step.
- */
 /** The part of the setup of the run that the agent of a step builds from. The launch snapshots each agent of the plan. */
 function stepSetupOf(input: Pick<ExecuteAnalysisInput, "setup">, agentId: string): StepSetupSnapshot {
     const agent = input.setup.agents[agentId];
@@ -742,6 +724,23 @@ function stepSetupOf(input: Pick<ExecuteAnalysisInput, "setup">, agentId: string
     return agentSnapshotOf(input.setup, agent);
 }
 
+/**
+ * Do every read of one step's package and give the data its seed is rendered
+ * from. All reads live here, so `composeStepBriefing` stays a pure renderer.
+ *
+ * Everything read is durable state: written by an already-settled child
+ * (`summary.md`, `cortex_items`), by the profiler
+ * (`cortex_index_root_profiles`), or by the memory module (the goals and the
+ * constraints, through `deps.memory`). The memory is read per dispatch, not once
+ * per run, so an edit during a run reaches each later step, and two steps of one
+ * run can carry different copies.
+ *
+ * The contract of the template of a template step is read here too, from the
+ * template source, and the plan settings are bound to it.
+ *
+ * A read failure throws (house rules): a swallowed error would be frozen into
+ * the checkpointed seed and served to every replay of this step.
+ */
 export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; stepId: string; runId: string; deps: ExecuteAnalysisDeps }): Promise<StepPackage> {
     const { input, stepId, runId, deps } = args;
 

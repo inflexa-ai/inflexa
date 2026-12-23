@@ -49,8 +49,6 @@ import {
     type Trial,
 } from "../lib/case.js";
 
-const ANALYSIS_ID = "analysis-001";
-
 const TWO_GROUPS = "Two groups, treated (T1-T3) against control (C1-C3), three biological replicates for each group.";
 
 const PROFILE: StudyProfile = {
@@ -162,7 +160,7 @@ function inputsOf(profile: StudyProfile): readonly string[] {
 
 /** The data context of the seed for a project that holds `profile` and the files of `references`. */
 function contextOf(profile: StudyProfile, references: ProjectFiles = GENE_SETS): string {
-    return renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(withDownloads(profile, references))] }, ANALYSIS_ID);
+    return renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(withDownloads(profile, references))] });
 }
 
 /** The package census and the downloads of a step, as the seed holds them. */
@@ -480,7 +478,7 @@ function notesSeed(researchQuestion: string, analystNotes: string): string {
     });
 }
 
-const PENDING_CONTEXT = renderDataContext({ kind: "pending" }, ANALYSIS_ID);
+const PENDING_CONTEXT = renderDataContext({ kind: "pending" });
 
 function pendingSeed(researchQuestion: string): string {
     return composePlannerSeed({

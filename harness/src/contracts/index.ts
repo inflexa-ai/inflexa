@@ -47,6 +47,7 @@ export type {
     CredentialOwnerLevel,
     PauseWaiter,
     PauseEnd,
+    AnalysisWorkKind,
     WorkKind,
     PausePart,
     ModelRetryPart,

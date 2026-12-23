@@ -13,7 +13,7 @@ const runtime = { pool: fakePool(() => []) };
 function gateOf(work: Record<string, Partial<LiveDurableWork>>, turns: readonly string[] = []): BusyGateOpts {
     return {
         hasRunningTurn: (analysisId) => turns.includes(analysisId),
-        liveDurableWork: (_pool, analysisIds) => okAsync(new Map(analysisIds.map((id) => [id, { runs: 0, profiles: 0, turns: 0, ...work[id] }]))),
+        liveDurableWork: (_pool, analysisIds) => okAsync(new Map(analysisIds.map((id) => [id, { runs: 0, turns: 0, ...work[id] }]))),
     };
 }
 
@@ -26,10 +26,6 @@ describe("workspaceBusyReasons", () => {
     test("a turn of the registry, or a live turn workflow, of one analysis of the list is a chat turn", async () => {
         expect(await workspaceBusyReasons(["a1", "a2"], runtime, gateOf({}, ["a2"]))).toEqual(["chat_turn"]);
         expect(await workspaceBusyReasons(["a1", "a2"], runtime, gateOf({ a1: { turns: 1 } }))).toEqual(["chat_turn"]);
-    });
-
-    test("a running data profile holds no folder (scenario: A running source profile does not block)", async () => {
-        expect(await workspaceBusyReasons(["a1"], runtime, gateOf({ a1: { profiles: 1 } }))).toEqual([]);
     });
 
     test("an unreadable ledger reads as busy, and the turn of the registry still shows", async () => {

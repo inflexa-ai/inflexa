@@ -22,8 +22,8 @@
  * schema without a deliberate decision about whether the agent needs to see it.
  */
 
-import { DATA_PROFILE_ORIENTATION_MAX_CHARS, buildSessionOrientation } from "../app/data-profile-orientation.js";
-import type { SessionProfiles } from "../app/session-profiles.js";
+import { buildIndexRootProfilesOrientation } from "../app/data-profile-orientation.js";
+import type { ProfiledIndexRoot } from "../app/session-profiles.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
 import { renderDeparture } from "../execution/step-methods.js";
 import { isTemplateStep, stepTemplateOf, type AnalysisStep, type ClaimView } from "../schemas/workflow-state.js";
@@ -518,14 +518,12 @@ export function renderTurnCap(maxRequests: number): string {
 // ── (3) Data orientation ──────────────────────────────────────────────
 
 /**
- * What dataset the analysis is holding, projected from the persisted profiles that
- * the session of the run reads: the profiles of the sources of its view, else the
- * profile of the analysis. Absent or not-yet-profiled → `""`, and the agent falls
+ * What dataset the analysis is holding, projected from the persisted profiles of the
+ * index roots of its view. Absent or not-yet-profiled → `""`, and the agent falls
  * back to its always-on `inspect_data_profile` tool.
  */
-export function renderOrientation(profiles: SessionProfiles | null | undefined): string {
-    if (!profiles) return "";
-    const orientation = buildSessionOrientation(profiles, DATA_PROFILE_ORIENTATION_MAX_CHARS);
+export function renderOrientation(profiles: readonly ProfiledIndexRoot[]): string {
+    const orientation = buildIndexRootProfilesOrientation(profiles);
     if (orientation === undefined || orientation.trim().length === 0) return "";
     return section(
         "Data orientation",
@@ -605,8 +603,8 @@ function renderHandoff(handoff: UpstreamHandoff): string {
 export type StepBriefing = {
     readonly step: AnalysisStep;
     readonly workspace: WorkspaceFrame;
-    /** The persisted data profiles that the session of the run reads; `null` when none was read. */
-    readonly profiles: SessionProfiles | null;
+    /** The persisted data profiles that the session of the run reads. */
+    readonly profiles: readonly ProfiledIndexRoot[];
     /** The step's completed dependencies, in the plan's declared `depends_on` order. */
     readonly upstream: readonly UpstreamHandoff[];
     /** The goal and the constraints of the analysis, read from the working memory at dispatch. */

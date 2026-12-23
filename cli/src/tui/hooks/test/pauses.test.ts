@@ -115,7 +115,7 @@ describe("the pause of the turn of the open thread", () => {
 describe("refreshPausedWork — the paused work of the open analysis", () => {
     test("a read loads the items, and the marks and the remedy read them by analysis", async () => {
         const turn = work({ workId: "turn-1", kind: "turn", threadId: "T", remedy: "Run `inflexa up` to sign in again." });
-        const items = await refreshPausedWork("A", { fetch: () => okAsync(listOf([work(), work({ workId: "wf-p", kind: "profile" }), turn])) });
+        const items = await refreshPausedWork("A", { fetch: () => okAsync(listOf([work(), work({ workId: "call-1", kind: "call" }), turn])) });
 
         expect(items).toHaveLength(3);
         expect(pausedRunOf("A", "run-1")?.workId).toBe("run-1");

@@ -75,24 +75,6 @@ export { insertPlan, upsertPlan, loadPlan, loadPlanRecord, queryPlanPage, lockFo
 export type { InsertPlanInput, UpsertPlanInput, PlanRecord, PlanRowQuerier, PlanPage, PlanPageEntry } from "./plans.js";
 
 export {
-    tryStartDataProfile,
-    tryRetryDataProfile,
-    tryRerunDataProfile,
-    completeDataProfile,
-    failDataProfile,
-    expireStaleDataProfile,
-    reconcileOrphanedDataProfile,
-    clearDataProfile,
-    completeEmptyDataProfile,
-    loadDataProfileStatus,
-    loadSeedInputCount,
-    queryRunningProfiles,
-    recordDataProfileUser,
-    recordDataProfileWorkflowId,
-} from "./data-profile.js";
-export type { DataProfileStatus, DataProfileTerminalWrite, DataProfileResult, DataProfileInputSignature } from "./data-profile.js";
-
-export {
     claimIndexRootProfile,
     completeEmptyIndexRootProfile,
     completeIndexRootProfile,
@@ -111,13 +93,12 @@ export type { BoundedIndexRootProfile, IndexRootProfile, IndexRootProfileLifecyc
 export {
     queryRunCountsByAnalyses,
     queryThreadCountsByAnalyses,
-    queryDataProfileStatusByAnalyses,
     queryLatestRunsByAnalyses,
     queryRunProgressByRuns,
     queryRunsEndedSince,
     queryRunsInFlightByAnalyses,
 } from "./analyses-metrics.js";
-export type { DataProfileSummary, EndedRunSummary, LatestRunSummary, RunProgressSummary, RunsInFlightInput } from "./analyses-metrics.js";
+export type { EndedRunSummary, LatestRunSummary, RunProgressSummary, RunsInFlightInput } from "./analyses-metrics.js";
 
 export { queryAnalysisTimeline, TIMELINE_KINDS } from "./timeline.js";
 export type { InvalidCursor, TimelineEvent, TimelineKind, TimelinePage } from "./timeline.js";

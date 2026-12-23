@@ -477,8 +477,8 @@ is an embedder concern.
   starts the request again with the message. A message during a tool call moves the call to the background, and
   the model reads a placeholder. The end of a background call puts an item that
   wakes a free thread. The tool `wait` (`tools/wait.ts`) blocks a turn until a
-  new item arrives. A run and a profile put their events into the inbox of the
-  threads that follow them (`inbox/run-items.ts`). Refer to
+  new item arrives. A run puts its events into the inbox of the threads
+  that follow it (`inbox/run-items.ts`). Refer to
   [`CONTEXT.md`](CONTEXT.md), under `Thread inbox and background calls`.
 - **Thread stream** (`app/thread-stream.ts`): `ChatTurns.readThread` gives one
   stream for each thread across its turns. The stream gives the frames of each

@@ -1,7 +1,7 @@
 /**
  * The durable work of an analysis, as a host lists, stops, resumes, and holds it (work-pause spec).
  *
- * A work is a chat turn, a run, or a data profile. Each work that is active is in the list, and a work that waits
+ * A work is a chat turn, a run, or a background call. Each work that is active is in the list, and a work that waits
  * in a pause carries each of its waiting workflows. One work can have more than one waiting workflow: a sub-agent
  * of a turn and each step of a run wait in their own workflows. A stop ends a work in each state. A resume and a
  * hold reach only a work that waits. Only a client resumes paused work.
@@ -9,7 +9,7 @@
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
 
-import type { PauseCause, PauseWaiter, WorkKind } from "../contracts/chat-parts.js";
+import type { AnalysisWorkKind, PauseCause, PauseWaiter } from "../contracts/chat-parts.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { RunCanceler } from "../execution/run-canceler.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -22,7 +22,6 @@ import { backgroundItemOf, type BackgroundItem } from "../background/descriptor.
 import { queryThreadsWaitingForPerson } from "../inbox/claim.js";
 import { queryTurns } from "../state/active-turns.js";
 import { queryWorkByAnalyses, type WorkByAnalysesInput } from "../state/active-work.js";
-import { queryRunningProfiles } from "../state/data-profile.js";
 import type { Querier } from "../state/db.js";
 import { clearPauses, queryPauses, queryPausesOfWork, type PauseRecord } from "../state/paused-work.js";
 import { queryActiveRunsByAnalysis } from "../state/runs.js";
@@ -47,17 +46,17 @@ export type PausedWorkflow = {
     readonly pausedAt: string;
 };
 
-/** One active work: a turn, a run, or a data profile. */
+/** One active work: a turn, a run, or a background call. */
 export type Work = {
-    /** The turn id, the run id, or the id of the profile workflow. */
+    /** The turn id, the run id, or the call id. */
     readonly workId: string;
-    readonly kind: WorkKind;
+    readonly kind: AnalysisWorkKind;
     /** The analysis of the work, as its own row names it. */
     readonly analysisId: string;
     readonly threadId?: string;
     /**
-     * The opaque user id of the person of the work, or `null`. It comes from the source row: the claim of a turn, the
-     * run row, or the profile row. A work that only its pause rows name takes the user of its rows.
+     * The opaque user id of the person of the work, or `null`. It comes from the source row: the claim of a turn or the
+     * run row. A work that only its pause rows name takes the user of its rows.
      */
     readonly userId: string | null;
     /** Each waiting workflow of the work. Empty for a work that runs. */
@@ -86,7 +85,7 @@ export type { WorkByAnalysesInput } from "../state/active-work.js";
 export type WorkSurface = {
     /**
      * The active work of an analysis, or of each analysis when `analysisId` is absent: each turn that holds a thread,
-     * each `running` run, and each profile that runs. The count of reads does not depend on the count of analyses.
+     * each `running` run, and each background call that runs. The count of reads does not depend on the count of analyses.
      * A pause row whose workflow ended is not in it, and the list deletes that row.
      */
     list(analysisId?: string): Promise<Work[]>;
@@ -95,21 +94,21 @@ export type WorkSurface = {
      * id narrows the result to the work of that person, and a work with no user never matches. At most `limit` items
      * come back, and the limit clamps to 1 to 200. The items come in this order, with the waits that the status read
      * confirms: the work that waits, the oldest pause first; the runs that do not wait, the newest start first; the
-     * turns and profiles that do not wait, by work id. The read sends one statement over the app tables, whatever the
+     * turns that do not wait, by work id. The read sends one statement over the app tables, whatever the
      * length of the list, and then one DBOS status read. The limit applies before the status read, thus a work whose
      * workflow ended leaves a result with fewer items, and a row of an ended pause can change which work fills the limit.
      * An empty list gives an empty result and sends no query.
      */
     listByAnalyses(input: WorkByAnalysesInput): Promise<Work[]>;
     /**
-     * Stop the work, in each state: a turn stops, a run cancels with its children, and a profile fails. Work of a
+     * Stop the work, in each state: a turn stops, a run cancels with its children, and a background call ends. Work of a
      * different analysis than the session gives `not_found`.
      */
     stop(session: ChatTurnSession, workId: string): Promise<WorkStop>;
     /**
      * Resume the work: each of its waiting workflows sends its request again. A wait in `retrying` ends at once, thus
-     * the same call is "retry now". For a turn, the credential of the session goes to the turn first. For a run or a
-     * profile, the host renews the run credential under the session first, and a refusal sends nothing. Work of a
+     * the same call is "retry now". For a turn, the credential of the session goes to the turn first. For a
+     * run, the host renews the run credential under the session first, and a refusal sends nothing. Work of a
      * different analysis than the session gives `not_found`.
      */
     resume(session: ChatTurnSession, workId: string): Promise<WorkResume>;
@@ -131,8 +130,6 @@ export type WorkDeps = {
     /** The stop of a chat turn. */
     readonly stopTurn: (turnId: string) => Promise<void>;
     readonly runCanceler: RunCanceler;
-    /** The stop of the profile workflow of an analysis. */
-    readonly stopProfile: (analysisId: string, workflowId: string) => Promise<void>;
     /** The stop of a background call. Absent: a background call is not in the list. */
     readonly stopCall?: (callId: string) => Promise<unknown>;
     /** The kinds of the inbox, for the title of a held item. Absent: the kinds of the harness. */
@@ -195,18 +192,13 @@ export function createWork(deps: WorkDeps): WorkSurface {
     const logger = (deps.logger ?? createNoopLogger()).named("harness.work");
 
     async function list(analysisId?: string): Promise<Work[]> {
-        const [records, turns, runs, profiles, calls] = await Promise.all([
+        const [records, turns, runs, calls] = await Promise.all([
             (async () => unwrapOrThrow(await queryPauses(deps.pool, analysisId)))(),
             (async () => unwrapOrThrow(await queryTurns(deps.pool, analysisId)))(),
             (async () => unwrapOrThrow(await queryActiveRunsByAnalysis(deps.pool, analysisId)))(),
-            (async () => unwrapOrThrow(await queryRunningProfiles(deps.pool, analysisId)))(),
             (async () => (deps.stopCall === undefined ? [] : unwrapOrThrow(await runningCallsOfAnalysis(deps.pool, analysisId))))(),
         ]);
-        const active = await activeWorkflows([
-            ...records.map((record) => record.workflowId),
-            ...turns.map((turn) => turn.turnId),
-            ...profiles.map((profile) => profile.workflowId),
-        ]);
+        const active = await activeWorkflows([...records.map((record) => record.workflowId), ...turns.map((turn) => turn.turnId)]);
 
         const ended = records.filter((record) => !active.has(record.workflowId)).map((record) => record.workflowId);
         if (ended.length > 0) {
@@ -223,7 +215,7 @@ export function createWork(deps: WorkDeps): WorkSurface {
         }
 
         const work = new Map<string, Work>();
-        const add = (workId: string, kind: WorkKind, itemAnalysisId: string, threadId: string | undefined, userId: string | null): void => {
+        const add = (workId: string, kind: AnalysisWorkKind, itemAnalysisId: string, threadId: string | undefined, userId: string | null): void => {
             if (work.has(workId)) return;
             work.set(workId, { workId, kind, analysisId: itemAnalysisId, threadId, userId, waiting: waitingOf.get(workId) ?? [] });
         };
@@ -231,9 +223,6 @@ export function createWork(deps: WorkDeps): WorkSurface {
         // its row is, because the run canceler also converges a row whose workflow ended.
         for (const turn of turns) if (active.has(turn.turnId)) add(turn.turnId, "turn", turn.analysisId, turn.threadId, turn.userId);
         for (const run of runs) add(run.runId, "run", run.analysisId, run.threadId ?? undefined, run.userId);
-        for (const profile of profiles) {
-            if (active.has(profile.workflowId)) add(profile.workflowId, "profile", profile.analysisId, undefined, profile.userId);
-        }
         for (const call of calls) {
             if (work.has(call.callId)) continue;
             work.set(call.callId, {
@@ -258,7 +247,7 @@ export function createWork(deps: WorkDeps): WorkSurface {
         const active = await activeWorkflows(
             candidates.flatMap((candidate) => [
                 ...candidate.pauses.map((pause) => pause.workflowId),
-                ...(candidate.source === "turn" || candidate.source === "profile" ? [candidate.workId] : []),
+                ...(candidate.source === "turn" ? [candidate.workId] : []),
             ]),
         );
 
@@ -272,7 +261,7 @@ export function createWork(deps: WorkDeps): WorkSurface {
         for (const candidate of candidates) {
             const waiting = candidate.pauses.filter((pause) => active.has(pause.workflowId));
             const first = waiting[0];
-            const sourceRuns = candidate.source === "run" || ((candidate.source === "turn" || candidate.source === "profile") && active.has(candidate.workId));
+            const sourceRuns = candidate.source === "run" || (candidate.source === "turn" && active.has(candidate.workId));
             const order = { waitedSince: first?.pausedAt, startedAt: candidate.startedAt };
             const group = first !== undefined ? 0 : candidate.source === "run" ? 1 : 2;
             if (sourceRuns) {
@@ -323,9 +312,6 @@ export function createWork(deps: WorkDeps): WorkSurface {
                     }
                     break;
                 }
-                case "profile":
-                    await deps.stopProfile(work.analysisId, workId);
-                    break;
                 case "call":
                     await deps.stopCall?.(workId);
                     break;

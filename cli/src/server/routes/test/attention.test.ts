@@ -184,7 +184,6 @@ function appOver(
                 loadPlanRecord: () => okAsync(null),
                 listPlanRunIds: () => okAsync([]),
                 listPlans: () => okAsync({ entries: [], total: 0 }),
-                loadProfile: () => okAsync(null),
                 subscribeRun: () => Promise.resolve(),
                 cancelRun: () => Promise.reject(new Error("unused")),
                 decisionsOf: () => Promise.reject(new Error("unused")),

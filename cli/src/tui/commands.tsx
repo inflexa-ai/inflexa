@@ -1878,8 +1878,6 @@ export function pausedWorkLabel(work: PausedWork, runs: RunsSnapshot): string {
             const run = runs.kind === "loaded" ? runs.runs.find((candidate) => candidate.runId === work.workId) : undefined;
             return `Run ${run === undefined ? idTail(work.workId) : runLabelOf(run)}`;
         }
-        case "profile":
-            return "Data profile";
         case "call":
             return "Background call";
         default: {
@@ -1937,7 +1935,7 @@ async function openPausedWorkPicker(ctx: Workspace, opts: PausedWorkPickerOpts =
                     description: `${work.waiting.length} waiting ${GLYPHS.middot} since ${absTime(head?.pausedAt ?? null)}`,
                 };
             })}
-            emptyText="No paused work — a turn, a run, or a data profile pauses when its model request cannot run"
+            emptyText="No paused work — a turn or a run pauses when its model request cannot run"
             onCancel={() => ctx.closeDialog()}
             onSelect={(work: PausedWork) => {
                 ctx.closeDialog();
@@ -2450,7 +2448,7 @@ export const commands: Command[] = [
     {
         id: "work.resume-paused",
         title: "Resume paused work…",
-        description: "Pick a paused turn, run, or data profile of this analysis and resume it",
+        description: "Pick a paused turn or run of this analysis and resume it",
         category: "Analysis",
         // Gated on the booted runtime, because the list and the resume read it. The picker reads the list fresh.
         enabled: (ws) => bootState().phase === "ready" && ws.analysis !== null,

@@ -5,9 +5,9 @@ import { describe, expect, it } from "bun:test";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 
 import { DATA_PROFILE_ORIENTATION_MAX_CHARS } from "../../app/data-profile-orientation.js";
-import type { SessionProfiles } from "../../app/session-profiles.js";
+import type { ProfiledIndexRoot } from "../../app/session-profiles.js";
 import { fileItem, overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
-import type { DataProfileResult } from "../../state/data-profile.js";
+import type { DataProfileResult } from "../../contracts/data-profile.js";
 import { AnalysisStepSchema } from "../../schemas/workflow-state.js";
 import type { AnalysisStep, ClaimView } from "../../schemas/workflow-state.js";
 import { contractAnswer } from "../../tools/knowledge/__fixtures__/fake-client.js";
@@ -195,7 +195,7 @@ describe("renderRequest", () => {
         const seed = composeStepBriefing({
             step: fullyPopulatedStep(),
             workspace: WORKSPACE,
-            profiles: null,
+            profiles: [],
             upstream: [],
             memory: emptyStepMemory(),
             request: "the words of the user",
@@ -320,40 +320,47 @@ describe("renderTemplateContract", () => {
 // ── renderOrientation ────────────────────────────────────────────────
 
 /** The completed analysis profile of `an-1`, as the reader of the session gives it. */
-function analysisProfiles(result: DataProfileResult): SessionProfiles {
-    return {
-        kind: "analysis",
-        analysisId: "an-1",
-        status: { status: "completed", error: null, startedAt: null, completedAt: null, result, workflowId: null, seedInputCount: 1 },
-    };
+function profilesOf(result: DataProfileResult): ProfiledIndexRoot[] {
+    return [
+        {
+            indexRootId: "src1",
+            name: "Study",
+            status: "completed",
+            error: null,
+            startedAt: null,
+            completedAt: null,
+            hasResult: true,
+            result,
+            fileCount: result.partition.keptFiles,
+        },
+    ];
 }
 
 describe("renderOrientation", () => {
-    const counts = fileItem("data/inputs/counts.csv", { description: "raw counts", kind: "count-matrix" });
+    const counts = fileItem("raw/counts.csv", { description: "raw counts", kind: "count-matrix" });
     const profile = profileResult([counts], { overview: overview({ summary: "bulk RNA-seq of tumour vs normal" }) });
 
     it("carries the dataset identity when a profile exists", () => {
-        const rendered = renderOrientation(analysisProfiles(profile));
+        const rendered = renderOrientation(profilesOf(profile));
         expect(rendered).toContain("bulk RNA-seq of tumour vs normal");
         expect(rendered).toContain("Homo sapiens");
-        expect(rendered).toContain("/an-1/data/inputs/counts.csv");
+        expect(rendered).toContain("/project/src1/raw/counts.csv");
     });
 
-    it("omits the section cleanly when the analysis has no profile yet", () => {
-        expect(renderOrientation(null)).toBe("");
-        expect(renderOrientation(undefined)).toBe("");
+    it("omits the section cleanly when no index root has a profile yet", () => {
+        expect(renderOrientation([])).toBe("");
     });
 
     it("bounds a pathological profile to the orientation budget", () => {
         const huge = profileResult(
             Array.from({ length: 200 }, (_, i) =>
-                fileItem(`data/inputs/f${i}.csv`, { description: "z".repeat(1_000), kind: "measurements", watchOut: "y".repeat(500) }),
+                fileItem(`raw/f${i}.csv`, { description: "z".repeat(1_000), kind: "measurements", watchOut: "y".repeat(500) }),
             ),
             { overview: overview({ summary: "x".repeat(10_000) }) },
         );
         // The projection is hard-clamped; the section adds only its heading and
         // the fixed pointer at the pull-the-full-profile tool.
-        expect(renderOrientation(analysisProfiles(huge)).length).toBeLessThanOrEqual(DATA_PROFILE_ORIENTATION_MAX_CHARS + 200);
+        expect(renderOrientation(profilesOf(huge)).length).toBeLessThanOrEqual(DATA_PROFILE_ORIENTATION_MAX_CHARS + 200);
     });
 });
 
@@ -491,7 +498,7 @@ describe("composeStepBriefing", () => {
         const seed = composeStepBriefing({
             step: fullyPopulatedStep(),
             workspace: WORKSPACE,
-            profiles: null,
+            profiles: [],
             upstream: [handoff()],
             memory: emptyStepMemory(),
         });
@@ -504,7 +511,7 @@ describe("composeStepBriefing", () => {
         const seed = composeStepBriefing({
             step: fullyPopulatedStep(),
             workspace: WORKSPACE,
-            profiles: null,
+            profiles: [],
             upstream: [],
             memory: emptyStepMemory(),
         });
@@ -518,30 +525,30 @@ describe("composeStepBriefing", () => {
         const withProfile = composeStepBriefing({
             step: fullyPopulatedStep(),
             workspace: WORKSPACE,
-            profiles: analysisProfiles(profile),
+            profiles: profilesOf(profile),
             upstream: [],
             memory: emptyStepMemory(),
         });
-        const without = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: null, upstream: [], memory: emptyStepMemory() });
+        const without = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: [], upstream: [], memory: emptyStepMemory() });
         expect(withProfile).toContain("Summary: bulk RNA-seq");
         expect(without).not.toContain("Data orientation");
         expect(without).not.toContain("\n\n\n");
     });
 
     it("names the step's writable working directory and the read-only analysis root", () => {
-        const seed = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: null, upstream: [], memory: emptyStepMemory() });
+        const seed = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: [], upstream: [], memory: emptyStepMemory() });
         expect(seed).toContain("/an-1/runs/run-1/T1S2");
         expect(seed).toContain("/an-1");
     });
 
     it("names no fixed quota, because the grant of the sandbox carries the size", () => {
-        const seed = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: null, upstream: [], memory: emptyStepMemory() });
+        const seed = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: [], upstream: [], memory: emptyStepMemory() });
         expect(seed).not.toContain("Resources (hard limits)");
         expect(seed).not.toContain("\n\n\n");
     });
 
     it("carries the analysis memory apart from the constraints of the plan step", () => {
-        const seed = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: null, upstream: [], memory: MEMORY });
+        const seed = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: [], upstream: [], memory: MEMORY });
         expect(seed).toContain(`## ${ANALYSIS_MEMORY_HEADING}`);
         expect(seed).toContain("SENTINEL_USER_RULE");
         // The step's own constraints stay in the task section, under their own heading.
@@ -552,7 +559,7 @@ describe("composeStepBriefing", () => {
     });
 
     it("omits the analysis-memory section cleanly when the memory is empty", () => {
-        const seed = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: null, upstream: [], memory: emptyStepMemory() });
+        const seed = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: [], upstream: [], memory: emptyStepMemory() });
         expect(seed).not.toContain(ANALYSIS_MEMORY_HEADING);
         expect(seed).not.toContain("\n\n\n");
     });
@@ -561,7 +568,7 @@ describe("composeStepBriefing", () => {
         const briefing = {
             step: fullyPopulatedStep(),
             workspace: WORKSPACE,
-            profiles: analysisProfiles(profile),
+            profiles: profilesOf(profile),
             upstream: [handoff(), handoff({ stepId: "T1S9", summary: null })],
             memory: MEMORY,
             template: brief(),
@@ -573,7 +580,7 @@ describe("composeStepBriefing", () => {
         const seed = composeStepBriefing({
             step: fullyPopulatedStep(),
             workspace: WORKSPACE,
-            profiles: null,
+            profiles: [],
             upstream: [],
             template: brief(),
             memory: emptyStepMemory(),
@@ -593,7 +600,7 @@ describe("composeStepBriefing", () => {
         const seed = composeStepBriefing({
             step: fullyPopulatedStep(),
             workspace: WORKSPACE,
-            profiles: null,
+            profiles: [],
             upstream: [],
             templateNotRetrieved: "the knowledge service did not answer: timeout",
             memory: emptyStepMemory(),
@@ -608,7 +615,7 @@ describe("composeStepBriefing", () => {
         const grounding = step.grounding;
         if (grounding === undefined) throw new Error("the populated step holds no grounding");
         const ungrounded = { ...step, template: undefined, grounding: { ...grounding, template: undefined } };
-        const seed = composeStepBriefing({ step: ungrounded, workspace: WORKSPACE, profiles: null, upstream: [], memory: emptyStepMemory() });
+        const seed = composeStepBriefing({ step: ungrounded, workspace: WORKSPACE, profiles: [], upstream: [], memory: emptyStepMemory() });
         expect(seed).not.toContain("Template contract");
     });
 
@@ -617,7 +624,7 @@ describe("composeStepBriefing", () => {
         const seed = composeStepBriefing({
             step: { ...step, constraints: undefined },
             workspace: WORKSPACE,
-            profiles: null,
+            profiles: [],
             upstream: [],
             memory: emptyStepMemory(),
         });
@@ -630,7 +637,7 @@ describe("composeStepBriefing", () => {
         const seed = composeStepBriefing({
             step: fullyPopulatedStep(),
             workspace: WORKSPACE,
-            profiles: null,
+            profiles: [],
             upstream: [],
             memory: emptyStepMemory(),
             claims: [claimView("SENTINEL_CLAIM", { title: "Use TMM for a library-composition bias" })],
@@ -647,7 +654,7 @@ describe("composeStepBriefing", () => {
         const seed = composeStepBriefing({
             step: { ...step, grounding: { ...grounding, claims: ["SENTINEL_CLAIM", "R-0002@e7d0"] } },
             workspace: WORKSPACE,
-            profiles: null,
+            profiles: [],
             upstream: [],
             memory: emptyStepMemory(),
             claims: [claimView("SENTINEL_CLAIM", { statement: `S${"s".repeat(CLAIM_TITLE_MAX_CHARS * 2)}` })],
@@ -658,7 +665,7 @@ describe("composeStepBriefing", () => {
     });
 
     it("keeps the one line of claim ids when the plan kept no view", () => {
-        const seed = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: null, upstream: [], memory: emptyStepMemory() });
+        const seed = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: [], upstream: [], memory: emptyStepMemory() });
         expect(seed).toContain("- Claims: SENTINEL_CLAIM\n");
     });
 
@@ -666,7 +673,7 @@ describe("composeStepBriefing", () => {
         const seed = composeStepBriefing({
             step: fullyPopulatedStep(),
             workspace: WORKSPACE,
-            profiles: null,
+            profiles: [],
             upstream: [],
             template: brief(),
             memory: emptyStepMemory(),

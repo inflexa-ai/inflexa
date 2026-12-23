@@ -61,8 +61,8 @@ export function fetchRunSynthesis(
 /**
  * `GET {A}/run/:runId/stream`: the parts of the run and of its children, from the start, until the run is
  * terminal. A run with a run row ends with a terminal part, except in the cases that the harness `run-event-stream`
- * capability lists. A canceled run ends with a `data-run-failed` part with `reason: "canceled"`. The id can also be
- * the workflow id of the data profile. Aborting `signal` closes the stream.
+ * capability lists. A canceled run ends with a `data-run-failed` part with `reason: "canceled"`. Aborting `signal`
+ * closes the stream.
  */
 export function streamRun(
     analysisId: string,
@@ -130,7 +130,7 @@ export function cancelRun(analysisId: string, runId: string, opts: ClientOpts = 
     return request<CancelRunResult>("POST", `${analysisPath(analysisId)}/run/${encodeURIComponent(runId)}/cancel`, {}, opts);
 }
 
-/** `GET {A}/chat-context`: the agent of the conversation and the profile state, at the open of a chat. */
+/** `GET {A}/chat-context`: the agent of the conversation, at the open of a chat. */
 export function fetchChatContext(analysisId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ChatContext, ClientError> {
     return request<ChatContext>("GET", `${analysisPath(analysisId)}/chat-context`, {}, opts);
 }

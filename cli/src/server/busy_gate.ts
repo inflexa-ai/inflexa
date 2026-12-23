@@ -9,7 +9,7 @@ import { hasRunningTurn } from "./turns.ts";
 /** The reads of {@link workspaceBusyReasons}. Tests replace each one. */
 export type BusyGateOpts = {
     readonly hasRunningTurn: (analysisId: string) => boolean;
-    /** The runs, the data profiles, and the chat turns of each analysis with a live durable workflow. The error channel means the ledger is unreadable. */
+    /** The runs and the chat turns of each analysis with a live durable workflow. The error channel means the ledger is unreadable. */
     readonly liveDurableWork: (pool: Querier, analysisIds: readonly string[]) => ResultAsync<Map<string, LiveDurableWork>, unknown>;
 };
 

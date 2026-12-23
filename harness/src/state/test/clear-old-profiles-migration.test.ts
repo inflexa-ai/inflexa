@@ -15,16 +15,6 @@ import { createThreadStore } from "../../memory/thread-store.js";
 import { indexRootNeedsProfile } from "../../tasks/index-root-facts.js";
 import { upsertAnalysis } from "../analyses.js";
 import {
-    clearDataProfile,
-    completeDataProfile,
-    completeEmptyDataProfile,
-    failDataProfile,
-    loadDataProfileStatus,
-    recordDataProfileUser,
-    recordDataProfileWorkflowId,
-    tryStartDataProfile,
-} from "../data-profile.js";
-import {
     claimIndexRootProfile,
     completeIndexRootProfile,
     failIndexRootProfile,
@@ -63,46 +53,27 @@ async function seedWorkflows(pool: Pool): Promise<void> {
     );
 }
 
-async function oldResultOfAnalysis(pool: Pool, analysisId: string): Promise<void> {
-    await pool.query("UPDATE cortex_analysis_state SET data_profile_result = $2::jsonb WHERE analysis_id = $1", [analysisId, OLD_RESULT]);
-}
-
 /** One analysis for each state that the earlier release leaves. */
 async function seedAnalyses(pool: Pool): Promise<void> {
-    for (const [id, seed] of [
-        ["an-completed", 2],
-        ["an-running", 3],
-        ["an-queued", 1],
-        ["an-failed", 1],
-        ["an-pending", 4],
-        ["an-empty", 0],
-        ["an-noseed", undefined],
-        ["an-cleared", 1],
-    ] as const) {
-        (await upsertAnalysis(pool, id, null, seed))._unsafeUnwrap();
-    }
-
-    (await tryStartDataProfile(pool, "an-completed"))._unsafeUnwrap();
-    (await recordDataProfileWorkflowId(pool, "an-completed", "dataprofile:an-completed:done"))._unsafeUnwrap();
-    (await recordDataProfileUser(pool, "an-completed", "u1"))._unsafeUnwrap();
-    (await completeDataProfile(pool, "an-completed"))._unsafeUnwrap();
-    await oldResultOfAnalysis(pool, "an-completed");
-
-    (await tryStartDataProfile(pool, "an-running"))._unsafeUnwrap();
-    (await recordDataProfileWorkflowId(pool, "an-running", "dataprofile:an-running:n1"))._unsafeUnwrap();
-    await oldResultOfAnalysis(pool, "an-running");
-
-    (await tryStartDataProfile(pool, "an-queued"))._unsafeUnwrap();
-
-    (await tryStartDataProfile(pool, "an-failed"))._unsafeUnwrap();
-    (await recordDataProfileWorkflowId(pool, "an-failed", "dataprofile:an-failed:n0"))._unsafeUnwrap();
-    (await failDataProfile(pool, "an-failed", "boom"))._unsafeUnwrap();
-    await oldResultOfAnalysis(pool, "an-failed");
-
-    (await completeEmptyDataProfile(pool, "an-empty"))._unsafeUnwrap();
-    await pool.query("UPDATE cortex_analysis_state SET data_profile_status = 'completed' WHERE analysis_id = 'an-noseed'");
-    await oldResultOfAnalysis(pool, "an-noseed");
-    (await clearDataProfile(pool, "an-cleared"))._unsafeUnwrap();
+    await pool.query(
+        `INSERT INTO cortex_analysis_state (analysis_id, status, data_profile_status, seed_input_count, data_profile_workflow_id,
+                                            data_profile_user_id, data_profile_error, data_profile_started_at, data_profile_completed_at,
+                                            data_profile_result, created_at, updated_at)
+         SELECT v.id, 'active', v.profile, v.seed, v.workflow, v.person, v.error,
+                CASE WHEN v.started THEN now()::text END, CASE WHEN v.ended THEN now()::text END,
+                CASE WHEN v.old_result THEN $1::jsonb END, now()::text, now()::text
+         FROM (VALUES
+             ('an-completed', 'completed', 2, 'dataprofile:an-completed:done', 'u1', NULL, true, true, true),
+             ('an-running', 'running', 3, 'dataprofile:an-running:n1', NULL, NULL, true, false, true),
+             ('an-queued', 'running', 1, NULL, NULL, NULL, true, false, false),
+             ('an-failed', 'failed', 1, 'dataprofile:an-failed:n0', NULL, 'boom', true, true, true),
+             ('an-pending', 'pending', 4, NULL, NULL, NULL, false, false, false),
+             ('an-empty', 'completed', 0, NULL, NULL, NULL, false, true, false),
+             ('an-noseed', 'completed', NULL, NULL, NULL, NULL, false, false, true),
+             ('an-cleared', NULL, NULL, NULL, NULL, NULL, false, false, false)
+         ) AS v(id, profile, seed, workflow, person, error, started, ended, old_result)`,
+        [OLD_RESULT],
+    );
 }
 
 function analysisRows(pool: Pool): Promise<unknown[]> {
@@ -284,28 +255,13 @@ describe("the migration that clears the stored data profiles (scenario: a profil
         await database.drop();
     });
 
-    it("removes each result of an analysis, and the next trigger claims each analysis whose profile completed or ran", async () => {
+    it("removes each result of an analysis, and makes each analysis whose profile completed or ran pending", async () => {
         const { pool } = database;
         await migrateTo(pool, PREVIOUS);
         await seedEarlierRelease(pool);
-        expect((await tryStartDataProfile(pool, "an-completed"))._unsafeUnwrap()).toBe(false);
-
         await migrateTo(pool, MIGRATION);
 
         expect(await analysisRows(pool)).toEqual(ANALYSES_AFTER);
-        expect((await loadDataProfileStatus(pool, "an-empty"))._unsafeUnwrap()).toBeNull();
-        const claims: Record<string, boolean> = {};
-        for (const id of ["an-completed", "an-running", "an-queued", "an-failed", "an-empty", "an-noseed"]) {
-            claims[id] = (await tryStartDataProfile(pool, id))._unsafeUnwrap();
-        }
-        expect(claims).toEqual({
-            "an-completed": true,
-            "an-running": true,
-            "an-queued": true,
-            "an-failed": false,
-            "an-empty": false,
-            "an-noseed": false,
-        });
     });
 
     it("gives each completed or running index root a profile to claim, and keeps the generation that a later replace needs", async () => {
@@ -408,7 +364,7 @@ describe("the migration that clears the stored data profiles (scenario: a profil
         await migrateTo(pool, MIGRATION);
 
         expect(await workflowStatuses(pool)).toEqual(before);
-        (await upsertAnalysis(pool, "an-completed", null, 1))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "an-completed", null))._unsafeUnwrap();
         expect(await writeOutputGroup(pool)).toBe(1);
     });
 });

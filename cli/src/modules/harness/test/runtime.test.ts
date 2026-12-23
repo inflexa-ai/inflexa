@@ -272,7 +272,6 @@ function recordingSeams(calls: string[]): BootSeams {
                                 canceledSteps: [],
                             }),
                         sandboxStep: () => Promise.resolve({ status: "complete", durationMs: 0, finishReason: null, error: null }),
-                        dataProfile: async () => {},
                         indexRootProfile: async () => {},
                         extractValues: () => Promise.resolve(ok({})),
                         deriveTableExec: () =>
@@ -392,7 +391,6 @@ describe("bootHarnessRuntime", () => {
         expect(runtime.conversation.model).toBe("claude-test-model");
         expect(runtime.sandbox.model).toBe("claude-test-model");
         expect(agentProviderInner(runtime.conversation.provider)).not.toBe(agentProviderInner(runtime.sandbox.provider));
-        expect(runtime.triggerDeps.workflow).toBeInstanceOf(Function);
         // The assembled conversation agent + its agent provider are on the handle (the chat turn drives
         // the conversation agent on `conversation.provider`). The agent is reached by thread
         // type through the resolver — `conversation` resolves to the assembled conversation agent.

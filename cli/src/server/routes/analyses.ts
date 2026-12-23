@@ -1,10 +1,8 @@
 import { isAbsolute } from "node:path";
 
 import {
-    queryDataProfileStatusByAnalyses,
     queryLatestRunsByAnalyses,
     type AnalysisPurgeOutcome,
-    type DataProfileSummary,
     type DbError as PgError,
     type AnalysisProjectMove,
     type AnalysisProjectMoveRefusal,
@@ -19,7 +17,6 @@ import {
     describeBusyReason,
     type AnalysisDetail,
     type AnalysisLatestRun,
-    type AnalysisProfileSummary,
     type AnalysisSort,
     type AnalysisSummary,
     type AnalysisView,
@@ -155,8 +152,6 @@ export const DEFAULT_ANALYSIS_ROUTE_OPTS: AnalysisRouteOpts = {
 export type AnalysisListOpts<R extends PoolRuntime = HarnessRuntime> = {
     /** The newest run of each analysis of the page. The error channel means the ledger is unreadable. */
     readonly latestRuns: (pool: R["pool"], analysisIds: string[]) => ResultAsync<LatestRunSummary[], unknown>;
-    /** The profile state of each analysis of the page. The error channel means the ledger is unreadable. */
-    readonly profiles: (pool: R["pool"], analysisIds: string[]) => ResultAsync<DataProfileSummary[], unknown>;
     /** The live durable work of each analysis of the page. The error channel means the ledger is unreadable. */
     readonly liveWork: (pool: R["pool"], analysisIds: string[]) => ResultAsync<Map<string, LiveDurableWork>, unknown>;
     /** Each pending ask of the runtime. It rejects on a failure. */
@@ -175,7 +170,6 @@ export type AnalysisListOpts<R extends PoolRuntime = HarnessRuntime> = {
 /** The production {@link AnalysisListOpts}. */
 export const DEFAULT_ANALYSIS_LIST_OPTS: AnalysisListOpts = {
     latestRuns: queryLatestRunsByAnalyses,
-    profiles: queryDataProfileStatusByAnalyses,
     liveWork: countLiveDurableWorkByAnalysis,
     pendingAsks: (runtime) => runtime.askGateway.pending(),
     pathsExist: pathsExistAsync,
@@ -353,7 +347,7 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
 }
 
 /** The fields of {@link AnalysisSummary} that come from the disk, the runtime, and the busy rule. */
-type PageSummary = Pick<AnalysisSummary, "folderPresent" | "profile" | "latestRun" | "pendingAsks" | "busy">;
+type PageSummary = Pick<AnalysisSummary, "folderPresent" | "latestRun" | "pendingAsks" | "busy">;
 
 /** One read of the runtime, as a value: the rows, or `null` for a read that failed. The failure goes to the log. */
 function settled<T>(read: () => ResultAsync<T, unknown>, what: string): Promise<T | null> {
@@ -385,20 +379,17 @@ async function summarizePage<R extends PoolRuntime>(
             ? null
             : await Promise.all([
                   settled(() => opts.latestRuns(runtime.pool, ids), "the newest runs"),
-                  settled(() => opts.profiles(runtime.pool, ids), "the data profiles"),
                   settled(() => opts.liveWork(runtime.pool, ids), "the live durable work"),
                   settled(() => ResultAsync.fromPromise(opts.pendingAsks(runtime), (cause) => cause), "the pending asks"),
               ]);
     const folderPresent = await folderRead;
 
-    const [runs, profiles, live, asks] = reads ?? [null, null, null, null];
+    const [runs, live, asks] = reads ?? [null, null, null];
     const runOf = new Map(runs?.map((run) => [run.analysisId, run]));
-    const profileOf = new Map(profiles?.map((profile) => [profile.analysisId, profile]));
     const asksOf = new Map<string, number>();
     for (const ask of asks ?? []) asksOf.set(ask.analysisId, (asksOf.get(ask.analysisId) ?? 0) + 1);
 
     return ids.map((id, index): PageSummary => {
-        const profile = profileOf.get(id);
         const run = runOf.get(id);
         const facts: BusyFacts = {
             turn: opts.hasRunningTurn(id) || (live?.get(id)?.turns ?? 0) > 0,
@@ -407,7 +398,6 @@ async function summarizePage<R extends PoolRuntime>(
         return {
             // `existenceOf` gives one boolean for each anchor path, in the order of `ids`.
             folderPresent: present(folderPresent[index], "the folder state of an analysis"),
-            profile: profile === undefined ? null : toProfileSummary(profile),
             latestRun: run === undefined ? null : toLatestRun(run),
             pendingAsks: asks === null ? null : (asksOf.get(id) ?? 0),
             busy: busyReasonsOf(facts),
@@ -422,10 +412,6 @@ async function existenceOf(anchorPaths: readonly (string | null)[], opts: Pick<A
     let next = 0;
     // `pathsExist` gives one boolean for each path that it got, in order, and `next` walks the non-null paths.
     return anchorPaths.map((path) => path !== null && present(exists[next++], "the existence of an anchor path"));
-}
-
-function toProfileSummary(profile: DataProfileSummary): AnalysisProfileSummary {
-    return { status: profile.status, profiledFiles: profile.profiledFiles, completedAt: profile.completedAt };
 }
 
 function toLatestRun(run: LatestRunSummary): AnalysisLatestRun {

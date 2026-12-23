@@ -543,7 +543,7 @@ describe("the palette command that resumes paused work", () => {
     test("each kind of paused work reads by the name that the rail gives it", () => {
         const runs = { kind: "loaded" as const, analysisId: "A", runs: [] };
         expect(pausedWorkLabel({ ...run, kind: "turn", workId: "turn-1" }, runs)).toBe("Chat turn");
-        expect(pausedWorkLabel({ ...run, kind: "profile", workId: "wf-p" }, runs)).toBe("Data profile");
+        expect(pausedWorkLabel({ ...run, kind: "call", workId: "call-1" }, runs)).toBe("Background call");
         expect(pausedWorkLabel(run, runs)).toBe("Run run1");
     });
 

@@ -7,7 +7,7 @@ import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import type { BusEvent } from "../../../types/events.ts";
 import type { ProvActor } from "../../../types/prov.ts";
-import { noteAnalysisActivity, notifyProfileSettledActivity, watchAnalysisActivity } from "../activity.ts";
+import { noteAnalysisActivity, watchAnalysisActivity } from "../activity.ts";
 import { present } from "../../../lib/present.ts";
 
 const ANALYSIS = "analysis-1";
@@ -100,24 +100,6 @@ describe("watchAnalysisActivity", () => {
         const unsubscribe = watchAnalysisActivity();
         unsubscribe();
         Bus.emit("inflexa", runStarted(5_000));
-        expect(activityAt()).toBe(CREATED);
-    });
-});
-
-describe("notifyProfileSettledActivity", () => {
-    test("a settlement raises the activity to its completion time, and the notice gives ok", async () => {
-        const completedAt = new Date(7_000).toISOString();
-
-        const result = await notifyProfileSettledActivity({ analysisId: ANALYSIS, status: "completed", completedAt });
-
-        expect(result.isOk()).toBe(true);
-        expect(activityAt()).toBe(7_000);
-    });
-
-    test("a settlement of an unknown analysis changes nothing and still gives ok", async () => {
-        const result = await notifyProfileSettledActivity({ analysisId: "nope", status: "failed", completedAt: new Date(7_000).toISOString() });
-
-        expect(result.isOk()).toBe(true);
         expect(activityAt()).toBe(CREATED);
     });
 });

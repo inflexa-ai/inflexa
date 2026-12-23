@@ -109,8 +109,6 @@ function isSwappable(provider: ChatProvider): provider is SwappableChatProvider 
 //   analysis run   `run:<runId>`          — driven by the `prov.run_started`/`prov.run_completed` bus,
 //                                            which covers cli-launched, chat-launched (`execute_analysis`,
 //                                            outliving its turn), AND DBOS-recovered runs (re-emitted).
-//   data profile   `data-profile:<id>`    — fed by a host observer via `noteDataProfileState` (see its
-//                                            doc for why this channel is push-fed rather than self-owned).
 const inFlightWork = new Set<string>();
 
 // Fired once each time the LAST in-flight work settles (the set transitions to empty). The controller
@@ -119,9 +117,7 @@ const idleListeners = new Set<() => void>();
 
 /**
  * Whether NO agent work is in flight. The switch's gate: a selection applies immediately only when this
- * is true, and a pending selection lands the moment this becomes true. Any kind the gauge cannot observe
- * is left to fail closed by its own channel (a data profile stays busy until its host observer clears it
- * — see {@link noteDataProfileState}); the gauge never invents idleness.
+ * is true, and a pending selection lands the moment this becomes true.
  */
 export function isAgentWorkIdle(): boolean {
     return inFlightWork.size === 0;
@@ -167,22 +163,6 @@ export function enterChatTurn(): () => void {
         left = true;
         leaveWork(token);
     };
-}
-
-/**
- * Report a data profile's run state into the gauge. Push-fed by a host observer (the TUI's live
- * data-profile status watch) rather than owned here, because the data
- * profile is a fire-and-forget DBOS workflow (`DBOS.startWorkflow`, handle not surfaced) that emits NO
- * `prov.*` bus events, so its running phase is observable ONLY through the `cortex_analysis_state`
- * ledger — which a synchronous gauge cannot read at decision time. The runtime module therefore cannot
- * self-observe a profile the way it observes runs (bus) and chat turns (call-site bracket); it exposes
- * THIS seam so the surface that already polls that ledger feeds start/settle. Absent such a feed a
- * post-boot profile is untracked — a documented boundary the TUI status wiring closes.
- */
-export function noteDataProfileState(analysisId: string, running: boolean): void {
-    const token = `data-profile:${analysisId}`;
-    if (running) enterWork(token);
-    else leaveWork(token);
 }
 
 /** Test hook: drop all gauge state (tokens + idle listeners). Test-only. */

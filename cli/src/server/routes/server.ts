@@ -16,7 +16,7 @@ import { runningTurnCount } from "../turns.ts";
 /** The reads of `GET /api/v1/server/activity`. Tests replace each one, because no cli test reaches Postgres. */
 export type ServerRouteOpts = {
     readonly runningTurnCount: () => number;
-    /** The runs and the data profiles with a live workflow. The error channel means the ledger is unreadable. */
+    /** The runs with a live workflow. The error channel means the ledger is unreadable. */
     readonly durableWork: (pool: Querier) => ResultAsync<LiveDurableWork, unknown>;
 };
 
@@ -61,7 +61,7 @@ export function serverRoutes<R extends PoolRuntime = HarnessRuntime>(
             runtime === null
                 ? { state: "no_runtime" }
                 : (await opts.durableWork(runtime.pool)).match(
-                      ({ runs, profiles }): DurableWork => ({ state: "counted", runs, profiles }),
+                      ({ runs }): DurableWork => ({ state: "counted", runs }),
                       (cause): DurableWork => {
                           getLogger("server").warn({ err: cause }, "could not count the durable work");
                           return { state: "unreadable" };

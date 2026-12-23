@@ -29,7 +29,6 @@ import {
     type CoreRuntime,
     type CoreWorkflowDeps,
     createSearxngEngine,
-    type DataProfileTriggerDeps,
     type EmbeddingProvider,
     type PackageQuery,
     type PackageRequestOutcome,
@@ -61,7 +60,6 @@ import { acquireInstanceLock, HARNESS_RUNTIME_LOCK_KEY, instanceLockPath, releas
 import { harnessLogger } from "../../lib/log.ts";
 import { onShutdown } from "../../lib/shutdown.ts";
 import { withinDeadline } from "../../lib/timer.ts";
-import { notifyProfileSettledActivity } from "../analysis/activity.ts";
 import { resolveWorkspaceRootPort } from "../analysis/output.ts";
 import { analysisFarmPath, linkPackagesIntoFarm, resolveAnalysisFarm } from "../libs/composition.ts";
 import { resolveProjectViewPort } from "../project/project.ts";
@@ -161,8 +159,6 @@ export type HarnessRuntime = {
     readonly askGateway: AskGateway;
     /** The last start failure of each MCP server, by name. */
     readonly mcpServerFailures: () => ReadonlyMap<string, McpServerFailure>;
-    /** Ready-to-use deps for `triggerDataProfile`. */
-    readonly triggerDeps: DataProfileTriggerDeps;
     /** Start the run of a stored plan with no chat turn: the launch that `execute_analysis` and the approval use. */
     readonly launchPlanRun: CoreRuntime["launchPlanRun"];
     /**
@@ -194,7 +190,7 @@ export type HarnessRuntime = {
      */
     readonly chatTurns: ChatTurns;
     /**
-     * The durable work of the runtime: `list` gives the active turns, runs, and data profiles of an analysis with
+     * The durable work of the runtime: `list` gives the active turns, runs, and background calls of an analysis with
      * their waits, and `resume` ends each wait of one work. Only a client resumes paused work, through the local server.
      */
     readonly work: WorkSurface;
@@ -1311,7 +1307,6 @@ async function bootHarnessRuntimeOnce(
                 // reader the farm does not hold yet. The link runs without an
                 // ask — the analysis consent covered the store at setup.
                 extendAnalysisFarm: (id, queries) => ResultAsync.fromSafePromise(linkPackagesIntoFarm(env.packageStoreDir, id, queries)),
-                notifyDataProfileSettled: notifyProfileSettledActivity,
                 scriptRuntime: codemodeRuntime(),
             },
         };
@@ -1550,7 +1545,6 @@ async function bootHarnessRuntimeOnce(
             pool,
             askGateway: core.askGateway,
             mcpServerFailures: () => core.mcpServerFailures.all(),
-            triggerDeps: { pool, runAuthorizer, runLauncher, workflow: core.workflows.dataProfile },
             launchPlanRun: core.launchPlanRun,
             agents: core.agents,
             approvePlan: core.approvePlan,

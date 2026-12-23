@@ -22,6 +22,7 @@ import { searchFiles } from "../file-search.js";
 import { initCortexState } from "../init.js";
 import { pathsOfRuns, queryAnalysisArtifacts, queryArtifactPage, queryStepTemplateArtifacts, queryUnsyncedStepArtifacts, readListedPage } from "../items.js";
 import { cortexMigrations } from "../migrations/index.js";
+import { migrateTo } from "./migration-replay.js";
 
 const PREVIOUS = "20261222150000_guard_the_leases_with_an_object";
 const MIGRATION = "20261223120000_keep_one_item_for_each_file";
@@ -248,7 +249,8 @@ describe("the migration that keeps one item for each file", () => {
     });
 
     it("renames the records and the generation, clears the ledger of the downloads, and drops the old tables", async () => {
-        await initCortexState(pool);
+        // A later migration drops the columns of the profile that this test reads.
+        await migrateTo(pool, MIGRATION);
 
         const names = await tables();
         expect(

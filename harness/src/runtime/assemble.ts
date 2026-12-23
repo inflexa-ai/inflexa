@@ -53,7 +53,7 @@ import { createSandboxLeases, type SandboxLeases } from "../sandbox/leases.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { dbosClientFor } from "../execution/dbos-workflow-purger.js";
 import { registerSandboxStep, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../workflows/sandbox-step.js";
-import { registerDataProfileWorkflow, stopDataProfile, type DataProfileDeps, type DataProfileWorkflowInput } from "../tasks/data-profile.js";
+import type { DataProfileDeps } from "../tasks/data-profile.js";
 import { moveAnalysisToProject, type AnalysisProjectMove, type AnalysisProjectMoveRefusal } from "../app/analysis-project.js";
 import {
     reconcileIndexRootProfiles,
@@ -117,7 +117,7 @@ export type CoreWorkflowDeps = {
         readonly agentDeps: Omit<SandboxStepDeps["agentDeps"], "downloads">;
     };
     readonly buildExecuteAnalysis: (sandboxStep: SandboxStepCallable) => Omit<ExecuteAnalysisDeps, "memory" | "runItems" | "catalogs" | "readAccess">;
-    readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "profileItems">;
+    readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "resolveProjectView">;
 };
 
 /** The sandboxes of the runtime. The assembly builds the one sandbox module over the client. */
@@ -134,7 +134,6 @@ export type CoreSandboxDeps = {
 export type RegisteredWorkflows = {
     readonly executeAnalysis: (input: ExecuteAnalysisInput) => Promise<ExecuteAnalysisResult>;
     readonly sandboxStep: SandboxStepCallable;
-    readonly dataProfile: (input: DataProfileWorkflowInput) => Promise<void>;
     readonly indexRootProfile: (input: IndexRootProfileWorkflowInput) => Promise<void>;
 };
 
@@ -383,7 +382,7 @@ export type CoreRuntime = {
      */
     readonly chatTurns: ChatTurns;
     /**
-     * The durable work of an analysis: `list` gives each active turn, run, and data profile with its waits, `stop`
+     * The durable work of an analysis: `list` gives each active turn, run, and background call with its waits, `stop`
      * ends one work in each state, and `resume` and `hold` reach the waits of one work. Only a client resumes paused work.
      */
     readonly work: WorkSurface;
@@ -629,15 +628,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             }).afterFailure,
     };
     const runAgentTurns = registerRunAgentTurns(runAgentDeps);
-    const dataProfile = registerDataProfileWorkflow({
-        ...wf.dataProfile,
-        leases,
-        services,
-        usageRecorder,
-        toolOutputStore,
-        pauseRetryDelaysMs,
-        profileItems: { pool: conversation.pool, kinds: inboxKinds, wake },
-    });
     const indexRootProfile = registerIndexRootProfileWorkflow({
         ...wf.dataProfile,
         leases,
@@ -811,18 +801,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             stopTurn: (turnId) => chatTurns.stop(turnId),
             stopCall: (callId) => chatTurns.stopCall(callId),
             runCanceler,
-            stopProfile: async (analysisId, workflowId) => {
-                await stopDataProfile(
-                    { pool: conversation.pool, logger: conversation.logger, notifyDataProfileSettled: wf.dataProfile.notifyDataProfileSettled },
-                    analysisId,
-                    workflowId,
-                );
-                // A canceled body runs no teardown, thus the lease of the profile ends here and not at its owner check.
-                await leases.releaseOwnedBy([workflowId]).catch((failure: unknown) => {
-                    const logger = conversation.logger ?? createNoopLogger();
-                    logger.error("the sandbox lease of a stopped profile did not end", { analysisId, ...logger.errorFields(failure) });
-                });
-            },
         }),
         reportSession: { ensureSessionState: reportSession.ensureSessionState.bind(reportSession) },
         reports: createReportReads({
@@ -836,7 +814,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         workflows: {
             executeAnalysis,
             sandboxStep,
-            dataProfile,
             indexRootProfile,
         },
         refreshIndexRootFacts: (params) =>

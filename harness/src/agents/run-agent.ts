@@ -13,8 +13,8 @@ import { z } from "zod";
 
 import type { ThreadWatches } from "../app/thread-stream.js";
 import type { RoleSetup } from "../catalog/equip.js";
-import { buildSessionOrientation } from "../app/data-profile-orientation.js";
-import type { SessionProfiles } from "../app/session-profiles.js";
+import { buildIndexRootProfilesOrientation } from "../app/data-profile-orientation.js";
+import type { ProfiledIndexRoot } from "../app/session-profiles.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import type { RunAgentProgressPayload } from "../inbox/run-agent-kinds.js";
 import { putItem, putItemWith } from "../inbox/items.js";
@@ -88,7 +88,7 @@ export type RunAgentRun = {
 };
 
 /** The first message of the run agent: the plan, the brief, the latitude, and the orientation of the data profile. */
-export function composeRunAgentSeed(run: RunAgentRun, profiles: SessionProfiles): string {
+export function composeRunAgentSeed(run: RunAgentRun, profiles: readonly ProfiledIndexRoot[]): string {
     const steps = run.steps.map((step) => {
         const deps = step.depends_on.length === 0 ? "" : ` (after ${step.depends_on.join(", ")})`;
         const criteria = step.acceptance_criteria.map((criterion) => `  - ${criterion}`);
@@ -114,7 +114,7 @@ export function composeRunAgentSeed(run: RunAgentRun, profiles: SessionProfiles)
         ...steps,
         "",
         "## The data",
-        buildSessionOrientation(profiles) ?? "The data profile is not ready.",
+        buildIndexRootProfilesOrientation(profiles) ?? "The data profile is not ready.",
     ].join("\n");
 }
 

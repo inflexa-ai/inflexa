@@ -14,7 +14,6 @@ import {
     enterChatTurn,
     installAgentSwitch,
     isAgentWorkIdle,
-    noteDataProfileState,
     onAgentStateChange,
     pendingAgentSelections,
     requestAgentModelChange,
@@ -187,14 +186,6 @@ describe("agent-work gauge", () => {
         h.emitRunStarted("run-1");
         expect(isAgentWorkIdle()).toBe(false);
         h.emitRunCompleted("run-1");
-        expect(isAgentWorkIdle()).toBe(true);
-    });
-
-    test("a data profile reported running holds the gauge busy until reported settled (indeterminate defers)", () => {
-        setup();
-        noteDataProfileState("an-1", true);
-        expect(isAgentWorkIdle()).toBe(false);
-        noteDataProfileState("an-1", false);
         expect(isAgentWorkIdle()).toBe(true);
     });
 });
@@ -422,19 +413,6 @@ describe("agent switch — busy schedules, then lands at settlement", () => {
         h.emitRunCompleted("run-1");
         expect(agentModel(h.swappable.sandbox)).toBe("claude-last");
         expect(pendingAgentSelections().size).toBe(0);
-    });
-
-    test("a switch behind a running data profile schedules, then lands when the profile is reported settled", () => {
-        const h = setup();
-        noteDataProfileState("an-1", true);
-
-        expect(requestAgentModelChange("sandbox", sel("claude-after-profile"))).toEqual({
-            status: "scheduled",
-        });
-        expect(agentModel(h.swappable.sandbox)).toBe("claude-sand");
-
-        noteDataProfileState("an-1", false);
-        expect(agentModel(h.swappable.sandbox)).toBe("claude-after-profile");
     });
 
     test("an effort-only change behind a chat turn is scheduled, then lands at the turn boundary", () => {

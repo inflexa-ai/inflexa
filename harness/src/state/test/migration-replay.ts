@@ -57,6 +57,29 @@ async function restoreTheLeaseColumns(db: Parameters<Migration["up"]>[0]): Promi
         $$`.execute(db);
 }
 
+/**
+ * Give `cortex_analysis_state` the columns that `20261223140000_keep_one_data_profile` dropped, with no value: an earlier
+ * migration reads them, and the next start drops them again.
+ */
+async function restoreTheProfileColumns(db: Parameters<Migration["up"]>[0]): Promise<void> {
+    await sql`DO $$
+        BEGIN
+            IF NOT EXISTS (SELECT FROM information_schema.columns
+                           WHERE table_schema = current_schema() AND table_name = 'cortex_analysis_state' AND column_name = 'data_profile_status') THEN
+                ALTER TABLE cortex_analysis_state
+                    ADD COLUMN data_profile_status TEXT DEFAULT 'pending',
+                    ADD COLUMN data_profile_error TEXT,
+                    ADD COLUMN data_profile_started_at TEXT,
+                    ADD COLUMN data_profile_completed_at TEXT,
+                    ADD COLUMN data_profile_result JSONB,
+                    ADD COLUMN data_profile_workflow_id TEXT,
+                    ADD COLUMN data_profile_user_id TEXT,
+                    ADD COLUMN seed_input_count INTEGER;
+            END IF;
+        END
+        $$`.execute(db);
+}
+
 async function withKysely(pool: Pool, run: (db: Kysely<unknown>) => Promise<void>): Promise<void> {
     const db = new Kysely<unknown>({
         dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
@@ -100,6 +123,7 @@ export async function restoreTheOldLedgers(pool: Pool): Promise<void> {
     await withKysely(pool, (db) =>
         db.transaction().execute(async (db) => {
             await restoreTheLeaseColumns(db);
+            await restoreTheProfileColumns(db);
             await sql`DELETE FROM cortex_migration WHERE name >= ${LEASE_OBJECT}`.execute(db);
             const { rows } = await sql<{ applied: boolean }>`SELECT to_regclass(format('%I.cortex_items', current_schema())) IS NOT NULL AS applied`.execute(
                 db,

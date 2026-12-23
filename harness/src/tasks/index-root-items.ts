@@ -8,7 +8,7 @@
 import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
-import type { StagedInputSummary } from "../execution/staged-input.js";
+import type { DataProfileInputSignature } from "../contracts/data-profile.js";
 import { listTree, type TreeListing } from "../input-scan/scan.js";
 import { dirnameOf } from "../input-scan/tokens.js";
 import { tryQuery, type DbError } from "../lib/db-result.js";
@@ -37,8 +37,11 @@ type IndexRootListing = {
     readonly places: readonly OutputPlace[];
 };
 
+/** The files that a profile of the index root covers, each member of a dataset included. */
+export type ListingSummary = { readonly count: number; readonly totalBytes: number; readonly signature: DataProfileInputSignature };
+
 /** What a profile of the index root covers, from the listing of the sync. */
-export type SyncedIndexRoot = { readonly described: TreeListing; readonly summary: StagedInputSummary };
+export type SyncedIndexRoot = { readonly described: TreeListing; readonly summary: ListingSummary };
 
 export type IndexRootSyncFailure =
     | { readonly kind: "store_failed"; readonly cause: DbError }
@@ -97,7 +100,7 @@ function splitListing(root: string, all: TreeListing, known: ReadonlySet<string>
     return { all, described, places: [...places.values()] };
 }
 
-function summaryOf({ files, datasets }: TreeListing): StagedInputSummary {
+function summaryOf({ files, datasets }: TreeListing): ListingSummary {
     const inputs = [...files, ...datasets.flatMap(({ members }) => members)];
     return { count: inputs.length, totalBytes: bytesOf(inputs), signature: { count: inputs.length, digest: digestOf(inputs) } };
 }

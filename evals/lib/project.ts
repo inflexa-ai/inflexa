@@ -4,7 +4,7 @@
  * output of another analysis is at `/{analysisId}/...`.
  */
 
-import type { ProfiledIndexRoot, SessionProfiles } from "@inflexa-ai/harness/app/session-profiles.js";
+import type { ProfiledIndexRoot } from "@inflexa-ai/harness/app/session-profiles.js";
 import type { DataProfileItem, DataProfileResult } from "@inflexa-ai/harness/contracts/data-profile.js";
 import type { FileKind } from "@inflexa-ai/harness/contracts/file-notes.js";
 import type { Scope } from "@inflexa-ai/harness/auth/types.js";
@@ -19,6 +19,8 @@ export const SOURCE_ID = "src-cohort";
 export const SOURCE_NAME = "Cohort data";
 
 export const analysisScope: Scope = { kind: "analysis", analysisId: ANALYSIS_ID, projectId: PROJECT_ID };
+/** The scope of a profile of the index root of the cases. */
+export const sourceScope: Scope = { kind: "index_root", indexRootId: SOURCE_ID };
 
 /** The view of the eval session. `hostPath` is the root of the index root on the host, which only a sandbox trial reads. */
 export function evalProjectView(
@@ -97,6 +99,6 @@ export function profiledSourceOf(study: StudyProfile): ProfiledIndexRoot {
 }
 
 /** The profiles that the session of a run reads when the one index root of the cases holds `study`. */
-export function sourceProfiles(study: StudyProfile): SessionProfiles {
-    return { kind: "index_roots", indexRoots: [profiledSourceOf(study)] };
+export function sourceProfiles(study: StudyProfile): ProfiledIndexRoot[] {
+    return [profiledSourceOf(study)];
 }

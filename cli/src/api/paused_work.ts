@@ -1,5 +1,5 @@
 import type { PausedWorkflow as HarnessPausedWorkflow, Work as HarnessWork } from "@inflexa-ai/harness/app/work.js";
-import type { WorkKind } from "@inflexa-ai/harness/contracts/index.js";
+import type { AnalysisWorkKind } from "@inflexa-ai/harness/contracts/index.js";
 
 import type { ListEnvelope } from "./common.ts";
 
@@ -12,7 +12,7 @@ import type { ListEnvelope } from "./common.ts";
 export type PausedWorkflow = HarnessPausedWorkflow;
 
 /**
- * One paused work of an analysis: a chat turn, a run, or a data profile, with each of its waiting workflows. A
+ * One paused work of an analysis: a chat turn, a run, or a background call, with each of its waiting workflows. A
  * sub-agent of a turn waits under the turn id, and a step of a run under the run id, thus a resume names the work.
  */
 export type PausedWork = HarnessWork & {
@@ -41,5 +41,5 @@ export type HeldWork = {
 /** The body of `POST {A}/work/:workId/stop`. */
 export type StoppedWork = {
     workId: string;
-    kind: WorkKind;
+    kind: AnalysisWorkKind;
 };

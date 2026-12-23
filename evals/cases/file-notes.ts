@@ -83,13 +83,13 @@ const MICE = range(12, (i) => ({
 }));
 
 const SMALL_STUDY: Files = {
-    "data/inputs/study/gene_counts.tsv": lines(
+    "/project/src-cohort/study/gene_counts.tsv": lines(
         ["gene_id", ...MICE.filter((mouse) => mouse.id !== "M09").map((mouse) => mouse.id)].join("\t"),
         ...range(400, (g) =>
             [`ENSMUSG${String(20_000 + g).padStart(11, "0")}`, ...range(11, (s) => scatter(g + 1, 1200) + scatter(g * 97 + s + 1, 90))].join("\t"),
         ),
     ),
-    "data/inputs/study/sample_sheet.csv": lines(
+    "/project/src-cohort/study/sample_sheet.csv": lines(
         "sample_id,organism,tissue,genotype,treatment,batch",
         ...MICE.map((mouse) => [mouse.id, "Mus musculus", "hippocampus", mouse.genotype, mouse.treatment, mouse.batch].join(",")),
     ),
@@ -109,13 +109,13 @@ const SUBJECTS = range(10, (i) => ({
 }));
 
 const SMALL_STUDY_HELD_OUT: Files = {
-    "data/inputs/plasma/protein_intensity.csv": lines(
+    "/project/src-cohort/plasma/protein_intensity.csv": lines(
         ["uniprot", "gene", ...SUBJECTS.filter((subject) => subject.id !== "P04").map((subject) => subject.id)].join(","),
         ...range(PLASMA_GENES.length, (p) =>
             [`P${String(10_000 + scatter(p + 7, 80_000)).slice(0, 5)}`, PLASMA_GENES[p % PLASMA_GENES.length] ?? "", ...range(9, (s) => (1e6 + scatter(p + 1, 9_000_000) + scatter(p * 97 + s + 1, 400_000)).toFixed(1))].join(","),
         ),
     ),
-    "data/inputs/plasma/subjects.tsv": lines(
+    "/project/src-cohort/plasma/subjects.tsv": lines(
         "subject\tspecies\tspecimen\tdiagnosis\tsex\tplate",
         ...SUBJECTS.map((subject) => [subject.id, "Homo sapiens", "plasma", subject.diagnosis, subject.sex, subject.plate].join("\t")),
     ),
@@ -127,7 +127,7 @@ const GLUCOSE_DRIVE: Files = {
     ...Object.fromEntries(
         range(1000, (s) =>
             range(3, (v) => [
-                `data/inputs/cgm/subject_${String(s + 1).padStart(4, "0")}_visit_${v + 1}.csv`,
+                `/project/src-cohort/cgm/subject_${String(s + 1).padStart(4, "0")}_visit_${v + 1}.csv`,
                 lines(
                     "timestamp,glucose_mg_dl,sensor_id",
                     ...range(6, (t) => `2025-0${v + 1}-10T08:${String(t * 5).padStart(2, "0")}:00,${90 + ((s * 13 + v * 7 + t * 3) % 80)},S${(s % 40) + 1}`),
@@ -135,7 +135,7 @@ const GLUCOSE_DRIVE: Files = {
             ]),
         ).flat(),
     ),
-    "data/inputs/cgm/participants.csv": lines(
+    "/project/src-cohort/cgm/participants.csv": lines(
         "subject,species,arm,age",
         ...range(1000, (s) => `${String(s + 1).padStart(4, "0")},Homo sapiens,${s % 2 === 0 ? "metformin" : "placebo"},${35 + (s % 40)}`),
     ),
@@ -145,12 +145,12 @@ const CALCIUM_DRIVE: Files = {
     ...Object.fromEntries(
         range(750, (c) =>
             ["0uM", "1uM", "10uM", "100uM"].map((dose, d) => [
-                `data/inputs/traces/cell_${String(c + 1).padStart(4, "0")}_atp_${dose}.csv`,
+                `/project/src-cohort/traces/cell_${String(c + 1).padStart(4, "0")}_atp_${dose}.csv`,
                 lines("time_s,f340,f380,ratio_f340_f380", ...range(6, (t) => `${t * 2},${400 + ((c * 11 + t) % 90)},${380 + ((c + t * 5) % 70)},${(1 + d * 0.2 + t * 0.01).toFixed(3)}`)),
             ]),
         ).flat(),
     ),
-    "data/inputs/traces/cells.csv": lines(
+    "/project/src-cohort/traces/cells.csv": lines(
         "cell,species,culture,genotype",
         ...range(750, (c) => `${String(c + 1).padStart(4, "0")},Rattus norvegicus,cortical astrocytes,${c % 2 === 0 ? "control" : "P2X7_knockdown"}`),
     ),
@@ -173,18 +173,18 @@ var = pd.DataFrame({"n_cells": (counts > 0).sum(0)}, index=[f"ENSG{100000 + i * 
 a = ad.AnnData(np.log1p(counts / np.maximum(counts.sum(1, keepdims=True), 1) * 1e4), obs=obs, var=var)
 a.layers["counts"] = counts
 a.obsm["X_umap"] = rng.normal(size=(n, 2)).astype("float32")
-os.makedirs("data/inputs/lung", exist_ok=True)
-a.write_h5ad("data/inputs/lung/atlas_v2.h5ad")
+os.makedirs("lung", exist_ok=True)
+a.write_h5ad("lung/atlas_v2.h5ad")
 `;
 
 const LUNG_FOLDER: Files = {
-    "data/inputs/lung/README.md": lines(
+    "/project/src-cohort/lung/README.md": lines(
         "# Lung atlas",
         "",
         "Human lung biopsies of six donors, three with idiopathic pulmonary fibrosis (IPF) and three without a lung disease.",
         "The object `atlas_v2.h5ad` holds the cells after quality control. `donors.csv` holds the clinical facts of the donors.",
     ),
-    "data/inputs/lung/donors.csv": lines("donor_id,age,sex,smoker,fvc_percent", ...range(6, (i) => `D${i + 1},${55 + i * 3},${i % 2 === 0 ? "F" : "M"},${i % 3 === 0 ? "yes" : "no"},${90 - i * 6}`)),
+    "/project/src-cohort/lung/donors.csv": lines("donor_id,age,sex,smoker,fvc_percent", ...range(6, (i) => `D${i + 1},${55 + i * 3},${i % 2 === 0 ? "F" : "M"},${i % 3 === 0 ? "yes" : "no"},${90 - i * 6}`)),
 };
 
 /** 360 spots of mouse brain sections. `X` holds the raw counts, and no layer is present. */
@@ -199,16 +199,16 @@ obs = pd.DataFrame({
 }, index=[f"spot{i}" for i in range(n)])
 a = ad.AnnData(rng.poisson(2.0, (n, g)).astype("float32"), obs=obs, var=pd.DataFrame(index=[f"ENSMUSG{20000 + i * 41:011d}" for i in range(g)]))
 a.obsm["spatial"] = rng.uniform(0, 5000, size=(n, 2))
-os.makedirs("data/inputs/brain", exist_ok=True)
-a.write_h5ad("data/inputs/brain/visium_merged.h5ad")
+os.makedirs("brain", exist_ok=True)
+a.write_h5ad("brain/visium_merged.h5ad")
 `;
 
 const BRAIN_FOLDER: Files = {
-    "data/inputs/brain/README.txt": lines(
+    "/project/src-cohort/brain/README.txt": lines(
         "Visium sections of the mouse brain, two sections of 5xFAD animals and two sections of wild-type littermates.",
         "visium_merged.h5ad: all spots under tissue. section_info.tsv: the slide and the RNA quality of each section.",
     ),
-    "data/inputs/brain/section_info.tsv": lines("section\tslide\trin", ...range(4, (i) => `sec${i + 1}\tV19-${100 + i}\t${(8.1 + i * 0.2).toFixed(1)}`)),
+    "/project/src-cohort/brain/section_info.tsv": lines("section\tslide\trin", ...range(4, (i) => `sec${i + 1}\tV19-${100 + i}\t${(8.1 + i * 0.2).toFixed(1)}`)),
 };
 
 const profileCases: readonly EvalCase[] = [

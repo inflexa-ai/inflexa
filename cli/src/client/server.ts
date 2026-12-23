@@ -523,7 +523,7 @@ export function requestServerShutdown(
 /** True when `activity` holds work that a stop interrupts. A ledger that cannot be read counts as work. */
 export function hasActiveWork(activity: ServerActivity): boolean {
     const durable = activity.durable;
-    const durableWork = durable.state === "unreadable" || (durable.state === "counted" && durable.runs + durable.profiles > 0);
+    const durableWork = durable.state === "unreadable" || (durable.state === "counted" && durable.runs > 0);
     return activity.turns > 0 || durableWork;
 }
 
@@ -534,8 +534,7 @@ export function describeActivity(activity: ServerActivity): string {
     const parts = [
         count(activity.turns, "chat turn", "chat turns"),
         durable.state === "counted" ? count(durable.runs, "run", "runs") : null,
-        durable.state === "counted" ? count(durable.profiles, "data profile", "data profiles") : null,
-        durable.state === "unreadable" ? "runs and data profiles unknown (the ledger read failed)" : null,
+        durable.state === "unreadable" ? "runs unknown (the ledger read failed)" : null,
     ].filter((part) => part !== null);
     const work = parts.length === 0 ? "none" : parts.join(", ");
     return activity.stopping === null ? work : `${work} (stopping: ${activity.stopping})`;

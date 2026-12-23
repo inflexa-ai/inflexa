@@ -1,5 +1,3 @@
-import type { DataProfileLifecycleStatus } from "@inflexa-ai/harness/contracts/index.js";
-
 import type { ListEnvelope } from "./common.ts";
 import type { ProjectView } from "./projects.ts";
 import type { AddedItemView } from "./sources.ts";
@@ -21,15 +19,6 @@ export type AnalysisView = {
 /** The order of `GET /api/v1/analyses`: `activity` is the time of the newest activity, `created` is the creation time. Both are newest first. */
 export type AnalysisSort = "activity" | "created";
 
-/** The data profile of an analysis of the list. */
-export type AnalysisProfileSummary = {
-    status: DataProfileLifecycleStatus;
-    /** The count of the dataset files of the stored profile. `null` when the profile has no result that can establish it. */
-    profiledFiles: number | null;
-    /** When the profile settled. `null` while it has not. */
-    completedAt: string | null;
-};
-
 /** The newest run of an analysis of the list. */
 export type AnalysisLatestRun = {
     runId: string;
@@ -45,7 +34,7 @@ export type AnalysisLatestRun = {
 };
 
 /**
- * An analysis of the list, with its folder, its recorded LLM usage, and its summary. `profile`, `latestRun`,
+ * An analysis of the list, with its folder, its recorded LLM usage, and its summary. `latestRun`
  * and `pendingAsks` come from the runtime, thus they are `null` until the server is `ready`, and `null` for a
  * read that failed. Each field is required, so the shape of an item does not depend on the phase.
  */
@@ -54,12 +43,10 @@ export type AnalysisSummary = AnalysisView & {
     anchorPath: string | null;
     /** Absent when the ledger read failed: a list with no figures is better than no list. */
     usage?: UsageTotals;
-    /** The time of the newest activity: a row change, a turn, an applied ask answer, a run start or end, or a profile settle. */
+    /** The time of the newest activity: a row change, a turn, an applied ask answer, or a run start or end. */
     lastActivityAt: string;
     /** `true` when the cached anchor path exists on disk at the request. */
     folderPresent: boolean;
-    /** `null` when the analysis has no profile, or the profile could not be read. */
-    profile: AnalysisProfileSummary | null;
     /** `null` when the analysis has no run, or the runs could not be read. */
     latestRun: AnalysisLatestRun | null;
     /** The count of the pending asks of the analysis. `null` while the runtime is not ready, or when the read failed. */

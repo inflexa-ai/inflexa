@@ -1,6 +1,3 @@
-import type { DataProfileSettlement, NoticeFailure } from "@inflexa-ai/harness";
-import { okAsync, type ResultAsync } from "neverthrow";
-
 import { recordAnalysisActivity } from "../../db/primary_mutation.ts";
 import { Bus } from "../../lib/bus.ts";
 import { getLogger } from "../../lib/log.ts";
@@ -48,13 +45,4 @@ export function watchAnalysisActivity(): () => void {
     };
     Bus.on("inflexa", handler);
     return () => Bus.off("inflexa", handler);
-}
-
-/**
- * The realization of the settle notice of the harness data profile: the time of the profile end is an
- * activity of its analysis. The notice runs in the workflow body, and it fails nothing there.
- */
-export function notifyProfileSettledActivity(settlement: DataProfileSettlement): ResultAsync<void, NoticeFailure> {
-    noteAnalysisActivity(settlement.analysisId, Date.parse(settlement.completedAt));
-    return okAsync(undefined);
 }

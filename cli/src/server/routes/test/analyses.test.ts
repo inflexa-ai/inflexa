@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { Hono } from "hono";
 import { errAsync, ok, okAsync, ResultAsync } from "neverthrow";
-import type { AnalysisPurgeOutcome, DataProfileSummary, DbError as PgError, LatestRunSummary } from "@inflexa-ai/harness";
+import type { AnalysisPurgeOutcome, DbError as PgError, LatestRunSummary } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { z } from "zod";
 
@@ -89,7 +89,6 @@ const LIST_DEFAULT: AnalysisListOpts<PoolRuntime> = {
         },
     },
     latestRuns: () => errAsync(unusedRead),
-    profiles: () => errAsync(unusedRead),
     liveWork: () => errAsync(unusedRead),
     pendingAsks: () => Promise.reject(new Error("the test did not expect this read")),
 };
@@ -291,7 +290,6 @@ function listOptsOf(over: Partial<AnalysisListOpts<PoolRuntime>> = {}): Analysis
     return {
         ...DEFAULT_ANALYSIS_LIST_OPTS,
         latestRuns: () => okAsync([]),
-        profiles: () => okAsync([]),
         liveWork: () => okAsync(new Map()),
         pendingAsks: () => Promise.resolve([]),
         hasRunningTurn: () => false,
@@ -362,7 +360,7 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
             runtimeReads += 1;
             return okAsync([]);
         };
-        const listOpts = listOptsOf({ latestRuns: count, profiles: count, hasRunningTurn: () => true });
+        const listOpts = listOptsOf({ latestRuns: count, hasRunningTurn: () => true });
 
         const { status, list } = await listOf(idleBoot(), listOpts);
 
@@ -371,7 +369,6 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
             id: a.id,
             lastActivityAt: new Date(1).toISOString(),
             folderPresent: true,
-            profile: null,
             latestRun: null,
             pendingAsks: null,
             busy: ["chat_turn"],
@@ -379,22 +376,12 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
         expect(runtimeReads).toBe(0);
     });
 
-    test("a ready server gives the profile, the newest run, the asks, and the busy reasons of each analysis", async () => {
+    test("a ready server gives the newest run, the asks, and the busy reasons of each analysis", async () => {
         const live = await seedAnalysis(tmp(), "Live", { createdAt: 2 });
         const idle = await seedAnalysis(tmp(), "Idle", { createdAt: 1 });
         const listOpts = listOptsOf({
             latestRuns: () => okAsync([runOf(live.id)]),
-            profiles: () =>
-                okAsync<DataProfileSummary[]>([
-                    {
-                        analysisId: live.id,
-                        status: "completed",
-                        startedAt: "2026-10-04T09:00:00.000Z",
-                        completedAt: "2026-10-04T10:00:00.000Z",
-                        profiledFiles: 12,
-                    },
-                ]),
-            liveWork: () => okAsync(new Map([[live.id, { runs: 1, profiles: 0, turns: 0 }]])),
+            liveWork: () => okAsync(new Map([[live.id, { runs: 1, turns: 0 }]])),
             pendingAsks: () => Promise.resolve([{ analysisId: live.id }, { analysisId: live.id }, { analysisId: "someone-else" }]),
         });
 
@@ -403,7 +390,6 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
         const [first, second] = list.analyses;
         expect(first).toMatchObject({
             id: live.id,
-            profile: { status: "completed", profiledFiles: 12, completedAt: "2026-10-04T10:00:00.000Z" },
             latestRun: {
                 runId: `run-${live.id}`,
                 status: "running",
@@ -416,21 +402,7 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
             pendingAsks: 2,
             busy: ["run"],
         });
-        expect(second).toMatchObject({ id: idle.id, profile: null, latestRun: null, pendingAsks: 0, busy: [] });
-    });
-
-    test("a running profile row holds no folder: the list shows the profile, and no busy reason", async () => {
-        const a = await seedAnalysis(tmp(), "Alpha");
-        const listOpts = listOptsOf({
-            profiles: () =>
-                okAsync<DataProfileSummary[]>([
-                    { analysisId: a.id, status: "running", startedAt: "2026-10-04T09:00:00.000Z", completedAt: null, profiledFiles: null },
-                ]),
-        });
-
-        const { list } = await listOf(readyBoot, listOpts);
-
-        expect(list.analyses[0]).toMatchObject({ profile: { status: "running", profiledFiles: null, completedAt: null }, busy: [] });
+        expect(second).toMatchObject({ id: idle.id, latestRun: null, pendingAsks: 0, busy: [] });
     });
 
     test("a failed newest-run read leaves `latestRun` null and fails nothing", async () => {
@@ -440,15 +412,6 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
 
         expect(status).toBe(200);
         expect(list.analyses[0]).toMatchObject({ latestRun: null, busy: [] });
-    });
-
-    test("a failed profile read leaves `profile` null, and adds no busy reason", async () => {
-        await seedAnalysis(tmp(), "Alpha");
-
-        const { status, list } = await listOf(readyBoot, listOptsOf({ profiles: () => errAsync(new Error("boom")) }));
-
-        expect(status).toBe(200);
-        expect(list.analyses[0]).toMatchObject({ profile: null, busy: [] });
     });
 
     test("a failed live-work read adds `run_state_unreadable`", async () => {
@@ -499,14 +462,10 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
             activity.set(a.id, at);
         }
         const newestByActivity = [...activity].sort((x, y) => y[1] - x[1]).map(([id]) => id);
-        const reads = { runs: 0, profiles: 0, live: 0, asks: 0, paths: 0 };
+        const reads = { runs: 0, live: 0, asks: 0, paths: 0 };
         const listOpts = listOptsOf({
             latestRuns: () => {
                 reads.runs += 1;
-                return okAsync([]);
-            },
-            profiles: () => {
-                reads.profiles += 1;
                 return okAsync([]);
             },
             liveWork: () => {
@@ -530,8 +489,8 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
         expect(one.list.analyses).toHaveLength(1);
         expect(one.list.analyses.map((a) => a.id)).toEqual(newestByActivity.slice(0, 1));
         expect(twenty.list.analyses.map((a) => a.id)).toEqual(newestByActivity.slice(0, 20));
-        expect(afterOne).toEqual({ runs: 1, profiles: 1, live: 1, asks: 1, paths: 1 });
-        expect({ runs: reads.runs - 1, profiles: reads.profiles - 1, live: reads.live - 1, asks: reads.asks - 1, paths: reads.paths - 1 }).toEqual(afterOne);
+        expect(afterOne).toEqual({ runs: 1, live: 1, asks: 1, paths: 1 });
+        expect({ runs: reads.runs - 1, live: reads.live - 1, asks: reads.asks - 1, paths: reads.paths - 1 }).toEqual(afterOne);
     });
 });
 

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { Hono, type Context } from "hono";
-import { err, ok, okAsync, ResultAsync, type Result } from "neverthrow";
+import { err, ok, ResultAsync, type Result } from "neverthrow";
 import PQueue from "p-queue";
 import { z } from "zod";
 import {
@@ -11,7 +11,6 @@ import {
     countRunsByAnalysis,
     createRunEventStream,
     FARM_LOCK_FILE,
-    loadDataProfileStatus,
     loadPlan,
     loadPlanRecord,
     makeLocalAuth,
@@ -30,7 +29,6 @@ import {
     type ApprovePlanInput,
     type ApprovePlanRefusal,
     type CortexRunRow,
-    type DataProfileStatus,
     type DbError,
     type LaunchPlanRunRefusal,
     type PlanApproval,
@@ -60,7 +58,6 @@ import type {
     ApprovePlanBody,
     CancelRunResult,
     ChatContext,
-    DataProfileView,
     FarmHealOutcome,
     FarmHealResult,
     PlanApprovalConflict,
@@ -90,15 +87,7 @@ import type {
 import type { UsageTotals } from "../../api/usage.ts";
 // The SQLite error of the cli, aliased: `DbError` above is the Postgres error of the harness ledger.
 import type { DbError as LocalDbError } from "../../db/errors.ts";
-import {
-    findAnalysesByRef,
-    getAnalysis,
-    getAnalysisDataProfileUsageTotals,
-    getRunUsageTotals,
-    listAnalysisUsageByRun,
-    listRunUsageByStep,
-    getProjectSource,
-} from "../../db/primary_query.ts";
+import { findAnalysesByRef, getAnalysis, getRunUsageTotals, listAnalysisUsageByRun, listRunUsageByStep, getProjectSource } from "../../db/primary_query.ts";
 import { recordRunSeen } from "../../db/primary_mutation.ts";
 import { env } from "../../lib/env.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
@@ -106,7 +95,6 @@ import { getLogger } from "../../lib/log.ts";
 import { holdProjectFolder } from "../../modules/project/folders.ts";
 import { sourceWork } from "../source_queue.ts";
 import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
-import { noteDataProfileState } from "../../modules/harness/agent_switch.ts";
 import { readSessionOf } from "../../modules/harness/artifact_open.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import { buildChatSession } from "../../modules/harness/turn.ts";
@@ -179,7 +167,6 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly listPlanRunIds: (pool: Querier, analysisId: string, planId: string, limit: number) => ResultAsync<string[], DbError>;
     /** One page of the plans of an analysis, newest first, and the count of all its plans. */
     readonly listPlans: (pool: Querier, analysisId: string, query: { limit: number; offset: number }) => ResultAsync<PlanPage, DbError>;
-    readonly loadProfile: (pool: Querier, analysisId: string) => ResultAsync<DataProfileStatus | null, DbError>;
     /** Deliver each part of the run, and of its children, until the run is terminal or the signal aborts. */
     readonly subscribeRun: (pool: R["pool"], options: RunEventSubscribeOptions) => Promise<void>;
     /** Cancel the run and its children, and converge the ledgers. Rejects with {@link UnknownRunError} for an unknown run. */
@@ -211,10 +198,7 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
  * The pool reads that the helpers of the routes call. They do not depend on the runtime handle, thus a helper takes
  * this part and each {@link RunRoutesOpts} satisfies it.
  */
-type RunReads = Pick<
-    RunRoutesOpts<PoolRuntime>,
-    "listRuns" | "listThreadRuns" | "listActiveRuns" | "getRun" | "countArtifacts" | "countSteps" | "loadPlan" | "loadProfile"
->;
+type RunReads = Pick<RunRoutesOpts<PoolRuntime>, "listRuns" | "listThreadRuns" | "listActiveRuns" | "getRun" | "countArtifacts" | "countSteps" | "loadPlan">;
 
 /**
  * The production {@link RunRoutesOpts}. The approval and the cancel name the one member of the runtime that
@@ -238,7 +222,6 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     loadPlanRecord: (pool, planId, analysisId) => loadPlanRecord(pool, planId, { analysisId }),
     listPlanRunIds: (pool, analysisId, planId, limit) => queryRunIdsByPlan(pool, { analysisId, planId, limit }),
     listPlans: queryPlanPage,
-    loadProfile: loadDataProfileStatus,
     subscribeRun: (pool, options) => createRunEventStream({ pool }).subscribe(options),
     cancelRun: (runtime: Pick<HarnessRuntime, "runCanceler">, runId, session) => runtime.runCanceler.cancel(runId, session),
     decisionsOf: (runtime: Pick<HarnessRuntime, "runs">, runId) => runtime.runs.decisionsOf(runId),
@@ -509,9 +492,9 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         const analysisId = analysisParam(c);
         const runId = c.req.param("runId");
         const pool = c.get("runtime").pool;
-        const owned = await streamBelongsTo(pool, analysisId, runId, opts);
-        if (owned.isErr()) return internalError(c, owned.error, "read the run");
-        if (!owned.value) return runNotFound(c, runId);
+        const row = await opts.getRun(pool, runId);
+        if (row.isErr()) return internalError(c, row.error, "read the run");
+        if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
         return sseResponse((writer) =>
             opts.subscribeRun(pool, {
                 runId,
@@ -584,7 +567,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         );
     });
 
-    routes.get("/chat-context", runtimeGate, async (c) => {
+    routes.get("/chat-context", runtimeGate, (c) => {
         const analysisId = analysisParam(c);
         const analysis = loadAnalysis(analysisId);
         if (analysis.isErr()) return internalError(c, analysis.error, "read the analysis");
@@ -593,18 +576,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         // pass. The chat waits for neither.
         opts.moveLegacySiblings(analysis.value.projectId);
         void opts.passSources(analysis.value.projectId);
-        const view = await loadProfileView(c.get("runtime").pool, analysisId, opts);
-        if (view.isErr()) return internalError(c, view.error, "read the data profile");
-        const body: ChatContext = { analysisId, agentId: CONVERSATION_AGENT_ID, dataProfile: view.value };
-        return c.json(body);
-    });
-
-    routes.get("/data-profile", runtimeGate, async (c) => {
-        const view = await loadProfileView(c.get("runtime").pool, analysisParam(c), opts);
-        return view.match(
-            (body) => c.json(body),
-            (e) => internalError(c, e, "read the data profile"),
-        );
+        return c.json<ChatContext>({ analysisId, agentId: CONVERSATION_AGENT_ID });
     });
 
     routes.get("/sandbox-readiness", async (c) => {
@@ -766,31 +738,6 @@ function loadAnalysis(analysisId: string): Result<Analysis | null, LocalDbError>
 }
 
 /**
- * The body of `GET {A}/data-profile`. The read also feeds the agent-switch gauge: a profile that is pending or
- * running holds the sandbox agent busy, and any other state releases it.
- */
-function loadProfileView(pool: Querier, analysisId: string, opts: RunReads): ResultAsync<DataProfileView, DbError> {
-    return opts.loadProfile(pool, analysisId).map((row): DataProfileView => {
-        if (row === null) {
-            noteDataProfileState(analysisId, false);
-            return { status: null };
-        }
-        noteDataProfileState(analysisId, row.status === "pending" || row.status === "running");
-        const usage = getAnalysisDataProfileUsageTotals(analysisId).unwrapOr(null);
-        return {
-            status: row.status,
-            error: row.error,
-            startedAt: row.startedAt,
-            completedAt: row.completedAt,
-            result: row.result,
-            workflowId: row.workflowId,
-            seedInputCount: row.seedInputCount,
-            usage: usage ?? undefined,
-        };
-    });
-}
-
-/**
  * One page of the runs that the text `q` selects. `q` narrows each branch, and the harness does the filter before
  * the page. `active` comes first and ignores `threadId`: it gives each run that is not terminal, paged in
  * memory, because the set is bounded by the live concurrency. `threadId` reads one row past the page to tell if
@@ -814,14 +761,6 @@ function listRunPage(
             .map((rows) => ({ rows: rows.slice(0, page.perPage), total: offset + rows.length }));
     }
     return opts.listRuns(pool, analysisId, { ...text, limit: page.perPage, offset });
-}
-
-/** True when `runId` is a run of the analysis, or the workflow of its data profile. */
-function streamBelongsTo(pool: Querier, analysisId: string, runId: string, opts: RunReads): ResultAsync<boolean, DbError> {
-    return opts.getRun(pool, runId).andThen((row) => {
-        if (row !== null) return okAsync(row.analysisId === analysisId);
-        return opts.loadProfile(pool, analysisId).map((profile) => profile !== null && profile.workflowId === runId);
-    });
 }
 
 /**

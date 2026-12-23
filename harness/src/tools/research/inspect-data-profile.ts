@@ -10,8 +10,8 @@
  * A stored path is relative to the root of its owner, and a step agent resolves a relative path against its own working
  * directory. Thus each path takes its absolute form here, the same as in the orientation of a step.
  *
- * When an index root of the view of the session holds a profile, the tool serves the rows of the index roots of the view
- * (`app/session-profiles.ts`), each one apart. An index root outside the view gives nothing, also when the caller names it.
+ * The tool serves the rows of the index roots of the view of the session (`app/session-profiles.ts`), each one apart. An
+ * index root outside the view gives nothing, also when the caller names it.
  */
 
 import { ok, type Result } from "neverthrow";
@@ -28,7 +28,6 @@ import type {
     DataProfileResult,
 } from "../../contracts/data-profile.js";
 import { unwrapOrThrow } from "../../lib/result.js";
-import { toAnalysisRootPath } from "../../workspace/paths.js";
 import { PROJECT_ROOT, toIndexRootFilePath, type ReadAccess } from "../../workspace/read-access.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 
@@ -39,7 +38,7 @@ const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 
 /**
- * Whether the served profile can be trusted to describe the analysis's CURRENT inputs.
+ * Whether the served profile can be trusted to describe the CURRENT files of its index root.
  * `"stale"` still carries the full profile — a stale profile is far better than none —
  * but says plainly why it may be wrong.
  */
@@ -47,7 +46,7 @@ type Freshness = "ready" | "stale";
 
 type ProfileEnvelope = {
     readonly state: Freshness;
-    /** Why the profile may not describe the current inputs. Present only when `state` is `"stale"`. */
+    /** Why the profile may not describe the current files. Present only when `state` is `"stale"`. */
     readonly staleReason?: string;
     readonly profiledAt: string;
 };
@@ -71,17 +70,7 @@ type ItemsOutput = ProfileEnvelope & {
     readonly items: readonly DataProfileItem[];
 };
 
-/**
- * No profile to serve — the honest lifecycle states, in the ok channel.
- *
- * Deliberately carries no staleness verdict. None of this variant's three
- * producers retains a comparand: an analysis that was never profiled and one
- * with no input files never had one, and `clearDataProfile` nulls
- * `seed_input_count` along with every other profile column, so a cleared row
- * keeps no record of what it once covered. Such a field could only ever be
- * constant here, and a constant field carries no information while implying
- * that it does. `FailedOutput` omits one for the same reason — see its note.
- */
+/** No profile to serve — an honest state, in the ok channel. */
 type AbsentOutput = {
     readonly state: "absent";
     readonly message: string;
@@ -94,19 +83,8 @@ type PendingOutput = {
 };
 
 /**
- * A recorded failure with no profile to fall back on.
- *
- * Carries no staleness verdict, deliberately. Whether the failed attempt covered
- * the files the analysis holds NOW is not derivable here: this tool reads one
- * `cortex_analysis_state` row, the current input set is the embedder's knowledge,
- * and `seed_input_count` is the most recently seeded set rather than a
- * per-attempt snapshot (`upsertAnalysis` overwrites it). A field reporting that
- * verdict could only ever hold one value, which carries no information while
- * implying that it does — and the tool description, being the whole of what an
- * agent knows about this tool, must not advertise a distinction it cannot make.
- *
- * `failedAt` is reported instead: a fact the row actually holds, and one an agent
- * that knows when the input set last changed can act on.
+ * A recorded failure with no profile to fall back on. The row cannot say if the failed attempt covered the files that the
+ * index root holds now, thus the output gives the time of the failure and no verdict.
  */
 type FailedOutput = {
     readonly state: "failed";
@@ -119,7 +97,7 @@ type FailedOutput = {
 /** The index root of an index root profile, as the view of the session names it. */
 type IndexRootTag = { readonly indexRootId: string; readonly name: string };
 
-/** The answer for one profile. `indexRoot` is present for the profile of an index root. */
+/** The answer for one profile. `indexRoot` is absent when no profile is served. */
 type ProfileOutput = (OverviewOutput | ItemsOutput | AbsentOutput | PendingOutput | FailedOutput) & { readonly indexRoot?: IndexRootTag };
 
 /** A profiled index root past the bound of one overview: its file count, and how to read its profile. */
@@ -175,42 +153,21 @@ function rootOverview(overview: DataProfileOverview, rootPath: (path: string) =>
     return { ...overview, varies };
 }
 
-/**
- * Whether the served profile may not describe the current inputs, and every reason why.
- *
- * Every reason is one the ledger row states outright: the row has moved off `completed`
- * while an older result is still on it, because `tryRerun`/`tryRetry` preserve
- * `data_profile_result` precisely so a prior profile stays servable while the next
- * attempt runs or after it fails.
- *
- * A changed input set is deliberately NOT among them. Re-profiling is invoked by the
- * embedder that owns the input mutation — it knows the set changed at the moment it
- * changed — so a row still reading `completed` is a row nothing has superseded. Deriving
- * a verdict here would mean re-deciding, from one table row, a question already answered
- * by the party that watched it happen.
- */
+/** Whether the served profile may not describe the current files, with each reason that the ledger row states. */
 function freshnessOf(row: LedgerRow): Omit<ProfileEnvelope, "profiledAt"> {
     const reasons = profileStaleReasons(row);
     return reasons.length > 0 ? { state: "stale", staleReason: reasons.join("; ") } : { state: "ready" };
 }
 
 /**
- * The qualification the `failed` message must carry. A bare `failed: <error>`
- * reads as a verdict on whatever files the agent is currently holding, and
- * `message` is what an agent quotes back to the user — so the limit of what this
- * row can establish belongs in the prose channel, not only in the field set.
+ * The qualification the `failed` message must carry. A bare `failed: <error>` reads as a verdict on the files that the agent
+ * holds now, and `message` is what an agent quotes to the user.
  */
 const FAILURE_SCOPE_NOTE =
-    "This records an earlier attempt; this row cannot establish whether it covered the input files the analysis " +
-    "holds now, so do not read it as a verdict on the current data. Compare failedAt against when the input set " +
-    "last changed, and re-profile if they have moved apart.";
-
-/** {@link FAILURE_SCOPE_NOTE} for the profile of an index root. A change of its files starts its next profile. */
-const INDEX_ROOT_FAILURE_SCOPE_NOTE =
     "This records an earlier attempt; this row cannot establish whether it covered the files the index root holds now, " +
     "so do not read it as a verdict on the current data. The next change of the files of the index root profiles it again.";
 
-/** A ledger row of a profile: of the analysis, or of a source. */
+/** The part of a ledger row that the tool serves. */
 type LedgerRow = {
     readonly status: DataProfileLifecycleStatus;
     readonly error: string | null;
@@ -218,40 +175,8 @@ type LedgerRow = {
     readonly result: DataProfileResult | null;
 };
 
-/** What differs between the profile of the analysis and the profile of a source: the root of its paths, and the words of its states. */
-type Subject = {
-    readonly rootPath: (path: string) => string;
-    readonly absent: string;
-    readonly empty: string;
-    readonly pending: string;
-    readonly failed: (error: string | null) => string;
-};
-
-function analysisSubject(analysisId: string): Subject {
-    return {
-        rootPath: (path) => toAnalysisRootPath(analysisId, path),
-        absent: "No data profile exists for this analysis. It has not been profiled, or its input files were removed.",
-        // A completed profile with no result is the empty-manifest path: there were no
-        // input files to profile. "Absent" is the honest reading.
-        empty: "Data profiling completed with no result — this analysis has no input files.",
-        pending: "Data profiling is still running; no profile is available yet. Proceed without it or ask the user to wait.",
-        failed: (error) => `Data profiling failed and no earlier profile exists: ${error ?? "no reason recorded"}. ${FAILURE_SCOPE_NOTE}`,
-    };
-}
-
-/** The answer of the profiler of an index root before the first row of its index root exists. */
-const INDEX_ROOT_NOT_PROFILED = "No data profile of this index root exists yet.";
-
-function indexRootSubject(indexRootId: string): Subject {
-    return {
-        rootPath: (path) => toIndexRootFilePath(indexRootId, path),
-        absent: INDEX_ROOT_NOT_PROFILED,
-        empty: "The profile of this index root completed with no result — the index root has no files.",
-        pending: "The profile of this index root is still running; no profile of it is available yet. Proceed without it or ask the user to wait.",
-        failed: (error) =>
-            `The profile of this index root failed and no earlier profile of it exists: ${error ?? "no reason recorded"}. ${INDEX_ROOT_FAILURE_SCOPE_NOTE}`,
-    };
-}
+/** The answer when no index root of the view has a profile row. */
+const NO_PROFILE = "No index root of this session has a data profile yet.";
 
 /** The answer for an indexRootId that names no index root with a profile row in the view. It does not say which, thus it tells nothing of another project. */
 const NO_INDEX_ROOT_PROFILE =
@@ -283,41 +208,43 @@ const InspectDataProfileInputSchema = z.object({
 });
 
 /** The answer for a row with no result to serve. A failure that left a prior result is served as `stale`, never here. */
-function withoutResult(row: LedgerRow, subject: Subject): AbsentOutput | PendingOutput | FailedOutput {
-    if (row.status === "failed") return { state: "failed", error: row.error, failedAt: row.completedAt, message: subject.failed(row.error) };
-    if (row.status === "completed") return { state: "absent", message: subject.empty };
-    return { state: "pending", status: row.status, message: subject.pending };
+function withoutResult(row: LedgerRow): AbsentOutput | PendingOutput | FailedOutput {
+    switch (row.status) {
+        case "failed":
+            return {
+                state: "failed",
+                error: row.error,
+                failedAt: row.completedAt,
+                message: `The profile of this index root failed and no earlier profile of it exists: ${row.error ?? "no reason recorded"}. ${FAILURE_SCOPE_NOTE}`,
+            };
+        case "completed":
+            return { state: "absent", message: "The profile of this index root completed with no result — the index root has no files." };
+        case "pending":
+        case "running":
+            return {
+                state: "pending",
+                status: row.status,
+                message: "The profile of this index root is still running; no profile of it is available yet. Proceed without it or ask the user to wait.",
+            };
+        default: {
+            const exhaustive: never = row.status;
+            throw new Error(`unknown profile status: ${String(exhaustive)}`);
+        }
+    }
 }
 
-function overviewFields(result: DataProfileResult, envelope: ProfileEnvelope, subject: Subject): Omit<OverviewOutput, "scope"> {
+function rootPathOf(indexRootId: string): (path: string) => string {
+    return (path) => toIndexRootFilePath(indexRootId, path);
+}
+
+function overviewFields(indexRoot: ProfiledIndexRoot, result: DataProfileResult): Omit<OverviewOutput, "scope"> {
     return {
-        ...envelope,
-        overview: result.overview === null ? null : rootOverview(result.overview, subject.rootPath),
+        ...freshnessOf(indexRoot),
+        profiledAt: result.profiledAt,
+        overview: result.overview === null ? null : rootOverview(result.overview, rootPathOf(indexRoot.indexRootId)),
         itemCount: result.items.length,
         partition: result.partition,
     };
-}
-
-/** Serve one ledger row in the asked scope. */
-function serveProfile(row: LedgerRow | null, input: InspectInput, subject: Subject): ProfileOutput {
-    // `loadDataProfileStatus` collapses "no analysis row" and "profile cleared"
-    // into the same null, on purpose — both mean "no profile" to a consumer.
-    if (!row) return { state: "absent", message: subject.absent };
-
-    const result = row.result;
-    if (!result) return withoutResult(row, subject);
-
-    const envelope: ProfileEnvelope = { ...freshnessOf(row), profiledAt: result.profiledAt };
-    const scope = input.scope ?? "overview";
-
-    if (scope === "overview") return { ...overviewFields(result, envelope, subject), scope: "overview" };
-
-    const pageSize = input.pageSize ?? DEFAULT_PAGE_SIZE;
-    const page = input.page ?? 1;
-    const total = result.items.length;
-    const start = (page - 1) * pageSize;
-    const items = result.items.slice(start, start + pageSize).map((item) => rootItem(item, subject.rootPath));
-    return { ...envelope, scope: "items", page, pageSize, total, hasMore: start + items.length < total, items };
 }
 
 function tagOf(indexRoot: ProfiledIndexRoot): IndexRootTag {
@@ -326,15 +253,34 @@ function tagOf(indexRoot: ProfiledIndexRoot): IndexRootTag {
 
 /** Serve the profile of one index root, whose result the read gave when it holds one. */
 function serveIndexRoot(indexRoot: ProfiledIndexRoot, input: InspectInput): ProfileOutput {
-    if (indexRoot.hasResult && indexRoot.result === null) {
-        throw new Error(`the read gave no result of the index root ${indexRoot.indexRootId}, which it serves`);
+    const { result } = indexRoot;
+    if (result === null) {
+        if (indexRoot.hasResult) throw new Error(`the read gave no result of the index root ${indexRoot.indexRootId}, which it serves`);
+        return { ...withoutResult(indexRoot), indexRoot: tagOf(indexRoot) };
     }
-    return { ...serveProfile(indexRoot, input, indexRootSubject(indexRoot.indexRootId)), indexRoot: tagOf(indexRoot) };
+    if ((input.scope ?? "overview") === "overview") return { ...overviewFields(indexRoot, result), scope: "overview", indexRoot: tagOf(indexRoot) };
+
+    const pageSize = input.pageSize ?? DEFAULT_PAGE_SIZE;
+    const page = input.page ?? 1;
+    const total = result.items.length;
+    const start = (page - 1) * pageSize;
+    const items = result.items.slice(start, start + pageSize).map((item) => rootItem(item, rootPathOf(indexRoot.indexRootId)));
+    return {
+        ...freshnessOf(indexRoot),
+        profiledAt: result.profiledAt,
+        scope: "items",
+        page,
+        pageSize,
+        total,
+        hasMore: start + items.length < total,
+        items,
+        indexRoot: tagOf(indexRoot),
+    };
 }
 
 /** One index root of a list: its state and its file count, with no profile. */
 function listedEntry(indexRoot: ProfiledIndexRoot): IndexRootEntry {
-    if (!indexRoot.hasResult) return { indexRoot: tagOf(indexRoot), ...withoutResult(indexRoot, indexRootSubject(indexRoot.indexRootId)) };
+    if (!indexRoot.hasResult) return { indexRoot: tagOf(indexRoot), ...withoutResult(indexRoot) };
     return {
         indexRoot: tagOf(indexRoot),
         ...freshnessOf(indexRoot),
@@ -345,10 +291,7 @@ function listedEntry(indexRoot: ProfiledIndexRoot): IndexRootEntry {
 
 function overviewEntry(indexRoot: ProfiledIndexRoot): IndexRootEntry {
     if (indexRoot.result === null) return listedEntry(indexRoot);
-    return {
-        indexRoot: tagOf(indexRoot),
-        ...overviewFields(indexRoot.result, { ...freshnessOf(indexRoot), profiledAt: indexRoot.result.profiledAt }, indexRootSubject(indexRoot.indexRootId)),
-    };
+    return { indexRoot: tagOf(indexRoot), ...overviewFields(indexRoot, indexRoot.result) };
 }
 
 /** Serve the rows of the index roots of the view: one entry for each index root on the overview, and one index root for the items. */
@@ -357,7 +300,7 @@ function serveIndexRoots(indexRoots: readonly ProfiledIndexRoot[], input: Inspec
         const [indexRoot] = indexRoots;
         return indexRoot === undefined ? { state: "absent", message: NO_INDEX_ROOT_PROFILE } : serveIndexRoot(indexRoot, input);
     }
-    if (indexRoots.length === 0) return { state: "absent", message: INDEX_ROOT_NOT_PROFILED };
+    if (indexRoots.length === 0) return { state: "absent", message: NO_PROFILE };
     const scope = input.scope ?? "overview";
     const shown = indexRoots.slice(0, MAX_LISTED_INDEX_ROOTS);
     const more = indexRoots.length - shown.length;
@@ -398,14 +341,13 @@ export function createInspectDataProfileTool(pool: Querier, readAccess: Pick<Rea
         describeCall: ({ scope, page }) => (scope === "items" ? `items (page ${page ?? 1})` : "overview"),
         execute: async (input, ctx): Promise<Result<InspectDataProfileOutput, ToolError>> => {
             const fullResults = (input.scope ?? "overview") === "overview" && input.indexRootId === undefined ? MAX_OVERVIEW_INDEX_ROOTS : 1;
-            const profiles = unwrapOrThrow(
+            const indexRoots = unwrapOrThrow(
                 await readSessionProfiles({ pool, viewOf: (session) => readAccess.view(session) }, ctx.session, {
                     fullResults,
                     indexRootId: input.indexRootId,
                 }),
             );
-            if (profiles.kind === "index_roots") return ok(serveIndexRoots(profiles.indexRoots, input));
-            return ok(serveProfile(profiles.status, input, analysisSubject(profiles.analysisId)));
+            return ok(serveIndexRoots(indexRoots, input));
         },
     });
 }

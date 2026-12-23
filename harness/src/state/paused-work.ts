@@ -9,7 +9,7 @@ import { z } from "zod";
 
 import { ScopeSchema } from "../auth/scope.js";
 import type { RunSession } from "../auth/types.js";
-import type { PauseCause, PauseWaiter, WorkKind } from "../contracts/chat-parts.js";
+import type { AnalysisWorkKind, PauseCause, PauseWaiter, WorkKind } from "../contracts/chat-parts.js";
 import { PauseCauseSchema, PauseWaiterSchema } from "../contracts/schemas/chat-parts.js";
 import { withThreadSignalSql } from "../inbox/thread-events.js";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
@@ -43,7 +43,7 @@ export type PauseRecord = PauseOwner & {
 };
 
 /** A paused workflow of an analysis. Only these rows reach a list of the work of an analysis. */
-export type AnalysisPauseRecord = Extract<PauseRecord, { readonly analysisId: string }>;
+export type AnalysisPauseRecord = Extract<PauseRecord, { readonly analysisId: string }> & { readonly workKind: AnalysisWorkKind };
 
 /** The owner of a pause, with no field of the other owner, thus a writer can pass an owner that it holds in a wider value. */
 export function pauseOwnerOf(owner: PauseOwner): PauseOwner {
@@ -98,11 +98,10 @@ function ownerOfRow(row: PauseRow): PauseOwner {
     throw new Error(`the pause of the workflow ${row.workflow_id} names no analysis and no index root`);
 }
 
-function fieldsOf(parsed: PauseRow): Omit<AnalysisPauseRecord, "analysisId" | "indexRootId"> {
+function fieldsOf(parsed: PauseRow): Omit<AnalysisPauseRecord, "analysisId" | "indexRootId" | "workKind"> {
     return {
         workflowId: parsed.workflow_id,
         workId: parsed.work_id,
-        workKind: parsed.work_kind,
         waiter: parsed.waiter ?? undefined,
         threadId: parsed.thread_id ?? undefined,
         userId: parsed.user_id,
@@ -118,13 +117,15 @@ function fieldsOf(parsed: PauseRow): Omit<AnalysisPauseRecord, "analysisId" | "i
 
 function recordOf(row: unknown): PauseRecord {
     const parsed = PauseRowSchema.parse(row);
-    return { ...fieldsOf(parsed), ...ownerOfRow(parsed) };
+    return { ...fieldsOf(parsed), workKind: parsed.work_kind, ...ownerOfRow(parsed) };
 }
 
 function analysisRecordOf(row: unknown): AnalysisPauseRecord {
     const parsed = PauseRowSchema.parse(row);
-    if (parsed.analysis_id === null) throw new Error(`the pause of the workflow ${parsed.workflow_id} names no analysis`);
-    return { ...fieldsOf(parsed), analysisId: parsed.analysis_id };
+    if (parsed.analysis_id === null || parsed.work_kind === "profile") {
+        throw new Error(`the pause of the workflow ${parsed.workflow_id} is no work of an analysis`);
+    }
+    return { ...fieldsOf(parsed), workKind: parsed.work_kind, analysisId: parsed.analysis_id };
 }
 
 /** Write the row of a waiting workflow. A workflow waits in one pause at a time, thus a new pause replaces its row. */

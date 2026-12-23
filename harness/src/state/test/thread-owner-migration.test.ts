@@ -10,7 +10,8 @@ let drop: () => Promise<void>;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("thread-owner-migration"));
-    // The state of a database before the migration: the owner column takes no value.
+    // The state of a database before the migration: the owner column takes no value, and a profile names its person.
+    await pool.query("ALTER TABLE cortex_analysis_state ADD COLUMN data_profile_user_id TEXT");
     await pool.query("ALTER TABLE cortex_analysis_threads ALTER COLUMN user_id DROP NOT NULL");
 });
 

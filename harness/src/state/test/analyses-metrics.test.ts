@@ -3,21 +3,15 @@ import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import {
-    queryDataProfileStatusByAnalyses,
-    queryLatestRunsByAnalyses,
-    queryRunProgressByRuns,
-    queryRunsEndedSince,
-    queryRunsInFlightByAnalyses,
-} from "../analyses-metrics.js";
+import { queryLatestRunsByAnalyses, queryRunProgressByRuns, queryRunsEndedSince, queryRunsInFlightByAnalyses } from "../analyses-metrics.js";
 import { presentAt } from "../../lib/present.js";
 
-async function seedAnalysis(pool: Pool, analysisId: string, dataProfileStatus: string | null = "pending"): Promise<void> {
+async function seedAnalysis(pool: Pool, analysisId: string): Promise<void> {
     const now = new Date().toISOString();
     await pool.query({
-        text: `INSERT INTO cortex_analysis_state (analysis_id, status, data_profile_status, created_at, updated_at)
-               VALUES ($1, 'active', $2, $3, $3)`,
-        values: [analysisId, dataProfileStatus, now],
+        text: `INSERT INTO cortex_analysis_state (analysis_id, status, created_at, updated_at)
+               VALUES ($1, 'active', $2, $2)`,
+        values: [analysisId, now],
     });
 }
 
@@ -538,70 +532,6 @@ describe("queryRunsEndedSince", () => {
         const counted = countingQuerier(pool);
 
         (await queryRunsEndedSince(counted.querier, { since, limit: 5 }))._unsafeUnwrap();
-        expect(counted.calls()).toBe(1);
-    });
-});
-
-describe("queryDataProfileStatusByAnalyses", () => {
-    let pool: Pool;
-    let drop: () => Promise<void>;
-
-    beforeAll(async () => {
-        ({ pool, drop } = await withSchema("profile_status_by_analyses"));
-    });
-    afterAll(async () => {
-        await drop();
-    });
-
-    it("gives the status, the completion time, and the file count of a completed profile with a partition", async () => {
-        await seedAnalysis(pool, "done-a", "completed");
-        await pool.query({
-            text: `UPDATE cortex_analysis_state
-                   SET data_profile_completed_at = $1, data_profile_result = $2::jsonb
-                   WHERE analysis_id = 'done-a'`,
-            values: ["2026-10-05T10:00:00.000Z", JSON.stringify({ summary: "x", partition: { keptFiles: 12 } })],
-        });
-
-        const entries = (await queryDataProfileStatusByAnalyses(pool, ["done-a"]))._unsafeUnwrap();
-
-        expect(entries).toEqual([{ analysisId: "done-a", status: "completed", startedAt: null, completedAt: "2026-10-05T10:00:00.000Z", profiledFiles: 12 }]);
-    });
-
-    it("gives a null count for a running profile with no result", async () => {
-        await seedAnalysis(pool, "run-a", "running");
-
-        const entries = (await queryDataProfileStatusByAnalyses(pool, ["run-a"]))._unsafeUnwrap();
-
-        expect(entries).toEqual([{ analysisId: "run-a", status: "running", startedAt: null, completedAt: null, profiledFiles: null }]);
-    });
-
-    it("gives the start of the latest profile attempt", async () => {
-        await seedAnalysis(pool, "start-a", "running");
-        await pool.query("UPDATE cortex_analysis_state SET data_profile_started_at = $1 WHERE analysis_id = 'start-a'", ["2026-10-05T09:00:00.000Z"]);
-
-        const entries = (await queryDataProfileStatusByAnalyses(pool, ["start-a"]))._unsafeUnwrap();
-
-        expect(entries.map((entry) => entry.startedAt)).toEqual(["2026-10-05T09:00:00.000Z"]);
-    });
-
-    it("gives no entry for a cleared row, and none for an analysis with no row", async () => {
-        await seedAnalysis(pool, "cleared-a", null);
-
-        const entries = (await queryDataProfileStatusByAnalyses(pool, ["cleared-a", "absent-a"]))._unsafeUnwrap();
-
-        expect(entries).toEqual([]);
-    });
-
-    it("sends one query for a long list, and none for an empty list", async () => {
-        const ids = Array.from({ length: 20 }, (_, index) => `many-${index}`);
-        for (const id of ids) await seedAnalysis(pool, id);
-        const counted = countingQuerier(pool);
-
-        const entries = (await queryDataProfileStatusByAnalyses(counted.querier, ids))._unsafeUnwrap();
-        expect(entries).toHaveLength(20);
-        expect(counted.calls()).toBe(1);
-
-        expect((await queryDataProfileStatusByAnalyses(counted.querier, []))._unsafeUnwrap()).toEqual([]);
         expect(counted.calls()).toBe(1);
     });
 });
