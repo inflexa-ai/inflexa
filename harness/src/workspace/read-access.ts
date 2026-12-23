@@ -49,9 +49,10 @@ import {
     resolveProjectViewOf,
     type OutputFolder,
     type ProjectView,
+    type ProjectSibling,
     type ProjectViewFailure,
     type ResolveProjectView,
-    type ViewSession,
+    type ReaderSession,
 } from "./project-view.js";
 
 /** The marker of a path of another analysis. */
@@ -138,11 +139,22 @@ export type OpenFile = {
     readonly bytes: (start: number, length: number) => Promise<Buffer>;
 };
 
+/** What the decision of a path reads of a session. The log record of a refusal names the agent, when an agent reads. */
+export type DecisionSession = ReaderSession & Partial<Pick<AgentSession, "provenance">>;
+
+/** What a session reads at one moment: the port answers one time for each analysis, and no later answer changes it. */
+export type SessionReader = {
+    /** The checked view, with each analysis of the ask that the port named among its `siblings`. */
+    readonly view: ProjectView;
+    /** Decide some paths under `view`, with no call of the port. A path of an analysis that `view` does not name is out of scope. */
+    decide(paths: readonly string[]): ResultAsync<readonly ReadDecision[], FsError>;
+};
+
 export type ReadAccess = {
     /** Decide a path, with no call of the host. */
     resolve(session: AgentSession, path: string, options?: ReadOptions): ResultAsync<ReadDecision, FsError>;
-    /** Decide some paths for which no byte is read (the hits of a search, the entries of a file reference), with one view. */
-    allows(session: AgentSession, paths: readonly string[]): ResultAsync<readonly ReadDecision[], FsError>;
+    /** Decide some paths for which no byte is read (the entries of a file reference), with one view. */
+    allows(session: DecisionSession, paths: readonly string[]): ResultAsync<readonly ReadDecision[], FsError>;
     /** The state of a path, from the listing of its folder. */
     find(session: AgentSession, path: string, options?: ReadOptions): ResultAsync<FindOutcome, FsError>;
     /** {@link find} for some paths, with one view and one listing for each folder that they are in. */
@@ -170,7 +182,9 @@ export type ReadAccess = {
         use: (bytes: Buffer, file: ReadableFile, index: number) => T | Promise<T>,
     ): Promise<readonly BatchOutcome<T>[]>;
     /** The checked view of a session, from the port: what the session reads beyond its own tree. */
-    view(session: ViewSession): ResultAsync<ProjectView, ProjectViewFailure>;
+    view(session: ReaderSession): ResultAsync<ProjectView, ProjectViewFailure>;
+    /** The reader of a session over its view and over those of `analysisIds` that the list of the view does not name. */
+    reader(session: DecisionSession, analysisIds: readonly string[]): ResultAsync<SessionReader, ProjectViewFailure>;
 };
 
 export type ReadAccessDeps = {
@@ -219,13 +233,27 @@ export function below(rest: string): string | undefined {
     return trimmed === ".." || trimmed.startsWith("../") ? undefined : trimmed;
 }
 
-/** The id of the own tree of a session: the analysis, or the index root of a profile. */
-function ownIdOf(session: AgentSession): string {
-    return session.scope.kind === "analysis" ? session.scope.analysisId : session.scope.indexRootId;
+/** The id of the own tree of a session: the analysis, or the index root of a profile. A project has no own tree. */
+function ownIdOf({ scope }: ReaderSession): string | undefined {
+    switch (scope.kind) {
+        case "analysis":
+            return scope.analysisId;
+        case "index_root":
+            return scope.indexRootId;
+        case "project":
+            return undefined;
+        default: {
+            const exhaustive: never = scope;
+            return exhaustive;
+        }
+    }
 }
 
 /** How many bytes one window of {@link ReadAccess.open} asks for at most: a longer read is more than one call of the port. */
 const WINDOW_BYTES = 8 * 1024 * 1024;
+
+/** The asks for the analyses of a project that run at one time. */
+const ASK_WIDTH = 4;
 
 /** The folders that one call lists at one time. */
 const LIST_WIDTH = 8;
@@ -275,7 +303,7 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
     const logger = (deps.logger ?? createNoopLogger()).named("read-access");
     const { files: host } = deps;
 
-    function viewsOf(session: AgentSession): ViewOf {
+    function viewsOf(session: ReaderSession): ViewOf {
         // One view for each ask of the call, thus a batch that asks for the same analyses resolves one view.
         const views = new Map<string, ResultAsync<ProjectView, FsError>>();
         return (ask) => {
@@ -291,16 +319,19 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         };
     }
 
-    function refuse(session: AgentSession, path: string, root: string, reason: string): typeof OUT_OF_SCOPE {
+    function refuse(session: DecisionSession, path: string, root: string, reason: string): typeof OUT_OF_SCOPE {
         const scope = session.scope;
-        const ids = scope.kind === "analysis" ? { analysisId: scope.analysisId, projectId: scope.projectId } : { indexRootId: scope.indexRootId };
-        logger.warn("a read is refused", { user: session.identity.user, ...ids, agentId: session.provenance.agentId, root, path, reason });
+        const ids =
+            scope.kind === "index_root"
+                ? { indexRootId: scope.indexRootId }
+                : { analysisId: scope.kind === "analysis" ? scope.analysisId : undefined, projectId: scope.projectId };
+        logger.warn("a read is refused", { user: session.identity.user, ...ids, agentId: session.provenance?.agentId, root, path, reason });
         return OUT_OF_SCOPE;
     }
 
     /** Decide one path under one view. `ask` names the analyses that a batch asks for in one view. */
     async function decide(
-        session: AgentSession,
+        session: DecisionSession,
         viewOf: ViewOf,
         path: string,
         options: ReadOptions,
@@ -317,7 +348,9 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
                 return ok({ kind: "project_root" });
             }
             case "relative": {
-                return decide(session, viewOf, posix.join(options.workingDir ?? `/${ownId}`, parsed.path), {}, ask);
+                const workingDir = options.workingDir ?? (ownId === undefined ? undefined : `/${ownId}`);
+                if (workingDir === undefined) return ok(refuse(session, path, "none", "no_own_tree"));
+                return decide(session, viewOf, posix.join(workingDir, parsed.path), {}, ask);
             }
             case "index_root": {
                 const relative = below(parsed.rest);
@@ -333,7 +366,7 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
                 const relative = below(parsed.rest);
                 if (relative === undefined) return ok(refuse(session, path, parsed.id, "escape"));
                 if (parsed.id === ownId) return ok(targetOf(session, path, { kind: "own" }, relative, `/${ownId}`));
-                if (session.scope.kind !== "analysis") return ok(refuse(session, path, parsed.id, "not_in_view"));
+                if (session.scope.kind === "index_root") return ok(refuse(session, path, parsed.id, "not_in_view"));
                 const view = await viewOf(ask);
                 if (view.isErr()) return err(view.error);
                 let sibling = view.value.siblings.find((entry) => entry.analysisId === parsed.id);
@@ -354,14 +387,14 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         }
     }
 
-    function targetOf(session: AgentSession, path: string, root: ReadRoot, relative: string, canonicalRoot: string): ReadTarget | typeof OUT_OF_SCOPE {
+    function targetOf(session: DecisionSession, path: string, root: ReadRoot, relative: string, canonicalRoot: string): ReadTarget | typeof OUT_OF_SCOPE {
         if (isPrivate(relative)) return refuse(session, path, canonicalRoot, "private");
         const canonical = relative === "" ? canonicalRoot : `${canonicalRoot}/${relative}`;
         return { kind: "ok", root, relative, canonical };
     }
 
     /** Decide some paths with one view for each page of the analyses that they name. */
-    async function decideAll(session: AgentSession, paths: readonly string[]): Promise<Result<readonly ReadDecision[], FsError>> {
+    async function decideAll(session: DecisionSession, paths: readonly string[]): Promise<Result<readonly ReadDecision[], FsError>> {
         const viewOf = viewsOf(session);
         const ownId = ownIdOf(session);
         // One view for each page of the analyses that the paths name, thus no hit costs a call of its own. The port
@@ -389,6 +422,47 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
             decisions.push(decided.value);
         }
         return ok(decisions);
+    }
+
+    function viewFor(session: ReaderSession, analysisIds?: readonly string[]): ResultAsync<ProjectView, ProjectViewFailure> {
+        return resolveProjectViewOf(deps.resolveProjectView, session, analysisIds === undefined ? undefined : { analysisIds }, logger);
+    }
+
+    /** The siblings that the port names when it is asked for `ids`. After the first failure no more ask starts. */
+    async function siblingsOf(session: ReaderSession, ids: readonly string[]): Promise<Result<ProjectSibling[], ProjectViewFailure>> {
+        const asks: string[][] = [];
+        for (let start = 0; start < ids.length; start += MAX_ASKED_ANALYSES) asks.push(ids.slice(start, start + MAX_ASKED_ANALYSES));
+        const failures: ProjectViewFailure[] = [];
+        const answers = await allWithConcurrency(
+            asks.map((ask) => async () => {
+                if (failures.length > 0) return [];
+                const view = await viewFor(session, ask);
+                if (view.isOk()) return view.value.siblings.filter((sibling) => ask.includes(sibling.analysisId));
+                failures.push(view.error);
+                return [];
+            }),
+            ASK_WIDTH,
+        );
+        const [failure] = failures;
+        return failure === undefined ? ok(answers.flat()) : err(failure);
+    }
+
+    async function readerOf(session: DecisionSession, analysisIds: readonly string[]): Promise<Result<SessionReader, ProjectViewFailure>> {
+        const listed = await viewFor(session);
+        if (listed.isErr()) return err(listed.error);
+        const known = new Set([ownIdOf(session), ...listed.value.siblings.map((sibling) => sibling.analysisId)]);
+        const asked = await siblingsOf(
+            session,
+            analysisIds.filter((id) => !known.has(id)),
+        );
+        if (asked.isErr()) return err(asked.error);
+        const view: ProjectView = { ...listed.value, siblings: [...listed.value.siblings, ...asked.value] };
+        const viewOf: ViewOf = () => okAsync(view);
+        return ok({
+            view,
+            // The empty ask tells `decide` that the view is complete, thus it asks for no analysis that is not there.
+            decide: (paths) => ResultAsync.combine(paths.map((path) => new ResultAsync(decide(session, viewOf, path, {}, [])))),
+        });
     }
 
     function decideOne(session: AgentSession, path: string, options: ReadOptions = {}): ResultAsync<ReadDecision, FsError> {
@@ -725,6 +799,7 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         },
 
         firstBytes,
-        view: (session) => resolveProjectViewOf(deps.resolveProjectView, session, undefined, logger),
+        view: (session) => viewFor(session),
+        reader: (session, analysisIds) => new ResultAsync(readerOf(session, analysisIds)),
     };
 }

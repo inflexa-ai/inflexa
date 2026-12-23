@@ -239,7 +239,7 @@ describe("registerStepArtifacts — the items", () => {
 
             const found = (
                 await searchFiles(pool, {
-                    reach: { kind: "analysis", projectId: "p1", analysisId: RID, indexRootIds: [], outputs: [] },
+                    reach: { analysisIds: [RID], indexRootIds: [], outputs: [] },
                     vector: null,
                     text: "score",
                     limit: 10,

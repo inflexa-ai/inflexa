@@ -213,6 +213,45 @@ describe("ReadAccess: each root, each operation", () => {
         expect(asks).toEqual([50, 1]);
     });
 
+    it("a reader asks one time for the analyses that its view does not list, and decides each path from the answers", async () => {
+        const asks: (readonly string[] | undefined)[] = [];
+        let named = ["C"];
+        const port: ResolveProjectView = (session, ask) => {
+            asks.push(ask?.analysisIds);
+            const asked = (ask?.analysisIds ?? []).filter((id) => named.includes(id)).map((id) => ({ analysisId: id, name: `Cohort ${id}`, output: null }));
+            const view = views[session.identity.user] ?? EMPTY_PROJECT_VIEW;
+            return Promise.resolve({ ...view, output: null, siblings: [...view.siblings, ...asked] });
+        };
+
+        const reader = (await accessFor(recordingLogger().logger, port).reader(sessionOf(), ["A", "B", "C", "D"]))._unsafeUnwrap();
+        // The host names D now and C no more: no answer after the first one counts.
+        named = ["D", "E"];
+        const decisions = (await reader.decide(["/A/x.csv", "/B/y.csv", "/C/z.csv", "/D/w.csv", "/E/v.csv", "/project/other/f.csv"]))._unsafeUnwrap();
+
+        expect(decisions.map((decision) => decision.kind)).toEqual(["ok", "ok", "ok", "out_of_scope", "out_of_scope", "out_of_scope"]);
+        expect(reader.view.siblings.map((sibling) => sibling.analysisId)).toEqual(["B", "C"]);
+        expect(asks).toEqual([undefined, ["C", "D"]]);
+    });
+
+    it("Each hit of an analysis has its marker, and an analysis of another project is out of scope, under the scope of a project", async () => {
+        const { logger, records } = recordingLogger();
+        const session = { ...sessionOf(), scope: { kind: "project", projectId: "P" } as const };
+
+        const decisions = (await accessFor(logger).allows(session, ["/B/y.csv", "/C/z.csv", "/project/ir1/raw/a.fastq", "/D/w.csv", "x.csv"]))._unsafeUnwrap();
+
+        expect(decisions.map((decision) => (decision.kind === "ok" ? [decision.canonical, decision.fromAnalysis?.analysisId] : decision.kind))).toEqual([
+            ["/B/y.csv", "B"],
+            ["/C/z.csv", "C"],
+            ["/project/ir1/raw/a.fastq", undefined],
+            "out_of_scope",
+            "out_of_scope",
+        ]);
+        expect(records.map(({ fields }) => [fields?.projectId, fields?.analysisId, fields?.path, fields?.reason])).toEqual([
+            ["P", undefined, "/D/w.csv", "not_in_view"],
+            ["P", undefined, "x.csv", "no_own_tree"],
+        ]);
+    });
+
     it("gives a failure of the port as an error of the read, with no fallback", async () => {
         const failed = await accessFor(recordingLogger().logger, () => Promise.reject(new Error("down"))).open(
             sessionOf(),

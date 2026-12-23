@@ -1,5 +1,5 @@
 /**
- * The search over the items and the notes that the view of a session reads, as one statement.
+ * The search over the items and the notes that a view holds, as one statement.
  *
  * First come the exact matches: the text equals a column name of an item or of the header of a group note, then the
  * text is a part of the path of an item, with no regard to case. Then comes the cosine rank of the notes that have an
@@ -13,6 +13,7 @@ import type { DataProfileVariationPlace } from "../contracts/data-profile.js";
 import { FILE_KIND_IDS, type FileKind } from "../contracts/file-notes.js";
 import { tryQuery, type DbError } from "../lib/db-result.js";
 import { presentAt, presentFirst } from "../lib/present.js";
+import { HARNESS_PRIVATE_DIR } from "../lib/private-dir.js";
 import type { Querier } from "./db.js";
 import type { ItemOwner, ItemShape } from "./items.js";
 
@@ -32,31 +33,39 @@ export type FileHitMatch = "column" | "path" | "semantic";
 export type OutputPlace = { readonly analysisId: string; readonly indexRootId: string; readonly folder: string };
 
 /**
- * The owners that the view of a session reads. An analysis scope reads its own analysis, each analysis of its project,
- * and the index roots of the view. `outputs` names the places of the analyses that the view knows. An index root scope
- * reads its index root only.
+ * The owners that a search reads, and no other: the caller decides before the search which ones it can read. `outputs`
+ * names the places of the analyses that the view knows.
  */
-export type FileSearchReach =
-    | {
-          readonly kind: "analysis";
-          readonly projectId: string;
-          readonly analysisId: string;
-          readonly indexRootIds: readonly string[];
-          readonly outputs: readonly OutputPlace[];
-      }
-    | { readonly kind: "index_root"; readonly indexRootId: string };
+export type FileSearchReach = {
+    readonly analysisIds: readonly string[];
+    readonly indexRootIds: readonly string[];
+    readonly outputs: readonly OutputPlace[];
+};
 
-export type FileSearchQuery = {
+/** The position of an exact match in the order of the search. */
+export type FileSearchPosition = {
+    /** 0 for a column match, 1 for a path match. */
+    readonly rank: 0 | 1;
+    readonly key: string;
+    readonly ownerId: string;
+    readonly ownerKind: ItemOwner["kind"];
+    readonly scope: "item" | "group" | "dimension";
+};
+
+/**
+ * `vector` is the embedding of the query, and its width selects the notes. With `null` only exact matches come, and only
+ * then can `after` give the position that the matches must follow.
+ */
+export type FileSearchQuery = (
+    | { readonly vector: readonly number[] | null; readonly after?: never }
+    | { readonly vector: null; readonly after?: FileSearchPosition }
+) & {
     readonly reach: FileSearchReach;
-    /** The embedding of the query. Its width selects the notes. `null`: the embedding failed, and only exact matches come. */
-    readonly vector: readonly number[] | null;
     /** The text of the query, for the exact matches. Empty: no exact match. */
     readonly text: string;
     readonly limit: number;
     /** Only hits of these types. Absent: each type. */
     readonly types?: readonly FileHitType[];
-    /** Analyses that the caller cannot read. They are out before the rank and the limit. */
-    readonly excludeAnalysisIds?: readonly string[];
 };
 
 export type FileHit = {
@@ -90,21 +99,33 @@ export type FileHit = {
     readonly headerPath: string | null;
 };
 
-/** The hits of a search, and the count of the items of its reach, for {@link FILE_SEARCH_BOUND}. */
-export type FileSearch = { readonly hits: FileHit[]; readonly items: number };
+export type FileSearch = {
+    readonly hits: FileHit[];
+    /** The count of the items of the reach, for {@link FILE_SEARCH_BOUND}. */
+    readonly items: number;
+    /** The position of the last hit, for `after`. `null` when no match follows it, and with a vector. */
+    readonly last: FileSearchPosition | null;
+};
 
 function itemTypeSql(alias: string): string {
     return `CASE ${alias}.origin WHEN 'listed' THEN 'project-file' WHEN 'run' THEN 'synthesis'
                 ELSE CASE WHEN ${alias}.role = 'summary' THEN 'summary' ELSE 'output' END END`;
 }
 
+/** The rule of `isPrivate`: a path below the hidden directory of the harness is no file of a reader. */
+function visibleSql(path: string): string {
+    return `lower(split_part(${path}, '/', 1)) <> '${HARNESS_PRIVATE_DIR}'`;
+}
+
 /**
  * The search as one statement: its text and its values.
  *
  * `noted` reads each note of the reach one time and keeps the distance, not the embedding, thus no sort and no hash
- * holds a vector. `exact` takes at most `limit` hits. When it takes fewer, it holds each exact match, thus `semantic`
- * can leave out the hits that it holds. When it takes `limit`, no semantic hit comes through. Both parts drop a file of
- * an index root that is the copy of an output of the reach before their limit.
+ * holds a vector. `exact` takes at most `limit` hits after the position of `after`. With no vector each distance is
+ * NULL, thus the position holds no distance, and the statement reads one match past `limit` to show whether a match
+ * follows the page. When `exact` takes fewer than its limit, it holds each exact match, thus `semantic` can leave out
+ * the hits that it holds. When it takes its limit, no semantic hit comes through. Both parts drop a file of an index
+ * root that is the copy of an output of the reach before their limit.
  */
 export function fileSearchStatement(query: FileSearchQuery): { readonly text: string; readonly values: unknown[] } {
     const values: unknown[] = [];
@@ -113,29 +134,18 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
         return `$${values.length}`;
     };
     const { reach } = query;
-    const roots = `${param(reach.kind === "analysis" ? [...reach.indexRootIds] : [reach.indexRootId])}::text[]`;
-    const limit = `${param(query.limit)}::int`;
+    const roots = `${param([...reach.indexRootIds])}::text[]`;
+    const limit = `${param(query.vector === null ? query.limit + 1 : query.limit)}::int`;
 
     const withs: string[] = [];
-    let analyses: string | null = null;
-    if (reach.kind === "analysis") {
-        const excluded = query.excludeAnalysisIds ?? [];
-        const except = excluded.length > 0 ? `WHERE NOT (a.id = ANY(${param([...excluded])}::text[]))` : "";
-        // An array, not `IN (SELECT ...)`: inside the `OR`, a subquery is a filter on each row of the table. The array
-        // is computed once, and it is the key of one scan of the key of the items.
-        withs.push(`reach AS MATERIALIZED (
-            SELECT ARRAY(SELECT a.id FROM (
-                             SELECT p.analysis_id AS id FROM cortex_analysis_projects p WHERE p.project_id = ${param(reach.projectId)}
-                             UNION SELECT ${param(reach.analysisId)}::text) AS a ${except}) AS analyses)`);
-        analyses = "(SELECT analyses FROM reach)::text[]";
-    }
-    const inReach = (alias: string): string => {
-        const ofRoots = `(${alias}.owner_kind = 'index_root' AND ${alias}.owner_id = ANY(${roots}))`;
-        return analyses === null ? ofRoots : `((${alias}.owner_kind = 'analysis' AND ${alias}.owner_id = ANY(${analyses})) OR ${ofRoots})`;
-    };
+    // A value, not a subquery: inside the `OR`, the array is the key of one scan of the key of the items.
+    const analyses = `${param([...reach.analysisIds])}::text[]`;
+    const inReach = (alias: string): string =>
+        `((${alias}.owner_kind = 'analysis' AND ${alias}.owner_id = ANY(${analyses})) OR (${alias}.owner_kind = 'index_root' AND ${alias}.owner_id = ANY(${roots})))`;
 
-    const outputs = reach.kind === "analysis" ? reach.outputs : [];
-    if (analyses !== null && outputs.length > 0) {
+    const rootIds = new Set(reach.indexRootIds);
+    const outputs = reach.outputs.filter((place) => rootIds.has(place.indexRootId));
+    if (outputs.length > 0) {
         withs.push(`covered AS (
             SELECT p.index_root_id AS owner_id, CASE WHEN p.folder = '' THEN a.path ELSE p.folder || '/' || a.path END AS path
             FROM unnest(${param(outputs.map((place) => place.analysisId))}::text[],
@@ -144,8 +154,12 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
             JOIN cortex_items a ON a.owner_id = p.analysis_id AND a.owner_kind = 'analysis'
             WHERE p.analysis_id = ANY(${analyses}))`);
     }
+    // `NOT EXISTS`, not `NOT IN`: only it becomes an anti-join. A `NOT IN` list that does not fit in the hash memory is
+    // read through for each file.
     const notCovered = (alias: string, path: string): string =>
-        outputs.length === 0 ? "true" : `NOT (${alias}.owner_kind = 'index_root' AND (${alias}.owner_id, ${path}) IN (SELECT owner_id, path FROM covered))`;
+        outputs.length === 0
+            ? "true"
+            : `NOT EXISTS (SELECT FROM covered c WHERE ${alias}.owner_kind = 'index_root' AND c.owner_id = ${alias}.owner_id AND c.path = ${path})`;
 
     const text = query.text.length > 0 ? `${param(query.text)}::text` : null;
     const hasColumn = (columns: string): string =>
@@ -163,21 +177,29 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
                              WHEN 'dimension' THEN 'dimension' END AS note_type,
                ${onHeader} AS on_header, ${distance} AS distance
         FROM cortex_file_notes n
-        WHERE ${inReach("n")} AND (${sameWidth} OR (${onHeader})))`);
+        WHERE ${inReach("n")} AND ${visibleSql("n.key")} AND (${sameWidth} OR (${onHeader})))`);
 
     const types = query.types === undefined ? null : `${param([...query.types])}::text[]`;
+    // The row comparison takes the collation of each column, the collation of the `ORDER BY`: "C" for `key`.
+    const { after } = query;
+    const afterPosition =
+        after === undefined
+            ? ""
+            : `WHERE (rank, key, owner_id, owner_kind, scope) > (${param(after.rank)}::int, ${param(after.key)}::text,
+                   ${param(after.ownerId)}::text, ${param(after.ownerKind)}::text, ${param(after.scope)}::text)`;
     withs.push(`exact AS (
         SELECT * FROM (
             SELECT i.owner_id, i.owner_kind, 'item' AS scope, i.path AS key, CASE WHEN ${onColumn} THEN 0 ELSE 1 END AS rank, o.distance
             FROM cortex_items i
             LEFT JOIN noted o ON o.owner_id = i.owner_id AND o.owner_kind = i.owner_kind AND o.scope = 'item' AND o.key = i.path
-            WHERE ${text === null ? "false" : inReach("i")} AND (${onColumn} OR ${onPath})
+            WHERE ${text === null ? "false" : inReach("i")} AND (${onColumn} OR ${onPath}) AND ${visibleSql("i.path")}
               AND ${types === null ? "true" : `${itemTypeSql("i")} = ANY(${types})`} AND ${notCovered("i", "i.path")}
             UNION ALL
             SELECT owner_id, owner_kind, scope, key, 0, distance FROM noted
             WHERE on_header AND ${types === null ? "true" : `note_type = ANY(${types})`}
         ) AS matched
-        ORDER BY rank, distance, key, owner_id
+        ${afterPosition}
+        ORDER BY rank, distance, key, owner_id, owner_kind, scope
         LIMIT ${limit})`);
 
     const typedJoin =
@@ -188,11 +210,11 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
         WHERE o.distance IS NOT NULL AND ${notCovered("o", "o.key")}
           AND ${types === null ? "true" : `COALESCE(o.note_type, ${itemTypeSql("i")}) = ANY(${types})`}
           AND NOT EXISTS (SELECT FROM exact e WHERE e.owner_id = o.owner_id AND e.owner_kind = o.owner_kind AND e.scope = o.scope AND e.key = o.key)
-        ORDER BY o.distance, o.key, o.owner_id
+        ORDER BY o.distance, o.key, o.owner_id, o.owner_kind, o.scope
         LIMIT ${limit})`);
     withs.push(`hits AS (
         SELECT * FROM (SELECT * FROM exact UNION ALL SELECT * FROM semantic) AS both_parts
-        ORDER BY rank, distance, key, owner_id
+        ORDER BY rank, distance, key, owner_id, owner_kind, scope
         LIMIT ${limit})`);
 
     const words = (alias: string): string => `left(concat_ws(' Watch out: ', ${alias}.words, ${alias}.watch_out), ${FILE_HIT_WORDS_CHARS})`;
@@ -208,7 +230,7 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
         LEFT JOIN cortex_items i ON h.scope = 'item' AND i.owner_id = h.owner_id AND i.owner_kind = h.owner_kind AND i.path = h.key
         LEFT JOIN cortex_file_notes n ON n.owner_id = h.owner_id AND n.owner_kind = h.owner_kind AND n.scope = h.scope AND n.key = h.key
         LEFT JOIN cortex_file_notes g ON g.owner_id = i.owner_id AND g.owner_kind = i.owner_kind AND g.scope = 'group' AND g.key = i.group_key
-        ORDER BY h.rank, h.distance, h.key, h.owner_id`;
+        ORDER BY h.rank, h.distance, h.key, h.owner_id, h.owner_kind, h.scope`;
     return { text: statement, values };
 }
 
@@ -294,17 +316,35 @@ function hitOf(row: HitRow): FileHit {
     };
 }
 
-/**
- * The hits of a search, and the count of the items of its reach. The analysis of the reach comes with no regard to its
- * project, and another analysis only when its record names the project of the reach.
- */
+function positionOf(row: HitRow): FileSearchPosition {
+    return { rank: row.rank === 0 ? 0 : 1, key: row.key, ownerId: row.owner_id, ownerKind: row.owner_kind, scope: row.scope };
+}
+
+/** The hits of a search, and the count of the items of its reach. */
 export function searchFiles(q: Querier, query: FileSearchQuery): ResultAsync<FileSearch, DbError> {
-    if (query.limit <= 0) return okAsync({ hits: [], items: 0 });
+    if (query.limit <= 0) return okAsync({ hits: [], items: 0, last: null });
     const statement = fileSearchStatement(query);
     return tryQuery("fileSearch.search", async () => {
         const { rows } = await q.query<{ items: number; key: string | null }>({ text: statement.text, values: statement.values });
         // A search with no hit gives one row, which holds only the count.
-        const hits = rows.filter((row) => row.key !== null).map((row) => hitOf(HitRowSchema.parse(row)));
-        return { hits, items: presentFirst(rows, "the count of a search").items };
+        const matches = rows.filter((row) => row.key !== null).map((row) => HitRowSchema.parse(row));
+        const page = matches.slice(0, query.limit);
+        const last = matches.length > page.length ? page.at(-1) : undefined;
+        return {
+            hits: page.map(hitOf),
+            items: presentFirst(rows, "the count of a search").items,
+            last: last === undefined ? null : positionOf(last),
+        };
+    });
+}
+
+/** At most `limit` of the analyses whose record names the project, in the order of the id. */
+export function queryProjectAnalysisIds(q: Querier, projectId: string, limit: number): ResultAsync<string[], DbError> {
+    return tryQuery("fileSearch.queryProjectAnalysisIds", async () => {
+        const { rows } = await q.query<{ analysis_id: string }>({
+            text: "SELECT analysis_id FROM cortex_analysis_projects WHERE project_id = $1 ORDER BY analysis_id LIMIT $2",
+            values: [projectId, limit],
+        });
+        return rows.map((row) => row.analysis_id);
     });
 }

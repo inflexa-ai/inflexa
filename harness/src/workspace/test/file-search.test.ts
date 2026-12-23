@@ -1,0 +1,488 @@
+/** `searchReadableFiles` over the database, with the scope of an analysis and of a project, for a host that calls no model. */
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { errAsync } from "neverthrow";
+import type { Pool } from "pg";
+
+import { searchReadableFiles, type ReadableFileHit, type ReadableFilePage, type ReadableFileQuery } from "@inflexa-ai/harness";
+
+import { silentLogger } from "../../__tests__/setup/logger.js";
+import { withSchema } from "../../__tests__/setup/postgres.js";
+import type { Logger } from "../../lib/logger.js";
+import { makeSession } from "../../providers/__fixtures__/session.js";
+import type { EmbeddingProvider } from "../../providers/types.js";
+import type { Querier } from "../../state/db.js";
+import { upsertNotes } from "../../state/file-notes.js";
+import { copyOutputColumns, recordStoredFiles, upsertListedItems, upsertStepItems } from "../../state/items.js";
+import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
+import { createWorkspaceSearchTool } from "../../tools/workspace/workspace-search.js";
+import { diskReads } from "../__fixtures__/read-access.js";
+import type { ProjectSibling, ReaderSession, ReadScope, ResolveProjectView } from "../project-view.js";
+import { createReadAccess, type ReadAccess } from "../read-access.js";
+
+const DE = "runs/r1/de/output/de.csv";
+const IN_PROJECT: ReadScope = { kind: "project", projectId: "P" };
+const IN_DRIVE: ReadScope = { kind: "index_root", indexRootId: "d1" };
+const IN_ANALYSIS: ReadScope = { kind: "analysis", analysisId: "A", projectId: "P" };
+
+let pool: Pool;
+let drop: () => Promise<void>;
+
+beforeEach(async () => {
+    ({ pool, drop } = await withSchema("readable-files"));
+    await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('d1', 'pending')");
+});
+
+afterEach(async () => {
+    await drop();
+});
+
+/**
+ * The analyses that the host lets the person read, and whether it lets them read the drive `d1`. The view lists each of
+ * `analyses`, and names one of `unlisted` only when an ask names it.
+ */
+type Rights = { readonly analyses: readonly string[]; readonly unlisted?: readonly string[]; readonly drive?: boolean };
+
+const siblingOf = (analysisId: string): ProjectSibling => ({
+    analysisId,
+    name: `Analysis ${analysisId}`,
+    output: { indexRootId: "d1", folder: `out/${analysisId}` },
+});
+
+function portOf({ analyses, unlisted = [], drive = false }: Rights): ResolveProjectView {
+    return ({ scope }, ask) => {
+        const ownId = scope.kind === "analysis" ? scope.analysisId : undefined;
+        const named = [...analyses, ...(ask?.analysisIds ?? []).filter((id) => unlisted.includes(id))].filter((id) => id !== ownId);
+        return Promise.resolve({
+            project: { indexRoots: drive ? [{ indexRootId: "d1", name: "Drive", root: { hostPath: "/index-roots/d1" } }] : [] },
+            output: ownId === undefined ? null : siblingOf(ownId).output,
+            siblings: [...new Set(named)].map(siblingOf),
+        });
+    };
+}
+
+function accessOver(resolveProjectView: ResolveProjectView): ReadAccess {
+    return createReadAccess(diskReads({ resolveWorkspaceRoot: (id) => Promise.resolve(`/roots/${id}`), resolveProjectView, logger: silentLogger }));
+}
+
+/** The session of a person: it names no agent. */
+function sessionOf(scope: ReadScope): ReaderSession {
+    const { identity, auth } = makeSession();
+    return { identity, auth, scope };
+}
+
+const accessOf = (rights: Rights): ReadAccess => accessOver(portOf(rights));
+
+async function read(rights: Rights, query: ReadableFileQuery, scope = IN_PROJECT): Promise<ReadableFilePage> {
+    return (await searchReadableFiles({ pool, readAccess: accessOf(rights) }, sessionOf(scope), query))._unsafeUnwrap();
+}
+
+/** Each page to the last one. `maxPages` ends a read whose cursor does not advance. */
+async function pagesOf(rights: Rights, query: { text: string; limit: number }, maxPages = 20): Promise<ReadableFilePage[]> {
+    const pages: ReadableFilePage[] = [];
+    let cursor: string | undefined;
+    do {
+        const page = await read(rights, { ...query, cursor });
+        pages.push(page);
+        cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined && pages.length < maxPages);
+    return pages;
+}
+
+const pathsOf = (hits: readonly ReadableFileHit[]): string[] => hits.map(({ target }) => target.canonical);
+
+async function output(analysisId: string, path = DE, columns: readonly string[] | null = ["gene", "padj"]): Promise<void> {
+    const owner = { kind: "analysis", analysisId, projectId: "P" } as const;
+    const origin = {
+        by: "step",
+        runId: "r1",
+        stepId: "de",
+        stepTitle: "DE",
+        role: "output",
+        hash: "sha256:h",
+        artifactType: "output",
+        template: null,
+    } as const;
+    (await upsertStepItems(pool, owner, [{ path, sizeBytes: 10, format: "csv", columns, kind: "file", origin }]))._unsafeUnwrap();
+    const note = { target: "item", path, note: { description: "Treated against control", kind: "result-table" } } as const;
+    (await upsertNotes(pool, owner, [{ note, embedding: [1, 0, 0] }]))._unsafeUnwrap();
+}
+
+async function driveFile(path: string): Promise<void> {
+    const file = { kind: "file", path, sizeBytes: 10, format: "csv", columns: null, version: "v1", modifiedAt: "2026-12-01T00:00:00.000Z" } as const;
+    (await upsertListedItems(pool, { kind: "index_root", indexRootId: "d1" }, [file]))._unsafeUnwrap();
+}
+
+/** An output, and its stored copy in the drive with the columns that a sync gives it. */
+async function storedOutput(analysisId: string): Promise<void> {
+    const place = { analysisId, indexRootId: "d1", folder: `out/${analysisId}` };
+    await output(analysisId);
+    (await recordStoredFiles(pool, place, [{ path: DE, sizeBytes: 10, version: "v1" }]))._unsafeUnwrap();
+    await driveFile(`${place.folder}/${DE}`);
+    (await copyOutputColumns(pool, "d1", [place]))._unsafeUnwrap();
+}
+
+describe("an agent and a person search through one function", () => {
+    it("The tool and a host get the same hits", async () => {
+        await storedOutput("A");
+        await output("B");
+        await driveFile("meta/padj.csv");
+        const readAccess = accessOf({ analyses: ["A", "B"], drive: true });
+        const down: EmbeddingProvider = { dimensions: 3, embed: () => errAsync({ type: "provider", retryable: true, message: "down" }) };
+        const context = { ...makeToolContext().ctx, session: makeSession({ scope: { kind: "analysis", analysisId: "A", projectId: "P" } }) };
+
+        const ofTool = (await createWorkspaceSearchTool(pool, down, readAccess).execute({ query: "padj", limit: 8 }, context))._unsafeUnwrap().results;
+        const ofHost = await read({ analyses: ["A", "B"], drive: true }, { text: "padj", limit: 8 }, IN_ANALYSIS);
+
+        expect(pathsOf(ofHost.hits)).toEqual([`/A/${DE}`, `/B/${DE}`, "/project/d1/meta/padj.csv"]);
+        expect(ofTool.map((hit) => hit.path)).toEqual(pathsOf(ofHost.hits));
+    });
+
+    it("A person searches a project with no analysis open", async () => {
+        await output("A");
+        await output("B");
+
+        const { hits } = await read({ analyses: ["A", "B"] }, { text: "padj", limit: 8 });
+
+        expect(hits.map(({ hit, target }) => [hit.owner, hit.entry, target.fromAnalysis])).toEqual([
+            [{ kind: "analysis", analysisId: "A" }, DE, { analysisId: "A", name: "Analysis A" }],
+            [{ kind: "analysis", analysisId: "B" }, DE, { analysisId: "B", name: "Analysis B" }],
+        ]);
+    });
+
+    it("The view fails", async () => {
+        await output("A");
+        const readAccess = accessOver(() => Promise.reject(new Error("down")));
+
+        const failed = await searchReadableFiles({ pool, readAccess }, sessionOf(IN_PROJECT), { text: "padj", limit: 8 });
+
+        expect(failed._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "fileSearch.view" });
+    });
+
+    it("The decision of the hits fails", async () => {
+        await output("A");
+        const access = accessOf({ analyses: ["A"] });
+        const decide = () => errAsync({ type: "read_failed", op: "test.decide", cause: new Error("down") } as const);
+        const readAccess: Pick<ReadAccess, "reader"> = { reader: (session, ids) => access.reader(session, ids).map(({ view }) => ({ view, decide })) };
+
+        const failed = await searchReadableFiles({ pool, readAccess }, sessionOf(IN_PROJECT), { text: "padj", limit: 8 });
+
+        expect(failed._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "test.decide" });
+    });
+
+    it("A session of an index root finds only the files of its index root", async () => {
+        await output("A");
+        await driveFile("meta/padj_1.csv");
+        await driveFile("meta/padj_2.csv");
+
+        const page = await read({ analyses: ["A"], drive: true }, { text: "padj", limit: 1 }, IN_DRIVE);
+
+        expect(pathsOf(page.hits)).toEqual(["/project/d1/meta/padj_1.csv"]);
+        expect(page.nextCursor).not.toBeNull();
+    });
+
+    it("A session of an index root that its view does not hold gets no hit and no cursor", async () => {
+        await driveFile("meta/padj_1.csv");
+        await driveFile("meta/padj_2.csv");
+
+        const page = await read({ analyses: [] }, { text: "padj", limit: 1 }, IN_DRIVE);
+
+        expect(page).toEqual({ hits: [], nextCursor: null });
+    });
+
+    describe("a project with many analyses", () => {
+        async function analyses(count: number): Promise<string[]> {
+            const ids = Array.from({ length: count }, (_, index) => `U${String(index).padStart(4, "0")}`);
+            await pool.query("INSERT INTO cortex_analysis_projects (analysis_id, project_id) SELECT unnest($1::text[]), 'P'", [ids]);
+            return ids;
+        }
+
+        /** The sizes of the asks of a search, in order. 0 is the view with no ask. Each ask after `failAfter` calls fails. */
+        async function asksOf(unlisted: readonly string[], failAfter = Number.POSITIVE_INFINITY) {
+            const port = portOf({ analyses: [], unlisted });
+            const asks: number[] = [];
+            const readAccess = accessOver((session, ask) => {
+                asks.push(ask?.analysisIds.length ?? 0);
+                return asks.length > failAfter ? Promise.reject(new Error("down")) : port(session, ask);
+            });
+            const page = await searchReadableFiles({ pool, readAccess }, sessionOf(IN_PROJECT), { text: "padj", limit: 1 });
+            return { asks, page };
+        }
+
+        it("asks one time for each analysis, at most 50 in one ask, and finds the file of the last one", async () => {
+            const ids = await analyses(2_000);
+            await output("U1999");
+
+            const { asks, page } = await asksOf(ids);
+
+            expect(asks).toEqual([0, ...Array.from({ length: 40 }, () => 50)]);
+            expect(pathsOf(page._unsafeUnwrap().hits)).toEqual([`/U1999/${DE}`]);
+        });
+
+        it("refuses a project past the limit, with no call of the port", async () => {
+            const { asks, page } = await asksOf(await analyses(2_001));
+
+            expect(asks).toEqual([]);
+            expect(page._unsafeUnwrapErr()).toEqual({
+                type: "too_many_analyses",
+                limit: 2_000,
+                message: "the project has more than 2000 analyses, the limit of a search",
+            });
+        });
+
+        it("starts no more ask after one fails", async () => {
+            const { asks, page } = await asksOf(await analyses(2_000), 1);
+
+            expect(asks.length).toBeLessThanOrEqual(5);
+            expect(page._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "fileSearch.view" });
+        });
+    });
+
+    it("decides the hits from the answer that gave the reach, thus a right that ends during a search moves no cursor", async () => {
+        for (const name of ["padj_1", "padj_2"]) await output("B", `runs/r1/de/output/${name}.csv`, null);
+        let asks = 0;
+        // The first ask names B, and each later one does not.
+        const readAccess = accessOver((_session, ask) => {
+            const siblings = ask !== undefined && asks++ === 0 ? [siblingOf("B")] : [];
+            return Promise.resolve({ project: { indexRoots: [] }, output: null, siblings });
+        });
+
+        const page = (await searchReadableFiles({ pool, readAccess }, sessionOf(IN_PROJECT), { text: "padj", limit: 1 }))._unsafeUnwrap();
+
+        expect(pathsOf(page.hits)).toEqual(["/B/runs/r1/de/output/padj_1.csv"]);
+        expect(page.nextCursor).toBe(Buffer.from("1:analysis:item:B:runs/r1/de/output/padj_1.csv").toString("base64url"));
+        expect(asks).toBe(1);
+    });
+
+    it("warns when a search reads more files than the bound", async () => {
+        await output("A");
+        await output("A", "runs/r1/de/output/other.csv", null);
+        const warnings: unknown[] = [];
+        const logger: Logger = { ...silentLogger, warn: (msg, fields) => void warnings.push([msg, fields]) };
+
+        const deps = { pool, readAccess: accessOf({ analyses: ["A"] }), logger, itemBound: 1 };
+
+        const { hits } = (await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "padj", limit: 8 }))._unsafeUnwrap();
+
+        expect(hits).toHaveLength(1);
+        expect(warnings).toEqual([["a search reads more files than the bound of 1", { items: 2, projectId: "P", analysisId: undefined }]]);
+    });
+
+    it.each([
+        [IN_PROJECT, "fileSearch.queryProjectAnalysisIds"],
+        [IN_DRIVE, "fileSearch.search"],
+    ])("gives a failure of the database as a DbError: %j", async (scope, op) => {
+        const down: Querier = { query: () => Promise.reject(new Error("down")) };
+        const readAccess = accessOf({ analyses: [], drive: true });
+
+        const failed = await searchReadableFiles({ pool: down, readAccess }, sessionOf(scope), { text: "padj", limit: 8 });
+
+        expect(failed._unsafeUnwrapErr()).toMatchObject({ type: "query_failed", op });
+    });
+});
+
+describe("a search gives no hit that the session cannot read", () => {
+    it.each([IN_PROJECT, IN_ANALYSIS])("An analysis that the view does not name: %j", async (scope) => {
+        // The path of E sorts first, thus it would take the one place.
+        await output("E", "runs/r1/de/output/a.csv");
+        await output("B", "runs/r1/de/output/b.csv");
+
+        const { hits } = await read({ analyses: ["B"] }, { text: "padj", limit: 1 }, scope);
+
+        expect(pathsOf(hits)).toEqual(["/B/runs/r1/de/output/b.csv"]);
+    });
+
+    it.each(["padj", "de.csv", "out/E"])("The copy of an unreadable output in a drive that the view does not hold: %s", async (text) => {
+        await storedOutput("E");
+
+        expect(await read({ analyses: [] }, { text, limit: 8 })).toEqual({ hits: [], nextCursor: null });
+    });
+
+    it.each(["padj", "de.csv"])("The copy of an unreadable output in a drive that the view holds: %s", async (text) => {
+        await storedOutput("E");
+
+        const { hits } = await read({ analyses: [], drive: true }, { text, limit: 8 });
+
+        expect(pathsOf(hits)).toEqual([`/project/d1/out/E/${DE}`]);
+        expect(hits[0]?.hit).toMatchObject({
+            owner: { kind: "index_root", indexRootId: "d1" },
+            type: "project-file",
+            words: "",
+            origin: { runId: null, stepId: null, stepTitle: null, threadId: null },
+        });
+        expect(hits[0]?.target.fromAnalysis).toBeUndefined();
+    });
+
+    it("gives a readable output and its copy in a drive as one hit, with no analysis open", async () => {
+        await storedOutput("A");
+
+        const { hits } = await read({ analyses: ["A"], drive: true }, { text: "padj", limit: 8 });
+
+        expect(pathsOf(hits)).toEqual([`/A/${DE}`]);
+    });
+
+    it("gives no file below the hidden directory", async () => {
+        await output("A", ".sandbox/padj.json");
+
+        expect((await read({ analyses: ["A"] }, { text: "padj", limit: 8 })).hits).toEqual([]);
+    });
+});
+
+describe("a search by name has pages", () => {
+    it("The pages hold each match one time", async () => {
+        await output("A");
+        await output("B");
+        for (const name of ["padj_1", "padj_2", "padj:3", "padj_4", "padj_5"]) await output("A", `runs/r1/de/figures/${name}.png`, null);
+        const rights = { analyses: ["A", "B"] };
+
+        const pages = await pagesOf(rights, { text: "padj", limit: 3 });
+
+        const all = pathsOf((await read(rights, { text: "padj", limit: 100 })).hits);
+        expect(all).toHaveLength(7);
+        expect(pages.map((page) => page.hits.length)).toEqual([3, 3, 1]);
+        expect(pages.flatMap((page) => pathsOf(page.hits))).toEqual(all);
+    });
+
+    it("A page after an unreadable match", async () => {
+        await output("A", "runs/r1/de/output/padj_1.csv", null);
+        for (const name of ["padj_2", "padj_3", "padj_4"]) await output("E", `runs/r1/de/output/${name}.csv`, null);
+        await output("A", "runs/r1/de/output/padj_5.csv", null);
+
+        const pages = await pagesOf({ analyses: ["A"] }, { text: "padj", limit: 2 });
+
+        expect(pages.flatMap((page) => pathsOf(page.hits))).toEqual(["/A/runs/r1/de/output/padj_1.csv", "/A/runs/r1/de/output/padj_5.csv"]);
+    });
+
+    it("a full last page has no cursor", async () => {
+        for (const name of ["padj_1", "padj_2", "padj_3", "padj_4"]) await output("A", `runs/r1/de/output/${name}.csv`, null);
+
+        const pages = await pagesOf({ analyses: ["A"] }, { text: "padj", limit: 2 });
+
+        expect(pages.map((page) => page.hits.length)).toEqual([2, 2]);
+    });
+
+    it("no cursor names a file that the person cannot read", async () => {
+        for (const [index, analysisId] of ["E1", "E2", "E3", "A", "E4", "E5", "B", "E6"].entries())
+            await output(analysisId, `runs/r1/de/output/padj_${index}.csv`, null);
+
+        const pages = await pagesOf({ analyses: ["A"], unlisted: ["B"] }, { text: "padj", limit: 1 });
+
+        expect(pages.map((page) => pathsOf(page.hits))).toEqual([["/A/runs/r1/de/output/padj_3.csv"], ["/B/runs/r1/de/output/padj_6.csv"]]);
+        const cursors = pages.flatMap(({ nextCursor }) => (nextCursor === null ? [] : [Buffer.from(nextCursor, "base64url").toString()]));
+        expect(cursors).toEqual(["1:analysis:item:A:runs/r1/de/output/padj_3.csv"]);
+    });
+
+    it("no cursor names a file below the hidden directory", async () => {
+        await output("A", ".sandbox/padj_1.json", null);
+        for (const name of ["padj_2", "padj_3"]) await output("A", `runs/r1/de/output/${name}.csv`, null);
+
+        const pages = await pagesOf({ analyses: ["A"] }, { text: "padj", limit: 1 });
+
+        expect(pages.map((page) => pathsOf(page.hits))).toEqual([["/A/runs/r1/de/output/padj_2.csv"], ["/A/runs/r1/de/output/padj_3.csv"]]);
+    });
+
+    // The path of the copy sorts before the path of the output, thus a limit of 1 puts them on two pages.
+    it.each([1, 2])("gives an output of an analysis that only an ask names, and no copy of it in the drive, with a limit of %d", async (limit) => {
+        await storedOutput("B");
+        await driveFile("zz/de.csv");
+
+        const pages = await pagesOf({ analyses: [], unlisted: ["B"], drive: true }, { text: "de.csv", limit });
+
+        expect(pages.flatMap((page) => pathsOf(page.hits))).toEqual([`/B/${DE}`, "/project/d1/zz/de.csv"]);
+    });
+
+    it("gives no copy of an output of an analysis that only an ask names, for only the files of a drive", async () => {
+        await storedOutput("B");
+        await driveFile("zz/de.csv");
+
+        const { hits } = await read({ analyses: [], unlisted: ["B"], drive: true }, { text: "de.csv", types: ["project-file"], limit: 8 });
+
+        expect(pathsOf(hits)).toEqual(["/project/d1/zz/de.csv"]);
+    });
+
+    it("An empty text gives no hit, and still refuses a bad cursor", async () => {
+        const deps = { pool, readAccess: accessOf({ analyses: ["A"] }) };
+        await output("A");
+
+        const empty = await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "", limit: 1 });
+        const bad = await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "", limit: 1, cursor: "!!" });
+
+        expect(empty._unsafeUnwrap()).toEqual({ hits: [], nextCursor: null });
+        expect(bad._unsafeUnwrapErr()).toEqual({ type: "invalid_cursor" });
+    });
+
+    it("Only some types", async () => {
+        await output("A");
+        await driveFile("meta/padj.csv");
+
+        const { hits } = await read({ analyses: ["A"], drive: true }, { text: "padj", types: ["output", "output-group"], limit: 8 });
+
+        expect(hits.map(({ hit }) => hit.type)).toEqual(["output"]);
+    });
+
+    const position = (text: string): string => Buffer.from(text).toString("base64url");
+    it.each([
+        ["not base64url", "!!"],
+        ["an unknown rank", position("2:analysis:item:A:x")],
+        ["an unknown owner", position("0:person:item:A:x")],
+        ["no key", position("0:analysis:item:A:")],
+        ["an empty text", ""],
+    ])("A bad cursor: %s", async (_name, cursor) => {
+        const none: Querier = { query: () => Promise.reject(new Error("the search reached the database")) };
+
+        const failed = await searchReadableFiles({ pool: none, readAccess: accessOf({ analyses: [] }) }, sessionOf(IN_PROJECT), {
+            text: "padj",
+            limit: 8,
+            cursor,
+        });
+
+        expect(failed._unsafeUnwrapErr()).toEqual({ type: "invalid_cursor" });
+    });
+
+    it.each([
+        [-1, 1],
+        [0, 1],
+        [2.5, 2],
+        [Number.NaN, 1],
+        [101, 100],
+    ])("takes a limit of %d as %d", async (limit, count) => {
+        const owner = { kind: "index_root", indexRootId: "d1" } as const;
+        const files = Array.from(
+            { length: 101 },
+            (_, index) =>
+                ({
+                    kind: "file",
+                    path: `padj/${index}.csv`,
+                    sizeBytes: 1,
+                    format: null,
+                    columns: null,
+                    version: "v1",
+                    modifiedAt: "2026-12-01T00:00:00.000Z",
+                }) as const,
+        );
+        (await upsertListedItems(pool, owner, files))._unsafeUnwrap();
+
+        const page = await read({ analyses: [], drive: true }, { text: "padj", limit });
+
+        expect(page.hits).toHaveLength(count);
+        expect(page.nextCursor).not.toBeNull();
+    });
+});
+
+describe("a search by meaning is the choice of the caller", () => {
+    it("A search with an embedding", async () => {
+        await output("A", "runs/r1/de/output/a.csv", null);
+        await output("A");
+        const rights = { analyses: ["A"] };
+
+        const byMeaning = await read(rights, { text: "padj", vector: [1, 0, 0], limit: 2 });
+        const byName = await read(rights, { text: "padj", limit: 2 });
+
+        expect(byMeaning.hits.map(({ hit }) => [hit.entry, hit.match])).toEqual([
+            [DE, "column"],
+            ["runs/r1/de/output/a.csv", "semantic"],
+        ]);
+        expect(byMeaning.nextCursor).toBeNull();
+        expect(byName.hits.map(({ hit }) => hit.match)).toEqual(["column"]);
+    });
+});

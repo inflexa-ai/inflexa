@@ -135,7 +135,10 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
     `file_stat`, `grep`, and the semantic `workspace_search`. It is
     **sandbox-independent**, thus it is available to an agent with no sandbox.
     The conversation agent reads and searches the workspace, holds the two file
-    tools, and never holds a sandbox. `ReadAccess` (`workspace/read-access.ts`)
+    tools, and never holds a sandbox. The tool of the agent and a route of a host
+    search with one function, `searchReadableFiles` (`workspace/file-search.ts`).
+    A person can also search a project with no analysis open. `ReadAccess`
+    (`workspace/read-access.ts`)
     decides each path for the session. Then it lists or reads through
     `HostFiles` (`workspace/host-files.ts`), the port of the embedder. The port
     gives pages of a folder, and ranges of a file at a version. The embedder
