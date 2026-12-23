@@ -49,7 +49,7 @@ A page SHALL give the path, the version, the size, and the time of each file, an
 
 ### Requirement: The host merges a folder above the step folders
 
-A step folder of the own tree SHALL have one place: the disk while its folder is there, else the storage. For a folder that holds entries of the two places, the host SHALL give the entries of each step folder from its one place, and a folder that is in the two places SHALL be one entry. The pages SHALL give each entry one time, also when a step folder goes from the disk to the storage between two pages: the storage SHALL give the entries of that folder that the disk did not give before. A file of the run folder itself SHALL come from the disk.
+A step folder of the own tree SHALL have one place: the disk while its folder is there, else the storage. For a folder that holds entries of the two places, the host SHALL give the entries of each step folder from its one place, and a folder that is in the two places SHALL be one entry. The pages SHALL give each entry one time, also when a step folder goes from the disk to the storage between two pages: the storage SHALL give the entries of that folder that the disk did not give before. A file of the run folder itself, and a file below `imports/`, SHALL come from the disk while the disk holds it, else from the storage.
 
 #### Scenario: One step on the disk and one in the storage
 
@@ -74,6 +74,12 @@ A step folder of the own tree SHALL have one place: the disk while its folder is
 - **GIVEN** a step folder with three files, and a first page that gave two of them from the disk
 - **WHEN** the folder leaves the disk before the next page
 - **THEN** the pages after it give the third file from the storage, one time
+
+#### Scenario: The synthesis of a run is only in the storage
+
+- **GIVEN** a run whose `synthesis.json` left the disk
+- **WHEN** an agent lists the folder of the run
+- **THEN** the listing gives `synthesis.json` from the storage, one time
 
 ### Requirement: A read names a version
 

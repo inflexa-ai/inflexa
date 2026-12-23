@@ -128,24 +128,24 @@ A finding MUST derive as confirmed only when it is `active`, carries no `duplica
 
 ### Requirement: Run synthesis folds automatically into analysis memory
 
-Run synthesis is structured for extraction (not shown directly to a person) and MUST carry only `runId`, `findings` (each with `stepId`, `title`, `description`, `verdict`, `confidence`, `confirmation`, `references`, `files`, and `deliverables`), and `limitations` for both plan and ad hoc runs. When `write` receives `{ kind: "run-ended", runId }`, the module MUST read `runs/{runId}/synthesis.json` (or use the passed `synthesis`), fold findings and limitations against active entries via one small-model call that only places and links entries and extracts open questions, copy the finding claim, verdict, confidence, confirmation, and `from_run`, `file`, `deliverable`, and `cites` links deterministically by code, enforce deterministic post-rules (duplicate links, confidence-gated supersedes, contested refutes, at most 3 open questions, caveats from all limitations), and deduplicate via `callKey`. On model failure, it MUST still append findings as `new` and limitations as `caveat`.
+Run synthesis is structured for extraction (not shown directly to a person) and MUST carry only `runId`, `findings` (each with `stepId`, `title`, `description`, `verdict`, `confidence`, `confirmation`, `references`, `files`, and `deliverables`), and `limitations` for both plan and ad hoc runs. When `write` receives `{ kind: "run-ended", runId, synthesis }`, the module MUST fold findings and limitations against active entries via one small-model call that only places and links entries and extracts open questions, copy the finding claim, verdict, confidence, confirmation, and `from_run`, `file`, `deliverable`, and `cites` links deterministically by code, enforce deterministic post-rules (duplicate links, confidence-gated supersedes, contested refutes, at most 3 open questions, caveats from all limitations), and deduplicate via `callKey`. On model failure, it MUST still append findings as `new` and limitations as `caveat`.
 
 #### Scenario: Completed run synthesis folds into typed entries
 
-- **GIVEN** a run `R1` wrote `runs/R1/synthesis.json` with findings and limitations
-- **WHEN** `write` receives `{ kind: "run-ended", runId: "R1" }`
+- **GIVEN** a run `R1` with a synthesis that has findings and limitations
+- **WHEN** `write` receives `{ kind: "run-ended", runId: "R1", synthesis }`
 - **THEN** each finding is stored as a `finding` linked `from_run -> R1`, each limitation as a `caveat`, and up to 3 extracted open questions as `question` entries
 
 #### Scenario: Fold degrades gracefully when the small model fails
 
 - **GIVEN** the small model returns an error or invalid JSON during fold
-- **WHEN** `write` receives `{ kind: "run-ended", runId: "R1" }`
+- **WHEN** `write` receives `{ kind: "run-ended", runId: "R1", synthesis }`
 - **THEN** the synthesis findings and limitations are still appended as `new` findings and `caveat` entries and the write succeeds
 
 #### Scenario: Replayed run-ended event does not double-fold
 
 - **GIVEN** run `R1` was already folded with `callKey` `"run-fold:R1"`
-- **WHEN** `write` receives `{ kind: "run-ended", runId: "R1" }` again with the same `callKey`
+- **WHEN** `write` receives `{ kind: "run-ended", runId: "R1", synthesis }` again with the same `callKey`
 - **THEN** no duplicate entries are created and the original entry ids are returned
 
 ### Requirement: Fresh turn reads return a compact card without findings
@@ -245,3 +245,9 @@ Observation-log compaction MUST remain the memory of one chat without changing i
 ### Requirement: Memory module emits OpenTelemetry metrics
 
 The memory module MUST emit OpenTelemetry metrics on the `cortex.harness.memory` meter: `cortex.harness.memory.entries_written` (by `type` and `origin`), `cortex.harness.memory.fold.calls` and `cortex.harness.memory.fold.duration` (by `result`: `model`, `fallback`, or `skipped`), `cortex.harness.memory.recall.calls` and `cortex.harness.memory.recall.hits` (by `scope`), and `cortex.harness.memory.turn.injected_chars` (by `kind`: `card` or `delta`).
+
+#### Scenario: A synthesis with nothing to fold counts as skipped
+
+- **GIVEN** a run synthesis with no finding and no limitation
+- **WHEN** `write` receives its `run-ended` draft
+- **THEN** `cortex.harness.memory.fold.calls` counts one call with the result `skipped`
