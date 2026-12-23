@@ -3,6 +3,10 @@
  * before it waits and deletes it when the wait ends. A stop of the work deletes the rows of the work.
  *
  * `cortex_run_pauses` holds a record of each time that a run started to wait for a person. It stays after the wait.
+ *
+ * The topic tells the kinds of a row apart: `pause:` for a recorded pause, and `in-place:` for a wait in place, which
+ * calls no function of DBOS. A write and a clear of a wait in place never touch the row of a recorded pause, because
+ * the replay of that workflow comes back to it.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -45,6 +49,19 @@ export type PauseRecord = PauseOwner & {
     readonly runSession?: RunSession;
 };
 
+/** The topic of a wait in place. Each other kind of row has another prefix. */
+export type InPlaceTopic = `in-place:${string}`;
+
+/** What a wait in place reads about itself. */
+export type InPlaceRow = {
+    readonly topic: InPlaceTopic;
+    readonly state: "retrying" | "paused";
+    /** ISO 8601. */
+    readonly pausedAt: string;
+    /** The message of a person to this topic. */
+    readonly message?: "resume" | "hold";
+};
+
 /** A paused workflow of an analysis. Only these rows reach a list of the work of an analysis. */
 export type AnalysisPauseRecord = Extract<PauseRecord, { readonly analysisId: string }> & { readonly workKind: AnalysisWorkKind };
 
@@ -80,6 +97,15 @@ const PauseRowSchema = z.object({
         })
         .nullable(),
 });
+
+const InPlaceRowSchema = z
+    .object({
+        topic: z.templateLiteral(["in-place:", z.string()]),
+        state: z.enum(["retrying", "paused"]),
+        paused_at: z.date(),
+        message: z.enum(["resume", "hold"]).nullable(),
+    })
+    .transform((row): InPlaceRow => ({ topic: row.topic, state: row.state, pausedAt: row.paused_at.toISOString(), message: row.message ?? undefined }));
 
 /**
  * The row-reading surface of the reads: one query whose rows the row schema types. A computed test fake satisfies
@@ -147,38 +173,47 @@ function suspendedSql({ workId, activeStatuses, exceptWorkflowId }: { workId: st
              )`;
 }
 
-const UPSERT_PAUSE_SQL = withThreadSignalSql(
-    `INSERT INTO cortex_paused_work (${COLUMNS})
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-     ON CONFLICT (workflow_id) DO UPDATE SET
-       work_id = EXCLUDED.work_id, work_kind = EXCLUDED.work_kind, waiter = EXCLUDED.waiter, analysis_id = EXCLUDED.analysis_id,
-       index_root_id = EXCLUDED.index_root_id, thread_id = EXCLUDED.thread_id, user_id = EXCLUDED.user_id, state = EXCLUDED.state, cause = EXCLUDED.cause, attempt = EXCLUDED.attempt,
-       retry_at = EXCLUDED.retry_at, topic = EXCLUDED.topic, paused_at = EXCLUDED.paused_at,
-       run_session = EXCLUDED.run_session`,
-    "pause",
-);
+/** The insert of one row from `source`, which gives the values of {@link valuesOf} in the order of the columns. */
+function insertSql(source: string): string {
+    return `INSERT INTO cortex_paused_work (${COLUMNS}) ${source}`;
+}
+
+/** The insert of {@link insertSql}, which replaces the row that the workflow has. */
+function upsertSql(source: string): string {
+    return `${insertSql(source)}
+             ON CONFLICT (workflow_id) DO UPDATE SET
+               work_id = EXCLUDED.work_id, work_kind = EXCLUDED.work_kind, waiter = EXCLUDED.waiter, analysis_id = EXCLUDED.analysis_id,
+               index_root_id = EXCLUDED.index_root_id, thread_id = EXCLUDED.thread_id, user_id = EXCLUDED.user_id, state = EXCLUDED.state, cause = EXCLUDED.cause, attempt = EXCLUDED.attempt,
+               retry_at = EXCLUDED.retry_at, topic = EXCLUDED.topic, paused_at = EXCLUDED.paused_at,
+               run_session = EXCLUDED.run_session`;
+}
+
+const PARAMETERS = "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15";
+
+function valuesOf(record: PauseRecord): unknown[] {
+    return [
+        record.workflowId,
+        record.workId,
+        record.workKind,
+        record.waiter === undefined ? null : JSON.stringify(record.waiter),
+        record.analysisId ?? null,
+        record.indexRootId ?? null,
+        record.threadId ?? null,
+        record.userId,
+        record.state,
+        JSON.stringify(record.cause),
+        record.attempt,
+        record.retryAt ?? null,
+        record.topic,
+        record.pausedAt,
+        record.runSession === undefined ? null : JSON.stringify(record.runSession),
+    ];
+}
+
+const UPSERT_PAUSE_SQL = withThreadSignalSql(upsertSql(`VALUES (${PARAMETERS})`), "pause");
 
 function upsertPause(q: Querier | TransactionQuerier, record: PauseRecord): Promise<unknown> {
-    return q.query({
-        text: UPSERT_PAUSE_SQL,
-        values: [
-            record.workflowId,
-            record.workId,
-            record.workKind,
-            record.waiter === undefined ? null : JSON.stringify(record.waiter),
-            record.analysisId ?? null,
-            record.indexRootId ?? null,
-            record.threadId ?? null,
-            record.userId,
-            record.state,
-            JSON.stringify(record.cause),
-            record.attempt,
-            record.retryAt ?? null,
-            record.topic,
-            record.pausedAt,
-            record.runSession === undefined ? null : JSON.stringify(record.runSession),
-        ],
-    });
+    return q.query({ text: UPSERT_PAUSE_SQL, values: valuesOf(record) });
 }
 
 /**
@@ -216,6 +251,68 @@ export function recordPause(pool: Querier & Connectable, record: PauseRecord): R
             await upsertPause(client, record);
         }),
     );
+}
+
+const IS_IN_PLACE_ROW = "starts_with(cortex_paused_work.topic, 'in-place:')";
+
+/**
+ * Write the row of a workflow that waits in place, and tell whether it wrote it. `seen` is the row that the caller read
+ * before: the write changes an existing row only while the topic and the state of that row are still those of `seen`.
+ * With no `seen` it only inserts. It writes nothing for a workflow that is not live.
+ */
+export function recordInPlaceWait(
+    pool: Querier,
+    record: PauseRecord & { readonly topic: InPlaceTopic },
+    seen: Pick<InPlaceRow, "topic" | "state"> | undefined,
+): ResultAsync<boolean, DbError> {
+    // A stop cancels the workflow, then deletes its rows. `FOR SHARE` makes a cancel and this write run one after the
+    // other: after the cancel, the read of the status gives no row, and before it, the delete of the stop sees this row.
+    const liveWorkflow = `SELECT ${PARAMETERS} FROM dbos.workflow_status WHERE workflow_uuid = $1 AND status = ANY($16::text[]) FOR SHARE`;
+    const change =
+        seen === undefined
+            ? `${insertSql(liveWorkflow)} ON CONFLICT (workflow_id) DO NOTHING`
+            : `${upsertSql(liveWorkflow)} WHERE cortex_paused_work.topic = $17 AND cortex_paused_work.state = $18`;
+    const values = [...valuesOf(record), ACTIVE_STATUSES, ...(seen === undefined ? [] : [seen.topic, seen.state])];
+    // `withThreadSignalSql` gives one row for each signal, and a row with no thread sends none. The union adds one row
+    // for each changed row.
+    return tryMutation("pausedWork.recordInPlace", () => pool.query(`${withThreadSignalSql(change, "pause")} UNION ALL SELECT NULL FROM changed`, values)).map(
+        ({ rowCount }) => (rowCount ?? 0) > 0,
+    );
+}
+
+/**
+ * Delete the row of a wait in place that ended, only while its topic is one of `topics`. A write can land and lose its
+ * answer, thus a wait names the topic that it read and each topic that it wrote after that read. With no such row it
+ * sends no signal.
+ */
+export function clearInPlaceWait(pool: Querier, wait: { readonly workflowId: string; readonly topics: readonly InPlaceTopic[] }): ResultAsync<void, DbError> {
+    return tryMutation("pausedWork.clearInPlace", () =>
+        pool.query(withThreadSignalSql("DELETE FROM cortex_paused_work WHERE workflow_id = $1 AND topic = ANY($2::text[])", "pause"), [
+            wait.workflowId,
+            wait.topics,
+        ]),
+    ).map(() => undefined);
+}
+
+/**
+ * The row of the workflow itself, only while it is the row of a wait in place, with the message that a person sent to
+ * it: `work.resume` or `work.hold`. A resume wins over a hold. A wait in place receives nothing, thus it reads the
+ * message here.
+ */
+export function readInPlaceWait(pool: Querier, workflowId: string): ResultAsync<InPlaceRow | undefined, DbError> {
+    return tryQuery("pausedWork.inPlaceWait", async () => {
+        // `DBOS.send` stores an idempotency key as `<key>::<destination>`. The key of a resume is the topic of its wait,
+        // and the key of a hold is `<topic>:hold`.
+        const { rows } = await pool.query(
+            `SELECT topic, state, paused_at,
+                    CASE WHEN EXISTS (SELECT FROM dbos.notifications WHERE message_uuid = cortex_paused_work.topic || '::' || $1) THEN 'resume'
+                         WHEN EXISTS (SELECT FROM dbos.notifications WHERE message_uuid = cortex_paused_work.topic || ':hold::' || $1) THEN 'hold'
+                    END AS message
+             FROM cortex_paused_work WHERE workflow_id = $1 AND ${IS_IN_PLACE_ROW}`,
+            [workflowId],
+        );
+        return rows[0] === undefined ? undefined : InPlaceRowSchema.parse(rows[0]);
+    });
 }
 
 /** Delete the row of a workflow whose wait ended. A second delete changes nothing. */
