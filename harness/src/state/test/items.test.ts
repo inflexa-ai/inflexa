@@ -9,8 +9,10 @@ import type { Pool } from "pg";
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { createThreadStore } from "../../memory/thread-store.js";
+import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../db.js";
 import { setItemGroups, upsertNotes } from "../file-notes.js";
+import { initCortexState } from "../init.js";
 import { deleteIndexRootProfiles, ensureIndexRootRow, readIndexRootProfiles } from "../index-root-profiles.js";
 import {
     copyOutputColumns,
@@ -24,6 +26,7 @@ import {
     queryAnalysisArtifacts,
     queryArtifactOrigins,
     queryArtifactPage,
+    queryDatasets,
     queryStepArtifactPaths,
     queryStepSummaryPaths,
     queryStepTemplateArtifacts,
@@ -31,6 +34,7 @@ import {
     readItemsBefore,
     readListedPage,
     recordStoredFiles,
+    replaceStepItems,
     setArtifactIds,
     updateFileIds,
     upsertListedItems,
@@ -40,9 +44,11 @@ import {
     writeItemColumns,
     type AnalysisOwner,
     type ArtifactPageQuery,
+    type ItemFacts,
     type ItemOf,
     type ListedItem,
 } from "../items.js";
+import { migrateTo, restoreTheOldLedgers } from "./migration-replay.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -59,7 +65,7 @@ function analysis(analysisId: string, projectId = "p1"): AnalysisOwner {
     return { kind: "analysis", analysisId, projectId };
 }
 
-function stepItem(path: string, over: Partial<ItemOf<"step">> = {}, origin: Partial<ItemOf<"step">["origin"]> = {}): ItemOf<"step"> {
+function stepItem(path: string, over: Partial<ItemFacts> = {}, origin: Partial<ItemOf<"step">["origin"]> = {}): ItemOf<"step"> {
     const [, runId = "r1", stepId = "s1"] = path.split("/");
     return {
         path,
@@ -67,8 +73,13 @@ function stepItem(path: string, over: Partial<ItemOf<"step">> = {}, origin: Part
         format: "csv",
         columns: null,
         ...over,
+        kind: "file",
         origin: { by: "step", runId, stepId, stepTitle: "DE", role: "output", hash: "sha256:h", artifactType: "output", template: null, ...origin },
     };
+}
+
+function stepDataset(path: string, dataset: "zarr" | "10x" | "dicom", members = 3): ItemOf<"step"> {
+    return { ...stepItem(path), kind: "dataset", dataset, members };
 }
 
 function sessionItem(path: string, origin: ItemOf<"thread">["origin"] = { by: "thread", threadId: "t1", hash: "sha256:s" }): ItemOf<"thread"> {
@@ -288,6 +299,77 @@ describe("the writes of the files that the harness wrote", () => {
     });
 });
 
+/** A pool that keeps the text of each statement of its connections. */
+function recordingConnections(pool: Pool): { connections: Connectable; statements: string[] } {
+    const statements: string[] = [];
+    const connections: Connectable = {
+        connect: async () => {
+            const client = await pool.connect();
+            return {
+                query: (textOrConfig, values) => {
+                    statements.push(typeof textOrConfig === "string" ? textOrConfig : textOrConfig.text);
+                    return client.query(textOrConfig, values);
+                },
+                release: () => client.release(),
+            };
+        },
+    };
+    return { connections, statements };
+}
+
+describe("a second registration of a step", () => {
+    const step = { runId: "r1", stepId: "s1" };
+    const folder = "runs/r1/s1/output/sc";
+    const members = ["matrix.mtx.gz", "barcodes.tsv.gz", "features.tsv.gz"].map((name) => stepItem(`${folder}/${name}`));
+    const table = stepItem("runs/r1/s1/output/de.csv");
+    const paths = async (ownerId: string): Promise<string[]> => (await rowsOf(ownerId)).map((row) => row.path);
+
+    it("deletes the items of the step that it did not write, with their notes, and no other item", async () => {
+        const owner = analysis("step-retry");
+        const other = analysis("step-retry-other");
+        const session = sessionItem("conversation-sessions/t1/x.csv");
+        const otherStep = stepItem("runs/r1/s2/output/a.csv");
+        const otherRun = stepItem("runs/r2/s1/output/a.csv");
+        (await upsertStepItems(pool, owner, [...members, table, otherStep, otherRun]))._unsafeUnwrap();
+        (await upsertStepItems(pool, other, members))._unsafeUnwrap();
+        (await upsertSessionItem(pool, owner, session))._unsafeUnwrap();
+        (await upsertListedItems(pool, owner, [listed("input.csv")]))._unsafeUnwrap();
+        (
+            await upsertNotes(
+                pool,
+                owner,
+                [`${folder}/matrix.mtx.gz`, table.path].map((path) => ({
+                    note: { target: "item" as const, path, note: { description: "counts", kind: "count-matrix" as const } },
+                    embedding: null,
+                })),
+            )
+        )._unsafeUnwrap();
+        const second = [stepDataset(folder, "10x"), table];
+
+        expect((await replaceStepItems(pool, owner, step, second))._unsafeUnwrap()).toEqual({ written: second.length, refused: 0 });
+
+        expect(await paths(owner.analysisId)).toEqual([session.path, "input.csv", table.path, folder, otherStep.path, otherRun.path]);
+        expect(await paths(other.analysisId)).toHaveLength(members.length);
+        const notes = await pool.query("SELECT key FROM cortex_file_notes WHERE owner_id = $1", [owner.analysisId]);
+        expect(notes.rows).toEqual([{ key: table.path }]);
+    });
+
+    it("deletes each item of the step for an empty list, and deletes beside 10,000 paths in one statement", async () => {
+        const owner = analysis("step-retry-all");
+        const items = Array.from({ length: 10_000 }, (_, i) => stepItem(`runs/r1/s1/output/f${i}.csv`));
+        (await upsertStepItems(pool, owner, items))._unsafeUnwrap();
+        const { connections, statements } = recordingConnections(pool);
+
+        const replaced = await replaceStepItems(connections, owner, step, [...items, stepItem("a\u0000b")]);
+
+        expect(replaced._unsafeUnwrap()).toEqual({ written: items.length, refused: 1 });
+        expect(statements.filter((text) => text.startsWith("DELETE"))).toHaveLength(1);
+        expect(await paths(owner.analysisId)).toHaveLength(items.length);
+        expect((await replaceStepItems(pool, owner, step, []))._unsafeUnwrap()).toEqual({ written: 0, refused: 0 });
+        expect(await paths(owner.analysisId)).toEqual([]);
+    });
+});
+
 describe("the versions of stored files", () => {
     it("records matching written files in the analysis and leaves all other facts and notes intact", async () => {
         const owner = analysis("stored-files");
@@ -415,6 +497,177 @@ describe("the versions of stored files", () => {
     });
 });
 
+describe("the datasets of the steps", () => {
+    const insert = (origin: "step" | "thread", shape: string): Promise<unknown> => {
+        const columns = origin === "step" ? "run_id, step_id, step_title, role, artifact_type" : "thread_id";
+        const values = origin === "step" ? "'r1', 's1', 't', 'output', 'output'" : "'t1'";
+        return pool.query(
+            `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, size_bytes, hash, ${columns})
+             VALUES ('analysis', 'shapes', '${origin}-${shape}', '${origin}', '${shape}', 2, 1, 'h', ${values})`,
+        );
+    };
+    const shapesOf = async (ownerId: string): Promise<unknown[]> =>
+        (await pool.query<{ shape: string; members: number | null }>("SELECT shape, members FROM cortex_items WHERE owner_id = $1 ORDER BY path", [ownerId]))
+            .rows;
+
+    it("writes the kind and the count, changes them on a second write, and keeps the other shapes refused", async () => {
+        const owner = analysis("step-datasets");
+        const path = "runs/r1/s1/output/cells";
+
+        (await upsertStepItems(pool, owner, [stepDataset(path, "zarr", 3)]))._unsafeUnwrap();
+        expect(await shapesOf(owner.analysisId)).toEqual([{ shape: "zarr", members: 3 }]);
+
+        (await upsertStepItems(pool, owner, [stepDataset(path, "10x", 5)]))._unsafeUnwrap();
+        expect(await shapesOf(owner.analysisId)).toEqual([{ shape: "10x", members: 5 }]);
+
+        (await upsertStepItems(pool, owner, [stepItem(path)]))._unsafeUnwrap();
+        expect(await shapesOf(owner.analysisId)).toEqual([{ shape: "file", members: null }]);
+
+        await expect(insert("step", "indexed")).rejects.toMatchObject({ constraint: "cortex_items_kind_check" });
+        await expect(insert("thread", "zarr")).rejects.toMatchObject({ constraint: "cortex_items_kind_check" });
+    });
+
+    it("removes the external ids of a file when its path becomes a dataset, and keeps them off the dataset", async () => {
+        const owner = analysis("step-dataset-ids");
+        const path = "runs/r1/s1/output/cells";
+        const ids = async (): Promise<unknown[]> =>
+            (await pool.query<{ shape: string }>("SELECT shape, artifact_id, file_id FROM cortex_items WHERE owner_id = $1", [owner.analysisId])).rows;
+        (await upsertStepItems(pool, owner, [stepItem(path)]))._unsafeUnwrap();
+        (await setArtifactIds(pool, owner.analysisId, [{ path, artifactId: "art-cells" }]))._unsafeUnwrap();
+        (await updateFileIds(pool, [{ artifactId: "art-cells", fileId: "file-cells" }]))._unsafeUnwrap();
+
+        (await upsertStepItems(pool, owner, [stepDataset(path, "zarr")]))._unsafeUnwrap();
+        expect(await ids()).toEqual([{ shape: "zarr", artifact_id: null, file_id: null }]);
+
+        (await setArtifactIds(pool, owner.analysisId, [{ path, artifactId: "art-late" }]))._unsafeUnwrap();
+        expect(await ids()).toEqual([{ shape: "zarr", artifact_id: null, file_id: null }]);
+    });
+
+    it("refuses a dataset of a step with a fact of one file", async () => {
+        const insert = (name: string, role: string, column: string, value: string): Promise<unknown> =>
+            pool.query(
+                `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, size_bytes, hash, run_id, step_id, step_title, artifact_type, role${column})
+                 VALUES ('analysis', 'one-file-facts', '${name}', 'step', 'zarr', 2, 1, 'h', 'r1', 's1', 't', 'output', '${role}'${value})`,
+            );
+
+        await expect(insert("summary", "summary", "", "")).rejects.toMatchObject({ constraint: "cortex_items_kind_check" });
+        await expect(insert("file-id", "output", ", file_id", ", 'f'")).rejects.toMatchObject({ constraint: "cortex_items_kind_check" });
+        await expect(insert("artifact-id", "output", ", artifact_id", ", 'a'")).rejects.toMatchObject({ constraint: "cortex_items_kind_check" });
+        await expect(insert("template", "output", ", template", ", '{}'")).rejects.toMatchObject({ constraint: "cortex_items_kind_check" });
+    });
+
+    it("permits a dataset of a step after the migration of a table of the old check, and keeps its rows", async () => {
+        const own = await withSchema("items_shape_migration");
+        try {
+            await restoreTheOldLedgers(own.pool);
+            await migrateTo(own.pool, "20261223120000_keep_one_item_for_each_file");
+            const owner = analysis("a1");
+            const path = "runs/r1/s1/output/cells";
+            (await upsertSessionItem(own.pool, owner, sessionItem("notes.md")))._unsafeUnwrap();
+            expect((await upsertStepItems(own.pool, owner, [stepDataset(path, "zarr")]))._unsafeUnwrapErr()).toMatchObject({
+                cause: { constraint: "cortex_items_kind_check" },
+            });
+
+            await initCortexState(own.pool);
+
+            expect((await upsertStepItems(own.pool, owner, [stepDataset(path, "zarr")]))._unsafeUnwrap()).toEqual({ written: 1, refused: 0 });
+            const { rows } = await own.pool.query("SELECT path, shape FROM cortex_items ORDER BY path");
+            expect(rows).toEqual([
+                { path: "notes.md", shape: "file" },
+                { path, shape: "zarr" },
+            ]);
+        } finally {
+            await own.drop();
+        }
+    });
+
+    const listedDataset = (path: string, dataset: "zarr" | "10x" | "dicom" | "indexed", members = 3): ListedItem => ({
+        ...listed(path),
+        kind: "dataset",
+        dataset,
+        members,
+    });
+
+    it("gives the folder datasets of a list of paths of an owner, and whether another item is below each folder", async () => {
+        (await ensureIndexRootRow(pool, "set-root"))._unsafeUnwrap();
+        const owners = [analysis("set-analysis"), { kind: "index_root", indexRootId: "set-root" } as const];
+        for (const owner of owners) {
+            (
+                await upsertListedItems(pool, owner, [
+                    listedDataset("cells.zarr", "zarr", 40),
+                    listedDataset("sc", "10x"),
+                    listed("sc/README.md"),
+                    listedDataset("qc10x", "10x"),
+                    listed("qc10x/qc/metrics.csv"),
+                    listedDataset("s1", "dicom", 2),
+                    listed("s1-old/a.csv"),
+                    listed("s1.txt"),
+                    listed("s10/a.csv"),
+                    listed("plain.csv"),
+                    listedDataset("reads.bam", "indexed", 2),
+                ])
+            )._unsafeUnwrap();
+        }
+        const paths = ["cells.zarr", "sc", "qc10x", "s1", "plain.csv", "reads.bam", "unknown"];
+
+        for (const owner of owners) {
+            const found = (await queryDatasets(pool, owner, paths))._unsafeUnwrap();
+            expect(found).toEqual(
+                new Map([
+                    ["cells.zarr", { kind: "zarr", files: 40, sizeBytes: 10, otherFiles: false }],
+                    ["sc", { kind: "10x", files: 3, sizeBytes: 10, otherFiles: true }],
+                    ["qc10x", { kind: "10x", files: 3, sizeBytes: 10, otherFiles: true }],
+                    ["s1", { kind: "dicom", files: 2, sizeBytes: 10, otherFiles: false }],
+                ]),
+            );
+        }
+        expect((await queryDatasets(pool, analysis("set-other"), paths))._unsafeUnwrap()).toEqual(new Map());
+    });
+
+    it("sends one statement for each page of paths, and none for an empty list", async () => {
+        const { querier, calls } = countingQuerier(pool);
+        const paths = Array.from({ length: 2500 }, (_, i) => `d${i}`);
+
+        (await queryDatasets(querier, analysis("set-pages"), paths))._unsafeUnwrap();
+        expect(calls()).toBe(3);
+
+        (await queryDatasets(querier, analysis("set-pages"), []))._unsafeUnwrap();
+        expect(calls()).toBe(3);
+    });
+
+    it("gives a member of a dataset of a step the run and the step of the dataset", async () => {
+        const owner = analysis("member-origins");
+        const zarr = "runs/r1/s1/output/cells.zarr";
+        const tenx = "runs/r2/s2/output/sc";
+        const dicom = "runs/r3/s3/output/series";
+        (await upsertStepItems(pool, owner, [stepDataset(zarr, "zarr"), stepDataset(tenx, "10x"), stepDataset(dicom, "dicom")]))._unsafeUnwrap();
+        (await upsertListedItems(pool, owner, [listedDataset("data/inputs/raw.zarr", "zarr")]))._unsafeUnwrap();
+        const paths = [
+            zarr,
+            `${zarr}/c/0/0`,
+            `${zarr}-old/a`,
+            `${tenx}/matrix.mtx.gz`,
+            `${tenx}/README.md`,
+            `${dicom}/1.dcm`,
+            `${dicom}/sub/1.dcm`,
+            "data/inputs/raw.zarr/c/0",
+        ];
+        const origins = async (): Promise<unknown[]> =>
+            (await queryArtifactOrigins(pool, owner.analysisId, paths))._unsafeUnwrap().sort((a, b) => (a.path < b.path ? -1 : 1));
+        const members = [
+            { path: zarr, runId: "r1", stepId: "s1" },
+            { path: `${zarr}/c/0/0`, runId: "r1", stepId: "s1" },
+            { path: `${tenx}/matrix.mtx.gz`, runId: "r2", stepId: "s2" },
+            { path: `${dicom}/1.dcm`, runId: "r3", stepId: "s3" },
+        ];
+
+        expect(await origins()).toEqual(members);
+
+        (await upsertStepItems(pool, owner, [stepItem(`${tenx}/README.md`, {}, { runId: "r9", stepId: "s9" })]))._unsafeUnwrap();
+        expect(await origins()).toEqual([...members.slice(0, 2), { path: `${tenx}/README.md`, runId: "r9", stepId: "s9" }, ...members.slice(2)]);
+    });
+});
+
 describe("the reads of the artifacts of an analysis", () => {
     const id = "reads-a";
 
@@ -467,6 +720,34 @@ describe("the reads of the artifacts of an analysis", () => {
         ]);
         expect(Date.parse(page.entries[0]?.createdAt ?? "")).toBeGreaterThan(0);
         expect(page.entries[0]?.createdAt.endsWith("Z")).toBe(true);
+    });
+
+    it("gives the dataset of each entry from the statement of the page", async () => {
+        const owner = analysis("artifact-page-datasets");
+        const out = "runs/r1/s1/output";
+        (
+            await upsertStepItems(pool, owner, [
+                stepItem(`${out}/de.csv`),
+                stepDataset(`${out}/sc`, "10x", 3),
+                stepItem(`${out}/sc/README.md`),
+                stepDataset(`${out}/cells.zarr`, "zarr", 40),
+            ])
+        )._unsafeUnwrap();
+        (await upsertListedItems(pool, owner, [{ ...listed("data/inputs/reads.bam"), kind: "dataset", dataset: "indexed", members: 2 }]))._unsafeUnwrap();
+        const { querier, calls } = countingQuerier(pool);
+
+        const page = (await queryArtifactPage(querier, owner.analysisId, PATH_SORT))._unsafeUnwrap();
+        const folder = (await queryArtifactPage(pool, owner.analysisId, { ...PATH_SORT, path: `${out}/sc` }))._unsafeUnwrap();
+
+        expect(calls()).toBe(2);
+        expect(page.entries.map((entry) => [entry.path, entry.dataset])).toEqual([
+            ["data/inputs/reads.bam", null],
+            [`${out}/cells.zarr`, { kind: "zarr", files: 40, sizeBytes: 10, otherFiles: false }],
+            [`${out}/de.csv`, null],
+            [`${out}/sc`, { kind: "10x", files: 3, sizeBytes: 10, otherFiles: true }],
+            [`${out}/sc/README.md`, null],
+        ]);
+        expect(folder.entries.map((entry) => entry.dataset)).toEqual([{ kind: "10x", files: 3, sizeBytes: 10, otherFiles: true }]);
     });
 
     it("filters by the role, the run, and a part of the path where each character matches only itself", async () => {
@@ -567,6 +848,16 @@ describe("the reads of the artifacts of an analysis", () => {
             "runs/r2/s1/output/d.csv",
         ]);
         expect(pinned[1]).toEqual({ path: "runs/r1/s1/output/de.csv", hash: "sha256:h", fileType: "output" });
+    });
+
+    it("gives the pin no dataset of a step", async () => {
+        const owner = analysis("pin-dataset");
+        const file = "runs/r1/s1/output/de.csv";
+        (await upsertStepItems(pool, owner, [stepItem(file), stepDataset("runs/r1/s1/output/cells.zarr", "zarr")]))._unsafeUnwrap();
+
+        const pinned = (await queryAnalysisArtifacts(pool, owner.analysisId))._unsafeUnwrap();
+
+        expect(pinned.map((ref) => ref.path)).toEqual([file]);
     });
 
     it("gives the origins, the counts of the runs, the summaries, the templates, and the paths of runs", async () => {

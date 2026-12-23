@@ -155,6 +155,18 @@ describe("a DICOM series", () => {
     });
 });
 
+it("holds the first bytes of a bounded count of files at one time, also for folders with many probes", async () => {
+    const slices = Array.from({ length: 150 }, (_, folder) => Array.from({ length: 6 }, (_, slice) => ({ path: `${ROOT}/ct${folder}/${slice}.dcm` })));
+    const stores = Array.from({ length: 300 }, (_, i) => ({ path: `${ROOT}/s${i}/zarr.json` }));
+    const asked: number[] = [];
+    const { datasets } = await findDatasets({ root: ROOT, files: [...slices.flat(), ...stores] }, (wanted) => {
+        asked.push(wanted.length);
+        return Promise.resolve(wanted.map(({ path }) => (path.endsWith(".dcm") ? dicom("1.2") : Buffer.from('{"zarr_format":3}'))));
+    });
+    expect(datasets).toHaveLength(450);
+    expect(Math.max(...asked)).toBeLessThanOrEqual(256);
+});
+
 it("reads nothing for a drive with no candidate, and keeps a store inside the folder of a series apart", async () => {
     expect((await find({ "raw/a.fastq": "x", "raw/b.fastq": "x" })).reads).toEqual([]);
     const found = await find({ "ct/1.dcm": dicom("1.2"), "ct/2.dcm": dicom("1.2"), "ct/seg/zarr.json": '{"zarr_format":3}', "ct/seg/c/0": "x" });

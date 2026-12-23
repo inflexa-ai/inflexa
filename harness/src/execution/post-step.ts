@@ -9,7 +9,7 @@
  */
 
 import { readdir, stat as fsStat } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 
 import { inferArtifactType, type ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import { computeSha256File } from "../lib/fs-helpers.js";
@@ -43,7 +43,7 @@ export async function walkStepArtifacts(args: { readonly stepDir: string; readon
                 continue;
             }
             if (!entry.isFile()) continue;
-            const relPath = relative(stepDir, full);
+            const relPath = relative(stepDir, full).split(sep).join("/");
             if (relPath === STEP_SUMMARY_FILE) continue;
             let info;
             try {

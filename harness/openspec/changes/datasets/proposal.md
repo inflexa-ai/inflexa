@@ -19,6 +19,7 @@ A Zarr store, a 10x folder, and a DICOM series are many files that are one thing
 
 - `project-items`: the dataset of a step, and the read of the datasets for a host.
 - `artifact-manifest`: the registration of a step with datasets, and the origin of a member.
+- `report-snapshot`: the pin holds the files of the steps, and no dataset.
 
 ## Impact
 

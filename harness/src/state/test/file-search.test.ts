@@ -52,6 +52,7 @@ async function output(owner: AnalysisOwner, path: string, columns: string[] | nu
                 sizeBytes: 10,
                 format: "csv",
                 columns,
+                kind: "file",
                 origin: { by: "step", ...STEP, role: "output", hash: "h", artifactType: "output", template: null },
             },
         ])

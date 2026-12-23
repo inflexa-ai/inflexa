@@ -36,6 +36,9 @@ export const MAX_DATASET_PROBES = 4000;
 /** The metadata of a store with its attributes, and the header of a slice up to its series, are in it. */
 const PROBE_BYTES = 64 * 1024;
 
+/** The probes whose first bytes are in memory at one time. */
+const PROBES_HELD = 256;
+
 const ZARR_METADATA: ReadonlySet<string> = new Set(["zarr.json", ".zgroup", ".zarray"]);
 
 const TENX_ROLES: readonly ReadonlySet<string>[] = [
@@ -186,17 +189,21 @@ export async function findDatasets<F extends { readonly path: string }>(
     let probed = 0;
     const candidates = all.filter((candidate) => (probed += candidate.probes.length) <= MAX_DATASET_PROBES);
     if (candidates.length === 0) return { datasets: [], files: listing.files, unread: all.length };
-    const prefixes = await firstBytes(
-        candidates.flatMap((candidate) => candidate.probes),
-        PROBE_BYTES,
-    );
-
     const datasets: FolderDataset<F>[] = [];
-    let start = 0;
-    for (const { kind, path, members, probes, proves } of candidates) {
-        const read = prefixes.slice(start, start + probes.length).filter((prefix) => prefix !== undefined);
-        start += probes.length;
-        if (read.length === probes.length && (await proves(read))) datasets.push({ kind, path, members });
+    // A candidate has at most `MAX_DICOM_PROBES` probes.
+    const perRead = PROBES_HELD / MAX_DICOM_PROBES;
+    for (let from = 0; from < candidates.length; from += perRead) {
+        const page = candidates.slice(from, from + perRead);
+        const prefixes = await firstBytes(
+            page.flatMap((candidate) => candidate.probes),
+            PROBE_BYTES,
+        );
+        let start = 0;
+        for (const { kind, path, members, probes, proves } of page) {
+            const read = prefixes.slice(start, start + probes.length).filter((prefix) => prefix !== undefined);
+            start += probes.length;
+            if (read.length === probes.length && (await proves(read))) datasets.push({ kind, path, members });
+        }
     }
     const members = new Set(datasets.flatMap((dataset) => dataset.members));
     return { datasets, files: listing.files.filter((file) => !members.has(file)), unread: all.length - candidates.length };

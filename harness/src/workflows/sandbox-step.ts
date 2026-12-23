@@ -35,6 +35,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import type { StepPhase } from "@inflexa-ai/harness/contracts/chat-parts.js";
 import type { TokenUsageRollup } from "@inflexa-ai/harness/contracts/usage.js";
+import type { Connectable } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
 
 import { insertStepExecution, updateStepExecution } from "../state/index.js";
@@ -65,6 +66,7 @@ import {
     stepPartId,
     toolActivityKey,
     toolProgressOf,
+    type StepTreeFile,
 } from "../sandbox/sandbox-step-translate.js";
 import { sandboxWaitActivity } from "../tools/sandbox/lease-tools.js";
 import { modelFailureClass } from "../providers/errors.js";
@@ -72,6 +74,7 @@ import { providerOfModel, type ChatProvider, type EmbeddingProvider } from "../p
 import { forSubAgent, type RunSession, type SpawnSession } from "../auth/types.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { OutputNote } from "../execution/artifact-metadata.js";
+import type { StepEntry } from "../execution/step-datasets.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import type { SandboxLeases } from "../sandbox/leases.js";
@@ -211,7 +214,7 @@ export type SandboxStepResult = {
 
 // ── Step detail emit shapes ───────────────────────────────────────────
 
-/** One file in the step's terminal file tree / output listing. */
+/** One file or one dataset in the step's terminal output listing. */
 export type StepFileEntry = {
     readonly path: string;
     readonly size: number;
@@ -227,16 +230,18 @@ export type StepFileEntry = {
  * assembles it from what the notes of the step come from.
  */
 export type StepOutputs = {
-    /** Reconciled artifact files with category + description + size. */
+    /** Reconciled artifact entries with category + description + size. */
     readonly files: readonly StepFileEntry[];
+    /** Each file on the disk, the members of a dataset too, because the tree is the step directory. */
+    readonly tree: readonly StepTreeFile[];
     /** Generated step summary markdown (empty when none produced). */
     readonly summaryMarkdown: string;
 };
 
 /**
  * The typed post-step products threaded through the workflow body: file
- * descriptions, the interpretive summary, and the reconciled (phantom-dropped)
- * artifact manifest. Each value is produced by one post-step dep and consumed
+ * descriptions, the interpretive summary, and the entries of the reconciled
+ * (phantom-dropped) artifact manifest. Each value is produced by one post-step dep and consumed
  * by `collectStepOutputs` and the writer of the notes — the body is the explicit
  * composition, so the producer→consumer ordering is a type constraint rather
  * than an implicit contract over shared mutable state.
@@ -244,7 +249,7 @@ export type StepOutputs = {
 export type PostStepArtifacts = {
     readonly notes: readonly OutputNote[];
     readonly summary: StepSummary | undefined;
-    readonly reconciledManifest: readonly ArtifactManifestEntry[];
+    readonly entries: readonly StepEntry[];
 };
 
 // ── Dep injection ─────────────────────────────────────────────────────
@@ -262,7 +267,7 @@ export type StepAgentDeps = Omit<SandboxAgentDeps, "step" | "lineageCollector" |
  * without becoming a switch on agentId.
  */
 export type SandboxStepDeps = {
-    readonly pool: Querier;
+    readonly pool: Querier & Connectable;
     /**
      * Operational logging seam. Omit it and the body falls back to a no-op —
      * but a failed step's cause is written here and NOWHERE else (`failStep`
@@ -963,12 +968,11 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         // oxlint-disable-next-line typescript/only-throw-error -- `failStep` always throws inside; the outer `throw` only ends the code path.
         throw await failStep("lineage_attestation", new Error(describeStepRegistrationFailure(registered.error)));
     }
-    const reconciledManifest = registered.value;
 
     const postArtifacts: PostStepArtifacts = {
         notes,
         summary,
-        reconciledManifest,
+        entries: registered.value,
     };
 
     const stepOutputs = collectStepOutputs(postArtifacts);
@@ -1011,7 +1015,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                 id: stepPartId("step-file-tree", input.runId, input.stepId),
                 runId: input.runId,
                 stepId: input.stepId,
-                files: buildFileTree(stepOutputs.files),
+                files: buildFileTree(stepOutputs.tree),
             });
         }
         if (stepOutputs.summaryMarkdown.trim().length > 0) {

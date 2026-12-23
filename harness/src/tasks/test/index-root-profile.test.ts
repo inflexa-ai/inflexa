@@ -488,7 +488,7 @@ describe("the profile of a source", () => {
         const analysisId = rig.nextWorkflowId("an-");
         const origin = { by: "step", runId: "r1", stepId: "de", stepTitle: "DE", role: "output", hash: "h", artifactType: "output", template: null } as const;
         const outputs = Array.from({ length: 40 }, (_, i) => `runs/r1/de/output/t${i}.csv`);
-        const written = outputs.map((path) => ({ path, sizeBytes: 5, format: "csv", columns: ["g", "p"], origin }));
+        const written = outputs.map((path) => ({ path, sizeBytes: 5, format: "csv", columns: ["g", "p"], kind: "file" as const, origin }));
         (await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "p1" }, written))._unsafeUnwrap();
         const stored = Object.fromEntries(outputs.map((path) => [`out/${analysisId}/${path}`, "g,p\n1"]));
         await stage(indexRootId, stored);

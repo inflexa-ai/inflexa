@@ -23,6 +23,8 @@ import type { FileNote } from "../contracts/file-notes.js";
 import { detectSets } from "../input-scan/detect-sets.js";
 import { detectFormat, extensionChain } from "../input-scan/formats.js";
 import { buildSetMenu } from "../input-scan/menu.js";
+import { contentOf } from "../input-scan/scan.js";
+import type { ScannedFile } from "../input-scan/types.js";
 import { notedTargetOf, resolveTargets } from "../notes/note-targets.js";
 import { SubmitFileMetadataInputSchema, type SubmitFileMetadataInput } from "../schemas/file-metadata.js";
 import { renderFileKinds } from "../schemas/file-notes.js";
@@ -31,8 +33,8 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 
-/** One output file of a step. The path is the one that the step agent uses. */
-export type OutputFile = { readonly path: string; readonly size: number };
+/** One output of a step: a file, or a folder that is one dataset. The path is the one that the step agent uses. */
+export type OutputFile = Pick<ScannedFile, "path" | "size" | "dataset">;
 
 export type GenerateFileMetadataOptions = {
     /** Operational logging seam; omitted falls back to no-op. */
@@ -61,7 +63,9 @@ export type GenerateFileMetadataOptions = {
 /** A note of a step with the files that it speaks for. */
 export type OutputNote = {
     readonly target:
-        | { readonly kind: "file" }
+        /** The item at the one path of `paths`: a file, or a folder that the harness knows as one dataset. */
+        | { readonly kind: "item" }
+        /** A folder that the agent calls a dataset, and that no metadata proves. */
         | { readonly kind: "dataset"; readonly id: string; readonly path: string }
         | { readonly kind: "group"; readonly id: string; readonly name: string; readonly pattern: string };
     readonly paths: readonly string[];
@@ -87,9 +91,10 @@ const DESCRIBER_TOOLS = [SUBMIT_FILE_METADATA_TOOL_ID, "read_file", "grep", READ
 /** The single files that the request lists before the rest is a count. The agent can still name one that it knows. */
 const MAX_LISTED_FILES = 100;
 
-/** The output files of a step, grouped by their names with the set detection of the profile. No file is read. */
+/** The outputs of a step, grouped by their names with the set detection of the profile. */
 export function scanOutputs(files: readonly OutputFile[]): OutputScan {
-    const scanned = files.map(({ path, size }) => {
+    const scanned = files.map(({ path, size, dataset }): ScannedFile => {
+        if (dataset !== undefined) return { path, dataset, size, extensions: [], format: dataset.kind };
         const extensions = extensionChain(path.slice(path.lastIndexOf("/") + 1));
         return { path, size, extensions, ...detectFormat({ extensions, prefix: null }) };
     });
@@ -102,7 +107,9 @@ function renderOutputs({ detected, menu }: OutputScan): string {
         const slots = set.slots.map((slot) => `${slot.id}: ${slot.sampleValues.slice(0, 4).join(", ")}${slot.distinctValues > 4 ? ", …" : ""}`);
         return `- set ${set.id}: ${set.memberCount} files \`${set.pathTemplate}\` (${slots.join("; ")})`;
     });
-    const listed = detected.leftoverMembers.slice(0, MAX_LISTED_FILES).map((file) => `- \`${file.path}\``);
+    const listed = detected.leftoverMembers
+        .slice(0, MAX_LISTED_FILES)
+        .map((file) => `- \`${file.path}\`${file.dataset === undefined ? "" : `: ${contentOf(file)}`}`);
     const more = menu.unlisted.members + Math.max(0, detected.leftoverMembers.length - MAX_LISTED_FILES);
     return [...sets, ...listed, ...(more > 0 ? [`- and ${more} more files, which you can name by their paths`] : [])].join("\n");
 }
@@ -148,9 +155,11 @@ function submittedNotes(steps: readonly LoopStep[], { detected, menu }: OutputSc
         const paths = members.flatMap(({ file }) => [file.path, ...file.companions.map((companion) => companion.path)]);
         switch (target.kind) {
             case "file":
-                return [{ target: { kind: "file" }, paths: [target.path], note }];
+                return [{ target: { kind: "item" }, paths: [target.path], note }];
             case "dataset":
-                return [{ target: { kind: "dataset", id, path: target.path }, paths, note }];
+                return members.some(({ file }) => file.dataset !== undefined && file.path === target.path)
+                    ? [{ target: { kind: "item" }, paths: [target.path], note }]
+                    : [{ target: { kind: "dataset", id, path: target.path }, paths, note }];
             case "group":
                 return [{ target: { kind: "group", id, name: target.name, pattern }, paths, note }];
             default: {

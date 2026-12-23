@@ -8,7 +8,9 @@
 
 **One detection for a drive and for a step.** `findDatasets` takes a listing and a read of first bytes. For a step, the listing is the manifest that the stage has, and the read opens a file below the step directory with the confined open. Only the files below `work/output/` are candidates, with that folder as the root. Thus `output` itself is no dataset, the same as the root of a drive.
 
-**Each stage after a step asks for the entries of the step.** The request for the notes, the summary, the registration, and the write of the notes list a dataset as one entry, as the scan of a profile does. Thus the note of a dataset is a note on its item, and no group stands for a store. The notes and the summary come before the reconcile, and they use the manifest from before it. The registration uses the reconciled one. Each stage can run again after a restart, thus it detects from the disk and keeps no state. A file that the reconcile drops changes only the count. The cost is one read of metadata for each candidate.
+**Each stage after a step takes the entries of the step.** The request for the notes, the summary, the registration, and the write of the notes list a dataset as one entry, as the scan of a profile does. Thus the note of a dataset is a note on its item, and no group stands for a store. The notes and the summary come before the reconcile, and they detect the datasets of the manifest from before it. The registration detects those of the reconciled one, and it gives its entries to the stages after it. Thus the outputs of the step and its notes name the items that exist. A registration that runs again deletes each item of the step that it did not give. A file that the reconcile drops changes only the count. The cost is one read of metadata for each candidate.
+
+**The file tree of a step holds each file.** The tree is the step directory, thus it has the members of a dataset, as the live tree has them. The outputs of the step hold one entry for a dataset.
 
 **The hash of a dataset of a step** is a digest over the path and the hash of each member. It changes when a member changes, and nothing compares it with a hash of bytes.
 

@@ -46,6 +46,7 @@ import type { ChatProvider, ChatUsage } from "../../providers/types.js";
 import type { SandboxClient } from "../../sandbox/client.js";
 import type { BoundLease } from "../../sandbox/leases.js";
 import { fakeLeases, leaseOverClient, type FakeLeases } from "../../sandbox/__fixtures__/leases.js";
+import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
 import type { SandboxRef, SandboxSpec } from "../../sandbox/types.js";
 import type { ArtifactRegistry, ArtifactSyncInput } from "../../execution/artifact-registry.js";
@@ -261,9 +262,14 @@ const STEP_AGENT_PROMPT = "you are a test step agent";
 const TEST_TOOLS_SERVER = "test-tools";
 const STEP_MODEL_ID = "test-step-model";
 
+/** The querier as a pool: each connection sends its statements to it. */
+function asPool(querier: Querier): Querier & Connectable {
+    return { ...querier, connect: () => Promise.resolve({ ...querier, release: () => undefined }) };
+}
+
 /** A pool that answers every query with an empty rowset — no ledger assertions here. */
-function makeFakePool(): Querier {
-    return { query: () => Promise.resolve({ rows: [], rowCount: 0 }) };
+function makeFakePool(): Querier & Connectable {
+    return asPool({ query: () => Promise.resolve({ rows: [], rowCount: 0 }) });
 }
 
 const SANDBOX_REF: SandboxRef = {
@@ -1174,7 +1180,7 @@ async function runInWorkflow(): Promise<void> {
 }
 
 /** A pool that records each statement, with its values in both call forms. */
-function statementPool(): { pool: Querier; statements: Array<{ text: string; values: readonly unknown[] }> } {
+function statementPool(): { pool: Querier & Connectable; statements: Array<{ text: string; values: readonly unknown[] }> } {
     const statements: Array<{ text: string; values: readonly unknown[] }> = [];
     const pool: Querier = {
         query: (arg, params) => {
@@ -1184,7 +1190,7 @@ function statementPool(): { pool: Querier; statements: Array<{ text: string; val
             return Promise.resolve({ rows: [], rowCount: 0 });
         },
     };
-    return { pool, statements };
+    return { pool: asPool(pool), statements };
 }
 
 const CHILD_ID = `${USAGE_RUN_ID}-${USAGE_STEP_ID}`;
@@ -1480,7 +1486,7 @@ describe("sandbox-step capped-out empty manifest", () => {
      * assertable. `updateStepExecution` calls `query({ text, values })` (the
      * config form) while other writers use `query(text, params)` — record both.
      */
-    function makeRecordingPool(): { pool: Querier; values: unknown[] } {
+    function makeRecordingPool(): { pool: Querier & Connectable; values: unknown[] } {
         const values: unknown[] = [];
         const pool: Querier = {
             query: (arg, params) => {
@@ -1492,7 +1498,7 @@ describe("sandbox-step capped-out empty manifest", () => {
                 return Promise.resolve({ rows: [], rowCount: 0 });
             },
         };
-        return { pool, values };
+        return { pool: asPool(pool), values };
     }
 
     const echo = defineTool({

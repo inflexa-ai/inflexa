@@ -23,9 +23,12 @@ export {
     updateFileIds,
     queryArtifactPage,
     queryArtifactOrigins,
+    queryDatasets,
     countArtifactsByRuns,
 } from "./items.js";
 export type {
+    Dataset,
+    ItemOwner,
     StoredFile,
     ArtifactOrigin,
     StepArtifactRef,

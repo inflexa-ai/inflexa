@@ -47,6 +47,7 @@ async function stepItems(paths: readonly string[]): Promise<void> {
         sizeBytes: 1,
         format: null,
         columns: null,
+        kind: "file" as const,
         origin: {
             by: "step" as const,
             runId: "r1",

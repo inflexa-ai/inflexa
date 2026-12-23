@@ -288,7 +288,7 @@ describe("the migration that keeps one item for each file", () => {
         const counts = "SELECT (SELECT count(*) FROM cortex_items)::int AS items, (SELECT count(*) FROM cortex_file_notes)::int AS notes";
         const rowsBefore = (await pool.query(counts)).rows;
 
-        await pool.query("DELETE FROM cortex_migration WHERE name = $1", [MIGRATION]);
+        await pool.query("DELETE FROM cortex_migration WHERE name >= $1", [MIGRATION]);
         await initCortexState(pool);
 
         expect(await tables()).toEqual(before);
