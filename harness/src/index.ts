@@ -501,6 +501,7 @@ export type { ConversationDisplayMetadata, ConversationUIData, ConversationUIMes
 export { storedMessagesToChat } from "./memory/conversation-display-replay.js";
 
 // Memory module port and shipped Postgres realization.
+export { analysisNameOfGoal } from "./memory/derive.js";
 export { MEMORY_CONFIDENCES, MEMORY_DERIVED_STATES, MEMORY_ENTRY_TYPES, MEMORY_FINDING_VERDICTS, MEMORY_LINK_RELATIONS } from "./memory/port.js";
 export type {
     AboutMeView,

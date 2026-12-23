@@ -1,7 +1,15 @@
 import { describe, expect, it } from "bun:test";
 
 import type { MemoryEntry, UserPreference } from "../port.js";
-import { buildCatchingUpView, buildEvidenceView, deriveEntries, goalChainOf, lexicalRelevanceScore, stepMemoryFromEntries } from "../derive.js";
+import {
+    analysisNameOfGoal,
+    buildCatchingUpView,
+    buildEvidenceView,
+    deriveEntries,
+    goalChainOf,
+    lexicalRelevanceScore,
+    stepMemoryFromEntries,
+} from "../derive.js";
 import {
     MEMORY_CARD_MAX_CHARS,
     MEMORY_DELTA_MAX_CHARS,
@@ -549,5 +557,51 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
         const miss = lexicalRelevanceScore("IL16 validation cohort", "RNA quality control RIN distribution");
         expect(hit).toBeGreaterThan(miss);
         expect(miss).toBe(0);
+    });
+});
+
+describe("the name of an analysis from its goal", () => {
+    const nameFrom = (...entries: MemoryEntry[]): string => {
+        const { goalChain } = buildCatchingUpView("an-1", deriveEntries(entries));
+        if (goalChain === null) throw new Error("the entries hold no active goal");
+        return analysisNameOfGoal(goalChain);
+    };
+    const titled = entry({ id: "G1", seq: 1, type: "goal", title: "IL16 in responders", text: "Test if IL16 separates responders" });
+
+    it("A goal with a title", () => {
+        expect(nameFrom(titled)).toBe("IL16 in responders");
+    });
+
+    it("A title with line breaks gives one line", () => {
+        expect(nameFrom({ ...titled, title: "IL16\n in  responders" })).toBe("IL16 in responders");
+    });
+
+    it("A title with a control or a bidi character", () => {
+        expect(nameFrom({ ...titled, title: "IL16\u001b[31m in \u202eresponders" })).toBe("IL16[31m in responders");
+        expect(nameFrom({ ...titled, title: "\u001b \u202e" })).toBe("Test if IL16 separates responders");
+    });
+
+    it("A title and a text with nothing to show", () => {
+        expect(nameFrom({ ...titled, title: "\u001b", text: "\u202e" })).toBe("Untitled");
+    });
+
+    it("A title at the limit stays, and a longer title gets a cut", () => {
+        expect(nameFrom({ ...titled, title: "a".repeat(240) })).toBe("a".repeat(240));
+        expect(nameFrom({ ...titled, title: "a".repeat(300) })).toBe("a".repeat(240) + "…");
+    });
+
+    it("A cut never splits a character", () => {
+        const text = "a".repeat(39) + "😀".repeat(5);
+        expect(nameFrom(entry({ id: "G1", seq: 1, type: "goal", text }))).toBe("a".repeat(39) + "…");
+    });
+
+    it("A goal with no title", () => {
+        const text = "Find the genes that separate responders from non-responders";
+        expect(nameFrom(entry({ id: "G1", seq: 1, type: "goal", text }))).toBe("Find the genes that separate responders…");
+    });
+
+    it("A refined goal", () => {
+        const refined = entry({ id: "G2", seq: 2, type: "goal", text: "Only in women", links: [{ relation: "refines", target: "G1" }] });
+        expect(nameFrom(titled, refined)).toBe("Only in women");
     });
 });
