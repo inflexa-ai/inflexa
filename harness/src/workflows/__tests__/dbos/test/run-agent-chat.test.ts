@@ -151,7 +151,7 @@ function sendTool(
             services: testCatalogServices(createInMemoryCatalog()),
             workspaceFs: makeFakeWorkspaceFs(),
             resolveWorkspaceRoot: () => Promise.resolve("/workspace"),
-            pauseOf: () => undefined,
+            pauseOf: () => ({ afterFailure: () => Promise.resolve(undefined), untilRenewed: () => Promise.resolve(false) }),
         },
         inProcessSubAgent,
     );

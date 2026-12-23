@@ -26,7 +26,7 @@ import { builtinOfRole, type ResolvedAgent } from "../catalog/resolve.js";
 import { agentSnapshotOf, pinnedCatalog, RunSetupSnapshotSchema, type RunSetupSnapshot } from "../catalog/snapshot.js";
 import { ownerOf } from "../catalog/owner.js";
 import { agentOrThrow, type AgentBuild } from "../catalog/sign-in.js";
-import { buildPausing } from "../workflows/pause.js";
+import { buildPausing, type WorkPause } from "../workflows/pause.js";
 import { loadStepSummaries, persistSynthesis, formatSynthesisEmbeddingText } from "../execution/run-synthesis.js";
 import { putItem } from "../inbox/items.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -127,7 +127,7 @@ export type RunAgentDeps = RunAgentToolDeps & {
     readonly pauseOf: (
         run: { readonly runId: string; readonly analysisId: string; readonly session: RunSession },
         emit: (part: unknown) => Promise<void>,
-    ) => LoopOptions["pause"];
+    ) => Pick<WorkPause, "afterFailure" | "untilRenewed">;
 };
 
 /** The part of the input of the run workflow that the run agent reads. */
@@ -307,6 +307,8 @@ type TurnRequest = {
     /** The session of an `after` turn: the session of the chat that sent. A `run` turn takes the session of its run. */
     readonly session?: AgentSession;
     readonly loop: Pick<LoopOptions, "signal" | "emit" | "toolWriter" | "invocationId" | "turnUsage" | "modelMiddleware" | "pause">;
+    /** The wait for the renewal of the credential of the run. Absent for an `after` turn: its run ended, thus no pause of the run is left. */
+    readonly untilRenewed?: WorkPause["untilRenewed"];
 };
 
 /** The end of a turn of the run agent: its last text, with the handle and the generation of its report. */
@@ -342,12 +344,13 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
         return composeRunAgentSeed(run, profiles);
     });
     const opening = turn.openingWith(seed, { keepItems: true });
-    const owned = catalogOf(deps.services, ownerOf("run", runSession), runSession);
     // The run agent has no person: an attached credential that needs a sign-in pauses the turn under the run. A call
     // of the run agent outside a workflow cannot pause, thus a need fails it.
-    const build = (): Promise<AgentBuild<RoleSetup>> => snapshotRoleSetup(deps.services, owned, runSetup);
+    const build = async (): Promise<AgentBuild<RoleSetup>> =>
+        await snapshotRoleSetup(deps.services, catalogOf(deps.services, ownerOf("run", runSession), runSession), runSetup);
     const pause = request.loop.pause;
-    const setup = pause === undefined ? build().then(agentOrThrow) : buildPausing({ pause, signal: request.loop.signal, build });
+    const setup =
+        pause === undefined ? build().then(agentOrThrow) : buildPausing({ pause, untilRenewed: request.untilRenewed, signal: request.loop.signal, build });
     const lookedUp = new Set<string>();
     const agent = runAgentOf(
         {
@@ -498,7 +501,13 @@ export function registerRunAgentTurns(deps: RunAgentDeps): RunAgentTurns {
                     mode: "run",
                     instanceThreadId: input.threadId,
                     turnId: input.turnId,
-                    loop: { signal: new AbortController().signal, emit: writer.emit, toolWriter: writer.toolWriter, pause },
+                    loop: {
+                        signal: new AbortController().signal,
+                        emit: writer.emit,
+                        toolWriter: writer.toolWriter,
+                        pause: pause.afterFailure,
+                    },
+                    untilRenewed: pause.untilRenewed,
                 });
             } finally {
                 await writer.settle().catch(() => undefined);

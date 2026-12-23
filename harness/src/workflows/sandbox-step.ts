@@ -547,6 +547,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     const neverAbort = new AbortController().signal;
     const agent = await buildPausing({
         pause: pause.afterFailure,
+        untilRenewed: pause.untilRenewed,
         signal: neverAbort,
         build: () => buildStepAgent(deps.services, stepCatalogOf(deps, input), stepAgentDeps, input.setup),
     });

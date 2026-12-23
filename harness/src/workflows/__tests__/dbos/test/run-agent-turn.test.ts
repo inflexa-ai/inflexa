@@ -24,6 +24,7 @@ import { answerRunAsk, openRunAsksOf, type RunAsk } from "../../../../agents/run
 import { RUN_AGENT_OUTCOME_TOPIC, RunAgentOutcomeSchema, registerRunAgentTurns, type RunAgentOutcome } from "../../../../agents/run-agent-turn.js";
 import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
 import { createThreadWatches, readThread, type ThreadEvent, type ThreadWatches } from "../../../../app/thread-stream.js";
+import { CredentialRefused } from "../../../../catalog/sign-in.js";
 import { createInMemoryCatalog, testCatalogServices, testRunSetup } from "../../../../catalog/memory.js";
 import { putItem } from "../../../../inbox/items.js";
 import { defaultKindRegistry } from "../../../../inbox/kinds.js";
@@ -102,6 +103,10 @@ let watches: ThreadWatches;
 let instances: AgentInstances;
 /** The pause of a wake turn in the current test. Absent: a failed request fails the turn. */
 let pause: LoopOptions["pause"];
+/** Present while the host refuses the credential of the run. */
+let suspension: { readonly renewed: Promise<void>; readonly onRefusal: () => void } | undefined;
+
+const services = testCatalogServices(createInMemoryCatalog());
 
 // DBOS takes a registration only before the launch, thus the deps read the rig of the file when a turn runs.
 const turns = registerRunAgentTurns({
@@ -120,12 +125,30 @@ const turns = registerRunAgentTurns({
     provider,
     embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
     model: "claude-test",
-    services: testCatalogServices(createInMemoryCatalog()),
+    services: {
+        ...services,
+        catalogs: {
+            for: (owner, session) => {
+                if (suspension !== undefined) {
+                    suspension.onRefusal();
+                    throw new CredentialRefused("the mandate is suspended");
+                }
+                return services.catalogs.for(owner, session);
+            },
+        },
+    },
     get workspaceFs() {
         return { ...makeFakeWorkspaceFs(), readAccess: { ...readAccessOver(workspaceRoot), view: () => okAsync(view) } };
     },
     resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
-    pauseOf: () => pause,
+    pauseOf: () => ({
+        afterFailure: async (failure, attempt, signal = new AbortController().signal) => await pause?.(failure, attempt, signal),
+        untilRenewed: async () => {
+            const waited = suspension !== undefined;
+            await suspension?.renewed;
+            return waited;
+        },
+    }),
 });
 
 beforeAll(async () => {
@@ -925,6 +948,54 @@ describe("a paused turn of the run agent", () => {
             await DBOS.retrieveWorkflow(turnId).getResult();
         } finally {
             pause = undefined;
+        }
+
+        expect(await outcomeOf(run)).toMatchObject({ status: "reported", reason: "No step completed." });
+    });
+});
+
+describe("a recovered turn of the run agent", () => {
+    it("waits for the renewal of a refused credential, and then ends the run", async () => {
+        const run = await runOf(FIXED);
+        await stepsEnded(run, []);
+        const failure = new APICallError({
+            message: "Payment Required",
+            url: "https://model.test/v1/messages",
+            requestBodyValues: {},
+            statusCode: 402,
+            isRetryable: false,
+        });
+        const paused = Promise.withResolvers<undefined>();
+        const renewed = Promise.withResolvers<undefined>();
+        let executions = 0;
+        pause = () => {
+            executions += 1;
+            paused.resolve(undefined);
+            // The process of the first execution stops in its pause.
+            return executions === 1 ? new Promise<never>(() => undefined) : Promise.resolve("resume");
+        };
+
+        try {
+            const turnId = await wakeTurn(run, [{ fail: failure }, callTools(toolCall("r1", "report", { reason: "No step completed." }))]);
+            await paused.promise;
+            const refused = Promise.withResolvers<undefined>();
+            suspension = {
+                renewed: renewed.promise.then(() => {
+                    suspension = undefined;
+                }),
+                onRefusal: () => refused.resolve(undefined),
+            };
+            await DBOS.resumeWorkflow(turnId);
+            await refused.promise;
+            expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("PENDING");
+            expect(await runOutcomeColumn(run.runThreadId)).toBeNull();
+            expect(executions).toBe(1);
+
+            renewed.resolve(undefined);
+            await DBOS.retrieveWorkflow(turnId).getResult();
+        } finally {
+            pause = undefined;
+            suspension = undefined;
         }
 
         expect(await outcomeOf(run)).toMatchObject({ status: "reported", reason: "No step completed." });

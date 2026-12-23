@@ -164,6 +164,74 @@ describe("the build of an agent in a workflow body", () => {
         expect(causes).toEqual([{ kind: "credential" }]);
     });
 
+    /** A replay whose recorded check says that the build passed. */
+    function inReplayOfAPass(): void {
+        inBody();
+        Reflect.set(
+            DBOS,
+            "runStep",
+            mock(() => Promise.resolve(null)),
+        );
+    }
+    const noPause = (): Promise<never> => Promise.reject(new Error("a recorded pass never pauses"));
+
+    it("fails a replay whose build the host refuses, when no pause suspended the credential", async () => {
+        inReplayOfAPass();
+        const refusal = new CredentialRefused("the mandate is revoked");
+        let builds = 0;
+        const build = (): Promise<never> => {
+            builds += 1;
+            return Promise.reject(refusal);
+        };
+        await expect(buildPausing({ pause: noPause, untilRenewed: () => Promise.resolve(false), signal, build })).rejects.toBe(refusal);
+
+        builds = 0;
+        await expect(buildPausing({ pause: noPause, signal, build })).rejects.toBe(refusal);
+        expect(builds).toBe(1);
+    });
+
+    it("waits again in a replay when the next pause suspended the credential before the build", async () => {
+        inReplayOfAPass();
+        let renewals = 0;
+        const agent = await buildPausing({
+            pause: noPause,
+            untilRenewed: () => {
+                renewals += 1;
+                return Promise.resolve(true);
+            },
+            signal,
+            build: () => (renewals < 2 ? Promise.reject(new CredentialRefused()) : Promise.resolve({ agent: "step" })),
+        });
+        expect(agent).toBe("step");
+    });
+
+    it("waits for a pause that starts between the read of the pauses and the next build", async () => {
+        inReplayOfAPass();
+        const waits = [false, true];
+        const agent = await buildPausing({
+            pause: noPause,
+            untilRenewed: () => Promise.resolve(waits.shift() ?? false),
+            signal,
+            build: () => (waits.length > 0 ? Promise.reject(new CredentialRefused()) : Promise.resolve({ agent: "step" })),
+        });
+        expect(agent).toBe("step");
+    });
+
+    it("takes a resume that comes between the refusal and the read of the pause", async () => {
+        inReplayOfAPass();
+        let resumed = false;
+        const agent = await buildPausing({
+            pause: noPause,
+            untilRenewed: () => {
+                resumed = true;
+                return Promise.resolve(false);
+            },
+            signal,
+            build: () => (resumed ? Promise.resolve({ agent: "step" }) : Promise.reject(new CredentialRefused())),
+        });
+        expect(agent).toBe("step");
+    });
+
     it("fails a build with a need outside a workflow, because nothing can pause there", async () => {
         const built = buildPausing({
             pause: () => Promise.reject(new Error("no pause outside a workflow")),

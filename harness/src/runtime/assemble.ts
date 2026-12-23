@@ -624,7 +624,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
                 retryDelaysMs: pauseRetryDelaysMs,
                 run: { session: run.session, authorizer: conversation.runAuthorizer },
                 logger: conversation.logger,
-            }).afterFailure,
+            }),
     };
     const runAgentTurns = registerRunAgentTurns(runAgentDeps);
     const profileQueue = profileQueueOf(deps.profileConcurrency);
