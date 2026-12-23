@@ -2413,7 +2413,10 @@ A route MUST read the pending asks one time and the live turns one time for each
 - `runId` and `stepId`, or `null`
 - `threadId`: the thread of a `thread` owner, else `null`
 - `createdAt`, the time of the first registration of the path
+- `note`: what an agent wrote about that one file, whole: the title of the note when it has one, else its description, or `null` when no agent wrote about the file. The words about a group of files are not the note of one of its files.
 - `template`: the template that rendered the file, or `null`. It holds the template reference, the label, the method, the snapshot digest when the template source has releases, and the environment match. Only a script that `run_template` wrote has one. A template can come from any template source.
+
+The server MUST read the notes of one page together, and not one by one. When this read fails, the server MUST answer 500 `internal_error`.
 
 The server MUST locate the workspace folder one time for each request, not one time for each item. The search MUST NOT make a folder, and it MUST NOT record an anchor sighting. It can repair the stored path of a moved anchor, as each workspace lookup does. A workspace folder that the server cannot locate MUST NOT fail the request. A failed read of the database MUST give 500 `internal_error`.
 
@@ -2522,6 +2525,29 @@ Each request MUST send one paged read of the harness ledger, with the limit and 
 - **GIVEN** a step that wrote the Zarr store `output/cells.zarr` with 21 files
 - **WHEN** a client lists the artifacts of its run
 - **THEN** one entry stands for the store, with `dataset` of the kind `zarr` and 21 files, and no entry stands for a chunk
+
+#### Scenario: A file with a note, and a file with none
+
+- **GIVEN** a run with the file `volcano.png`, whose note is `Volcano plot of the treated samples against the controls.`, and the file `run.log` with no note
+- **WHEN** a client lists the artifacts of the run
+- **THEN** `note` of `volcano.png` is that sentence, and `note` of `run.log` is `null`
+
+#### Scenario: A note with a short title
+
+- **GIVEN** a file whose note has the title `Volcano plot` and a description
+- **WHEN** a client lists the artifacts
+- **THEN** `note` of the file is `Volcano plot`
+
+#### Scenario: A file of a group
+
+- **GIVEN** 40 figures with one note for the group, and no note for each figure
+- **WHEN** a client lists the artifacts
+- **THEN** `note` of each figure is `null`
+
+#### Scenario: The notes cannot be read
+
+- **WHEN** the list of the artifacts is read and the read of the notes fails
+- **THEN** the server answers 500 `internal_error`
 
 ### Requirement: The run list finds the runs by a text
 
