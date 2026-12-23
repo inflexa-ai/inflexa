@@ -143,9 +143,27 @@ describe("GET {A}/timeline", () => {
         expect(await jsonBody(second)).toEqual({ events: [events[2]], nextCursor: null });
     });
 
+    test("gives the approval of a plan, the pause of a run, and the file of a chat for a request with no kinds", async () => {
+        const base = { at: "2026-12-20T09:00:00.000000Z", userId: "local" } as const;
+        const run = { runId: "r1", planId: "pln-0000000a", title: "Liver DE" } as const;
+        const events: TimelinePage["events"] = [
+            { ...base, id: "fileWritten:notes/a.md", kind: "fileWritten", path: "notes/a.md", threadId: "t1" },
+            { ...base, ...run, id: "runPaused:p1", kind: "runPaused", cause: "credential" },
+            { ...base, ...run, id: "planApproved:r1", kind: "planApproved" },
+        ];
+        const boot: ServerBoot<EvidenceRuntime> = { ...idleBoot<EvidenceRuntime>(), runtime: () => ({ pool: NO_ROWS, memory: { readView: failingView } }) };
+        const routes = evidenceRoutes(boot, {
+            readTimeline: (_pool, _analysisId, { kinds }) => okAsync({ events: events.filter(({ kind }) => kinds.has(kind)), nextCursor: null }),
+        });
+
+        const response = await new Hono().route("/:analysisId", routes).request("/a1/timeline");
+
+        expect(await jsonBody(response)).toEqual({ events, nextCursor: null });
+    });
+
     test("400 for an unknown or empty kind, and no read", async () => {
         const { app, pages } = appOf();
-        for (const kinds of ["fileWritten", "", "runStarted,,figureSaved"]) {
+        for (const kinds of ["runResumed", "", "runStarted,,figureSaved"]) {
             const response = await app.request(`/a1/timeline?kinds=${kinds}`);
             expect(response.status).toBe(400);
             expect(await jsonBody(response)).toMatchObject({ error: "validation_error" });
