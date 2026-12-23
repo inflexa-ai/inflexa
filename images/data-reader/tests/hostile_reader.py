@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from data_reader import __main__, decoder, grant, service
+from data_reader import __main__, decoder, grant, room, service
 from data_reader.remote import read_all, write_all
 from data_reader.report import Report
 from data_reader.request import Read
@@ -77,6 +77,7 @@ ATTEMPTS: dict[str, Callable[[], bytes]] = {
     "crash": lambda: ctypes.string_at(0),
     "loop": loop,
     "memory": lambda: np.ones(4 << 30, dtype="i1").tobytes(),
+    "2 GiB": lambda: str(np.empty(2 << 30, dtype="i1").nbytes).encode(),
     "large answer": lambda: bytes(6_000_000),
     "false report": lambda: report(b'{"error": "grant_expired", "reason": "secret name"}'),
     "false text": lambda: report(b'{"error": null, "format": "secret name", "layout": ["secret name"], "cells": "secret name"}'),
@@ -91,11 +92,11 @@ ATTEMPTS: dict[str, Callable[[], bytes]] = {
 }
 
 
-def read_file(channel: socket.socket, size: int, read: Read) -> None:
+def read_file(channel: socket.socket, named_r: bool, size: int, read: Read) -> None:
     if read.name in ATTEMPTS:
-        decoder._run(channel, ATTEMPTS[read.name], Report())
+        decoder._run(channel, ATTEMPTS[read.name], Report(), decoder.memory_of(named_r))
     else:
-        decoder.read_file(channel, size, read)
+        decoder.read_file(channel, named_r, size, read)
 
 
 if __name__ == "__main__":
@@ -103,6 +104,8 @@ if __name__ == "__main__":
     from tests import hostile_reader
 
     service._PROCESSES.set_forkserver_preload(["data_reader.warm", "tests.hostile_reader"])
-    vars(service).update(read_file=hostile_reader.read_file, READ_SECONDS=1.5, PLACE_SECONDS=0.3)
+    machine = int(os.environ.get("MACHINE_MEMORY", 16 << 30))
+    vars(service).update(read_file=hostile_reader.read_file, READ_SECONDS=1.5, machine_memory=lambda: machine)
+    vars(room).update(PLACE_SECONDS=0.3)
     vars(grant).update(KEYS_SECONDS=1)
     __main__.main()
