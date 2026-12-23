@@ -117,6 +117,7 @@ function makeOpts(over: Partial<RunDetailOpts> = {}): RunDetailOpts {
                         stepId: "s2",
                         threadId: null,
                         createdAt: "2026-12-17T10:00:30.000Z",
+                        note: null,
                         template: null,
                     },
                 ],

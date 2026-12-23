@@ -1,4 +1,12 @@
-import { queryArtifactPage, type AgentSession, type ArtifactPage, type ArtifactPageQuery, type DbError } from "@inflexa-ai/harness";
+import {
+    queryArtifactPage,
+    queryFileNotes,
+    type AgentSession,
+    type ArtifactPage,
+    type ArtifactPageQuery,
+    type DbError,
+    type FileNote,
+} from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { Hono } from "hono";
 import { join } from "node:path";
@@ -74,12 +82,18 @@ const sortQuery = z.enum(["path", "recent"] satisfies ArtifactSort[]);
 export type ArtifactRoutesOpts = {
     /** One page of the artifact ledger of the analysis, and the count of the rows that the filters select. Postgres. */
     readonly listArtifacts: (pool: Querier, analysisId: string, query: ArtifactPageQuery) => ResultAsync<ArtifactPage, DbError>;
+    /** The note of each file of `paths` that has one of its own, by path. Postgres. */
+    readonly readNotes: (pool: Querier, analysisId: string, paths: readonly string[]) => ResultAsync<ReadonlyMap<string, FileNote>, DbError>;
     /** The decision of an agent path: ReadAccess and the previews dir. */
     readonly agentPath: AgentPathOpts;
 };
 
 /** The production {@link ArtifactRoutesOpts}. */
-export const DEFAULT_ARTIFACT_ROUTES_OPTS: ArtifactRoutesOpts = { listArtifacts: queryArtifactPage, agentPath: DEFAULT_AGENT_PATH_OPTS };
+export const DEFAULT_ARTIFACT_ROUTES_OPTS: ArtifactRoutesOpts = {
+    listArtifacts: queryArtifactPage,
+    readNotes: queryFileNotes,
+    agentPath: DEFAULT_AGENT_PATH_OPTS,
+};
 
 /**
  * The members of the `extension` query value: a list with a comma between the members. The harness compares
@@ -105,7 +119,8 @@ const RESOLVE_WIDTH = 8;
  * path), and `extension` (a list with a comma between the members) combine with AND. The response adds `extensionCounts` for the selected rows.
  * The cost of a request grows with the ledger of the one analysis, because the exact `total` reads each
  * filtered row. Each entry gets `absolutePath`: the canonical workspace root, located one time for each
- * request, joined with its relative `path`. It is `null` for each entry when the folder cannot be located.
+ * request, joined with its relative `path`. It is `null` for each entry when the folder cannot be located. The notes of
+ * the page come from one read.
  *
  * `POST /resolve` (draft 2.5) gives the path on disk and the degraded mark of each openable entry of a card.
  * It decides each agent path through ReadAccess of the harness, with the session of the local person
@@ -153,19 +168,30 @@ export function artifactRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
         // One lookup of the root for the request, in parallel with the ledger read. A workspace folder that
         // the server cannot locate is a normal state of the database and the folders, thus it gives `null`
         // paths and not an error.
-        const pendingList = opts.listArtifacts(c.get("runtime").pool, analysisId, query);
+        const pool = c.get("runtime").pool;
+        const pendingList = opts.listArtifacts(pool, analysisId, query);
         const pendingRoot = locateWorkspaceReadRoot(analysisId);
         const listed = await pendingList;
         const root = await pendingRoot;
         if (listed.isErr()) return internalError(c, listed.error, "list the artifacts");
         if (root.isErr()) return internalError(c, root.error, "locate the workspace folder");
         const base = root.value;
-        const entries = listed.value.entries.map((entry): ArtifactEntry => ({
-            ...entry,
-            absolutePath: base === null ? null : join(base.canonical, entry.path),
-            kind: fileKindOf(entry.path),
-            language: languageOf(entry.path),
-        }));
+        const notes = await opts.readNotes(
+            pool,
+            analysisId,
+            listed.value.entries.map((entry) => entry.path),
+        );
+        if (notes.isErr()) return internalError(c, notes.error, "read the notes of the artifacts");
+        const entries = listed.value.entries.map((entry): ArtifactEntry => {
+            const note = notes.value.get(entry.path);
+            return {
+                ...entry,
+                absolutePath: base === null ? null : join(base.canonical, entry.path),
+                kind: fileKindOf(entry.path),
+                language: languageOf(entry.path),
+                note: note?.title ?? note?.description ?? null,
+            };
+        });
         const extensionCounts = listed.value.extensionCounts.map((count): ArtifactExtensionCount => ({ ...count }));
         return c.json<ArtifactList>({ ...listEnvelope("artifacts", entries, listed.value.total, page), extensionCounts });
     });

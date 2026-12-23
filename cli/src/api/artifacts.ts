@@ -77,6 +77,11 @@ export type ArtifactEntry = {
     threadId: string | null;
     /** ISO 8601. The time of the first registration of the path. */
     createdAt: string;
+    /**
+     * What the agent that made the file wrote about it: the title of its note, else the description, which is a whole
+     * sentence or more. `null` when no agent wrote about this one file: the words about a group of files are not here.
+     */
+    note: string | null;
     /** The template that rendered the file, from any template source: a script that `run_template` wrote. `null` for every other file. */
     template: ArtifactTemplate | null;
 };
