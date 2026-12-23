@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import type { ExportProvenanceResult, LineageFormat, ProvenanceDocument, ProvRunList } from "../../api/provenance.ts";
 import { getAnalysis, getAnalysisIntegrity } from "../../db/primary_query.ts";
+import { describeCause } from "../../lib/cause.ts";
 import { getLogger } from "../../lib/log.ts";
 import { isMember } from "../../lib/types.ts";
 import { DEFAULT_EXPORT_PROVENANCE_OPTS, exportAnalysisProvenance } from "../../modules/prov/export.ts";
@@ -71,7 +72,13 @@ export function provenanceRoutes(): Hono<ServerEnv> {
                         return apiError(c, "internal_error", `Signing failed (${e.error.type}) — provenance is never exported unsigned.${remedy}`);
                     }
                     case "serialize":
-                        return internalError(c, e.error, "build the provenance document");
+                        if (e.error.type !== "unwritable_value") return internalError(c, e.error, "build the provenance document");
+                        getLogger("server").error({ err: e.error }, "could not write the provenance document in the format of the export");
+                        return apiError(
+                            c,
+                            "internal_error",
+                            `PROV-N cannot hold a value of this provenance document, thus nothing was written. ${describeCause(e.error.cause)}. Export PROV-JSON instead: it holds each value.`,
+                        );
                     case "write":
                         return internalError(c, e.cause, `write the provenance to ${e.path}`);
                     case "attestation_write":
