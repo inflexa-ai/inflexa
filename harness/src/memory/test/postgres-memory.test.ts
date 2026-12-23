@@ -268,6 +268,7 @@ describe("createPostgresMemory", () => {
                 view: "about-me",
                 scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
                 viewer: { orgId: ORG_A, userId: USER_1 },
+                limit: 50,
             })
         )._unsafeUnwrap();
         expect(ownView.preferences.map((p) => p.text)).toEqual(["Use Vancouver citations"]);
@@ -277,6 +278,7 @@ describe("createPostgresMemory", () => {
                 view: "about-me",
                 scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
                 viewer: { orgId: ORG_A, userId: USER_2 },
+                limit: 50,
             })
         )._unsafeUnwrapErr();
         expect(wrongUser.type).toBe("memory_access_denied");
@@ -286,6 +288,7 @@ describe("createPostgresMemory", () => {
                 view: "about-me",
                 scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
                 viewer: { orgId: ORG_B, userId: USER_1 },
+                limit: 50,
             })
         )._unsafeUnwrapErr();
         expect(wrongOrg.type).toBe("memory_access_denied");
@@ -306,6 +309,7 @@ describe("createPostgresMemory", () => {
                 view: "about-me",
                 scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
                 viewer: { orgId: ORG_A, userId: USER_1 },
+                limit: 50,
             })
         )._unsafeUnwrap();
         expect(updatedView.preferences.map((p) => p.text)).toEqual(["Use Nature citations"]);
@@ -721,7 +725,12 @@ describe("createPostgresMemory", () => {
         )._unsafeUnwrap();
         expect(rejectedBatch).toMatchObject({ accepted: false, code: "unknown_link_target" });
         const afterReject = (
-            await memory.readView({ view: "about-me", scope: { kind: "user", orgId: ORG_A, userId: USER_1 }, viewer: { orgId: ORG_A, userId: USER_1 } })
+            await memory.readView({
+                view: "about-me",
+                scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
+                viewer: { orgId: ORG_A, userId: USER_1 },
+                limit: 50,
+            })
         )._unsafeUnwrap();
         expect(afterReject.preferences).toEqual([]);
 
@@ -758,9 +767,14 @@ describe("createPostgresMemory", () => {
         expect(prefBatchReplay).toEqual(prefBatch);
 
         const afterBatch = (
-            await memory.readView({ view: "about-me", scope: { kind: "user", orgId: ORG_A, userId: USER_1 }, viewer: { orgId: ORG_A, userId: USER_1 } })
+            await memory.readView({
+                view: "about-me",
+                scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
+                viewer: { orgId: ORG_A, userId: USER_1 },
+                limit: 50,
+            })
         )._unsafeUnwrap();
-        expect(afterBatch.preferences.map((p) => p.text)).toEqual(["Prefer volcano plots with gene labels", "Report confidence intervals alongside p-values"]);
+        expect(afterBatch.preferences.map((p) => p.text)).toEqual(["Report confidence intervals alongside p-values", "Prefer volcano plots with gene labels"]);
 
         // Batch analysis entries: atomic write + idempotent replay.
         const entryBatch = (
@@ -1038,5 +1052,123 @@ describe("createPostgresMemory", () => {
             expect(text).toContain(normal);
             for (const part of [whole.slice(4, 20), whole.slice(20), whole.slice(20, 30), "hunt er2", "er2@db"]) expect(text).not.toContain(part);
         }
+    });
+
+    describe("many preferences of one person", () => {
+        const scope = { kind: "user", orgId: ORG_A, userId: USER_1 } as const;
+        const author = { kind: "agent", id: "observer" } as const;
+        const viewer = { orgId: ORG_A, userId: USER_1 };
+
+        async function prefer(texts: readonly string[], supersedes: readonly string[] = []): Promise<readonly string[]> {
+            const items = texts.map((item, index) => ({ text: item, supersedes: supersedes[index] }));
+            const written = (await createPostgresMemory({ pool }).write({ scope, draft: { kind: "preferences", items }, author }))._unsafeUnwrap();
+            if (!written.accepted) throw new Error(written.reason);
+            return written.entryIds;
+        }
+
+        const named = (prefix: string, count: number): string[] => Array.from({ length: count }, (_, index) => `${prefix} ${index + 1}`);
+
+        async function page(limit: number, cursor?: string) {
+            const view = (await createPostgresMemory({ pool }).readView({ view: "about-me", scope, viewer, limit, cursor }))._unsafeUnwrap();
+            return { texts: view.preferences.map((preference) => preference.text), nextCursor: view.nextCursor };
+        }
+
+        it("The pages hold each active preference one time", async () => {
+            const old = await prefer(named("old", 3));
+            await prefer(named("new", 3), old);
+            await prefer(named("later", 4));
+
+            const first = await page(3);
+            const second = await page(3, first.nextCursor ?? undefined);
+            const third = await page(3, second.nextCursor ?? undefined);
+
+            expect(first.texts).toEqual(["later 4", "later 3", "later 2"]);
+            expect(second.texts).toEqual(["later 1", "new 3", "new 2"]);
+            expect(third).toEqual({ texts: ["new 1"], nextCursor: null });
+        });
+
+        it("A dropped preference is on no page", async () => {
+            const [dropped] = await prefer(["old"]);
+            const items = [{ text: "forget the old one", drops: dropped }];
+            (await createPostgresMemory({ pool }).write({ scope, draft: { kind: "preferences", items }, author }))._unsafeUnwrap();
+
+            expect((await page(3)).texts).toEqual(["forget the old one"]);
+        });
+
+        it("A recall ranks only the newest 1,000", async () => {
+            await prefer(["needle in the oldest", "needle in the next", ...named("later", 999)]);
+
+            const recalled = (await createPostgresMemory({ pool }).recall({ scope, query: "needle", limit: 5 }))._unsafeUnwrap();
+
+            expect(recalled.kind === "user" && recalled.hits.map((hit) => hit.preference.text)).toEqual(["needle in the next"]);
+        });
+
+        it("gives no cursor when the last page is full", async () => {
+            await prefer(named("later", 3));
+
+            expect((await page(3)).nextCursor).toBeNull();
+        });
+
+        it("A new preference between two pages", async () => {
+            await prefer(named("later", 4));
+            const cursor = (await page(2)).nextCursor ?? undefined;
+            const before = await page(2, cursor);
+
+            await prefer(["the newest"]);
+
+            expect(before.texts).toEqual(["later 2", "later 1"]);
+            expect(await page(2, cursor)).toEqual(before);
+        });
+
+        it.each([
+            [0, 1],
+            [2.5, 2],
+            [Number.NaN, 1],
+            [201, 200],
+        ])("takes a limit of %d as %d", async (limit, count) => {
+            await prefer(named("later", 201));
+
+            expect((await page(limit)).texts).toHaveLength(count);
+        });
+
+        it.each(["", "!!", Buffer.from("soon").toString("base64url"), Buffer.from("9".repeat(20)).toString("base64url")])(
+            "A bad cursor: %j",
+            async (cursor) => {
+                const failed = await createPostgresMemory({ pool }).readView({ view: "about-me", scope, viewer, limit: 3, cursor });
+
+                expect(failed._unsafeUnwrapErr()).toEqual({ type: "invalid_cursor" });
+            },
+        );
+
+        it("The card of a person with many preferences", async () => {
+            const old = await prefer(named("old", 30));
+            await prefer(named("new", 30), old);
+
+            const turn = await createPostgresMemory({ pool }).readTurn({ ...viewer, analysisId: ANALYSIS_A, chatId: "chat-1", fresh: true, userMessage: "" });
+
+            const lines = turn
+                ._unsafeUnwrap()
+                .records[0]?.text.split("\n")
+                .filter((line) => line.startsWith("- old") || line.startsWith("- new"));
+            expect(lines).toEqual(
+                named("new", 30)
+                    .slice(10)
+                    .map((item) => `- ${item}`),
+            );
+        });
+
+        it("A recall with the replaced preferences", async () => {
+            const old = await prefer(["Use box plots"]);
+            await prefer(["Use violin plots"], old);
+            const recall = async (includeInactive: boolean, query: string): Promise<string[]> => {
+                const found = (await createPostgresMemory({ pool }).recall({ scope, query, includeInactive }))._unsafeUnwrap();
+                return found.kind === "user" ? found.hits.map((hit) => hit.preference.text) : [];
+            };
+
+            expect(await recall(false, "")).toEqual(["Use violin plots"]);
+            expect(await recall(true, "")).toEqual(["Use box plots", "Use violin plots"]);
+            expect(await recall(false, "box plots")).toEqual(["Use violin plots"]);
+            expect(await recall(true, "box plots")).toEqual(["Use box plots", "Use violin plots"]);
+        });
     });
 });
