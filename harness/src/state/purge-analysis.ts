@@ -11,15 +11,15 @@
  * The workflow ledger and the app tables use separate transactions. Each stage
  * is idempotent, so a failed purge can run again.
  *
- * A purge is NOT serialized against work still starting on the analysis. The
- * mapping from an analysis to its workflows is read once, up front, out of
- * `cortex_runs`; a run inserted after that read is outside the captured set, and
- * the `cortex_runs` delete later in the same purge removes the only row that could
- * ever have named it. Its workflow row and every byte cascading off it then belong
- * to no analysis — no retry reaches them, because nothing is left that attributes
- * them to one. Quiesce the analysis before purging it: no new runs, no new
- * data-profile triggers. This module cannot observe a host's in-flight work, so it
- * does not enforce that.
+ * The transaction of the `cortex_*` rows locks the row of the analysis, thus it does
+ * not run beside the transaction of a launch. Then it reads the runs again, and it
+ * fails before its first delete when the collection of the workflow ids did not find
+ * a run. The rows stay, thus the next purge finds that run.
+ *
+ * The purge finds no other work that starts after the collection, for example a chat
+ * turn or a data profile. A workflow of such work can stay with no row that names
+ * it. Thus the host stops the work of the analysis before it purges it. This module
+ * cannot see the work of a host, thus it does not enforce that.
  *
  * What it does not reach, so that absent coverage is never read as delivered:
  * scheduled operational workflows (they belong to no analysis and accumulate
@@ -74,12 +74,7 @@ const THREAD_KEYED_DELETES: readonly { readonly op: string; readonly sql: string
 
 /**
  * The analysis-keyed statements that follow the thread/message pair, in the order
- * they run. Each one deletes, but the one of the leases, which releases them, and
- * the one of the plan locks.
- *
- * The purge locks the plans before it deletes the runs, the order of `lockForLaunch`.
- * A launch holds its plan while it inserts a run, and that insert can wait for the
- * delete of a run: the source of a retry, or the running run of the plan.
+ * they run. Each one deletes, but the one of the leases, which releases them.
  *
  * `cortex_plans` carries its own statement, immediately ahead of the
  * `cortex_analysis_state` row it hangs off. The foreign key between the two
@@ -101,7 +96,6 @@ const ANALYSIS_KEYED_STATEMENTS: readonly { readonly op: string; readonly sql: s
         op: "purgeAnalysis.sandboxLeases",
         sql: "UPDATE cortex_sandbox_leases SET state = 'released', machine = NULL, last_used_at = now() WHERE analysis_id = $1 AND state <> 'released'",
     },
-    { op: "purgeAnalysis.planLocks", sql: "SELECT 1 FROM cortex_plans WHERE analysis_id = $1 FOR UPDATE" },
     { op: "purgeAnalysis.runs", sql: "DELETE FROM cortex_runs WHERE analysis_id = $1" },
     { op: "purgeAnalysis.workingMemory", sql: "DELETE FROM cortex_working_memory WHERE analysis_id = $1" },
     { op: "purgeAnalysis.asks", sql: "DELETE FROM cortex_asks WHERE analysis_id = $1" },
@@ -168,6 +162,34 @@ function refuse(op: string, message: string): ResultAsync<AnalysisPurgeOutcome, 
     return errAsync({ type: "mutation_failed", op, cause: new Error(message) });
 }
 
+/**
+ * Lock the row of the analysis against the transaction of a launch, then fail for a run whose workflow the purge did
+ * not collect. The engine owns the workflow rows, thus this transaction cannot delete the workflow of such a run.
+ *
+ * `FOR NO KEY UPDATE`, because `FOR UPDATE` also stops each insert with a foreign key to the analysis, and such a
+ * transaction can hold a row that the purge deletes. `READ COMMITTED`, thus the read of the runs sees the launch that
+ * the lock waited for.
+ */
+function excludeLaunches(client: TransactionQuerier, analysisId: string, collected: string[]): ResultAsync<void, DbError> {
+    return tryQuery("purgeAnalysis.analysisLock", async () => {
+        await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+        await client.query({ text: "SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1 FOR NO KEY UPDATE", values: [analysisId] });
+        const { rows } = await client.query<{ run_id: string }>({
+            text: "SELECT run_id FROM cortex_runs WHERE analysis_id = $1 AND run_id <> ALL($2::text[]) LIMIT 1",
+            values: [analysisId, collected],
+        });
+        return rows[0]?.run_id;
+    }).andThen((lateRunId) =>
+        lateRunId === undefined
+            ? okAsync(undefined)
+            : errAsync<undefined, DbError>({
+                  type: "mutation_failed",
+                  op: "purgeAnalysis.lateRun",
+                  cause: new Error(`purge-analysis: run "${lateRunId}" started during the purge, purge the analysis again`),
+              }),
+    );
+}
+
 /** Run one statement on the transaction's client and report how many rows it changed. */
 function runStatement(client: TransactionQuerier, op: string, text: string, analysisId: string): ResultAsync<number, DbError> {
     return tryMutation(op, async () => {
@@ -216,7 +238,7 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
      * One transaction for the whole `cortex_*` stage, so a mid-stage failure leaves
      * no half-deleted analysis behind.
      */
-    const deleteCortexRows = (analysisId: string): ResultAsync<{ readonly threads: number; readonly messages: number }, DbError> =>
+    const deleteCortexRows = (analysisId: string, collected: string[]): ResultAsync<{ readonly threads: number; readonly messages: number }, DbError> =>
         withTransaction(pool, "purgeAnalysis.cortexRows", (client) =>
             // `messages` has no `analysis_id` column and no foreign key: the only
             // route from an analysis to its messages is a join through its thread
@@ -224,7 +246,8 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
             // second — reversed, the messages become unattributable and unreachable
             // by any later reclamation. No `deleted_at` filter on either: an archived
             // thread is still the analysis's, and a purge takes it too.
-            waitForMessageIdBackfill(client, "purgeAnalysis.cortexRows")
+            excludeLaunches(client, analysisId, collected)
+                .andThen(() => waitForMessageIdBackfill(client, "purgeAnalysis.cortexRows"))
                 .andThen(() =>
                     runStatement(
                         client,
@@ -294,8 +317,8 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
                 // reverse order turns one transient failure into a permanent orphan.
                 // Descendants are included because a run's child step workflows carry the
                 // sandbox transcripts and are reachable only through their parent.
-                .andThen((ids) => workflows.deleteWorkflows(ids, true))
-                .andThen((workflowsTargeted) => deleteCortexRows(analysisId).map((counts) => ({ ...counts, workflows: workflowsTargeted })))
+                .andThen((ids) => workflows.deleteWorkflows(ids, true).map((workflowsTargeted) => ({ ids, workflowsTargeted })))
+                .andThen(({ ids, workflowsTargeted }) => deleteCortexRows(analysisId, ids).map((counts) => ({ ...counts, workflows: workflowsTargeted })))
                 .andThen((outcome) => {
                     if (memory?.purgeAnalysis === undefined) return okAsync(outcome);
                     return memory

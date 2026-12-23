@@ -163,15 +163,16 @@ export function loadPlan(pool: Querier, planId: string, opts: { analysisId: stri
 
 /**
  * Take the locks of a launch of the plan, as the first statement of the transaction of `client`. The locks last until
- * that transaction ends: `FOR SHARE` on the thread, thus an archive of the thread waits, and `FOR NO KEY UPDATE` on the
- * plan, thus the launches of one plan are serial. `threadIsLive: false` says that the analysis has no live thread of
- * the person under that id, and then no row is locked.
+ * that transaction ends: `FOR SHARE` on the row of the analysis, thus a purge of the analysis does not run beside it,
+ * `FOR SHARE` on the thread, thus an archive of the thread waits, and `FOR NO KEY UPDATE` on the plan, thus the
+ * launches of one plan are serial. `threadIsLive: false` says that the analysis has no live thread of the person under
+ * that id, and then the thread and the plan are not locked.
  *
- * The thread comes before the plan, because the purge of an analysis locks them in that order, and the other order can
- * deadlock. The transaction is `READ COMMITTED`, thus a later statement reads the run that the launch before it
- * committed, also on a host with a stricter default. `FOR NO KEY UPDATE` does not block an insert with a foreign key to
- * the plan. A transaction of a dead connection can hold a lock, thus each lock wait of the rest of this transaction
- * fails after 10 s.
+ * The row of the analysis is the first data access, the same as in the purge, thus a launch holds no row that a purge
+ * deletes while it waits for that purge. The transaction is `READ COMMITTED`, thus a later statement reads the run that
+ * the launch before it committed, also on a host with a stricter default. `FOR NO KEY UPDATE` does not block an insert
+ * with a foreign key to the plan. A transaction of a dead connection can hold a lock, thus each lock wait of the rest of
+ * this transaction fails after 10 s.
  */
 export function lockForLaunch(
     client: TransactionQuerier,
@@ -180,6 +181,7 @@ export function lockForLaunch(
     return tryQuery("plans.lockForLaunch", async () => {
         await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
         await client.query("SET LOCAL lock_timeout = '10s'");
+        await client.query({ text: "SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1 FOR SHARE", values: [opts.analysisId] });
         if (opts.thread !== undefined) {
             const { rows } = await client.query({
                 text: `SELECT 1 FROM cortex_analysis_threads
