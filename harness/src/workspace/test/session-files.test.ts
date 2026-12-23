@@ -14,6 +14,7 @@ import type { Pool } from "pg";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { searchedText } from "../../__tests__/setup/search-query.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { Querier } from "../../state/db.js";
@@ -160,9 +161,9 @@ describe("each session file is one item", () => {
 
         // The reach of a search names the analysis and no thread, thus it is the same for each chat.
         const reach = { analysisIds: [ANALYSIS], indexRootIds: [], outputs: [] } as const;
-        const { hits } = (await searchFiles(pool, { reach, vector: null, text: "padj", limit: 5 }))._unsafeUnwrap();
+        const { hits } = (await searchFiles(pool, { reach, vector: null, ...searchedText("padj"), limit: 5 }))._unsafeUnwrap();
 
-        expect(hits.map((hit) => [hit.entry, hit.match, hit.origin.threadId])).toEqual([["notes/top.csv", "column", "thread-2"]]);
+        expect(hits.map((hit) => [hit.entry, hit.why.map(({ place }) => place), hit.origin.threadId])).toEqual([["notes/top.csv", ["column"], "thread-2"]]);
     });
 
     it("refuses a write_file write of a session with no thread, and lands no byte", async () => {

@@ -8,11 +8,14 @@ import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { searchedText } from "../../__tests__/setup/search-query.js";
 import { setItemGroups, upsertNotes, type NoteWrite, type StoredNote } from "../file-notes.js";
 import {
     fileSearchStatement,
     queryProjectAnalysisIds,
     searchFiles,
+    splitSql,
+    type FileHit,
     type FileSearchPosition,
     type FileSearchQuery,
     type FileSearchReach,
@@ -28,6 +31,7 @@ import {
     type ListedItem,
     type WriteOwner,
 } from "../items.js";
+import { REASON_TEXT_CHARS, splitText } from "../search-words.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -107,16 +111,26 @@ function reachOfA(outputs: FileSearchReach["outputs"] = []): FileSearchReach {
     return { analysisIds: ["A", "B"], indexRootIds: ["d1"], outputs };
 }
 
-async function search(
-    query: Partial<Pick<FileSearchQuery, "reach" | "vector" | "text" | "limit" | "types">> = {},
-): Promise<Awaited<ReturnType<typeof searchFiles>>> {
-    return searchFiles(pool, { reach: reachOfA(), vector: NEAR, text: "", limit: 10, ...query });
+type Query = Partial<Pick<FileSearchQuery, "reach" | "vector" | "limit" | "types">> & { readonly text?: string };
+
+async function search({ text = "", ...query }: Query = {}): Promise<Awaited<ReturnType<typeof searchFiles>>> {
+    return searchFiles(pool, { reach: reachOfA(), vector: NEAR, limit: 10, ...searchedText(text), ...query });
+}
+
+/** The places of the words of a hit, or `meaning` for a hit with no word. */
+function placesOf(hit: FileHit): string {
+    return hit.why.length === 0 ? "meaning" : hit.why.map((match) => match.place).join("+");
+}
+
+/** The entries of the hits by words of a text, in their order. */
+async function entries(text: string, query: Query = {}): Promise<string[]> {
+    return (await search({ vector: null, text, ...query }))._unsafeUnwrap().hits.map((hit) => hit.entry);
 }
 
 async function hits(query: Parameters<typeof search>[0] = {}): Promise<[string, string, string, string][]> {
     return (await search(query))
         ._unsafeUnwrap()
-        .hits.map((hit) => [hit.owner.kind === "analysis" ? hit.owner.analysisId : hit.owner.indexRootId, hit.type, hit.entry, hit.match]);
+        .hits.map((hit) => [hit.owner.kind === "analysis" ? hit.owner.analysisId : hit.owner.indexRootId, hit.type, hit.entry, placesOf(hit)]);
 }
 
 describe("searchFiles", () => {
@@ -141,7 +155,8 @@ describe("searchFiles", () => {
                 owner: { kind: "analysis", analysisId: "A" },
                 type: "output-group",
                 entry: "runs/r1/de/figures",
-                match: "semantic",
+                why: [],
+                fileTime: null,
                 score: 1,
                 origin: { runId: "r1", stepId: "de", stepTitle: "Differential expression", threadId: null },
                 words: "volcano plots",
@@ -167,7 +182,7 @@ describe("searchFiles", () => {
         expect(first).toMatchObject({
             entry: "runs/r1/de/figures/TP53.png",
             type: "output",
-            match: "path",
+            why: [{ word: "tp53", place: "name", text: "TP53.png", start: 0, length: 4 }],
             score: null,
             words: "volcano plots",
             descriptionOf: "group",
@@ -177,7 +192,7 @@ describe("searchFiles", () => {
             sizeBytes: 10,
             format: "csv",
         });
-        expect(group).toMatchObject({ entry: "runs/r1/de/figures", match: "semantic" });
+        expect(group).toMatchObject({ entry: "runs/r1/de/figures", why: [] });
     });
 
     it("gives column matches beside the group and keeps same-key groups of different analyses", async () => {
@@ -192,20 +207,20 @@ describe("searchFiles", () => {
 
         expect(found[0]).toEqual(["A", "output", path, "column"]);
         expect(found.slice(1).sort()).toEqual([
-            ["A", "output-group", key, "semantic"],
-            ["B", "output-group", key, "semantic"],
+            ["A", "output-group", key, "meaning"],
+            ["B", "output-group", key, "meaning"],
         ]);
     });
 
-    it("gives no hit by meaning for a file with no note, and gives it for a part of its path", async () => {
+    it("gives no hit by meaning for a file with no note, and gives it for the words of its name", async () => {
         await output(A, "runs/r1/de/logs/run.log");
 
         expect(await hits({ text: "errors of the alignment" })).toEqual([]);
-        expect(await hits({ text: "RUN.log" })).toEqual([["A", "output", "runs/r1/de/logs/run.log", "path"]]);
+        expect(await hits({ text: "RUN.log" })).toEqual([["A", "output", "runs/r1/de/logs/run.log", "name+name"]]);
         expect((await search({ text: "run.log" }))._unsafeUnwrap().hits[0]).toMatchObject({ words: "", descriptionOf: "none", score: null });
     });
 
-    it("gives the exact matches first, a column before a path, and no hit twice", async () => {
+    it("gives the matches by words first, then the hits by meaning, and no hit twice", async () => {
         await output(A, "runs/r1/de/output/padj_notes.txt");
         await output(A, DE, ["gene", "padj"]);
         await output(A, "runs/r1/de/output/other.csv", ["x"]);
@@ -213,14 +228,14 @@ describe("searchFiles", () => {
 
         const found = (await search({ text: "PADJ" }))._unsafeUnwrap().hits;
 
-        expect(found.map((hit) => [hit.entry, hit.match, hit.score])).toEqual([
+        expect(found.map((hit) => [hit.entry, placesOf(hit), hit.score])).toEqual([
+            ["runs/r1/de/output/padj_notes.txt", "name", null],
             [DE, "column", 1],
-            ["runs/r1/de/output/padj_notes.txt", "path", null],
-            ["runs/r1/de/output/other.csv", "semantic", 0],
+            ["runs/r1/de/output/other.csv", "meaning", 0],
         ]);
         const limited = (await search({ text: "padj", limit: 1 }))._unsafeUnwrap();
         expect(limited.items).toBe(3);
-        expect(limited.hits.map((hit) => hit.entry)).toEqual([DE]);
+        expect(limited.hits.map((hit) => hit.entry)).toEqual(["runs/r1/de/output/padj_notes.txt"]);
     });
 
     it("finds a group by the columns of its header, one time, and names the file of the header", async () => {
@@ -238,10 +253,13 @@ describe("searchFiles", () => {
 
         const found = (await search({ text: "padj" }))._unsafeUnwrap().hits;
 
-        expect(found.map((hit) => [hit.type, hit.entry, hit.match, hit.headerPath])).toEqual([["project-file-group", "raw-tables", "column", "raw/s1.csv"]]);
+        expect(found.map((hit) => [hit.type, hit.entry, placesOf(hit), hit.headerPath])).toEqual([
+            ["project-file-group", "raw-tables", "column", "raw/s1.csv"],
+        ]);
+        expect(found[0]?.facts).toEqual({ kind: "group", name: "plots", pattern: "raw/{sample}.csv", files: 3 });
     });
 
-    it("gives only the exact matches with no vector, and ranks no note of another width", async () => {
+    it("gives only the matches by words with no vector, and ranks no note of another width", async () => {
         await output(A, DE, ["padj"]);
         await output(A, "runs/r1/de/output/wide.csv");
         await notes(A, [itemNote(DE, "de", NEAR), itemNote("runs/r1/de/output/wide.csv", "wide", [1, 0, 0, 0])]);
@@ -249,8 +267,8 @@ describe("searchFiles", () => {
         expect(await hits({ vector: null, text: "padj" })).toEqual([["A", "output", DE, "column"]]);
         expect((await search({ vector: null, text: "padj" }))._unsafeUnwrap().hits[0]).toMatchObject({ score: null, words: "de" });
         expect(await hits({ vector: null, text: "expression" })).toEqual([]);
-        expect(await hits({ text: "" })).toEqual([["A", "output", DE, "semantic"]]);
-        expect(await hits({ vector: [1, 0, 0, 0] })).toEqual([["A", "output", "runs/r1/de/output/wide.csv", "semantic"]]);
+        expect(await hits({ text: "" })).toEqual([["A", "output", DE, "meaning"]]);
+        expect(await hits({ vector: [1, 0, 0, 0] })).toEqual([["A", "output", "runs/r1/de/output/wide.csv", "meaning"]]);
     });
 
     it("reads the items and the notes of the analyses and the roots of the reach, and of no other owner", async () => {
@@ -267,7 +285,7 @@ describe("searchFiles", () => {
         expect(found.items).toBe(3);
         expect(found.hits.map((hit) => hit.entry)).toEqual([DE, "a.csv", "drive.csv"]);
         expect(await hits({ reach: { analysisIds: [], indexRootIds: ["d1"], outputs: [] }, text: ".csv" })).toEqual([
-            ["d1", "project-file", "drive.csv", "path"],
+            ["d1", "project-file", "drive.csv", "name"],
         ]);
     });
 
@@ -312,7 +330,7 @@ describe("searchFiles", () => {
         const exact = (await search({ vector: null, text: "padj", limit: 1 }))._unsafeUnwrap();
 
         expect([exact.hits.map((hit) => hit.entry), exact.last]).toEqual([[".sandboxed/padj.csv"], null]);
-        expect(await hits({ text: "", limit: 1 })).toEqual([["A", "output", "runs/.sandbox/x.csv", "semantic"]]);
+        expect(await hits({ text: "", limit: 1 })).toEqual([["A", "output", "runs/.sandbox/x.csv", "meaning"]]);
     });
 
     it("selects by the computed type", async () => {
@@ -376,12 +394,74 @@ describe("searchFiles", () => {
     it("sends one statement, and none for a limit of 0", async () => {
         const { querier, calls } = countingQuerier(pool);
 
-        const none = await searchFiles(querier, { reach: reachOfA(), vector: NEAR, text: "x", limit: 0 });
-        const empty = await searchFiles(querier, { reach: reachOfA(), vector: NEAR, text: "x", limit: 5 });
+        const none = await searchFiles(querier, { reach: reachOfA(), vector: NEAR, ...searchedText("x"), limit: 0 });
+        const empty = await searchFiles(querier, { reach: reachOfA(), vector: NEAR, ...searchedText("x"), limit: 5 });
 
         expect(none._unsafeUnwrap()).toEqual({ hits: [], items: 0, last: null });
         expect(empty._unsafeUnwrap()).toEqual({ hits: [], items: 0, last: null });
         expect(calls()).toBe(1);
+    });
+});
+
+describe("a search by meaning keeps places for the hits by meaning", () => {
+    const found = async (text: string, limit: number): Promise<[string, string][]> =>
+        (await hits({ text, limit })).map(([, , entry, places]) => [entry, places]);
+
+    it("keeps the last place for the meaning when many hits by words are weak", async () => {
+        await listed(
+            DRIVE,
+            Array.from({ length: 30 }, (_, i) => `cell_type/s${i}.csv`),
+        );
+        await output(A, "clusters.csv");
+        await notes(A, [itemNote("clusters.csv", "annotation of each cluster")]);
+
+        const page = await found("cell type", 8);
+
+        expect(page.map(([, places]) => places)).toEqual([...Array<string>(7).fill("path+path"), "meaning"]);
+        expect(page.at(-1)).toEqual(["clusters.csv", "meaning"]);
+    });
+
+    it.each([
+        [8, 4, 4],
+        [5, 3, 2],
+        [1, 1, 0],
+    ])("splits a limit of %d into %d hits by words and then %d by meaning", async (limit, byWords, byMeaning) => {
+        const ten = Array.from({ length: 10 }, (_, i) => i);
+        for (const i of ten) {
+            await output(A, `words/padj_${i}.csv`);
+            await output(A, `meaning/m${i}.csv`);
+        }
+        await notes(
+            A,
+            ten.flatMap((i) => [itemNote(`words/padj_${i}.csv`, "a table", NEAR), itemNote(`meaning/m${i}.csv`, "a table", [1, (i + 1) / 10, 0])]),
+        );
+
+        expect(await found("padj", limit)).toEqual([
+            ...ten.slice(0, byWords).map((i): [string, string] => [`words/padj_${i}.csv`, "name"]),
+            ...ten.slice(0, byMeaning).map((i): [string, string] => [`meaning/m${i}.csv`, "meaning"]),
+        ]);
+    });
+
+    it("gives no hit by meaning that holds each word, also past the limit of the hits by words", async () => {
+        await output(A, "padj_a.csv");
+        await output(A, "padj_b.csv");
+        // The last match by words, and the nearest note.
+        await output(A, "de.csv", ["padj"]);
+        await notes(A, [itemNote("de.csv", "differential expression", NEAR)]);
+
+        // No other hit by meaning exists, thus the hits by words take each place.
+        expect(await found("padj", 2)).toEqual([
+            ["padj_a.csv", "name"],
+            ["padj_b.csv", "name"],
+        ]);
+
+        await output(A, "other.csv");
+        await notes(A, [itemNote("other.csv", "a different table", FAR)]);
+
+        expect(await found("padj", 2)).toEqual([
+            ["padj_a.csv", "name"],
+            ["other.csv", "meaning"],
+        ]);
     });
 });
 
@@ -393,8 +473,8 @@ describe("the pages of a search with no vector", () => {
         const found: Found[] = [];
         let after: FileSearchPosition | undefined;
         do {
-            const page = (await searchFiles(pool, { reach: tied, vector: null, text: "padj", limit, after }))._unsafeUnwrap();
-            found.push(...page.hits.map((hit): Found => [ownerOf(hit.owner), hit.type, hit.entry, hit.match]));
+            const page = (await searchFiles(pool, { reach: tied, vector: null, ...searchedText("padj"), limit, after }))._unsafeUnwrap();
+            found.push(...page.hits.map((hit): Found => [ownerOf(hit.owner), hit.type, hit.entry, placesOf(hit)]));
             after = page.last ?? undefined;
         } while (after !== undefined);
         return found;
@@ -425,24 +505,24 @@ describe("the pages of a search with no vector", () => {
         const whole = await pages(100);
 
         expect(whole).toEqual([
+            ["analysis A", "output", "Z_padj.txt", "name"],
+            ["analysis A", "output", "a_padj.txt", "name"],
+            ["analysis B", "output", "a_padj.txt", "name"],
             ["analysis A", "output-group", "runs/r1/de/t.csv", "column"],
             ["analysis A", "output", "runs/r1/de/t.csv", "column"],
             ["index root A", "project-file", "runs/r1/de/t.csv", "column"],
             ["analysis B", "output", "runs/r1/de/t.csv", "column"],
-            ["analysis A", "output", "Z_padj.txt", "path"],
-            ["analysis A", "output", "a_padj.txt", "path"],
-            ["analysis B", "output", "a_padj.txt", "path"],
         ]);
         for (const limit of [1, 2, 3, 7]) expect(await pages(limit)).toEqual(whole);
     });
 
     it("give the position of the last hit only when a match follows it, with no vector", async () => {
-        const page = (await searchFiles(pool, { reach: tied, vector: null, text: "padj", limit: 2 }))._unsafeUnwrap();
-        const short = (await searchFiles(pool, { reach: tied, vector: null, text: "padj", limit: 8 }))._unsafeUnwrap();
-        const ranked = (await searchFiles(pool, { reach: tied, vector: NEAR, text: "padj", limit: 2 }))._unsafeUnwrap();
+        const page = (await searchFiles(pool, { reach: tied, vector: null, ...searchedText("padj"), limit: 2 }))._unsafeUnwrap();
+        const short = (await searchFiles(pool, { reach: tied, vector: null, ...searchedText("padj"), limit: 8 }))._unsafeUnwrap();
+        const ranked = (await searchFiles(pool, { reach: tied, vector: NEAR, ...searchedText("padj"), limit: 2 }))._unsafeUnwrap();
 
         expect(page.hits).toHaveLength(2);
-        expect(page.last).toEqual({ rank: 0, key: "runs/r1/de/t.csv", ownerId: "A", ownerKind: "analysis", scope: "item" });
+        expect(page.last).toEqual({ rank: 0, key: "a_padj.txt", ownerId: "A", ownerKind: "analysis", scope: "item" });
         expect(short.last).toBeNull();
         expect(ranked.hits).toHaveLength(2);
         expect(ranked.last).toBeNull();
@@ -450,7 +530,7 @@ describe("the pages of a search with no vector", () => {
 
     it.each([1, 2, 3, 7])("give no position with a last page that is exactly full, with a limit of %d", async (limit) => {
         const read = async (size: number, after?: FileSearchPosition) =>
-            (await searchFiles(pool, { reach: tied, vector: null, text: "padj", limit: size, after }))._unsafeUnwrap();
+            (await searchFiles(pool, { reach: tied, vector: null, ...searchedText("padj"), limit: size, after }))._unsafeUnwrap();
         // The page before ends where exactly `limit` of the seven matches stay.
         const after = limit === 7 ? undefined : ((await read(7 - limit)).last ?? undefined);
 
@@ -505,7 +585,7 @@ describe("one file gives one hit", () => {
 
         const found = (await search({ reach, text: "padj", limit: 1 }))._unsafeUnwrap().hits;
 
-        expect(found.map((hit) => [hit.entry, hit.match, hit.words])).toEqual([[COPY, "column", ""]]);
+        expect(found.map((hit) => [hit.entry, placesOf(hit), hit.words])).toEqual([[COPY, "column", ""]]);
     });
 
     it("drops the drive file also when only its note matched", async () => {
@@ -514,8 +594,8 @@ describe("one file gives one hit", () => {
         await notes(DRIVE, [itemNote(COPY, "a note of the drive profile", [0.9, 0.1, 0])]);
 
         expect(await hits({ reach: reachOfA([place]), text: "out/A/", limit: 2 })).toEqual([
-            ["A", "output", DE, "semantic"],
-            ["d1", "project-file", "other.csv", "semantic"],
+            ["A", "output", DE, "meaning"],
+            ["d1", "project-file", "other.csv", "meaning"],
         ]);
     });
 
@@ -542,9 +622,9 @@ describe("one file gives one hit", () => {
         )._unsafeUnwrap();
 
         expect((await hits({ reach: reachOfA([place]), text: "cells.zarr", vector: null })).sort()).toEqual([
-            ["A", "output", chunk, "path"],
-            ["A", "output", metadata, "path"],
-            ["d1", "project-file", `out/A/${store}`, "path"],
+            ["A", "output", chunk, "path+path"],
+            ["A", "output", metadata, "path+name"],
+            ["d1", "project-file", `out/A/${store}`, "name+name"],
         ]);
     });
 
@@ -556,7 +636,7 @@ describe("one file gives one hit", () => {
 
     it("changes no hit for a place in an index root outside the reach", async () => {
         const outside = { analysisId: "A", indexRootId: "other", folder: "out/A" };
-        const query = { vector: NEAR, text: "padj", limit: 10 };
+        const query = { vector: NEAR, ...searchedText("padj"), limit: 10 };
 
         expect(await hits({ reach: reachOfA([outside]), text: "padj" })).toEqual([
             ["A", "output", DE, "column"],
@@ -570,7 +650,7 @@ describe("one file gives one hit", () => {
         type PlanNode = { "Parent Relationship"?: string; "CTE Name"?: string; Plans?: PlanNode[] };
         const nodesOf = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
         const scansOfCovered = (nodes: PlanNode[]): number => nodes.filter((node) => node["CTE Name"] === "covered").length;
-        const statement = fileSearchStatement({ reach: reachOfA([place]), vector: NEAR, text: "padj", limit: 10 });
+        const statement = fileSearchStatement({ reach: reachOfA([place]), vector: NEAR, ...searchedText("padj"), limit: 10 });
 
         const { rows } = await pool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (FORMAT JSON) ${statement.text}`, statement.values);
         const nodes = rows.flatMap((row) => nodesOf(row["QUERY PLAN"][0].Plan));
@@ -584,8 +664,233 @@ describe("one file gives one hit", () => {
         const rootPlace = { analysisId: "A", indexRootId: "d1", folder: "" };
 
         expect(await hits({ reach: reachOfA([rootPlace]), text: "de.csv" })).toEqual([
-            ["A", "output", DE, "path"],
-            ["d1", "project-file", COPY, "path"],
+            ["A", "output", DE, "name+name"],
+            ["d1", "project-file", COPY, "name+name"],
         ]);
+    });
+});
+
+describe("the split of a text", () => {
+    // A path column has the collation "C".
+    it.each(["default", "C"])("is the same in SQL as in splitText, for a name with the collation %s", async (collation) => {
+        const texts = [
+            "raw_counts.csv",
+            "rawCounts.csv",
+            "RAWCounts",
+            "aBcDe",
+            "TP53_vs_WT-2.tsv",
+            "  --leading and trailing__ ",
+            "a..b//c\\d",
+            "S01,S02;(liver)[x]{y}<z>",
+            "say \"hello\" and 'bye'",
+            "!#$%&*+=?@^`|~:",
+            "tab\there\nline",
+            "Überzählige_Straße.csv",
+            "δΔ-données naïveCafé",
+            "日本語_data",
+            "no\u00a0break",
+            "",
+        ];
+
+        const { rows } = await pool.query<{ split: string }>(
+            `SELECT btrim(${splitSql("t.name")}, ' ') AS split
+             FROM (SELECT u.name COLLATE "${collation}" AS name, u.at FROM unnest($1::text[]) WITH ORDINALITY AS u(name, at)) AS t
+             ORDER BY t.at`,
+            [texts],
+        );
+
+        expect(rows.map((row) => row.split)).toEqual(texts.map(splitText));
+    });
+});
+
+describe("the words of a search", () => {
+    it("matches a name whatever its separators are", async () => {
+        for (const path of ["raw_counts.csv", "rawCounts.csv", "counts/raw.tsv", "other.csv"]) await output(A, path);
+
+        expect((await entries("raw counts")).sort()).toEqual(["counts/raw.tsv", "rawCounts.csv", "raw_counts.csv"]);
+    });
+
+    it("finds words in different places, and no file that misses a word", async () => {
+        await output(A, "de.csv", ["padj"]);
+        await output(A, "other.csv", ["padj"]);
+        await notes(A, [itemNote("de.csv", "Genes of the liver")]);
+
+        expect(await entries("liver padj")).toEqual(["de.csv"]);
+        expect(await entries("liver kidney")).toEqual([]);
+    });
+
+    it("matches a word from the start of a word, and a word of one letter as a whole word", async () => {
+        for (const path of ["counts.csv", "discount.csv", "vitamin_c.csv", "cells.csv"]) await output(A, path);
+
+        expect(await entries("count")).toEqual(["counts.csv"]);
+        expect(await entries("c")).toEqual(["vitamin_c.csv"]);
+    });
+
+    it("keeps a quoted text whole, and takes a quote with no partner as a separator", async () => {
+        await output(A, "raw_counts.csv");
+        await output(A, "counts_raw.csv");
+
+        expect(await entries('"raw_counts"')).toEqual(["raw_counts.csv"]);
+        expect(await entries('"raw counts')).toEqual(["raw_counts.csv", "counts_raw.csv"]);
+    });
+
+    it("matches the words of a quoted text in their order with nothing between them", async () => {
+        await output(A, "xraw_counts raw_x counts.csv");
+        await output(A, "rawCounts.csv");
+
+        expect(await entries('"raw_counts"')).toEqual(["rawCounts.csv"]);
+        // A NUL is a separator, and no value of the statement holds it.
+        expect(await entries('"raw\u0000counts"')).toEqual(["rawCounts.csv"]);
+    });
+
+    it("takes a quoted text of one character and a separator as a whole word", async () => {
+        await output(A, "cc_.csv");
+        await output(A, "vitamin_c.csv");
+
+        expect(await entries('"c_"')).toEqual(["vitamin_c.csv"]);
+    });
+
+    it("takes a last word of one character in a quoted text as a whole word", async () => {
+        await output(A, "raw_c.csv");
+        await output(A, "raw_counts.csv");
+
+        expect(await entries('"raw c"')).toEqual(["raw_c.csv"]);
+    });
+
+    it("gives no rank of the whole text in the name to a name where the last character only starts a word", async () => {
+        await output(A, "raw_counts_c.csv");
+        // Its key sorts last, thus only its rank puts it first.
+        await output(A, "z/raw_c.csv");
+
+        const found = (await search({ vector: null, text: "raw c" }))._unsafeUnwrap().hits;
+
+        expect(found.map((hit) => [hit.entry, placesOf(hit)])).toEqual([
+            ["z/raw_c.csv", "name+name"],
+            ["raw_counts_c.csv", "name+name"],
+        ]);
+    });
+
+    it("sends no statement for a text of separators with no vector", async () => {
+        const { querier, calls } = countingQuerier(pool);
+
+        const page = await searchFiles(querier, { reach: reachOfA(), vector: null, ...searchedText("---"), limit: 5 });
+
+        expect(page._unsafeUnwrap()).toEqual({ hits: [], items: 0, last: null });
+        expect(calls()).toBe(0);
+    });
+
+    it("gives the group of a note as the one hit, and no file of the group", async () => {
+        const paths = ["raw/a.cel", "raw/b.cel"];
+        await listed(DRIVE, paths);
+        await notes(DRIVE, [groupNote("arrays", { note: { description: "microarray intensities", kind: "measurements" } })]);
+        (
+            await setItemGroups(
+                pool,
+                DRIVE,
+                paths.map((path) => ({ path, key: "arrays" })),
+                { kind: "listed", generation: "0" },
+            )
+        )._unsafeUnwrap();
+
+        expect(await entries("microarray")).toEqual(["arrays"]);
+    });
+
+    it("orders the hits by the whole text in the name, then by the weakest place of the words", async () => {
+        await listed(DRIVE, ["raw_counts.csv", "counts_raw.csv", "raw/counts.csv", "noted.csv"]);
+        await listed(DRIVE, ["table.csv"], ["raw_counts"]);
+        await notes(DRIVE, [itemNote("noted.csv", "raw counts")]);
+
+        expect(await entries("raw_counts")).toEqual(["raw_counts.csv", "counts_raw.csv", "raw/counts.csv", "table.csv", "noted.csv"]);
+    });
+
+    it("gives a hit the group of its weakest word", async () => {
+        await listed(DRIVE, ["liver.csv"]);
+        await listed(DRIVE, ["x.csv"], ["liver", "counts"]);
+        await notes(DRIVE, [itemNote("liver.csv", "counts")]);
+
+        expect(await entries("liver counts")).toEqual(["x.csv", "liver.csv"]);
+    });
+});
+
+describe("the reason of a hit", () => {
+    const whyOf = async (text: string) => (await search({ vector: null, text }))._unsafeUnwrap().hits[0]?.why;
+
+    it("marks the part that the word matched, in the name and in the real name of a column", async () => {
+        await output(A, "rawCounts.csv", ["gene", "TP53"]);
+
+        expect(await whyOf("count tp53")).toEqual([
+            { word: "count", place: "name", text: "rawCounts.csv", start: 3, length: 5 },
+            { word: "tp53", place: "column", text: "TP53", start: 0, length: 4 },
+        ]);
+    });
+
+    it("gives the path of a file, and the sentence of a note with its warning apart", async () => {
+        await output(A, "liver/de.csv");
+        await notes(A, [
+            {
+                note: { target: "item", path: "liver/de.csv", note: { description: "Genes. Fold changes", kind: "result-table", watchOut: "Batch of two" } },
+                embedding: NEAR,
+            },
+        ]);
+
+        expect(await whyOf("liver fold batch")).toEqual([
+            { word: "liver", place: "path", text: "liver/de.csv", start: 0, length: 5 },
+            { word: "fold", place: "note", text: "Fold changes", start: 0, length: 4 },
+            { word: "batch", place: "note", text: "Batch of two", start: 0, length: 5 },
+        ]);
+        // The words that a hit puts before a warning are no text of the note.
+        expect(await entries("watch")).toEqual([]);
+    });
+
+    it("gives the name and the pattern of a group, and a column of a dimension", async () => {
+        await notes(DRIVE, [
+            groupNote("plots", { name: "volcano", pattern: "figures/{gene}.png", note: null }),
+            {
+                note: {
+                    target: "dimension",
+                    key: "dimension/visit",
+                    name: "visit",
+                    seenIn: [{ kind: "column", path: "samples.csv", column: "Timepoint", values: null }],
+                },
+                embedding: NEAR,
+            },
+        ]);
+
+        expect(await whyOf("volcano figures")).toEqual([
+            { word: "volcano", place: "name", text: "volcano", start: 0, length: 7 },
+            { word: "figures", place: "path", text: "figures/{gene}.png", start: 0, length: 7 },
+        ]);
+        expect(await whyOf("visit timepoint")).toEqual([
+            { word: "visit", place: "name", text: "visit", start: 0, length: 5 },
+            { word: "timepoint", place: "column", text: "Timepoint", start: 0, length: 9 },
+        ]);
+    });
+
+    it("cuts a long sentence of a note around the word", async () => {
+        await output(A, "de.csv");
+        await notes(A, [itemNote("de.csv", `${"filler ".repeat(280)}hepatocyte at the end`)]);
+
+        const [match] = (await whyOf("hepatocyte")) ?? [];
+
+        expect(match?.text.length).toBeLessThanOrEqual(REASON_TEXT_CHARS);
+        expect(match?.text.slice(match.start, match.start + match.length)).toBe("hepatocyte");
+    });
+});
+
+describe("the time of a file", () => {
+    it("gives the last change of a listed file, the first write of an output, and null for a group and a dimension", async () => {
+        await listed(DRIVE, ["drive.csv"]);
+        await output(A, "out.csv");
+        await pool.query("UPDATE cortex_items SET created_at = '2026-11-01T00:00:00Z' WHERE path = 'out.csv'");
+        await notes(DRIVE, [groupNote("g"), { note: { target: "dimension", key: "dimension/visit", name: "visit", seenIn: [] }, embedding: NEAR }]);
+
+        const found = (await search({ text: "csv" }))._unsafeUnwrap().hits;
+
+        expect(Object.fromEntries(found.map((hit) => [hit.entry, hit.fileTime]))).toEqual({
+            "drive.csv": "2026-12-01T00:00:00.000Z",
+            "out.csv": "2026-11-01T00:00:00.000Z",
+            g: null,
+            "dimension/visit": null,
+        });
     });
 });

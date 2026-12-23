@@ -15,6 +15,7 @@ import { Pool } from "pg";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { searchedText } from "../../__tests__/setup/search-query.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { RunSession } from "../../auth/types.js";
 import type { Logger } from "../../lib/logger.js";
@@ -205,9 +206,9 @@ async function register(deps: { readonly pool: Pool }, postCtx: PostStepContext,
     return registered.columns;
 }
 
-async function search(pool: Pool, analysisId: string, query: Pick<FileSearchQuery, "vector" | "text">): Promise<FileHit[]> {
+async function search(pool: Pool, analysisId: string, { vector, text }: Pick<FileSearchQuery, "vector"> & { readonly text: string }): Promise<FileHit[]> {
     const reach = { analysisIds: [analysisId], indexRootIds: [], outputs: [] } as const;
-    return (await searchFiles(pool, { reach, limit: 50, ...query }))._unsafeUnwrap().hits;
+    return (await searchFiles(pool, { reach, limit: 50, vector, ...searchedText(text) }))._unsafeUnwrap().hits;
 }
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -364,7 +365,7 @@ describe("writeStepNotes", () => {
         await writeStepNotes(deps, postCtx, { ...artifacts, columns });
 
         const [group] = (await search(pool, analysisId, { vector: null, text: "padj" })).filter((hit) => hit.type === "output-group");
-        expect(group).toMatchObject({ entry: entryOf("group/contrasts"), match: "column", headerPath: entryOf("work/output/de_0.parquet") });
+        expect(group).toMatchObject({ entry: entryOf("group/contrasts"), why: [{ place: "column" }], headerPath: entryOf("work/output/de_0.parquet") });
         expect(embedding.texts.map((text) => text.split(" | ").at(-1))).toEqual(["gene, padj"]);
     });
 
