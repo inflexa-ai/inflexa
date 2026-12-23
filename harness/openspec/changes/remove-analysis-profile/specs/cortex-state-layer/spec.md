@@ -1,0 +1,69 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: cortex_analysis_state holds the status and the context of an analysis
+
+The `cortex_analysis_state` table SHALL store per-analysis singleton state with
+the columns: `analysis_id` (TEXT, PRIMARY KEY), `status` (TEXT, NOT NULL),
+`context` (TEXT, nullable), `created_at` (TEXT, NOT NULL), `updated_at` (TEXT,
+NOT NULL).
+
+The `status` column SHALL NOT take the value `'suspended_insufficient_funds'`. A
+versioned migration SHALL change each such row to `'active'`. The paused work of
+an analysis is in `cortex_paused_work` (see the work-pause spec).
+
+The table SHALL hold no state of a data profile, and no count of input files. A
+versioned migration SHALL drop those columns. The profile of the files is in
+`cortex_index_root_profiles` (see the index-root-data-profile spec).
+
+The table SHALL NOT have a `user_id` column — user identity is derived from the
+ambient credential's JWT `sub` claim at request time (the legacy `user_id` column
+is dropped on startup).
+
+The table SHALL NOT have a `billing_context` column — billing attribution is
+resolved by the embedder at charge time, never persisted in the state layer
+(the legacy `billing_context` column is dropped on startup).
+
+#### Scenario: Analysis upserted without user_id column
+
+- **WHEN** an analysis is created via `upsertAnalysis(pool, resourceId, context)`
+- **THEN** a row is inserted with `status` `'active'` and `context` from the argument
+- **AND** no `user_id` column exists on the table
+
+#### Scenario: Re-upsert replaces mutable fields
+
+- **WHEN** `upsertAnalysis` is called again for an existing analysis
+- **THEN** `context` and `updated_at` SHALL be replaced
+
+#### Scenario: Legacy billing_context column is dropped on startup
+
+- **WHEN** startup runs against a database whose `cortex_analysis_state` still
+  carries the legacy `billing_context` column
+- **THEN** the column SHALL be dropped idempotently (`DROP COLUMN IF EXISTS`),
+  and a database without it SHALL be unaffected
+
+#### Scenario: The migration drops the profile of an analysis
+
+- **GIVEN** a database of the earlier release with a stored profile of an analysis
+- **WHEN** the migrations run
+- **THEN** `cortex_analysis_state` holds no `data_profile_*` column and no `seed_input_count`, and the row keeps its status and its context
+
+#### Scenario: Suspend and resume for each reason of the host
+
+- **GIVEN** an analysis whose run pauses for a `suspend` error, with any reason of the host
+- **WHEN** the user resumes the run
+- **THEN** `status` stays `'active'` during the pause and after the resume
+- **AND** the row does not store the reason
+
+#### Scenario: An old suspended analysis reads as active
+
+- **GIVEN** an analysis row with the status `'suspended_insufficient_funds'`
+- **WHEN** the pending migrations run
+- **THEN** the row has the status `'active'`
+
+## REMOVED Requirements
+
+### Requirement: cortex_analysis_state table schema
+**Reason**: The columns of the profile of an analysis go.
+**Migration**: See "cortex_analysis_state holds the status and the context of an analysis".
