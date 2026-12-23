@@ -27,4 +27,4 @@
 ## 5. Proof
 
 - [x] 5.1 The canned results of the evals have the new form.
-- [ ] 5.2 The types, the lint, and the tests of the changed packages pass. CI runs the full suites.
+- [x] 5.2 The types, the lint, and the tests of the changed packages pass. CI runs the full suites.

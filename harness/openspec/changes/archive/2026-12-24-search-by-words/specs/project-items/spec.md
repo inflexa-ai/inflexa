@@ -17,3 +17,18 @@ Each write of a complete listing of an index root MUST set the time when the lis
 - **GIVEN** an index root with the time of a listing
 - **WHEN** the host refuses the next listing
 - **THEN** the time does not change
+
+## MODIFIED Requirements
+
+### Requirement: The columns of a table come from its header, for delimited text and for Parquet
+
+The columns of an item SHALL be the names in the header line of a delimited table, or the names of the top-level fields of the schema of a Parquet table. The harness SHALL read only the footer of a Parquet file, up to the table cap of `read_table`, and SHALL decode it in a decode worker.
+
+#### Scenario: A step writes a Parquet table
+- **WHEN** a step writes `output/de.parquet` with the columns `gene`, `score`, and `rank`
+- **THEN** its item holds these columns, and a search for `score` gives the file, with the place `column` in `why`
+
+#### Scenario: A group of Parquet tables
+- **GIVEN** a step with 12 Parquet tables of one schema and one note on their group
+- **WHEN** an agent searches for a column of them
+- **THEN** a hit gives the group, with the columns of its first table
