@@ -60,6 +60,7 @@ import { awaitOk } from "../../lib/test/result-assert.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { COMMIT_UNANSWERED, noDeadRun, recordingRunLauncher, START_REFUSED, type RecordedLaunch } from "../../__tests__/setup/run-launcher.js";
 import { runAgentHandleOf } from "../../agents/run-agent.js";
+import { createThreadStore } from "../../memory/thread-store.js";
 import { runAgentOfRun, runAgentThreadIdOf } from "../../state/agent-instances.js";
 import { insertRun, lockForLaunch, queryRun, queryNewestPlanRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
 import {
@@ -72,6 +73,7 @@ import {
     type AdHocStep,
     createExecuteAnalysisTool,
     launchPlanRun,
+    launchRetryPlanRun,
     type LaunchPlanRunDeps,
 } from "../execute-analysis.js";
 import { presentAt, presentGet } from "../../lib/present.js";
@@ -225,6 +227,8 @@ function fakePool(rowsByPrefix: Record<string, Row[]>): {
     const query = (q: { text: string; values?: unknown[] } | string, params?: unknown[]) => {
         const text = typeof q === "string" ? q : q.text;
         queries.push({ text, values: typeof q === "string" ? (params ?? []) : (q.values ?? []) });
+        // A plan that the pool gives to a read also has a row to lock.
+        if (text.includes("SELECT 1 FROM cortex_plans")) return Promise.resolve({ rows: rowsByPrefix["SELECT plan FROM cortex_plans"] ?? [] });
         for (const prefix of Object.keys(rowsByPrefix)) {
             if (text.includes(prefix)) {
                 const rows = presentGet(rowsByPrefix, prefix);
@@ -282,6 +286,7 @@ function statefulAdHocPool(): { pool: Pool; plans: Map<string, unknown>; runs: M
             const plan = plans.get(textOf(values[0]));
             return Promise.resolve({ rows: plan === undefined ? [] : [{ plan }], rowCount: plan === undefined ? 0 : 1 });
         }
+        if (q.text.includes("SELECT 1 FROM cortex_plans")) return Promise.resolve({ rows: plans.has(textOf(values[0])) ? [{}] : [] });
         if (q.text.includes("INSERT INTO cortex_plans")) {
             const planId = textOf(values[0]);
             if (!plans.has(planId)) plans.set(planId, parseJsonAs(textOf(values[2]), z.json()));
@@ -1289,6 +1294,7 @@ describe("the launch of a stored plan, over a real database", () => {
         drop = () => rig.drop();
         (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
         (await upsertAnalysis(pool, "analysis-other", null))._unsafeUnwrap();
+        (await createThreadStore(pool).createThread({ threadId: "thread-1", analysisId: ANALYSIS_ID, userId: "user-1" }))._unsafeUnwrap();
     });
 
     afterEach(async () => {
@@ -1796,18 +1802,18 @@ describe("the launch of a stored plan, over a real database", () => {
             }
         });
 
-        /** A purge that holds the lock of the analysis, with its deletes not yet committed. */
+        /** A purge that holds only the row of the analysis until the launch waits for it, and then deletes and commits. */
         async function besidePurge<T>(launch: () => Promise<T>): Promise<T> {
             const purge = await pool.connect();
             try {
                 await purge.query("BEGIN");
                 await purge.query("SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1 FOR NO KEY UPDATE", [ANALYSIS_ID]);
+                const launched = launch();
+                await untilALockWaits(pool);
                 await purge.query("DELETE FROM cortex_run_subscriptions");
-                for (const table of ["cortex_runs", "cortex_plans", "cortex_analysis_state"]) {
+                for (const table of ["cortex_runs", "cortex_plans", "cortex_analysis_threads", "cortex_analysis_state"]) {
                     await purge.query(`DELETE FROM ${table} WHERE analysis_id = $1`, [ANALYSIS_ID]);
                 }
-                const launched = launch();
-                await Promise.race([launched, untilALockWaits(pool)]);
                 await purge.query("COMMIT");
                 return await launched;
             } finally {
@@ -1834,13 +1840,27 @@ describe("the launch of a stored plan, over a real database", () => {
                 launchPlanRun(deps({ runAuthorizer: authorizer, runLauncher: launcher }), { session: session(), planId: PLAN_ID }),
             );
 
-            expect(launch._unsafeUnwrapErr()).toMatchObject({ type: "launch_failed", cause: { type: "constraint_violation" } });
+            expect(launch._unsafeUnwrapErr()).toEqual({ type: "plan_not_found", planId: PLAN_ID });
             expect(inputs).toHaveLength(1);
             expect(revokes).toHaveLength(1);
             expect(launches).toEqual([]);
             for (const table of ["cortex_runs", "cortex_run_subscriptions", "cortex_plans"])
                 expect((await pool.query(`SELECT 1 FROM ${table}`)).rowCount).toBe(0);
             expect((await pool.query("SELECT 1 FROM cortex_analysis_threads WHERE thread_type = 'run'")).rowCount).toBe(0);
+        });
+
+        it("fails a retry that waited for a purge for its deleted thread, and revokes its authorization", async () => {
+            await seedPlan(validPlan);
+            (await insertRun(pool, { runId: "r-source", analysisId: ANALYSIS_ID, workflowName: "executeAnalysis", planId: PLAN_ID }))._unsafeUnwrap();
+            (await updateRunStatus(pool, "r-source", "failed"))._unsafeUnwrap();
+            const { authorizer, revokes } = recordingAuthorizer();
+            const retry = { session: session(), planId: PLAN_ID, runId: "r-retry", retriedFromRunId: "r-source", reusedStepRunById: {} };
+
+            const launch = await besidePurge(async () => launchRetryPlanRun(deps({ runAuthorizer: authorizer }), retry));
+
+            expect(launch._unsafeUnwrapErr()).toEqual({ type: "thread_not_found" });
+            expect(revokes).toHaveLength(1);
+            expect((await pool.query("SELECT 1 FROM cortex_runs")).rowCount).toBe(0);
         });
 
         it("gives one run to two equal launches at the same time, and revokes the authorization that the run does not hold", async () => {

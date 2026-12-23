@@ -4,7 +4,7 @@
 
 import type { ResultAsync } from "neverthrow";
 
-import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import { tryMutation, tryQuery, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 
 /**
@@ -36,7 +36,7 @@ export function upsertAnalysis(pool: Querier, resourceId: string, context: strin
  * Ensure a `cortex_analysis_state` row exists for `resourceId` without overwriting an existing row. Allows a caller that
  * has no context to persist plans and runs.
  */
-export function ensureAnalysisState(pool: Querier, resourceId: string): ResultAsync<void, DbError> {
+export function ensureAnalysisState(pool: TransactionQuerier, resourceId: string): ResultAsync<void, DbError> {
     const now = new Date().toISOString();
     return tryMutation("analyses.ensureAnalysisState", async () => {
         await pool.query({

@@ -225,8 +225,11 @@ async function run(
     ]);
     (await insertRun(rig.pool, { runId, analysisId, planId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
     unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
-    for (const [threadId, mode] of Object.entries(subscribers))
-        unwrapOrThrow(await subscribeThread(rig.pool, { runId, threadId: `${threadId}-${runId}`, mode }));
+    for (const [name, mode] of Object.entries(subscribers)) {
+        const threadId = `${name}-${runId}`;
+        await rig.pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ($1, $2, 'u-1')", [threadId, analysisId]);
+        unwrapOrThrow(await subscribeThread(rig.pool, { runId, threadId, mode }));
+    }
     const runThreadId = runAgentThreadIdOf(runId);
     for (const watch of stepWatches)
         unwrapOrThrow(
