@@ -71,10 +71,24 @@ Nothing publishes or deploys this image. Do a check of these points first:
 
 - The platform permits the lock. The service stops at its start if it does not.
 - `/tmp` is writable. The rest of the file system can be read-only.
-- The memory fits the count of reads at the same time, which is at most 8. One decoder can
-  take 1 GiB, and the service holds up to 128 MiB for each read.
+- The memory of the machine gives the count of the reads at the same time. See the table below.
 - A storage outside of a private network of IPv4 has `https`. The reader refuses `http` there.
 - The storage is near. The limit of one read is 20 seconds.
 - A browser opens few connections to one address with HTTP/1.1, and a feature can have
   16 parts. Measure the parts through the real address.
 - A proxy before the reader permits a request of 1 MB and an answer of 5 MB.
+
+### The memory
+
+One decoder can take 1 GiB, or 3 GiB for a file with a name of R (`.rds`, `.rda`, or
+`.RData`), because such a file has no index. The service takes 512 MiB, and 128 MiB more for
+each read. It reads the limit of its container, and it starts only the reads that fit.
+
+| Memory of the container | Reads at the same time |
+| --- | --- |
+| 2 GiB | 1 small read, and no file of R |
+| 4 GiB | 3 small reads, or 1 of a file of R |
+| 16 GiB | 8 small reads, or 4 of a file of R |
+
+A read that finds no room waits in the order of its arrival. After 5 seconds it gets 503
+`busy`. A read that the machine can never hold gets `too-large` at once.

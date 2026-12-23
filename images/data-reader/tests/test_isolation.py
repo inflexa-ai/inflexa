@@ -26,11 +26,11 @@ def hostile(host: Host) -> Iterator[Reader]:
     reader.close()
 
 
-def attempt(hostile: Reader, host: Host, name: str) -> tuple[int, str]:
+def attempt(hostile: Reader, host: Host, name: str, grant: str = "") -> tuple[int, str]:
     """What the decoder answered, or the error of the read."""
-    request = {"grant": host.grant("large.bin" if name in ("too many bytes", "stall") else "by_cell.h5ad"), "limit": 1}
+    grant = grant or host.grant("large.bin" if name in ("too many bytes", "stall") else "by_cell.h5ad")
     connection = http.client.HTTPConnection("127.0.0.1", hostile.port, timeout=30)
-    connection.request("POST", "/read", json.dumps({**request, "read": {"kind": "column", "column": name}}), JSON)
+    connection.request("POST", "/read", json.dumps({"grant": grant, "limit": 1, "read": {"kind": "column", "column": name}}), JSON)
     answer = connection.getresponse()
     body = answer.read()
     connection.close()

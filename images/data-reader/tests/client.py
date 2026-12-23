@@ -33,10 +33,10 @@ class Answer:
 class Reader:
     """`module` is the program that starts, which is the one of the image or a hostile form of it."""
 
-    def __init__(self, keys_url: str, module: str = "data_reader") -> None:
+    def __init__(self, keys_url: str, module: str = "data_reader", **more: str) -> None:
         with socket.create_server(("127.0.0.1", 0)) as free:
             self.port = free.getsockname()[1]
-        settings = {"GRANT_KEYS_URL": keys_url, "ORIGINS": ORIGIN, "PORT": str(self.port), "CLOUD_SECRET": "secret-of-the-service"}
+        settings = {"GRANT_KEYS_URL": keys_url, "ORIGINS": ORIGIN, "PORT": str(self.port), "CLOUD_SECRET": "secret-of-the-service", **more}
         self.process = subprocess.Popen([sys.executable, "-m", module], env={**os.environ, **settings}, stdout=subprocess.PIPE, text=True)
         self.lines: list[dict[str, Any]] = []
         self._more = threading.Condition()

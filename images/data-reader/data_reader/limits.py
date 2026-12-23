@@ -14,6 +14,8 @@ FEATURE_TEXT = 200
 READ_SECONDS = 20
 READ_BYTES = 512 * MIB
 DECODER_MEMORY = 1 * GIB
+# A file of R has no index, thus its decoder unpacks all of it.
+R_DECODER_MEMORY = 3 * GIB
 
 # The parts of a feature are small while their count permits it. The largest mean part is half of the bound of a read, because the
 # cells of a file do not have equal sizes.
@@ -26,6 +28,9 @@ RANGE_BYTES = 8 * MIB
 
 READS_AT_ONCE = 8
 PLACE_SECONDS = 5
+# What the service itself takes, and what it takes more for the ranges of one read.
+SERVICE_MEMORY = 512 * MIB
+READ_SERVICE_MEMORY = 128 * MIB
 
 GRANT_SECONDS = 300
 # A read ends this time before its grant. The service can be late by a moment, and what waits for a socket can go out in that moment.
@@ -38,7 +43,7 @@ KEYS_LIFE_SECONDS = 300
 KEYS_BYTES = 1 * MIB
 KEYS_FETCH_SECONDS = 5
 
-# A file of R has no index, thus a read unpacks all of it. An array that a read does not need is not kept.
+# The bounds of a file of R. An array that a read does not need is not kept.
 UNPACKED_BYTES = 8 * GIB
 KEPT_BYTES = 2 * GIB
 R_PARTS = 2_000_000

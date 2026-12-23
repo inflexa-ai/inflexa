@@ -10,23 +10,39 @@ from collections.abc import Callable
 from typing import Any
 
 from data_reader.errors import ReadError
-from data_reader.limits import ANSWER_BYTES
+from data_reader.limits import ANSWER_BYTES, DECODER_MEMORY, R_DECODER_MEMORY
 from data_reader.lock import keep_only, lock
 from data_reader.remote import Remote, write_all
 from data_reader.report import Report
 from data_reader.request import Read
 
+# The names that R gives to its files.
+_R_NAMES = (".rds", ".rdata", ".rda")
 
-def read_file(channel: socket.socket, size: int, read: Read) -> None:
+
+def is_named_r(path: str) -> bool:
+    return path.casefold().endswith(_R_NAMES)
+
+
+def memory_of(named_r: bool) -> int:
+    """The memory limit of a decoder. It comes from the name of the file, because the lock comes before the first byte."""
+    return R_DECODER_MEMORY if named_r else DECODER_MEMORY
+
+
+def read_file(channel: socket.socket, named_r: bool, size: int, read: Read) -> None:
     # The service imports this module too, and it needs none of the libraries that decode.
     from data_reader.cells import Cells
     from data_reader.hdf5 import Hdf5
+    from data_reader.r import is_r
 
     report = Report()
 
     def answer() -> bytes:
         remote = Remote(0, size)
         try:
+            if is_r(remote.read(8)) != named_r or named_r:
+                raise ReadError("unsupported", "layout")
+            remote.seek(0)
             body = Cells(Hdf5(remote), report).answer(read)
         except Exception:
             if remote.error:
@@ -36,7 +52,7 @@ def read_file(channel: socket.socket, size: int, read: Read) -> None:
             raise ReadError("too-large", "answer_size")
         return body
 
-    _run(channel, answer, report)
+    _run(channel, answer, report, memory_of(named_r))
 
 
 def check_lock(channel: socket.socket) -> None:
@@ -52,12 +68,12 @@ def check_lock(channel: socket.socket) -> None:
             raise ReadError("unsupported", "crash")
         return b"locked"
 
-    _run(channel, answer, Report())
+    _run(channel, answer, Report(), DECODER_MEMORY)
 
 
-def _run(channel: socket.socket, answer: Callable[[], bytes], report: Report) -> None:
+def _run(channel: socket.socket, answer: Callable[[], bytes], report: Report, memory: int) -> None:
     keep_only(channel.detach())
-    lock()
+    lock(memory)
     body, failure = b"", None
     try:
         body = answer()

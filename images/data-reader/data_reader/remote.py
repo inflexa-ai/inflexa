@@ -9,7 +9,7 @@ from data_reader.limits import KIB, RANGE_BYTES, READ_BYTES
 
 Range = tuple[int, int]
 
-_BLOCK = 256 * KIB
+BLOCK = 256 * KIB
 _BLOCKS_AT_ONCE = 16
 _GAP = 64 * KIB
 
@@ -94,10 +94,10 @@ class Remote:
     def _block(self, number: int) -> bytes:
         if number not in self._blocks:
             self._ahead = min(2 * self._ahead, _BLOCKS_AT_ONCE) if number - 1 in self._blocks else 1
-            start = number * _BLOCK
-            [data] = self._fetch([(start, min(start + self._ahead * _BLOCK, self.size))])
-            for at in range(0, len(data), _BLOCK):
-                self._blocks[number + at // _BLOCK] = data[at : at + _BLOCK]
+            start = number * BLOCK
+            [data] = self._fetch([(start, min(start + self._ahead * BLOCK, self.size))])
+            for at in range(0, len(data), BLOCK):
+                self._blocks[number + at // BLOCK] = data[at : at + BLOCK]
         return self._blocks[number]
 
     def _bring_children(self, node: bytes) -> None:
@@ -138,7 +138,7 @@ class Remote:
                     piece = memoryview(data)[self._position - start : end - start]
                     break
             else:
-                number, offset = divmod(self._position, _BLOCK)
+                number, offset = divmod(self._position, BLOCK)
                 piece = memoryview(self._block(number))[offset : offset + end - self._position]
             view[done : done + len(piece)] = piece
             done += len(piece)

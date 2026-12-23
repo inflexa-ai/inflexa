@@ -6,7 +6,7 @@ import resource
 
 import pyseccomp
 
-from data_reader.limits import DECODER_MEMORY, READ_SECONDS
+from data_reader.limits import READ_SECONDS
 
 _PERMITTED = (
     "read",
@@ -50,9 +50,9 @@ def keep_only(descriptor: int) -> None:
     os.closerange(1, os.sysconf("SC_OPEN_MAX"))
 
 
-def lock() -> None:
+def lock(memory: int) -> None:
     """Take the rights of this process away, for good. An OSError or a RuntimeError means that the platform refused."""
-    resource.setrlimit(resource.RLIMIT_AS, (DECODER_MEMORY, DECODER_MEMORY))
+    resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
     resource.setrlimit(resource.RLIMIT_CPU, (READ_SECONDS, READ_SECONDS))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 

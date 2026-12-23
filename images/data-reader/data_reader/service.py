@@ -14,7 +14,7 @@ from aiohttp import web
 from yarl import URL
 
 from data_reader import grant, storage
-from data_reader.decoder import check_lock, read_file
+from data_reader.decoder import check_lock, is_named_r, memory_of, read_file
 from data_reader.errors import REASONS, Code, ReadError
 from data_reader.limits import (
     ANSWER_BYTES,
@@ -23,11 +23,11 @@ from data_reader.limits import (
     GRANT_MARGIN_SECONDS,
     KEYS_BYTES,
     KEYS_FETCH_SECONDS,
-    PLACE_SECONDS,
+    READ_BYTES,
     READ_SECONDS,
-    READS_AT_ONCE,
 )
 from data_reader.request import Read, parse
+from data_reader.room import Room, machine_memory
 
 STATUS: dict[Code, int] = {
     "bad_request": 400,
@@ -92,7 +92,7 @@ class Reader:
     def __init__(self, keys: grant.Keys, http: storage.Http) -> None:
         self._keys = keys
         self._http = http
-        self._places = asyncio.Semaphore(READS_AT_ONCE)
+        self._room = Room(machine_memory())
 
     async def read(self, request: web.Request) -> web.StreamResponse:
         line, started = Line(), time.monotonic()
@@ -135,15 +135,12 @@ class Reader:
             raise
 
     async def _body(self, file: grant.GrantFile, read: Read, line: Line) -> bytes:
-        try:
-            async with asyncio.timeout(PLACE_SECONDS):
-                await self._places.acquire()
-        except TimeoutError:
-            raise ReadError("busy", "places", retry_after=1) from None
-        try:
-            return await _decode(storage.Source(self._http, file), read, line)
-        finally:
-            self._places.release()
+        named_r = is_named_r(file.path)
+        # Each read of a file of R goes through all of it.
+        if named_r and file.size > READ_BYTES:
+            raise ReadError("too-large", "source_bytes", needed=file.size)
+        async with self._room.place(memory_of(named_r)):
+            return await _decode(storage.Source(self._http, file), named_r, read, line)
 
 
 async def _send(request: web.Request, body: bytes, kind: str, deadline: asyncio.Timeout, line: Line) -> web.StreamResponse:
@@ -177,11 +174,11 @@ async def _send(request: web.Request, body: bytes, kind: str, deadline: asyncio.
     return answer
 
 
-async def _decode(source: storage.Source, read: Read, line: Line) -> bytes:
+async def _decode(source: storage.Source, named_r: bool, read: Read, line: Line) -> bytes:
     started = time.monotonic()
     try:
         async with asyncio.timeout(READ_SECONDS):
-            told, body = await _run(read_file, (source.size, read), source)
+            told, body = await _run(read_file, (named_r, source.size, read), source)
     except TimeoutError:
         raise ReadError("storage_failed", "storage") if source.waiting else ReadError("too-large", "time") from None
     finally:
