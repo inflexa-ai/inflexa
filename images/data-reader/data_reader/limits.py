@@ -37,3 +37,9 @@ KEYS_SECONDS = 10
 KEYS_LIFE_SECONDS = 300
 KEYS_BYTES = 1 * MIB
 KEYS_FETCH_SECONDS = 5
+
+# A file of R has no index, thus a read unpacks all of it. An array that a read does not need is not kept.
+UNPACKED_BYTES = 8 * GIB
+KEPT_BYTES = 2 * GIB
+R_PARTS = 2_000_000
+R_DEPTH = 200
