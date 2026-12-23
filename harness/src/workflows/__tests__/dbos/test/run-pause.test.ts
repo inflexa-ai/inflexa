@@ -402,6 +402,12 @@ async function waitFor<T>(what: string, read: () => Promise<T | undefined>, time
     }
 }
 
+/** Does the workflow wait in a `recv`? DBOS records the deadline of the wait as a sleep before it waits. */
+async function recordsItsDeadline(workflowId: string): Promise<boolean> {
+    const { rowCount } = await rig.pool.query("SELECT FROM dbos.operation_outputs WHERE workflow_uuid = $1 AND function_name = 'DBOS.sleep'", [workflowId]);
+    return (rowCount ?? 0) > 0;
+}
+
 /** The one row of a pause of the run in the state `paused`. */
 async function waitForPause(current: RunCase, runId: string): Promise<PauseRecord> {
     return waitFor(`the pause of ${runId}`, async () => {
@@ -604,6 +610,8 @@ describe("the pause of a run", () => {
         await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
         const row = await waitForPause(current, runId);
         await waitFor("the suspension of the mandate", () => Promise.resolve(mandate.suspended || undefined));
+        // An execution that still records its pause ends at once on the resume, because it lost its workflow.
+        await waitFor("the wait of the paused step", async () => ((await recordsItsDeadline(row.workflowId)) ? true : undefined));
         const sibling = (await queryStepsByRun(rig.pool, runId))._unsafeUnwrap().find((step) => step.stepId === "S2")?.childWorkflowId;
         if (sibling === null || sibling === undefined) throw new Error("the sibling has no workflow");
 
