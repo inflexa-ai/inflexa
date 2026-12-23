@@ -245,13 +245,13 @@ and no drop SHALL ever register a hashless lineage edge.
 `registerStepArtifacts(db, registry, input, step, session)` SHALL: (1) build the
 items of the files from the reconciled manifest — the role `output`, or
 `summary` for the `summary.md` of the host, `path` prefixed
-`runs/{runId}/{stepId}/`, the artifact type from the entry's inferred type, the
+`runs/{runId}/{stepId}/`, the artifact type from the entry's inferred type, or `output` for a dataset, the
 columns of the header of a table, and `template` from the provenance record of a script that `run_template` wrote —
-and upsert them; (2) call the injected `ArtifactRegistry.register(input,
+with one item for each dataset and none for its members, upsert them, and delete each other item of the step, in one transaction; (2) call the injected `ArtifactRegistry.register(input,
 session)`; (3) write the returned external ids back via `setArtifactIds` for
-paths the local upsert owns, in one statement for each page of files. If `register` gives `ok`, `registerStepArtifacts` MUST return
-`{ localCount, externalRegistered, externalFailed, failureDetails }` as an `ok` value, where `externalRegistered` counts each path of the step one time. When the artifacts array is
-empty it SHALL return all-zero counts immediately and SHALL NOT call the registry.
+paths that have an item, in one statement for each page of files. If `register` gives `ok`, `registerStepArtifacts` MUST return
+`{ entries, localCount, externalRegistered, externalFailed, failureDetails }` as an `ok` value, where `entries` holds the files and the datasets that the items stand for, `localCount` counts the files of the step, also the members of a dataset, and `externalRegistered` counts each path of the step one time. When the artifacts array is
+empty it SHALL return no entries and all-zero counts immediately and SHALL NOT call the registry.
 
 `ArtifactRegistry.register` MUST be a gate, as the host-hooks capability describes. It MUST return
 `ResultAsync<ExternalRegistrationResult, GateFailure>`, and it MUST give a failure as an `err`, never as a throw. A
@@ -288,7 +288,7 @@ because one implementation chose not to log it.
 #### Scenario: Successful registration
 
 - **WHEN** `registerStepArtifacts` is called with 3 reconciled artifacts
-- **THEN** 3 items are upserted, the registry's `register` is called, returned external ids are stored via `setArtifactIds`, and the result is `{ localCount: 3, externalRegistered: 3, externalFailed: 0, failureDetails: [] }`
+- **THEN** 3 items are upserted, the registry's `register` is called, returned external ids are stored via `setArtifactIds`, and the result has the 3 entries and `{ localCount: 3, externalRegistered: 3, externalFailed: 0, failureDetails: [] }`
 
 #### Scenario: External registration partially fails
 
@@ -303,7 +303,7 @@ because one implementation chose not to log it.
 #### Scenario: Empty artifact list short-circuits
 
 - **WHEN** `registerStepArtifacts` is called with an empty artifacts array
-- **THEN** it returns `{ localCount: 0, externalRegistered: 0, externalFailed: 0, failureDetails: [] }` and the registry is NOT called
+- **THEN** it returns `{ entries: [], localCount: 0, externalRegistered: 0, externalFailed: 0, failureDetails: [] }` and the registry is NOT called
 
 #### Scenario: A register err fails the registration
 
@@ -317,6 +317,11 @@ because one implementation chose not to log it.
 - **GIVEN** a ledger connection whose write fails
 - **WHEN** the harness calls `registerStepArtifacts` with 3 reconciled artifacts
 - **THEN** `registerStepArtifacts` returns an `err` of the variant `ledger_failed` that carries the `DbError` of the upsert, and it does not throw
+
+#### Scenario: A step with a dataset
+
+- **WHEN** `registerStepArtifacts` is called with `output/de.csv` and the 21 files of the store `output/cells.zarr`, and the registry accepts each file
+- **THEN** 2 items are upserted, the registry got 22 files, and the result has `localCount` 22 and `externalRegistered` 22
 
 ### Requirement: Integrity stages fail-fast; enrichment stages degrade
 
@@ -489,7 +494,7 @@ The run-completed card MUST get its artifact count from this read, with the one 
 
 ### Requirement: One read gives the origin of each path of a list
 
-The state module MUST give a read that takes a `Querier`, an analysis id, and a list of workspace-relative paths. It MUST give one entry `{path, runId, stepId}` for each path of the list that has a ledger row of the analysis. `runId` and `stepId` are the `source_run` and the `source_step` of the row, or `null`. A path with no row MUST have no entry.
+The state module MUST give a read that takes a `Querier`, an analysis id, and a list of workspace-relative paths. It MUST give one entry `{path, runId, stepId}` for each path of the list that has a ledger row of the analysis. `runId` and `stepId` are the `source_run` and the `source_step` of the row, or `null`. A path with no row MUST have no entry, with one exception: a member of a dataset of a step MUST give the run and the step of the dataset, because a member has no row. In a 10x folder and in a DICOM folder, only a file with the name of a member is one.
 
 The read MUST run as one SQL statement for the whole list, through the key `(analysis_id, path)`. An empty list MUST give an empty result and send no query. A failed query MUST ride the error channel as a `DbError`. The caller bounds the length of the list.
 
@@ -510,6 +515,12 @@ The read MUST run as one SQL statement for the whole list, through the key `(ana
 
 - **WHEN** the read runs for an empty list
 - **THEN** it gives `ok([])` and sends no query
+
+#### Scenario: A chunk of a store of a step
+
+- **GIVEN** the dataset `runs/r1/s1/output/cells.zarr` of step `s1`
+- **WHEN** the read runs with `runs/r1/s1/output/cells.zarr/c/0/0`
+- **THEN** it gives that path with `r1` and `s1`
 
 ### Requirement: The package root exports the artifact list reads
 
@@ -556,6 +567,7 @@ The read MUST give each ledger row of the analysis that the filters select. This
 - `runId` and `stepId`, the `source_run` and the `source_step` of the row, or `null`
 - `threadId`, the owner id of a thread owner, else `null`
 - `createdAt`, as the ledger stores it
+- `dataset`, the kind, the count of the files, the size, and `otherFiles` of a folder that is one dataset, as `queryDatasets` gives them, or `null` for a file
 
 The extension of a path is the text after the last dot of the file name, in lower case. The file name is the part of the path after the last `/`. A file name has no extension in each of these cases:
 
@@ -670,6 +682,12 @@ The read MUST send at most two statements, whatever the filters, the limit, and 
 - **AND** the row of `by_group.csv` has `ownerKind` `thread`, `threadId` `t-1`, and `runId` and `stepId` `null`
 - **AND** the row of `notes/summary.md` has `ownerKind` `analysis` and `threadId` `null`
 - **AND** the row of run `r1` has `ownerKind` `run` and `threadId` `null`
+
+#### Scenario: A dataset of a step
+
+- **GIVEN** a step that wrote `output/de.csv` and the store `output/cells.zarr` of 21 files
+- **WHEN** the read runs for the step
+- **THEN** it gives two entries, and only the entry of the store has a `dataset`, with the kind `zarr` and 21 files
 
 ### Requirement: A step owns each path that it registers
 
