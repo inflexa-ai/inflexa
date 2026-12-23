@@ -24,6 +24,12 @@ The transaction that deletes the `cortex_*` rows MUST be `READ COMMITTED`, and i
 - **WHEN** an ad hoc launch inserts its plan and commits its run before the purge deletes the rows
 - **THEN** the purge gives an error, the same as for a plan that existed
 
+#### Scenario: The first launch of an analysis with no row
+
+- **GIVEN** an analysis with a chat, no plan, and no row in `cortex_analysis_state`
+- **WHEN** its first launch overlaps the deletes of a purge
+- **THEN** the launch waits for the purge, and no workflow of a run stays without the row of its run
+
 #### Scenario: The second purge
 
 - **GIVEN** a purge that failed because of a run that started during it
