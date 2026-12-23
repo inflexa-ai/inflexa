@@ -239,3 +239,10 @@ A search with no embedding SHALL call no model. It SHALL give the matches by wor
 #### Scenario: A bad cursor
 - **WHEN** a host gives a cursor that no page gave and that does not decode
 - **THEN** the search gives the error `invalid_cursor`, and sends no statement
+
+### Requirement: A search by meaning is the choice of the caller
+The function SHALL rank by meaning only when the caller gives the embedding of the text, and it SHALL make no embedding itself. Such a search SHALL give the hits by words first and `nextCursor` `null`, because its limit is a cut of a rank and not a page of a list.
+
+#### Scenario: A search with an embedding
+- **WHEN** the tool of the agent gives the text and its embedding
+- **THEN** the hits by words come first, then the hits by meaning, and `nextCursor` is `null`
