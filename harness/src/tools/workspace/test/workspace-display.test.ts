@@ -107,6 +107,66 @@ describe("showFile", () => {
         const refused = (await tool.execute({ files: [{ path: "/D/reports/r1/report.html" }] }, makeToolContext().ctx))._unsafeUnwrap();
         expect(refused).toEqual({ shown: false, reason: "invalid_path" });
     });
+
+    /** `show_file` of a session whose project has the drive `s1` and the analysis `B`. */
+    function projectShowFile() {
+        return createShowFileTool(
+            createWorkspaceFilesystem(
+                diskReads({
+                    resolveWorkspaceRoot: (id) => Promise.resolve(`/roots/${id}`),
+                    resolveProjectView: () =>
+                        Promise.resolve({
+                            project: { indexRoots: [{ indexRootId: "s1", name: "Local files", root: { hostPath: "/drives/s1" } }] },
+                            output: null,
+                            siblings: [{ analysisId: "B", name: "Cohort B", output: null }],
+                        }),
+                }),
+            ),
+        );
+    }
+
+    it("shows a project file by its canonical path, beside an own file and a file of another analysis", async () => {
+        const { ctx, emitted } = makeToolContext();
+        const files = [
+            { path: "/project/s1/meta/../meta/samples.csv", caption: "The sample sheet" },
+            { path: "runs/run-abc/qc/figures/qc.png" },
+            { path: "/B/reports/r1/report.html" },
+        ];
+
+        const shown = (await projectShowFile().execute({ files }, ctx))._unsafeUnwrap();
+
+        expect(shown.shown).toBe(true);
+        expect(emitted).toHaveLength(1);
+        expect(emittedEvent(emitted).data.files).toEqual([
+            { path: "/project/s1/meta/samples.csv", caption: "The sample sheet" },
+            { path: "runs/run-abc/qc/figures/qc.png", runId: "run-abc" },
+            { path: "reports/r1/report.html", fromAnalysis: { analysisId: "B", name: "Cohort B" } },
+        ]);
+    });
+
+    it("gives two ids to one path of two places", async () => {
+        const shownId = async (path: string) => (await projectShowFile().execute({ files: [{ path }] }, makeToolContext().ctx))._unsafeUnwrap();
+
+        expect(await shownId("reports/r1/report.html")).not.toEqual(await shownId("/B/reports/r1/report.html"));
+    });
+
+    it.each([
+        "/project/s9/x.csv",
+        "/project",
+        "/project/s1",
+        "/project/s1/",
+        "/B",
+        "/analysis-001",
+        "/project/s1/../../etc/passwd",
+        `/project/s1/${"x".repeat(1025)}`,
+    ])("refuses %s, and shows no other file of the call", async (path) => {
+        const { ctx, emitted } = makeToolContext();
+
+        const refused = (await projectShowFile().execute({ files: [{ path: "runs/run-abc/a.png" }, { path }] }, ctx))._unsafeUnwrap();
+
+        expect(refused).toEqual({ shown: false, reason: "invalid_path" });
+        expect(emitted).toHaveLength(0);
+    });
 });
 
 describe("createShowPlanTool (dependency-bearing factory)", () => {

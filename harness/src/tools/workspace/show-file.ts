@@ -1,15 +1,9 @@
 /**
- * showFile tool — references existing analysis artifacts as a UI stream event.
+ * `show_file`: shows files that the session can read, as one `data-file-reference` card.
  *
- * Emits a `data-file-reference` event carrying `{ title?, files: [{ path,
- * runId?, caption? }] }`. Cortex does not resolve file metadata — the UI
- * resolves `fileId`, `mimeType`, `size`, and presigned URLs against the
- * artifact service at render time.
- *
- * The `id` is derived deterministically from the file group, so an identical
- * re-emission carries the same id (downstream reconciliation handles dedup).
- * A file of another analysis keeps the path in that analysis, with the marker
- * `fromAnalysis`, thus a host resolves it there.
+ * The card holds paths only, and a host resolves each file when a person opens it. An entry holds the path below the
+ * root of its analysis, with the marker `fromAnalysis` for another analysis, or the canonical path of a project file.
+ * The id of the card comes from its files, thus an identical call gives the same id.
  */
 
 import { ok, type Result } from "neverthrow";
@@ -17,7 +11,8 @@ import { presentFirst } from "../../lib/present.js";
 import { z } from "zod";
 
 import { unwrapOrThrow } from "../../lib/result.js";
-import { deriveRunId, fileGroupHash, fileReferenceCard, MAX_FILES, type FileReferenceEntryData } from "../../memory/card-builders.js";
+import type { FileReferenceEntry } from "../../contracts/chat-parts.js";
+import { deriveRunId, fileGroupHash, fileReferenceCard, MAX_FILES } from "../../memory/card-builders.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { validatePath } from "../lib/path-validation.js";
@@ -32,7 +27,7 @@ const ShowFileInputSchema = z.object({
                 path: z
                     .string()
                     .describe(
-                        "Analysis-rooted file path, no `..` (e.g., 'runs/run-abc/step-1/figures/volcano.png'), or the '/<analysisId>/...' path of a file of another analysis",
+                        "A path of this analysis with no leading slash and no `..` (e.g., 'runs/run-abc/step-1/figures/volcano.png'), the '/project/...' path of a project file, or the '/<analysisId>/...' path of a file of another analysis",
                     ),
                 caption: z.string().optional().describe("One-sentence context rendered beside this file"),
             }),
@@ -44,20 +39,21 @@ const ShowFileInputSchema = z.object({
         ),
 });
 
-/** `workspaceFs` decides each path of another analysis through the access component of the session. */
-export function createShowFileTool(workspaceFs: WorkspaceFilesystem): Tool<z.infer<typeof ShowFileInputSchema>, ShowFileOutput> {
+/** `readAccess` decides each absolute path, with the view of the session. */
+export function createShowFileTool({ readAccess }: Pick<WorkspaceFilesystem, "readAccess">): Tool<z.infer<typeof ShowFileInputSchema>, ShowFileOutput> {
     return defineTool({
         id: "show_file",
         description:
-            "Display existing analysis artifacts in chat by path — images, CSVs, PDFs, notebooks, logs, and a `.pdb` or `.cif` structure that a step wrote. " +
+            "Display existing files in chat by path — images, CSVs, PDFs, notebooks, logs, and a `.pdb` or `.cif` structure that a step wrote. " +
+            "It takes each file that you can read: an output of this or another analysis, and a file of the project, for example a sample sheet or a download. " +
             "The card references the file directly and its content is fetched when the user views it: you never read, " +
             "inline, or paste the bytes. Pick this tool by what you are referencing, not by how the output looks: " +
             "Not for content you composed (a table, a snippet: use `show_user`, a chart: use `draw_chart`), and not for a stored plan (`show_plan`). " +
-            "A path of this analysis is analysis-rooted (no leading slash, no `..`); a file of another analysis keeps its '/<analysisId>/...' path, and the card marks it as the output of that analysis. " +
+            "A path of this analysis is analysis-rooted (no leading slash, no `..`). A project file keeps its '/project/...' path, and a file of another analysis its '/<analysisId>/...' path; the card marks the output of another analysis. " +
             "Show a dataset of many files (a Zarr store, a 10x folder, a DICOM series) by the path of its folder, as one card. " +
             "Discover paths with `workspace_search` or `list_files`. " +
             "The tool checks each path, not that the file exists, so a wrong path fails only when the user views the card; " +
-            "`shown: false` with `invalid_path` means a path has a `..` segment, or names a place outside this analysis and the other analyses that you can read. " +
+            "`shown: false` with `invalid_path` means a path has a `..` segment, names a place that you cannot read, or names a whole drive or analysis. " +
             "Up to 10 files per call, rendered as one gallery: pass all the figures that one prose section discusses in one call. " +
             "Markdown image syntax that points at a workspace file does not render, so this tool is the only way to show one.",
         inputSchema: ShowFileInputSchema,
@@ -70,13 +66,13 @@ export function createShowFileTool(workspaceFs: WorkspaceFilesystem): Tool<z.inf
                 absolute.length === 0
                     ? []
                     : unwrapOrThrow(
-                          await workspaceFs.readAccess.allows(
+                          await readAccess.allows(
                               ctx.session,
                               absolute.map((file) => file.path),
                           ),
                       );
             const decided = new Map(absolute.map((file, index) => [file.path, decisions[index]]));
-            const entries: Omit<FileReferenceEntryData, "runId">[] = [];
+            const entries: Omit<FileReferenceEntry, "runId">[] = [];
             for (const file of input.files) {
                 const decision = decided.get(file.path);
                 if (decision === undefined) {
@@ -85,9 +81,9 @@ export function createShowFileTool(workspaceFs: WorkspaceFilesystem): Tool<z.inf
                     entries.push({ path: file.path, caption: file.caption });
                     continue;
                 }
-                // A file of a source has no analysis that a host resolves it in, and a refused path shows nothing.
-                if (decision.kind !== "ok" || decision.root.kind === "index_root") return ok({ shown: false as const, reason: "invalid_path" as const });
-                entries.push({ path: decision.relative, caption: file.caption, fromAnalysis: decision.fromAnalysis });
+                if (decision.kind !== "ok" || validatePath(decision.relative) !== null) return ok({ shown: false as const, reason: "invalid_path" as const });
+                const path = decision.root.kind === "index_root" ? decision.canonical : decision.relative;
+                entries.push({ path, caption: file.caption, fromAnalysis: decision.fromAnalysis });
             }
             const card = fileReferenceCard(input.title, entries);
             await ctx.emit({ type: "data-file-reference", source: ctx.session.provenance, data: card });

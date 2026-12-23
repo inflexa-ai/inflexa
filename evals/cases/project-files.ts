@@ -251,6 +251,23 @@ function searchCase(
     };
 }
 
+/** The person asks to see a file of the project. The grade looks only at the call that shows the file, not at the reply. */
+function showCase(id: string, set: EvalCase["set"], source: string, user: string, file: { path: string; text: string; description: string }): EvalCase {
+    return {
+        id,
+        set,
+        source,
+        user,
+        maxSteps: 6,
+        tools: {
+            workspace_search: { ok: { results: [inputHit(file.path, file.description)] } },
+            ...treeTools({ [file.path]: file.text }),
+            show_file: { ok: { shown: true, id: "pres-0a1b2c3d4e5f6071" } },
+        },
+        grade: submits("show_file", [file.path]),
+    };
+}
+
 export const projectFileCases: readonly EvalCase[] = [
     sourceByNameCase(
         "project-source-read-by-name",
@@ -314,6 +331,22 @@ export const projectFileCases: readonly EvalCase[] = [
             text: "protein\tWT_1\tWT_2\tKO_1\tKO_2\nP04637\t21.4\t21.9\t18.2\t18.7\n",
             description: "Label-free protein intensities, one column per sample",
             mentions: ["WT_1", "WT_2", "KO_1", "KO_2"],
+        },
+    ),
+    showCase("project-file-shown", "dev", "show_file description: a file of the project shows in the chat by its path", "Show me the sample sheet.", {
+        path: `/project/${SOURCE_ID}/meta/samples.csv`,
+        text: "sample,group,batch\nT1,treated,1\nT2,treated,2\nC1,control,1\nC2,control,2\n",
+        description: "Sample sheet, one row per sample with its group and batch",
+    }),
+    showCase(
+        "project-file-shown-held-out",
+        "held-out",
+        "paraphrase of project-file-shown",
+        "Can you put the scan of the consent form that you downloaded for me here in the chat?",
+        {
+            path: `/project/${SOURCE_ID}/downloads/zenodo.org/records/811/consent_form.pdf`,
+            text: "",
+            description: "Scan of the consent form of the study, one page",
         },
     ),
 ];
