@@ -684,6 +684,23 @@ describe("applyChatFrame", () => {
     });
 });
 describe("checkChatPart", () => {
+    test("a file of another analysis keeps its analysis, and a file of the project keeps its path", () => {
+        const card = {
+            type: "data-file-reference",
+            id: "fr-1",
+            files: [{ path: "reports/r1/report.html", fromAnalysis: { analysisId: "B", name: "Cohort B" } }, { path: "/project/s1/meta/samples.csv" }],
+        } as const;
+
+        expect(checkChatPart(card)).toEqual({ ok: true, frame: card });
+    });
+
+    test.each(["project", "..", "a/b", ""])("refuses a file of the analysis %p, whose path would name another place", (analysisId) => {
+        const checked = checkChatPart({ type: "data-file-reference", id: "fr-1", files: [{ path: "s1/x.csv", fromAnalysis: { analysisId, name: "B" } }] });
+
+        expect(checked.ok).toBe(false);
+        if (!checked.ok) expect(checked.error).toContain("analysisId");
+    });
+
     test("gives a valid part without the fields that its schema does not know, and keeps the source", () => {
         const frame = { type: "data-run-card", id: "r1", runId: "run-1", planId: "pln-0123abcd", title: "Run", stepCount: 2, stale: true, source: topLevel };
         expect(checkChatPart(frame)).toEqual({

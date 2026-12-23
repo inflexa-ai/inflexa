@@ -55,4 +55,16 @@ describe("supersededFileReferences", () => {
     test("the cards of different files keep their files", () => {
         expect(supersededFileReferences([card("fr-a", "a.png"), card("fr-b", "b.png")]).size).toBe(0);
     });
+
+    test("one path in two analyses is two files", () => {
+        const cardOf = (analysisId: string): FileReferencePart => ({
+            type: "data-file-reference",
+            id: `fr-${analysisId}`,
+            files: [{ path: "runs/r1/qc.png", fromAnalysis: { analysisId, name: "Cohort" } }],
+        });
+        const ofB = cardOf("B");
+
+        expect(supersededFileReferences([card("fr-a", "runs/r1/qc.png"), ofB, cardOf("C")]).size).toBe(0);
+        expect([...supersededFileReferences([ofB, ofB])]).toEqual([[0, null]]);
+    });
 });

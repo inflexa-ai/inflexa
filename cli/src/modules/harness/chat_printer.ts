@@ -2,7 +2,7 @@ import { basename, dirname } from "node:path";
 
 import { parseCustomTemplateRef, templateSourceOf, type EventSource, type FileReferencePart, type PlanPart, type PresentationPart } from "@inflexa-ai/harness";
 export { parseCustomTemplateRef } from "@inflexa-ai/harness";
-import { PART_REGISTRY, type ChatFrame, type KnownChatPart } from "@inflexa-ai/harness/contracts/index.js";
+import { fileReferencePath, PART_REGISTRY, type ChatFrame, type KnownChatPart } from "@inflexa-ai/harness/contracts/index.js";
 
 import type {
     OpenableEntry,
@@ -281,13 +281,15 @@ export function readFileReference(part: FileReferencePart): FileReferenceReadout
         caption: file.caption,
         // The harness path of a file of another analysis: the open analysis resolves it through ReadAccess, thus the
         // current project of the open analysis decides each open, also after the other analysis left the project.
-        target: { kind: "workspace-file", path: file.fromAnalysis === undefined ? file.path : `/${file.fromAnalysis.analysisId}/${file.path}` },
+        target: { kind: "workspace-file", path: fileReferencePath(file) },
         fromAnalysis: file.fromAnalysis,
     }));
-    const firstFile = part.files[0];
-    const firstPath = firstFile?.path ?? "";
-    const dir = firstPath ? dirname(firstPath) : "";
-    const folderPath =
-        entries.length > 1 && dir && dir !== "." ? (firstFile?.fromAnalysis === undefined ? dir : `/${firstFile.fromAnalysis.analysisId}/${dir}`) : undefined;
-    return { title: part.title, entries, folderPath };
+    const [first] = part.files;
+    return { title: part.title, entries, folderPath: first === undefined || entries.length === 1 ? undefined : folderOf(first) };
+}
+
+/** The folder of a file, or `undefined` for a file at the top of its analysis or of a source: the top of a source is no folder of the person. */
+function folderOf(file: FileReferencePart["files"][number]): string | undefined {
+    const folder = dirname(file.path);
+    return folder === "." || dirname(folder) === "/project" ? undefined : fileReferencePath({ ...file, path: folder });
 }

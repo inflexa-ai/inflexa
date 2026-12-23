@@ -5,7 +5,7 @@
 import { z } from "zod";
 
 import { AnalogicalReasonerOutputSchema } from "../analogy-report.js";
-import type { FileTreeEntry } from "../chat-parts.js";
+import type { FileReferenceEntry, FileTreeEntry } from "../chat-parts.js";
 import { ToolCallOutcomeSchema } from "./chat-events.js";
 import { TokenUsageRollupSchema } from "./usage.js";
 
@@ -169,11 +169,18 @@ export const PlanApprovalPartSchema = z.object({
 
 // ── File reference ──────────────────────────────────────────────────
 
+/** Whether `/{id}/...` names a file of the analysis `id`. `/project` is the root of the project files. */
+function namesAnalysisRoot(id: string): boolean {
+    return !["", ".", "..", "project"].includes(id) && !id.includes("/");
+}
+
 export const FileReferenceEntrySchema = z.object({
     path: z.string().min(1),
     runId: z.string().optional(),
     caption: z.string().optional(),
-});
+    fromAnalysis: z.object({ analysisId: z.string().refine(namesAnalysisRoot), name: z.string() }).optional(),
+    // The parse drops a field that the schema does not have, thus a field with no schema must not compile.
+} satisfies Record<keyof FileReferenceEntry, z.ZodType>);
 
 export const FileReferencePartSchema = z.object({
     type: z.literal("data-file-reference"),
