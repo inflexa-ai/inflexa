@@ -347,6 +347,10 @@ local documents, which are immutable and signed:
 - **System-agent identity.** The system actor SHALL pass `label: "inflexa cli"`, the string
   the pre-kernel builder hard-coded.
 
+An install of the cli SHALL hold one copy of tsprov, because the document classes of two copies
+are not equal. The cli SHALL NOT migrate a stored document to the form of a later serializer:
+its text is signed, and it changes only when the recorder writes the document again.
+
 One forward delta is accepted: the kernel omits `inflexa:args` when a command's argument
 vector is empty, where the pre-kernel code wrote `inflexa:args: ""`. Re-emission into an
 existing document SHALL converge (the old value survives `unified()`; no duplicate
@@ -360,7 +364,19 @@ activity), and new documents never carry the attribute.
 #### Scenario: Replaying the fixture's execution events dedupes into it
 
 - **WHEN** the fixture's execution events are re-applied through `applyProvEvent` onto the rehydrated document and it is unified
-- **THEN** the document is structurally unchanged (modulo serializer-assigned blank-node numbering): no duplicate entities, agents, or activities, no new anonymous relations, and every QName stable
+- **THEN** the document is structurally unchanged (modulo serializer-assigned blank-node numbering, and each number as text with the same value): no duplicate entities, agents, or activities, no new anonymous relations, and every QName stable
+
+#### Scenario: A stored document of an earlier serializer keeps its values
+
+- **GIVEN** an analysis whose stored document is signed output of tsprov 0.6.0
+- **WHEN** the provenance routes verify it, walk its lineage, and summarize its run
+- **THEN** the verification returns `valid`, and the lineage and the summary give the sizes, durations, and exit codes that the document gave with tsprov 0.6.0
+
+#### Scenario: A write continues the chain of a stored document of an earlier serializer
+
+- **GIVEN** an analysis whose stored document is signed output of tsprov 0.6.0
+- **WHEN** the recorder appends an event and flushes
+- **THEN** the previous chain hash is the one of the stored document, the verification returns `valid`, each number is text, and the summary of the run is equal to the summary before the write
 
 #### Scenario: Empty args converge instead of corrupting
 

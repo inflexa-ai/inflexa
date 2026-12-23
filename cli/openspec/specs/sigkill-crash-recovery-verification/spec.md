@@ -41,7 +41,11 @@ The suite MUST compare each recovered run's stored SQLite PROV-JSON document aga
 
 #### Scenario: Permitted differences are validated and normalized
 - **WHEN** comparing two PROV-JSON documents produced under the same `analysisId` and `runId`
-- **THEN** the comparator validates and normalizes random lifecycle action ids (`inflexa:action-*`), `+00:00` ISO-8601 formal timestamps on lifecycle actions, runs, steps, and anonymous lifecycle relations (`prov:time`), wall-clock `inflexa:durationMs` typed integers on runs and steps, and anonymous blank-node relation ids (`_:idN`, keyed by canonical normalized record content after timestamp and action-id normalization)
+- **THEN** the comparator validates and normalizes random lifecycle action ids (`inflexa:action-*`), `+00:00` ISO-8601 formal timestamps on lifecycle actions, runs, steps, and anonymous lifecycle relations (`prov:time`), wall-clock `inflexa:durationMs` typed integers as canonical decimal text on runs and steps, and anonymous blank-node relation ids (`_:idN`, keyed by canonical normalized record content after timestamp and action-id normalization)
+
+#### Scenario: A duration as a JSON number fails validation
+- **WHEN** the `inflexa:durationMs` of a run or a step has a JSON number as its `$`
+- **THEN** the comparator reports a spec violation, because the current serializer writes each number as text
 
 #### Scenario: Command and call activities with formal times fail validation
 - **WHEN** a `inflexa:cmd-*` or `inflexa:call-*` activity carries `prov:startTime` or `prov:endTime`
