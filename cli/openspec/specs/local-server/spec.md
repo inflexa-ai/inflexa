@@ -1244,8 +1244,9 @@ Each entry MUST give these fields:
 - `itemCount`: for a folder and for a link whose `targetKind` is `folder`, the count of the names in that folder. The count obeys the `hidden` value of the request. Thus it is equal to the `total` of a list of that folder with the same value. It is `null` for each other entry, and for a folder that the server cannot read.
 - `isSource`: true when the entry is an item of the Local files source of the project of the analysis of `analysisId`, or is inside a folder item. The server compares the path of the entry with the stored path of each item, with the separator of its form. A file item marks only its own path. A folder item marks its own path and each path inside it, with a boundary-safe test: `/a/bc` is not inside `/a/b`.
 - `origin`: `{runId, stepId}` of the step that wrote the file, from the artifact ledger of the analysis of `analysisId`. It is `null` when the ledger has no row for the path, or when its row has no run or no step. It is also `null` for a path outside the workspace folder of the analysis.
+- `dataset`: `{kind, files, sizeBytes, otherFiles}` of a folder that the harness knows as one dataset, from its items: the items of the source that holds the folder, or those of the analysis of `analysisId` for a folder of its workspace. `kind` is `zarr`, `10x`, or `dicom`. `files` is the count of the files of the dataset, and `otherFiles` is true when the folder holds a file that is not one of them. It is `null` for each other entry, and without `analysisId`.
 
-Without `analysisId`, each `isSource` MUST be false and each `origin` MUST be `null`. Thus one route serves the picker of an analysis and the folder browser of a new analysis.
+Without `analysisId`, each `isSource` MUST be false, and each `origin` and each `dataset` MUST be `null`. Thus one route serves the picker of an analysis and the folder browser of a new analysis.
 
 For a link, `size`, `modifiedAt`, `mode`, `readable`, and `writable` MUST describe the target. A fact that the server cannot read MUST be `null`, and the entry MUST stay in the list. `folder.readable` MUST be `null` when the server cannot read the facts of the folder. On a platform with no POSIX user ids, `mode`, `readable`, `writable`, and `folder.readable` MUST be `null`.
 
@@ -1259,7 +1260,7 @@ The list MUST take the paging values of the other lists. The server MUST read th
 
 The server MUST read the sources of the project and locate the workspace folder at most one time for each request. It MUST send at most one read of the artifact ledger for each page. It MUST send no ledger read when no entry of the page is inside the workspace folder.
 
-The server MUST read the artifact ledger only when the runtime boot is ready. Before that, each `origin` MUST be `null`, and the list MUST still answer. A failed ledger read MUST give `null` for each `origin`, and the list MUST still answer. A failed read of the sources or of the workspace folder of the analysis in the database of the server MUST give 500 `internal_error`.
+The server MUST read the artifact ledger only when the runtime boot is ready. Before that, each `origin` and each `dataset` MUST be `null`, and the list MUST still answer. A failed ledger read MUST give `null` for each `origin`, and the list MUST still answer. A failed read of the sources or of the workspace folder of the analysis in the database of the server MUST give 500 `internal_error`.
 
 The server MUST run each read of the list off the event loop. A folder on a hung mount MUST stop only its own request.
 
@@ -1370,6 +1371,13 @@ The server MUST run each read of the list off the event loop. A folder on a hung
 - **GIVEN** analysis `a1`, and a server whose runtime boot is not ready
 - **WHEN** a client lists a folder of the workspace of `a1` with `analysisId=a1`
 - **THEN** the server answers 200, and each `origin` is `null`
+
+#### Scenario: A folder that is a dataset
+
+- **GIVEN** an analysis whose project has the source folder `data/` with the Zarr store `cells.zarr` of 501 files, and a pass and a refresh of the facts that ended
+- **WHEN** a client lists `data/` with the `analysisId`
+- **THEN** the entry `cells.zarr` has `type` `folder` and `dataset` with the kind `zarr`, 501 files, and `otherFiles` false
+- **AND** each other entry has `dataset` `null`
 
 ### Requirement: The folder list refuses a bad path with a named error
 
@@ -2399,6 +2407,7 @@ A route MUST read the pending asks one time and the live turns one time for each
 
 - `path`, relative to the workspace folder of the analysis. The query value `path` takes the same form.
 - `absolutePath`: the canonical path of the workspace folder joined with `path`. `GET /api/v1/fs/read?path=` takes this form. It is `null` when the server cannot locate the workspace folder. When the located folder does not exist on disk, the server joins the path of the folder as it located it.
+- `dataset`: the same value as the `dataset` of an entry of the folder list, or `null` for a file.
 - `size`, in bytes
 - `fileType`, or `null`
 - `kind` and `language`: the kind and the highlighter language of the file name of `path`, from the map of the file system routes. `kind` is `null` and `language` is `text` for a name that the map does not know.
@@ -2510,6 +2519,12 @@ Each request MUST send one paged read of the harness ledger, with the limit and 
 - **WHEN** a client sends `GET {A}/artifacts?role=step_output`
 - **THEN** the item of the table has `ownerKind` `thread`, `threadId` `r-1`, and `runId` and `stepId` `null`
 - **AND** the item of the run output has `ownerKind` `run`, `runId` `r1`, and `threadId` `null`
+
+#### Scenario: A store of a step in the artifact list
+
+- **GIVEN** a step that wrote the Zarr store `output/cells.zarr` with 21 files
+- **WHEN** a client lists the artifacts of its run
+- **THEN** one entry stands for the store, with `dataset` of the kind `zarr` and 21 files, and no entry stands for a chunk
 
 ### Requirement: The run list finds the runs by a text
 
