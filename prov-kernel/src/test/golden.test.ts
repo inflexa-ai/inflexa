@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { ProvDocument } from "@inflexa-ai/tsprov";
 import { buildDocumentModel, PROV_UNIFY_OPTIONS, type ProvDocumentModelInternal } from "../document.js";
-import type { ProvActor, ProvModelId } from "../types.js";
+import { applyProvEvent } from "../events.js";
+import type { ProvActor } from "../types.js";
+import { GOLDEN_ANALYSIS, GOLDEN_NAMES, goldenEvents, goldenUser } from "./golden_history.js";
+import { parseProvJson } from "./prov-json.js";
 
 /**
  * The golden document: a small, fully deterministic document built from fixed ids, fixed epoch-ms
@@ -24,10 +27,6 @@ import type { ProvActor, ProvModelId } from "../types.js";
  * the range of `xsd:int`. The input is removed and added again, thus its attribution occurs two times with equal content.
  */
 
-const user: ProvActor = { kind: "user", id: "u-42", email: "golden@example.com" };
-const system: ProvActor = { kind: "system", label: "golden-host", version: "1.0.0", commit: "deadbeef" };
-const model: ProvModelId = "anthropic/golden-model";
-
 function makeModel(): ProvDocumentModelInternal {
     let actionN = 0;
     return buildDocumentModel({
@@ -36,159 +35,14 @@ function makeModel(): ProvDocumentModelInternal {
     });
 }
 
-/** The events of the golden document in order, one function for each append. */
+/** The events of the golden document in order, one function for each append. The third append is an action of a host. */
 function goldenHistory(m: ProvDocumentModelInternal): ((doc: ProvDocument) => void)[] {
-    const input = { path: "data/inputs/counts.csv", isDir: false, anchorId: "anchor-1" };
-    const step = { runId: "r1", stepId: "s1" };
-    const block = { threadId: "t-report", blockId: "b-1", blockKind: "chart" };
-    return [
-        (doc) => m.appendCreation(doc, "a-golden", user),
-        (doc) => m.appendInputAdded(doc, "a-golden", user, input, null),
-        (doc) => m.appendLifecycleAction(doc, "a-golden", user, "inflexa:HostDefinedAction"),
-        (doc) => m.appendRunStarted(doc, "a-golden", system, { runId: "r1", planSummary: "golden plan", startedAtMs: 1_700_000_000_000 }),
-        (doc) =>
-            m.appendCommandExecuted(
-                doc,
-                "a-golden",
-                system,
-                step,
-                {
-                    kind: "command",
-                    command: "python run.py",
-                    args: ["--seed", "42"],
-                    exitCode: 0,
-                    durationMs: 1200,
-                    scriptPath: "runs/r1/s1/scripts/run.py",
-                    outputs: [
-                        { path: "runs/r1/s1/output/result.csv", hash: "sha256:bbb" },
-                        { path: "runs/r1/s1/scripts/run.py", hash: "sha256:ccc" },
-                    ],
-                    inputs: [{ path: "data/inputs/counts.csv", hash: "sha256:aaa", source: "input", fileId: "file-1" }],
-                },
-                model,
-            ),
-        (doc) =>
-            m.appendCommandExecuted(
-                doc,
-                "a-golden",
-                system,
-                step,
-                {
-                    kind: "command",
-                    command: "Rscript analyze.R",
-                    args: [],
-                    exitCode: 1,
-                    scriptPath: "runs/r1/s1/scripts/analyze.R",
-                    outputs: [{ path: "runs/r1/s1/output/plot.png", hash: "sha256:eee" }],
-                    inputs: [],
-                },
-                model,
-            ),
-        (doc) =>
-            m.appendFileWritten(
-                doc,
-                "a-golden",
-                system,
-                { path: "runs/r1/s1/output/result.csv", hash: "sha256:bbb", size: 10, producer: "command" },
-                "command",
-                model,
-            ),
-        (doc) =>
-            m.appendFileWritten(
-                doc,
-                "a-golden",
-                system,
-                { path: "runs/r1/s1/logs/run.log", hash: "sha256:ddd", size: 3, producer: "command" },
-                "step",
-                model,
-                undefined,
-                step,
-            ),
-        (doc) =>
-            m.appendFileWritten(
-                doc,
-                "a-golden",
-                system,
-                { path: "runs/r1/s1/output/notes.md", hash: "sha256:fff", size: 7, producer: "file_tool" },
-                "call",
-                model,
-                { invocationId: "call-77", tool: "write_file" },
-                step,
-            ),
-        (doc) =>
-            m.appendFileWritten(doc, "a-golden", system, { path: "notes/summary.md", hash: "sha256:ggg", size: 9, producer: "file_tool" }, "call", model, {
-                invocationId: "call-42",
-                tool: "edit_file",
-                threadId: "t-chat",
-            }),
-        (doc) => m.appendInputUsed(doc, "a-golden", system, step, { path: "data/inputs/counts.csv", hash: "sha256:aaa", source: "input", fileId: "file-1" }),
-        (doc) =>
-            m.appendStepCompleted(
-                doc,
-                "a-golden",
-                system,
-                { runId: "r1", stepId: "s1", status: "completed", completedAtMs: 1_700_000_100_123, durationMs: 100_000 },
-                model,
-            ),
-        (doc) => m.appendRunCompleted(doc, "a-golden", system, { runId: "r1", status: "completed", completedAtMs: 1_700_000_200_000, durationMs: 200_000 }),
-        (doc) => m.appendSessionCreated(doc, "a-golden", user, { threadId: "t-chat", kind: "conversation" }, model),
-        (doc) => m.appendSessionCreated(doc, "a-golden", user, { threadId: "t-report", kind: "report", parentThreadId: "t-chat" }, model),
-        (doc) => m.appendReportBlockAdded(doc, "a-golden", user, block, model),
-        (doc) => m.appendReportBlockChanged(doc, "a-golden", user, block, model),
-        (doc) => m.appendReportBlockMoved(doc, "a-golden", user, block, model),
-        (doc) => m.appendReportBlockRemoved(doc, "a-golden", user, block, model),
-        (doc) => m.appendReportTitleSet(doc, "a-golden", user, { threadId: "t-report", title: "Golden Report" }, model),
-        (doc) =>
-            m.appendReportDerivationRun(
-                doc,
-                "a-golden",
-                user,
-                {
-                    threadId: "t-report",
-                    outputPath: "reports/t-report/tables/counts.csv",
-                    outputHash: "sha256:111",
-                    scriptHash: "sha256:222",
-                    sources: [
-                        { path: "runs/r1/s1/output/result.csv", hash: "sha256:bbb" },
-                        { path: "data/inputs/counts.csv", hash: "sha256:aaa" },
-                    ],
-                },
-                model,
-            ),
-        (doc) => m.appendReportPreviewed(doc, "a-golden", user, { threadId: "t-report", documentHash: "sha256:333" }, model),
-        (doc) => m.appendReportVersionRecorded(doc, "a-golden", user, { threadId: "t-report", versionId: "v-1", replaced: false }, model),
-        (doc) => m.appendPlanApproved(doc, "a-golden", user, { threadId: "t-chat", planId: "pln-0000000a", runId: "r1", approvedAtMs: 1_699_999_999_900 }),
-        (doc) =>
-            m.appendFilesDownloaded(
-                doc,
-                "a-golden",
-                user,
-                {
-                    invocationId: "call-download",
-                    threadId: "t-chat",
-                    files: [
-                        {
-                            path: "/project/s1/downloads/github.com/acme/pipelines@0a1b2c3d/rnaseq/de.R",
-                            hash: "sha256:444",
-                            size: 30,
-                            source: { kind: "repository", host: "github.com", repository: "acme/pipelines", commit: "0a1b2c3d", path: "rnaseq/de.R" },
-                        },
-                        {
-                            path: "/project/s1/downloads/GSE1/GSE1.txt.gz",
-                            hash: "sha256:555",
-                            size: 3_000_000_000,
-                            source: { kind: "geo", accession: "GSE1", url: "https://example.org/GSE1/GSE1.txt.gz" },
-                        },
-                    ],
-                },
-                model,
-            ),
-        (doc) => m.appendInputRemoved(doc, "a-golden", user, input),
-        (doc) => m.appendInputAdded(doc, "a-golden", user, input, null),
-    ];
+    const appends = goldenEvents.map((event) => (doc: ProvDocument) => applyProvEvent(m, doc, event));
+    const hostAction = (doc: ProvDocument): void => void m.appendLifecycleAction(doc, GOLDEN_ANALYSIS, goldenUser, "inflexa:HostDefinedAction");
+    return [...appends.slice(0, 2), hostAction, ...appends.slice(2)];
 }
 
-const subject = { analysisId: "a-golden", name: "Golden Analysis", slug: "golden-analysis" };
+const subject = { analysisId: GOLDEN_ANALYSIS, ...GOLDEN_NAMES };
 
 function buildGoldenDocument(): ProvDocument {
     const m = makeModel();
@@ -203,6 +57,36 @@ describe("golden document", () => {
     test("the deterministic document serializes to the committed fixture bytes", () => {
         const json = buildGoldenDocument().unified(PROV_UNIFY_OPTIONS).serialize("json");
         expect(json).toBe(fixture);
+    });
+
+    test("a later outcome of the run and of the step replaces each value of the earlier one", () => {
+        const m = makeModel();
+        const doc = m.freshDocument(subject);
+        const actor: ProvActor = { kind: "system", label: "golden-host", version: "1.0.0" };
+        const by = { analysisId: GOLDEN_ANALYSIS, actor };
+        for (const append of goldenHistory(m)) append(doc);
+        applyProvEvent(m, doc, {
+            type: "run_completed",
+            ...by,
+            outcome: { runId: "r1", status: "partial", completedAtMs: 1_700_000_300_000, durationMs: 300_000 },
+        });
+        applyProvEvent(m, doc, {
+            type: "step_completed",
+            ...by,
+            model: "anthropic/golden-model",
+            outcome: { runId: "r1", stepId: "s1", status: "failed", completedAtMs: 1_700_000_250_000, durationMs: 250_000 },
+        });
+        const { activity } = parseProvJson(doc.unified(PROV_UNIFY_OPTIONS).serialize("json"));
+        expect(activity?.["inflexa:run-r1"]).toMatchObject({
+            "prov:endTime": "2023-11-14T22:18:20+00:00",
+            "inflexa:status": "partial",
+            "inflexa:durationMs": { $: "300000", type: "xsd:int" },
+        });
+        expect(activity?.["inflexa:step-r1-s1"]).toMatchObject({
+            "prov:endTime": "2023-11-14T22:17:30+00:00",
+            "inflexa:status": "failed",
+            "inflexa:durationMs": { $: "250000", type: "xsd:int" },
+        });
     });
 
     test("building the document twice yields identical bytes", () => {

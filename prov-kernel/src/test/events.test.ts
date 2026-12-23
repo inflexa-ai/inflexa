@@ -397,13 +397,13 @@ const blockAdded: ProvEvent = {
     block: { threadId: reportThread, blockId: "b-1", blockKind: "chart" },
 };
 
-const versionRecorded: ProvEvent = {
+const versionRecorded = {
     type: "report_version_recorded",
     analysisId: "a1",
     actor,
     model: "anthropic/test-model",
     version: { threadId: reportThread, versionId: "v-1", replaced: false },
-};
+} satisfies ProvEvent;
 
 /** The relation records of one kind whose `field` endpoint names `qn` — the count a first-declaration guard holds at one. */
 function endpointRecords(doc: ParsedDoc, relation: string, field: string, qn: string): Record<string, unknown>[] {
@@ -430,6 +430,19 @@ describe("applyProvEvent — the session and report family", () => {
         expect(endpointRecords(doc, "specializationOf", "prov:specificEntity", versionQn)).toHaveLength(1);
         expect(endpointRecords(doc, "specializationOf", "prov:generalEntity", reportQn)).toHaveLength(1);
         expect(endpointRecords(doc, "wasGeneratedBy", "prov:entity", versionQn)).toHaveLength(1);
+    });
+
+    test("a replaced version keeps its edges in a document that has no earlier record of it", () => {
+        const replaced: ProvEvent = { ...versionRecorded, version: { ...versionRecorded.version, replaced: true } };
+        for (const history of [[replaced], [versionRecorded, replaced]]) {
+            const doc = serialize(makeModel(), history);
+            for (const [relation, field] of [
+                ["wasGeneratedBy", "prov:entity"],
+                ["wasAttributedTo", "prov:entity"],
+                ["specializationOf", "prov:specificEntity"],
+            ])
+                expect(endpointRecords(doc, relation, field, versionQn)).toHaveLength(1);
+        }
     });
 
     test("an act with no session start mints the report entity lazily, with no parent thread", () => {

@@ -8,6 +8,7 @@ These files are the contract between the implementations of the provenance log f
 | `predicates.json` | The payload of an entry: the Statement and the predicate of each kind |
 | `keys.json` | The public keys |
 | `leaf-record.json` | The leaf record that the log commits |
+| `fold.json` | The document of an analysis, from its entries |
 
 A published vector does not change. A change of a format gets a new version and new vectors. The review of a pull request is the control of this rule.
 
@@ -201,6 +202,27 @@ This section is for the kinds `entry`, `snapshot`, and `gap`. The log holds one 
 - A log does not compare the `order` or the `scope` of two parts of one event. The writer gives each part the same values.
 - An event with another content, or with another count of parts, is a conflict. The recorder then writes a `gap`. A `gap` that is a conflict is in the log already.
 
+## The fold
+
+The fold makes one PROV-JSON document from the records of the kind `entry` of one analysis. This section is the version `inflexa.ai/prov/fold/v1`, which is the value of `fold` in a `snapshot`. A change of the bytes gets a new version, and a reader keeps each version.
+
+The document depends on the set of the entries only. The place of an entry in the log has no effect. An entry that is there two times has no effect. The field `part` has no effect, thus the parts of an event give the document of the undivided delta.
+
+- **The document.** The text of the document obeys RFC 8785. It has a section for each section of the deltas with a record. It always has the section `prefix`, which is the prefix table.
+- **The prefix table.** `inflexa` is `https://inflexa.ai/prov#`. It has no other prefix.
+- **The order.** The key of an entry is (`scope`, `order`, `eventId`). `order` is a number. Text is compared by its UTF-16 code units, as RFC 8785 compares two names.
+- **A record.** The records with one id in one section are one record. An id with an array has one record for each object of the array.
+- **One value.** These attributes have one value: `inflexa:status`, `inflexa:durationMs`, and the formal attributes of PROV-JSON. The value is that of the entry with the greatest key. For `prov:startTime`, it is that of the entry with the smallest key. If the keys are equal, the value with the greatest canonical text stays, and for `prov:startTime` the smallest. An array is one value here.
+  - The formal attributes are `prov:` and one of these names: `activity`, `agent`, `alternate1`, `alternate2`, `bundle`, `collection`, `delegate`, `endTime`, `ender`, `entity`, `generalEntity`, `generatedEntity`, `generation`, `influencee`, `influencer`, `informant`, `informed`, `plan`, `responsible`, `specificEntity`, `startTime`, `starter`, `time`, `trigger`, `usage`, `usedEntity`.
+- **Each other attribute.** It has a list of values, and a value that is not an array is a list of one. An empty list is no attribute. If all the lists are equal, the list stays as it is, with its order and its duplicates. Else the list is the union with no duplicate, sorted by the canonical text of the values. A list of one is written as its value.
+- **Relations with no name.** A record with an id that starts with `_:` has no name. Two such records of one section with equal attributes are one record. The new ids are `_:id1`, `_:id2`, and so on, with one count for the document. The count goes through the sections in the order of their names, and in each section through the canonical texts of the records in their order.
+- **The report.** The fold names each attribute of "One value" for which the entries gave two or more values, with its section and its id.
+- **The refusals.** The fold gives no document if a delta has one of these things: a section or a record that is not an object, a section `bundle`, a prefix that is not in the prefix table or that has another IRI, an `activity`, an `agent`, or an `entity` with an id that starts with `_:`, a formal attribute with a value that starts with `_:`, or an attribute with an array in its array. Such an array and a list of one have the same text. A delta that is too deep for a payload is refused also. One delta is sufficient to decide this. Thus a writer finds it before the signature, and it does not sign such a delta.
+- **A snapshot and a tail.** A reader can start from the document of a snapshot and add the later entries. If such an entry gives another value to an attribute of "One value" that the snapshot has, the reader needs the entries from the first leaf. The snapshot does not hold the key of its value. This occurs for each run that resumes after the snapshot. The report of a fold that starts from a snapshot names only what the later entries amended.
+  - A reader accepts the text of a snapshot if the fold of that text, as one delta without the limits of an entry, is the same text. This does not show that a history of entries exists for the text. Thus the reader first does the check of the signature and of the `sha256`.
+
+**The division.** A delta above 1 MiB less 4 KiB becomes the parts of one event. The records go in the order of their sections and their ids into a part until the next record has no room. A record has room if the canonical text of the part has 1 MiB less 4 KiB or less. Each part has the section `prefix` of the delta, and an empty section is in no part. All records of one id are in one part. If one part is sufficient, the event has no `part`. The parts depend on the delta only, thus a retry gives the same parts.
+
 ## The keys
 
 - **Key id.** The `keyid` of an Inflexa key is its JWK thumbprint URI (RFC 9278 with SHA-256, and RFC 8037 for the members): `urn:ietf:params:oauth:jwk-thumbprint:sha-256:<thumbprint>`.
@@ -251,6 +273,12 @@ The trust file lists the log keys of one environment. A release of a verifier ho
 - `retries`: two payloads for one log, one after the other. The `result` is `same` (no new leaf), `conflict`, or `new` (a second leaf).
 
 `keys.json`: public keys, each with its bytes and its key id. The only reason is `public-key`.
+
+`fold.json`:
+
+- `accept`: the entries of one analysis in one order of arrival, with the fields that the fold reads. `document` is the text, `sha256` is the digest of its UTF-8 bytes, and `amended` is the report. Each other order of the entries gives the same document.
+- `refuse`: a delta with one wrong thing, and its path.
+- `history`: a snapshot, and later entries that need the entries from the first leaf.
 
 `leaf-record.json`:
 
