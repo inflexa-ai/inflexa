@@ -8,7 +8,7 @@ import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
-import { replaceProfileNotes, setItemGroups, upsertNotes, type NoteWrite, type StoredNote } from "../file-notes.js";
+import { queryFileNotes, replaceProfileNotes, setItemGroups, upsertNotes, type NoteWrite, type StoredNote } from "../file-notes.js";
 import { completeEmpty } from "../__fixtures__/index-root-profiles.js";
 import { deleteIndexRootProfiles } from "../index-root-profiles.js";
 import { deleteListedItems, upsertListedItems, upsertStepItems, upsertSynthesisItem, type AnalysisOwner, type WriteOwner } from "../items.js";
@@ -362,6 +362,70 @@ describe("replaceProfileNotes", () => {
 
         expect(await keysOf("src1")).toEqual([]);
         expect((await pool.query("SELECT path FROM cortex_items WHERE owner_id = 'src1'")).rows).toEqual([{ path: "a.csv" }]);
+    });
+});
+
+describe("queryFileNotes", () => {
+    const TABLE = "runs/r1/s1/output/de.csv";
+    const PLOT = "runs/r1/s1/figures/gene1.png";
+
+    it("gives the own note of a file, also when its group has a note", async () => {
+        await stepItems([TABLE, PLOT]);
+        const warned = { description: "the statistics of each gene", kind: "result-table", watchOut: "log scale" } as const;
+        (
+            await upsertNotes(pool, ANALYSIS, [
+                { note: { target: "item", path: TABLE, note: warned }, embedding: null },
+                itemNote(PLOT, "the volcano plot"),
+                { ...groupNote("g1"), step: STEP },
+            ])
+        )._unsafeUnwrap();
+        (await setItemGroups(pool, ANALYSIS, [{ path: TABLE, key: "g1" }], { kind: "step", runId: "r1", stepId: "s1" }))._unsafeUnwrap();
+
+        const notes = (await queryFileNotes(pool, "a1", [TABLE, PLOT]))._unsafeUnwrap();
+
+        expect(notes.size).toBe(2);
+        expect(notes.get(TABLE)).toStrictEqual(warned);
+        expect(notes.get(PLOT)).toStrictEqual({ description: "the volcano plot", kind: "result-table" });
+    });
+
+    it("gives no entry for a path with no note of its own", async () => {
+        const summary = "runs/r1/s1/output/summary.md";
+        const elsewhere = "runs/r1/s1/output/other.csv";
+        const other: AnalysisOwner = { kind: "analysis", analysisId: "a2", projectId: "p1" };
+        await stepItems([PLOT, summary, elsewhere]);
+        await listedItems(other, [elsewhere]);
+        (
+            await upsertNotes(pool, ANALYSIS, [
+                { ...groupNote("g1"), step: STEP },
+                { note: { target: "text", path: summary, words: "what the step did" }, embedding: null },
+            ])
+        )._unsafeUnwrap();
+        (await setItemGroups(pool, ANALYSIS, [{ path: PLOT, key: "g1" }], { kind: "step", runId: "r1", stepId: "s1" }))._unsafeUnwrap();
+        expect((await upsertNotes(pool, other, [itemNote(elsewhere)]))._unsafeUnwrap()).toEqual({ written: 1, refused: 0 });
+
+        const notes = (await queryFileNotes(pool, "a1", [PLOT, summary, "runs/r1/s1/output/gone.csv", elsewhere]))._unsafeUnwrap();
+
+        expect([...notes]).toEqual([]);
+    });
+
+    it("sends one statement for each 1000 paths, and none for an empty list", async () => {
+        const paths = Array.from({ length: 1001 }, (_, i) => `f${i}.csv`);
+        await listedItems(ANALYSIS, paths);
+        (
+            await upsertNotes(
+                pool,
+                ANALYSIS,
+                paths.map((path) => itemNote(path)),
+            )
+        )._unsafeUnwrap();
+        const { querier, calls } = countingQuerier(pool);
+
+        expect((await queryFileNotes(querier, "a1", paths.slice(0, 200)))._unsafeUnwrap().size).toBe(200);
+        expect(calls()).toBe(1);
+        expect((await queryFileNotes(querier, "a1", []))._unsafeUnwrap().size).toBe(0);
+        expect(calls()).toBe(1);
+        expect((await queryFileNotes(querier, "a1", paths))._unsafeUnwrap().size).toBe(1001);
+        expect(calls()).toBe(3);
     });
 });
 
