@@ -50,6 +50,7 @@ const EXTENSION_FORMATS: ReadonlyMap<string, string> = new Map(
         cram: "cram",
         bai: "bam-index",
         crai: "cram-index",
+        fai: "fasta-index",
         // Sequence
         fa: "fasta",
         fasta: "fasta",
@@ -57,8 +58,13 @@ const EXTENSION_FORMATS: ReadonlyMap<string, string> = new Map(
         faa: "fasta",
         fq: "fastq",
         fastq: "fastq",
+        gb: "genbank",
+        gbk: "genbank",
         // Intervals and annotation
         bed: "bed",
+        narrowpeak: "narrowpeak",
+        broadpeak: "broadpeak",
+        bedgraph: "bedgraph",
         gff: "gff",
         gff3: "gff3",
         gtf: "gtf",
@@ -72,17 +78,28 @@ const EXTENSION_FORMATS: ReadonlyMap<string, string> = new Map(
         h5: "hdf5",
         hdf5: "hdf5",
         h5ad: "h5ad",
+        h5mu: "h5mu",
+        h5seurat: "h5seurat",
         loom: "loom",
+        cool: "cool",
+        mcool: "mcool",
         mtx: "matrix-market",
         zarr: "zarr",
         rds: "rds",
         rdata: "rdata",
+        rda: "rdata",
         // Tabular
         csv: "csv",
         tsv: "tsv",
         txt: "text",
         tab: "tsv",
         parquet: "parquet",
+        arrow: "arrow",
+        feather: "feather",
+        maf: "maf",
+        gmt: "gmt",
+        biom: "biom",
+        sqlite: "sqlite",
         xlsx: "excel",
         xls: "excel",
         // Genotype
@@ -100,20 +117,49 @@ const EXTENSION_FORMATS: ReadonlyMap<string, string> = new Map(
         pdb: "pdb",
         cif: "mmcif",
         mmcif: "mmcif",
+        bcif: "bcif",
+        // Trees
+        nwk: "newick",
+        newick: "newick",
+        nex: "nexus",
+        nexus: "nexus",
         // Mass spectrometry
         mzml: "mzml",
         mzxml: "mzxml",
         mzid: "mzidentml",
         mgf: "mgf",
+        mztab: "mztab",
+        imzml: "imzml",
+        // Cytometry
+        fcs: "fcs",
         // Arrays
         idat: "idat",
         cel: "cel",
         // Imaging
         dcm: "dicom",
         nii: "nifti",
+        nrrd: "nrrd",
         tif: "tiff",
         tiff: "tiff",
-        // Documents and config
+        svs: "svs",
+        ndpi: "ndpi",
+        mrxs: "mrxs",
+        isyntax: "isyntax",
+        czi: "czi",
+        nd2: "nd2",
+        lif: "lif",
+        png: "png",
+        jpg: "jpeg",
+        jpeg: "jpeg",
+        gif: "gif",
+        webp: "webp",
+        svg: "svg",
+        // Documents, code, and config
+        html: "html",
+        htm: "html",
+        ipynb: "notebook",
+        py: "python",
+        r: "r",
         pdf: "pdf",
         docx: "docx",
         md: "markdown",
@@ -122,8 +168,22 @@ const EXTENSION_FORMATS: ReadonlyMap<string, string> = new Map(
         yaml: "yaml",
         yml: "yaml",
         log: "text",
+        // Archives
+        zip: "zip",
+        tar: "tar",
+        tgz: "tar",
     }),
 );
+
+/**
+ * The formats that share the first bytes of a wider one, by the wider one. The extension names them, because the prefix
+ * cannot. An extension outside the list does not win over the bytes.
+ */
+const SPECIAL_FORMATS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+    ["hdf5", new Set(["h5ad", "h5mu", "h5seurat", "loom", "cool", "mcool"])],
+    ["tiff", new Set(["svs", "ndpi"])],
+    ["mzml", new Set(["imzml"])],
+]);
 
 /**
  * Every suffix the table above recognises, plus the compression wrappers.
@@ -180,13 +240,16 @@ function binaryFormat(buf: Buffer): string | undefined {
     if (startsWithText(buf, "%PDF-")) return "pdf";
     if (startsWith(buf, [0x26, 0xfc, 0x8f, 0x88])) return "bigwig";
     if (startsWith(buf, [0xeb, 0xf2, 0x89, 0x87])) return "bigbed";
-    if (startsWithText(buf, "RDX2") || startsWithText(buf, "RDX3")) return "rds";
+    if (startsWithText(buf, "RDX2") || startsWithText(buf, "RDX3")) return "rdata";
     if (startsWithText(buf, "II*\0") || startsWithText(buf, "MM\0*")) return "tiff";
     if (startsWith(buf, PLINK_BED_MAGIC)) return "plink-bed";
     if (buf.length >= 132 && buf.subarray(128, 132).toString("latin1") === "DICM") return "dicom";
     if (startsWithText(buf, "IDAT")) return "idat";
     return undefined;
 }
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the data block of a CIF file: `data_<name>` alone on the first line. `data_path = 1` is code.
+const CIF_DATA_BLOCK = /^data_[^\s=(:]+[ \t]*(?:\r?\n|$)/;
 
 /** Format identified from a text prefix — the header line most text formats declare. */
 function textFormat(buf: Buffer): string | undefined {
@@ -200,9 +263,11 @@ function textFormat(buf: Buffer): string | undefined {
     if (head.startsWith("@<TRIPOS>")) return "mol2";
     if (head.startsWith("chain ")) return "chain";
     if (head.startsWith("HEADER    ") || head.startsWith("ATOM  ")) return "pdb";
-    if (head.startsWith("data_")) return "mmcif";
+    if (CIF_DATA_BLOCK.test(head)) return "mmcif";
     if (head.startsWith("[CEL]")) return "cel";
-    if (head.startsWith("track ") || head.startsWith("fixedStep") || head.startsWith("variableStep")) return "wig";
+    // A `track` line opens each interval format, thus only its type names one.
+    if (head.startsWith("track type=wiggle_0")) return "wig";
+    if (head.startsWith("fixedStep") || head.startsWith("variableStep")) return "wig";
     if (head.startsWith("<?xml")) {
         if (head.includes("<indexedmzML") || head.includes("<mzML")) return "mzml";
         if (head.includes("<mzXML")) return "mzxml";
@@ -251,7 +316,8 @@ export type DetectedFormat = {
 export function detectFormat(args: { readonly extensions: readonly string[]; readonly prefix: Buffer | null }): DetectedFormat {
     const { extensions, prefix } = args;
 
-    const wrapper = prefix === null ? WRAPPER_EXTENSIONS.get(extensions.at(-1) ?? "") : detectWrapper(prefix);
+    const outer = extensions.at(-1) ?? "";
+    const wrapper = prefix === null ? (outer === "tgz" ? "gzip" : WRAPPER_EXTENSIONS.get(outer)) : detectWrapper(prefix);
     const inner = innerExtensions(extensions);
     const innerExt = inner[inner.length - 1];
     const byExtension = innerExt === undefined ? undefined : EXTENSION_FORMATS.get(innerExt);
@@ -264,12 +330,11 @@ export function detectFormat(args: { readonly extensions: readonly string[]; rea
 
     if (prefix && prefix.length > 0) {
         const binary = binaryFormat(prefix);
-        // A container's specialisation is an extension fact (`.h5ad` and `.loom` are
-        // both HDF5), so a more specific extension reading wins over the container magic.
-        if (binary === "hdf5" && byExtension && byExtension !== "hdf5") return { format: byExtension };
+        const text = binary === undefined ? textFormat(prefix) : undefined;
+        const byContent = binary ?? text;
+        if (byContent && byExtension && SPECIAL_FORMATS.get(byContent)?.has(byExtension)) return { format: byExtension };
         if (binary) return { format: binary };
 
-        const text = textFormat(prefix);
         // `@` opens both FASTQ and SAM headers, and `>` opens FASTA; where the extension
         // is explicit it is the better evidence for WHICH text format this is.
         if (text && byExtension && text !== byExtension) {

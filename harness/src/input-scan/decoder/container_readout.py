@@ -18,7 +18,8 @@ import sys
 
 HDF5_MAGIC = b"\x89HDF\r\n\x1a\n"
 
-HDF5_SUFFIXES = (".h5", ".hdf5", ".h5ad", ".loom")
+# A user block can come before the magic, as in each .h5mu file that mudata writes, thus the suffix decides too.
+HDF5_SUFFIXES = (".h5", ".hdf5", ".h5ad", ".h5mu", ".h5seurat", ".loom", ".cool", ".mcool")
 
 MAX_FIELD_CHARS = 200
 MAX_NAME_CHARS = 24
@@ -80,11 +81,15 @@ def pdf_fields(path: str) -> dict:
 
 
 def reader_for(path: str, magic: bytes):
-    """The reader a path belongs to, by extension first and container magic second."""
-    lowered = path.lower()
-    if lowered.endswith(HDF5_SUFFIXES) or magic.startswith(HDF5_MAGIC):
+    """The reader a path belongs to, by container magic first and extension second."""
+    if magic.startswith(HDF5_MAGIC):
         return hdf5_fields
-    if lowered.endswith(".pdf") or magic.startswith(PDF_MAGIC):
+    if magic.startswith(PDF_MAGIC):
+        return pdf_fields
+    lowered = path.lower()
+    if lowered.endswith(HDF5_SUFFIXES):
+        return hdf5_fields
+    if lowered.endswith(".pdf"):
         return pdf_fields
     return None
 

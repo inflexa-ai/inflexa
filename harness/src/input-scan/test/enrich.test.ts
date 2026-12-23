@@ -257,11 +257,13 @@ describe("enrichShapes", () => {
             ...enrichArgs({ shapes: [], fs: memoryWorkspace({}).fs }),
             targets: [
                 { path: "data/cells.h5ad", format: "h5ad" },
+                { path: "data/cells.h5mu", format: "h5mu" },
                 { path: "data/paper.pdf", format: "pdf" },
             ],
         });
 
-        for (const path of ["data/cells.h5ad", "data/paper.pdf"]) expect(readouts.get(path)?.unavailable).toContain("acquire a sandbox to read this file");
+        for (const path of ["data/cells.h5ad", "data/cells.h5mu", "data/paper.pdf"])
+            expect(readouts.get(path)?.unavailable).toContain("acquire a sandbox to read this file");
     });
 
     it("holds at most one decode slot for the container readouts of one call", async () => {

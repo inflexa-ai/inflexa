@@ -13,8 +13,11 @@ import type { ScannedFile } from "./types.js";
 import { basenameOf } from "./tokens.js";
 import { EXPECTED_COMPANION_SHARE, MAX_INCOMPLETE_SAMPLE } from "./tuning.js";
 
-/** Suffixes that name an index of a data file. The list is a floor; growth is additive. */
-const INDEX_SUFFIXES: readonly string[] = [".bai", ".crai", ".tbi", ".csi", ".idx", ".fai", ".gzi", ".dict"];
+/**
+ * Suffixes that name an index of a data file. The list is a floor; growth is additive. An `.imzML` file is the metadata
+ * and the `.ibd` file holds its spectra, thus neither one reads alone.
+ */
+const INDEX_SUFFIXES: readonly string[] = [".bai", ".crai", ".tbi", ".csi", ".idx", ".fai", ".gzi", ".dict", ".ibd"];
 
 /** Suffixes that name a helper file. */
 const COMPANION_SUFFIXES: readonly string[] = [...INDEX_SUFFIXES, ".md5", ".sha1", ".sha256"];
@@ -28,6 +31,7 @@ const REPLACED_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
     ".bai": ["bam"],
     ".crai": ["cram"],
     ".fai": ["fa", "fasta", "fna"],
+    ".ibd": ["imzML"],
 };
 
 function companionSuffixOf(path: string, known: readonly string[]): string | undefined {
@@ -42,7 +46,9 @@ function companionSuffixOf(path: string, known: readonly string[]): string | und
 /** The paths that the data file of a helper can have. */
 function dataPathsOf(path: string, suffix: string): string[] {
     const stripped = path.slice(0, path.length - suffix.length);
-    return [stripped, ...(REPLACED_EXTENSIONS[suffix] ?? []).map((extension) => `${stripped}.${extension}`)];
+    // Genetics uses `.ibd` for segments of identity by descent, thus `hap.vcf.ibd` is no part of `hap.vcf`.
+    const extensions = (REPLACED_EXTENSIONS[suffix] ?? []).flatMap((extension) => [extension, extension.toLowerCase(), extension.toUpperCase()]);
+    return [...(suffix === ".ibd" ? [] : [stripped]), ...[...new Set(extensions)].map((extension) => `${stripped}.${extension}`)];
 }
 
 /** The paths that the data file of an index can have, and none for a path that names no index. */

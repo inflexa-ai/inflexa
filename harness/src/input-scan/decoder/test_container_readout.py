@@ -21,9 +21,15 @@ def test_reader_dispatch_by_extension(name):
     assert reader_for(name, b"") is hdf5_fields
 
 
+@pytest.mark.parametrize("name", ["cells.h5mu", "cells.h5seurat", "map.cool", "map.mcool"])
+def test_reader_dispatch_of_an_hdf5_file_that_starts_with_a_user_block(name):
+    assert reader_for(name, b"MuData (") is hdf5_fields
+
+
 def test_reader_dispatch_of_a_pdf():
     assert reader_for("protocol.pdf", b"%PDF-1.7") is pdf_fields
     assert reader_for("protocol", b"%PDF-1.7") is pdf_fields
+    assert reader_for("paper.h5mu", b"%PDF-1.7") is pdf_fields
 
 
 def test_reader_dispatch_by_magic():
@@ -60,6 +66,16 @@ def test_hdf5_fields_reports_root_keys_and_shapes(tmp_path):
     assert fields["rootKeys"] == "X, obs"
     assert fields["XShape"] == "2x3"
     assert fields["obsShape"] == "2"
+
+
+def test_describe_reads_an_hdf5_file_that_starts_with_a_user_block(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    path = tmp_path / "cells.h5mu"
+    with h5py.File(str(path), "w", userblock_size=512) as handle:
+        handle.create_group("mod")
+    with open(path, "r+b") as handle:
+        handle.write(b"MuData (")
+    assert describe(str(path)) == {"rootKeys": "mod", "rootKeyCount": 1}
 
 
 def test_hdf5_fields_on_a_file_that_is_not_hdf5(tmp_path):

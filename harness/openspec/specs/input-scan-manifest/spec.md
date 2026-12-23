@@ -61,7 +61,7 @@ identification, delimiter sniffing, compressed-prefix peeks, text header lines �
 in the harness process over the workspace read seam, as ordinary linted TypeScript.
 The Parquet readout, which reads the footer under a cap of 16 MiB, and the DOCX and XLSX readouts, which read a document under a byte cap and a zip
 entry under a cap, SHALL run in a decode worker of the host (see the host-memory-bounds
-spec). The HDF5 family (HDF5, h5ad, loom) and PDF SHALL decode in the sandbox. That decoder SHALL ship as a linted, test-covered Python package
+spec). The HDF5 family (HDF5, h5ad, h5mu, h5Seurat, loom, cool, mcool) and PDF SHALL decode in the sandbox. That decoder SHALL ship as a linted, test-covered Python package
 asset — not as an inline source string assembled at runtime, which is unlintable,
 untestable, and invisible to review. A wrapped container SHALL read as a prefix. With a lease
 that holds no sandbox, a sandbox readout SHALL carry a reason that names the missing sandbox.
@@ -183,17 +183,25 @@ analyse, so that a file's `format` is a fact rather than an extension guess:
 
 - **Variants** — VCF, BCF, and their tabix/CSI indexes
 - **Alignments** — SAM, BAM, CRAM, and their indexes
-- **Sequence** — FASTA, FASTQ, and their bgzip-compressed forms
-- **Intervals and annotation** — BED, GFF/GFF3, GTF, WIG, bigWig, bigBed, chain
-- **Matrices and containers** — HDF5, h5ad, loom, Matrix Market with its barcode and feature
-  sidecars, Zarr, RDS
-- **Tabular** — CSV, TSV, and other delimited text with the delimiter sniffed, Parquet, Excel
+- **Sequence** — FASTA, FASTQ, and their bgzip-compressed forms, GenBank
+- **Intervals and annotation** — BED, narrowPeak, broadPeak, bedGraph, GFF/GFF3, GTF, WIG, bigWig, bigBed, chain
+- **Matrices and containers** — HDF5, h5ad, h5mu, h5Seurat, loom, cool and mcool, Matrix Market with its barcode and
+  feature sidecars, Zarr, RDS
+- **Tabular** — CSV, TSV, and other delimited text with the delimiter sniffed, Parquet, Arrow, Feather, Excel, MAF, GMT,
+  BIOM, SQLite
 - **Genotype** — PLINK bed/bim/fam and pgen/pvar/psam
-- **Chemistry and structure** — SDF, MOL/MOL2, SMILES, PDB, mmCIF
-- **Mass spectrometry** — mzML, mzXML, mzIdentML, MGF
+- **Chemistry and structure** — SDF, MOL/MOL2, SMILES, PDB, mmCIF, BinaryCIF
+- **Trees** — Newick, Nexus
+- **Mass spectrometry** — mzML, mzXML, mzIdentML, MGF, mzTab, imzML
+- **Cytometry** — FCS
 - **Arrays** — IDAT, CEL
-- **Imaging** — DICOM, NIfTI, OME-TIFF
-- **Documents and config** — PDF, DOCX, Markdown, JSON, YAML
+- **Imaging** — DICOM, NIfTI, NRRD, OME-TIFF, SVS, NDPI, MRXS, iSyntax, CZI, ND2, LIF, PNG, JPEG, GIF, WebP, SVG
+- **Documents, code, and config** — PDF, DOCX, HTML, Markdown, notebooks, Python, R, JSON, YAML
+- **Archives** — ZIP, tar
+
+Where the first bytes give a wider format, for example HDF5 or TIFF, the extension SHALL name the special one. An
+extension of another format SHALL NOT win over the bytes. A BIOM file is JSON or HDF5, thus one with the bytes of HDF5
+SHALL report HDF5, which gives it the readout of its container.
 
 Compression wrappers (gzip, bgzip, zstd, bzip2) SHALL be reported alongside the inner format
 rather than in place of it, because `.vcf.gz` is a VCF and a shape observed on the wrapper
@@ -208,6 +216,11 @@ a shape — shape observation depends on names and sizes, which are always avail
 - **WHEN** the scan encounters `sample.vcf.gz`
 - **THEN** it SHALL report the format as VCF with a gzip wrapper
 - **AND** SHALL NOT report the format as gzip
+
+#### Scenario: An extension that contradicts the bytes
+
+- **WHEN** the scan reads `counts.csv`, and its first bytes are those of HDF5
+- **THEN** it SHALL report the format as HDF5
 
 #### Scenario: An unknown format still joins a shape
 
@@ -459,7 +472,7 @@ sibling past the limit that joins no cluster SHALL stay on its own.
 
 Files differing only in compression wrapper SHALL be one set with the wrapper disagreement
 recorded as a set property, not two sets. Companion files — same-stem helpers such as
-indexes and checksums — SHALL attach to their data file: a member is the logical unit of a
+indexes, checksums, and the spectra of an imzML file — SHALL attach to their data file: a member is the logical unit of a
 data file plus its companions, membership counts logical units, and the scan SHALL compute
 per-member completeness so a member missing an expected companion is visible.
 
@@ -475,6 +488,12 @@ per-member completeness so a member missing an expected companion is visible.
 - **GIVEN** a variant file beside its tabix index
 - **WHEN** the scan runs
 - **THEN** the two SHALL form one member and the set's count SHALL count them once
+
+#### Scenario: The two uses of one extension
+
+- **GIVEN** `tissue.imzML` beside `tissue.ibd`, and `hap.vcf` beside `hap.vcf.ibd`
+- **WHEN** the scan runs
+- **THEN** the first two SHALL form one member, and the last two SHALL stay two members
 
 #### Scenario: A missing companion is visible
 

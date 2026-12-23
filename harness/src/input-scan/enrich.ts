@@ -48,7 +48,7 @@ const ENRICH_TIMEOUT_SECONDS = 120;
 const MAX_STDERR_CHARS = 160;
 
 /** The formats whose readout runs in the sandbox. */
-export const SANDBOX_CONTAINER_FORMATS: ReadonlySet<string> = new Set(["hdf5", "h5ad", "loom", "pdf"]);
+export const SANDBOX_CONTAINER_FORMATS: ReadonlySet<string> = new Set(["hdf5", "h5ad", "h5mu", "h5seurat", "loom", "cool", "mcool", "pdf"]);
 
 /** A container that reads in the host: a Parquet file on the path of `read_table`, or a zip document. */
 type HostFormat = HostContainerFormat | "parquet";
