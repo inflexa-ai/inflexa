@@ -2,19 +2,18 @@
 
 ## Purpose
 
-Define the layout discipline applied to every ECharts spec emitted through
-`show_user(kind: "echart")`. The chart renders inside a card whose header is the
-`show_user` `title` param, so without discipline elements collide: an in-spec
+Define the layout discipline applied to every ECharts spec that `draw_chart` draws and
+`show_user(kind: "echart")` shows. The chart renders inside a card whose header is the
+`draw_chart` `title` param, so without discipline elements collide: an in-spec
 `title.text` duplicates the card header, a top legend overlaps it, dense category
 labels get silently skipped by ECharts' `interval: "auto"`, and there is no way to
 download the chart.
 
 **The discipline is enforced in code, not asked of the agent.** `normalizeEchartSpec`
 (`harness/src/tools/display/normalize-echart-spec.ts`) applies it deterministically,
-and `buildPresentationCardData` (`harness/src/memory/card-builders.ts`) is where it
-runs — the single construction site of a `PresentationContent`, so the live
-`show_user` path and the reconstruct-on-read path (which sees only the persisted raw
-`tool_use` input) produce a byte-identical card. A rule the model must remember on
+to the option that `draw_chart` draws and to the card that
+`buildPresentationCardData` (`harness/src/memory/card-builders.ts`) builds. Thus the
+picture that the agent looks at has the layout of the card. A rule the model must remember on
 every chart it composes is a rule it can forget; this one it cannot.
 
 Two invariants govern every rule below:
@@ -29,43 +28,15 @@ Two invariants govern every rule below:
 
 ## Requirements
 
-### Requirement: The harness normalizes every echart spec at card construction
-
-The harness SHALL apply `normalizeEchartSpec` to the `spec` of every
-`kind: "echart"` presentation card, inside `buildPresentationCardData` — not in the
-`show_user` tool body, because the reconstruct-on-read path never runs the tool and
-would otherwise render an un-normalized chart. Normalization SHALL be pure (the input
-spec is never mutated; modified branches are copy-on-write) and idempotent:
-`normalize(normalize(x))` SHALL deep-equal `normalize(x)`. The card `id` SHALL stay
-keyed to the RAW tool input, so normalization cannot move a card's identity. Every
-other card kind — and an `echart` the model called without a `spec` — SHALL pass
-through untouched.
-
-#### Scenario: Live and replayed cards are identical
-
-- **GIVEN** a `show_user(kind: "echart")` call rendered live and the same card later reconstructed from the persisted `tool_use` input
-- **WHEN** both cards are compared
-- **THEN** their normalized specs SHALL be identical, and their `id`s SHALL match
-
-#### Scenario: Normalization is idempotent
-
-- **WHEN** an already-normalized spec is normalized again
-- **THEN** the result SHALL deep-equal the input
-
-#### Scenario: A non-echart card is not touched
-
-- **WHEN** a `markdown` or `table` presentation card is built
-- **THEN** its content SHALL be carried through unchanged
-
 ### Requirement: The in-spec title is stripped
 
 The harness SHALL delete the `title` property from every echart spec, always — the
-`show_user` `title` param is the card heading, so an in-spec title is a genuine
+`draw_chart` `title` param is the card heading, so an in-spec title is a genuine
 duplicate render. The stripped `title.text`, when it is a string, SHALL survive only
 as a fallback seed for the download filename.
 
 Because the whole `title` object is stripped, `title.subtext` is not a place to put
-anything. The `show_user` tool description SHALL direct the agent to omit `title` and
+anything. The `draw_chart` tool description SHALL direct the agent to omit `title` and
 to carry summary statistics in `tooltip.formatter`, a `graphic` text element, or a
 separate `show_user(kind: "markdown")` call.
 
@@ -196,7 +167,7 @@ A figure can give an empty `graphic` list when it has no statistics or no key to
 
 The harness SHALL inject `toolbox.feature.saveAsImage` with `type: "png"` and a
 kebab-case `name`, filling only what the author left unset. The filename SHALL be
-derived from the `show_user` `title` param, falling back to the stripped in-spec
+derived from the `draw_chart` `title` param, falling back to the stripped in-spec
 `title.text`, then to `"chart"`. Placement `right: 0, top: 0` SHALL be added only when
 the author declared no placement of their own (`left`/`right`/`top`/`bottom`) —
 adding one on top of an authored placement would fight it. An array-valued `toolbox`
@@ -204,12 +175,12 @@ SHALL be left alone.
 
 #### Scenario: Filename derives from the card title
 
-- **WHEN** `show_user(kind: "echart", title: "HMGCR — VST Expression")` is normalized
+- **WHEN** a spec with the card title "HMGCR — VST Expression" is normalized
 - **THEN** `toolbox.feature.saveAsImage` SHALL be `{ type: "png", name: "hmgcr-vst-expression" }`
 
 #### Scenario: No title anywhere falls back to "chart"
 
-- **WHEN** a spec with no `show_user` title and no in-spec title is normalized
+- **WHEN** a spec with no `draw_chart` title and no in-spec title is normalized
 - **THEN** `saveAsImage.name` SHALL be `"chart"`
 
 #### Scenario: An authored toolbox placement is respected
@@ -227,7 +198,7 @@ abbreviate long category labels. Both are deliberate omissions, not gaps:
   the mutation that cannot surprise, so that is what `>20` categories get. An agent that
   genuinely wants a slider SHALL author one; normalization leaves it in place.
 - Abbreviating labels over ~15 characters requires an `axisLabel.formatter` **function**,
-  which cannot be expressed in a JSON spec — the only representation `show_user` carries.
+  which cannot be expressed in a JSON spec — the only representation `draw_chart` carries.
   There is nothing for the normalizer to write, so label length is left to the author, who
   can shorten the category values themselves.
 
@@ -240,3 +211,33 @@ abbreviate long category labels. Both are deliberate omissions, not gaps:
 
 - **WHEN** a spec whose category labels exceed 15 characters is normalized
 - **THEN** no `axisLabel.formatter` SHALL be injected and the labels SHALL be left verbatim
+
+### Requirement: The picture and the card of a chart have one layout
+
+The harness SHALL apply `normalizeEchartSpec` to the `spec` of every
+`kind: "echart"` presentation card, inside `buildPresentationCardData`, and to the
+option that `draw_chart` draws. The card `id` SHALL stay keyed to the chart that the
+agent wrote, thus a change of a layout rule does not move the id. Every other card
+kind SHALL pass through untouched.
+
+#### Scenario: The look and the card have one option
+
+- **GIVEN** a chart that `draw_chart` drew
+- **WHEN** `show_user` shows it
+- **THEN** the option of the card SHALL deep-equal the option of the picture, without the rows of its data file
+
+#### Scenario: A non-echart card is not touched
+
+- **WHEN** a `markdown` or `table` presentation card is built
+- **THEN** its content SHALL be carried through unchanged
+
+### Requirement: Normalization is pure and idempotent
+
+Normalization SHALL be pure: the input spec is never mutated, and modified branches
+are copy-on-write. It SHALL be idempotent: `normalize(normalize(x))` SHALL deep-equal
+`normalize(x)`.
+
+#### Scenario: Normalization is idempotent
+
+- **WHEN** an already-normalized spec is normalized again
+- **THEN** the result SHALL deep-equal the input

@@ -36,3 +36,12 @@ Persisting a display card SHALL freeze its emitted descriptor, not the reference
 - **GIVEN** a stored file-reference card carrying an analysis-rooted path
 - **WHEN** the user opens it after the referenced file was removed
 - **THEN** the host reports the reference as missing without modifying the stored card or failing transcript load
+
+### Requirement: The id of a presentation card covers its whole content
+
+The id of a presentation card MUST be the same for equal content and different for different content, also when only a nested member is different.
+
+#### Scenario: Two charts with one title
+
+- **WHEN** the agent shows two charts with the same title and different options
+- **THEN** the two cards have different ids
