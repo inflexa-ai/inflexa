@@ -3712,7 +3712,7 @@ A raise MUST keep the later of the stored time and the new time, thus a raise ne
 
 ### Requirement: Thread routes refuse unknown thread ids and omit multi-session mutations
 
-`POST {T}/chat`, `GET {T}/stream`, `GET {T}/agents`, `DELETE {T}/inbox/:messageId`, and `GET {T}/background` MUST return `404 not_found` when `threadId` does not name a live thread of `analysisId`. Multi-session mutation routes (`PATCH {T}`, `DELETE {T}`, `POST {T}/restore`, `POST {T}/purge`) MUST NOT be mounted. `API_VERSION` MUST be 12.
+`POST {T}/chat`, `GET {T}/stream`, `GET {T}/agents`, `DELETE {T}/inbox/:messageId`, and `GET {T}/background` MUST return `404 not_found` when `threadId` does not name a live thread of `analysisId`. Multi-session mutation routes (`PATCH {T}`, `DELETE {T}`, `POST {T}/restore`, `POST {T}/purge`) MUST NOT be mounted.
 
 #### Scenario: Unknown thread id is refused on chat and stream
 
@@ -4080,13 +4080,19 @@ The route needs the runtime, thus it MUST answer 503 `unavailable` before the ph
 
 #### Scenario: An unknown kind
 
-- **WHEN** a client reads with `kinds=fileWritten`
+- **WHEN** a client reads with `kinds=runResumed`
 - **THEN** the server answers 400 `validation_error`
 
 #### Scenario: A bad cursor
 
 - **WHEN** a client reads with `cursor=not-a-cursor`
 - **THEN** the server answers 400 `validation_error`
+
+#### Scenario: A request with no kinds gives the new kinds
+
+- **GIVEN** an analysis with an approved plan, a run that paused, and a file that a chat wrote
+- **WHEN** a client reads with no `kinds`
+- **THEN** the page holds `planApproved`, `runPaused`, and `fileWritten`
 
 ### Requirement: The server retries a run
 

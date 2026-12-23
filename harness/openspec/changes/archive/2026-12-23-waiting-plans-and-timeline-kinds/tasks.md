@@ -22,4 +22,4 @@
 
 ## 4. Proof
 
-- [ ] 4.1 The types, the lint, and the tests of the changed packages pass. CI runs the full suites.
+- [x] 4.1 The types, the lint, and the tests of the changed packages pass. CI runs the full suites.
