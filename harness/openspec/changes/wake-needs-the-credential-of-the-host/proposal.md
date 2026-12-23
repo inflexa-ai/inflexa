@@ -5,7 +5,7 @@ A wake turn asks the host for the credential of the thread. When the host gives 
 ## What Changes
 
 - With a function of the host, "no credential" is the answer for a wake. The thread then waits for a person.
-- The host can also take the credential away between the claim and the start of the wake turn. That turn ends as refused: its items wait for a person, and it sends no model request. A read that fails does the same.
+- The host can also take the credential away between the claim and the start of the wake turn. That turn ends as refused before it does any work: its items wait for a person, and it sends no model request. A read that fails does the same.
 
 ## Capabilities
 
