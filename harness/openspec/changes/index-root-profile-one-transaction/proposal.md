@@ -25,6 +25,7 @@ None.
 
 - `index-root-data-profile`: the start, the end, the queue, the dead workflow, and the removal.
 - `run-launch`: a launch that commits rows and starts nothing, and the queue of a start.
+- `harness-durable-runtime`: a tool starts a run with `launchWith`.
 
 ## Impact
 

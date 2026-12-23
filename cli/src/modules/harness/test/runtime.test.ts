@@ -204,7 +204,7 @@ function recordingSeams(calls: string[]): BootSeams {
             expect(workflows.dataProfile.embedding.dimensions).toBe(1536);
             expect(typeof workflows.dataProfile.embedding.embed).toBe("function");
             // The conversation bundle carries the shared launcher.
-            expect(typeof conversation.runLauncher.launch).toBe("function");
+            expect(typeof conversation.runLauncher.launchWith).toBe("function");
             // The Logger seam reaches every conversation tool that takes one — the planner of `start_agent`
             // above all, which drives a whole sub-agent loop and writes no ledger row, so its
             // records are the only account of an invocation. `ConversationAgentDeps.logger` is
@@ -297,9 +297,12 @@ function recordingSeams(calls: string[]): BootSeams {
                     retryRun: () => errAsync({ type: "run_not_found", runId: "" }),
                     // The offline boot profiles no source.
                     refreshIndexRootFacts: () => okAsync({ kind: "empty" }),
-                    triggerIndexRootProfile: () => errAsync({ kind: "launch_failed", cause: new Error("the offline boot profiles no source") }),
+                    triggerIndexRootProfile: () =>
+                        errAsync({
+                            kind: "store_failed",
+                            cause: { type: "query_failed", op: "test", cause: new Error("the offline boot profiles no source") },
+                        }),
                     removeIndexRootProfiles: () => okAsync(undefined),
-                    reconcileIndexRootProfiles: () => okAsync([]),
                     // The offline boot indexes no file, thus no row moves.
                     moveAnalysisToProject: () => okAsync(false),
                     // The offline boot opens no MCP connection, thus there is nothing to close.

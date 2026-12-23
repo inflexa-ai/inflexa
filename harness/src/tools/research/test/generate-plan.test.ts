@@ -5,7 +5,13 @@ import { catalogOf } from "../../../catalog/equip.js";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createNoopLogger } from "../../../lib/console-logger.js";
 import { makeFakeChatProvider, makeFakeWorkspaceFs } from "../../../agents/sandbox/__fixtures__/deps.js";
-import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../../../app/__fixtures__/session-profiles.js";
+import {
+    completeProfileOfSource,
+    endSourceProfile,
+    sourceProfileResult,
+    startSourceProfile,
+    viewOfSources,
+} from "../../../app/__fixtures__/session-profiles.js";
 import { refusingReadAccess } from "../../../workspace/__fixtures__/read-access.js";
 import type { ProjectView } from "../../../workspace/project-view.js";
 import type { ReadAccess } from "../../../workspace/read-access.js";
@@ -18,7 +24,7 @@ import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { Pool } from "pg";
 
 import { createCapturingLogger, type CapturedLog, type CapturingLogger } from "../../../__tests__/setup/logger.js";
-import { withSchema } from "../../../__tests__/setup/postgres.js";
+import { setupDbosForTests } from "../../../__tests__/setup/dbos.js";
 import type { CatalogServices } from "../../../catalog/equip.js";
 import { TOOL_RESULT_CAP, type ToolOutputStore } from "../../../loop/tool-output.js";
 import type { LoopStep } from "../../../loop/run-loop.js";
@@ -34,7 +40,6 @@ import {
 } from "../../../schemas/workflow-state.js";
 import { planPartOf } from "../../../memory/card-builders.js";
 import { fileItem, overview, profileResult } from "../../../contracts/__fixtures__/data-profile.js";
-import { failIndexRootProfile } from "../../../state/index-root-profiles.js";
 import { loadPlan, loadPlanRecord, upsertAnalysis } from "../../../state/index.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptedModel, type ScriptStep } from "../../../testing.js";
 import type { Tool, ToolContext } from "../../define-tool.js";
@@ -271,9 +276,9 @@ describe("generatePlan loop-driving tool", () => {
     let drop: () => Promise<void>;
 
     beforeAll(async () => {
-        const ctx = await withSchema("generate_plan_tool");
+        const ctx = await setupDbosForTests("generate_plan_tool");
         pool = ctx.pool;
-        drop = ctx.drop;
+        drop = () => ctx.drop();
     });
 
     afterAll(async () => {
@@ -1228,7 +1233,7 @@ describe("generatePlan loop-driving tool", () => {
             const analysisId = "an-failed";
             await seedAnalysis(pool, analysisId);
             await startSourceProfile(pool, "plan-failed", "wf-failed");
-            (await failIndexRootProfile(pool, "plan-failed", "wf-failed", "profiler ran out of memory"))._unsafeUnwrap();
+            await endSourceProfile(pool, "plan-failed", "wf-failed", { status: "failed", reason: "profiler ran out of memory" });
             const model = blockImmediately();
 
             await awaitOk(toolFor(model.provider, over("plan-failed")).execute(INPUT, toolContext(analysisId)));

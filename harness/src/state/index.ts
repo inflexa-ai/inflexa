@@ -75,20 +75,26 @@ export { insertPlan, upsertPlan, loadPlan, loadPlanRecord, queryPlanPage, lockFo
 export type { InsertPlanInput, UpsertPlanInput, PlanRecord, PlanRowQuerier, PlanPage, PlanPageEntry } from "./plans.js";
 
 export {
+    beginIndexRootProfile,
     claimIndexRootProfile,
     completeEmptyIndexRootProfile,
-    completeIndexRootProfile,
     deleteIndexRootProfiles,
-    failIndexRootProfile,
+    endIndexRootProfile,
+    lockIndexRootProfiles,
     readBoundedIndexRootProfiles,
     readIndexRootProfiles,
-    reclaimIndexRootProfile,
-    reconcileOrphanedIndexRootProfiles,
-    requestIndexRootProfile,
     updateIndexRootFacts,
-    INDEX_ROOT_PROFILE_CLAIM_GRACE_MS,
 } from "./index-root-profiles.js";
-export type { BoundedIndexRootProfile, IndexRootProfile, IndexRootProfileLifecycleStatus, IndexRootProfileTerminalWrite } from "./index-root-profiles.js";
+export type {
+    BoundedIndexRootProfile,
+    IndexRootProfile,
+    IndexRootProfileClaim,
+    IndexRootProfileEmptyCompletion,
+    IndexRootProfileEnd,
+    IndexRootProfileEnding,
+    IndexRootProfileLifecycleStatus,
+    LockedIndexRootProfile,
+} from "./index-root-profiles.js";
 
 export {
     queryRunCountsByAnalyses,

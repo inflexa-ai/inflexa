@@ -12,7 +12,7 @@ import type { RunSession } from "../auth/types.js";
 import type { AnalysisWorkKind, PauseCause, PauseWaiter, WorkKind } from "../contracts/chat-parts.js";
 import { PauseCauseSchema, PauseWaiterSchema } from "../contracts/schemas/chat-parts.js";
 import { withThreadSignalSql } from "../inbox/thread-events.js";
-import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import { tryMutation, tryQuery, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 
 /** The owner of a paused workflow: an analysis, or an index root whose profile waits. */
@@ -185,7 +185,7 @@ export function clearPausesOfWork(pool: Querier, workId: string): ResultAsync<vo
 }
 
 /** Delete each paused-work row whose `work_id` is in `workIds`, in one statement. An empty list sends no statement. */
-export function clearPausesOfWorks(pool: Querier, workIds: readonly string[]): ResultAsync<void, DbError> {
+export function clearPausesOfWorks(pool: Querier | TransactionQuerier, workIds: readonly string[]): ResultAsync<void, DbError> {
     if (workIds.length === 0) return okAsync(undefined);
     return tryMutation("pausedWork.clearWorks", () =>
         pool.query(withThreadSignalSql("DELETE FROM cortex_paused_work WHERE work_id = ANY($1::text[])", "pause"), [[...workIds]]),

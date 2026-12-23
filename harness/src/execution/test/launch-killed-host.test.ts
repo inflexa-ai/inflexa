@@ -2,11 +2,10 @@
 
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { setTimeout as sleep } from "node:timers/promises";
 
 import { afterEach, beforeEach, expect, it } from "bun:test";
 
-import { poolConnectionEnv } from "../../__tests__/setup/dbos.js";
+import { startHostProcess, until, type HostProcess } from "../../__tests__/setup/host-process.js";
 import { newDatabase, type OwnDatabase } from "../../__tests__/setup/own-database.js";
 import { initCortexState, upsertAnalysis, upsertPlan } from "../../state/index.js";
 
@@ -15,10 +14,8 @@ const TIMEOUT_MS = 60_000;
 const ANALYSIS_ID = "analysis-killed-host";
 const PLAN_ID = "pln-0000000a";
 
-type Host = { readonly said: (line: string) => Promise<void>; readonly go: () => void; readonly kill: () => Promise<void> };
-
 let db: OwnDatabase;
-const hosts: Host[] = [];
+const hosts: HostProcess[] = [];
 
 beforeEach(async () => {
     db = await newDatabase();
@@ -44,52 +41,8 @@ afterEach(async () => {
     await db.drop();
 }, TIMEOUT_MS);
 
-async function until(what: string, condition: () => boolean | Promise<boolean>): Promise<void> {
-    const deadline = Date.now() + 25_000;
-    while (!(await condition())) {
-        if (Date.now() > deadline) throw new Error(`timed out: ${what}`);
-        await sleep(20);
-    }
-}
-
-function startHost(runId: string): Host {
-    const { host, port, user, password, database } = poolConnectionEnv(db.pool);
-    const child = Bun.spawn(["bun", HOST], {
-        env: {
-            ...process.env,
-            DB_PG_HOST: host,
-            DB_PG_PORT: port,
-            DB_PG_USER: user,
-            DB_PG_PASSWORD: password,
-            DB_PG_NAME: database,
-            LAUNCH_RUN_ID: runId,
-            LAUNCH_ANALYSIS_ID: ANALYSIS_ID,
-            LAUNCH_PLAN_ID: PLAN_ID,
-        },
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: "inherit",
-    });
-    let output = "";
-    void (async () => {
-        const decoder = new TextDecoder();
-        for await (const chunk of child.stdout) output += decoder.decode(chunk, { stream: true });
-    })();
-    const started: Host = {
-        said: (line) =>
-            until(`"${line}" of the host`, () => {
-                if (child.exitCode !== null) throw new Error(`the host exited with ${child.exitCode} before "${line}": ${output}`);
-                return output.split("\n").includes(line);
-            }),
-        go: () => {
-            void child.stdin.write("\n");
-            void child.stdin.flush();
-        },
-        kill: async () => {
-            child.kill("SIGKILL");
-            await child.exited;
-        },
-    };
+function startHost(runId: string): HostProcess {
+    const started = startHostProcess(HOST, db.pool, { LAUNCH_RUN_ID: runId, LAUNCH_ANALYSIS_ID: ANALYSIS_ID, LAUNCH_PLAN_ID: PLAN_ID });
     hosts.push(started);
     return started;
 }

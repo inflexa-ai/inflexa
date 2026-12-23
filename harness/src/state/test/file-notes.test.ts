@@ -7,9 +7,10 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
-import { withSchema } from "../../__tests__/setup/postgres.js";
+import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { replaceProfileNotes, setItemGroups, upsertNotes, type NoteWrite, type StoredNote } from "../file-notes.js";
-import { completeEmptyIndexRootProfile, deleteIndexRootProfiles } from "../index-root-profiles.js";
+import { completeEmpty } from "../__fixtures__/index-root-profiles.js";
+import { deleteIndexRootProfiles } from "../index-root-profiles.js";
 import { deleteListedItems, upsertListedItems, upsertStepItems, upsertSynthesisItem, type AnalysisOwner, type WriteOwner } from "../items.js";
 
 let pool: Pool;
@@ -20,7 +21,9 @@ const ANALYSIS: AnalysisOwner = { kind: "analysis", analysisId: "a1", projectId:
 const STEP = { runId: "r1", stepId: "s1", stepTitle: "DE" };
 
 beforeEach(async () => {
-    ({ pool, drop } = await withSchema("file_notes"));
+    const rig = await setupDbosForTests("file_notes");
+    pool = rig.pool;
+    drop = () => rig.drop();
     await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('src1', 'pending'), ('src2', 'pending')");
 });
 
@@ -355,7 +358,7 @@ describe("replaceProfileNotes", () => {
         await listedItems(ROOT, ["a.csv"]);
         (await replaceProfileNotes(pool, ROOT, [[itemNote("a.csv"), groupNote("g")]]))._unsafeUnwrap();
 
-        (await completeEmptyIndexRootProfile(pool, "src1"))._unsafeUnwrap();
+        (await completeEmpty(pool, "src1"))._unsafeUnwrap();
 
         expect(await keysOf("src1")).toEqual([]);
         expect((await pool.query("SELECT path FROM cortex_items WHERE owner_id = 'src1'")).rows).toEqual([{ path: "a.csv" }]);

@@ -17,7 +17,7 @@ import type { Logger } from "../lib/logger.js";
 import { untracedWorkflow } from "../lib/otel-spans.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { scheduleWorkflow } from "../runtime/dbos.js";
-import { ACTIVE_STATUSES } from "../runtime/mailbox.js";
+import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "../state/db.js";
 import { allLeases, deleteReleasedLeases, type LeaseRecord } from "../state/sandbox-leases.js";
 import type { SandboxClient } from "./client.js";

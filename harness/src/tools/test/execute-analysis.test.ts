@@ -1718,7 +1718,6 @@ describe("the launch of a stored plan, over a real database", () => {
             await seedPlan(validPlan);
             const { authorizer, revokes } = recordingAuthorizer();
             const late: RunLauncher = {
-                launch: () => Promise.reject(new Error("a run starts with its row")),
                 launchWith: (_workflow, _opts, write) =>
                     new ResultAsync(
                         (async () => {
@@ -1750,7 +1749,6 @@ describe("the launch of a stored plan, over a real database", () => {
             let failed = false;
             const down = poolFailingOn(pool, () => (failed ? new Error("the store is down") : undefined));
             const failing: RunLauncher = {
-                launch: () => Promise.reject(new Error("a run starts with its row")),
                 launchWith: () => {
                     failed = true;
                     return errAsync(START_REFUSED);

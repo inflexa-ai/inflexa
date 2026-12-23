@@ -200,8 +200,8 @@ export type HarnessRuntime = {
     readonly reports: CoreRuntime["reports"];
     /** The run canceler of the core runtime. It ends the sandbox leases of a canceled run at once. */
     readonly runCanceler: RunCanceler;
-    /** The profile of a source (contract H2): the trigger after a change of its staged files, the removal at its delete, and the reconcile at the start. */
-    readonly sourceProfiles: Pick<CoreRuntime, "refreshIndexRootFacts" | "triggerIndexRootProfile" | "removeIndexRootProfiles" | "reconcileIndexRootProfiles">;
+    /** The profile of a source (contract H2): the trigger after a change of its staged files, and the removal at its delete. */
+    readonly sourceProfiles: Pick<CoreRuntime, "refreshIndexRootFacts" | "triggerIndexRootProfile" | "removeIndexRootProfiles">;
     /** Moves the files of an analysis in the records of the harness to its new project, for a move outside a turn. */
     readonly moveAnalysisToProject: CoreRuntime["moveAnalysisToProject"];
     /**
@@ -1559,7 +1559,6 @@ async function bootHarnessRuntimeOnce(
                 refreshIndexRootFacts: core.refreshIndexRootFacts,
                 triggerIndexRootProfile: core.triggerIndexRootProfile,
                 removeIndexRootProfiles: core.removeIndexRootProfiles,
-                reconcileIndexRootProfiles: core.reconcileIndexRootProfiles,
             },
             moveAnalysisToProject: core.moveAnalysisToProject,
             // The connection's identity the boot resolved — surfaced by the status UI, immutable across

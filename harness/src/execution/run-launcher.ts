@@ -24,12 +24,11 @@ export type LaunchQueue = {
 };
 
 export type RunLauncher = {
-    /** Fire-and-forget: resolves once the run is durably started. */
-    launch<I>(workflow: (input: I) => Promise<unknown>, opts: LaunchOptions, input: I): Promise<void>;
     /**
      * Commit the rows of `write` and the start of the workflow in one transaction. `write` gives the input of the
-     * workflow, or `null` to commit its rows with no start. The result says if the workflow started. An `err` of `write` or of the enqueue leaves neither the rows nor the workflow. An `err` of the commit
-     * can come after the server committed, thus the caller reads its own row before it treats the launch as failed.
+     * workflow, or `null` to commit its rows with no start. The result says if the workflow started. An `err` of `write`
+     * or of the enqueue leaves neither the rows nor the workflow. An `err` of the commit can come after the server
+     * committed, thus the caller reads its own row before it treats the launch as failed.
      */
     launchWith<I, E>(
         workflow: (input: I) => Promise<unknown>,

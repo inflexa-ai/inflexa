@@ -7,13 +7,13 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
-import { withSchema } from "../../__tests__/setup/postgres.js";
+import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import type { Scope } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { EMPTY_PROJECT_VIEW, resolveProjectViewOf, type ProjectView } from "../../workspace/project-view.js";
 import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../__fixtures__/session-profiles.js";
-import { completeEmptyIndexRootProfile } from "../../state/index-root-profiles.js";
+import { completeEmpty } from "../../state/__fixtures__/index-root-profiles.js";
 import { readSessionProfiles, type ProfiledIndexRoot, type SessionProfilesDeps } from "../session-profiles.js";
 
 const ANALYSIS_A: Scope = { kind: "analysis", analysisId: "A", projectId: "P" };
@@ -23,7 +23,9 @@ let pool: Pool;
 let drop: () => Promise<void>;
 
 beforeEach(async () => {
-    ({ pool, drop } = await withSchema("session-profiles"));
+    const rig = await setupDbosForTests("session-profiles");
+    pool = rig.pool;
+    drop = () => rig.drop();
 });
 
 afterEach(async () => {
@@ -98,7 +100,7 @@ describe("a view with no profile", () => {
     });
 
     it("gives the row of a source that completed with no file, with no result", async () => {
-        expect((await completeEmptyIndexRootProfile(pool, "src1"))._unsafeUnwrap()).toBe(true);
+        expect((await completeEmpty(pool, "src1"))._unsafeUnwrap()).toEqual({ kind: "completed", deadWorkflowId: null });
 
         const profiles = await read(viewOfSources([{ indexRootId: "src1", name: "One" }]));
 

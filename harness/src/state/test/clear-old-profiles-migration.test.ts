@@ -14,13 +14,7 @@ import { makeWorkflowTable, newDatabase, workflowStatuses, type OwnDatabase } fr
 import { createThreadStore } from "../../memory/thread-store.js";
 import { indexRootNeedsProfile } from "../../tasks/index-root-facts.js";
 import { upsertAnalysis } from "../analyses.js";
-import {
-    claimIndexRootProfile,
-    completeIndexRootProfile,
-    failIndexRootProfile,
-    readIndexRootProfiles,
-    requestIndexRootProfile,
-} from "../index-root-profiles.js";
+import { readIndexRootProfiles } from "../index-root-profiles.js";
 import { forgetMigrationsFrom, migrateTo } from "./migration-replay.js";
 
 const PREVIOUS = "20261222130000_record_the_downloads";
@@ -102,13 +96,13 @@ const ANALYSES_AFTER = [
 
 /** One index root for each state that the earlier release leaves. */
 async function seedIndexRoots(pool: Pool): Promise<void> {
-    for (const id of ["r-completed", "r-running", "r-failed"]) {
-        (await claimIndexRootProfile(pool, id, `indexrootprofile:${id}:n0`))._unsafeUnwrap();
-    }
-    (await completeIndexRootProfile(pool, "r-completed", "indexrootprofile:r-completed:n0", null))._unsafeUnwrap();
-    (await requestIndexRootProfile(pool, "r-running"))._unsafeUnwrap();
-    (await failIndexRootProfile(pool, "r-failed", "indexrootprofile:r-failed:n0", "boom"))._unsafeUnwrap();
-    await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('r-pending', 'pending')");
+    await pool.query(
+        `INSERT INTO cortex_index_root_profiles (index_root_id, status, error, started_at, completed_at, workflow_id, requested, ended_by, end_requested)
+         VALUES ('r-completed', 'completed', NULL, now(), now(), 'indexrootprofile:r-completed:n0', false, 'indexrootprofile:r-completed:n0', false),
+                ('r-running', 'running', NULL, now(), NULL, 'indexrootprofile:r-running:n0', true, NULL, NULL),
+                ('r-failed', 'failed', 'boom', now(), now(), 'indexrootprofile:r-failed:n0', false, 'indexrootprofile:r-failed:n0', false),
+                ('r-pending', 'pending', NULL, NULL, NULL, NULL, false, NULL, NULL)`,
+    );
     await pool.query("UPDATE cortex_index_root_profiles SET result = $1::jsonb WHERE status <> 'pending'", [OLD_RESULT]);
 }
 
@@ -271,8 +265,8 @@ describe("the migration that clears the stored data profiles (scenario: a profil
         const before = await indexRootRows(pool);
         const generationOf = Object.fromEntries(before.map((row) => [row.id, row.generation]));
         expect(Number(generationOf["r-completed"])).toBeGreaterThan(0);
-        // The old result has no items, thus a completed row asks for no profile before the migration.
-        expect(await needsProfile(pool, ["r-completed", "r-running"])).toEqual([false, false]);
+        // The old result has no items, thus a completed row asks for no profile. A running row with no workflow reads as failed.
+        expect(await needsProfile(pool, ["r-completed", "r-running"])).toEqual([false, true]);
 
         await migrateTo(pool, MIGRATION);
 
@@ -295,8 +289,6 @@ describe("the migration that clears the stored data profiles (scenario: a profil
             { id: "r-running", ...pending, generation: generationOf["r-running"] },
         ]);
         expect(await needsProfile(pool, ["r-completed", "r-running"])).toEqual([true, true]);
-        expect((await claimIndexRootProfile(pool, "r-completed", "indexrootprofile:r-completed:n9"))._unsafeUnwrap()).toBe(true);
-        expect((await claimIndexRootProfile(pool, "r-running", "indexrootprofile:r-running:n9"))._unsafeUnwrap()).toBe(true);
         expect(await writeRootGroup(pool)).toBe(1);
     });
 

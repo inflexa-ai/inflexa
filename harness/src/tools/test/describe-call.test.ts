@@ -103,7 +103,6 @@ const notDrivenInstances: AgentInstances = {
 };
 
 const notDrivenLauncher: RunLauncher = {
-    launch: () => refuse("runLauncher.launch"),
     launchWith: () => refuse("runLauncher.launchWith"),
 };
 

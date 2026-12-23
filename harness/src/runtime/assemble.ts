@@ -56,7 +56,7 @@ import { registerSandboxStep, type SandboxStepDeps, type SandboxStepInput, type 
 import type { DataProfileDeps } from "../tasks/data-profile.js";
 import { moveAnalysisToProject, type AnalysisProjectMove, type AnalysisProjectMoveRefusal } from "../app/analysis-project.js";
 import {
-    reconcileIndexRootProfiles,
+    profileQueueOf,
     registerIndexRootProfileWorkflow,
     removeIndexRootProfiles,
     triggerIndexRootProfile,
@@ -66,7 +66,6 @@ import {
     type IndexRootProfileTriggerRefusal,
     type IndexRootProfileWorkflowInput,
 } from "../tasks/index-root-profile.js";
-import type { DbError } from "../lib/db-result.js";
 import { createCitationResolver, type CitationResolverConfig } from "../citations/resolve.js";
 import type { CitationResolver } from "../citations/types.js";
 import type { AgentSession } from "../auth/types.js";
@@ -230,6 +229,11 @@ export type CoreRuntimeDeps = {
      * container. Absent, the harness keeps `DEFAULT_HOST_WORKER_MEMORY_MIB`.
      */
     readonly hostWorkerMemoryMib?: number;
+    /**
+     * How many data profiles run at one time in all replicas of the host. The others wait in the queue, in the order of
+     * their priority. Absent: `DEFAULT_PROFILE_CONCURRENCY`.
+     */
+    readonly profileConcurrency?: number;
     /** Harness-owned citation capability configuration; no ambient lookup occurs. */
     readonly citationResolverConfig?: CitationResolverConfig;
     /**
@@ -442,16 +446,11 @@ export type CoreRuntime = {
      */
     readonly triggerIndexRootProfile: (params: IndexRootProfileTriggerParams) => ResultAsync<IndexRootProfileTrigger, IndexRootProfileTriggerRefusal>;
     /**
-     * Remove the profiles of the index roots that the embedder deletes (contract H2): each running profile is cancelled, and
-     * the items and the notes of the index roots and their profile rows go. At most `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids
+     * Remove the profiles of the index roots that the embedder deletes (contract H2): each running profile is canceled
+     * and its run session revoked, and the items and the notes of the index roots and their profile rows go. At most `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids
      * in one call: more gives `invalid` and removes nothing.
      */
     readonly removeIndexRootProfiles: (params: { readonly indexRootIds: readonly string[] }) => ResultAsync<void, IndexRootProfileRemovalRefusal>;
-    /**
-     * Fail each running index root profile whose workflow ended, or never started. The embedder runs it at its start, after
-     * the recovery of DBOS. Gives the ids of the index roots that it failed.
-     */
-    readonly reconcileIndexRootProfiles: () => ResultAsync<string[], DbError>;
     /**
      * Move an analysis to a project at once, for an embedder that moves the analysis to another project outside a turn.
      * One statement changes the record of the project of the analysis, and no item and no note.
@@ -628,6 +627,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             }).afterFailure,
     };
     const runAgentTurns = registerRunAgentTurns(runAgentDeps);
+    const profileQueue = profileQueueOf(deps.profileConcurrency);
     const indexRootProfile = registerIndexRootProfileWorkflow({
         ...wf.dataProfile,
         leases,
@@ -637,6 +637,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         pauseRetryDelaysMs,
         resolveProjectView: deps.resolveProjectView,
         runLauncher: conversation.runLauncher,
+        queue: profileQueue,
     });
 
     // The session runtime binds the per-session state to the thread behind the
@@ -823,6 +824,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
                     logger: conversation.logger,
                     workspaceFs: conversation.workspaceFs,
                     resolveProjectView: deps.resolveProjectView,
+                    runAuthorizer: conversation.runAuthorizer,
                 },
                 params,
             ),
@@ -833,6 +835,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
                     logger: conversation.logger,
                     runAuthorizer: conversation.runAuthorizer,
                     runLauncher: conversation.runLauncher,
+                    queue: profileQueue,
                     resolveProjectView: deps.resolveProjectView,
                     workflow: indexRootProfile,
                 },
@@ -840,10 +843,14 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             ),
         removeIndexRootProfiles: (params) =>
             removeIndexRootProfiles(
-                { pool: conversation.pool, logger: conversation.logger, releaseLeasesOf: (workflowIds) => leases.releaseOwnedBy(workflowIds) },
+                {
+                    pool: conversation.pool,
+                    logger: conversation.logger,
+                    runAuthorizer: conversation.runAuthorizer,
+                    releaseLeasesOf: (workflowIds) => leases.releaseOwnedBy(workflowIds),
+                },
                 params,
             ),
-        reconcileIndexRootProfiles: () => reconcileIndexRootProfiles(conversation.pool),
         moveAnalysisToProject: (move) => moveAnalysisToProject(conversation.pool, move),
         citationResolver,
         memory,

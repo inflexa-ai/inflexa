@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
+import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import type { Connectable } from "../../lib/db-result.js";
@@ -55,7 +56,9 @@ let pool: Pool;
 let drop: () => Promise<void>;
 
 beforeAll(async () => {
-    ({ pool, drop } = await withSchema("items"));
+    const rig = await setupDbosForTests("items");
+    pool = rig.pool;
+    drop = () => rig.drop();
 });
 
 afterAll(async () => {
@@ -1459,7 +1462,9 @@ describe("the plans of the reads of one analysis beside 50,000 items of another 
     const statements: { text: string; values: unknown[] }[] = [];
 
     beforeAll(async () => {
-        ({ pool: planPool, drop: dropPlanPool } = await withSchema("items_plans"));
+        const rig = await setupDbosForTests("items_plans");
+        planPool = rig.pool;
+        dropPlanPool = () => rig.drop();
         await planPool.query(
             `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, size_bytes, format, shape, hash, run_id, step_id, step_title, role, artifact_type)
              SELECT 'analysis', 'big', 'runs/r' || (n % 50) || '/s1/output/f' || n, 'step', 1, NULL, 'file', 'h', 'r' || (n % 50), 's1', 't', 'output', 'output'

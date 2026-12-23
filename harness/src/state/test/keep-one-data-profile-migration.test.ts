@@ -37,6 +37,7 @@ async function seedEarlierRelease(): Promise<void> {
          VALUES ('r-running', 'running', now(), NULL, 'indexrootprofile:r-running:n1', true, '{"summary":"kept"}'),
                 ('r-completed', 'completed', now(), now(), 'indexrootprofile:r-completed:n1', false, '{"summary":"done"}')`,
     );
+    await pool.query("UPDATE cortex_index_root_profiles SET ended_by = workflow_id, end_requested = false WHERE index_root_id = 'r-completed'");
     await pool.query(
         `INSERT INTO cortex_paused_work (workflow_id, work_id, work_kind, analysis_id, index_root_id, state, cause, attempt, topic, paused_at)
          VALUES ('dataprofile:a1:n1', 'dataprofile:a1:n1', 'profile', 'a1', NULL, 'paused', '{"kind":"credential"}', 0, 't', now()),
@@ -47,6 +48,24 @@ async function seedEarlierRelease(): Promise<void> {
 
 async function rowsOf(text: string): Promise<unknown[]> {
     return (await pool.query<Record<string, unknown>>(text)).rows;
+}
+
+/** A claim commits a `running` row with no start time, and the record of the attempt that ended a row is gone. */
+async function expectTheShapeOfTheProfiles(): Promise<void> {
+    await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status, workflow_id) VALUES ('r-claimed', 'running', 'wf')");
+    await expect(pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('r-none', 'running')")).rejects.toMatchObject({
+        constraint: "cortex_index_root_profiles_running_check",
+    });
+    expect(
+        await rowsOf(
+            `SELECT column_name FROM information_schema.columns
+              WHERE table_schema = current_schema() AND table_name = 'cortex_index_root_profiles' AND column_name IN ('ended_by', 'end_requested')`,
+        ),
+    ).toEqual([]);
+}
+
+async function runningIndex(): Promise<unknown[]> {
+    return rowsOf("SELECT 1 AS found FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_cortex_index_root_profiles_running'");
 }
 
 async function profileColumns(): Promise<unknown[]> {
@@ -80,6 +99,7 @@ describe("the migration that keeps one data profile", () => {
         await makeWorkflowTable(pool);
         await migrateTo(pool, PREVIOUS);
         await seedEarlierRelease();
+        expect(await runningIndex()).toHaveLength(1);
         await pool.query(`
             INSERT INTO dbos.workflow_status (workflow_uuid, name, status) VALUES
               ('dataprofile:a1:n1', 'data-profile', 'PENDING'),
@@ -117,6 +137,8 @@ describe("the migration that keeps one data profile", () => {
         expect(await rowsOf("SELECT analysis_id, status, context FROM cortex_analysis_state")).toEqual([
             { analysis_id: "a1", status: "active", context: "ctx" },
         ]);
+        await expectTheShapeOfTheProfiles();
+        expect(await runningIndex()).toEqual([]);
     });
 
     it("runs on a database with no dbos schema", async () => {

@@ -37,7 +37,7 @@ import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import { renderIndexRootWorkspace, renderSandbox, renderTurnBudget } from "../prompts/briefing.js";
 import type { BoundLease, SandboxLeases } from "../sandbox/leases.js";
 import { buildPausing, workPause } from "../workflows/pause.js";
-import { readIndexRootProfiles } from "../state/index-root-profiles.js";
+import { beginIndexRootProfile, readIndexRootProfiles } from "../state/index-root-profiles.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { resolveSessionRoot } from "../workspace/disk-roots.js";
 import { toSandboxPath, type ResolveWorkspaceRoot } from "../workspace/paths.js";
@@ -346,6 +346,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
         let described: TreeListing | undefined;
         const summary = await DBOS.runStep(
             async () => {
+                unwrapOrThrow(await beginIndexRootProfile(deps.pool, indexRootId, workflowId));
                 const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, runSession, indexRootId);
                 if (synced.isErr()) throw new Error(syncFailureReason(synced.error.kind), { cause: synced.error.cause });
                 ({ described } = synced.value);

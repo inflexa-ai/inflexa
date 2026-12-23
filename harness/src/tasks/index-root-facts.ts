@@ -8,9 +8,10 @@
 
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 
-import type { AgentSession, AuthContext, Identity } from "../auth/types.js";
+import type { AgentSession, AuthContext, Identity, RunSession } from "../auth/types.js";
 import type { DataProfileInputSignature, DataProfileItem, DataProfileResult } from "../contracts/data-profile.js";
 import type { GroupMembers } from "../contracts/file-notes.js";
+import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import { detectSets } from "../input-scan/detect-sets.js";
 import { readHeaders } from "../input-scan/enrich.js";
 import { buildSetMenu, type SetMenu } from "../input-scan/menu.js";
@@ -18,7 +19,7 @@ import { MAX_LEFTOVER_READOUTS } from "../input-scan/readout-budget.js";
 import { scanListing, type TreeListing } from "../input-scan/scan.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
-import type { Connectable, DbError } from "../lib/db-result.js";
+import { withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import type { GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { MAX_STORED_PATHS, scanMembers, UNCLASSIFIED_ID, type NotedTarget } from "../notes/note-targets.js";
@@ -30,13 +31,14 @@ import {
     updateIndexRootFacts,
     type IndexRootProfile,
 } from "../state/index-root-profiles.js";
+import { clearPausesOfWorks } from "../state/paused-work.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import type { ResolveProjectView } from "../workspace/project-view.js";
 import { absorbDescribed, replayReadoutTargets, type DescribedPart } from "./data-profile-absorb.js";
 import { resolveProfile } from "./data-profile-resolve.js";
 import { DATA_PROFILE_AGENT_ID } from "./data-profile.js";
 import { canonicalRootOf, syncIndexRootItems, type IndexRootSyncFailure } from "./index-root-items.js";
-import { heldIndexRoot } from "./index-root-profile.js";
+import { heldIndexRoot, revokeSessions, runSessionsOf } from "./index-root-profile.js";
 import { namedColumns, readColumns, type ColumnReads } from "./profile-columns.js";
 
 export type IndexRootFactsDeps = {
@@ -44,6 +46,7 @@ export type IndexRootFactsDeps = {
     readonly pool: Querier & Connectable;
     readonly workspaceFs: WorkspaceFilesystem;
     readonly resolveProjectView: ResolveProjectView;
+    readonly runAuthorizer: RunAuthorizer;
 };
 
 export type IndexRootFactsParams = {
@@ -165,9 +168,19 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
     if (synced.isErr()) return err(synced.error);
     const { described, summary } = synced.value;
     if (summary.count === 0) {
-        const completed = await completeEmptyIndexRootProfile(deps.pool, indexRootId);
+        const dead: RunSession[] = [];
+        const completed = await withTransaction(deps.pool, "indexRootFacts.empty", (client) =>
+            completeEmptyIndexRootProfile(client, indexRootId).andThen((completion) => {
+                const ended = completion.kind === "completed" && completion.deadWorkflowId !== null ? [completion.deadWorkflowId] : [];
+                return runSessionsOf(ended)
+                    .andTee((sessions) => dead.push(...sessions))
+                    .andThen(() => clearPausesOfWorks(client, ended))
+                    .map(() => completion.kind);
+            }),
+        );
+        await revokeSessions(deps, dead, "data-profile-ended", logger);
         if (completed.isErr()) return storeFailed(completed.error);
-        return ok({ kind: completed.value ? "empty" : "running" });
+        return ok({ kind: completed.value === "held" ? "running" : "empty" });
     }
 
     const root = canonicalRootOf(indexRootId);

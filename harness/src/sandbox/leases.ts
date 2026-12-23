@@ -33,7 +33,8 @@ import { unwrapOrThrow } from "../lib/result.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
-import { ACTIVE_STATUSES, DurableObject, methodIdPrefix, registerObject, throwIfCanceled } from "../runtime/mailbox.js";
+import { DurableObject, methodIdPrefix, registerObject, throwIfCanceled } from "../runtime/mailbox.js";
+import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "../state/db.js";
 import { clearPauses, pauseOwnerOf, queryPausesOfWork, type PauseRecord } from "../state/paused-work.js";
 import {

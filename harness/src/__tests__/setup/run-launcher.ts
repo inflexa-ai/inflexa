@@ -28,7 +28,6 @@ export type RecordingLauncher = { readonly runLauncher: RunLauncher; readonly la
 export function recordingRunLauncher(pool: Connectable, opts: { failsToStart?: boolean; losesTheAnswer?: boolean } = {}): RecordingLauncher {
     const launches: RecordedLaunch[] = [];
     const runLauncher: RunLauncher = {
-        launch: () => Promise.reject(new Error("a run starts with its row")),
         launchWith: (_workflow, { workflowId }, write) =>
             withTransaction(pool, "test.launchWith", (client) =>
                 write(client).andThen((input): ResultAsync<boolean, DbError> => {

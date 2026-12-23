@@ -8,11 +8,15 @@
  *   A workflow id of a profile names its analysis or its index root, and that tie owns it.
  * - The rows of the pauses of the profiles go.
  * - A `running` index root becomes `pending`, thus a claim takes it. Its stored result stays.
+ * - A `running` row then needs a workflow only, because a claim commits before its body writes the start time. The record
+ *   of the attempt that ended a row (`ended_by`, `end_requested`) goes.
+ * - The partial index on the `running` index roots goes, because no statement reads the rows by that status alone.
  *
  * A second run finds no column of the profile of an analysis, and it changes nothing.
  *
  * Each lock lasts until the commit of the migrator: `ROW EXCLUSIVE` on each table whose rows change, and
- * `ACCESS EXCLUSIVE` on `cortex_analysis_state` for the drop, which reads and rewrites no row.
+ * `ACCESS EXCLUSIVE` on `cortex_analysis_state` for the drop, which reads and rewrites no row, and on
+ * `cortex_index_root_profiles`, which the new check reads one time, one row for each index root.
  */
 
 import { sql } from "kysely";
@@ -45,6 +49,13 @@ export const keepOneDataProfile: Migration = {
         await sql`UPDATE cortex_index_root_profiles
                   SET status = 'pending', error = NULL, started_at = NULL, completed_at = NULL, workflow_id = NULL, requested = false
                   WHERE status = 'running'`.execute(db);
+        await sql`DROP INDEX IF EXISTS idx_cortex_index_root_profiles_running`.execute(db);
+        // The drop of the columns also drops `cortex_index_root_profiles_end_check`, which reads them.
+        await sql`ALTER TABLE cortex_index_root_profiles
+                  DROP COLUMN IF EXISTS ended_by,
+                  DROP COLUMN IF EXISTS end_requested,
+                  DROP CONSTRAINT cortex_index_root_profiles_running_check,
+                  ADD CONSTRAINT cortex_index_root_profiles_running_check CHECK (status <> 'running' OR workflow_id IS NOT NULL)`.execute(db);
         await sql`ALTER TABLE cortex_analysis_state
                   DROP COLUMN IF EXISTS data_profile_status,
                   DROP COLUMN IF EXISTS data_profile_error,

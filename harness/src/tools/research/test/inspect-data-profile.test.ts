@@ -1,14 +1,19 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
-import { withSchema } from "../../../__tests__/setup/postgres.js";
+import { setupDbosForTests } from "../../../__tests__/setup/dbos.js";
 import { fileItem, groupItem, overview, partitionOf, profileResult } from "../../../contracts/__fixtures__/data-profile.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import type { DataProfileResult } from "../../../contracts/data-profile.js";
-import { failIndexRootProfile } from "../../../state/index-root-profiles.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createInspectDataProfileTool, MAX_LISTED_INDEX_ROOTS, MAX_OVERVIEW_INDEX_ROOTS, type InspectDataProfileOutput } from "../inspect-data-profile.js";
-import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../../../app/__fixtures__/session-profiles.js";
+import {
+    completeProfileOfSource,
+    endSourceProfile,
+    sourceProfileResult,
+    startSourceProfile,
+    viewOfSources,
+} from "../../../app/__fixtures__/session-profiles.js";
 import type { Scope } from "../../../auth/types.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import type { ProjectView } from "../../../workspace/project-view.js";
@@ -31,7 +36,7 @@ async function completeWith(result: DataProfileResult): Promise<void> {
 
 async function failAttempt(reason: string): Promise<void> {
     await startSourceProfile(pool, ROOT, "wf-failing");
-    (await failIndexRootProfile(pool, ROOT, "wf-failing", reason))._unsafeUnwrap();
+    await endSourceProfile(pool, ROOT, "wf-failing", { status: "failed", reason });
 }
 
 /** The serialized wire view of one tool answer: the record the model reads. */
@@ -87,7 +92,9 @@ function filesResult(count: number): DataProfileResult {
 }
 
 beforeAll(async () => {
-    ({ pool, drop } = await withSchema("inspect_data_profile"));
+    const rig = await setupDbosForTests("inspect_data_profile");
+    pool = rig.pool;
+    drop = () => rig.drop();
     tool = createInspectDataProfileTool(
         pool,
         createReadAccess(
@@ -412,8 +419,7 @@ describe("the profiles of the sources of the view", () => {
             items: [{ id: "group/reads of src1" }, {}],
         });
 
-        // The claim finds the row of src2 running, thus only the terminal write of its attempt settles it.
-        await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
+        await endSourceProfile(pool, "src2", "wf-src2", { status: "completed", result: sourceProfileResult("src2", 5) });
         const ask = await runAs(OWN, { scope: "items" });
         if (ask.state !== "index_roots") throw new Error("two profiled index roots give a list");
         expect(ask.message).toContain("indexRootId");

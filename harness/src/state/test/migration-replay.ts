@@ -58,8 +58,9 @@ async function restoreTheLeaseColumns(db: Parameters<Migration["up"]>[0]): Promi
 }
 
 /**
- * Give `cortex_analysis_state` the columns that `20261223140000_keep_one_data_profile` dropped, with no value: an earlier
- * migration reads them, and the next start drops them again.
+ * Give `cortex_analysis_state` and `cortex_index_root_profiles` the columns and the index that
+ * `20261223140000_keep_one_data_profile` dropped, with no value: an earlier migration reads the columns, the earlier
+ * schema has the index, and the next start drops them again.
  */
 async function restoreTheProfileColumns(db: Parameters<Migration["up"]>[0]): Promise<void> {
     await sql`DO $$
@@ -75,6 +76,13 @@ async function restoreTheProfileColumns(db: Parameters<Migration["up"]>[0]): Pro
                     ADD COLUMN data_profile_workflow_id TEXT,
                     ADD COLUMN data_profile_user_id TEXT,
                     ADD COLUMN seed_input_count INTEGER;
+                ALTER TABLE cortex_index_root_profiles
+                    ADD COLUMN IF NOT EXISTS ended_by TEXT,
+                    ADD COLUMN IF NOT EXISTS end_requested BOOLEAN,
+                    ADD CONSTRAINT cortex_index_root_profiles_end_check
+                        CHECK ((ended_by IS NULL) = (end_requested IS NULL) AND (status <> 'running' OR ended_by IS NULL));
+                CREATE INDEX IF NOT EXISTS idx_cortex_index_root_profiles_running
+                    ON cortex_index_root_profiles(index_root_id) WHERE status = 'running';
             END IF;
         END
         $$`.execute(db);
