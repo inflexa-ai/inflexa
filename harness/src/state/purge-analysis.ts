@@ -11,10 +11,11 @@
  * The workflow ledger and the app tables use separate transactions. Each stage
  * is idempotent, so a failed purge can run again.
  *
- * The transaction of the `cortex_*` rows locks the row of the analysis, thus it does
- * not run beside the transaction of a launch. Then it reads the runs again, and it
- * fails before its first delete when the collection of the workflow ids did not find
- * a run. The rows stay, thus the next purge finds that run.
+ * The transaction of the `cortex_*` rows first locks the row of the analysis, which
+ * it makes when the analysis has none. Thus it does not run beside the transaction of
+ * a launch. Then it reads the runs again, and it fails before its first delete when
+ * the collection of the workflow ids did not find a run. The rows stay, thus the next
+ * purge finds that run.
  *
  * The purge finds no other work that starts after the collection, for example a chat
  * turn or a data profile. A workflow of such work can stay with no row that names
@@ -166,14 +167,24 @@ function refuse(op: string, message: string): ResultAsync<AnalysisPurgeOutcome, 
  * Lock the row of the analysis against the transaction of a launch, then fail for a run whose workflow the purge did
  * not collect. The engine owns the workflow rows, thus this transaction cannot delete the workflow of such a run.
  *
- * `FOR NO KEY UPDATE`, because `FOR UPDATE` also stops each insert with a foreign key to the analysis, and such a
- * transaction can hold a row that the purge deletes. `READ COMMITTED`, thus the read of the runs sees the launch that
- * the lock waited for.
+ * An analysis with no plan has no row, and a lock of no row stops no launch. Thus one statement makes the row or locks
+ * it, and the last delete of the purge removes it. The first launch then waits where it makes that row. The update of a
+ * column that is in no key locks `FOR NO KEY UPDATE`. `FOR UPDATE` also stops each insert with a foreign key to the
+ * analysis, and such a transaction can hold a row that the purge deletes.
+ *
+ * `READ COMMITTED`, thus the read of the runs sees the launch that the lock waited for. A transaction of a dead
+ * connection, or launches that overlap without a break, can hold a lock, thus each lock wait of the transaction of the
+ * purge fails after 10 s.
  */
 function excludeLaunches(client: TransactionQuerier, analysisId: string, collected: string[]): ResultAsync<void, DbError> {
     return tryQuery("purgeAnalysis.analysisLock", async () => {
         await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-        await client.query({ text: "SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1 FOR NO KEY UPDATE", values: [analysisId] });
+        await client.query("SET LOCAL lock_timeout = '10s'");
+        await client.query({
+            text: `INSERT INTO cortex_analysis_state (analysis_id, status, created_at, updated_at) VALUES ($1, 'active', $2, $2)
+                   ON CONFLICT (analysis_id) DO UPDATE SET status = cortex_analysis_state.status`,
+            values: [analysisId, new Date().toISOString()],
+        });
         const { rows } = await client.query<{ run_id: string }>({
             text: "SELECT run_id FROM cortex_runs WHERE analysis_id = $1 AND run_id <> ALL($2::text[]) LIMIT 1",
             values: [analysisId, collected],

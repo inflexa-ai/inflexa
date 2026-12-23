@@ -736,7 +736,7 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
 
     if (failure.type === "thread_not_found") return err(failure);
     if (failure.type === "newer" || failure.type === "missing") {
-        if (failure.type === "newer") await subscribeLauncher(deps, session, failure.runId);
+        if (failure.type === "newer") await subscribeLauncher(deps, session, planId, failure.runId);
         return refuseStaleView(failure);
     }
     if (failure.type !== "constraint_violation" || failure.constraint !== "idx_cortex_runs_active_plan") return err({ type: "launch_failed", cause: failure });
@@ -744,18 +744,23 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
     if (active.isErr()) return err({ type: "store_failed", cause: active.error });
     // The run that held the slot ended before this read, thus the collision stays the cause.
     if (active.value === null) return err({ type: "store_failed", cause: failure });
-    if (args.retriedFromRunId === undefined) await subscribeLauncher(deps, session, active.value.runId);
+    if (args.retriedFromRunId === undefined) await subscribeLauncher(deps, session, planId, active.value.runId);
     return ok({ runId: active.value.runId, started: false });
 }
 
 /**
- * Subscribe the thread of the launch to its run with the mode `wake`, thus the run puts its events into the inbox of the
- * thread. A failed write costs the items of the run, never the launch.
+ * Subscribe the thread of the launch to a run of the plan with the mode `wake`, thus the run puts its events into the
+ * inbox of the thread. The lock and the read of the run exclude a purge, which deletes the subscriptions before the run.
+ * A failed write costs the items of the run, never the launch.
  */
-async function subscribeLauncher(deps: LaunchPlanRunDeps, session: AgentSession, runId: string): Promise<void> {
-    const { threadId } = analysisScopeOf(session.scope);
+async function subscribeLauncher(deps: LaunchPlanRunDeps, session: AgentSession, planId: string, runId: string): Promise<void> {
+    const { analysisId, threadId } = analysisScopeOf(session.scope);
     if (threadId === undefined) return;
-    const subscribed = await subscribeThread(deps.pool, { runId, threadId, mode: "wake" });
+    const subscribed = await withTransaction(deps.pool, "execute-analysis.subscribeLauncher", (client) =>
+        lockForLaunch(client, { analysisId, planId })
+            .andThen(() => queryRun(client, runId))
+            .andThen((run) => (run === null ? okAsync(undefined) : subscribeThread(client, { runId, threadId, mode: "wake" }))),
+    );
     if (subscribed.isErr()) {
         const logger = (deps.logger ?? createNoopLogger()).named("execute-analysis-tool");
         logger.warn("the thread of a launch did not subscribe to its run", { runId, threadId, op: subscribed.error.op });
@@ -831,7 +836,7 @@ async function launchStoredPlan(deps: LaunchPlanRunDeps, input: LaunchPlanRunInp
         if (newest.isErr()) return err({ type: "store_failed", cause: newest.error });
         const stale = staleViewOf(newest.value?.runId ?? null, newestRunId);
         if (stale) {
-            if (stale.type === "newer") await subscribeLauncher(deps, session, stale.runId);
+            if (stale.type === "newer") await subscribeLauncher(deps, session, planId, stale.runId);
             return refuseStaleView(stale);
         }
     }
@@ -842,7 +847,7 @@ async function launchStoredPlan(deps: LaunchPlanRunDeps, input: LaunchPlanRunInp
         // An equal launch committed the run of this id after the read of the run above.
         if (active.value.runId === runId) return isRunOfLaunch(active.value, identity) ? ok({ runId, started: true }) : err({ type: "run_not_found", runId });
         if (!(await deps.endDeadRun(active.value.runId))) {
-            if (retry === undefined) await subscribeLauncher(deps, session, active.value.runId);
+            if (retry === undefined) await subscribeLauncher(deps, session, planId, active.value.runId);
             return ok({ runId: active.value.runId, started: false });
         }
     }

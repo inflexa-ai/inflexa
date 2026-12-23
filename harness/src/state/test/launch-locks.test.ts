@@ -360,6 +360,60 @@ describe("lockForLaunch and the purge of the analysis", () => {
             }));
     }
 
+    it("makes the first launch of an analysis with no row wait for a purge, then keeps each row of the launch", () =>
+        inTransactions(async () => {
+            const plan = { analysisId: "purged-new", planId: "pln-00000200" };
+            const thread = { threadId: "purged-new-thread", userId: "user-1" };
+            const runId = "first-run";
+            await awaitOk(threads.createThread({ ...thread, analysisId: plan.analysisId }));
+            // `first` holds the row of the thread, thus the purge stops at the delete of the threads: after its read of
+            // the runs, and before its delete of the runs.
+            await first.query("SELECT 1 FROM cortex_analysis_threads WHERE thread_id = $1 FOR KEY SHARE", [thread.threadId]);
+            const purged = awaitOk(purge(plan.analysisId));
+            purged.catch(() => {});
+            await someoneWaitsOn(pool, first);
+            // `second` is the connection of the launch. The plan commits on its own, before the transaction of the launch.
+            await second.query("ROLLBACK");
+            const pid = await pidOf(second);
+            const launch = (async (): Promise<void> => {
+                await awaitOk(upsertPlan(second, { ...plan, plan: {} }));
+                await second.query("BEGIN");
+                await awaitOk(lockForLaunch(second, plan));
+                await awaitOk(insertLaunch(second, { plan, thread, runId }));
+                await second.query("COMMIT");
+            })();
+            const launchWaited = await Promise.race([launch.then(() => false), waitsForALock(pool, pid).then(() => true)]);
+            await first.query("COMMIT");
+            await purged;
+            await launch;
+            expect(await launchRows(plan.planId, runId)).toEqual({ runs: 1, plans: 1, threads: 1, subscriptions: 1 });
+            expect(launchWaited).toBe(true);
+            const { rows } = await pool.query(
+                `SELECT (SELECT count(*) FROM cortex_analysis_threads t
+                          WHERE t.analysis_id = $1 AND t.run_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM cortex_runs r WHERE r.run_id = t.run_id))::int AS threads,
+                        (SELECT count(*) FROM cortex_run_subscriptions s
+                          WHERE s.thread_id = $2 AND NOT EXISTS (SELECT 1 FROM cortex_runs r WHERE r.run_id = s.run_id))::int AS subscriptions`,
+                [plan.analysisId, thread.threadId],
+            );
+            expect(rows[0]).toEqual({ threads: 0, subscriptions: 0 });
+        }));
+
+    it("leaves no row of an analysis that it does not know", async () => {
+        expect(await awaitOk(purge("purged-unknown"))).toEqual({ threads: 0, messages: 0, workflows: 0 });
+        expect((await pool.query("SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1", ["purged-unknown"])).rowCount).toBe(0);
+    });
+
+    it("limits the wait of a purge to 10 s in its transaction", async () => {
+        // The trigger reads the setting in the transaction of the purge, at the delete of the row that the purge made.
+        await pool.query("CREATE TABLE seen_lock_timeouts (value TEXT NOT NULL)");
+        await pool.query(`CREATE FUNCTION see_lock_timeout() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN INSERT INTO seen_lock_timeouts VALUES (current_setting('lock_timeout')); RETURN OLD; END $$`);
+        await pool.query("CREATE TRIGGER see_lock_timeout BEFORE DELETE ON cortex_analysis_state FOR EACH ROW EXECUTE FUNCTION see_lock_timeout()");
+        await awaitOk(purge("purged-limit"));
+        await pool.query("DROP TRIGGER see_lock_timeout ON cortex_analysis_state");
+        expect((await pool.query("SELECT value FROM seen_lock_timeouts")).rows).toEqual([{ value: "10s" }]);
+    });
+
     it("ends with no deadlock beside a report write of the analysis", () =>
         inTransactions(async () => {
             const own = await seedAnalysis("failed");
