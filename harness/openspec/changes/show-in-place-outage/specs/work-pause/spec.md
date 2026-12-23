@@ -67,6 +67,18 @@ A resume of work that shows as `retrying` in place MUST start the next attempt a
 - **WHEN** a person holds the work, and the host answers
 - **THEN** the step makes no attempt and shows as `paused`, and a resume starts the attempt
 
+#### Scenario: A restart during a hold
+
+- **GIVEN** a step that a person held in place
+- **WHEN** the host restarts, and its service answers
+- **THEN** the step still shows as `paused`, and it goes on only after a resume
+
+#### Scenario: Two steps wait in one run
+
+- **GIVEN** a run whose dispatch of two steps waits in place
+- **WHEN** a person resumes the run
+- **THEN** each of the two starts its next attempt
+
 #### Scenario: A stop of a long wait
 
 - **GIVEN** a step that shows as `retrying` in place

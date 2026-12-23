@@ -3,6 +3,8 @@
  * from before the pause.
  */
 
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
@@ -21,14 +23,19 @@ import { endTheSuspendedRuns } from "../migrations/20261028120100_end_the_suspen
 import { recordThePausedWork } from "../migrations/20261028120000_record_the_paused_work.js";
 import { recordTheWaiterOfAPause } from "../migrations/20261102120000_record_the_waiter_of_a_pause.js";
 import {
+    clearInPlaceWait,
     clearPause,
     clearPauses,
     clearPausesOfWork,
     queryPauses,
     queryPausesOfWork,
-    recordPause,
+    readInPlaceWait,
     readRunCredentialState,
+    recordInPlaceWait,
+    recordPause,
     type AnalysisPauseRecord,
+    type InPlaceRow,
+    type InPlaceTopic,
     type PauseRecord,
     type RunCredentialState,
 } from "../paused-work.js";
@@ -520,6 +527,275 @@ describe("the record of a pause of a run", () => {
         await waiting({ analysisId: "a2" });
 
         expect(await recordsOf()).toEqual([]);
+    });
+});
+
+describe("the row of a wait in place", () => {
+    type InPlaceRecord = AnalysisPauseRecord & { readonly topic: InPlaceTopic };
+
+    function inPlace(workflowId: string, overrides: Partial<InPlaceRecord> = {}): InPlaceRecord {
+        const topic = overrides.topic ?? `in-place:${workflowId}`;
+        const row = pause({
+            state: "retrying",
+            cause: { kind: "outage" },
+            retryAt: "2026-10-28T10:01:00.000Z",
+            threadId: "thread-1",
+            ...overrides,
+            workflowId,
+        });
+        return { ...row, topic };
+    }
+
+    async function write(row: InPlaceRecord, seen?: Pick<InPlaceRow, "topic" | "state">): Promise<boolean> {
+        return (await recordInPlaceWait(pool, row, seen))._unsafeUnwrap();
+    }
+
+    async function clear(workflowId: string, ...topics: InPlaceTopic[]): Promise<void> {
+        (await clearInPlaceWait(pool, { workflowId, topics }))._unsafeUnwrap();
+    }
+
+    async function read(workflowId: string): Promise<InPlaceRow | undefined> {
+        return (await readInPlaceWait(pool, workflowId))._unsafeUnwrap();
+    }
+
+    async function rows(): Promise<PauseRecord[]> {
+        return (await queryPausesOfWork(pool, { analysisId: "a1" }, "run-1"))._unsafeUnwrap();
+    }
+
+    /** The count of the `pause` signals of the thread of the rows. */
+    async function signals(): Promise<number | undefined> {
+        const {
+            rows: [counted],
+        } = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM cortex_signals WHERE target = 'thread:thread-1' AND kind = 'pause'");
+        return counted?.n;
+    }
+
+    /** A wait in place that has its row. */
+    async function written(overrides: Partial<InPlaceRecord> = {}): Promise<InPlaceRecord> {
+        const row = inPlace(await workflow(), overrides);
+        await write(row);
+        return row;
+    }
+
+    it.each(["PENDING", "ENQUEUED", "DELAYED", "SUSPENDED"])("writes the row of a %s workflow, and signals its thread", async (status) => {
+        const row = inPlace(await workflow(status));
+
+        expect(await write(row)).toBe(true);
+        expect(await rows()).toEqual([row]);
+        expect(await signals()).toBe(1);
+    });
+
+    it("writes a row with no thread, and signals nothing", async () => {
+        const row = inPlace(await workflow(), { threadId: undefined });
+
+        expect(await write(row)).toBe(true);
+        expect(await rows()).toEqual([row]);
+        expect(await signals()).toBe(0);
+    });
+
+    it.each([
+        ["of a thread", "thread-1"],
+        ["with no thread", undefined],
+    ])("changes the seen row %s", async (_name, threadId) => {
+        const first = await written({ threadId });
+        const held = inPlace(first.workflowId, { threadId, state: "paused", retryAt: undefined });
+
+        expect(await write(held, first)).toBe(true);
+        expect(await rows()).toEqual([held]);
+    });
+
+    it("writes the row again when the seen row is gone", async () => {
+        const first = await written();
+        await clear(first.workflowId, first.topic);
+
+        expect(await write(first, first)).toBe(true);
+        expect(await rows()).toEqual([first]);
+    });
+
+    it.each([
+        ["of a thread", "thread-1"],
+        ["with no thread", undefined],
+    ])("keeps a row %s that exists when it has seen no row, and signals nothing", async (_name, threadId) => {
+        const first = await written({ threadId });
+        const before = await signals();
+
+        expect(await write(inPlace(first.workflowId, { threadId, state: "paused", retryAt: undefined }))).toBe(false);
+        expect(await rows()).toEqual([first]);
+        expect(await signals()).toBe(before);
+    });
+
+    it.each([
+        ["topic", { topic: "in-place:earlier", state: "retrying" }],
+        ["state", { state: "paused" }],
+    ] as const)("keeps a row with a %s that is not that of the seen row, and signals nothing", async (_name, differs) => {
+        const first = await written();
+        const seen = { topic: first.topic, ...differs };
+
+        expect(await write(inPlace(first.workflowId, { topic: "in-place:next" }), seen)).toBe(false);
+        expect(await rows()).toEqual([first]);
+        expect(await signals()).toBe(1);
+    });
+
+    it("keeps the row of a recorded pause, with and with no seen row, and signals nothing", async () => {
+        const recorded = pause({ workflowId: await workflow(), threadId: "thread-1" });
+        await record(recorded);
+        const before = await signals();
+        const next = inPlace(recorded.workflowId);
+
+        expect(await write(next)).toBe(false);
+        expect(await write(next, { topic: next.topic, state: recorded.state })).toBe(false);
+        expect(await rows()).toEqual([recorded]);
+        expect(await signals()).toBe(before);
+    });
+
+    it.each(["CANCELLED", "SUCCESS", "ERROR", "MAX_RECOVERY_ATTEMPTS_EXCEEDED"])("writes no row for a %s workflow", async (status) => {
+        expect(await write(inPlace(await workflow(status)))).toBe(false);
+        expect(await rows()).toEqual([]);
+        expect(await signals()).toBe(0);
+    });
+
+    it("keeps the seen row of a workflow that was canceled", async () => {
+        const first = await written();
+        await pool.query("UPDATE dbos.workflow_status SET status = 'CANCELLED' WHERE workflow_uuid = $1", [first.workflowId]);
+
+        expect(await write(inPlace(first.workflowId, { state: "paused", retryAt: undefined }), first)).toBe(false);
+        expect(await rows()).toEqual([first]);
+        expect(await signals()).toBe(1);
+    });
+
+    it("writes no row for a workflow with no status row", async () => {
+        expect(await write(inPlace("paused_work_in_place-unknown"))).toBe(false);
+        expect(await rows()).toEqual([]);
+    });
+
+    it("writes no row while a cancel of the workflow commits", async () => {
+        const row = inPlace(await workflow());
+        const canceler = await pool.connect();
+        try {
+            await canceler.query("BEGIN");
+            await canceler.query("UPDATE dbos.workflow_status SET status = 'CANCELLED' WHERE workflow_uuid = $1", [row.workflowId]);
+            const {
+                rows: [backend],
+            } = await canceler.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+            const writing = write(row);
+            const ended = writing.then(() => true);
+            const blocked = async (): Promise<boolean> =>
+                (await pool.query("SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [backend?.pid])).rows.length > 0;
+            // Commit only after the write waits for the status row, or ended without a wait.
+            while (!(await Promise.race([ended, blocked()]))) await sleep(10);
+            await canceler.query("COMMIT");
+            expect(await writing).toBe(false);
+        } finally {
+            canceler.release();
+        }
+
+        expect(await rows()).toEqual([]);
+    });
+
+    it("clears its own row and signals the thread, and a second clear signals nothing", async () => {
+        const row = await written();
+
+        await clear(row.workflowId, row.topic);
+        await clear(row.workflowId, row.topic);
+
+        expect(await rows()).toEqual([]);
+        expect(await signals()).toBe(2);
+    });
+
+    it("clears a row with one of the topics that it names", async () => {
+        const row = await written({ topic: "in-place:later" });
+
+        await clear(row.workflowId, "in-place:earlier", "in-place:later");
+
+        expect(await rows()).toEqual([]);
+        expect(await signals()).toBe(2);
+    });
+
+    it("does not clear a row with none of the topics that it names, and signals nothing", async () => {
+        const newer = await written({ topic: "in-place:newer" });
+
+        await clear(newer.workflowId, "in-place:earlier", "in-place:other");
+
+        expect(await rows()).toEqual([newer]);
+        expect(await signals()).toBe(1);
+    });
+
+    it("does not clear the row of a recorded pause, and signals nothing", async () => {
+        const recorded = pause({ workflowId: await workflow(), threadId: "thread-1" });
+        await record(recorded);
+        const before = await signals();
+
+        await clear(recorded.workflowId, `in-place:${recorded.workflowId}`);
+
+        expect(await rows()).toEqual([recorded]);
+        expect(await signals()).toBe(before);
+    });
+
+    it("reads its own row in the state retrying, with no message", async () => {
+        const row = await written();
+        await written();
+
+        expect(await read(row.workflowId)).toEqual({ topic: row.topic, state: "retrying", pausedAt: row.pausedAt });
+    });
+
+    it("reads its own row in the state paused, with no message", async () => {
+        const row = await written({ state: "paused", retryAt: undefined });
+
+        expect(await read(row.workflowId)).toEqual({ topic: row.topic, state: "paused", pausedAt: row.pausedAt });
+    });
+
+    it("reads its row when another column holds a value that the lists refuse", async () => {
+        const row = await written();
+        await pool.query("UPDATE cortex_paused_work SET cause = '{}' WHERE workflow_id = $1", [row.workflowId]);
+
+        expect(await read(row.workflowId)).toEqual({ topic: row.topic, state: "retrying", pausedAt: row.pausedAt });
+    });
+
+    it("reads nothing for the row of a recorded pause with a resume", async () => {
+        const recorded = pause({ workflowId: await workflow() });
+        await record(recorded);
+        await resume(recorded);
+
+        expect(await read(recorded.workflowId)).toBeUndefined();
+    });
+
+    it("reads nothing for a workflow with no row, also with a resume", async () => {
+        await written();
+        const unwritten = inPlace(await workflow());
+        await resume(unwritten);
+
+        expect(await read(unwritten.workflowId)).toBeUndefined();
+    });
+
+    it("reads a resume", async () => {
+        const row = await written();
+        await resume(row);
+
+        expect((await read(row.workflowId))?.message).toBe("resume");
+    });
+
+    it("reads a hold", async () => {
+        const row = await written();
+        await hold(row);
+
+        expect((await read(row.workflowId))?.message).toBe("hold");
+    });
+
+    it("reads a resume over a hold", async () => {
+        const row = await written();
+        await hold(row);
+        await resume(row);
+
+        expect((await read(row.workflowId))?.message).toBe("resume");
+    });
+
+    it("does not read the message of an earlier topic of the workflow", async () => {
+        const row = await written({ topic: "in-place:later" });
+        const earlier: InPlaceRecord = { ...row, topic: "in-place:earlier" };
+        await resume(earlier);
+        await hold(earlier);
+
+        expect(await read(row.workflowId)).toEqual({ topic: "in-place:later", state: "retrying", pausedAt: row.pausedAt });
     });
 });
 
