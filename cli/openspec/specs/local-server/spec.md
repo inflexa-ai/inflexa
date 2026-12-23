@@ -1026,9 +1026,11 @@ When the server has a licensed bundle, `GET /gui/<path>` MUST serve the file at 
 
 ### Requirement: The bundle responses carry the cache rule and the policy of the page
 
-A file of the bundle under `/gui/assets/` has a hash in its name. It MUST get `Cache-Control: public, max-age=31536000, immutable`. Each other file and `index.html` MUST get `Cache-Control: no-cache`. `index.html` MUST get a `Content-Security-Policy` that permits scripts and connections of its own origin only. The policy MUST also permit each inline script of `index.html` by its SHA-256.
+A file of the bundle under `/gui/assets/` has a hash in its name. It MUST get `Cache-Control: public, max-age=31536000, immutable`. Each other file and `index.html` MUST get `Cache-Control: no-cache`. `index.html` MUST get a `Content-Security-Policy` whose `default-src` is `'self'`, thus the page loads content of its own origin only. The policy MUST also permit each inline script of `index.html` by its SHA-256.
 
 The `script-src` of the policy MUST hold `'wasm-unsafe-eval'`, because the page highlights code with a WebAssembly module. This source lets the page compile WebAssembly. It does not let the page run a text as JavaScript. The policy MUST NOT hold `'unsafe-eval'`.
+
+The policy MUST add only the sources that the app uses: `'unsafe-inline'` for styles, `data:` and `blob:` for images, and `data:` for fonts. The policy MUST hold `object-src 'none'`, `base-uri 'none'`, `form-action 'none'`, and `frame-ancestors 'none'`. The images of the files of an analysis come from the file route of the same origin. The photo of the person (`picture` of `GET /api/v1/me`) is on another host, thus the page shows its fallback for the photo.
 
 #### Scenario: A hashed asset
 
@@ -1038,12 +1040,17 @@ The `script-src` of the policy MUST hold `'wasm-unsafe-eval'`, because the page 
 #### Scenario: The page
 
 - **WHEN** a browser requests `/gui/`
-- **THEN** the response has `Cache-Control: no-cache` and a `Content-Security-Policy` with `script-src 'self' 'wasm-unsafe-eval'` and `connect-src 'self'`
+- **THEN** the response has `Cache-Control: no-cache` and a `Content-Security-Policy` with `default-src 'self'` and `script-src 'self' 'wasm-unsafe-eval'`
 
 #### Scenario: The page holds no credential
 
 - **WHEN** a browser requests `/gui/` with the session cookie of the server
 - **THEN** the request carries no cookie, because the cookie has `Path=/api`, and the page holds no token
+
+#### Scenario: Content of another host
+
+- **WHEN** the page asks for an image, a style, a font, a frame, or a connection of another host
+- **THEN** the browser refuses it, because the policy names no other host
 
 ### Requirement: A browser signs in with a one-time link
 
@@ -1057,6 +1064,7 @@ The server MUST let a browser sign in with a one-time link and a session cookie.
 - The server MUST keep the nonces and the sessions in memory only. It MUST keep the SHA-256 digest of each nonce and of each session secret, and never the nonce or the secret. It MUST find a presented nonce or secret by its digest.
 - The server MUST keep at most 32 nonces that are not used, and at most 32 sessions. Before it counts the nonces, it MUST remove each expired nonce. When a new nonce or session goes past the limit, the one of that kind that the server made first MUST go.
 - A session cookie MUST be accepted only when the `Sec-Fetch-Site` header is `same-origin` or `none`. `SameSite=Strict` does not separate the ports of one host, thus this rule refuses a page of a different local port. The Host check accepts each loopback port, thus a request with no `Sec-Fetch-Site` header cannot prove its page either. For a request with no header or a different value, the server MUST ignore the cookie. The bearer token does not depend on this header. Thus such a request with no bearer token gets 401 `unauthorized` with the message for a missing token.
+- A session cookie MUST be accepted only when the `Sec-Fetch-Dest` header is `empty`, or when the method is GET and the header is `document`, `iframe`, `image`, `audio`, or `video`. For a request with no header or a different value, the server MUST ignore the cookie. The API gives data to the page, never code or a style of the page.
 - A request whose session cookie names an unknown session MUST get 401 `unauthorized`, with a message that tells the person to run `inflexa gui` again. After a restart, the server knows no old session. Thus each old cookie gets this answer.
 
 #### Scenario: The bearer token gets a nonce
@@ -1121,6 +1129,17 @@ The server MUST let a browser sign in with a one-time link and a session cookie.
 - **GIVEN** a browser that signed in
 - **WHEN** the browser sends a request with the session cookie and `Sec-Fetch-Site: same-site`
 - **THEN** the server answers 401 `unauthorized` with the message for a missing token
+
+#### Scenario: The page asks for an API route as code
+
+- **WHEN** the browser sends a request with a valid session cookie, `Sec-Fetch-Site: same-origin`, and `Sec-Fetch-Dest: script` to an API route
+- **THEN** the response is 401 `unauthorized`
+- **AND** the same request with `Sec-Fetch-Dest: empty` or `image` gets the answer of the route
+
+#### Scenario: A form sends a request to an API route
+
+- **WHEN** the browser sends a POST with a valid session cookie, `Sec-Fetch-Site: same-origin`, and `Sec-Fetch-Dest: document`
+- **THEN** the response is 401 `unauthorized`
 
 ### Requirement: inflexa gui opens the sign-in link
 
