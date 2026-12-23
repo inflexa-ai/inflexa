@@ -7,7 +7,7 @@ name: Test
 # `images` job runs the standard-library suites of the SBOM writers.
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
     branches: [main]
 
