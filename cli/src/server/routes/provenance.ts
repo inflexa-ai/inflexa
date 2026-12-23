@@ -4,8 +4,8 @@ import { Hono, type Context } from "hono";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
-import type { ExportProvenanceResult, LineageFormat, ProvRunList } from "../../api/provenance.ts";
-import { getAnalysis } from "../../db/primary_query.ts";
+import type { ExportProvenanceResult, LineageFormat, ProvenanceDocument, ProvRunList } from "../../api/provenance.ts";
+import { getAnalysis, getAnalysisIntegrity } from "../../db/primary_query.ts";
 import { getLogger } from "../../lib/log.ts";
 import { isMember } from "../../lib/types.ts";
 import { DEFAULT_EXPORT_PROVENANCE_OPTS, exportAnalysisProvenance } from "../../modules/prov/export.ts";
@@ -82,6 +82,19 @@ export function provenanceRoutes(): Hono<ServerEnv> {
                     }
                 }
             },
+        );
+    });
+
+    routes.get("/document", async (c) => {
+        const analysis = analysisOf(c);
+        if (analysis.isErr()) return analysis.error;
+        await flushRecorder();
+        return getAnalysisIntegrity(analysis.value.id).match(
+            (row) =>
+                row === null || row.provenance === null
+                    ? apiError(c, "not_found", "The analysis has no provenance yet.")
+                    : c.json({ provJson: row.provenance, chainHash: row.chainHash ?? "", signature: row.signature ?? "" } satisfies ProvenanceDocument),
+            (e) => internalError(c, e, "read the provenance document"),
         );
     });
 
