@@ -11,6 +11,7 @@ import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
+import { redactSecrets, redactSplitSecrets } from "../input-sanitization.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Connectable } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
@@ -72,6 +73,15 @@ function entryEmbedText(entry: { readonly type: string; readonly title?: string;
     return entry.title !== undefined && entry.title.trim().length > 0
         ? `${entry.type} | ${entry.title.trim()} | ${entry.text}`
         : `${entry.type} | ${entry.text}`;
+}
+
+/** The text without its secrets. Each person who can read the analysis reads its entries. */
+function withoutSecrets(text: string): string {
+    return redactSecrets(redactSplitSecrets(text));
+}
+
+function entryWithoutSecrets(row: NewAnalysisEntryRow): NewAnalysisEntryRow {
+    return { ...row, title: row.title === undefined ? undefined : withoutSecrets(row.title), text: withoutSecrets(row.text) };
 }
 
 /**
@@ -185,17 +195,19 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
         }
         const origin = item.origin ?? "chat";
         const confidence = item.confidence ?? (item.type === "goal" || item.type === "decision" || item.type === "constraint" ? "high" : "medium");
-        return ok({
-            id: mintId(),
-            type: item.type,
-            title: item.title?.trim() || undefined,
-            text,
-            confidence,
-            verdict: item.verdict,
-            origin,
-            author,
-            links,
-        });
+        return ok(
+            entryWithoutSecrets({
+                id: mintId(),
+                type: item.type,
+                title: item.title?.trim() || undefined,
+                text,
+                confidence,
+                verdict: item.verdict,
+                origin,
+                author,
+                links,
+            }),
+        );
     }
 
     async function writeAnalysisEntryRows(args: {
@@ -286,7 +298,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                 }
                 items.push({
                     id: mintId(),
-                    text,
+                    text: withoutSecrets(text),
                     source: item.source ?? "observed",
                     author,
                     supersedes: item.supersedes,
@@ -352,7 +364,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
         const existing = await loadAnalysisEntries(deps.pool, scope.analysisId);
         if (existing.isErr()) return err(existing.error);
         const activeEntries = deriveEntries(existing.value);
-        const folded = await foldRunSynthesis(
+        const drafted = await foldRunSynthesis(
             { observer: deps.observer, usageRecorder: deps.usageRecorder, logger: deps.logger, newId: mintId },
             {
                 runId: draft.runId,
@@ -362,6 +374,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                 session,
             },
         );
+        const folded = drafted.map(entryWithoutSecrets);
         if (folded.length === 0) return ok({ accepted: true, entryIds: [] });
 
         const appended = await appendAnalysisEntries(deps.pool, {

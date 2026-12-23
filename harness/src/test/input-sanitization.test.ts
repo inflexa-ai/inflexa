@@ -1,7 +1,15 @@
 import { describe, expect, it } from "bun:test";
 
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { normalizeUnicode, redactSecretAssignments, redactSecretFields, redactSecretForms, redactSecrets, stripNulCharacters } from "../input-sanitization.js";
+import {
+    normalizeUnicode,
+    redactSecretAssignments,
+    redactSecretFields,
+    redactSecretForms,
+    redactSecrets,
+    redactSplitSecrets,
+    stripNulCharacters,
+} from "../input-sanitization.js";
 
 describe("redactSecrets", () => {
     const cases: ReadonlyArray<{ label: string; secret: string }> = [
@@ -21,6 +29,8 @@ describe("redactSecrets", () => {
             label: "DB connection string",
             secret: "postgres://user:s3cr3t@db.internal:5432/cortex",
         },
+        { label: "connection string with a driver", secret: "mongodb+srv://user:s3cr3t@db.internal/cortex" },
+        { label: "connection string over TLS", secret: "rediss://user:s3cr3t@db.internal:6380" },
     ];
 
     for (const { label, secret } of cases) {
@@ -41,6 +51,222 @@ describe("redactSecrets", () => {
         const protein = "ACDEFGHIKLMNPQRSTVWY".repeat(2);
         expect(protein).toHaveLength(40);
         expect(redactSecrets(`protein: ${protein}`)).toBe(`protein: ${protein}`);
+    });
+});
+
+describe("redactSecrets and the word bearer", () => {
+    it("keeps a bearer of a mutation, and removes a token", () => {
+        for (const kept of ["She is a bearer of the BRCA1 mutation.", "Bearer of three risk alleles", "the bearer protein p53"]) {
+            expect(redactSecrets(kept)).toBe(kept);
+        }
+        expect(redactSecrets("Authorization: Bearer a1b2c3d4")).toBe("Authorization: [REDACTED: Bearer Token]");
+        expect(redactSecrets("bearer abcdefghijklmnopqrstuvwxyz")).toBe("[REDACTED: Bearer Token]");
+    });
+});
+
+/** Keys with the lengths and the alphabets of the real formats. Each one is random, and none of them ever worked. */
+const REAL_FORMS: ReadonlyArray<{ readonly name: string; readonly key: string }> = [
+    { name: "AWS Access Key", key: ["AKIA", "Q3EGR7ZT5LWN2XKD"].join("") },
+    {
+        name: "Anthropic API Key",
+        key: ["sk-ant-", "api03-", "Vt9KqZ2xLw7RbNfY4mHc8JpGd3TsXe6UaQ1oWi5Bv0CzMnEkPrDyFlSgAuIhOjT7R2wK9xQ4bZ6nL1cV8mJ3pY5tHdXsAA"].join(""),
+    },
+    { name: "OpenAI API Key", key: ["sk-", "p7QxZ3mKd9VtR2wLb6YhN4cJf8GsT1aXe5UoWi0BvCzMnEkP"].join("") },
+    { name: "OpenAI API Key", key: ["sk-", "proj-", "h4Rk9_WzT2xQm7Lb-Vn3YcJ8pGd5SfXe1UaKoWi6BvCz0MnEtPrDyHlSgAuIqOj4"].join("") },
+    { name: "GitHub Token", key: ["ghp_", "x7Kq2ZmR9tLw4VbN8cYh3JpGd6TsXe1UaWo5"].join("") },
+    {
+        name: "JWT Token",
+        key: ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", "eyJzdWIiOiJ1LTE3IiwiaWF0IjoxNzY2NDgwMDAwfQ", "k3Rz9XwQ7mVb2TnLp5YhJ8cGd1SfKe4UaWo6BvCzM0E"].join("."),
+    },
+    { name: "Bearer Token", key: `Bearer ${["q8Zt3Kx6", "Rw1Lm9Vb4Nc7Yh2Jp5Gd"].join("")}` },
+];
+
+const GAPS: ReadonlyArray<{ readonly name: string; readonly gap: string }> = [
+    { name: "a space", gap: " " },
+    { name: "a line end", gap: "\n" },
+    { name: "a no-break space", gap: "\u00a0" },
+    { name: "a zero-width space", gap: "\u200b" },
+    { name: "a soft hyphen", gap: "\u00ad" },
+    { name: "a blank Braille pattern", gap: "\u2800" },
+    { name: "a blank note head", gap: "\u{1D159}" },
+];
+
+const REAL_JWT = [
+    "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6Ik5rRTJ",
+    "eyJpc3MiOiJodHRwczovL3RlbmFudC5leGFtcGxlLmNvbS8iLCJzdWIiOiJhdXRoMHw2NWExZjIiLCJhdWQiOlsiaHR0cHM6Ly9hcGkuZXhhbXBsZS5jb20iXSwiaWF0IjoxNzY2NDgwMDAwLCJleHAiOjE3NjY1NjY0MDAsInNjb3BlIjoib3BlbmlkIHByb2ZpbGUgZW1haWwifQ",
+    "k3Rz9XwQ7mVb2TnLp5YhJ8cGd1SfKe4UaWo6BvCzM0Ek3Rz9XwQ7mVb2TnLp5YhJ8cGd1SfKe4UaWo6BvCzM0E",
+].join(".");
+
+function redactBoth(text: string): string {
+    return redactSecrets(redactSplitSecrets(text));
+}
+
+function groupsOf(key: string, size: number, gap: string): string {
+    const groups: string[] = [];
+    for (let at = 0; at < key.length; at += size) groups.push(key.slice(at, at + size));
+    return groups.join(gap);
+}
+
+describe("redactSplitSecrets", () => {
+    for (const { name: gapName, gap } of GAPS) {
+        it(`removes a key of each format that ${gapName} splits at any place, up to its last 16 characters`, () => {
+            for (const { name, key } of REAL_FORMS) {
+                const first = name === "Bearer Token" ? "Bearer ".length + 8 : 1;
+                const last = name === "AWS Access Key" ? key.length - 1 : key.length - 16;
+                for (let at = first; at <= last; at++) {
+                    const out = redactBoth(`Use ${key.slice(0, at)}${gap}${key.slice(at)} for the upload.`);
+                    expect({ name, at, out }).toEqual({ name, at, out: `Use [REDACTED: ${name}] for the upload.` });
+                }
+            }
+        });
+    }
+
+    for (const sentence of [
+        "these words stand right after BRCA1",
+        "then BRCA1 and KRAS4 were found",
+        "hello world",
+        "DESeq2 ran on GRCh38",
+        "SARS-CoV-2 reads",
+        "GSE12345 is the study",
+        "which cells carry TP53, CDK4, and log2FC > 1?",
+    ]) {
+        it(`keeps the sentence after a key: ${sentence}`, () => {
+            for (const { name, key } of REAL_FORMS) {
+                expect(redactBoth(`${key} ${sentence}`)).toBe(`[REDACTED: ${name}] ${sentence}`);
+                if (name !== "Bearer Token") expect(redactBoth(`${key.slice(0, 12)} ${key.slice(12)} ${sentence}`)).toBe(`[REDACTED: ${name}] ${sentence}`);
+                const firstWord = sentence.split(" ", 1)[0] ?? "";
+                // A name of the size of the groups has the form of one more group.
+                for (const size of [4, 5, 6, 10].filter((each) => each !== firstWord.length))
+                    expect(redactBoth(`${groupsOf(key, size, " ")} ${sentence}`)).toEndWith(` ${sentence}`);
+            }
+        });
+    }
+
+    it("does not complete a short text with an ordinary word", () => {
+        expect(redactBoth("sk-Ab12c De34f Gh56i hello")).toBe("sk-Ab12c De34f Gh56i hello");
+        expect(redactBoth("sk-Ab12c De34f Gh56i K1l2M these words stand right after BRCA1")).toBe(
+            "[REDACTED: OpenAI API Key] these words stand right after BRCA1",
+        );
+    });
+
+    for (const size of [5, 10]) {
+        it(`removes a key that is written in groups of ${size}, to its last whole group`, () => {
+            for (const { name, key } of REAL_FORMS) {
+                const out = redactBoth(`key: ${groupsOf(key, size, " ")}`);
+                expect(out).toStartWith(`key: [REDACTED: ${name}]`);
+                // A last group of capitals or small letters only can be a word.
+                expect(out.length - `key: [REDACTED: ${name}]`.length).toBeLessThan(size);
+            }
+        });
+    }
+
+    it("removes a JWT of a real length, with the split in each of its parts", () => {
+        for (const at of [10, 120, 250, REAL_JWT.length - 20]) {
+            expect(redactBoth(`Use ${REAL_JWT.slice(0, at)} ${REAL_JWT.slice(at)}.`)).toBe("Use [REDACTED: JWT Token].");
+        }
+    });
+
+    it("removes a key that is longer than the part whose shape it reads", () => {
+        const body = "h4Rk9WzT2xQm7LbVn3YcJ8pGd5SfXe1UaKoWi6BvCz0MnEtPrDyHlSgAuIqOj4".repeat(4);
+        expect(redactBoth(`sk-ant-${body.slice(0, 3)} ${body.slice(3)} now`)).toBe("[REDACTED: Anthropic API Key] now");
+    });
+
+    it("removes a split bearer token in each case of the word, and keeps names after it", () => {
+        for (const token of [
+            "Bearer a1b2c3d4 e5f6a7b8",
+            "BEARER a1b2c3d4e5 f6g7h8i9j0",
+            "bearer 0123456789abcdef 0123456789abcdef",
+            "bearer q8Zt3Kx6 Rw1Lm9Vb4Nc7Yh2Jp5Gd",
+            "Bearer 12345678 abcdef01 23456789 abcdef01",
+            "Bearer\u200bq8Zt3Kx6Rw1Lm9Vb4Nc7Yh2Jp5Gd",
+        ]) {
+            expect(redactBoth(`${token} now`)).toBe("[REDACTED: Bearer Token] now");
+        }
+        // One character under the least length of a split token: a list of names has the same form.
+        expect(redactSplitSecrets("bearer a1b2c3d4 e5f6a7b")).toBe("bearer a1b2c3d4 e5f6a7b");
+        expect(redactBoth("a bearer of ghp_x7Kq2ZmR9tLw4VbN8cYh3 JpGd6TsXe1UaWo5")).toBe("a bearer of [REDACTED: GitHub Token]");
+        expect(redactBoth("a bearer of AKIAQ3EG R7ZT5LWN2XKD")).toBe("a bearer of [REDACTED: AWS Access Key]");
+    });
+
+    it("removes a split AWS key of the exact length only, with a digit", () => {
+        expect(redactSplitSecrets("AKIAQ3EGR7 ZT5LWN2XKD")).toBe("[REDACTED: AWS Access Key]");
+        for (const kept of ["AKIAQ3EGR7 ZT5LWN2XK", "AKIAQ3EGR7 ZT5LWN2XKDQ", "AKIAQHEGRW ZTYLWNEXKD"]) expect(redactSplitSecrets(kept)).toBe(kept);
+    });
+
+    it("finds a key behind an invisible character that joins it to a word", () => {
+        const { key } = REAL_FORMS[4] ?? { key: "" };
+        expect(redactSplitSecrets(`token\u200b${key.slice(0, 20)}\u200b${key.slice(20)}`)).toBe("token\u200b[REDACTED: GitHub Token]");
+    });
+
+    for (const { name: gapName, gap } of GAPS) {
+        it(`removes a connection string whose password ${gapName} splits`, () => {
+            const passwords = [
+                `s3${gap}cr3t`,
+                `${gap}pass`,
+                `a${gap}b${gap}c${gap}d`,
+                `1234${gap}pass`,
+                `12345!${gap}pass`,
+                `12-ab${gap}cd`,
+                `"my${gap}p@ss"`,
+                `${gap}'my${gap}pass'`,
+            ];
+            for (const scheme of ["postgres", "rediss", "mongodb+srv", "postgresql+psycopg_2"]) {
+                for (const password of passwords) {
+                    const out = redactBoth(`Load from ${scheme}://admin:${password}@db.internal:5432/x now`);
+                    expect({ scheme, password, out }).toEqual({ scheme, password, out: "Load from [REDACTED: Connection String] now" });
+                }
+            }
+        });
+    }
+
+    it("removes a connection string with a gap at a side of its slashes, a hidden character in its scheme, or a port before it", () => {
+        for (const secret of ["redis ://u:pass@h", "redis:// u:pass@h", "post\u200bgres://admin:secret@db/x"]) {
+            expect(redactBoth(`Load from ${secret} now`)).toBe("Load from [REDACTED: Connection String] now");
+        }
+        expect(redactSplitSecrets("redis://localhost:6379 and postgres://admin:hunt er2@db/x")).toBe(
+            "redis://localhost:6379 and [REDACTED: Connection String]",
+        );
+    });
+
+    it("keeps normal text", () => {
+        for (const kept of [
+            "sk-learn pipeline with many steps and 3 folds",
+            "sk-mel-28 a375 WM266-4 Hs294T SK-BR-3 cells",
+            "sk-mel-28 GRCh38 DESeq2 log2FC TP53 scRNA CD8",
+            "risks k-means with 20 clusters on GSE12345 and hg38",
+            "AKIALLGHTV DDEERRKKLM NNPPQQRRSS",
+            "AKIA LLGH TVDD 61 EERR KKLM",
+            "ghp_ tokens are used to authenticate a user in GitHub Actions v2",
+            "a bearer of the BRCA1 and TP53 variants in GRCh38",
+            "bearer log2FC DESeq2 scRNA GRCh38 mRNA",
+            "redis://localhost:6379 and ask bob@lab.org",
+            "redis://localhost:6379 bob@lab.org",
+            "redis://cache.lab.org:6379 bob@lab.org",
+            "redis://host:6379, ask bob@lab.org",
+            "redis://cache:6379/0 bob@lab.org",
+            "redis://cache:6379 or ask bob@lab.org",
+            "postgres://db/results holds it, note: ask bob@lab.org",
+            "ACGTACGTAC GTACGTACGT ACGTACGTAC GTACGTACGT",
+            "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u{1F468}\u200d\u{1F52C}",
+        ]) {
+            expect(redactSplitSecrets(kept)).toBe(kept);
+        }
+    });
+
+    it("reads a long text in a time that does not grow with the square of its length", () => {
+        const start = performance.now();
+        for (const unit of [
+            "sk- sk-ant- eyJ. ghp_ AKIA Bearer redis://u: ",
+            "sk-",
+            "eyJ ",
+            "eyJ-",
+            "eyJ aaaaaaaaaa.",
+            "redis://u:",
+            "sk-Ab Ab-Cd Ab-Cd Ab-Cd Ab-Cd Ab-Cd ",
+        ]) {
+            redactSplitSecrets(unit.repeat(200_000 / unit.length));
+        }
+        expect(performance.now() - start).toBeLessThan(5_000);
     });
 });
 
