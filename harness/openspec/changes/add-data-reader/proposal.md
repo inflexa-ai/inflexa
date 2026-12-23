@@ -31,5 +31,5 @@ None.
 ## Impact
 
 - New code in `images/data-reader/`, one new workflow, and one entry each for Python and for the base image in `.github/dependabot.yml`.
-- New dependencies, only in the new image: `h5py`, `numpy`, `aiohttp`, `PyJWT` with `cryptography`, and `pyseccomp`.
+- New dependencies, only in the new image: `h5py`, `numpy`, `aiohttp`, `PyJWT` with `cryptography`, `pyseccomp`, and `yarl`, which `aiohttp` has already and which keeps a signed address as it is.
 - No change to the harness, the CLI, the sandbox images, or a release.

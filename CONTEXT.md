@@ -48,8 +48,9 @@ results in a report session.
   `sandbox-server` is the counterpart of the sandbox client in the harness.
   `sandbox-provisioner/` is the network-enabled builder. It writes the host
   package store, and it never sees the data of a user. `package-store/manifest.yaml`
-  declares the package set that the published catalog holds. Refer to
-  `images/README.md`.
+  declares the package set that the published catalog holds. `data-reader/` is a
+  service beside the data. It gives a viewer a part of a large scientific file.
+  Refer to `images/README.md`.
 
 ## Why this split
 

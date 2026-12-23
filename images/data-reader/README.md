@@ -1,0 +1,80 @@
+# Data reader
+
+The data reader is a small service that runs beside the data. It reads a part of a
+large scientific file, and it sends only what a viewer draws. A browser that reads
+such a file directly sends many small requests over a slow link.
+
+It reads files of cells: H5AD, H5MU, Loom, and 10x HDF5. It finds the format from the
+content of the file. [`CONTRACT.md`](./CONTRACT.md) gives the requests, the answers,
+the errors, and the grant.
+
+## Start it on a laptop
+
+You need Docker. This command starts the reader at `127.0.0.1:8080`, and a host for
+tests at `127.0.0.1:8081`. The host signs a grant for each file of the folder.
+
+```sh
+images/data-reader/dev.sh serve <folder>
+
+grant="$(curl -s '127.0.0.1:8081/grant?path=study.h5ad' | jq -r .grant)"
+curl -s 127.0.0.1:8080/read -H 'Content-Type: application/json' \
+  -d "{\"grant\": \"$grant\", \"limit\": 500000, \"read\": {\"kind\": \"facts\"}}"
+```
+
+To call the reader from a page, set the origin of the page, for example
+`ORIGINS=http://localhost:3000`. The options `--delay <ms>` and `--mbit <n>` after the
+folder make the storage as slow as a real one.
+
+`dev.sh` has the other commands too: `lint`, `format`, `test`, and `image`.
+
+## Settings
+
+| Variable | Meaning |
+| --- | --- |
+| `GRANT_KEYS_URL` | The address of the key set of the host. The service does not start without it. `http` works only in a private network of IPv4 or on the machine of the reader. An address on this machine (`localhost` or a loopback address) also permits a storage there. |
+| `ORIGINS` | The origins that can call the reader from a browser, with a comma between them. Empty: none. |
+| `PORT` | The port of the service. 8080 if it is not set. |
+
+The bounds are constants in [`limits.py`](./data_reader/limits.py). They are not
+settings.
+
+## How a read works
+
+1. The service checks the grant with the public keys of the host.
+2. It starts a decoder: a new process for this read, which a warm process forks.
+3. The decoder closes its files and locks itself. Only then does it see a byte of the file.
+4. The decoder asks for ranges. The service fetches them from the signed address of the
+   grant, and it makes sure that each one is of the same version.
+5. The decoder sends the answer and ends.
+
+The decoder has no file, no network, no environment, and no new process. A hostile
+file that controls it can thus only give a wrong answer for itself. If the platform
+refuses the lock, the service does not start.
+
+`warm.py` does each kind of read one time before the first fork, because a library
+loads parts of itself at their first use. If you add a kind of read or a layout, add it
+there too. Without this, the read fails only in the locked process.
+
+## The log
+
+The service writes one JSON line for each read. The line holds sizes, times, and the
+result. It holds no address, no grant, and no name from the file. Two fields need an
+explanation:
+
+- `needed_bytes` is the count of bytes that a refused read asked for.
+- `storage_ms` is the time in which the decoder waited for the storage. `decoder_ms` is
+  the other time of the decoder.
+
+## Before a deployment
+
+Nothing publishes or deploys this image. Do a check of these points first:
+
+- The platform permits the lock. The service stops at its start if it does not.
+- `/tmp` is writable. The rest of the file system can be read-only.
+- The memory fits the count of reads at the same time, which is at most 8. One decoder can
+  take 1 GiB, and the service holds up to 128 MiB for each read.
+- A storage outside of a private network of IPv4 has `https`. The reader refuses `http` there.
+- The storage is near. The limit of one read is 20 seconds.
+- A browser opens few connections to one address with HTTP/1.1, and a feature can have
+  16 parts. Measure the parts through the real address.
+- A proxy before the reader permits a request of 1 MB and an answer of 5 MB.

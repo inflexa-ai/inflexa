@@ -1,0 +1,43 @@
+[project]
+name = "data-reader"
+version = "0.0.0"
+description = "Bounded reads of large scientific files, beside the data"
+requires-python = "==3.13.*"
+dependencies = [
+    "aiohttp",
+    "cryptography",
+    "h5py",
+    "numpy",
+    "pyjwt",
+    "pyseccomp",
+    "yarl",
+]
+
+[dependency-groups]
+dev = ["anndata", "mudata", "mypy", "pytest", "ruff"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 140
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]
+
+[tool.mypy]
+strict = true
+files = ["data_reader", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["h5py.*", "pyseccomp", "anndata.*", "mudata.*", "scipy.*", "pandas.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["error::pytest.PytestUnraisableExceptionWarning"]

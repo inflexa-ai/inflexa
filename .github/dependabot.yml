@@ -46,11 +46,27 @@ updates:
           - "minor"
           - "patch"
 
-  # Base images referenced by the sandbox Dockerfiles.
+  # Python packages of the data reader image.
+  - package-ecosystem: "uv"
+    directory: "/images/data-reader"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build"
+      include: "scope"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Base images referenced by the Dockerfiles of the images.
   - package-ecosystem: "docker"
     directories:
       - "/images/sandbox-base"
       - "/images/sandbox-provisioner"
+      - "/images/data-reader"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5

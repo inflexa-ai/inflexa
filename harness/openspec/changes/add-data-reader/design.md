@@ -109,7 +109,7 @@ Each step is one pull request with its own specs, its real files, and a comparis
 
 ### 2. One route and one small binary answer
 
-`POST /read`, with the exact types in `contract.md`. A client first asks for the facts. They name the viewer that fits (`cells` now, later `tiles`, `spectra`, `contacts`, `table`, and `summary`) and what the file has for it. Thus the app knows only the types that the browser reads alone, and sends each other file to the reader. The host knows no format. A new format in an existing viewer changes only the reader. For cells, the other reads are `map`, `column`, `feature`, and `features`. The grant is in the body, thus it is in no access log, and the browser asks one time for the permission of one address (CORS preflight).
+`POST /read`, with the exact types in `images/data-reader/CONTRACT.md`. A client first asks for the facts. They name the viewer that fits (`cells` now, later `tiles`, `spectra`, `contacts`, `table`, and `summary`) and what the file has for it. Thus the app knows only the types that the browser reads alone, and sends each other file to the reader. The host knows no format. A new format in an existing viewer changes only the reader. For cells, the other reads are `map`, `column`, `feature`, and `features`. The grant is in the body, thus it is in no access log, and the browser asks one time for the permission of one address (CORS preflight).
 
 The answer is a length of 4 bytes, a JSON header, and the arrays, each aligned to 8 bytes. The browser makes typed arrays from it with no copy and no library. An index of a group takes 1, 2, or 4 bytes, a coordinate 4, and a number the size that it has in the file. The error answers are JSON.
 
@@ -120,14 +120,14 @@ The answer is a length of 4 bytes, a JSON header, and the arrays, each aligned t
 
 ### 3. A gene is read in parts at the same time
 
-Most H5AD files store the numbers by cell. One gene then needs the whole matrix. The facts give a count of parts, about 256 MiB of the file for each part and at most 16. The client asks for all parts at once. Each part runs in its own Lambda with its own bandwidth, and the client joins them. A file stored by gene needs one small part.
+Most H5AD files store the numbers by cell. One gene then needs the whole matrix. The facts give a count of parts, at most 16. A part has about 128 MiB of the file, and up to 256 MiB in a file that needs all 16. The client asks for all parts at once. Each part runs in its own Lambda with its own bandwidth, and the client joins them. A file stored by gene needs one small part.
 
 The bound is about 4 GiB of stored matrix. Above it, the maps, the columns, and the regions still work, and a gene is refused with a reason. The log line counts these refusals. They are the measure for the next step, for example a copy by gene that an agent writes with its H5AD.
 
 - Alternative: one read of the whole matrix. 24 s for this file.
 - Alternative: a stored index by gene now. This is the preprocessing that waits for the metrics.
 
-The build must also make the lookup in the index faster, because it is most of the time of the last part.
+HDF5 reads the index of the chunks one node at a time, from everywhere in the file. This was most of the time of the last part. Thus the file object of the decoder watches for a node of the index, and gets all its children at the same time.
 
 ### 4. A process with no rights decodes, and another one fetches
 
@@ -142,7 +142,7 @@ The service checks the grant, fetches ranges, and sends the answer. It never loo
 
 Two more things make this work for each library, and both are tried:
 
-- **Threads are permitted, and new processes are not.** Some libraries decode with threads. Libraries also load parts of themselves late, thus the warm process reads one small file of each format before the first fork.
+- **Threads are permitted, and new processes are not.** Some libraries decode with threads. Libraries also load parts of themselves late, thus the warm process does each kind of read of each layout one time before the first fork.
 - **A path shim for formats of many files.** The readers of MRXS, of the mass spectrometry folders, and of BCF take only a path. A small C library in the decoder answers `open`, `read`, `stat`, and the list of a folder for paths below `/input` from the same pipe. The files exist nowhere on a disk, and only the bytes that the library reads are fetched. A copy of the whole slide for each tile would be the alternative, and it takes a minute for 4 GB.
 
 The parent also hides its own memory and environment from processes of the same user. In a cloud, the role of the function can only write its log.
@@ -151,7 +151,7 @@ Limits, as constants in one place and not as settings:
 
 | Limit | Value |
 | --- | --- |
-| source bytes of one read | 512 MiB. A part of a gene aims at 256 MiB, because the cells of a file do not have equal sizes |
+| source bytes of one read | 512 MiB. A part of a gene has at most about 256 MiB, because the cells of a file do not have equal sizes |
 | body of a request | 1 MB, which holds the grant of 200 files |
 | answer | 5 MB |
 | time of one read | 20 s, then the process is killed |
@@ -174,7 +174,7 @@ Limits, as constants in one place and not as settings:
 | Reader to host | none | one call for each read | only the public keys |
 | End of an access | the life of the URL | at once | up to 5 minutes |
 
-**C.** The host checks the right of the person one time, and signs a token for the audience `data-reader`. The token has, for each file of the artifact: its path, the signed download of the exact version, its headers, and its size. It ends in 5 minutes. A dataset of many files is one grant with at most 200 files. The exact form is in `contract.md`.
+**C.** The host checks the right of the person one time, and signs a token for the audience `data-reader`. The token has, for each file of the artifact: its path, the signed download of the exact version, its headers, and its size. It ends in 5 minutes. A dataset of many files is one grant with at most 200 files. The exact form is in `images/data-reader/CONTRACT.md`.
 
 The app asks for a new grant before the old one ends, and names the version. The host checks the right again. If the file changed, the app starts again with the new version, and never mixes two.
 
@@ -220,7 +220,7 @@ A person who runs Inflexa on their computer must be able to download the image a
 - [The times are from a simulated storage] → The first deployment measures the cold start, the storage, and the parts.
 - [A browser opens few connections to one address at the same time with HTTP/1.1] → Measure the 16 parts through a real function URL. If they queue, fewer parts or a proxy with HTTP/2 is the fix.
 - [An access can live 5 minutes after its end] → The time is short, and one grant is for one version of a few files.
-- [A person with the right can start many reads] → A limit of parallel Lambdas, and a limit for each grant in the service.
+- [A person with the right can start many reads] → A limit of parallel Lambdas, and a fixed count of places in the service. A read that finds no place gets `busy`.
 - [A drive in another region or cloud is slower, and its owner pays for the transfer] → The log line shows it. The bytes of one read have a bound.
 - [A file above about 4 GiB of matrix shows no gene] → The viewer says so, and the metrics count it.
 
