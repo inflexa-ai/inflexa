@@ -18,7 +18,6 @@ import { computeSha256 } from "../../lib/fs-helpers.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { Querier } from "../../state/db.js";
 import { searchFiles } from "../../state/file-search.js";
-import { upsertStepItems } from "../../state/items.js";
 import { createScriptScratch } from "../../tools/script/scratch.js";
 import { createSessionWorkspaceMutator } from "../../tools/workspace/mutator.js";
 import { conversationSessionDir } from "../paths.js";
@@ -172,27 +171,6 @@ describe("each session file is one item", () => {
         const write = mutator.writeFile({ path: "notes/a.md", content: "a", toolName: "write_file", invocationId: "i", session });
         await expect(write).rejects.toThrow("needs the thread");
         expect(existsSync(join(root, "notes/a.md"))).toBe(false);
-    });
-
-    it("leaves the item of a run at the same path as it is", async () => {
-        const origin = {
-            by: "step",
-            runId: "r1",
-            stepId: "s1",
-            stepTitle: "S",
-            role: "output",
-            hash: "sha256:step",
-            artifactType: "output",
-            template: null,
-        } as const;
-        const item = { path: "runs/r1/s1/output/a.csv", sizeBytes: 4, format: "csv", columns: null, origin };
-        (await upsertStepItems(pool, { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" }, [item]))._unsafeUnwrap();
-        const before = await items();
-
-        await writeFile(withSessionItems({ pool, logger: createCapturingLogger() }, undefined), "runs/r1/s1/output/a.csv", "changed");
-
-        expect(await items()).toEqual(before);
-        expect(before).toMatchObject([{ origin: "step", run_id: "r1", hash: "sha256:step", size: "4" }]);
     });
 
     it("still gives the file to the host when the write of the item fails, and logs the failure", async () => {

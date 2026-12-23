@@ -42,8 +42,8 @@ export function createWriteFileTool(deps: WriteFileDeps): Tool<z.infer<typeof Wr
             "missing parent directories. On success it returns `status: ok`, the absolute " +
             "'/<analysisId>/...' path, and `bytesWritten`. A path outside the working directory " +
             "returns an `out_of_prefix` data variant (no I/O), one escaping the analysis tree returns " +
-            "`out_of_scope`, and a symbolic link on the path returns `symlink_denied`. A path under the staged " +
-            "inputs returns `read_only` with the reason.",
+            "`out_of_scope`, and a symbolic link on the path returns `symlink_denied`. A path that takes " +
+            "no write returns `read_only` with the reason.",
         inputSchema: WriteFileInputSchema,
         view: {
             input: (input) => input,

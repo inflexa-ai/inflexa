@@ -44,10 +44,13 @@ async function writeAndRecord(mutator: WorkspaceMutator, args: Parameters<Worksp
 
 const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" } });
 
+function reasonHolds(result: object, text: string): boolean {
+    return "reason" in result && typeof result.reason === "string" && result.reason.includes(text);
+}
+
 /** The status and the path of a write outcome, and whether its reason names the staged inputs. */
 function refusalOf(result: { readonly status: string; readonly path: string }) {
-    const namesInputs = "reason" in result && typeof result.reason === "string" && result.reason.includes("data/inputs/");
-    return { status: result.status, path: result.path, namesInputs };
+    return { status: result.status, path: result.path, namesInputs: reasonHolds(result, "data/inputs/") };
 }
 
 describe("WorkspaceMutator provenance recording", () => {
@@ -512,16 +515,50 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         const inputDir = join(basePath, ANALYSIS, "data", "inputs", "f1");
         await mkdir(inputDir, { recursive: true });
         writeFileSync(join(inputDir, "counts.csv"), "gene,count\n");
-        const outputDir = join(basePath, ANALYSIS, "runs", RUN, STEP, "output");
-        await mkdir(outputDir, { recursive: true });
-        await symlink("../../../../data/inputs/f1", join(outputDir, "staged"));
+        await mkdir(join(basePath, ANALYSIS, "notes"), { recursive: true });
+        await symlink("../data/inputs/f1", join(basePath, ANALYSIS, "notes", "staged"));
 
-        const path = `runs/${RUN}/${STEP}/output/staged/counts.csv`;
+        const path = "notes/staged/counts.csv";
         const result = await writeAndRecord(mutator, { path, content: "x", toolName: "write_file", invocationId: "inv-1", session: chatSession });
 
         expect(refusalOf(result)).toEqual({ status: "read_only", path, namesInputs: true });
         expect(readFileSync(join(inputDir, "counts.csv"), "utf8")).toBe("gene,count\n");
         expect(readdirSync(inputDir)).toEqual(["counts.csv"]);
+        expect(events).toHaveLength(0);
+    });
+
+    test("a write or an edit below runs/ is read_only, names the folder of the chat, and changes no file of a run", async () => {
+        const { mutator, events } = buildSessionMutator();
+        const outputDir = join(basePath, ANALYSIS, "runs", RUN, STEP, "output");
+        await mkdir(outputDir, { recursive: true });
+        writeFileSync(join(outputDir, "de.csv"), "gene,padj\n");
+        await mkdir(join(basePath, ANALYSIS, "notes"), { recursive: true });
+        await symlink(`../runs/${RUN}/${STEP}/output`, join(basePath, ANALYSIS, "notes", "linked"));
+        const ctx = { ...makeToolContext().ctx, session: chatSession };
+        const editTool = createEditFileTool({
+            mutator,
+            workspaceFilesystem: createWorkspaceFilesystem(
+                diskReads({
+                    resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                    resolveWorkspaceRoot: (id) => Promise.resolve(join(basePath, id)),
+                }),
+            ),
+            intents: { put: () => okAsync(undefined), get: () => okAsync(null) },
+        });
+        const own = `runs/${RUN}/${STEP}/output/de.csv`;
+
+        for (const path of [own, `/${ANALYSIS}/${own}`, `runs/${RUN}/new.md`, "runs", "RUNS/r9/x.csv", "notes/linked/de.csv"]) {
+            const result = await writeAndRecord(mutator, { path, content: "x", toolName: "write_file", invocationId: "inv-1", session: chatSession });
+            expect(result).toMatchObject({ status: "read_only", path });
+            expect(reasonHolds(result, "conversation-sessions/thread-1/")).toBe(true);
+        }
+        const edited = (await editTool.execute({ path: own, old_string: "padj", new_string: "p", replace_all: false, regex: false }, ctx))._unsafeUnwrap();
+
+        expect(edited).toMatchObject({ status: "read_only", path: own });
+        expect(reasonHolds(edited, "conversation-sessions/thread-1/")).toBe(true);
+        expect(readFileSync(join(outputDir, "de.csv"), "utf8")).toBe("gene,padj\n");
+        expect(readdirSync(join(basePath, ANALYSIS, "runs"))).toEqual([RUN]);
+        expect(readdirSync(join(basePath, ANALYSIS, "runs", RUN))).toEqual([STEP]);
         expect(events).toHaveLength(0);
     });
 

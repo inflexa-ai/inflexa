@@ -19,7 +19,7 @@
  * closes over fixed per-step coordinates and records into the step-scoped
  * lineage collector (the sandbox agents). `createSessionWorkspaceMutator`
  * resolves its coordinates per call from the session's analysis scope — the
- * write prefix is the analysis root, less the staged inputs — and emits a
+ * write prefix is the analysis root, less the staged inputs and the runs — and emits a
  * `write-file` session event through the provenance seam (the conversation
  * agent, which runs under no run and no step).
  *
@@ -50,7 +50,14 @@ import type { ProvenanceCollector } from "../../provenance/collector.js";
 import type { TemplateRender } from "../../provenance/types.js";
 import { bindSessionEmit, type ProvenanceSeam, type SessionProvenanceEvent } from "../../provenance/seam.js";
 import { syncWrittenFile, type SyncSessionFile } from "../../workspace/session-files.js";
-import { resolveForWrite, HARNESS_PRIVATE_DIR, STAGED_INPUT_ROOT, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
+import {
+    conversationSessionDir,
+    resolveForWrite,
+    HARNESS_PRIVATE_DIR,
+    RUNS_ROOT,
+    STAGED_INPUT_ROOT,
+    type ResolveWorkspaceRoot,
+} from "../../workspace/paths.js";
 
 /** Outcome of a confined write. Expected outcomes are data variants — never throws on them. */
 export type WriteFileResult =
@@ -152,11 +159,17 @@ type LandingStatus = "ok" | "out_of_prefix" | "symlink_denied";
 /** The refusal of a write that lands in a directory that takes no write. */
 type ReadOnlyRefusal = { readonly status: "read_only"; readonly reason: string };
 
-/** The refusal of a write that lands under the staged inputs. */
-const STAGED_INPUT_REFUSAL: ReadOnlyRefusal = {
-    status: "read_only",
-    reason: `${STAGED_INPUT_ROOT}/ holds the staged inputs of the analysis, and they are immutable. Write the file to a different directory.`,
-};
+/** The roots of the analysis tree that take no write of a session, with the refusal that names `sessionDir`. */
+function readOnlyRootsOf(sessionDir: string): { readonly root: string; readonly refusal: ReadOnlyRefusal }[] {
+    const instead = `Write the file to ${sessionDir}/.`;
+    return [
+        {
+            root: STAGED_INPUT_ROOT,
+            refusal: { status: "read_only", reason: `${STAGED_INPUT_ROOT}/ holds the staged inputs of the analysis, and they are immutable. ${instead}` },
+        },
+        { root: RUNS_ROOT, refusal: { status: "read_only", reason: `${RUNS_ROOT}/ holds the files of the runs, and only a step writes there. ${instead}` } },
+    ];
+}
 
 /** A directory that takes no write, and the refusal of a write under it. */
 type ReadOnlyDir = { readonly dir: string; readonly refusal: ReadOnlyRefusal | typeof PRIVATE_DIR_REFUSAL };
@@ -329,9 +342,9 @@ function isUnderRelative(relative: string, dir: string): boolean {
  * (`resolveForWrite`), then the hardened landing. A refusal comes back as data;
  * an ok carries what the caller's provenance record needs — the
  * analysis-relative path and the exact bytes that landed. `beforeLand` gets
- * the same ok while the bytes wait in the temporary file. With
- * `refuseStagedInputs`, a write under the staged inputs is refused before any
- * I/O, and the landing refuses a symlink that aims into them.
+ * the same ok while the bytes wait in the temporary file. A write of a session
+ * under the staged inputs or the runs is refused before any I/O, and the landing
+ * refuses a symlink that aims into them.
  */
 export async function confinedWrite(args: {
     readonly workspaceRoot: string;
@@ -342,7 +355,8 @@ export async function confinedWrite(args: {
     readonly content: string | Uint8Array;
     readonly invocationId: string;
     readonly beforeLand: ((staged: ConfinedWriteOk) => Promise<void>) | undefined;
-    readonly refuseStagedInputs: boolean;
+    /** The directory of the session that writes, workspace-root-relative. `null`: a step writes, and its working directory excludes each read-only root. */
+    readonly sessionDir: string | null;
 }): Promise<ConfinedWriteRefusal | ConfinedWriteOk> {
     const scoped = resolveForWrite({
         workspaceRoot: args.workspaceRoot,
@@ -357,15 +371,19 @@ export async function confinedWrite(args: {
     // path prepends the `/{analysisId}` frame; a provenance record uses
     // the bare tail (the collector normalizes it step-relative itself).
     const relative = scoped.relative.split("\\").join("/");
-    if (args.refuseStagedInputs && isUnderRelative(relative, STAGED_INPUT_ROOT)) return STAGED_INPUT_REFUSAL;
+    const readOnlyRoots = args.sessionDir === null ? [] : readOnlyRootsOf(args.sessionDir);
+    const refused = readOnlyRoots.find(({ root }) => isUnderRelative(relative, root));
+    if (refused !== undefined) return refused.refusal;
     const agentPath = `/${args.analysisId}/${relative}`;
     const bytes = typeof args.content === "string" ? Buffer.from(args.content, "utf8") : Buffer.from(args.content);
     const prefix = resolvePath(args.workingDir);
 
     const confined: ConfinedWriteOk = { status: "ok", relative, agentPath, bytes };
     const { beforeLand } = args;
-    const readOnlyDirs: ReadOnlyDir[] = [{ dir: resolvePath(args.workspaceRoot, HARNESS_PRIVATE_DIR), refusal: PRIVATE_DIR_REFUSAL }];
-    if (args.refuseStagedInputs) readOnlyDirs.push({ dir: resolvePath(args.workspaceRoot, STAGED_INPUT_ROOT), refusal: STAGED_INPUT_REFUSAL });
+    const readOnlyDirs: ReadOnlyDir[] = [
+        { dir: resolvePath(args.workspaceRoot, HARNESS_PRIVATE_DIR), refusal: PRIVATE_DIR_REFUSAL },
+        ...readOnlyRoots.map(({ root, refusal }) => ({ dir: resolvePath(args.workspaceRoot, root), refusal })),
+    ];
     const landed = await landBytes(
         prefix,
         scoped.absolute,
@@ -407,7 +425,7 @@ export function createWorkspaceMutator(deps: WorkspaceMutatorDeps): WorkspaceMut
                 content,
                 invocationId,
                 beforeLand: beforeLand === undefined ? undefined : (staged) => beforeLand(landedWrite(staged)),
-                refuseStagedInputs: false,
+                sessionDir: null,
             });
             if (landed.status !== "ok") return { ...landed, path };
             return landedWrite(landed);
@@ -449,8 +467,9 @@ export type SessionWorkspaceMutatorDeps = {
  * resolves the workspace root from the session's analysis scope, and the write
  * prefix IS that root — the agent modifies its own analysis tree freely, while
  * `..` traversal, a foreign analysis, and the symlink escapes stay refused by
- * the same gauntlet. The staged inputs are the one part of the tree that it
- * cannot write: a write under them comes back `read_only`, with the reason.
+ * the same gauntlet. It cannot write the staged inputs or the files of a run:
+ * a write there comes back `read_only`, and the reason names the directory of
+ * the chat.
  *
  * A write here runs under no run and no step, so its provenance is a session
  * observation, not a collector record: each successful write emits one
@@ -489,7 +508,7 @@ export function createSessionWorkspaceMutator(deps: SessionWorkspaceMutatorDeps)
                 content,
                 invocationId,
                 beforeLand: beforeLand === undefined ? undefined : (staged) => beforeLand(landedWrite(staged)),
-                refuseStagedInputs: true,
+                sessionDir: conversationSessionDir(threadId),
             });
             if (landed.status !== "ok") return { ...landed, path };
             const write = landedWrite(landed);

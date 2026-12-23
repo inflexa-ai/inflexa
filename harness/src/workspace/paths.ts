@@ -408,17 +408,20 @@ export function isPrivate(relative: string): boolean {
     return relative.split("/", 1)[0]?.toLowerCase() === HARNESS_PRIVATE_DIR;
 }
 
+/** The parent of each run directory, workspace-root-relative. Only the steps of a run write below it. */
+export const RUNS_ROOT = "runs";
+
 /** Root directory for a specific workflow run, workspace-root-relative. */
 export function runDir(runId: string): string {
     assertSafeId(runId, "runId");
-    return `runs/${runId}`;
+    return `${RUNS_ROOT}/${runId}`;
 }
 
 /** Step directory within a run, workspace-root-relative. */
 export function runStepDir(runId: string, stepId: string): string {
     assertSafeId(runId, "runId");
     assertSafeId(stepId, "stepId");
-    return `runs/${runId}/${stepId}`;
+    return `${RUNS_ROOT}/${runId}/${stepId}`;
 }
 
 /**
