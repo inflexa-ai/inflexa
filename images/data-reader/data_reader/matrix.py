@@ -163,21 +163,25 @@ def _windows(hdf5: Hdf5, units: Array, spans: Callable[[Array], list[Range]]) ->
         yield window
 
 
-def _stored(hdf5: Hdf5, group: h5py.Group, rows: int) -> tuple[Callable[[], Array], h5py.Dataset, h5py.Dataset]:
-    """The starts of the rows, and the place and the value of each stored number.
+def checked_starts(starts: Array, length: int) -> Array:
+    """The place of the first stored number of each row, and the end of the last one.
 
-    The starts are the place of the first stored number of each row, and the end of the last one. A wrong one can be in order with its
-    neighbors, thus a read of one row also needs the check of all of them.
+    A wrong one can be in order with its neighbors, thus a read of one row also needs the check of all of them.
     """
+    found = within(starts, 0, length)
+    if found[0] != 0 or (found[1:] < found[:-1]).any():
+        raise ReadError("unsupported", "layout")
+    return found
+
+
+def _stored(hdf5: Hdf5, group: h5py.Group, rows: int) -> tuple[Callable[[], Array], h5py.Dataset, h5py.Dataset]:
+    """The starts of the rows, and the place and the value of each stored number."""
     indices = vector(group["indices"])
     pointers = vector(group["indptr"], rows + 1)
 
     @cache
     def starts() -> Array:
-        found = within(hdf5.load(pointers), 0, len(indices))
-        if found[0] != 0 or (found[1:] < found[:-1]).any():
-            raise ReadError("unsupported", "layout")
-        return found
+        return checked_starts(hdf5.load(pointers), len(indices))
 
     return starts, indices, vector(group["data"], len(indices), "biuf")
 

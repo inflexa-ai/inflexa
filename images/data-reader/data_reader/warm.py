@@ -4,18 +4,23 @@ A library loads parts of itself at their first use, and a locked process cannot 
 each layout one time, on a small file in memory. A read that fails here stops the start of the service.
 """
 
+import bz2
+import gzip
 import io
+import lzma
+import struct
 from collections.abc import Sequence
 
 import h5py
 import numpy as np
 
-from data_reader import cells_hdf5, decoder  # noqa: F401
-from data_reader.cells import Cells
-from data_reader.hdf5 import Hdf5
+from data_reader import decoder  # noqa: F401
+from data_reader.r import CHAR, HAS_ATTRIBUTES, HAS_TAG, INTEGER, LATIN_1, LIST, NOTHING, PAIRS, REAL, SYMBOL, TEXT
 from data_reader.remote import Range, Remote
 from data_reader.report import Report
 from data_reader.request import Kind, Read, Region
+from data_reader.table import MISSING_IN_R
+from data_reader.viewers import answer_of
 
 _READS: tuple[tuple[Kind, str], ...] = (
     ("facts", ""),
@@ -57,7 +62,28 @@ def _file(layout: str) -> bytes:
     return out.getvalue()
 
 
+def _r_file() -> bytes:
+    """A table of R with a text in Latin-1 and a date."""
+
+    def text(value: bytes) -> bytes:
+        return struct.pack(">4i", TEXT, 1, CHAR | LATIN_1, len(value)) + value
+
+    def attributes(**values: bytes) -> bytes:
+        named = (struct.pack(">4i", PAIRS | HAS_TAG, SYMBOL, CHAR, len(name)) + name.encode() + value for name, value in values.items())
+        return b"".join(named) + struct.pack(">i", NOTHING)
+
+    date = struct.pack(">2id", REAL | HAS_ATTRIBUTES, 1, 1.5) + attributes(**{"class": text(b"Date")})
+    table = struct.pack(">2i", LIST | HAS_ATTRIBUTES, 2) + text(b"\xe9") + date
+    names = struct.pack(">2i", TEXT, 2) + 2 * struct.pack(">2ic", CHAR, 1, b"a")
+    about = {"names": names, "class": text(b"data.frame"), "row.names": struct.pack(">4i", INTEGER, 2, MISSING_IN_R, -1)}
+    return b"X\n" + struct.pack(">3i", 2, 0, 0) + table + attributes(**about)
+
+
+for _pack in (bytes, gzip.compress, bz2.compress, lzma.compress):
+    for _read in (Read("facts", 1), Read("rows", 1, columns=(0, 1), count=1)):
+        answer_of(Held(_pack(_r_file())), True, _read, Report())
+
 for _layout in ("dense", "csr_matrix", "csc_matrix"):
     for _kind, _name in _READS:
         for _region in (None, Region("X_umap", (0, 1), (0, 0))):
-            Cells(cells_hdf5.opened(Hdf5(Held(_file(_layout)))), Report()).answer(Read(_kind, 1, _region, _name))
+            answer_of(Held(_file(_layout)), False, Read(_kind, 1, _region, _name), Report())

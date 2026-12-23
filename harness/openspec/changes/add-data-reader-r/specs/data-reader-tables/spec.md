@@ -8,7 +8,7 @@ The data reader gives a viewer the rows of a table that a browser cannot read, a
 
 ### Requirement: The facts of a table
 
-For an RDS or RData file that has a data frame or a matrix and no study of cells, the reader SHALL name the viewer `table`, and give for each table its name, the count of its rows, and its columns in their order. Each column SHALL have a name and one of three kinds: `text`, `number`, or `integer`. Row names of the object SHALL be the first column, with an empty name.
+For an RDS or RData file that has a data frame or a matrix and no study of cells, the reader SHALL name the viewer `table`, and give for each table its name, the count of its rows, and its columns in their order. Each column SHALL have a name and one of three kinds: `text`, `number`, or `integer`. Row names of the object SHALL be the first column, with an empty name. The plain count of the rows is no name.
 
 #### Scenario: Two data frames in one file
 - **WHEN** an RData file has two data frames and a number
@@ -20,7 +20,7 @@ For an RDS or RData file that has a data frame or a matrix and no study of cells
 
 ### Requirement: Some columns of some rows
 
-A read SHALL name one table of the facts, the places of its columns from 0, the first row from 0, and a count of rows. The reader SHALL answer as JSON with the first row, the count of the rows in the answer, and one list for each asked column in the asked order. A read SHALL ask for at most 200,000 cells. An answer SHALL be at most 5 MB. When the texts are longer, the answer SHALL have fewer rows than the read asked for.
+A read SHALL name one table of the facts, the places of its columns from 0 with each place one time, the first row from 0, and a count of rows. The reader SHALL answer as JSON with the first row, the count of the rows in the answer, and one list for each asked column in the asked order. A read SHALL ask for at most 200,000 cells. An answer SHALL be at most 5 MB. When the texts are longer, the answer SHALL have fewer rows than the read asked for.
 
 #### Scenario: Long texts
 - **WHEN** 1,000 asked rows have texts of 10 kB each
@@ -40,7 +40,7 @@ A missing entry SHALL be `null`. An infinite number and a number that is not a n
 
 #### Scenario: Each type of a column
 - **WHEN** a client reads a data frame with a factor, a text, a logical value, an integer, a number, a date, and a time
-- **THEN** the numbers are the ones of R, a logical value is `true` or `false`, a date is `2026-01-31`, and a time is in UTC as `2026-01-31T12:00:00Z`
+- **THEN** the numbers are the ones of R, a logical value is the text `true` or `false`, a date is `2026-01-31`, and a time is in UTC as `2026-01-31T12:00:00Z`
 
 #### Scenario: An integer that a browser cannot hold
 - **WHEN** a column of 64-bit integers has a number above 2^53
@@ -55,12 +55,12 @@ The reader SHALL never give a number for an entry whose type it does not know. A
 - **THEN** its kind is `text`, and each entry names the type and no value
 
 #### Scenario: A number with a class that changes its meaning
-- **WHEN** a column has numbers and a class that the reader does not know
+- **WHEN** a column has numbers and a class that the reader does not know, also when a known class comes after it
 - **THEN** each entry names the class, and no entry is a number
 
 ### Requirement: The summary of a file
 
-For an R file with no table and no study of cells, the reader SHALL name the viewer `summary`, and give the format, the count of all parts, and at most 1,000 parts: the path of each part as text, its type, and its size in bytes or `null`. No read SHALL take a path.
+For an R file with no table and no study of cells, the reader SHALL name the viewer `summary`, and give the format, the count of all parts with the object itself (`total`), and at most 1,000 parts, the outer ones first: the path of each part as text, its type, and its size in bytes or `null`. No read SHALL take a path.
 
 #### Scenario: A model of R
 - **WHEN** a client asks for the facts of an RDS file with a linear model

@@ -191,13 +191,13 @@ def test_a_machine_that_is_too_small_for_r(small_machine: Reader, host: Host, na
     assert small_machine.read(names["upper.RDS"], "facts").refusal == (422, "too-large")
     assert len(host.requests) == requests
     assert small_machine.read(host.grant("by_cell.h5ad"), "facts").status == 200
+    small_machine.logged(result="ok")
 
 
 @pytest.mark.parametrize("name", ["content_r.h5ad", "content_plain_r.h5ad", "content_h5ad.rds"])
 def test_the_name_and_the_content_do_not_agree(reader: Reader, names: dict[str, str], name: str) -> None:
-    at = len(reader.lines)
     assert reader.read(names[name], "facts").refusal == (422, "unsupported")
-    assert reader.line(at)["reason"] == "layout"
+    reader.logged(result="unsupported", reason="layout")
 
 
 @pytest.mark.parametrize("name", ["content_h5ad.rds", "upper.RDS", "study.rda", "study.RData", "content_r.h5ad"])
@@ -250,6 +250,7 @@ def send_read_after(ready: Callable[[], bool], reader: Reader, host: Host) -> ht
 def test_a_large_file_of_r_is_refused_before_its_first_byte(reader: Reader, host: Host) -> None:
     with (host.folder / "large.rds").open("wb") as large:
         large.truncate(READ_BYTES + 1)
-    at, requests = len(reader.lines), len(host.requests)
+    requests = len(host.requests)
     assert reader.read(host.grant("large.rds"), "facts").refusal == (422, "too-large")
-    assert (reader.line(at)["needed_bytes"], len(host.requests)) == (READ_BYTES + 1, requests)
+    assert len(host.requests) == requests
+    reader.logged(result="too-large", needed_bytes=READ_BYTES + 1)

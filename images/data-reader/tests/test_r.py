@@ -1,13 +1,11 @@
 """The stream of R, against a second library (`rdata`) and against broken streams."""
 
 import bz2
-import contextlib
 import gzip
 import lzma
 import struct
 import tracemalloc
 import warnings
-import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -71,6 +69,7 @@ def compared(file: RFile, mine: Part, theirs: Any, seen: set[int]) -> int:
         assert file.texts(mine) == [None if text.value is None else text.value.decode() for text in theirs.value]
     elif kind == "SYM":
         assert mine.kind == r.SYMBOL
+        assert file.name(mine) == theirs.value.value.decode()
     elif kind == "S4":
         assert mine.kind == r.OBJECT
     if attributes is not None and kind not in ("ENV", "BCODE", "EXTPTR"):
@@ -165,9 +164,12 @@ def test_a_stream_that_is_cut_or_longer(name: str) -> None:
 @pytest.mark.parametrize("name", ["types.rds", "types_bzip2.rds", "types_xz.rds"])
 def test_a_compressed_file_that_is_cut_or_changed(name: str) -> None:
     data = (FOLDER / name).read_bytes()
-    for end in range(len(data)):
-        with contextlib.suppress(EOFError, OSError, lzma.LZMAError, zlib.error):
-            assert refusal(data[:end]) == "unsupported"
+    whole = b"".join(r._pieces(Held(data)))
+    for at in range(len(data)):
+        assert refusal(data[:at]) == "unsupported"
+        changed = data[:at] + bytes([data[at] ^ 16]) + data[at + 1 :]
+        # Some places hold only the name of the computer or the time.
+        assert refusal(changed) == "unsupported" or b"".join(r._pieces(Held(changed))) == whole
 
 
 LENGTHS = {
@@ -249,8 +251,8 @@ def test_a_read_goes_without_the_numbers_that_it_does_not_need(monkeypatch: pyte
         if one.kind == r.TEXT:
             assert whole.texts(one) == less.texts(two)
         elif one.kind in (r.INTEGER, r.LOGICAL, r.REAL) and one.count:
-            assert two.dropped == below
-            if not below:
+            assert bool(two.dropped) == (below and one.kind != r.LOGICAL)
+            if not two.dropped:
                 np.testing.assert_array_equal(whole.numbers(one), less.numbers(two))
         for key, part in (one.attributes or {}).items():
             same(part, (two.attributes or {})[key], below or (one.kind == r.OBJECT and key == "assays"))

@@ -9,7 +9,7 @@ The read is between an app and the reader. The grant is between a host and the r
 ```ts
 type ReadRequest = {
   grant: string
-  /** The most cells of an answer, 1 to 500,000. */
+  /** The most cells of an answer, 1 to 500,000. A read of rows does not use it. */
   limit: number
   /** Only the cells inside of the rectangle, with its edges. */
   region?: { map: string; x: [number, number]; y: [number, number] }
@@ -19,16 +19,18 @@ type ReadRequest = {
     | { kind: 'column'; column: string }
     | { kind: 'feature'; feature: string; part: number } // 0 to featureParts - 1
     | { kind: 'features'; text: string } // 1 to 200 characters
+    | { kind: 'rows'; table: string; columns: number[]; from: number; count: number } // columns × count: 1 to 200,000
 }
 ```
 
 ### The answers
 
-`facts` and `features` are `application/json`:
+`facts`, `features`, and `rows` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
 
 ```ts
-type Facts = {
-  viewer: 'cells' // later also 'tiles', 'spectra', 'contacts', 'table', 'summary', each with its own facts and reads
+type Facts = Cells | Tables | Summary // later also 'tiles', 'spectra', and 'contacts'
+type Cells = {
+  viewer: 'cells'
   cells: number    // in the file
   matching: number // in the region, or equal to cells
   shown: number    // min(matching, limit)
@@ -38,7 +40,22 @@ type Facts = {
   columns: { name: string; kind: 'groups' | 'values' }[]
 }
 type Features = { names: string[] } // at most 50
+
+type Tables = {
+  viewer: 'table'
+  tables: { name: string; rows: number; columns: { name: string; kind: 'text' | 'number' | 'integer' }[] }[]
+}
+type Rows = { from: number; count: number; columns: (string | number | null)[][] } // one list for each asked column
+
+type Summary = {
+  viewer: 'summary'
+  format: string
+  total: number // the count of all parts
+  entries: { path: string; type: string; size: number | null }[] // at most 1,000. The size is in bytes, unpacked
+}
 ```
+
+A read that the viewer of the file does not have gives 404. The `path` of a summary is only text, and no read takes it.
 
 `map`, `column`, and `feature` are `application/octet-stream`: the length of the header (`uint32`), the header (UTF-8 JSON), zeros up to a multiple of 8 bytes, and then each array at the next multiple of 8 bytes.
 
@@ -57,6 +74,17 @@ type Header = {
 | `column` of values | `values`: `i1`, `i2`, `i4`, `f4`, or `f8`. A type that does not fit goes to `f8`, thus an integer above 2^53 is the nearest `f8`. A missing number is `NaN`, thus `f4` or `f8` |
 | `feature` | `values`, as for a column, only the entries of the part |
 
+### The tables
+
+The files with a table are RDS and RData files with a data frame or a matrix.
+
+- The names of the rows are the first column, with the name `""`. Rows without names have no such column. Two columns can have one name, thus a read names a column by its place, from 0. A read names each place one time.
+- `from` is the first row, from 0. The answer has at most 5 MB, thus `count` of the answer can be smaller than the asked one. The next read starts at `from + count`. A row that alone is larger than 5 MB gives `too-large`. A `from` after the last row gives 0 rows.
+- A missing entry is `null`. A column of numbers can have the texts `Infinity`, `-Infinity`, and `NaN`, because JSON has no such numbers.
+- A column with an integer above 2^53 is text, thus each digit is exact. A flag is the text `true` or `false`. A date is `2026-01-31`, and a time is in UTC as `2026-01-31T12:00:00Z`.
+- An entry of a type that the reader does not know is the name of the type, for example `<list>`. It is never a number.
+- Each read unpacks the whole file, which can take seconds. Read only the rows that a person sees.
+
 ### Which cells
 
 1. `rows` is the list of the cells in the order of the file that are inside of the region, or all cells. A cell whose coordinate is `NaN` is in no region.
@@ -74,7 +102,7 @@ JSON `{ "error": string }`. Only the marked ones are worth a new try.
 | 400, 413 | `bad_request` | the request does not have this form or this `Content-Type`, or it is larger than 1 MB |
 | 401 | `grant_expired` | **again**, with a new grant. A grant can also end during a read. See "The end of a grant" |
 | 401 | `grant_invalid` | the grant is missing or not valid |
-| 404 | `not_found` | no such map, column, or feature |
+| 404 | `not_found` | no such map, column, feature, or table, or a read of another viewer |
 | 409 | `file_changed` | open the file again |
 | 422 | `too-large`, `unsupported` | the reader cannot show this file, and a new try gives the same answer |
 | 502 | `storage_failed` | **again** |
@@ -109,7 +137,7 @@ A host signs the grant after it checked the right of the person. It is a JWT, si
 - `exp` is at most 300 seconds after `iat`. The reader refuses a longer grant. The signed download ends at `exp` or later.
 - `files` has 1 to 200 entries: one for a file, and all members for a dataset. `path` is relative to the artifact, with no `..`, no backslash, and no control character. The first entry is the file that the person opened, or the entry point of the dataset.
 - `url` and `headers` are a signed download of one exact version. The host is responsible for the address. An `http` address must be in a private network of IPv4 (10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16). It can be the machine of the reader (loopback) only when `GRANT_KEYS_URL` is on this machine too. Each other storage needs `https`, with a certificate that proves its name. The reader connects to no link-local address. The reader sends exactly these headers and `Range`.
-- The grant names no format. The reader finds it from the content and the name.
+- The grant names no format. The reader finds it from the content. Only a file of R needs its name: `path` ends with `.rds`, `.rda`, or `.RData`, in small or large letters. When the name is of R and the content is not, or the other way around, the answer is `unsupported`.
 - The reader knows the key set from the setting `GRANT_KEYS_URL`. For a `kid` that it does not know, it fetches the set again, at most one time in 10 seconds. A new key can thus sign at once. It also fetches a set again that is older than 300 seconds. A key that the host removed thus opens nothing after this time.
 
 A range must give 206 with a `Content-Range` that is exactly the asked range of `size` bytes. A 404 or a 412, or another full size, is `file_changed`. Each other answer is `storage_failed`.

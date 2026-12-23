@@ -24,7 +24,13 @@ seurat <- function(version, split = FALSE) {
   object
 }
 new <- seurat("v5"); old <- seurat("v3")
+some <- old; other <- rev(seq(1, cells, 2))
+some[["ADT"]] <- suppressWarnings(CreateAssay5Object(counts[, other], data = logs[, other])); DefaultAssay(some) <- "ADT"
+scaled <- new; LayerData(scaled, layer = "scale.data") <- as.matrix(logs)[3:9, ]
+dense <- new; LayerData(dense, layer = "data") <- as.matrix(logs); stopifnot(is.matrix(LayerData(dense, layer = "data")))
 sce <- SingleCellExperiment(list(counts = counts, logcounts = logs), colData = DataFrame(about), rowData = DataFrame(symbol = paste0("SYM", seq_len(genes))), reducedDims = list(UMAP = umap))
+bare <- SingleCellExperiment(list(counts = unname(as.matrix(counts))), colData = DataFrame(score = about$score), reducedDims = list(UMAP = unname(umap)))
+storage.mode(assay(bare)) <- "integer"; rownames(bare) <- rownames(counts)
 types <- data.frame(
   factor = factor(c("x", NA, "y")), text = c("a", NA, "\u00e9"), flag = c(TRUE, NA, FALSE), whole = c(1L, NA, -3L), number = c(0.1, NA, Inf), other = c(NaN, -Inf, 1e300),
   day = as.Date(c("2026-01-31", NA, "1969-12-31")), time = as.POSIXct(c("2026-01-31 12:00:00", NA, "1969-12-31 23:59:59"), tz = "UTC"))
@@ -35,6 +41,8 @@ compiled <- compiler::cmpfun(function(x, y = 2) { for (i in seq_len(x)) y <- y +
 
 save_as <- function(object, file, ...) saveRDS(object, file.path("/out", file), ...)
 save_as(new, "seurat_v5.rds", compress = "xz"); save_as(old, "seurat_v3.rds", compress = "xz"); save_as(seurat("v5", TRUE), "seurat_split.rds", compress = "xz"); save_as(sce, "sce.rds", compress = "xz")
+save_as(some, "seurat_some.rds", compress = "xz"); save_as(bare, "sce_bare.rds", compress = "xz")
+save_as(scaled, "seurat_scaled.rds", compress = "xz"); save_as(dense, "seurat_dense.rds", compress = "xz")
 save_as(types, "types.rds"); save_as(types, "types_bzip2.rds", compress = "bzip2"); save_as(types, "types_xz.rds", compress = "xz"); save_as(types, "types_plain.rds", compress = FALSE)
 save_as(types, "types_version_2.rds", version = 2); save_as(types, "types_ascii.rds", ascii = TRUE)
 save_as(about, "names.rds"); save_as(as.matrix(counts), "matrix.rds"); save_as(counts, "sparse.rds"); save_as(1:1e6, "sequence.rds")
