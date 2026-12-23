@@ -25,7 +25,7 @@ import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
 import { snapshotEntry } from "../../report-model/reference-resolver.js";
 import type { DerivationRecord, DerivationSource, ReportSessionStateStore } from "../../state/report-session-state.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
-import { isSafeId, reportSessionDerivedDir, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
+import { isSafeId, reportSessionDerivedDir, reportSessionDir, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { openReportThread, type ReportSessionStateGateway } from "../report-authoring/authoring-tools.js";
 import { ReadTableOutputSchema, readTableRows, rowsText, TABLE_CELL_BUDGET, tableFileName, type ScriptFileEffect } from "../script/file-tools.js";
@@ -209,7 +209,7 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
                 content: text,
                 invocationId: ctx.invocationId,
                 beforeLand: undefined,
-                refuseStagedInputs: true,
+                sessionDir: reportSessionDir(threadId),
             });
             if (landed.status !== "ok") return refused(`the write of ${outputPath} was refused (${landed.status})`);
 

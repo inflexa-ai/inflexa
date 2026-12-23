@@ -149,7 +149,7 @@ export function createScriptScratch(deps: ScriptScratchDeps): ScriptScratch {
             content,
             invocationId,
             beforeLand: undefined,
-            refuseStagedInputs: true,
+            sessionDir: deps.sessionDir(threadId),
         });
         if (landed.status !== "ok") return { refused: `the write of ${dir}/${name} was refused (${landed.status})` };
         const file: ScratchFile = { path: landed.relative, hash: computeSha256(landed.bytes), size: landed.bytes.length };
