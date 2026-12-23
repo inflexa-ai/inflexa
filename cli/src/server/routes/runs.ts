@@ -46,6 +46,8 @@ import { CONVERSATION_AGENT_ID } from "@inflexa-ai/harness/agents/conversation-a
 import { queryRunsByThread } from "@inflexa-ai/harness/state/runs.js";
 import type { RunAskAnswerOutcome } from "@inflexa-ai/harness/agents/run-asks.js";
 import { readRunMethods } from "@inflexa-ai/harness/execution/run-methods.js";
+import { createDiskFiles } from "@inflexa-ai/harness/workspace/disk-files.js";
+import { createReadAccess } from "@inflexa-ai/harness/workspace/read-access.js";
 
 import { describeBusyReason, type BusyReason } from "../../api/analyses.ts";
 import type { PageQuery } from "../../api/common.ts";
@@ -96,9 +98,10 @@ import { holdProjectFolder } from "../../modules/project/folders.ts";
 import { sourceWork } from "../source_queue.ts";
 import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
 import { noteDataProfileState } from "../../modules/harness/agent_switch.ts";
+import { readSessionOf } from "../../modules/harness/artifact_open.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import { buildChatSession } from "../../modules/harness/turn.ts";
-import { lockProjectOfAnalysis } from "../../modules/project/project.ts";
+import { lockProjectOfAnalysis, resolveProjectViewPort } from "../../modules/project/project.ts";
 import { moveLegacySiblings } from "../../modules/project/legacy_inputs.ts";
 import { analysisFarmPath, catalogFarmPath, composeFullFarm, describeFarmCompositionError } from "../../modules/libs/composition.ts";
 import type { Analysis } from "../../types/analysis.ts";
@@ -156,7 +159,7 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly countArtifacts: (pool: Querier, analysisId: string, runIds: readonly string[]) => ResultAsync<RunArtifactCount[], DbError>;
     /** The step counts of each run of the list, in one read. A run with no step has no entry. */
     readonly countSteps: (pool: Querier, analysisId: string, runIds: readonly string[]) => ResultAsync<RunStepCounts[], DbError>;
-    /** The flat synthesis part of the record on disk, or `null` when the record cannot be read. The route asks only for a run whose outcome is `produced`. */
+    /** The flat synthesis part of the record, or `null` when the record cannot be read. The route asks only for a run whose outcome is `produced`. */
     readonly readSynthesis: (analysisId: string, runId: string) => Promise<RunSynthesisPart | null>;
     readonly listSteps: (pool: Querier, runId: string) => ResultAsync<StepExecutionRow[], DbError>;
     /** The stored plan document, or `null` when it is gone. */
@@ -919,10 +922,20 @@ export function planStepNames(plan: unknown): ReadonlyMap<string, string> {
     return names;
 }
 
-/** The synthesis record of a run on disk. The folder is located for a read, thus a folder that became read-only still gives its record. */
+/** The synthesis record of a run. The folder is located for a read, thus a folder that became read-only still gives its record. */
 async function readSynthesisOf(analysisId: string, runId: string): Promise<RunSynthesisPart | null> {
+    const session = readSessionOf(analysisId);
     const lookup = await workspaceRoot(analysisId);
-    return lookup.kind === "root" ? readRunSynthesis({ workspaceRoot: lookup.root, runId }) : null;
+    if (session === null || lookup.kind !== "root") return null;
+    const files = createDiskFiles({ directoryOf: () => Promise.resolve(lookup.root) });
+    const readAccess = createReadAccess({ files, resolveProjectView: resolveProjectViewPort });
+    return (await readRunSynthesis({ readAccess, session, runId })).match(
+        (part) => part,
+        (error) => {
+            getLogger("server").warn({ analysisId, runId, op: error.op, err: error.cause }, "the read of the synthesis of a run failed");
+            return null;
+        },
+    );
 }
 
 /** The production heal: compose the full farm from the catalog closure, when the farm is missing and the catalog is present. */
