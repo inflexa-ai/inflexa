@@ -8,12 +8,17 @@ Define how the byte formats of the provenance log stay equal in independent impl
 
 ### Requirement: One document owns each format rule
 
-`prov-kernel/vectors/README.md` MUST state each rule of the canonical text, the leaf record format, the DSSE profile, the Statement, the predicates, the subject ids, the key id, and the trust file. Each other document MUST point to it, and MUST NOT state a rule again. It MUST list the inputs that stay open.
+`prov-kernel/vectors/README.md` MUST state each rule of the canonical text, the leaf record format, the DSSE profile, the Statement, the predicates, the subject ids, the key id, the trust file, the head claim, and the bundle. Each other document MUST point to it, and MUST NOT state a rule again. It MUST list the inputs that stay open, and each relation between two parts of a log or of a bundle that no reader examines yet.
 
 #### Scenario: A reader looks for a rule
 
 - **WHEN** an implementer must know if a reader accepts an input
 - **THEN** the README gives the result, or lists the input as open
+
+#### Scenario: A reader looks for a relation that is open
+
+- **WHEN** an implementer must know what a verifier says about two parts of a bundle that do not agree, or about a part that is absent
+- **THEN** the README lists the relation as open until the verifier, and it says that an open relation is not a permission for a writer
 
 ### Requirement: One set of vectors serves each implementation
 
@@ -26,7 +31,7 @@ The package MUST hold the vectors of the envelope, the predicates, the public ke
 
 ### Requirement: The vectors pin each rule
 
-Each vector MUST name its rule. For each rule of the README that a test with fixed inputs can show, at least one vector MUST fail in an implementation that does not obey the rule. Each field of a predicate MUST have a vector for each wrong form of its type. The README MUST list each other rule, and each relation that the verifier of a bundle defines later. The trust file has no vectors.
+Each vector MUST name its rule. For each rule of the README that a test with fixed inputs can show, at least one vector MUST fail in an implementation that does not obey the rule. Each field of a predicate MUST have a vector for each wrong form of its type. The README MUST list each rule that no vector shows. The trust file has no vectors. The head claim and the bundle get their vectors with the verifier of a bundle, and until then the README MUST list them there.
 
 #### Scenario: A reader does not obey one rule
 
@@ -37,6 +42,11 @@ Each vector MUST name its rule. For each rule of the README that a test with fix
 
 - **WHEN** a reader accepts each value of one field of a predicate, or each number in place of a count
 - **THEN** at least one vector fails
+
+#### Scenario: A reader takes a null for an absent field
+
+- **WHEN** a reader treats a `null` in an optional field of a `gap` as an absent field
+- **THEN** a vector fails in which the `null` is the only wrong thing
 
 ### Requirement: A positive vector holds each intermediate value
 
@@ -60,3 +70,63 @@ A negative vector MUST hold an input that a reader refuses, and the reason. It M
 
 - **WHEN** a negative vector holds the records of a log
 - **THEN** each record is correct alone, the records are different, and each previous leaf hash is 64 zeros or the hash of a record of that log
+
+### Requirement: The vectors have a source in the repository
+
+The package MUST hold the program that makes each vector file except `fold.json`, whose deltas come from the events of the kernel. The program MUST NOT use code of the kernel, so that a defect of the kernel cannot come into the vectors. Its output MUST be equal to each of these committed files, byte for byte. It MUST NOT read a vector file.
+
+#### Scenario: The program and the committed files agree
+
+- **WHEN** the program writes its files into an empty directory
+- **THEN** each file is equal to the committed file with that name, and no committed vector file except `fold.json` is absent
+
+#### Scenario: The program uses the kernel
+
+- **WHEN** a module of the program imports the kernel, from the repository or from a package
+- **THEN** the test of the program fails
+
+### Requirement: A head claim names the last leaf of a subject
+
+A head claim MUST be an entry of the DSSE profile with the predicate type `https://inflexa.ai/prov/head/v1`, and a key of the log MUST sign it. It MUST name one origin, one tree size with its root, and the last leaf of one subject in that tree. It MUST NOT be a leaf of a log.
+
+#### Scenario: A head claim comes as an entry
+
+- **WHEN** a reader of an entry gets the payload of a head claim
+- **THEN** it refuses the payload with the reason `kind`
+
+### Requirement: A bundle has one layout
+
+A bundle MUST name its version in its manifest, and that name MUST fix the format of each file. A history MUST start at the first leaf of its subject and MUST have no hole. Each file MUST have a maximum size. The bundle MUST show the newest state of each key that signed a record of the analysis.
+
+#### Scenario: Two implementations of one version
+
+- **WHEN** the log service writes a bundle of version 1 from the README, and a reader in another language reads it from the README
+- **THEN** the reader finds each file, and each hash, proof, and signature agrees
+
+#### Scenario: The payload of a leaf is removed
+
+- **WHEN** an erasure removed the envelope and the nonce of a leaf
+- **THEN** the line of that leaf has the leaf record and has no `envelope` and no `nonce`
+
+#### Scenario: The log has no operator record
+
+- **WHEN** the bundle has no folder of the log
+- **THEN** the README says that this shows nothing about the operator records of the log
+
+### Requirement: The order of a scope has no hole
+
+The first event of a scope MUST have the `order` 0, and each next event MUST have one more. A `gap` MUST name each number that has no entry.
+
+#### Scenario: The first event is lost
+
+- **WHEN** the entries of a scope start at the `order` 1, and no `gap` names 0
+- **THEN** the writer broke a rule of the README
+
+### Requirement: A replay of older documents is declared
+
+An `operator` record with the type `replay` MUST hold `time` (the UTC time of the replay), and `first` and `last` (the indexes in the log of the first and of the last leaf of the replay, the two included). It MUST NOT hold a count of analyses, because each reader of one analysis can read the record.
+
+#### Scenario: A reader of an earlier version
+
+- **WHEN** a reader that does not know the type `replay` reads the record
+- **THEN** it accepts the record and marks the type as unknown
