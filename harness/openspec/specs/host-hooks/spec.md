@@ -97,6 +97,7 @@ the table gives no value, the `ok` of the hook MUST carry `void`.
 | `RunAuthorizer.renew` | gate | none |
 | `resolveRequestHeaders` | gate | `RequestHeaders` |
 | `resolveSandboxLabels` | gate | `SandboxLabels` |
+| `resolveReadVolume` | gate | `SandboxReadVolume` |
 | `RunCharge.open` | gate | none |
 | `RunCharge.close` | notice | none |
 | `ArtifactRegistry.register` | gate | `ExternalRegistrationResult` |
