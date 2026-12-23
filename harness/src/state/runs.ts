@@ -40,6 +40,8 @@ export type InsertRunInput = {
     userId?: string | null;
     /** The start time as an ISO string. Without it, the row gets the clock of the host. */
     startedAt?: string;
+    /** The time of the approval that launched the run, as an ISO string. Absent for a run that no approval started. */
+    approvedAt?: string;
 };
 
 /** Bounded run rows paired with the true count before limit/offset. */
@@ -58,8 +60,8 @@ export function insertRun(pool: Querier, input: InsertRunInput): ResultAsync<voi
         await pool.query({
             text: `INSERT INTO cortex_runs
             (run_id, analysis_id, thread_id, workflow_name,
-             status, started_at, plan_id, mandate_id, user_id, retried_from_run_id) -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
-            VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8, $9)`,
+             status, started_at, plan_id, mandate_id, user_id, retried_from_run_id, approved_at) -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+            VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8, $9, $10)`,
             values: [
                 input.runId,
                 input.analysisId,
@@ -70,6 +72,7 @@ export function insertRun(pool: Querier, input: InsertRunInput): ResultAsync<voi
                 input.mandateId ?? null, // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
                 input.userId ?? null,
                 input.retriedFromRunId ?? null,
+                input.approvedAt ?? null,
             ],
         });
     });

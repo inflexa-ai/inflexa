@@ -702,6 +702,7 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
                 return insertRun(client, {
                     ...identity,
                     workflowName: "executeAnalysis",
+                    approvedAt: input.approval === undefined ? undefined : new Date(input.approval.atMs).toISOString(),
                     // The new run is the newest run of its plan, also when the clock of a different host is ahead.
                     startedAt: newest === null ? undefined : new Date(Math.max(Date.now(), Date.parse(newest.startedAt) + 1)).toISOString(),
                     mandateId, // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)

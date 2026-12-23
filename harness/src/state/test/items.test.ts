@@ -147,6 +147,15 @@ describe("the checks of cortex_items", () => {
         }
     });
 
+    it("refuses a first thread on a listed item", async () => {
+        const owner = analysis("listed-thread");
+        (await upsertListedItems(pool, owner, [listed("input.csv")]))._unsafeUnwrap();
+
+        await expect(pool.query("UPDATE cortex_items SET first_thread_id = 't1' WHERE owner_id = $1", [owner.analysisId])).rejects.toMatchObject({
+            constraint: "cortex_items_first_thread_check",
+        });
+    });
+
     it("refuses a hash on an item of an index root", async () => {
         await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('check-root', 'pending')");
         await expect(
@@ -293,6 +302,18 @@ describe("the writes of the files that the harness wrote", () => {
             hash: "sha256:new",
             created_at: earlier.get("notes/a.md")?.created_at,
         });
+    });
+
+    it("Two chats write one path", async () => {
+        const owner = analysis("first-thread");
+        const path = "notes/a.md";
+        (await upsertSessionItem(pool, owner, sessionItem(path, { by: "thread", threadId: "t1", hash: "sha256:one" })))._unsafeUnwrap();
+        const [before] = await rowsOf(owner.analysisId);
+
+        (await upsertSessionItem(pool, owner, sessionItem(path, { by: "thread", threadId: "t2", hash: "sha256:two" })))._unsafeUnwrap();
+
+        const [after] = await rowsOf(owner.analysisId);
+        expect(after).toMatchObject({ origin: "thread", thread_id: "t2", first_thread_id: "t1", created_at: before?.created_at });
     });
 
     const LONG_AGO = new Date("2026-01-01T00:00:00.000Z");
@@ -609,7 +630,11 @@ describe("the datasets of the steps", () => {
             await migrateTo(own.pool, "20261223120000_keep_one_item_for_each_file");
             const owner = analysis("a1");
             const path = "runs/r1/s1/output/cells";
-            (await upsertSessionItem(own.pool, owner, sessionItem("notes.md")))._unsafeUnwrap();
+            // The row of the earlier release, because a session write of this release names a column that the table lacks.
+            await own.pool.query(
+                `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, hash, thread_id)
+                 VALUES ('analysis', 'a1', 'notes.md', 'thread', 'file', 3, 'sha256:s', 't1')`,
+            );
             expect((await upsertStepItems(own.pool, owner, [stepDataset(path, "zarr")]))._unsafeUnwrapErr()).toMatchObject({
                 cause: { constraint: "cortex_items_kind_check" },
             });

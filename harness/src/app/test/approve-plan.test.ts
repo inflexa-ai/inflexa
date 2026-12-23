@@ -161,7 +161,7 @@ describe("approvePlan", () => {
         expect(presentFirst(d.authorizations).provenance).toEqual({ agentId: "plan-approval", callPath: ["plan-approval"] });
     });
 
-    it("puts the approval into the input of the run, and the part carries the same instant and approver", async () => {
+    it("puts the approval into the input of the run, and the part and the row of the run carry the same instant and approver", async () => {
         const d = doubles();
 
         const approval = (await approvePlan(depsOf(d), input()))._unsafeUnwrap();
@@ -183,6 +183,8 @@ describe("approvePlan", () => {
             approvedAt: new Date(atMs).toISOString(),
             approvedBy: IDENTITY.user,
         });
+        const { rows } = await pool.query("SELECT approved_at, user_id FROM cortex_runs WHERE run_id = $1", [approval.runId]);
+        expect(rows).toEqual([{ approved_at: new Date(atMs), user_id: IDENTITY.user }]);
     });
 
     it.each([

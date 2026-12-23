@@ -7,10 +7,11 @@ import { randomUUID } from "node:crypto";
 
 import { PLAN_ID_RE } from "../contracts/schemas/chat-parts.js";
 
-import type { ResultAsync } from "neverthrow";
+import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 import type { QueryConfig } from "pg";
 import { z } from "zod";
 
+import { clampLimit, decodeCursor, encodeCursor, type InvalidCursor } from "../lib/cursor.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { ensureAnalysisState } from "./analyses.js";
 import type { Querier } from "./db.js";
@@ -124,6 +125,8 @@ export type UpsertPlanInput = {
     analysisId: string;
     plan: unknown;
     parentPlanId?: string | null;
+    /** The thread in which a person can approve the plan. Absent for a plan that waits for no approval. */
+    threadId?: string | null;
 };
 
 /**
@@ -152,10 +155,10 @@ export function upsertPlan(pool: Querier & Connectable, input: UpsertPlanInput):
         return tryMutation("plans.upsertPlan", async () => {
             await client.query({
                 text: `INSERT INTO cortex_plans
-              (plan_id, analysis_id, plan, parent_plan_id, created_at)
-              VALUES ($1, $2, $3, $4, $5)
+              (plan_id, analysis_id, plan, parent_plan_id, created_at, thread_id)
+              VALUES ($1, $2, $3, $4, $5, $6)
               ON CONFLICT (plan_id) DO NOTHING`,
-                values: [input.planId, input.analysisId, JSON.stringify(input.plan), input.parentPlanId ?? null, now],
+                values: [input.planId, input.analysisId, JSON.stringify(input.plan), input.parentPlanId ?? null, now, input.threadId ?? null],
             });
         });
     };
@@ -303,6 +306,9 @@ export type PlanPage = {
     total: number;
 };
 
+/** The `title` of the stored document of the plan row `p` when it is a string, else SQL NULL. */
+export const TITLE_SQL = "CASE WHEN jsonb_typeof(p.plan->'title') = 'string' THEN p.plan->>'title' END";
+
 const PlanPageRowSchema = z.object({
     plan_id: z.string(),
     created_at: z.string(),
@@ -326,7 +332,7 @@ export function queryPlanPage(pool: Querier, analysisId: string, opts: { limit: 
         });
         const rowsResult = await pool.query({
             text: `SELECT p.plan_id, p.created_at, p.parent_plan_id,
-                     CASE WHEN jsonb_typeof(p.plan->'title') = 'string' THEN p.plan->>'title' END AS title,
+                     ${TITLE_SQL} AS title,
                      ${SUPERSEDED_BY_SQL},
                      (SELECT r.run_id FROM cortex_runs r
                        WHERE r.analysis_id = p.analysis_id AND r.plan_id = p.plan_id
@@ -350,6 +356,108 @@ export function queryPlanPage(pool: Querier, analysisId: string, opts: { limit: 
                 };
             }),
             total: countResult.rows[0]?.total ?? 0,
+        };
+    });
+}
+
+/** One plan that waits for the approval of a person. */
+export type WaitingPlan = {
+    planId: string;
+    analysisId: string;
+    threadId: string;
+    createdAt: string;
+    title: string | null;
+};
+
+export type WaitingPlanPage = {
+    plans: WaitingPlan[];
+    /** The cursor after the last plan, or null when the page exhausts the results. */
+    nextCursor: string | null;
+};
+
+const MAX_WAITING_PLANS = 200;
+
+/** A chat with no message for this long hides its waiting plans. */
+const SILENT_CHAT_DAYS = 14;
+
+const WaitingPlanRowSchema = z.object({
+    plan_id: z.string(),
+    analysis_id: z.string(),
+    thread_id: z.string(),
+    created_at: z.string(),
+    title: z.string().nullable(),
+});
+
+/**
+ * The position is `<createdAt>:<planId>`. A plan id holds no colon, and the time does, thus the last colon ends the time.
+ * The keyset compares the time as text, and each stored time has 3 digits of a second.
+ */
+function waitingPositionOf(cursor: string): { createdAt: string; planId: string } | null {
+    const text = decodeCursor(cursor);
+    if (text === null) return null;
+    const colon = text.lastIndexOf(":");
+    const createdAt = text.slice(0, colon);
+    const planId = text.slice(colon + 1);
+    return z.iso.datetime({ precision: 3 }).safeParse(createdAt).success && PLAN_ID_RE.test(planId) ? { createdAt, planId } : null;
+}
+
+/**
+ * One page of the plans of the chats of a person that wait for an approval, in the analyses of the list, newest first,
+ * in one statement. A plan waits while its thread is live, no run names it, and no plan of the same analysis names it as
+ * its parent. It does not show while its chat is silent: the newest message of the thread, or the plan in a thread with
+ * no message, is {@link SILENT_CHAT_DAYS} days old or older. The caller checks the access to the analyses.
+ */
+export function queryWaitingPlans(
+    pool: Querier,
+    input: { readonly analysisIds: readonly string[]; readonly userId: string; readonly limit: number; readonly cursor?: string },
+): ResultAsync<WaitingPlanPage, DbError | InvalidCursor> {
+    const after = input.cursor === undefined ? undefined : waitingPositionOf(input.cursor);
+    if (after === null) return errAsync({ type: "invalid_cursor" });
+    if (input.analysisIds.length === 0) return okAsync({ plans: [], nextCursor: null });
+    const limit = clampLimit(input.limit, MAX_WAITING_PLANS);
+
+    return tryQuery("plans.queryWaitingPlans", async () => {
+        // Only the chats of the waiting plans are read, and they are materialized, thus the newest message is read one time
+        // for each chat and not for each plan. The writes of one thread are serial and each takes the next `seq`, thus the
+        // highest `seq` is the newest message. The last join reads the stored document for the plans of the page only.
+        const { rows } = await pool.query({
+            text: `WITH open AS MATERIALIZED (
+                       SELECT p.plan_id, p.analysis_id, p.thread_id, p.created_at
+                         FROM cortex_plans p
+                        WHERE p.analysis_id = ANY($1::text[]) AND p.thread_id IS NOT NULL
+                          AND NOT EXISTS (SELECT FROM cortex_runs r WHERE r.analysis_id = p.analysis_id AND r.plan_id = p.plan_id)
+                          AND NOT EXISTS (SELECT FROM cortex_plans n WHERE n.parent_plan_id = p.plan_id AND n.analysis_id = p.analysis_id)
+                          ${after === undefined ? "" : "AND (p.created_at, p.plan_id) < ($4, $5)"}),
+                   chats AS MATERIALIZED (
+                       SELECT t.thread_id, t.analysis_id,
+                              (SELECT m.created_at FROM messages m WHERE m.thread_id = t.thread_id ORDER BY m.seq DESC LIMIT 1) AS last_message_at
+                         FROM cortex_analysis_threads t
+                        WHERE t.user_id = $2 AND t.deleted_at IS NULL AND t.thread_id IN (SELECT thread_id FROM open)),
+                   page AS (
+                       SELECT o.*
+                         FROM open o
+                         JOIN chats c ON c.thread_id = o.thread_id AND c.analysis_id = o.analysis_id
+                        WHERE COALESCE(c.last_message_at, o.created_at::timestamptz) > now() - interval '${SILENT_CHAT_DAYS} days'
+                        ORDER BY o.created_at DESC, o.plan_id DESC
+                        LIMIT $3)
+                   SELECT page.*, ${TITLE_SQL} AS title
+                     FROM page
+                     JOIN cortex_plans p ON p.plan_id = page.plan_id
+                    ORDER BY page.created_at DESC, page.plan_id DESC`,
+            values: [input.analysisIds, input.userId, limit + 1, ...(after === undefined ? [] : [after.createdAt, after.planId])],
+        });
+        const parsed = rows.map((raw) => WaitingPlanRowSchema.parse(raw));
+        const page = parsed.slice(0, limit);
+        const last = page.at(-1);
+        return {
+            plans: page.map((row) => ({
+                planId: row.plan_id,
+                analysisId: row.analysis_id,
+                threadId: row.thread_id,
+                createdAt: row.created_at,
+                title: row.title?.trim() || null,
+            })),
+            nextCursor: parsed.length > limit && last !== undefined ? encodeCursor(`${last.created_at}:${last.plan_id}`) : null,
         };
     });
 }

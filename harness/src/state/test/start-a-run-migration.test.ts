@@ -81,7 +81,7 @@ async function outcomeOf(pool: Pool, runId: string): Promise<{ status: string; e
 /** Each column of a run that the migration under test keeps, but the status. */
 async function columnsButTheStatus(pool: Pool, runId: string): Promise<unknown> {
     const { rows } = await pool.query<{ columns: unknown }>(
-        `SELECT to_jsonb(r) - ARRAY['status', 'dispatch_token', 'claimed_token'] AS columns FROM cortex_runs r WHERE run_id = $1`,
+        `SELECT to_jsonb(r) - ARRAY['status', 'dispatch_token', 'claimed_token', 'approved_at'] AS columns FROM cortex_runs r WHERE run_id = $1`,
         [runId],
     );
     return rows[0]?.columns;

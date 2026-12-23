@@ -1135,6 +1135,9 @@ not fail ([work-pause](openspec/specs/work-pause/spec.md)).
   part in the stream of its work. A host lists the active work, stops it, and
   resumes or holds paused work with `CoreRuntime.work`. A stop ends a turn or a
   run in each state. Only a client resumes paused work.
+- A run that starts to wait for a person leaves a record in `cortex_run_pauses`,
+  and the record stays after the wait. The steps that wait at the same time share
+  one record. The timeline of the analysis reads it.
 - A data profile pauses for an outage only. It is no work of an analysis, thus no
   person resumes it. A cause that needs a person fails the profile, and the next
   trigger starts it again.

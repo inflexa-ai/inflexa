@@ -263,7 +263,7 @@ const OF_A_SESSION = "origin IN ('thread', 'analysis')";
 
 /**
  * Write the item of a file that a session wrote. An item of a step or of a run at the same path does not change, and
- * an item keeps the time of its first write. A path that breaks the rule writes nothing.
+ * an item keeps the time and the thread of its first write. A path that breaks the rule writes nothing.
  */
 export function upsertSessionItem(q: Querier, owner: AnalysisOwner, item: ItemOf<"thread">): ResultAsync<void, DbError> {
     if (!isItemPath(item.path)) return okAsync(undefined);
@@ -271,8 +271,8 @@ export function upsertSessionItem(q: Querier, owner: AnalysisOwner, item: ItemOf
         const facts = factsRecord(item);
         await q.query({
             text: `WITH ${RECORD_OF_ANALYSIS}
-                   INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, format, columns, hash, thread_id)
-                   VALUES ('analysis', $1, $3, 'thread', 'file', $4, $5, $6, $7, $8)
+                   INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, format, columns, hash, thread_id, first_thread_id)
+                   VALUES ('analysis', $1, $3, 'thread', 'file', $4, $5, $6, $7, $8, $8)
                    ON CONFLICT (owner_id, owner_kind, path) DO UPDATE SET
                        origin = EXCLUDED.origin, size_bytes = EXCLUDED.size_bytes, format = EXCLUDED.format,
                        columns = EXCLUDED.columns, hash = EXCLUDED.hash, thread_id = EXCLUDED.thread_id,

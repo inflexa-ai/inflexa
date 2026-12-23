@@ -14,6 +14,7 @@ import { runLoop } from "../../loop/run-loop.js";
 import { TurnCredentialMissingError } from "../../loop/turn-credentials.js";
 import { toProviderError } from "../../providers/errors.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
+import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView, type ProjectViewFailure } from "../../workspace/project-view.js";
@@ -25,7 +26,10 @@ function failedCall(statusCode: number, message = `HTTP ${statusCode}`): ResultE
 }
 
 /** A pool that fails each query, because no test here reaches a write. */
-const unusedPool: Querier = { query: () => Promise.reject(new Error("the pause wrote a row outside a workflow")) };
+const unusedPool: Querier & Connectable = {
+    query: () => Promise.reject(new Error("the pause wrote a row outside a workflow")),
+    connect: () => Promise.reject(new Error("the pause wrote a row outside a workflow")),
+};
 
 describe("the cause of a pause", () => {
     it("names the cause of each failure that a person or time can repair", () => {

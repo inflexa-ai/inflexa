@@ -58,6 +58,7 @@ import { fakeLeases, leaseOverClient } from "../../../../sandbox/__fixtures__/le
 import type { SandboxRef } from "../../../../sandbox/types.js";
 import type { AnalysisStep } from "../../../../schemas/workflow-state.js";
 import { insertRun, queryRun, queryRunsByAnalysis, queryStepsByRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../../../state/index.js";
+import { queryAnalysisTimeline, type TimelineEvent } from "../../../../state/timeline.js";
 import { queryPausesOfWork, type PauseRecord } from "../../../../state/paused-work.js";
 import { reply, scriptedModel, text, type ScriptedFailure, type ScriptStep } from "../../../../testing.js";
 import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
@@ -429,6 +430,10 @@ async function resume(current: RunCase, runId: string): Promise<void> {
     expect(await createWork({ pool: rig.pool, ...WORK_DEPS }).resume(sessionOf(current.analysisId), runId)).toEqual({ kind: "resumed", workflows: 1 });
 }
 
+async function pausesInTimeline({ analysisId }: RunCase): Promise<readonly TimelineEvent[]> {
+    return (await queryAnalysisTimeline(rig.pool, analysisId, { limit: 10, kinds: new Set(["runPaused"]) }))._unsafeUnwrap().events;
+}
+
 describe("the pause of a run", () => {
     it("lists a running run with no waits as active work", async () => {
         const runId = rig.nextWorkflowId("run-active-");
@@ -549,7 +554,7 @@ describe("the pause of a run", () => {
         }
     }, 60_000);
 
-    it("two steps of one run that wait in paused each name their step", async () => {
+    it("two steps of one run that wait in paused each name their step, and the timeline keeps one pause of the run", async () => {
         const { runId, planId, current } = await prepareRun("run-pause-two-steps", {
             scripts: { S1: [failedRequest(402, "Payment Required"), ...completesStep()], S2: [failedRequest(402, "Payment Required"), ...completesStep()] },
         });
@@ -568,6 +573,7 @@ describe("the pause of a run", () => {
         const result = await handle.getResult();
         expect(result.status).toBe("completed");
         expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
+        expect(await pausesInTimeline(current)).toMatchObject([{ kind: "runPaused", runId, planId, cause: "host" }]);
 
         for (const stepId of ["S1", "S2"]) {
             const child = (await queryStepsByRun(rig.pool, runId))._unsafeUnwrap().find((step) => step.stepId === stepId)?.childWorkflowId;
@@ -737,6 +743,7 @@ describe("the pause of a run", () => {
             outage.down = false;
 
             expect(await handle.getResult()).toMatchObject({ status: "completed", completedSteps: ["S1"], failedSteps: [] });
+            expect(await pausesInTimeline(current)).toEqual([]);
         }, 60_000);
     }
 
@@ -774,7 +781,7 @@ describe("the pause of a run", () => {
     }
 
     it("a step that recovers during an outage of the host waits, and the run completes when the host answers", async () => {
-        const { runId, outage } = await recoverDuringOutage("run-outage-restart");
+        const { runId, current, outage } = await recoverDuringOutage("run-outage-restart");
         outage.down = false;
 
         expect(await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(runId).getResult()).toMatchObject({
@@ -782,6 +789,7 @@ describe("the pause of a run", () => {
             completedSteps: ["S1"],
             failedSteps: [],
         });
+        expect(await pausesInTimeline(current)).toEqual([]);
     }, 60_000);
 
     it("a cancel ends the wait of a step that recovered during an outage, with no more build", async () => {

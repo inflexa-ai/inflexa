@@ -70,6 +70,7 @@ const ANALYSIS_KEYED_TABLES = [
     "cortex_applied_memory_edits",
     "cortex_authoring_results",
     "cortex_paused_work",
+    "cortex_run_pauses",
     "cortex_sandbox_leases",
     "cortex_items",
     "cortex_file_notes",
@@ -85,6 +86,7 @@ const KEPT_TABLES = ["cortex_downloads"] as const;
 const NOTHING_LEFT: Record<string, number> = {
     cortex_analysis_state: 0,
     cortex_runs: 0,
+    cortex_run_pauses: 0,
     cortex_step_executions: 0,
     cortex_plans: 0,
     cortex_report_versions: 0,
@@ -115,6 +117,7 @@ const PURGED: Record<string, number> = { ...NOTHING_LEFT, cortex_sandbox_leases:
 const FULLY_SEEDED: Record<string, number> = {
     cortex_analysis_state: 1,
     cortex_runs: 2,
+    cortex_run_pauses: 1,
     cortex_step_executions: 2,
     cortex_plans: 1,
     cortex_report_versions: 2,
@@ -309,6 +312,11 @@ describe("createAnalysisPurge", () => {
             });
             await ledger.seedWorkflow(runId);
         }
+
+        await rig.pool.query({
+            text: "INSERT INTO cortex_run_pauses (pause_id, run_id, analysis_id, cause) VALUES ($1, $2, $3, 'outage')",
+            values: [`pause:${analysisId}`, runIds[0], analysisId],
+        });
 
         // A child step workflow of the first run — reachable only as a descendant.
         const childWorkflowId = `${String(runIds[0])}-step-0`;
