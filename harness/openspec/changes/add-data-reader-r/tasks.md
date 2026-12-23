@@ -10,7 +10,7 @@
 
 ## 2. The cells
 
-- [ ] 2.1 Split `cells.py` into the viewer and its source HDF5, with no change of an answer. Verify: each test of the first step passes with no change.
+- [x] 2.1 Split `cells.py` into the viewer and its source HDF5, with no change of an answer. Verify: each test of the first step passes with no change.
 - [ ] 2.2 Read H5Seurat. Verify: the maps, the columns, and two genes are equal to the values of R.
 - [ ] 2.3 Read Seurat objects with both kinds of assays, and SingleCellExperiment. Verify: as 2.2, and a map with half of the cells in another order, an assay in parts, and two studies in one file.
 
