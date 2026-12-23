@@ -66,7 +66,7 @@ The stored result SHALL carry the count of the kept files, of the files of each 
 
 ### Requirement: No read starts or doubts a profile
 
-A read of a profile SHALL report what the ledger row states: an attempt that runs, or an attempt that failed, over an earlier result. It SHALL NOT compare the row with the current files, and it SHALL NOT start a profile, because only the embedder knows when the files changed.
+A read of a profile SHALL report one state from the ledger row: an attempt that runs, or an attempt that failed, over an earlier result. A `running` row whose workflow ended or does not exist SHALL read as `failed`. It SHALL NOT compare the row with the current files, and it SHALL NOT start a profile, because only the embedder knows when the files changed.
 
 #### Scenario: A completed row with files that it never covered
 
@@ -188,7 +188,7 @@ Each reader SHALL keep the profile of each index root apart, with its source id 
 
 ### Requirement: The deletion of an index root stops and removes its profile
 
-`removeIndexRootProfiles` SHALL take the ids of at most 500 sources, and SHALL refuse more ids with `invalid` and remove nothing. It SHALL cancel the workflow of each running profile of those index roots, delete the rows of its pauses, and release its lease, and then SHALL delete the rows of the index roots with one statement, which deletes their index rows by the foreign key. The embedder SHALL call it when it deletes index roots, and SHALL NOT call it for an index root that only leaves one project.
+`removeIndexRootProfiles` SHALL take the ids of at most 500 sources, and SHALL refuse more ids with `invalid` and remove nothing. It SHALL lock the rows of those index roots, and under the locks it SHALL cancel the workflow of each running profile. Then the transaction of the locks SHALL delete the rows of its pauses, and the rows of the index roots with one statement, which deletes their index rows by the foreign key. DBOS commits the cancel on its own, thus a delete that fails SHALL keep the rows, and they read as `failed`. After the transaction, the removal SHALL end the leases of the canceled workflows, and a failure of that SHALL go to the log. The embedder SHALL call it when it deletes index roots, and SHALL NOT call it for an index root that only leaves one project.
 
 #### Scenario: A deleted source loses its profile
 
