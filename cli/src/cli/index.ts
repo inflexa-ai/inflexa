@@ -446,7 +446,7 @@ export function buildProgram(): Command {
         },
     );
 
-    // Dev/E2E command surface — `profile`, `run`, and `chat` boot the embedded harness runtime and
+    // Dev/E2E command surface — `run` and `chat` boot the embedded harness runtime and
     // exist to exercise the loop headlessly; the product conversation surface is the TUI chat. They
     // register ONLY in the dev channel, so a release binary's commands are the product alone: the gate
     // is at registration — an absent command is not in --help and invoking it fails non-zero as an

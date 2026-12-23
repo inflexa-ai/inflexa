@@ -40,13 +40,13 @@ In a client, a failed open MUST show a notice with the resolved path. It MUST NO
 #### Scenario: A session through SSH
 
 - **GIVEN** the CLI runs in a session where `SSH_CONNECTION` is set
-- **WHEN** the user opens a report page
+- **WHEN** the user runs `inflexa gui`
 - **THEN** no opener starts, and the warning shows the URL and the `ssh -L` command for its port
 
 #### Scenario: The browser setting is never
 
 - **GIVEN** `INFLEXA_BROWSER=never`, or `"browser": "never"` in config.json
-- **WHEN** the user opens an artifact, a report page, or a sign-in URL
+- **WHEN** the user opens an artifact, the HTML file of a report, or a sign-in URL
 - **THEN** no opener starts, and the notice shows the path or the URL and names the setting
 
 #### Scenario: Setup offers the browser setting where no browser can open
