@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ArtifactPage, ArtifactPageQuery } from "@inflexa-ai/harness";
+import { queryFileNotes, type ArtifactPage, type ArtifactPageQuery } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { Hono } from "hono";
 import { errAsync, okAsync } from "neverthrow";
@@ -36,7 +36,7 @@ import type { ServerBoot } from "../../boot.ts";
 import type { OpenTarget } from "../../../types/session.ts";
 import type { PoolRuntime, ServerEnv } from "../../http.ts";
 import { DEFAULT_AGENT_PATH_OPTS, prunePreviews } from "../../../modules/harness/artifact_open.ts";
-import { artifactRoutes, type ArtifactRoutesOpts } from "../artifacts.ts";
+import { artifactRoutes, DEFAULT_ARTIFACT_ROUTES_OPTS, type ArtifactRoutesOpts } from "../artifacts.ts";
 import { DEFAULT_FS_ROUTE_OPTS, fsRoutes } from "../fs.ts";
 import { anyOf } from "../../../test_support/matchers.ts";
 
@@ -81,14 +81,20 @@ afterAll(() => {
     rmSync(join(PREVIEWS, ".."), { recursive: true, force: true });
 });
 
-function appWith(opts: Pick<ArtifactRoutesOpts, "listArtifacts">, boot: ServerBoot<PoolRuntime> = readyBoot): Hono<ServerEnv> {
-    const routes = artifactRoutes(boot, { ...opts, agentPath: { ...DEFAULT_AGENT_PATH_OPTS, previewsDir: PREVIEWS } });
+function appWith(
+    opts: Pick<ArtifactRoutesOpts, "listArtifacts"> & Partial<Pick<ArtifactRoutesOpts, "readNotes">>,
+    boot: ServerBoot<PoolRuntime> = readyBoot,
+): Hono<ServerEnv> {
+    const routes = artifactRoutes(boot, { readNotes: () => okAsync(new Map()), ...opts, agentPath: { ...DEFAULT_AGENT_PATH_OPTS, previewsDir: PREVIEWS } });
     return new Hono<ServerEnv>().route("/api/v1/analyses/:analysisId/artifacts", routes);
 }
 
-const UNEXPECTED: Pick<ArtifactRoutesOpts, "listArtifacts"> = {
+const UNEXPECTED: Pick<ArtifactRoutesOpts, "listArtifacts" | "readNotes"> = {
     listArtifacts: () => {
         throw new Error("the test did not expect a call of listArtifacts");
+    },
+    readNotes: () => {
+        throw new Error("the test did not expect a call of readNotes");
     },
 };
 
@@ -519,7 +525,7 @@ describe("GET {A}/artifacts", () => {
 
         expect(response.status).toBe(200);
         expect(list).toEqual({
-            artifacts: [{ ...entry, absolutePath: null, kind: "figure", language: "text" }],
+            artifacts: [{ ...entry, absolutePath: null, kind: "figure", language: "text", note: null }],
             total: 2,
             page: 0,
             perPage: 100,
@@ -784,6 +790,51 @@ describe("GET {A}/artifacts", () => {
         const { app: routes } = listing();
 
         const response = await routes.request("/api/v1/analyses/ana-1/artifacts");
+
+        expect(response.status).toBe(500);
+        expect(await response.json()).toMatchObject({ error: "internal_error" });
+    });
+
+    test("scenario: A file with a note, and a file with none: one read gives the notes of the page", async () => {
+        const log = { ...entry, path: "runs/r1/s1/output/run.log" };
+        const sentence = "Volcano plot of the treated samples against the controls.";
+        const reads: { analysisId: string; paths: readonly string[] }[] = [];
+        const app = appWith({
+            listArtifacts: () => okAsync({ entries: [entry, log], total: 2, extensionCounts: [] }),
+            readNotes: (_pool, analysisId, paths) => {
+                reads.push({ analysisId, paths });
+                return okAsync(new Map([[entry.path, { description: sentence, kind: "figure" }]]));
+            },
+        });
+
+        const list = listBody.parse(await jsonBody(app.request("/api/v1/analyses/a1/artifacts")));
+
+        expect(list.artifacts.map((row) => row["note"])).toEqual([sentence, null]);
+        expect(reads).toEqual([{ analysisId: "a1", paths: [entry.path, log.path] }]);
+    });
+
+    test("scenario: A note with a short title", async () => {
+        const app = appWith({
+            listArtifacts: () => okAsync({ entries: [entry], total: 1, extensionCounts: [] }),
+            readNotes: () => okAsync(new Map([[entry.path, { title: "Volcano plot", description: "Volcano plot of the treated samples.", kind: "figure" }]])),
+        });
+
+        const list = listBody.parse(await jsonBody(app.request("/api/v1/analyses/a1/artifacts")));
+
+        expect(list.artifacts.map((row) => row["note"])).toEqual(["Volcano plot"]);
+    });
+
+    test("the production routes read the notes with the function of the harness", () => {
+        expect(DEFAULT_ARTIFACT_ROUTES_OPTS.readNotes).toBe(queryFileNotes);
+    });
+
+    test("scenario: The notes cannot be read", async () => {
+        const app = appWith({
+            listArtifacts: () => okAsync({ entries: [entry], total: 1, extensionCounts: [] }),
+            readNotes: () => errAsync({ type: "query_failed", op: "test", cause: "down" }),
+        });
+
+        const response = await app.request("/api/v1/analyses/a1/artifacts");
 
         expect(response.status).toBe(500);
         expect(await response.json()).toMatchObject({ error: "internal_error" });

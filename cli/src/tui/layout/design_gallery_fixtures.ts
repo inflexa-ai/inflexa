@@ -1145,6 +1145,7 @@ export const mockRunArtifacts: ArtifactList = {
             stepId: "fit-de-model",
             threadId: null,
             createdAt: "2026-12-17T10:02:00.000Z",
+            note: null,
             template: null,
         },
     ],
