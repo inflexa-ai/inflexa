@@ -12,6 +12,9 @@ import type { AgentSession } from "../auth/types.js";
 import type { DbError } from "../lib/db-result.js";
 import type { RunSynthesis } from "../schemas/run-synthesis.js";
 
+/** The most characters of the title of an entry. */
+export const MAX_MEMORY_TITLE_CHARS = 240;
+
 export const MEMORY_ENTRY_TYPES = ["goal", "decision", "constraint", "hypothesis", "question", "finding", "caveat", "deliverable"] as const;
 export type MemoryEntryType = (typeof MEMORY_ENTRY_TYPES)[number];
 

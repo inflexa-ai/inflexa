@@ -587,7 +587,7 @@ describe("the name of an analysis from its goal", () => {
 
     it("A title at the limit stays, and a longer title gets a cut", () => {
         expect(nameFrom({ ...titled, title: "a".repeat(240) })).toBe("a".repeat(240));
-        expect(nameFrom({ ...titled, title: "a".repeat(300) })).toBe("a".repeat(240) + "…");
+        expect(nameFrom({ ...titled, title: "a".repeat(241) })).toBe("a".repeat(240) + "…");
     });
 
     it("A cut never splits a character", () => {
