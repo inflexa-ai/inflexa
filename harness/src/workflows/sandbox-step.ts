@@ -542,8 +542,8 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         },
     };
     // A step has no person: an attached credential that needs a sign-in pauses the step, and a resume builds again.
-    // DBOS exposes no JS AbortSignal that fires on `cancelWorkflow` — cancellation
-    // is enforced at DBOS checkpoint (step) boundaries, not cooperatively in-loop.
+    // A cancel of the workflow aborts an open model request through the cancel signal of the DBOS step, which
+    // `durableCalls` gives to the provider. Thus the loop needs no signal here.
     const neverAbort = new AbortController().signal;
     const agent = await buildPausing({
         pause: pause.afterFailure,
