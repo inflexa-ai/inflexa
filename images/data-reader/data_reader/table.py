@@ -13,6 +13,8 @@ ColumnKind = Literal["groups", "values"]
 
 # The kinds of an array that can name things: categories can be numbers too.
 _NAMES = "biufOSU"
+# R stores a missing integer, logical value, or code of a factor as the smallest i4.
+MISSING_IN_R = -(1 << 31)
 
 
 class Groups(NamedTuple):
@@ -104,6 +106,23 @@ def _grouped(values: list[str]) -> Groups:
     names = sorted({value for value in values if value})
     codes = {name: code for code, name in enumerate(names)} | {"": -1}
     return Groups(np.fromiter((codes[value] for value in values), dtype=_smallest(len(names)), count=len(values)), names)
+
+
+def factor(codes: Array, names: list[str]) -> Groups:
+    """A factor of R, whose codes start at 1."""
+    present = within(np.where(codes == MISSING_IN_R, 0, codes), 0, len(names))
+    return Groups((present - 1).astype(_smallest(len(names))), names)
+
+
+def flags(values: Array) -> Groups:
+    """The logical values of R."""
+    return Groups(within(np.where(values == MISSING_IN_R, -1, values), -1, 1).astype("i1"), ["False", "True"])
+
+
+def integers(values: Array) -> Array:
+    """The integers of R, with NaN for a missing one."""
+    absent = values == MISSING_IN_R
+    return np.where(absent, np.nan, values) if absent.any() else values
 
 
 def _smallest(count: int) -> str:

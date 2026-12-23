@@ -5,13 +5,14 @@ from functools import partial
 from typing import Any
 
 import h5py
+import numpy as np
 
 from data_reader import table
 from data_reader.cells import Column, Part, Study
 from data_reader.errors import ReadError
-from data_reader.hdf5 import Array, Hdf5, vector, within
+from data_reader.hdf5 import Array, Hdf5, is_vector, vector, within
 from data_reader.matrix import Dense, Matrix, SparseByCell, SparseByFeature
-from data_reader.table import Names
+from data_reader.table import Groups, Names
 
 _SYMBOLS = ("gene_symbols", "gene_symbol", "feature_name", "gene_name", "gene_names", "symbol")
 _SPARSE: dict[str, type[SparseByCell | SparseByFeature]] = {"csr_matrix": SparseByCell, "csc_matrix": SparseByFeature}
@@ -31,6 +32,9 @@ def opened(hdf5: Hdf5) -> Study:
     if _is_group(file, "matrix") and _is_group(file["matrix"], "features"):
         part = _tenx(hdf5, file["matrix"])
         return Study("10x", part.count, [part])
+    if _is_group(file, "assays") and _is_group(file, "meta.data") and isinstance(file.get("cell.names"), h5py.Dataset):
+        part = _seurat(hdf5, file)
+        return Study("h5seurat", part.count, [part])
     raise ReadError("unsupported", "layout")
 
 
@@ -95,6 +99,67 @@ def _tenx(hdf5: Hdf5, group: h5py.Group) -> Part:
     )
 
 
+def _seurat(hdf5: Hdf5, file: h5py.File) -> Part:
+    cells = table.length(file["cell.names"])
+    about, assay = file["meta.data"], file["assays"][_word(file.attrs["active.assay"])]
+    features = table.length(assay["features"])
+    stored = next((assay[name] for name in ("data", "counts") if name in assay), None)
+    matrix: Matrix | None = None
+    if isinstance(stored, h5py.Group):
+        _same(stored.attrs["dims"], (features, cells))
+        matrix = SparseByCell(hdf5, stored, cells, features)
+    elif isinstance(stored, h5py.Dataset):
+        # HDF5 has the axes of R in the other order.
+        _same(stored.shape, (cells, features))
+        matrix = Dense(hdf5, stored, 0)
+    index = _index(about) if "_index" in about.attrs else None
+    return Part(
+        count=cells,
+        maps=_seurat_maps(hdf5, file["reductions"], cells) if _is_group(file, "reductions") else {},
+        columns={name: _seurat_column(hdf5, about[name], cells) for name in _in_order(about, "colnames") if name != index},
+        features=lambda: table.names(table.text(hdf5, assay["features"]), None, []),
+        feature_count=features,
+        matrix=matrix,
+    )
+
+
+def _seurat_maps(hdf5: Hdf5, reductions: h5py.Group, cells: int) -> dict[str, Callable[[], Array]]:
+    """The reductions with a place for each cell. A reduction of some cells does not say which ones, thus it is no map."""
+
+    def load(data: h5py.Dataset) -> Array:
+        both: Array = hdf5.load(data, (0, 2)).T
+        return both
+
+    found = {name: group.get("cell.embeddings") for name, group in reductions.items() if isinstance(group, h5py.Group)}
+    return {
+        name: partial(load, data)
+        for name, data in found.items()
+        if isinstance(data, h5py.Dataset) and data.ndim == 2 and data.shape[0] >= 2 and data.shape[1] == cells and data.dtype.kind in "iuf"
+    }
+
+
+def _seurat_column(hdf5: Hdf5, node: h5py.Group | h5py.Dataset, count: int) -> Column:
+    def kind() -> table.ColumnKind | None:
+        if isinstance(node, h5py.Group):
+            return "groups" if is_vector(node.get("values"), count) and is_vector(node.get("levels"), kinds="OS") else None
+        if "s3class" in node.attrs:
+            # Another class changes what the numbers mean.
+            return "groups" if _word(node.attrs["s3class"]) == "logical" and is_vector(node, count) else None
+        return table.kind(node, count)
+
+    def load() -> Groups | Array:
+        if isinstance(node, h5py.Group):
+            return table.factor(hdf5.load(node["values"]), table.text(hdf5, node["levels"]))
+        if "s3class" in node.attrs:
+            flags = hdf5.load(node)
+            # SeuratDisk writes a missing logical value as 2.
+            return table.flags(np.where(flags == 2, table.MISSING_IN_R, flags))
+        values = table.column(hdf5, node, None)
+        return table.integers(values) if node.dtype.kind in "iu" and not isinstance(values, Groups) else values
+
+    return Column(kind, load)
+
+
 def _feature_names(hdf5: Hdf5, group: h5py.Group, count: int, index: str, symbols: tuple[str, ...], ids: tuple[str, ...]) -> Names:
     def read(name: str) -> list[str]:
         # The place of a name in its list is the place of the feature in the matrix.
@@ -114,6 +179,9 @@ def _is_group(parent: h5py.Group, name: str) -> bool:
 
 
 def _word(value: Any) -> str:
+    # R has no single value, thus its attributes are arrays.
+    if isinstance(value, np.ndarray) and value.size == 1:
+        value = value.item()
     return value.decode() if isinstance(value, bytes) else str(value)
 
 
