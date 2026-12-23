@@ -38,11 +38,31 @@ The reader SHALL find the format from the content of the file, and not only from
 
 ### Requirement: The cells of an object of R
 
-The reader SHALL match the cells of a map and of a matrix with the cells of the study by their names. A cell that a map does not have SHALL have no coordinate. A gene SHALL come from the normalized layer of the active assay, or from its counts when it has no normalized layer. When the numbers of an object are not in the file, or are in more than one part, the facts SHALL give 0 parts, and the maps and the columns SHALL still work.
+In a Seurat object, the reader SHALL match the cells of a map and of a matrix with the cells of the study by their names. In a SingleCellExperiment object, the parts have one order, thus the place of a cell decides, as in R. A cell that a map does not have SHALL have no coordinate.
 
 #### Scenario: A map of some cells
 - **WHEN** a reduction of a Seurat object has only half of the cells, in another order
 - **THEN** each of these cells has its own coordinate, and the others have none
+
+#### Scenario: An assay of some cells
+- **WHEN** the active assay of a Seurat object has only half of the cells, in another order
+- **THEN** each of these cells has its own number of a gene, and the others have none
+
+#### Scenario: A map that does not name its cells
+- **WHEN** a reduction in an H5Seurat file has fewer cells than the study
+- **THEN** the facts do not name this map
+
+### Requirement: The genes of an object of R
+
+A gene SHALL come from the normalized layer of the active assay, or from its counts when it has no normalized layer. When the numbers of an object are not in the file, or are in more than one part, the facts SHALL give 0 parts, and the maps and the columns SHALL still work.
+
+#### Scenario: An object after its analysis
+- **WHEN** a Seurat object also has scaled numbers for its variable genes, and these end after the first 1 GiB of the unpacked file
+- **THEN** a read of a gene does not count them against its memory, and it gives the normalized numbers
+
+#### Scenario: A large dense layer that a gene needs
+- **WHEN** the normalized layer of the newer kind of assay is dense, and it ends after the first 1 GiB of the unpacked file
+- **THEN** the facts give 0 parts, a read of a gene is refused, and the maps and the columns still work
 
 #### Scenario: An assay in more than one part
 - **WHEN** the active assay has one normalized layer for each sample

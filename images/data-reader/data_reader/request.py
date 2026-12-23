@@ -6,9 +6,12 @@ from dataclasses import dataclass
 from typing import Any, Literal, NoReturn
 
 from data_reader.errors import ReadError
-from data_reader.limits import CELLS, FEATURE_TEXT, PARTS
+from data_reader.limits import CELLS, FEATURE_TEXT, PARTS, ROWS_CELLS
 
-Kind = Literal["facts", "map", "column", "feature", "features"]
+# The largest integer that each program that reads JSON has.
+_LARGEST = (1 << 53) - 1
+
+Kind = Literal["facts", "map", "column", "feature", "features", "rows"]
 
 
 @dataclass(frozen=True)
@@ -23,9 +26,13 @@ class Read:
     kind: Kind
     limit: int
     region: Region | None = None
-    # The name of the map, the column, or the feature, or the text of the search.
+    # The name of the map, the column, the feature, or the table, or the text of the search.
     name: str = ""
     part: int = 0
+    # A read of rows: the places of the columns, the first row, and the count of the rows.
+    columns: tuple[int, ...] = ()
+    first: int = 0
+    count: int = 0
 
 
 def parse(body: bytes) -> tuple[str, Read]:
@@ -55,6 +62,15 @@ def parse(body: bytes) -> tuple[str, Read]:
             if not 1 <= len(text) <= FEATURE_TEXT:
                 _refuse()
             read = Read("features", limit, region, text)
+        case "rows":
+            asked = _fields(fields["read"], {"kind", "table", "columns", "from", "count"})
+            if not isinstance(asked["columns"], list) or not 1 <= len(asked["columns"]) <= ROWS_CELLS:
+                _refuse()
+            columns = tuple(_integer(at, 0, _LARGEST) for at in asked["columns"])
+            if len(set(columns)) != len(columns):
+                _refuse()
+            first, count = _integer(asked["from"], 0, _LARGEST), _integer(asked["count"], 1, ROWS_CELLS // len(columns))
+            read = Read("rows", limit, region, _text(asked["table"]), columns=columns, first=first, count=count)
         case _:
             _refuse()
     if "grant" not in fields:

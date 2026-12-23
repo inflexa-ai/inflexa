@@ -12,15 +12,15 @@
 
 - [x] 2.1 Split `cells.py` into the viewer and its source HDF5, with no change of an answer. Verify: each test of the first step passes with no change.
 - [x] 2.2 Read H5Seurat. Verify: the maps, the columns, and two genes are equal to the values of R.
-- [ ] 2.3 Read Seurat objects with both kinds of assays, and SingleCellExperiment. Verify: as 2.2, and a map with half of the cells in another order, an assay in parts, and two studies in one file.
+- [x] 2.3 Read Seurat objects with both kinds of assays, and SingleCellExperiment. Verify: as 2.2, and a map with half of the cells in another order, an assay in parts, and two studies in one file.
 
 ## 3. The table and the summary
 
 The first app accepts the shapes before 3.1.
 
-- [ ] 3.1 Write the facts and the rows of a table, and the summary, with their place in `CONTRACT.md`. Verify: tests for each type of a column, an unknown class, long texts, two equal names, and the bound of the cells, with the values of R.
-- [ ] 3.2 Write each kind of read into `warm.py`, and the new limits into the README. Verify: each read works through HTTP in the locked process.
+- [x] 3.1 Write the facts and the rows of a table, and the summary, with their place in `CONTRACT.md`. Verify: tests for each type of a column, an unknown class, long texts, two equal names, and the bound of the cells, with the values of R.
+- [x] 3.2 Write each kind of read into `warm.py`, and the new limits into the README. Verify: each read works through HTTP in the locked process.
 
 ## 4. The proof
 
-- [ ] 4.1 Read a generated Seurat object of 50,000 cells through the service on a laptop, with the simulated storage. Verify: the pull request has the times of the facts, a map, a column, and a gene, and the memory.
+- [x] 4.1 Read a generated Seurat object of 50,000 cells through the service on a laptop, with the simulated storage. Verify: the pull request has the times of the facts, a map, a column, and a gene, and the memory.

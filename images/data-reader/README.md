@@ -4,7 +4,9 @@ The data reader is a small service that runs beside the data. It reads a part of
 large scientific file, and it sends only what a viewer draws. A browser that reads
 such a file directly sends many small requests over a slow link.
 
-It reads files of cells: H5AD, H5MU, Loom, and 10x HDF5. It finds the format from the
+It reads files of cells: H5AD, H5MU, Loom, 10x HDF5, H5Seurat, and the Seurat and
+SingleCellExperiment objects in RDS and RData files. It also reads the tables of RDS and
+RData files, and it gives a summary of each other object of R. It finds the format from the
 content of the file. [`CONTRACT.md`](./CONTRACT.md) gives the requests, the answers,
 the errors, and the grant.
 
