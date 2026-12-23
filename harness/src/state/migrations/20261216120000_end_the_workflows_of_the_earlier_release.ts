@@ -27,8 +27,6 @@
  *
  * A schema that holds no thread, no analysis, no run, and no pause ran no work of an earlier release. Thus the migration
  * ends nothing there.
- *
- * `scripts/end-the-workflows-of-the-release.sql` ends the work of this release for a rollback by hand.
  */
 
 import { sql, type RawBuilder } from "kysely";
@@ -80,7 +78,7 @@ const RETIRED_HARNESS_WORKFLOW_NAMES: readonly string[] = [
  * pending row in any schema loses no work, and a row of a retired name fails each recovery until the recovery limit.
  * The shard of a watchdog is not here: its parent, a watchdog, holds it in the chain.
  */
-export const SCHEDULED_WORKFLOW_NAMES: readonly string[] = ["sandbox-reaper", "sandbox-reconciler", "sandbox-watchdog-parent"];
+const SCHEDULED_WORKFLOW_NAMES: readonly string[] = ["sandbox-reaper", "sandbox-reconciler", "sandbox-watchdog-parent"];
 
 /** The error of a run and of a step that the end of the release stopped. */
 export const RELEASE_END_REASON = "The work stopped at an upgrade of the harness.";
