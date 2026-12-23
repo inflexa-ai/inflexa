@@ -17,7 +17,7 @@ import { z } from "zod";
 import { analysisScopeOf } from "../../auth/types.js";
 import type { DbError } from "../../lib/db-result.js";
 import { toThrowable } from "../../lib/result.js";
-import { MEMORY_CONFIDENCES, MEMORY_ENTRY_TYPES, type MemoryLink, type MemoryPort } from "../../memory/port.js";
+import { MAX_MEMORY_TITLE_CHARS, MEMORY_CONFIDENCES, MEMORY_ENTRY_TYPES, type MemoryLink, type MemoryPort } from "../../memory/port.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { durableStepKey } from "../workspace/edit-file.js";
 
@@ -49,7 +49,7 @@ const inputSchema = z
             .describe(
                 "Required for scope='analysis': `goal`, `decision`, `constraint`, `hypothesis`, `question`, `finding`, `caveat`, or `deliverable`. Omit for scope='user'.",
             ),
-        title: z.string().min(1).max(240).optional().describe("Optional short title (useful for findings and deliverables)."),
+        title: z.string().min(1).max(MAX_MEMORY_TITLE_CHARS).optional().describe("Optional short title (useful for findings and deliverables)."),
         text: z.string().min(1).max(MAX_MEMORY_ENTRY_CHARS).describe("Concise, self-contained text to remember."),
         confidence: z
             .enum(MEMORY_CONFIDENCES)

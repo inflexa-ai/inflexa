@@ -58,6 +58,15 @@ describe("remember and recall_memory tools", () => {
         expect(recall.quiet).toBe(true);
     });
 
+    it("takes a title at the limit of an entry title, and refuses a longer one", () => {
+        const { inputSchema } = createRememberTool({ memory: createPostgresMemory({ pool }) });
+        const issuesOf = (title: string) =>
+            inputSchema.safeParse({ scope: "analysis", type: "finding", text: "A finding.", title }).error?.issues.map(({ code, path }) => ({ code, path }));
+
+        expect(issuesOf("a".repeat(240))).toBeUndefined();
+        expect(issuesOf("a".repeat(241))).toEqual([{ code: "too_big", path: ["title"] }]);
+    });
+
     it("verifies quote against genuine user turns before writing a goal, and rejects fabricated or synthetic quotes", async () => {
         const memory = createPostgresMemory({ pool });
         const history = createThreadHistory(pool);

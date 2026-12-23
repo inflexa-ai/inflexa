@@ -16,6 +16,7 @@ import type {
     MemoryEntry,
     MemoryEntryWithState,
 } from "./port.js";
+import { MAX_MEMORY_TITLE_CHARS } from "./port.js";
 
 const CONFIDENCE_RANK: Readonly<Record<MemoryConfidence, number>> = {
     low: 0,
@@ -159,9 +160,6 @@ export function goalChainOf(goal: MemoryEntryWithState, allEntries: readonly Mem
     };
 }
 
-/** The limit of a goal title in a name, the limit of the tool that writes the title. */
-const GOAL_TITLE_MAX = 240;
-
 /**
  * The name of an analysis that has this goal, on one line and never blank: the title of the current goal, else its text
  * cut at a word. A model wrote both, thus a control or a bidi character of them does not reach the name.
@@ -169,7 +167,7 @@ const GOAL_TITLE_MAX = 240;
 export function analysisNameOfGoal(goal: Pick<GoalChainView, "title" | "currentText">): string {
     const line = (text: string): string => collapseWhitespace(cleanFreeText(collapseWhitespace(text), text.length));
     const title = line(goal.title ?? "");
-    return title === "" ? deriveThreadTitle(line(goal.currentText)) : deriveThreadTitle(title, GOAL_TITLE_MAX);
+    return title === "" ? deriveThreadTitle(line(goal.currentText)) : deriveThreadTitle(title, MAX_MEMORY_TITLE_CHARS);
 }
 
 /** Build the typed read-only Evidence view from derived analysis entries. */
