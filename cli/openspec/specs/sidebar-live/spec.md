@@ -356,7 +356,7 @@ Clicking a run row in the sidebar `RUNS` section MUST open that run directly in 
 
 ### Requirement: Live run detail view with step groups, step inspector, and recovery
 
-The Run detail view MUST join `detail.plan.steps` and `detail.steps` by `stepId`, show semantic names and elapsed time, keep `Active` and `Failed & blocked` groups open and `Completed` collapsed by default, preserve step selection across live updates, inspect blocker/methods/files with logs and usage under disclosure (never step summaries), and provide direct `Resume`/`Hold`, `Answer`, `Cancel`, and draft `Diagnose / Retry in chat` recovery actions.
+The Run detail view MUST join `detail.plan.steps` and `detail.steps` by `stepId`, show semantic names and elapsed time, keep `Active` and `Failed & blocked` groups open and `Completed` collapsed by default, preserve step selection across live updates, inspect blocker/methods/files with logs and usage under disclosure (never step summaries), and provide direct `Resume`/`Hold`, `Answer`, `Cancel`, and `Retry`, and draft `Diagnose in chat` recovery actions.
 
 #### Scenario: Run detail joins plan and step rows and preserves selection on live refresh
 
