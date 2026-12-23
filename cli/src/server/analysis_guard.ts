@@ -20,8 +20,7 @@ export const DEFAULT_ANALYSIS_GUARD_OPTS: AnalysisGuardOpts = {
  *
  * The lock keeps one provenance recorder on each signed chain across processes. The server takes it at the
  * first request for an analysis and holds it until the process exits, as a fence against an installed
- * binary from before the server, which shares the database and the lock folder and writes the chain of an
- * `inputs add` directly. The in-process input tool of a chat asserts the same lock.
+ * binary from before the server, which shares the database and the lock folder and writes the chain directly.
  *
  * Mount it AFTER the routes of `/api/v1/analyses` that have no analysis id (`resolve`): a handler that
  * answers before the guard in the registration order ends the chain, and the guard pattern also matches

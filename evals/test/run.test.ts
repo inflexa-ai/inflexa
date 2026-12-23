@@ -79,7 +79,7 @@ describe("turnInputOf", () => {
         );
         expect(input.map((message) => message.content)).toEqual([
             "Is it done?",
-            "[Project Map]\nProject files, read-only, under /project. The input files and the downloaded references are below the folder of each source:\n- /project/src-cohort \"Cohort data\"",
+            "[Project Map]\nProject files, read-only, under /project. Each file, also a downloaded one, is below the folder of its source:\n- /project/src-cohort \"Cohort data\"",
             "[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n" +
                 "- run-0193f7a2: run 0193f7a2-0000-7000-8000-000000000001, working, 1 of 3 steps",
             "[Analysis memory]\nNo adopted goal yet.",
@@ -91,7 +91,7 @@ describe("turnInputOf", () => {
         expect(input.map((message) => message.content)).toEqual([
             "Hi",
             "[Analysis Context]\nA treatment study.",
-            "[Project Map]\nProject files, read-only, under /project. The input files and the downloaded references are below the folder of each source:\n- /project/src-cohort \"Cohort data\"",
+            "[Project Map]\nProject files, read-only, under /project. Each file, also a downloaded one, is below the folder of its source:\n- /project/src-cohort \"Cohort data\"",
             "[Analysis memory]\nNo adopted goal yet.",
         ]);
     });
@@ -103,7 +103,7 @@ describe("the agent of a case", () => {
         const report = await turnInputOf(evalCase({ agent: "report", user: "# Report Brief" }), []);
 
         expect(planner).toEqual([{ role: "user", content: "## Research Question\nWhich genes change?" }]);
-        expect(report.map((message) => message.content)).toEqual(["# Report Brief", "[Project Map]\nProject files, read-only, under /project. The input files and the downloaded references are below the folder of each source:\n- /project/src-cohort \"Cohort data\""]);
+        expect(report.map((message) => message.content)).toEqual(["# Report Brief", "[Project Map]\nProject files, read-only, under /project. Each file, also a downloaded one, is below the folder of its source:\n- /project/src-cohort \"Cohort data\""]);
     });
 
     test("a run agent case gives the seed of the run, then the items of the turn", async () => {

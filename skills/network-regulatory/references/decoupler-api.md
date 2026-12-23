@@ -14,7 +14,7 @@ import numpy as np
 
 Never call `dc.op.collectri()`, `dc.op.progeny()`, or any other `dc.op.*()` loader: they fetch from the OmniPath web API, and there is no network egress. Load the network from a file already available to you.
 
-**Resolve the file before you write the script.** Ask for the *dataset* by what it is, not by a path — reference data is provisioned per-environment, so the directory, the filename, and the format all vary and none of them are yours to assume:
+**Resolve the file before you write the script.** Ask for the *dataset* by what it is, not by a path — each project holds its own reference data, so the directory, the filename, and the format all vary and none of them are yours to assume:
 
 | You need | Ask for | Standard sources |
 |-|-|-|
@@ -25,7 +25,7 @@ Then read it with the reader its format actually calls for — these circulate a
 
 Regulon and pathway-weight files are frequently distributed as R `.rda` (this is
 how PROGENy and DoRothEA are published), which pandas cannot open — those need
-rpy2. Check the format the inventory reports and pick the reader from it:
+rpy2. Check the format of the file and pick the reader from it:
 
 ```python
 import pandas as pd

@@ -128,7 +128,7 @@ Two independent blockers, both fatal:
 1. The `omnipath` Python package is **not installed**. `sq.gr.ligrec` imports it, so the call fails at import time — before any parameter is even read.
 2. Even with the package present, its interaction resources (CellPhoneDB, CellChatDB) are fetched from a **web API**, and there is no network egress.
 
-There is no drop-in offline substitute: no ligand-receptor pair resource ships in the reference data catalog, and the squidpy entry point is unusable regardless of how interactions are supplied.
+There is no drop-in offline substitute: the squidpy entry point is unusable regardless of how interactions are supplied.
 
 If ligand-receptor analysis is requested, **report the blocker** rather than silently substituting a different analysis. If the user supplies their own ligand-receptor pair table (a DataFrame with source/target gene columns), a permutation test can be implemented directly against the expression matrix and the spatial graph — but state the assumptions and that it is not a validated CellPhoneDB run.
 

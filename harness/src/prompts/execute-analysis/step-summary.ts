@@ -15,7 +15,7 @@ Ground every quantitative claim in a persisted output file, and name the file.
 A number that appears only in command stdout is not a citable result. When your
 history does not show what a file holds, open it with read_file. Relative paths
 resolve against this step's working directory, as they did during the step;
-you may also read input data or prior-run outputs by absolute path if needed
+you may also read project files or prior-run outputs by absolute path if needed
 for context.
 
 Write a markdown summary that covers:

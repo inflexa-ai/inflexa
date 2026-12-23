@@ -252,12 +252,12 @@ refs <- meffilListCellTypeReferences()
 
 `load_DNAm_Clocks_data()` and `load_DNAmGA_Clocks_data()` pull clock coefficients from `methylclockData` **via ExperimentHub**, and `DNAmAge()`/`DNAmGA()` call them for you on first use. ExperimentHub resolves against Bioconductor's servers, and there is no network egress — so left to itself, the very first `DNAmAge()` call fails, not the modelling that follows it.
 
-**Establish where the clock coefficients come from before you write the script.** They are not a catalogued reference dataset, and there is no path you can assume — so the first thing to determine is whether an ExperimentHub cache already holding the `methylclockData` resources exists in this environment at all. Two outcomes, and only two:
+**Establish where the clock coefficients come from before you write the script.** They are not a reference dataset that you can get as a file, and there is no path you can assume — so the first thing to determine is whether an ExperimentHub cache already holding the `methylclockData` resources exists in this environment at all. Two outcomes, and only two:
 
 | Situation | What to do |
 |-|-|
 | An ExperimentHub cache directory holding the `methylclockData` resources is present | Point ExperimentHub at it and open it offline, as below. Both chronological/biological and gestational coefficients live in the same cache. |
-| No such cache exists | Epigenetic age estimation cannot run. Report that and move on — do not request one as though it were a provisionable dataset, and do not invent a path. |
+| No such cache exists | Epigenetic age estimation cannot run. Report that and move on — do not invent a path. |
 
 If a cache is available, point ExperimentHub at it and force it offline *before* the first clock call, so it reads the cache instead of trying to refresh from the network:
 

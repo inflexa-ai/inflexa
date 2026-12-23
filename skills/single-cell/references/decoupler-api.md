@@ -12,7 +12,7 @@ Never call `dc.op.collectri()`, `dc.op.progeny()`, `dc.op.msigdb()`, or any othe
 egress. Load every network from a file already available to you.
 
 **Resolve the file before you write the script.** Ask for the *dataset* by what it
-is, not by a path — reference data is provisioned per-environment, so the
+is, not by a path — each project holds its own reference data, so the
 directory, the filename, and the format all vary and none of them are yours to
 assume:
 
@@ -29,7 +29,7 @@ happily and returns meaningless activities.
 
 Pathway-weight and regulon files are frequently distributed as R `.rda` (this is
 how PROGENy and DoRothEA are published), which pandas cannot open — those need
-rpy2. Check the format the inventory reports and pick the reader from it:
+rpy2. Check the format of the file and pick the reader from it:
 
 ```python
 import pandas as pd
@@ -49,7 +49,7 @@ def read_rda_frame(path: str) -> pd.DataFrame:
 ```python
 import pandas as pd
 
-# `regulon_path` is a path you resolved from the reference inventory, not a literal.
+# `regulon_path` is a path you resolved, not a literal.
 # CollecTRI is CSV; if you resolved DoRothEA instead, it is .rda — use read_rda_frame.
 collectri = pd.read_csv(regulon_path)
 # Long format: source (TF), target (gene symbol), weight (+1 activation / -1 repression)
@@ -61,7 +61,7 @@ collectri = pd.read_csv(regulon_path)
 ### PROGENy (Pathway Activity)
 
 ```python
-# `pathway_path` resolved from the reference inventory.
+# `pathway_path` is a path you resolved, not a literal.
 # PROGENy is published as .rda — read_csv on it fails outright.
 progeny = read_rda_frame(pathway_path)
 # Columns as shipped: gene, weight, p.value, pathway. Rename to the long format
@@ -73,7 +73,7 @@ progeny = read_rda_frame(pathway_path)
 ### MSigDB Gene Sets
 
 ```python
-# `geneset_path` resolved from the reference inventory — ask for the collection
+# `geneset_path` is a path you resolved — ask for the collection
 # by name, not by filename. Gene-set collections ship as GMT, whose lines are
 # ragged (a set per line, members to the end), so pandas cannot read one: parse
 # it, or hand the path straight to a tool that takes GMT (gseapy, fgsea).

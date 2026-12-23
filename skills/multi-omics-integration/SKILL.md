@@ -36,10 +36,9 @@ Choose the method based on your analytical question and data characteristics:
 - Prior knowledge (kinase-substrate, TF-target, ligand-receptor, enzyme-metabolite) must come
   from an interaction file resolved from the reference data available to you. The **OmniPath**
   web service is unreachable — egress is blocked, so `omnipath.interactions.*.get()` and every
-  `dc.op.*()` loader fail — but the same content is in the reference inventory as a static
-  export, alongside a separate genome-scale scored PPI. Both are opt-in downloads: resolve what
-  you need up front, and if it does not resolve, report that and scope the analysis to the
-  networks that are available.
+  `dc.op.*()` loader fail. The same content exists as a static export of
+  OmniPath, and STRING gives a separate genome-scale scored PPI. Resolve what you need up front,
+  and if you cannot get it, report that and scope the analysis to the networks that are available.
 - Build a custom cross-omics network from those edges + data-driven correlations.
 - Analyze with **NetworkX** or **igraph**: community detection, centrality, shortest paths.
 - Appropriate when you want to model regulatory or signaling relationships between modalities.
@@ -99,7 +98,7 @@ Start with MOFA+ (unsupervised). Move to DIABLO if the question has a clear cate
 
 ## Anti-Patterns
 
-- **An OmniPath web query or a `dc.op.*()` loader**: The sandbox has no network, and each call fails. Use the static export from the reference inventory.
+- **An OmniPath web query or a `dc.op.*()` loader**: The sandbox has no network, and each call fails. Use a static export that you resolved.
 - **The python `snfpy` port**: It is not installed, because it breaks against the current scikit-learn. Use `SNFtool` through rpy2.
 - **The default MILP solver for CARNIVAL or COSMOS**: `lpSolve` does not close on a full-size network, and the symptom is a hang, not an error. Pass `cbc` and the path from `Sys.which("cbc")`. If the path is empty, report that CBC is absent.
 - **A scored PPI as the network of CARNIVAL**: The PPI has no sign and no direction. Use a causal interaction set, with one signed edge for each source/target pair.

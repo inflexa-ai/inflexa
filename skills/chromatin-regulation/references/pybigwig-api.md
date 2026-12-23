@@ -6,7 +6,7 @@ Python extension for reading and writing BigWig and BigBed files. Built on libBi
 
 pyBigWig accepts an HTTP/HTTPS URL as well as a path, but the remote route is dead here: there is no network egress, so `pyBigWig.open()` on a URL fails outright rather than merely running slowly. Open files that are already available to you.
 
-That covers reference tracks too — a blacklist region set, a mappability track, a conservation track (phyloP, phastCons). **Resolve those before you write the script**, asking for the *track* by what it is rather than by a path: reference data is provisioned per-environment, so the directory, the filename, and the genome build all vary and none are yours to assume. A conservation track is only meaningful against the build it was computed on, and a mismatched build reads cleanly while returning values for the wrong coordinates — check `bw.chroms()` against your intervals before trusting anything.
+That covers reference tracks too — a blacklist region set, a mappability track, a conservation track (phyloP, phastCons). **Resolve those before you write the script**, asking for the *track* by what it is rather than by a path: each project holds its own reference data, so the directory, the filename, and the genome build all vary and none are yours to assume. A conservation track is only meaningful against the build it was computed on, and a mismatched build reads cleanly while returning values for the wrong coordinates — check `bw.chroms()` against your intervals before trusting anything.
 
 If a track you need is not available, say so in your report and continue with the analysis that does not depend on it. Do not invent a path and do not substitute a different build.
 

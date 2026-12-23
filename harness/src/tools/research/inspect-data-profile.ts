@@ -322,7 +322,7 @@ export function createInspectDataProfileTool(pool: Querier, readAccess: Pick<Rea
         id: "inspect_data_profile",
         concurrent: true,
         description:
-            "Read the data profile: the authoritative record of what the input data is — the study and its design, the organism, what varies with its values, " +
+            "Read the data profile: the authoritative record of what the data is — the study and its design, the organism, what varies with its values, " +
             "and each group, file, and dataset with its path, its columns, what it holds, and what can mislead a reader. " +
             "When the index roots of the project hold profiles, each index root has its own profile: the overview gives one entry for each index root, " +
             "with its `indexRootId` and its name, and `indexRootId` selects the profile of one index root, for its items. " +

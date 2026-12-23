@@ -63,7 +63,7 @@ Feature table with MS2 spectra
 
 Only the first step of this tree is runnable here, and only if a library is provided. The two fallback tiers are absent binaries — see the notes below before planning on either.
 
-- **An experimental MS/MS spectral library is in the reference inventory, as an opt-in download rather than part of a default install** — so it is resolvable, and may or may not actually be staged. Resolve it by what it is before planning annotation. Two things decide whether the match is meaningful, and the entry states both: the library mixes precursor-only records in with true fragmentation spectra, so restrict to fragmentation spectra first or you will "match" on mass alone; and it covers both ionisation modes, so restrict to the mode your data was acquired in. If nothing resolves, report that spectral annotation cannot be run and deliver the feature table with m/z, RT, adduct and isotope annotation, which is complete and useful without compound IDs. Do not invent a library path and do not silently downgrade to formula guesses presented as identifications.
+- **Annotation needs an experimental MS/MS spectral library, for example MassBank.** Resolve it by what it is before planning annotation. Two things decide whether the match is meaningful: the library mixes precursor-only records in with true fragmentation spectra, so restrict to fragmentation spectra first or you will "match" on mass alone; and it covers both ionisation modes, so restrict to the mode your data was acquired in. If nothing resolves, report that spectral annotation cannot be run and deliver the feature table with m/z, RT, adduct and isotope annotation, which is complete and useful without compound IDs. Do not invent a library path and do not silently downgrade to formula guesses presented as identifications.
 - **A spectral match is a level-2 identification, not a compound ID.** Report it as "matches the reference spectrum for X" with the similarity score and the number of matched fragments, and say what was not confirmed — without an authentic standard run on the same instrument, retention time and absolute confirmation are missing. Never promote a library hit to an unqualified identification.
 - **Annotation stops at spectral matching.** De novo formula prediction and structure elucidation — SIRIUS, MetFrag, CSI:FingerID — are not available, so a feature with no library match stays unidentified. Report it that way rather than inferring a formula.
 - matchms handles spectral similarity scoring (cosine, modified cosine, entropy).
@@ -92,16 +92,16 @@ Normalized, log2-transformed feature matrix
 
 ### 7. Pathway Mapping
 
-**Pathway mapping needs metabolite-set reference data that is not provisioned here.** KEGG compound mapping, SMPDB/KEGG-module metabolite sets, and KEGG pathway-map rendering all resolve over the network, which is blocked — and no metabolite-set collection is in the reference inventory (the catalogued pathway sets are gene-based: Reactome, WikiPathways, MSigDB hallmark). Check what is available before planning this step; if nothing is, report it and stop at the annotated, statistically-tested feature table rather than inventing a mapping.
+**Pathway mapping needs a metabolite-set collection, and there is usually none.** KEGG compound mapping, SMPDB/KEGG-module metabolite sets, and KEGG pathway-map rendering all resolve over the network, which is blocked for a script, and the usual pathway sets are gene-based (Reactome, WikiPathways, MSigDB hallmark). Check what is available before planning this step; if nothing is, report it and stop at the annotated, statistically-tested feature table rather than inventing a mapping.
 
 - If a KEGG compound mapping or a metabolite-set file resolves locally, map the annotated metabolites and run a hypergeometric test on the metabolite sets.
 - The KEGG map-rendering API is a network call and fails here. Plot your own summary of the pathway.
 
 ## Anti-Patterns
 
-- **Library matches on precursor mass alone**: The spectral library of the reference inventory mixes precursor-only records with fragmentation spectra, and it covers both ionization modes. Keep only the fragmentation spectra of the mode of your data before you match.
+- **Library matches on precursor mass alone**: A public spectral library mixes precursor-only records with fragmentation spectra, and it covers both ionization modes. Keep only the fragmentation spectra of the mode of your data before you match.
 - **A formula or a structure for a feature with no library match**: SIRIUS, MetFrag, and CSI:FingerID are not installed. Report the feature as unidentified.
-- **A metabolite pathway enrichment from a network resource**: KEGG and SMPDB use the network, and the reference inventory has no metabolite-set collection. Stop at the annotated and tested feature table, and say why.
+- **A metabolite pathway enrichment from a network resource**: KEGG and SMPDB use the network, and a gene-based pathway set does not replace a metabolite set. With no metabolite-set file, stop at the annotated and tested feature table, and say why.
 - **An OpenMS pipeline**: OpenMS is not installed and cannot be. Use XCMS.
 - **WRONG normalization for drift**: Do NOT use TIC or PQN to correct instrument signal drift across a batch. Use LOESS on QC pool injections for drift correction.
 - **Skipping blank subtraction**: Remove the features that are present in the blanks at more than 30% of the sample intensity.

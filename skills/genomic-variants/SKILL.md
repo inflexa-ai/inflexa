@@ -86,8 +86,8 @@ Two environment constraints shape what is possible:
   MR workflows begin with (`extract_instruments`, `extract_outcome_data`) needs
   network. Ask for the exposure and outcome GWAS rather than attempting it.
 - **Instruments must arrive already clumped.** LD clumping needs either the API
-  or a PLINK-format LD reference panel, and neither is available — the staged
-  1000 Genomes entry is a phasing panel, a different product. Correlated
+  or a PLINK-format LD reference panel, and neither is available — the
+  phased 1000 Genomes panel is for phasing, a different product. Correlated
   instruments bias the estimate and understate its standard error with nothing
   failing, so confirm independence rather than assuming it.
 
@@ -104,17 +104,14 @@ are not installed, and their caches and plugin data cannot be fetched anyway.
 Resolve an annotation resource from the reference data available to you and join
 on position and alleles.
 
-- **Some of the resources this section needs are in the reference inventory and
-  some are not.** ClinVar (GRCh38, with its tabix index), GENCODE gene
-  annotation, indexed genome sequence for human and mouse, and hg19/hg38
-  conversion chains are all available as opt-in downloads. Still absent, and too
-  large to stage this way: gnomAD and dbSNP. Note that the genome sequence and
-  ClinVar share a contig-naming convention that the GENCODE annotation does not —
-  check each resolved entry's stated naming rather than assuming they agree.
-  Resolve what you need by what it is, up front, and expect an opt-in resource
-  may not be staged. If it is absent: say so plainly, deliver the
-  annotation-independent results (call sets, quality metrics, cohort allele
-  frequencies computed from your own AC/AN), and state what must be provisioned.
+- **Resolve what you need by what it is, up front**: ClinVar with its tabix index,
+  a GENCODE gene annotation, an indexed genome sequence, the conversion chains
+  between builds. Expect that a resource can be absent, and that gnomAD and dbSNP
+  are too large to get whole. An Ensembl genome sequence and ClinVar share a
+  contig-naming convention that the GENCODE annotation does not — check the naming
+  of each file rather than assuming they agree. If you cannot get a resource: say
+  so plainly, deliver the annotation-independent results (call sets, quality
+  metrics, cohort allele frequencies computed from your own AC/AN), and state what is missing.
   Never invent a resource path, never substitute a different database
   unannounced, and never quietly drop a filtering step whose reference is
   missing — an unfiltered call set reported as filtered is the worst outcome
@@ -123,13 +120,12 @@ on position and alleles.
   `CLNREVSTAT` before believing `CLNSIG`: a single-submitter claim with no
   assertion criteria is not equivalent to an expert-panel review, and reporting
   the two alike overstates confidence. Its contigs are unprefixed (`1`, not
-  `chr1`), the opposite of the staged GENCODE annotation — reconcile naming
+  `chr1`), the opposite of the GENCODE annotation — reconcile naming
   before joining, or every intersect returns empty without erroring.
-- **A 1000 Genomes hit in the inventory is not a filtering resource.** What is
-  staged under that name is a phased haplotype reference panel — a phasing
-  input, not a truth set. Same cohort, different product. Binding it to a
-  filtering step is not an error that surfaces; it is one that quietly produces
-  a meaningless result, so check what an entry is *for* before using it.
+- **A phased 1000 Genomes panel is not a filtering resource.** It is a haplotype
+  reference panel — a phasing input, not a truth set. Same cohort,
+  different product. Binding it to a filtering step is not an error that surfaces;
+  it is one that quietly produces a meaningless result, so check what a file is *for* before using it.
 
 ### 5. Reading evidence behind a call
 
@@ -149,9 +145,8 @@ on position and alleles.
 - **A join of ClinVar and GENCODE without a contig check**: ClinVar uses `1`,
   and GENCODE uses `chr1`. If you do not reconcile the names, each intersect is
   empty and no error occurs.
-- **The 1000 Genomes entry as a resource for a filter**: It is a phased haplotype
-  panel for phasing, not an allele frequency set or an LD panel. gnomAD and
-  dbSNP are not staged.
+- **The phased 1000 Genomes panel as a resource for a filter**: It is a haplotype
+  panel for phasing, not an allele frequency set or an LD panel.
 - **An OpenGWAS call or LD clumping in a Mendelian randomization step**: Both
   use the network or an LD panel, and neither is available. Ask for the summary
   statistics as files, with the instruments clumped already.
@@ -162,10 +157,9 @@ on position and alleles.
   relatedness inflates test statistics. Exclude or model related pairs.
 - **Wrong reference genome build**: Do NOT mix GRCh37/hg19 and GRCh38/hg38
   coordinates. Verify the reference build of all input files before analysis.
-  Conversion chains for both directions are in the reference inventory as an
-  opt-in download; the resolved entry states the one preparation step they need
-  before a reader will open them. Conversion is lossy — intervals in regions
-  rearranged between builds drop out entirely — so compare the count going in
+  UCSC publishes the conversion chains for both directions, gzipped: gunzip one
+  into a writable directory, because the standard R chain reader rejects the
+  `.gz`. Conversion is lossy — intervals in regions rearranged between builds drop out entirely — so compare the count going in
   against the count coming out and report the loss rather than presenting a
   converted set as complete.
 - **Not filtering by quality/depth**: Do not trust raw VCF output. Unfiltered

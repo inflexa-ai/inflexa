@@ -75,16 +75,14 @@ bigWig track, or an aligned BAM
   stack the region-by-bin matrix, matplotlib for the heatmap and column-mean
   profile. See `references/signal-tracks-api.md`.
 - Anchor on your own peak set by default. TSS-anchored profiles need a gene
-  annotation; **GENCODE gene annotation is in the reference inventory, as an
-  opt-in download rather than part of a default install**, so resolve it before
-  planning on it and expect it may not be staged. If it is absent, report the
-  gap rather than substituting an arbitrary region set.
+  annotation, for example GENCODE. **Resolve it before planning on it**, and
+  expect that it can be absent. If you cannot get it, report the gap rather than substituting an arbitrary region set.
 - Normalize the signal (RPKM or CPM) before you compare samples.
 
 ### 3. Peak annotation
 
 - Overlaps, nearest-gene assignment and distance-to-TSS with `pybedtools` or
-  PyRanges, against a gene annotation resolved from the reference inventory.
+  PyRanges, against a gene annotation that you resolved.
 - Report the annotation source and version. Nearest-gene is a proximity claim,
   not a regulatory one — a peak's nearest gene is not necessarily its target.
 
@@ -110,12 +108,11 @@ Fragment files or a peak/tile count matrix
 ### 5. Motif analysis and footprinting — not available
 
 Neither can be assembled from what is here. Motif enrichment needs a scanner and
-a motif database: none is staged, and chromVAR was dropped from Bioconductor
+a motif database: no scanner is installed, and chromVAR was dropped from Bioconductor
 (which is why Signac is pinned to a version that predates its removal).
 Footprinting needs a Tn5-bias-correcting scorer, which is likewise absent.
 
-Genome sequence is resolvable from the reference inventory, but sequence alone
-is not a motif analysis. Report the gap and confine the conclusions to what the
+Genome sequence alone is not a motif analysis. Report the gap and confine the conclusions to what the
 peaks and counts support — do not approximate either method, and do not name a
 TF from a peak's nearest gene and present it as motif evidence.
 
@@ -125,7 +122,7 @@ TF from a peak's nearest gene and present it as motif evidence.
   reimplement a caller. The peak set is an input. Report the input that is
   necessary.
 - **A motif or footprint result**: No motif scanner, no motif database, and no
-  Tn5-bias scorer is staged. chromVAR is not in Bioconductor. Do not
+  Tn5-bias scorer is installed. chromVAR is not in Bioconductor. Do not
   approximate the method, and do not name a TF from the nearest gene of a peak.
 - **A failed `import snapatac2` on arm64**: This is expected. SnapATAC2 has no
   linux-aarch64 wheel. Use the scanpy route on the count matrix.

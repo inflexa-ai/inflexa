@@ -105,7 +105,7 @@ export function createGrepTool(
         id: "grep",
         concurrent: true,
         description:
-            "Regex search over the text files of the workspace (input data, prior runs, step " +
+            "Regex search over the text files of the workspace (project files, prior runs, step " +
             "outputs, summaries, syntheses). It reads the workspace directly and runs no sandbox command. Pass a file or a " +
             "directory path; directories are searched recursively. Results are " +
             `capped at ${DEFAULT_MAX_MATCHES} matches, and each preview at ${DEFAULT_MAX_MATCH_BYTES} characters of its line. ` +

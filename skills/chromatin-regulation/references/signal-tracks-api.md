@@ -2,7 +2,7 @@
 
 Producing normalized signal from aligned reads, and plotting it over regions of
 interest. Everything here is built from `pysam`, `pyBigWig`, `bedtools`, `numpy`
-and `matplotlib`, which are the staged route for this work.
+and `matplotlib`, which are the installed route for this work.
 
 Normalization is the part to get right: it is arithmetic you apply yourself from
 the mapped-read total, and an unnormalized track compared against a normalized

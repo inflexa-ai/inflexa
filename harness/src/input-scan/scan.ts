@@ -39,7 +39,7 @@ const MAX_FORMATS_READ_PER_SET = 16;
 export type ScanInputTreeArgs = {
     readonly session: AgentSession;
     readonly fs: WorkspaceFilesystem;
-    /** Directory to scan, relative to the analysis root (e.g. `data/inputs`). */
+    /** Directory to scan, relative to the analysis root (e.g. `runs/r1/s1/output`). */
     readonly root: string;
     /** Walk ceiling; defaults to {@link MAX_SCANNED_FILES}. */
     readonly limit?: number;

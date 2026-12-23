@@ -10,7 +10,7 @@ import { liveSourcesOf } from "../connectors/build.js";
 export type PlannerAgentMeta = {
     readonly id: string;
     readonly description: string;
-    /** The public databases that the agent queries at run time, thus a step of the agent needs no staged copy of them. */
+    /** The public databases that the agent queries at run time, thus a step of the agent needs no copy of them in the project. */
     readonly liveSources: readonly string[];
 };
 

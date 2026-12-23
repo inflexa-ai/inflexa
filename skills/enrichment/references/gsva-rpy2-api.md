@@ -49,8 +49,8 @@ gs_list = ro.ListVector({
     name: ro.StrVector(genes) for name, genes in gene_sets.items()
 })
 
-# Or load a gene set file resolved from the reference inventory (no network egress,
-# so nothing may be fetched at runtime). Ask for the dataset by what it is — the
+# Or load a gene set file that you resolved before the script runs (a script has no
+# network egress). Ask for the dataset by what it is — the
 # MSigDB hallmark collection for your organism is the reliable default; Reactome and
 # WikiPathways cover curated pathways; GO/oncogenic/immunologic collections only if
 # your environment happens to have them. The directory, filename, and format all vary
@@ -58,7 +58,7 @@ gs_list = ro.ListVector({
 #
 # `gmt_path` holds the resolved path. readGMT() reads GMT only: one set per line,
 # tab-separated — set name, description, then member gene symbols (HGNC for human,
-# MGI for mouse). If the inventory reports another format, parse it in Python and
+# MGI for mouse). If the file has another format, parse it in Python and
 # build the ro.ListVector above instead.
 ro.r.assign("gmt_path", gmt_path)
 ro.r('gs_list <- readGMT(gmt_path, valueType="list")')
@@ -203,7 +203,7 @@ plage_df.index = list(base.rownames(ro.r("plage_scores")))
 ## Using GeneSetCollection (Bioconductor)
 
 ```python
-ro.r.assign("gmt_path", gmt_path)  # resolved from the reference inventory
+ro.r.assign("gmt_path", gmt_path)  # a path that you resolved
 
 ro.r('''
 library(GSEABase)

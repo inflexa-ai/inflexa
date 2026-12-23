@@ -23,8 +23,8 @@ the retrieval.
 
 **LD clumping is not available either**, and this one changes the analysis rather
 than just the plumbing. `clump_data()` needs the API; `ieugwasr::ld_clump()`
-accepts a local `bfile`, but no PLINK-format LD reference panel is catalogued —
-the staged 1000 Genomes entry is a phasing panel, a different product. So
+accepts a local `bfile`, but it needs a PLINK-format LD reference panel —
+the phased 1000 Genomes panel is for phasing, a different product. So
 **instruments must arrive already clumped.** Correlated instruments violate the
 independence assumption behind IVW: the estimate is biased and its standard error
 is understated, with nothing failing. Confirm independence with the person who

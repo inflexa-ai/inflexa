@@ -11,7 +11,7 @@
  * A reference names the path alone and the session stamps the hash, thus the tool gives no hash.
  *
  * The order is the code-unit order of the path. Two calls over one snapshot give one listing, thus the
- * agent reads a stable set. A snapshot can pin many thousands of staged inputs, thus the listing stops at
+ * agent reads a stable set. A snapshot can pin many thousands of files, thus the listing stops at
  * a cap and it carries the total count and a truncation marker.
  *
  * The columns come from the first bytes of a listed entry. The path of a snapshot entry is untrusted, thus
@@ -106,9 +106,8 @@ export type ListPinnedArtifactsToolDeps = {
 const HEADER_CAP_BYTES = 16 * 1024;
 
 /**
- * The cap of the listing. A snapshot pins each staged input of the analysis, and such a set can hold
- * many thousands of entries. One entry costs one file read, thus the cap bounds both the reply and the
- * work of the call.
+ * The cap of the listing. A snapshot can pin many thousands of files. One entry costs one file read, thus the
+ * cap bounds both the reply and the work of the call.
  */
 const LISTING_CAP = 200;
 

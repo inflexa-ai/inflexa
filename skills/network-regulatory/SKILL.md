@@ -51,7 +51,7 @@ Choose the method based on your data type and analytical goal:
 5. **Protein-protein interaction network**
    - The **STRING** and **OmniPath** web APIs are unreachable — egress is blocked, so
      every query fails. A PPI network has to come from an interaction file resolved
-     from the reference data available to you; if none is provisioned, say so and
+     from the reference data available to you; if you cannot get one, say so and
      scope the analysis to what is, rather than substituting another network.
    - Build graph with **NetworkX** or **igraph** for analysis.
    - Filter edges by confidence/evidence type before analysis.

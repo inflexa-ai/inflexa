@@ -76,7 +76,7 @@ Each matched entry carries:
 **From a sandbox script (Python/R):**
 
 **The panel is a lookup, not a file.** It ships inside the agent runtime and is
-never staged onto disk, so there is no path to resolve and nothing to read — a
+never on disk, so there is no path to resolve and nothing to read — a
 script that goes looking for a safety-panel CSV is hunting for a file that does
 not exist in any environment.
 

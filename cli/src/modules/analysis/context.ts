@@ -163,12 +163,9 @@ export async function resolveSingleAnalysis(flags: ContextFlags, emptyHint: stri
 /**
  * Acquire `analysis`'s instance lock for a deliberate mutation, or die naming the
  * analysis and the way forward. This is the single guard that keeps one process the
- * writer of an analysis's signed provenance chain (the #37 two-recorder fix): the
- * `profile`/`run`/`chat` commands and the `inputs add`/`remove` subcommands all claim
- * it before touching the analysis. `remedy` is the per-command tail — the only line
- * that differs between "wait for the run to finish" and "add inputs there" — appended
- * to the shared refusal. The process-exit hook (`src/index.ts`) releases the lock, so
- * a caller that bails after this leaks nothing.
+ * writer of an analysis's signed provenance chain (the #37 two-recorder fix).
+ * `remedy` is the tail of the command, appended to the shared refusal. The process-exit
+ * hook (`src/index.ts`) releases the lock, so a caller that bails after this leaks nothing.
  */
 export function claimAnalysisOrFail(analysis: Analysis, remedy: string): void {
     const lock = acquireInstanceLock(analysis.id);

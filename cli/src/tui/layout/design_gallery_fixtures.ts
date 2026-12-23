@@ -1013,7 +1013,7 @@ export const mockAgentViewEntries: readonly AgentViewEntry[] = [
         kind: "call",
         id: "t2",
         name: "read_file",
-        detail: "data/inputs/f1/samples.tsv",
+        detail: "/project/src-cohort/samples.tsv",
         status: "ok",
         durationMs: 31,
     },
