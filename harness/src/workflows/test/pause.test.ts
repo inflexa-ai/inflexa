@@ -18,7 +18,10 @@ import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView, type ProjectViewFailure } from "../../workspace/project-view.js";
-import { buildPausing, outageDelayMs, pauseCauseOf, pauseTopic, readWhenHostAnswers, viewWhenHostAnswers, workPause } from "../pause.js";
+import { buildPausing, outageDelayMs, pauseCauseOf, pauseTopic, readWhenHostAnswers, viewWhenHostAnswers, workPause, type BuildPause } from "../pause.js";
+
+/** A pause whose reads of the host run with no row. */
+const inPlace = <T>(reads: () => Promise<T>): Promise<T> => reads();
 
 /** A model call that failed after its retries, as the retry envelope throws it. */
 function failedCall(statusCode: number, message = `HTTP ${statusCode}`): ResultError {
@@ -104,6 +107,7 @@ describe("the delays of a wait that records no pause", () => {
         const attempts: number[] = [];
         const read = readWhenHostAnswers(
             {
+                inPlace,
                 waitOut: (failure, attempt) => {
                     if (failure instanceof HostOutage) attempts.push(attempt);
                     return Promise.resolve(true);
@@ -123,6 +127,7 @@ describe("the delays of a wait that records no pause", () => {
         const attempts: number[] = [];
         const read = readWhenHostAnswers(
             {
+                inPlace,
                 waitOut: (failure, attempt) => {
                     if (failure instanceof HostOutage) attempts.push(attempt);
                     return Promise.resolve(failure instanceof HostOutage);
@@ -145,6 +150,7 @@ describe("the first read of the project view of work that starts", () => {
         let renewed = false;
         const view = await viewWhenHostAnswers(
             {
+                inPlace,
                 waitOut: () => {
                     renewed = true;
                     return Promise.resolve(true);
@@ -156,11 +162,11 @@ describe("the first read of the project view of work that starts", () => {
     });
 
     it("fails with the refusal when no pause holds the credential suspended", async () => {
-        await expect(viewWhenHostAnswers({ waitOut: () => Promise.resolve(false) }, refused)).rejects.toBeInstanceOf(CredentialRefused);
+        await expect(viewWhenHostAnswers({ inPlace, waitOut: () => Promise.resolve(false) }, refused)).rejects.toBeInstanceOf(CredentialRefused);
     });
 
     it("does not wait for a failure that is no failure of the host", async () => {
-        const noWait = { waitOut: () => Promise.reject(new Error("the read waited")) };
+        const noWait = { inPlace, waitOut: () => Promise.reject(new Error("the read waited")) };
         await expect(viewWhenHostAnswers(noWait, () => errAsync({ kind: "port_failed", cause: new Error("HTTP 500") }))).rejects.toMatchObject({
             value: { kind: "port_failed", cause: { message: "HTTP 500" } },
         });
@@ -212,18 +218,22 @@ describe("the build of an agent in a workflow body", () => {
     const signal = new AbortController().signal;
     const noWait = (): Promise<never> => Promise.reject(new Error("a build that records its outcome never waits outside a pause"));
 
+    /** A pause that a person resumes at once. It records the cause of each failure. */
+    const resumesEach = (causes: unknown[]): BuildPause => ({
+        afterFailure: (failure) => {
+            causes.push(pauseCauseOf(failure));
+            return Promise.resolve("resume");
+        },
+        inPlace,
+        waitOut: noWait,
+    });
+
     it("pauses on the need of a build, and builds again after the resume", async () => {
         const recorded = inBody();
         const causes: unknown[] = [];
         let builds = 0;
         const agent = await buildPausing({
-            pause: {
-                afterFailure: (failure) => {
-                    causes.push(pauseCauseOf(failure));
-                    return Promise.resolve("resume");
-                },
-                waitOut: noWait,
-            },
+            pause: resumesEach(causes),
             signal,
             build: () => {
                 builds += 1;
@@ -241,13 +251,7 @@ describe("the build of an agent in a workflow body", () => {
         const causes: unknown[] = [];
         let builds = 0;
         const agent = await buildPausing({
-            pause: {
-                afterFailure: (failure) => {
-                    causes.push(pauseCauseOf(failure));
-                    return Promise.resolve("resume");
-                },
-                waitOut: noWait,
-            },
+            pause: resumesEach(causes),
             signal,
             build: () => {
                 builds += 1;
@@ -270,6 +274,7 @@ describe("the build of an agent in a workflow body", () => {
                     pauses.push([cause, attempt]);
                     return Promise.resolve(cause === "outage" ? "retry" : "resume");
                 },
+                inPlace,
                 waitOut: noWait,
             },
             signal,
@@ -306,7 +311,7 @@ describe("the build of an agent in a workflow body", () => {
             builds += 1;
             return Promise.reject(refusal);
         };
-        await expect(buildPausing({ pause: { afterFailure: noPause, waitOut: () => Promise.resolve(false) }, signal, build })).rejects.toBe(refusal);
+        await expect(buildPausing({ pause: { afterFailure: noPause, inPlace, waitOut: () => Promise.resolve(false) }, signal, build })).rejects.toBe(refusal);
 
         builds = 0;
         await expect(buildPausing({ pause: undefined, signal, build })).rejects.toBe(refusal);
@@ -320,6 +325,7 @@ describe("the build of an agent in a workflow body", () => {
         const built = buildPausing({
             pause: {
                 afterFailure: noPause,
+                inPlace,
                 waitOut: () => {
                     stop.abort();
                     return Promise.resolve(true);
@@ -337,6 +343,7 @@ describe("the build of an agent in a workflow body", () => {
         const agent = await buildPausing({
             pause: {
                 afterFailure: noPause,
+                inPlace,
                 waitOut: () => {
                     renewals += 1;
                     return Promise.resolve(true);
@@ -352,7 +359,7 @@ describe("the build of an agent in a workflow body", () => {
         inReplayOfAPass();
         const waits = [false, true];
         const agent = await buildPausing({
-            pause: { afterFailure: noPause, waitOut: () => Promise.resolve(waits.shift() ?? false) },
+            pause: { afterFailure: noPause, inPlace, waitOut: () => Promise.resolve(waits.shift() ?? false) },
             signal,
             build: () => (waits.length > 0 ? Promise.reject(new CredentialRefused()) : Promise.resolve({ agent: "step" })),
         });
@@ -365,6 +372,7 @@ describe("the build of an agent in a workflow body", () => {
         const agent = await buildPausing({
             pause: {
                 afterFailure: noPause,
+                inPlace,
                 waitOut: () => {
                     resumed = true;
                     return Promise.resolve(false);
@@ -378,7 +386,7 @@ describe("the build of an agent in a workflow body", () => {
 
     it("fails a build with a need outside a workflow, because nothing can pause there", async () => {
         const built = buildPausing({
-            pause: { afterFailure: () => Promise.reject(new Error("no pause outside a workflow")), waitOut: noWait },
+            pause: { afterFailure: () => Promise.reject(new Error("no pause outside a workflow")), inPlace, waitOut: noWait },
             signal,
             build: () => Promise.resolve({ need: LIMS }),
         });
