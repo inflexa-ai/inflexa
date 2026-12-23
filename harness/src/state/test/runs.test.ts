@@ -117,6 +117,32 @@ describe("runs: the person of a run", () => {
     });
 });
 
+describe("runs: the time of the approval", () => {
+    let pool: Pool;
+    let drop: () => Promise<void>;
+
+    beforeAll(async () => {
+        ({ pool, drop } = await withSchema("runs_approval"));
+    });
+
+    afterAll(async () => {
+        await drop();
+    });
+
+    it("keeps the instant of the approval, and no time for a run that no approval started", async () => {
+        const approvedAt = "2026-12-01T10:00:00.123Z";
+        (await insertRun(pool, { runId: "run-approved", analysisId: "a1", workflowName: "executeAnalysis", approvedAt }))._unsafeUnwrap();
+        (await insertRun(pool, { runId: "run-tool", analysisId: "a1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
+
+        const { rows } = await pool.query("SELECT run_id, approved_at FROM cortex_runs ORDER BY run_id");
+
+        expect(rows).toEqual([
+            { run_id: "run-approved", approved_at: new Date(approvedAt) },
+            { run_id: "run-tool", approved_at: null },
+        ]);
+    });
+});
+
 describe("runs: conversation and inspection projections", () => {
     let pool: Pool;
     let drop: () => Promise<void>;

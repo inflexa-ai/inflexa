@@ -1,6 +1,8 @@
 /**
  * The rows of `cortex_paused_work`: one row for each workflow that waits in a pause. The workflow writes its row
  * before it waits and deletes it when the wait ends. A stop of the work deletes the rows of the work.
+ *
+ * `cortex_run_pauses` holds a record of each time that a run started to wait for a person. It stays after the wait.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -12,7 +14,7 @@ import type { RunSession } from "../auth/types.js";
 import type { AnalysisWorkKind, PauseCause, PauseWaiter, WorkKind } from "../contracts/chat-parts.js";
 import { PauseCauseSchema, PauseWaiterSchema } from "../contracts/schemas/chat-parts.js";
 import { withThreadSignalSql } from "../inbox/thread-events.js";
-import { tryMutation, tryQuery, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
 
@@ -129,39 +131,91 @@ function analysisRecordOf(row: unknown): AnalysisPauseRecord {
     return { ...fieldsOf(parsed), workKind: parsed.work_kind, analysisId: parsed.analysis_id };
 }
 
-/** Write the row of a waiting workflow. A workflow waits in one pause at a time, thus a new pause replaces its row. */
-export function recordPause(pool: Querier, record: PauseRecord): ResultAsync<void, DbError> {
-    return tryMutation("pausedWork.record", () =>
-        pool.query(
-            withThreadSignalSql(
-                `INSERT INTO cortex_paused_work (${COLUMNS})
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-                 ON CONFLICT (workflow_id) DO UPDATE SET
-                   work_id = EXCLUDED.work_id, work_kind = EXCLUDED.work_kind, waiter = EXCLUDED.waiter, analysis_id = EXCLUDED.analysis_id,
-                   index_root_id = EXCLUDED.index_root_id, thread_id = EXCLUDED.thread_id, user_id = EXCLUDED.user_id, state = EXCLUDED.state, cause = EXCLUDED.cause, attempt = EXCLUDED.attempt,
-                   retry_at = EXCLUDED.retry_at, topic = EXCLUDED.topic, paused_at = EXCLUDED.paused_at,
-                   run_session = EXCLUDED.run_session`,
-                "pause",
-            ),
-            [
-                record.workflowId,
-                record.workId,
-                record.workKind,
-                record.waiter === undefined ? null : JSON.stringify(record.waiter),
-                record.analysisId ?? null,
-                record.indexRootId ?? null,
-                record.threadId ?? null,
-                record.userId,
-                record.state,
-                JSON.stringify(record.cause),
-                record.attempt,
-                record.retryAt ?? null,
-                record.topic,
-                record.pausedAt,
-                record.runSession === undefined ? null : JSON.stringify(record.runSession),
-            ],
-        ),
-    ).map(() => undefined);
+/**
+ * An `EXISTS` text: a live workflow of the work waits in a pause that no resume reached, thus the run credential of the
+ * work is suspended. Each parameter is SQL text. `exceptWorkflowId` leaves out the row of one workflow.
+ */
+function suspendedSql({ workId, activeStatuses, exceptWorkflowId }: { workId: string; activeStatuses: string; exceptWorkflowId?: string }): string {
+    // `DBOS.send` stores an idempotency key as `<key>::<destination>`, the key of a resume is the topic of its pause,
+    // and `DBOS.recv` keeps the row of a consumed message. The key of a hold is `<topic>:hold`, thus it does not match.
+    return `EXISTS (
+                 SELECT FROM cortex_paused_work p
+                 JOIN dbos.workflow_status w ON w.workflow_uuid = p.workflow_id AND w.status = ANY(${activeStatuses}::text[])
+                 WHERE p.work_id = ${workId} AND p.state = 'paused' AND p.run_session IS NOT NULL
+                   ${exceptWorkflowId === undefined ? "" : `AND p.workflow_id <> ${exceptWorkflowId}`}
+                   AND NOT EXISTS (SELECT FROM dbos.notifications n WHERE n.message_uuid = p.topic || '::' || p.workflow_id)
+             )`;
+}
+
+const UPSERT_PAUSE_SQL = withThreadSignalSql(
+    `INSERT INTO cortex_paused_work (${COLUMNS})
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+     ON CONFLICT (workflow_id) DO UPDATE SET
+       work_id = EXCLUDED.work_id, work_kind = EXCLUDED.work_kind, waiter = EXCLUDED.waiter, analysis_id = EXCLUDED.analysis_id,
+       index_root_id = EXCLUDED.index_root_id, thread_id = EXCLUDED.thread_id, user_id = EXCLUDED.user_id, state = EXCLUDED.state, cause = EXCLUDED.cause, attempt = EXCLUDED.attempt,
+       retry_at = EXCLUDED.retry_at, topic = EXCLUDED.topic, paused_at = EXCLUDED.paused_at,
+       run_session = EXCLUDED.run_session`,
+    "pause",
+);
+
+function upsertPause(q: Querier | TransactionQuerier, record: PauseRecord): Promise<unknown> {
+    return q.query({
+        text: UPSERT_PAUSE_SQL,
+        values: [
+            record.workflowId,
+            record.workId,
+            record.workKind,
+            record.waiter === undefined ? null : JSON.stringify(record.waiter),
+            record.analysisId ?? null,
+            record.indexRootId ?? null,
+            record.threadId ?? null,
+            record.userId,
+            record.state,
+            JSON.stringify(record.cause),
+            record.attempt,
+            record.retryAt ?? null,
+            record.topic,
+            record.pausedAt,
+            record.runSession === undefined ? null : JSON.stringify(record.runSession),
+        ],
+    });
+}
+
+/**
+ * Write the row of a waiting workflow. A workflow waits in one pause at a time, thus a new pause replaces its row.
+ *
+ * A pause of a run that waits for a person also writes a record in `cortex_run_pauses`, when no other workflow of the
+ * run holds the credential suspended. A pause with no run session suspends no credential, and {@link suspendedSql} does
+ * not count it, thus it writes no record. The lock of the run row makes the workflows of one run take turns, and the
+ * insert is a later statement of a `READ COMMITTED` transaction, thus it reads the row of the workflow that had the lock
+ * before.
+ */
+export function recordPause(pool: Querier & Connectable, record: PauseRecord): ResultAsync<void, DbError> {
+    const { analysisId } = record;
+    if (record.workKind !== "run" || record.state !== "paused" || analysisId === undefined || record.runSession === undefined) {
+        return tryMutation("pausedWork.record", () => upsertPause(pool, record)).map(() => undefined);
+    }
+    return withTransaction(pool, "pausedWork.record", (client) =>
+        tryMutation("pausedWork.record", async () => {
+            await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+            await client.query("SET LOCAL lock_timeout = '10s'");
+            const run = await client.query({
+                text: "SELECT 1 FROM cortex_runs WHERE run_id = $1 AND analysis_id = $2 FOR NO KEY UPDATE",
+                values: [record.workId, analysisId],
+            });
+            // The record references the row of its run, thus a run with no row, for example after a purge, gets none.
+            if (run.rows.length > 0) {
+                await client.query({
+                    text: `INSERT INTO cortex_run_pauses (pause_id, run_id, analysis_id, cause)
+                           SELECT $1::text, $2::text, $3::text, $4::text
+                            WHERE NOT ${suspendedSql({ workId: "$2::text", activeStatuses: "$5", exceptWorkflowId: "$6" })}
+                           ON CONFLICT (run_id, pause_id) DO NOTHING`,
+                    values: [record.topic, record.workId, analysisId, record.cause.kind, ACTIVE_STATUSES, record.workflowId],
+                });
+            }
+            await upsertPause(client, record);
+        }),
+    );
 }
 
 /** Delete the row of a workflow whose wait ended. A second delete changes nothing. */
@@ -235,17 +289,10 @@ export function readRunCredentialState(
     waiting: { readonly workflowId: string; readonly workId: string },
 ): ResultAsync<RunCredentialState, DbError> {
     return tryQuery("pausedWork.credentialState", async () => {
-        // `DBOS.send` stores an idempotency key as `<key>::<destination>`, the key of a resume is the topic of its pause,
-        // and `DBOS.recv` keeps the row of a consumed message. The key of a hold is `<topic>:hold`, thus it does not match.
         const { rows } = await pool.query<RunCredentialState>(
             `SELECT EXISTS (
                  SELECT FROM dbos.workflow_status WHERE workflow_uuid = $1 AND status = ANY($3::text[])
-             ) AS live, EXISTS (
-                 SELECT FROM cortex_paused_work p
-                 JOIN dbos.workflow_status w ON w.workflow_uuid = p.workflow_id AND w.status = ANY($3::text[])
-                 WHERE p.work_id = $2 AND p.state = 'paused' AND p.run_session IS NOT NULL
-                   AND NOT EXISTS (SELECT FROM dbos.notifications n WHERE n.message_uuid = p.topic || '::' || p.workflow_id)
-             ) AS suspended`,
+             ) AS live, ${suspendedSql({ workId: "$2", activeStatuses: "$3" })} AS suspended`,
             [waiting.workflowId, waiting.workId, ACTIVE_STATUSES],
         );
         return { live: rows[0]?.live === true, suspended: rows[0]?.suspended === true };

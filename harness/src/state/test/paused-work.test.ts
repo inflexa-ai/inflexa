@@ -16,6 +16,7 @@ import type { Migration } from "kysely/migration";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { HOLD_MESSAGE, RESUME_MESSAGE } from "../../workflows/pause.js";
 import { initCortexState } from "../init.js";
+import { insertRun } from "../runs.js";
 import { endTheSuspendedRuns } from "../migrations/20261028120100_end_the_suspended_runs.js";
 import { recordThePausedWork } from "../migrations/20261028120000_record_the_paused_work.js";
 import { recordTheWaiterOfAPause } from "../migrations/20261102120000_record_the_waiter_of_a_pause.js";
@@ -35,12 +36,26 @@ import { forgetMigrationsForReplay } from "./migration-replay.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
+let rig: DbosTestRig;
+/** The workflow rows of one test, which go after it, because `dbos.workflow_status` is shared. */
+const workflows: string[] = [];
+
+// The rig launches DBOS, which makes the `dbos` schema that the pause of a run reads.
+beforeAll(async () => {
+    rig = await setupDbosForTests("paused_work");
+});
+
+afterAll(async () => {
+    await rig.drop();
+});
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("paused-work"));
 });
 
 afterEach(async () => {
+    // The delete of a workflow row also deletes its messages.
+    await pool.query("DELETE FROM dbos.workflow_status WHERE workflow_uuid = ANY($1)", [workflows.splice(0)]);
     await drop();
 });
 
@@ -250,52 +265,34 @@ describe("the rows of the paused work", () => {
     });
 });
 
+const runSession: RunSession = {
+    identity: { user: "u-1", org: "org-1" },
+    scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
+    provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
+    runFrame: { runId: "run-1" },
+    auth: {},
+};
+
+async function workflow(status = "PENDING"): Promise<string> {
+    const workflowId = rig.nextWorkflowId("credential-");
+    workflows.push(workflowId);
+    await pool.query("INSERT INTO dbos.workflow_status (workflow_uuid, status, name) VALUES ($1, $2, 'paused-work-test')", [workflowId, status]);
+    return workflowId;
+}
+
+async function waiting(overrides: Partial<AnalysisPauseRecord> = {}, status?: string): Promise<AnalysisPauseRecord> {
+    const row = pause({ runSession, ...overrides, workflowId: await workflow(status) });
+    await record(row);
+    return row;
+}
+
+/** The send of `work.resume`: the key of the send is the topic of the pause. */
+const resume = (row: PauseRecord): Promise<void> => DBOS.send(row.workflowId, RESUME_MESSAGE, row.topic, row.topic);
+
+/** The send of `work.hold`. */
+const hold = (row: PauseRecord): Promise<void> => DBOS.send(row.workflowId, HOLD_MESSAGE, row.topic, `${row.topic}:hold`);
+
 describe("the state of the run credential that a waiting workflow reads", () => {
-    let rig: DbosTestRig;
-    /** The workflow rows of one test, which go after it, because `dbos.workflow_status` is shared. */
-    const workflows: string[] = [];
-
-    const runSession: RunSession = {
-        identity: { user: "u-1", org: "org-1" },
-        scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
-        provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
-        runFrame: { runId: "run-1" },
-        auth: {},
-    };
-
-    // The rig launches DBOS, which makes the `dbos` schema that the statement reads.
-    beforeAll(async () => {
-        rig = await setupDbosForTests("paused_work_credential");
-    });
-
-    afterEach(async () => {
-        // The delete of a workflow row also deletes its messages.
-        await pool.query("DELETE FROM dbos.workflow_status WHERE workflow_uuid = ANY($1)", [workflows.splice(0)]);
-    });
-
-    afterAll(async () => {
-        await rig.drop();
-    });
-
-    async function workflow(status = "PENDING"): Promise<string> {
-        const workflowId = rig.nextWorkflowId("credential-");
-        workflows.push(workflowId);
-        await pool.query("INSERT INTO dbos.workflow_status (workflow_uuid, status, name) VALUES ($1, $2, 'paused-work-test')", [workflowId, status]);
-        return workflowId;
-    }
-
-    async function waiting(overrides: Partial<AnalysisPauseRecord> = {}, status?: string): Promise<AnalysisPauseRecord> {
-        const row = pause({ runSession, ...overrides, workflowId: await workflow(status) });
-        await record(row);
-        return row;
-    }
-
-    /** The send of `work.resume`: the key of the send is the topic of the pause. */
-    const resume = (row: PauseRecord): Promise<void> => DBOS.send(row.workflowId, RESUME_MESSAGE, row.topic, row.topic);
-
-    /** The send of `work.hold`. */
-    const hold = (row: PauseRecord): Promise<void> => DBOS.send(row.workflowId, HOLD_MESSAGE, row.topic, `${row.topic}:hold`);
-
     async function read(workflowId: string, workId = "run-1"): Promise<RunCredentialState> {
         return (await readRunCredentialState(pool, { workflowId, workId }))._unsafeUnwrap();
     }
@@ -380,6 +377,149 @@ describe("the state of the run credential that a waiting workflow reads", () => 
 
         expect(await read(own)).toEqual({ live: true, suspended: false });
         expect(await read(other.workflowId, "run-2")).toEqual({ live: true, suspended: true });
+    });
+});
+
+describe("the record of a pause of a run", () => {
+    async function run(runId = "run-1"): Promise<void> {
+        (await insertRun(pool, { runId, analysisId: "a1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
+    }
+
+    async function recordsOf(runId = "run-1"): Promise<{ pause_id: string; analysis_id: string; cause: string; paused_at: Date }[]> {
+        const { rows } = await pool.query<{ pause_id: string; analysis_id: string; cause: string; paused_at: Date }>(
+            "SELECT pause_id, analysis_id, cause, paused_at FROM cortex_run_pauses WHERE run_id = $1 ORDER BY paused_at",
+            [runId],
+        );
+        return rows;
+    }
+
+    it("The record stays after the resume", async () => {
+        await run();
+        const row = await waiting();
+
+        await resume(row);
+        (await clearPause(pool, row.workflowId))._unsafeUnwrap();
+
+        expect(await workflowsOf("run-1")).toEqual([]);
+        expect(await recordsOf()).toMatchObject([{ pause_id: row.topic, analysis_id: "a1", cause: "host" }]);
+    });
+
+    it("The record of a sign-in names no server", async () => {
+        await run();
+        const url = "https://mcp.example.test/sse";
+
+        await waiting({ cause: { kind: "sign-in", target: { kind: "mcp", url }, owner: "user" } });
+
+        const { rows } = await pool.query("SELECT * FROM cortex_run_pauses");
+        expect(rows).toMatchObject([{ run_id: "run-1", cause: "sign-in" }]);
+        expect(JSON.stringify(rows)).not.toContain(url);
+    });
+
+    it("Two pauses with no run session leave no record", async () => {
+        await run();
+
+        await waiting({ runSession: undefined });
+        await waiting({ runSession: undefined });
+
+        expect(await workflowsOf("run-1")).toHaveLength(2);
+        expect(await recordsOf()).toEqual([]);
+    });
+
+    it("A delete of the row of the run removes its records", async () => {
+        await run();
+        await run("run-2");
+        await waiting();
+        const kept = await waiting({ workId: "run-2" });
+
+        await pool.query("DELETE FROM cortex_runs WHERE run_id = 'run-1'");
+
+        expect(await recordsOf()).toEqual([]);
+        expect((await recordsOf("run-2")).map((each) => each.pause_id)).toEqual([kept.topic]);
+    });
+
+    it("Two steps that pause together leave one record, 10 times", async () => {
+        for (let turn = 0; turn < 10; turn += 1) {
+            const workId = `run-together-${turn}`;
+            await run(workId);
+            const steps = [pause({ workflowId: await workflow(), workId, runSession }), pause({ workflowId: await workflow(), workId, runSession })];
+
+            const written = await Promise.all(steps.map((step) => recordPause(pool, step)));
+
+            for (const result of written) result._unsafeUnwrap();
+            expect((await recordsOf(workId)).map((each) => each.cause)).toEqual(["host"]);
+            expect(await workflowsOf(workId)).toEqual(steps.map((step) => step.workflowId).sort());
+        }
+    });
+
+    it("A pause after a resume leaves a new record", async () => {
+        await run();
+        const first = await waiting();
+        const second = await waiting();
+        await resume(first);
+        await resume(second);
+
+        await record({ ...first, topic: `${first.topic}:again` });
+
+        expect((await recordsOf()).map((each) => each.pause_id)).toEqual([first.topic, `${first.topic}:again`]);
+    });
+
+    it("A step of the pause that runs again", async () => {
+        await run();
+        const row = await waiting();
+
+        await record(row);
+
+        expect((await recordsOf()).map((each) => each.pause_id)).toEqual([row.topic]);
+    });
+
+    it("leaves no record while a sibling holds the credential suspended", async () => {
+        await run();
+        const first = await waiting();
+
+        await waiting();
+
+        expect((await recordsOf()).map((each) => each.pause_id)).toEqual([first.topic]);
+    });
+
+    it("leaves a new record beside the row of a canceled sibling", async () => {
+        await run();
+        await waiting({}, "CANCELLED");
+
+        const row = await waiting();
+
+        expect(await recordsOf()).toHaveLength(2);
+        expect((await recordsOf()).at(-1)?.pause_id).toBe(row.topic);
+    });
+
+    it("A hold leaves a record", async () => {
+        await run();
+        const retrying = await waiting({ state: "retrying", cause: { kind: "outage" }, retryAt: "2026-10-28T10:05:00.000Z" });
+        expect(await recordsOf()).toEqual([]);
+        const before = new Date();
+
+        await record({ ...retrying, state: "paused", retryAt: undefined });
+
+        const [held, ...rest] = await recordsOf();
+        expect(rest).toEqual([]);
+        expect(held?.cause).toBe("outage");
+        expect(held?.paused_at.getTime()).toBeGreaterThanOrEqual(before.getTime());
+    });
+
+    it("The timer of an outage leaves no record, nor does a turn or a profile", async () => {
+        await run();
+        await waiting({ state: "retrying", cause: { kind: "outage" }, retryAt: "2026-10-28T10:05:00.000Z" });
+        await waiting({ workKind: "turn", runSession: undefined });
+        await record({ ...pause({ workflowId: "wf-profile" }), workKind: "profile" });
+
+        expect(await recordsOf()).toEqual([]);
+    });
+
+    it("writes no record for a run with no row in its analysis", async () => {
+        await run();
+
+        await waiting({ analysisId: "a2" });
+
+        expect(await recordsOf()).toEqual([]);
     });
 });
 

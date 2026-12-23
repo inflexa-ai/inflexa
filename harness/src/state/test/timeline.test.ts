@@ -4,6 +4,7 @@ import type { Pool } from "pg";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { upsertAnalysis } from "../analyses.js";
 import type { Querier } from "../db.js";
+import { seedSessionItem } from "../__fixtures__/items.js";
 import { upsertStepItems } from "../items.js";
 import type { RunStatus } from "../schema.js";
 import { queryAnalysisTimeline, TIMELINE_KINDS, type TimelineKind, type TimelinePage } from "../timeline.js";
@@ -448,6 +449,123 @@ describe("queryAnalysisTimeline", () => {
             await seedFinding({ id: "q-1", type: "question", createdAt: "2026-12-01T10:02:00.000Z" });
 
             expect(await read({ limit: 1 })).toMatchObject({ events: [{ id: "findingAdded:f-medium" }], nextCursor: null });
+        });
+
+        it("A plan that a person approved", async () => {
+            await seedPlan("plan-1", { title: " Compare " });
+            await seedRun({ runId: "run-approved", planId: "plan-1", userId: "u1", startedAt: "2026-12-01T10:00:00.000Z" });
+            await seedRun({ runId: "run-agent", startedAt: "2026-12-01T09:00:00.000Z" });
+            await pool.query("UPDATE cortex_runs SET approved_at = '2026-12-01T09:59:59.000Z' WHERE run_id = 'run-approved'");
+
+            const page = await read();
+
+            expect(ids(page)).toEqual(["runStarted:run-approved", "planApproved:run-approved", "runStarted:run-agent"]);
+            expect(page.events[1]).toEqual({
+                id: "planApproved:run-approved",
+                kind: "planApproved",
+                at: "2026-12-01T09:59:59.000000Z",
+                userId: "u1",
+                runId: "run-approved",
+                planId: "plan-1",
+                title: "Compare",
+            });
+        });
+
+        it("A run that waited for a person", async () => {
+            await seedPlan("plan-1", { title: "Compare" });
+            await seedRun({ runId: "run-1", planId: "plan-1", userId: "u1", startedAt: "2026-12-01T10:00:00.000Z" });
+            await seedRun({ runId: "run-x", analysisId: OTHER_ANALYSIS, startedAt: "2026-12-01T10:00:00.000Z" });
+            await pool.query(
+                `INSERT INTO cortex_run_pauses (pause_id, run_id, analysis_id, cause, paused_at)
+                 VALUES ('pause:p1', 'run-1', $1, 'host', '2026-12-01T10:01:00.000Z'),
+                        ('pause:px', 'run-x', $2, 'credential', '2026-12-01T10:02:00.000Z')`,
+                [ANALYSIS, OTHER_ANALYSIS],
+            );
+
+            expect((await read({ kinds: new Set(["runPaused"]) })).events).toEqual([
+                {
+                    id: "runPaused:pause:p1",
+                    kind: "runPaused",
+                    at: "2026-12-01T10:01:00.000000Z",
+                    userId: "u1",
+                    runId: "run-1",
+                    planId: "plan-1",
+                    title: "Compare",
+                    cause: "host",
+                },
+            ]);
+        });
+
+        it("A pause of a run with no plan", async () => {
+            await seedRun({ runId: "run-1", startedAt: "2026-12-01T10:00:00.000Z" });
+            await pool.query("INSERT INTO cortex_run_pauses (pause_id, run_id, analysis_id, cause) VALUES ('pause:p1', 'run-1', $1, 'outage')", [ANALYSIS]);
+
+            expect((await read({ kinds: new Set(["runPaused"]) })).events).toMatchObject([{ runId: "run-1", planId: null, title: null, cause: "outage" }]);
+        });
+
+        it("The pages of one event over the approvals, the pauses, and the files hold each event one time", async () => {
+            await seedRun({ runId: "run-1", startedAt: "2026-12-01T09:00:00.000Z" });
+            await pool.query("UPDATE cortex_runs SET approved_at = '2026-12-01T10:00:00.000Z' WHERE run_id = 'run-1'");
+            await pool.query(
+                `INSERT INTO cortex_run_pauses (pause_id, run_id, analysis_id, cause, paused_at)
+                 VALUES ('pause:p1', 'run-1', $1, 'host', '2026-12-01T10:00:00.000Z'),
+                        ('pause:p2', 'run-1', $1, 'outage', '2026-12-01T10:02:00.000Z')`,
+                [ANALYSIS],
+            );
+            await seedChat("t1", "u1");
+            await seedSessionItem(pool, ANALYSIS, "notes/a.md", "t1");
+            await pool.query("UPDATE cortex_items SET created_at = '2026-12-01T10:00:00.000Z' WHERE owner_id = $1", [ANALYSIS]);
+            const kinds = new Set<TimelineKind>(["planApproved", "runPaused", "fileWritten"]);
+
+            const seen: string[] = [];
+            let cursor: string | undefined;
+            do {
+                const page = await read({ kinds, limit: 1, cursor });
+                seen.push(...ids(page));
+                cursor = page.nextCursor ?? undefined;
+            } while (cursor !== undefined && seen.length < 5);
+
+            expect(seen).toEqual(["runPaused:pause:p2", "runPaused:pause:p1", "planApproved:run-1", "fileWritten:notes/a.md"]);
+        });
+
+        async function seedChat(threadId: string, userId: string, type = "conversation"): Promise<void> {
+            await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id, thread_type) VALUES ($1, $2, $3, $4)", [
+                threadId,
+                ANALYSIS,
+                userId,
+                type,
+            ]);
+        }
+
+        it("A file that two chats wrote", async () => {
+            await seedChat("t1", "u1");
+            await seedChat("t2", "u2");
+            await seedSessionItem(pool, ANALYSIS, "notes/a.md", "t1", "sha256:one");
+            await pool.query("UPDATE cortex_items SET created_at = '2026-12-01T10:00:00.000Z' WHERE owner_id = $1", [ANALYSIS]);
+            await seedSessionItem(pool, ANALYSIS, "notes/a.md", "t2", "sha256:two");
+
+            expect((await read()).events).toEqual([
+                { id: "fileWritten:notes/a.md", kind: "fileWritten", at: "2026-12-01T10:00:00.000000Z", userId: "u1", path: "notes/a.md", threadId: "t1" },
+            ]);
+        });
+
+        it("The scripts of a chat and the files of a report session", async () => {
+            await seedChat("t1", "u1");
+            await seedChat("t-report", "u1", "report");
+            await seedSessionItem(pool, ANALYSIS, "conversation-sessions/t1/scripts/c1.js", "t1");
+            await seedSessionItem(pool, ANALYSIS, "conversation-sessions/t1/derived/de.csv", "t1");
+            await seedSessionItem(pool, ANALYSIS, "report-sessions/t-report/derived/b.csv", "t-report");
+
+            expect(ids(await read())).toEqual(["fileWritten:conversation-sessions/t1/derived/de.csv"]);
+            expect(await read({ limit: 1 })).toMatchObject({ nextCursor: null });
+        });
+
+        it("An item with no first thread gives no event", async () => {
+            await seedChat("t1", "u1");
+            await seedSessionItem(pool, ANALYSIS, "notes/a.md", "t1");
+            await pool.query("UPDATE cortex_items SET first_thread_id = NULL WHERE owner_id = $1", [ANALYSIS]);
+
+            expect((await read()).events).toEqual([]);
         });
 
         it("A finding of an agent", async () => {

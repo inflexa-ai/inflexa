@@ -29,6 +29,7 @@
 import { posix as posixPath, relative as relativePath, resolve as resolvePath, sep } from "node:path";
 
 import { HARNESS_PRIVATE_DIR } from "../lib/private-dir.js";
+import { CONVERSATION_SESSIONS_ROOT } from "../lib/session-dirs.js";
 
 /**
  * The workspace-root resolution seam (see the workspace-root-resolution spec).
@@ -325,9 +326,6 @@ export function reportSessionDir(threadId: string): string {
 export function reportSessionDerivedDir(threadId: string): string {
     return `${reportSessionDir(threadId)}/derived`;
 }
-
-/** Parent of the scratch directory of each conversation, workspace-root-relative. */
-export const CONVERSATION_SESSIONS_ROOT = "conversation-sessions";
 
 /**
  * The scratch directory of one conversation, workspace-root-relative: the scripts that its turns ran, and the

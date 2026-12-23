@@ -73,6 +73,7 @@ import { startARunWithItsRow } from "./20261222160000_start_a_run_with_its_row.j
 import { keepOneItemForEachFile } from "./20261223120000_keep_one_item_for_each_file.js";
 import { permitADatasetOfAStep } from "./20261223130000_permit_a_dataset_of_a_step.js";
 import { dropTheThreadIndexOfTheToolOutputs } from "./20261223150000_drop_the_thread_index_of_the_tool_outputs.js";
+import { nameTheChatOfAPlanAndKeepThePausesOfARun } from "./20261224120000_name_the_chat_of_a_plan_and_keep_the_pauses_of_a_run.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -154,5 +155,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261223130000_permit_a_dataset_of_a_step": permitADatasetOfAStep,
         "20261223140000_keep_one_data_profile": keepOneDataProfile,
         "20261223150000_drop_the_thread_index_of_the_tool_outputs": dropTheThreadIndexOfTheToolOutputs,
+        "20261224120000_name_the_chat_of_a_plan_and_keep_the_pauses_of_a_run": nameTheChatOfAPlanAndKeepThePausesOfARun,
     };
 }
