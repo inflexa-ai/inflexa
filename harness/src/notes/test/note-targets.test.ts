@@ -9,7 +9,7 @@ import { buildSetMenu } from "../../input-scan/menu.js";
 import type { ScannedFile } from "../../input-scan/types.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 import { NoteSchema, NotesSchema, renderFileKinds, MAX_NOTES } from "../../schemas/file-notes.js";
-import { factsOf, resolveTargets, type NotedTarget } from "../note-targets.js";
+import { factsOf, notedTargetOf, noteFormOf, resolveTargets, type NotedTarget } from "../note-targets.js";
 
 function file(path: string, format: string, extensions: string[] = []): ScannedFile {
     return { path, size: 100, extensions, format };
@@ -215,8 +215,44 @@ describe("the facts of a target", () => {
     });
 });
 
+describe("The note of a file has a title", () => {
+    const words = { description: "The change of each gene.", kind: "figure" } as const;
+    const FILE = { kind: "file", path: "figures/volcano.png" } as const;
+    const DATASET = { kind: "dataset", path: "output/cells.zarr" } as const;
+    const GROUP = { kind: "group", name: "volcano plots", members: [{ kind: "paths", paths: ["figures/volcano.png"] }] };
+
+    it.each([FILE, DATASET])("moves the title of a $kind into its note, with no control character and no space around it", (target) => {
+        const note = NoteSchema.parse({ target: { ...target, title: "\u0007 Volcano, basaloid\u202e vs SCC \u0007" }, ...words });
+
+        const noted = notedTargetOf(note);
+        expect(noted).toEqual({ target, note: { title: "Volcano, basaloid vs SCC", ...words } });
+        expect(noteFormOf(noted)).toEqual(note);
+    });
+
+    it.each([
+        ["no title", {}, "invalid_type"],
+        ["a title of spaces only", { title: "   " }, "too_small"],
+        ["a title of control characters and spaces only", { title: "\u0007 \u202e" }, "too_small"],
+        ["a title of 61 characters", { title: "x".repeat(61) }, "too_big"],
+    ])("refuses a file and a dataset with %s", (_what, title, code) => {
+        for (const target of [FILE, DATASET]) {
+            const parsed = NoteSchema.safeParse({ target: { ...target, ...title }, ...words });
+            expect(parsed.error?.issues).toMatchObject([{ code, path: ["target", "title"] }]);
+        }
+    });
+
+    it.each([FILE, DATASET])("takes a title of 1 and of 60 characters on a $kind, and does not count the space around it", (target) => {
+        for (const title of ["x", ` ${"x".repeat(60)} `]) expect(NoteSchema.safeParse({ target: { ...target, title }, ...words }).success).toBe(true);
+    });
+
+    it("refuses a title on a group, because it has a name", () => {
+        const parsed = NoteSchema.safeParse({ target: { ...GROUP, title: "Volcano plots" }, ...words });
+        expect(parsed.error?.issues).toMatchObject([{ code: "unrecognized_keys", keys: ["title"] }]);
+    });
+});
+
 describe("A note holds a description, a kind, and a warning only when one is needed", () => {
-    const note = { target: { kind: "file", path: "README.md" }, description: "The study.", kind: "document" };
+    const note = { target: { kind: "file", path: "README.md", title: "The study" }, description: "The study.", kind: "document" };
 
     it("takes a note with no warning", () => {
         expect(NoteSchema.safeParse(note).success).toBe(true);

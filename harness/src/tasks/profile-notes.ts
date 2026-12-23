@@ -77,7 +77,7 @@ function itemNotes(item: DataProfileItem, members: readonly string[], below: (pa
             return [
                 {
                     note: { target: "item", path, note },
-                    text: embeddedText([path, note.kind, format, noteText(note), columns.get(target.path)?.columns.join(", ")]),
+                    text: embeddedText([path, note.kind, format, note.title, noteText(note), columns.get(target.path)?.columns.join(", ")]),
                 },
             ];
         }

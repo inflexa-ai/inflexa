@@ -251,7 +251,7 @@ export async function reconcileAndRegisterStepArtifacts(
     return ok({ entries: reg.entries, columns: reg.columns });
 }
 
-/** The note of each file by its working path: its own note first, then the note of its dataset or its group. */
+/** The note of each file by its working path: its own note first, then the note of its group. */
 function notesByPath(notes: readonly OutputNote[]): Map<string, OutputNote> {
     const byPath = new Map<string, OutputNote>();
     for (const own of [false, true]) {
@@ -265,7 +265,7 @@ function notesByPath(notes: readonly OutputNote[]): Map<string, OutputNote> {
 
 /**
  * The notes of a step: the words of the agent on each file, dataset, and group, and the summary of the step. A group
- * and a dataset have one note, thus equal files give one hit. `groups` names the group of each file.
+ * has one note, thus equal files give one hit. `groups` names the group of each file.
  */
 function stepNotes(
     { runId, stepId, title: stepTitle }: PostStepContext["input"],
@@ -288,13 +288,13 @@ function stepNotes(
             const format = first.kind === "file" ? fileFormatOf(first.path) : first.dataset;
             notes.push({
                 note: { target: "item", path, note },
-                text: embeddedText([path, note.kind, format, stepTitle, noteText(note), columns.get(first.path)?.join(", ")]),
+                text: embeddedText([path, note.kind, format, stepTitle, note.title, noteText(note), columns.get(first.path)?.join(", ")]),
             });
             continue;
         }
         const key = below(target.id);
-        const [name, inWorkDir] = target.kind === "group" ? [target.name, target.pattern] : [target.path, `${target.path}/`];
-        const pattern = below(`${STEP_WORK_DIR}/${inWorkDir}`);
+        const { name } = target;
+        const pattern = below(`${STEP_WORK_DIR}/${target.pattern}`);
         const table = files.find((file) => columns.has(file));
         const names = table === undefined ? undefined : columns.get(table);
         const header = table === undefined || names === undefined ? null : { path: below(table), columns: names };

@@ -21,9 +21,13 @@
 
 **The title is a part of the note after the form.** `notedTargetOf` moves it into `FileNote.title`, because it is the words of an agent, and the stored target of a profile holds no words. The stored type of a target does not change, thus a stored profile stays readable.
 
+**One place for the words.** The description of `title` in the schema says what a title is. The two agents get it with their submission tool, thus no prompt repeats it.
+
+**The replay gives the form back.** New files send the notes of an earlier profile back to the agent. `noteFormOf` is the inverse of `notedTargetOf`, thus the agent gets entries that the tool takes.
+
 **At most 60 characters.** The bound of the schema is the enforcement, as for each other text. A longer title is an error that the agent corrects.
 
-**One nullable column.** `cortex_file_notes.title`, permitted only for the target `item`. It is `NULL` for a note from before.
+**One nullable column.** `cortex_file_notes.title`, permitted only for the target `item`. It is `NULL` for a note from before. The new check is `NOT VALID`, because each row of now obeys it, thus the migration reads no row.
 
 **The embedding holds the title.** It comes before the description, thus a search by the short name finds the file.
 

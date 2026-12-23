@@ -90,7 +90,7 @@ function wordsOf(note: FileNote | null): Record<string, unknown> {
 function targetColumns(note: StoredNote, step: Step): Record<string, unknown> {
     switch (note.target) {
         case "item":
-            return wordsOf(note.note);
+            return { ...wordsOf(note.note), title: cleanText(note.note.title ?? "").trim() || null };
         case "text":
             return { words: cleanText(note.words) };
         case "group": {
@@ -135,6 +135,7 @@ function writableNotes(notes: readonly NoteWrite[]): { readonly kept: NoteWrite[
 
 const FIELDS = [
     "target",
+    "title",
     "words",
     "kind",
     "watch_out",
@@ -149,7 +150,7 @@ const FIELDS = [
     "step_title",
 ];
 
-const RECORD_COLUMNS = `key text, target text, words text, kind text, watch_out text, name text, pattern text, files int,
+const RECORD_COLUMNS = `key text, target text, title text, words text, kind text, watch_out text, name text, pattern text, files int,
     header_path text, header_columns text[], seen_in jsonb, run_id text, step_id text, step_title text, embedding real[]`;
 
 type WriteKind = { readonly kind: "upsert" } | { readonly kind: "replace"; readonly generation: string };
@@ -404,7 +405,13 @@ export function setItemGroups(
     return tryMutation("fileNotes.clearGroups", clear).andThen(set);
 }
 
-const ItemNoteRowSchema = z.object({ path: z.string(), words: z.string(), kind: z.enum(FILE_KIND_IDS), watch_out: z.string().nullable() });
+const ItemNoteRowSchema = z.object({
+    path: z.string(),
+    title: z.string().nullable(),
+    words: z.string(),
+    kind: z.enum(FILE_KIND_IDS),
+    watch_out: z.string().nullable(),
+});
 
 /**
  * The own note of each file of `paths` in an analysis, by path. A file with no own note has no entry, because the words
@@ -415,13 +422,14 @@ export function queryFileNotes(q: Querier, analysisId: string, paths: readonly s
         tryQuery("fileNotes.queryFileNotes", async () => {
             const { rows } = await q.query({
                 // `scope` completes the prefix of the primary key, thus the index condition reaches down to the path.
-                text: `SELECT key AS path, words, kind, watch_out FROM cortex_file_notes
+                text: `SELECT key AS path, title, words, kind, watch_out FROM cortex_file_notes
                        WHERE owner_id = $1 AND owner_kind = 'analysis' AND scope = 'item' AND target = 'item' AND key = ANY($2::text[])`,
                 values: [analysisId, page],
             });
             return rows.map((row): [string, FileNote] => {
-                const { path, words, kind, watch_out } = ItemNoteRowSchema.parse(row);
+                const { path, title, words, kind, watch_out } = ItemNoteRowSchema.parse(row);
                 const note: FileNote = { description: words, kind };
+                if (title !== null) note.title = title;
                 if (watch_out !== null) note.watchOut = watch_out;
                 return [path, note];
             });

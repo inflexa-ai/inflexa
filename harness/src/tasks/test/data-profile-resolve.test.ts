@@ -6,7 +6,7 @@ import { detectSets } from "../../input-scan/detect-sets.js";
 import { buildSetMenu } from "../../input-scan/menu.js";
 import type { ScannedFile } from "../../input-scan/types.js";
 import { presentAt, presentFind } from "../../lib/present.js";
-import { MAX_STORED_PATHS, type NotedTarget } from "../../notes/note-targets.js";
+import { MAX_STORED_PATHS, noteFormOf, type NotedTarget } from "../../notes/note-targets.js";
 import { ProfileSubmissionSchema, type SubmittedOverview } from "../../schemas/data-profile-schemas.js";
 import { formatResolutionErrors, resolveProfile, type ProfileResolution } from "../data-profile-resolve.js";
 import { columnKey, type ColumnRead } from "../profile-columns.js";
@@ -42,7 +42,7 @@ const READINGS: NotedTarget = {
     note: { description: "The glucose readings of one subject at one visit.", kind: "measurements" },
 };
 const SHEET: NotedTarget = { target: { kind: "file", path: "cgm/participants.csv" }, note: { description: "The arm of each subject.", kind: "sample-sheet" } };
-const README: NotedTarget = { target: { kind: "file", path: "README.md" }, note: { description: "The study.", kind: "document" } };
+const README: NotedTarget = { target: { kind: "file", path: "README.md" }, note: { title: "The study", description: "The study.", kind: "document" } };
 
 function overview(varies: SubmittedOverview["varies"] = []): SubmittedOverview {
     return { summary: "Glucose of 10 subjects at 3 visits.", organism: null, varies };
@@ -202,7 +202,7 @@ describe("A variation names where it shows", () => {
 
     it("a variation with no place, or with a stated value, is no valid submission", () => {
         const submit = (varies: unknown): ReturnType<typeof ProfileSubmissionSchema.safeParse> =>
-            ProfileSubmissionSchema.safeParse({ notes: [{ target: README.target, ...README.note }], summary: "s", organism: null, varies });
+            ProfileSubmissionSchema.safeParse({ notes: [noteFormOf(README)], summary: "s", organism: null, varies });
 
         expect(submit([{ name: "arm", seenIn: [] }]).error?.issues[0]).toMatchObject({ code: "too_small" });
         expect(submit([{ name: "arm", seenIn: [{ kind: "column", ...arm, values: ["placebo"] }] }]).error?.issues[0]).toMatchObject({

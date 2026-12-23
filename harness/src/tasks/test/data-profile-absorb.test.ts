@@ -9,7 +9,7 @@ import type { DetectedSets } from "../../input-scan/set-types.js";
 import type { HeaderReadout, ScannedFile } from "../../input-scan/types.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import { presentFind } from "../../lib/present.js";
-import type { NotedTarget } from "../../notes/note-targets.js";
+import { noteFormOf, type NotedTarget } from "../../notes/note-targets.js";
 import { OverviewSchema, ProfileSubmissionSchema } from "../../schemas/data-profile-schemas.js";
 import { NoteSchema } from "../../schemas/file-notes.js";
 import { absorbDescribed, absorbProfile, renderAbsorbDelta, replayReadoutTargets, type AbsorbOutcome } from "../data-profile-absorb.js";
@@ -42,8 +42,11 @@ function profileOf({ detected, menu }: Tree): DataProfileResult {
     const sample = presentFind(set.slots, (slot) => slot.distinctValues > 1);
     const entries: NotedTarget[] = [
         { target: { kind: "group", name: "reads", members: [{ kind: "set", setId: set.id }] }, note: { description: "Reads of one sample.", kind: "reads" } },
-        { target: { kind: "file", path: "reads/s02_L1.fastq" }, note: { description: "The repeat of sample 2.", kind: "reads" } },
-        { target: { kind: "file", path: "meta/sheet.csv" }, note: { description: "The samples.", kind: "sample-sheet", watchOut: "s03 has no arm." } },
+        { target: { kind: "file", path: "reads/s02_L1.fastq" }, note: { title: "Repeat of sample 2", description: "The repeat of sample 2.", kind: "reads" } },
+        {
+            target: { kind: "file", path: "meta/sheet.csv" },
+            note: { title: "Samples", description: "The samples.", kind: "sample-sheet", watchOut: "s03 has no arm." },
+        },
     ];
     const overview = {
         summary: "Reads of a few samples.",
@@ -120,9 +123,9 @@ describe("Structurally familiar new files are absorbed without a model", () => {
         const scan = { fs, session: ctx.session, detected, menu };
         const notes = [
             ...outcome.replayed.entries,
-            { target: { kind: "file" as const, path: "extra/notes.txt" }, note: { description: "The notes.", kind: "document" as const } },
+            { target: { kind: "file" as const, path: "extra/notes.txt" }, note: { title: "Notes", description: "The notes.", kind: "document" as const } },
         ];
-        const submission = ProfileSubmissionSchema.parse({ notes: notes.map(({ target, note }) => ({ target, ...note })), ...outcome.replayed.overview });
+        const submission = ProfileSubmissionSchema.parse({ notes: notes.map(noteFormOf), ...outcome.replayed.overview });
 
         const submit = async (leftOut: ReadonlySet<string>) => (await createSubmitProfileTool({ ...scan, leftOut }).execute(submission, ctx))._unsafeUnwrap();
 
@@ -161,6 +164,20 @@ describe("Structurally familiar new files are absorbed without a model", () => {
         const notes = lines.filter((line) => line.startsWith("{")).map((line) => parseJsonAs(line, NoteSchema));
         const overview = lines.flatMap((line) => (line.startsWith("overview: ") ? [parseJsonAs(line.slice("overview: ".length), OverviewSchema)] : []));
         expect(ProfileSubmissionSchema.parse({ notes, ...overview[0] }).notes).toHaveLength(3);
+    });
+
+    it("asks for the title of an earlier note on a file that has none", () => {
+        const untitled = {
+            ...PRIOR,
+            items: PRIOR.items.map((item) => (item.note === null ? item : { ...item, note: { description: item.note.description, kind: item.note.kind } })),
+        };
+        const outcome = absorb([...reads(4), SHEET, README, file("extra/notes.txt", "text")], untitled);
+        if (outcome.kind !== "partial") throw new Error(`expected a partial absorb, got ${outcome.kind}`);
+
+        const text = renderAbsorbDelta(outcome);
+
+        expect(text).toContain('{"target":{"kind":"file","path":"meta/sheet.csv"},"description":"The samples."');
+        expect(text).toContain("Add a title to an earlier note on a file or a dataset that has none.");
     });
 
     it.each([
