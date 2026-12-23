@@ -54,7 +54,7 @@ The attention `approval` MUST carry `workId` when a promoted call of the thread 
 #### Scenario: A reader sees a wake turn live
 
 - **GIVEN** a reader of a thread with no turn in flight
-- **WHEN** a `call.done` item starts the turn `notify-<itemId>`
+- **WHEN** a `call.done` item starts a wake turn
 - **THEN** the reader yields `turn-started` with the origin `notification`, then the frames of that turn, then `turn-ended`
 
 #### Scenario: A reader sees two turns in order
