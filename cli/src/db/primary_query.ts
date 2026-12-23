@@ -1564,26 +1564,29 @@ export const LIVE_ITEM_PATHS_CHUNK = 1000;
  * makes the paths the outer loop, thus each one probes `uq_source_items_path`, which holds live rows only. A plain `JOIN` walks the
  * source for each path: 130 ms for 1000 paths in 300000 items, against 0.5 ms. Exported for the plan test.
  */
-export const LIST_LIVE_ITEM_PATHS_SQL = `SELECT i.path, i.is_dir FROM json_each(?2) j
+export const LIST_LIVE_ITEM_PATHS_SQL = `SELECT i.path, i.is_dir, i.entry, i.source_id FROM json_each(?2) j
  CROSS JOIN source_items i ON i.path = j.value AND i.removed_at IS NULL
  WHERE i.source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local')`;
 
+/** A live item at a path: its record paths start with `entry` in the source. */
+export type LiveItemAt = { isDir: boolean; entry: string; sourceId: string };
+
 /**
- * Of `paths`, the ones that are the path of a live item of the Local files source of a project, each with its `isDir`,
+ * Of `paths`, the ones that are the path of a live item of the Local files source of a project, each with its item,
  * in one statement for each chunk of {@link LIVE_ITEM_PATHS_CHUNK} paths on `uq_source_items_path`. The paths ride as one
  * JSON array parameter, thus no list passes the ceiling of bound parameters. A path that is no item, and the path of a
  * tombstone, is not in the map. An empty list sends no query.
  */
-export function listLiveItemPaths(projectId: string, paths: readonly string[]): Result<Map<string, boolean>, DbError> {
+export function listLiveItemPaths(projectId: string, paths: readonly string[]): Result<Map<string, LiveItemAt>, DbError> {
     return tryQuery("listLiveItemPaths", (conn) => {
         const distinct = [...new Set(paths)];
-        const live = new Map<string, boolean>();
+        const live = new Map<string, LiveItemAt>();
         for (let from = 0; from < distinct.length; from += LIVE_ITEM_PATHS_CHUNK) {
             // The statement selects each column of the row type by name, so the row shape below holds.
             const rows = conn
-                .query<{ path: string; is_dir: number }, [string, string]>(LIST_LIVE_ITEM_PATHS_SQL)
+                .query<{ path: string; is_dir: number; entry: string; source_id: string }, [string, string]>(LIST_LIVE_ITEM_PATHS_SQL)
                 .all(projectId, JSON.stringify(distinct.slice(from, from + LIVE_ITEM_PATHS_CHUNK)));
-            for (const r of rows) live.set(r.path, r.is_dir === 1);
+            for (const r of rows) live.set(r.path, { isDir: r.is_dir === 1, entry: r.entry, sourceId: r.source_id });
         }
         return live;
     });

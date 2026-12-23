@@ -493,6 +493,7 @@ describe("GET {A}/artifacts", () => {
         threadId: null,
         createdAt: "2026-10-01T00:00:00.000Z",
         template: null,
+        dataset: null,
     } as const;
 
     /** The routes over a read that records its queries and gives `page`. */
@@ -528,6 +529,16 @@ describe("GET {A}/artifacts", () => {
         expect(reads).toEqual([
             { analysisId: "a1", query: { fileType: "figure", q: "volcano", runId: "r1", stepId: "s1", sort: "path", limit: 100, offset: 0 } },
         ]);
+    });
+
+    test("gives the dataset of a store that a step wrote", async () => {
+        const dataset = { kind: "zarr", files: 21, sizeBytes: 210, otherFiles: false } as const;
+        const store = { ...entry, path: "runs/r1/s1/work/output/cells.zarr", dataset };
+        const app = appWith({ listArtifacts: () => okAsync({ entries: [entry, store], total: 2, extensionCounts: [] }) });
+
+        const list = listBody.parse(await jsonBody(app.request("/api/v1/analyses/a1/artifacts")));
+
+        expect(list.artifacts.map((row) => row["dataset"])).toEqual([null, dataset]);
     });
 
     test("gives each row the kind and the language of its file name, and null and text for a name that the map does not know", async () => {

@@ -110,6 +110,7 @@ function makeOpts(over: Partial<RunDetailOpts> = {}): RunDetailOpts {
                         fileType: "text/csv",
                         kind: "table",
                         language: "csv",
+                        dataset: null,
                         role: "step_output",
                         ownerKind: "run",
                         runId: "run-12345678",

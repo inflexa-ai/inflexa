@@ -1240,9 +1240,11 @@ describe("the live items at a list of paths", () => {
 
         const live = listLiveItemPaths(p1, ["/a/f.csv", "/a/dir", "/a/gone.csv", "/a/unknown", "/b/other.csv", "/a/f.csv"])._unsafeUnwrap();
 
+        const { sourceId } = added;
+        if (sourceId === null) throw new Error("no source");
         expect([...live.entries()].toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
-            ["/a/dir", true],
-            ["/a/f.csv", false],
+            ["/a/dir", { isDir: true, entry: "dir", sourceId }],
+            ["/a/f.csv", { isDir: false, entry: "a/f.csv", sourceId }],
         ]);
     });
 
@@ -1254,7 +1256,7 @@ describe("the live items at a list of paths", () => {
 
         add(p1, "/a/x");
 
-        expect([...listLiveItemPaths(p1, ["/a/x"])._unsafeUnwrap()]).toEqual([["/a/x", false]]);
+        expect([...listLiveItemPaths(p1, ["/a/x"])._unsafeUnwrap()]).toMatchObject([["/a/x", { isDir: false }]]);
     });
 
     test("a project with no source, and an empty list, give an empty map, and the empty list sends no query", () => {
@@ -1283,10 +1285,10 @@ describe("the live items at a list of paths", () => {
             const live = listLiveItemPaths(p1, paths)._unsafeUnwrap();
             expect(query.mock.calls.length).toBe(3);
             expect(live.size).toBe(paths.filter((_, i) => i % 3 !== 0).length);
-            expect(live.get("/c/f0007")).toBe(true);
-            expect(live.get("/c/f0001")).toBe(false);
+            expect(live.get("/c/f0007")?.isDir).toBe(true);
+            expect(live.get("/c/f0001")?.isDir).toBe(false);
             expect(live.has("/c/f0000")).toBe(false);
-            expect(live.get("/c/f2498")).toBe(false);
+            expect(live.get("/c/f2498")?.isDir).toBe(false);
         } finally {
             query.mockRestore();
         }

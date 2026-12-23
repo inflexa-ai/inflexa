@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 
 import {
     EMPTY_PROJECT_VIEW,
@@ -275,25 +275,30 @@ function viewSourceOf(source: ViewSource, sourcesDir: string): ProjectIndexRoot 
     return { indexRootId: source.id, name: source.name, root: { hostPath: join(sourcesDir, source.id) } };
 }
 
+/** The place of a host path in the Local files of a project: the source, and the path below its files as the items of the harness name it. */
+export type SourcePlace = { readonly sourceId: string; readonly path: string };
+
 /**
- * The paths of `paths` that are a live item of the Local files of the project, or inside a folder item: one read of the
- * paths and of each folder above them, thus no item count bounds the marks.
+ * The place of each of `paths` that is a live item of the Local files of the project, or inside a folder item: one read
+ * of the paths and of each folder above them, thus no item count bounds the places. The nearest item gives the place.
  */
-export function itemMarksOf(projectId: string, paths: readonly string[]): Result<Set<string>, DbError> {
+export function sourcePlacesOf(projectId: string, paths: readonly string[]): Result<Map<string, SourcePlace>, DbError> {
     const candidates = new Set<string>();
     for (const path of paths) for (let current = path; !candidates.has(current); current = dirname(current)) candidates.add(current);
     return listLiveItemPaths(projectId, [...candidates]).map((items) => {
-        const marked = new Set<string>();
+        const places = new Map<string, SourcePlace>();
         for (const path of paths) {
             for (let current = path; ; current = dirname(current)) {
                 // The path itself counts as an item of either kind, and a folder above it only as a folder item.
-                if (current === path ? items.has(current) : items.get(current) === true) {
-                    marked.add(path);
+                const item = items.get(current);
+                if (item !== undefined && (current === path || item.isDir)) {
+                    const below = relative(current, path).split(sep);
+                    places.set(path, { sourceId: item.sourceId, path: [item.entry, ...below].filter((part) => part !== "").join("/") });
                     break;
                 }
                 if (dirname(current) === current) break;
             }
         }
-        return marked;
+        return places;
     });
 }

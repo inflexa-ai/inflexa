@@ -19,7 +19,7 @@ import { defineTool, scopeResource, type Tool, type ToolError } from "@inflexa-a
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import { itemMarksOf } from "../project/project.ts";
+import { sourcePlacesOf, type SourcePlace } from "../project/project.ts";
 import { MARKER_READ_LIMIT_MS, probeMarker } from "../anchor/anchor.ts";
 import { withinDeadline } from "../../lib/timer.ts";
 import { getAnchor } from "../../db/primary_query.ts";
@@ -105,11 +105,11 @@ export function createLaunchDirTool(walk: WalkOpts = DEFAULT_WALK_OPTS): Tool<Re
             if (walked.skipped.includes("")) return ok({ status: "error" as const, message: "could not read the launch folder" });
 
             const listed = walked.files.filter((file) => quarantineReason(file.rel) === undefined);
-            const marked = itemMarksOf(
+            const marked = sourcePlacesOf(
                 found.value.projectId,
                 listed.map((file) => join(folder, file.rel)),
                 // A read failure only costs the item marks, never the listing.
-            ).unwrapOr(new Set<string>());
+            ).unwrapOr(new Map<string, SourcePlace>());
             const entries: LaunchDirEntry[] = listed.map((file) => ({ path: file.rel, size: file.size, source: marked.has(join(folder, file.rel)) }));
             entries.sort((a, b) => a.path.localeCompare(b.path));
 

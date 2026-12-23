@@ -3,7 +3,7 @@ import type { ArtifactOwnerKind, ArtifactRole, ArtifactTemplate } from "@inflexa
 
 import type { OpenTarget } from "../types/session.ts";
 import type { ListEnvelope } from "./common.ts";
-import type { FileKind } from "./fs.ts";
+import type { FileKind, FolderDataset } from "./fs.ts";
 
 /**
  * The body of `POST {A}/artifacts/resolve`: the semantic references of the openable entries of one card.
@@ -66,6 +66,8 @@ export type ArtifactEntry = {
     kind: FileKind | null;
     /** The shiki language id of the file name of `path`, from the same map. `text` for a name that the map does not know. */
     language: string;
+    /** The facts of an entry that is a folder of many files, and `null` for a file. */
+    dataset: FolderDataset | null;
     role: ArtifactRole;
     /** The owner of the file, as the artifact list of Nexus gives it. A file that a session wrote outside a run is owned by its thread or by the analysis. */
     ownerKind: ArtifactOwnerKind;
