@@ -51,7 +51,8 @@ export type ProjectViewAsk = { readonly analysisIds: readonly string[] };
 /**
  * The port of the embedder. It resolves the view with the credential of the session, which the harness forwards
  * untouched. A rejection fails the read or the sandbox creation that asked for it, and the harness never falls back to
- * an empty view.
+ * an empty view. A host that refuses its credential rejects with `CredentialRefused`: work that starts while a pause holds
+ * the credential of its run suspended then waits for the resume.
  */
 export type ResolveProjectView = (session: ViewSession, ask?: ProjectViewAsk) => Promise<ProjectView>;
 

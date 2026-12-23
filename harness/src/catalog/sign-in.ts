@@ -24,7 +24,7 @@ export class SignInRequired extends Error {
  * The host refused its own credential for the work: the passport or the mandate of the session. A host throws it from
  * a read of a catalog or from the `token()` of an MCP server, also for a credential that `RunAuthorizer.suspend`
  * suspended. The work pauses with the cause `credential`, and a resume with a new credential builds again. A recovered
- * workflow of a paused run waits for the resume.
+ * workflow of a paused run waits for the resume, and so does work that starts during the pause.
  */
 export class CredentialRefused extends Error {
     override readonly name = "CredentialRefused";

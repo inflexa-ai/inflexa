@@ -14,7 +14,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { APICallError } from "@ai-sdk/provider";
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { okAsync } from "neverthrow";
+import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
@@ -46,7 +46,7 @@ import { chatHandleOf } from "../../../../inbox/agent-kinds.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { stepSummaryPaths } from "../../../../workspace/paths.js";
 import { readAccessOver } from "../../../../workspace/__fixtures__/read-access.js";
-import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../../workspace/project-view.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView, type ProjectViewFailure } from "../../../../workspace/project-view.js";
 import { completeProfileOfSource, sourceProfileResult, viewOfSources } from "../../../../app/__fixtures__/session-profiles.js";
 
 if (DBOS.isInitialized()) {
@@ -108,6 +108,13 @@ let suspension: { readonly renewed: Promise<void>; readonly onRefusal: () => voi
 
 const services = testCatalogServices(createInMemoryCatalog());
 
+/** The project view of the host, which refuses the credential of the run while it is suspended. */
+function viewOfHost(): ResultAsync<ProjectView, ProjectViewFailure> {
+    if (suspension === undefined) return okAsync(view);
+    suspension.onRefusal();
+    return errAsync({ kind: "port_failed", cause: new CredentialRefused("the mandate is suspended") });
+}
+
 // DBOS takes a registration only before the launch, thus the deps read the rig of the file when a turn runs.
 const turns = registerRunAgentTurns({
     get pool() {
@@ -138,7 +145,7 @@ const turns = registerRunAgentTurns({
         },
     },
     get workspaceFs() {
-        return { ...makeFakeWorkspaceFs(), readAccess: { ...readAccessOver(workspaceRoot), view: () => okAsync(view) } };
+        return { ...makeFakeWorkspaceFs(), readAccess: { ...readAccessOver(workspaceRoot), view: viewOfHost } };
     },
     resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
     pauseOf: () => ({
@@ -948,6 +955,33 @@ describe("a paused turn of the run agent", () => {
             await DBOS.retrieveWorkflow(turnId).getResult();
         } finally {
             pause = undefined;
+        }
+
+        expect(await outcomeOf(run)).toMatchObject({ status: "reported", reason: "No step completed." });
+    });
+});
+
+describe("a turn of the run agent that starts under a suspended credential", () => {
+    it("waits for the renewal at its first read of the project view, and then ends the run", async () => {
+        const run = await runOf(FIXED);
+        await stepsEnded(run, []);
+        const refused = Promise.withResolvers<undefined>();
+        const renewed = Promise.withResolvers<undefined>();
+        suspension = {
+            renewed: renewed.promise.then(() => {
+                suspension = undefined;
+            }),
+            onRefusal: () => refused.resolve(undefined),
+        };
+
+        try {
+            const turnId = await wakeTurn(run, [callTools(toolCall("r1", "report", { reason: "No step completed." }))]);
+            await refused.promise;
+            expect(current.calls).toHaveLength(0);
+            renewed.resolve(undefined);
+            await DBOS.retrieveWorkflow(turnId).getResult();
+        } finally {
+            suspension = undefined;
         }
 
         expect(await outcomeOf(run)).toMatchObject({ status: "reported", reason: "No step completed." });

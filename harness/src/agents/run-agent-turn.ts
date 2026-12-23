@@ -16,6 +16,7 @@
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { closeDurableStream } from "@dbos-inc/vercel-ai";
+import { okAsync } from "neverthrow";
 import { z } from "zod";
 
 import { forSubAgent, type AgentSession, type RunSession } from "../auth/types.js";
@@ -26,7 +27,7 @@ import { builtinOfRole, type ResolvedAgent } from "../catalog/resolve.js";
 import { agentSnapshotOf, pinnedCatalog, RunSetupSnapshotSchema, type RunSetupSnapshot } from "../catalog/snapshot.js";
 import { ownerOf } from "../catalog/owner.js";
 import { agentOrThrow, type AgentBuild } from "../catalog/sign-in.js";
-import { buildPausing, type WorkPause } from "../workflows/pause.js";
+import { buildPausing, viewThroughSuspension, type WorkPause } from "../workflows/pause.js";
 import { loadStepSummaries, persistSynthesis, formatSynthesisEmbeddingText } from "../execution/run-synthesis.js";
 import { putItem } from "../inbox/items.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -336,10 +337,9 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
     }
     const session = forSubAgent(request.session ?? runSession, RUN_AGENT_ID);
     const seed = await durably("run-agent.seed", async () => {
+        const view = await viewThroughSuspension(request.untilRenewed, () => deps.workspaceFs.readAccess.view(runSession));
         const profiles = unwrapOrThrow(
-            await readSessionProfiles({ pool: deps.pool, viewOf: (viewed) => deps.workspaceFs.readAccess.view(viewed) }, runSession, {
-                fullResults: MAX_PROJECTED_INDEX_ROOTS,
-            }),
+            await readSessionProfiles({ pool: deps.pool, viewOf: () => okAsync(view) }, runSession, { fullResults: MAX_PROJECTED_INDEX_ROOTS }),
         );
         return composeRunAgentSeed(run, profiles);
     });
