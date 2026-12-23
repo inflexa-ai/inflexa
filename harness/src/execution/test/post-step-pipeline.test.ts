@@ -29,6 +29,7 @@ import { registerStepArtifacts } from "../artifact-registration.js";
 import { createNoopArtifactRegistry } from "../noop-artifact-registry.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
 import type { OutputNote } from "../artifact-metadata.js";
+import { parquetWithColumns } from "../../input-scan/__fixtures__/parquet.js";
 import { collectStepOutputs, generateStepFileMetadata, writeStepNotes, type PostStepPipelineDeps } from "../post-step-pipeline.js";
 import { stepEntries, type StepEntry } from "../step-datasets.js";
 import type { PostStepArtifacts, PostStepContext, SandboxStepInput } from "../../workflows/sandbox-step.js";
@@ -169,14 +170,23 @@ async function readNotes(pool: Pool, analysisId: string): Promise<NoteRow[]> {
     return rows;
 }
 
-/** Register the files of a step, then write its notes, as the step does. */
 const fileEntry = (file: ArtifactManifestEntry): StepEntry => ({ kind: "file", path: file.path, file });
 
 const filesOf = (entry: StepEntry): readonly ArtifactManifestEntry[] => (entry.kind === "file" ? [entry.file] : entry.members);
 
-async function registerAndNote(deps: PostStepPipelineDeps & { readonly pool: Pool }, postCtx: PostStepContext, artifacts: PostStepArtifacts): Promise<void> {
+/** Register the files of a step, then write its notes, as the step does. */
+async function registerAndNote(
+    deps: PostStepPipelineDeps & { readonly pool: Pool },
+    postCtx: PostStepContext,
+    artifacts: Omit<PostStepArtifacts, "columns">,
+): Promise<void> {
+    await writeStepNotes(deps, postCtx, { ...artifacts, columns: await register(deps, postCtx, artifacts.entries) });
+}
+
+/** Register the files of a step, and give the columns of its tables. */
+async function register(deps: { readonly pool: Pool }, postCtx: PostStepContext, entries: readonly StepEntry[]): Promise<PostStepArtifacts["columns"]> {
     const { input, session, stepDir, lineageCollector } = postCtx;
-    (
+    const registered = (
         await registerStepArtifacts(
             deps.pool,
             createNoopArtifactRegistry(),
@@ -184,14 +194,14 @@ async function registerAndNote(deps: PostStepPipelineDeps & { readonly pool: Poo
                 resourceId: input.analysisId,
                 runId: input.runId,
                 stepId: input.stepId,
-                artifacts: artifacts.entries.flatMap(filesOf).map((file) => ({ ...file, hash: `sha256:${"a".repeat(64)}` })),
+                artifacts: entries.flatMap(filesOf).map((file) => ({ ...file, hash: `sha256:${"a".repeat(64)}` })),
                 collector: lineageCollector,
             },
             { title: input.title, dir: stepDir },
             session,
         )
     )._unsafeUnwrap();
-    await writeStepNotes(deps, postCtx, artifacts);
+    return registered.columns;
 }
 
 async function search(pool: Pool, analysisId: string, query: Pick<FileSearchQuery, "vector" | "text">): Promise<FileHit[]> {
@@ -211,7 +221,7 @@ async function schema(name: string): Promise<Pool> {
 }
 
 /** A step directory with `files` on disk, removed after the test. */
-async function stepDirWith(files: Record<string, string>): Promise<string> {
+async function stepDirWith(files: Record<string, string | Buffer>): Promise<string> {
     const dir = await mkdtemp(join(tmpdir(), "post-step-index-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     for (const [rel, content] of Object.entries(files)) {
@@ -319,6 +329,36 @@ describe("writeStepNotes", () => {
         expect(await readNotes(pool, analysisId)).toMatchObject([{ header_path: entryOf("work/output/de_1.csv"), header_columns: ["gene", "padj"] }]);
     });
 
+    it("a search for a column of a group of Parquet tables gives the group, and the notes read no file of the step", async () => {
+        const analysisId = uniqueAnalysisId();
+        const pool = await schema("notes-group-parquet");
+        const paths = Array.from({ length: 12 }, (_, i) => `output/de_${i}.parquet`);
+        const table = parquetWithColumns(["gene", "padj"]);
+        const stepDir = await stepDirWith(Object.fromEntries(paths.map((path) => [`work/${path}`, table])));
+        const embedding = recordingEmbedding();
+        const deps = makeDeps(pool, embedding, createCapturingLogger());
+        const postCtx = makePostCtx(analysisId, { stepDir });
+        const artifacts = {
+            notes: [
+                {
+                    target: { kind: "group", id: "group/contrasts", name: "Contrasts", pattern: "output/de_<digits>.parquet" },
+                    paths,
+                    note: { description: "One contrast.", kind: "result-table" },
+                } satisfies OutputNote,
+            ],
+            entries: paths.map((path) => manifestEntry(`work/${path}`)).map(fileEntry),
+            summary: undefined,
+        };
+
+        const columns = await register(deps, postCtx, artifacts.entries);
+        await rm(stepDir, { recursive: true });
+        await writeStepNotes(deps, postCtx, { ...artifacts, columns });
+
+        const [group] = (await search(pool, analysisId, { vector: null, text: "padj" })).filter((hit) => hit.type === "output-group");
+        expect(group).toMatchObject({ entry: entryOf("group/contrasts"), match: "column", headerPath: entryOf("work/output/de_0.parquet") });
+        expect(embedding.texts.map((text) => text.split(" | ").at(-1))).toEqual(["gene, padj"]);
+    });
+
     it("a group and a dataset of one name have a note each, and a note counts only the files that the step registered", async () => {
         const analysisId = uniqueAnalysisId();
         const pool = await schema("notes-group-keys");
@@ -377,6 +417,7 @@ describe("a store of a step", () => {
                 stepDir,
                 paths.map((path) => manifestEntry(path)),
             ),
+            columns: new Map(),
             summary: undefined,
         };
 
@@ -406,7 +447,7 @@ describe("the file tree of a step", () => {
         const stepDir = await stepDirWith(Object.fromEntries(Object.entries(files).map(([name, text]) => [`${folder}/${name}`, text])));
         const manifest = Object.keys(files).map((name) => manifestEntry(`${folder}/${name}`));
 
-        const outputs = collectStepOutputs({ notes: [], entries: await stepEntries(stepDir, manifest), summary: undefined });
+        const outputs = collectStepOutputs({ notes: [], entries: await stepEntries(stepDir, manifest), columns: new Map(), summary: undefined });
 
         expect(outputs?.files.map(({ path }) => path)).toEqual([`${folder}/README.md`, folder]);
         expect(new Set(outputs?.tree.map(({ path }) => path))).toEqual(new Set(manifest.map(({ path }) => path)));
@@ -462,6 +503,7 @@ describe("writeStepNotes — a failure", () => {
         await writeStepNotes(makeDeps(down, recordingEmbedding(), logger), makePostCtx(uniqueAnalysisId()), {
             notes: [fileNote("output/a.csv", "alpha description")],
             entries: [manifestEntry("output/a.csv")].map(fileEntry),
+            columns: new Map(),
             summary: undefined,
         });
 
@@ -499,6 +541,7 @@ describe("collectStepOutputs", () => {
                 fileNote("p_2.png", "The gene of interest."),
             ],
             entries: ["p_1.png", "p_2.png", "x.log"].map((path) => manifestEntry(`work/${path}`)).map(fileEntry),
+            columns: new Map(),
             summary: undefined,
         });
         expect(outputs?.files.map((file) => file.description)).toEqual(["One gene.", "The gene of interest.", ""]);

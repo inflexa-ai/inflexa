@@ -16,20 +16,24 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import type { Connectable, DbError } from "../lib/db-result.js";
 import { passGate, type GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
-import { allWithConcurrency } from "../lib/async-utils.js";
 import { replaceStepItems, setArtifactIds, type ItemOf } from "../state/items.js";
 import type { ArtifactTemplate } from "../state/schema.js";
 import { analysisOwnerOf } from "../workspace/item-owner.js";
 import { STEP_SUMMARY_FILE } from "../workspace/paths.js";
-import { fileFormatOf, readTableColumns } from "../workspace/table-columns.js";
+import { fileFormatOf, readStepColumns, type TableColumns } from "../workspace/table-columns.js";
 import type { ArtifactRegistry, ArtifactRegistrationInput } from "./artifact-registry.js";
 import { hashOf, sizeOf, stepEntries, type StepEntry } from "./step-datasets.js";
 
 export type { ArtifactRegistrationInput } from "./artifact-registry.js";
 
-export type ArtifactRegistrationResult = {
-    /** The entries that the items stand for. The later stages take them, and do not detect the datasets again. */
-    entries: readonly StepEntry[];
+/** What the items of a step stand for. The later stages take it, and read no file of the step again. */
+export type RegisteredFiles = {
+    readonly entries: readonly StepEntry[];
+    /** By the path of an entry. */
+    readonly columns: TableColumns;
+};
+
+export type ArtifactRegistrationResult = RegisteredFiles & {
     /** Number of files of the step. */
     localCount: number;
     /** Number of artifacts registered externally and given external IDs. */
@@ -49,9 +53,6 @@ export type ArtifactRegistrationFailure =
 
 /** What the items of a step hold beside its manifest: the title of the step, and the headers of the tables in its directory. */
 export type RegisteredStep = { readonly title: string; readonly dir: string };
-
-/** Headers read at one time. */
-const HEADER_READS = 16;
 
 /**
  * Register the files of a step (paths under `runs/{runId}/{stepId}/`): write their items, then delegate the external
@@ -79,7 +80,7 @@ export async function registerStepArtifacts(
     const log = logger.named("artifact-registration").with({ runId, stepId });
 
     if (artifacts.length === 0) {
-        return ok({ entries: [], localCount: 0, externalRegistered: 0, externalFailed: 0, failureDetails: [] });
+        return ok({ entries: [], columns: new Map(), localCount: 0, externalRegistered: 0, externalFailed: 0, failureDetails: [] });
     }
 
     const dbPathPrefix = `runs/${runId}/${stepId}/`;
@@ -99,7 +100,7 @@ export async function registerStepArtifacts(
         }),
     );
     const emptyHash = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    const itemOf = async (entry: StepEntry): Promise<ItemOf<"step">> => {
+    const itemOf = (entry: StepEntry, columns: TableColumns): ItemOf<"step"> => {
         const path = `${dbPathPrefix}${entry.path}`;
         const ofStep = { by: "step", runId, stepId, stepTitle: step.title } as const;
         if (entry.kind === "dataset") {
@@ -125,19 +126,12 @@ export async function registerStepArtifacts(
         if (artifact.size === 0 || artifact.hash === emptyHash) {
             log.warn("empty artifact", { path, hash: artifact.hash?.slice(0, 16), size: artifact.size });
         }
-        const columns = await readTableColumns(step.dir, artifact.path).match(
-            (names) => names,
-            (error) => {
-                log.warn("the header of a table was not read", { path, error: error.type });
-                return null;
-            },
-        );
         return {
             kind: "file",
             path,
             sizeBytes: artifact.size,
             format: fileFormatOf(artifact.path),
-            columns,
+            columns: columns.get(artifact.path) ?? null,
             origin: {
                 ...ofStep,
                 role: artifact.path === STEP_SUMMARY_FILE ? "summary" : "output",
@@ -148,10 +142,12 @@ export async function registerStepArtifacts(
         };
     };
     const entries = await stepEntries(step.dir, artifacts);
-    const items = await allWithConcurrency(
-        entries.map((entry) => () => itemOf(entry)),
-        HEADER_READS,
+    const columns = await readStepColumns(
+        step.dir,
+        entries.flatMap((entry) => (entry.kind === "file" ? [entry.path] : [])),
+        log,
     );
+    const items = entries.map((entry) => itemOf(entry, columns));
 
     const replaced = await replaceStepItems(db, owner, { runId, stepId }, items);
     if (replaced.isErr()) return err({ kind: "ledger_failed", error: replaced.error });
@@ -185,6 +181,7 @@ export async function registerStepArtifacts(
 
     return ok({
         entries,
+        columns,
         localCount: artifacts.length,
         externalRegistered: new Set(ofStep.map((reg) => reg.path)).size,
         externalFailed: result.failedCount,

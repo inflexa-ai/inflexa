@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
@@ -27,6 +27,7 @@ import type { ArtifactRegistry, ExternalRegistrationResult } from "../artifact-r
 import { presentAt } from "../../lib/present.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { upsertAnalysis } from "../../state/analyses.js";
+import { searchFiles } from "../../state/file-search.js";
 import { queryStepSummaryPaths, queryStepTemplateArtifacts } from "../../state/items.js";
 
 const RID = "an-1";
@@ -206,6 +207,47 @@ describe("registerStepArtifacts — the items", () => {
             expect((await itemsOf(pool)).map(({ path, size, format, artifact_id }) => ({ path, size, format, artifact_id }))).toEqual([
                 { path: `runs/${RUN}/${STEP}/work/output/cells.zarr`, size: 210, format: "zarr", artifact_id: null },
                 { path: `runs/${RUN}/${STEP}/work/output/de.csv`, size: 10, format: "csv", artifact_id: "id:work/output/de.csv" },
+            ]);
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+            await drop();
+        }
+    });
+
+    it("gives a search the columns of a Parquet table that a step wrote", async () => {
+        const { pool, drop } = await withSchema("artifact-registration-parquet");
+        const dir = await mkdtemp(join(tmpdir(), "artifact-registration-"));
+        try {
+            const path = "work/output/table.parquet";
+            await mkdir(join(dir, "work/output"), { recursive: true });
+            await copyFile(join(import.meta.dir, "../../report-model/__fixtures__/sample.parquet"), join(dir, path));
+            (
+                await registerStepArtifacts(
+                    pool,
+                    registryReturning(accepted),
+                    {
+                        resourceId: RID,
+                        runId: RUN,
+                        stepId: STEP,
+                        artifacts: [{ stepId: STEP, runId: RUN, path, size: 10, type: "output", hash: HASH }],
+                        collector: new ProvenanceCollector({ stepId: STEP, runId: RUN }),
+                    },
+                    { title: "Differential expression", dir },
+                    session,
+                )
+            )._unsafeUnwrap();
+
+            const found = (
+                await searchFiles(pool, {
+                    reach: { kind: "analysis", projectId: "p1", analysisId: RID, indexRootIds: [], outputs: [] },
+                    vector: null,
+                    text: "score",
+                    limit: 10,
+                })
+            )._unsafeUnwrap();
+            expect(found.hits.map(({ entry, match }) => [entry, match])).toEqual([[`runs/${RUN}/${STEP}/${path}`, "column"]]);
+            expect((await itemsOf(pool)).map(({ format, columns }) => ({ format, columns }))).toEqual([
+                { format: "parquet", columns: ["gene", "score", "rank"] },
             ]);
         } finally {
             await rm(dir, { recursive: true, force: true });

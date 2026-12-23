@@ -10,6 +10,7 @@ import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { AgentSession } from "../../auth/types.js";
 import { fileItem, groupItem, overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
 import type { DataProfileVariationPlace } from "../../contracts/data-profile.js";
+import { parquetWithColumns } from "../../input-scan/__fixtures__/parquet.js";
 import { listTree } from "../../input-scan/scan.js";
 import { presentAt } from "../../lib/present.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
@@ -191,6 +192,51 @@ describe("the write of the notes of a profile", () => {
              WHERE i.owner_id = 'an-inputs'`,
         );
         expect(rows).toEqual([{ path, origin: "listed", columns: ["subject", "arm"], words: SHEET_NOTE.description }]);
+    });
+
+    it("names the columns of a described Parquet table and of a group of them, and a broken one beside them has none", async () => {
+        const owner = { kind: "analysis", analysisId: "an-parquet", projectId: "p1" } as const;
+        const table = parquetWithColumns(["gene", "count"]);
+        const { fs } = memoryWorkspace({
+            "data/inputs/sheet.parquet": table,
+            "data/inputs/broken.parquet": "gene,count\n",
+            "data/inputs/t/t1.parquet": table,
+            "data/inputs/t/t2.parquet": table,
+        });
+        const own: AgentSession = { ...session("unused"), scope: owner };
+        const listing = await listTree({ session: own, fs, root: "data/inputs" });
+        (await writeListedItems({ pool, logger: silentLogger }, owner, "", listing))._unsafeUnwrap();
+        const group = groupItem("tables", "data/inputs/t/t{}.parquet", GROUP_NOTE, { members: 2, files: 2 });
+        const embedded: string[] = [];
+
+        await writeProfileNotes({
+            pool,
+            embedding: {
+                dimensions: 3,
+                embed: (texts) => {
+                    embedded.push(...texts);
+                    return okAsync(texts.map(() => [1, 0, 0]));
+                },
+            },
+            readAccess: fs.readAccess,
+            owner,
+            root: "",
+            session: own,
+            profile: profileOf(profileResult([group, fileItem("data/inputs/sheet.parquet", SHEET_NOTE), fileItem("data/inputs/broken.parquet", SHEET_NOTE)]), {
+                [group.id]: ["data/inputs/t/t1.parquet", "data/inputs/t/t2.parquet"],
+            }),
+            logger: silentLogger,
+        });
+
+        expect((await itemsOf("an-parquet")).map(({ path, columns }) => [path, columns])).toEqual([
+            ["data/inputs/broken.parquet", null],
+            ["data/inputs/sheet.parquet", ["gene", "count"]],
+            ["data/inputs/t/t1.parquet", ["gene", "count"]],
+            ["data/inputs/t/t2.parquet", null],
+        ]);
+        expect(embedded.filter((text) => text.endsWith(" | gene, count"))).toHaveLength(2);
+        const { rows } = await pool.query("SELECT header_path, header_columns FROM cortex_file_notes WHERE owner_id = 'an-parquet' AND target = 'group'");
+        expect(rows).toEqual([{ header_path: "data/inputs/t/t1.parquet", header_columns: ["gene", "count"] }]);
     });
 
     it("lands with its words when the embedding fails", async () => {
