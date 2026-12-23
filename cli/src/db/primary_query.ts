@@ -308,6 +308,14 @@ export function getAnalysis(id: string): Result<Analysis | null, DbError> {
     });
 }
 
+/** Whether the analysis still has its neutral name and waits for the name of its goal. `false` when the row is gone. */
+export function isAnalysisNamePending(id: string): Result<boolean, DbError> {
+    return tryQuery("isAnalysisNamePending", (conn) => {
+        const row = conn.query<{ name_pending: number }, [string]>("SELECT name_pending FROM analyses WHERE id = ?").get(id);
+        return row?.name_pending === 1;
+    });
+}
+
 /** The order of the analysis page: `created` is the creation time, `activity` is the time of the newest activity. Both are newest first. */
 export type AnalysisPageSort = "activity" | "created";
 

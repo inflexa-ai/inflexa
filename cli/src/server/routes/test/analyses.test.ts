@@ -627,6 +627,94 @@ describe("POST /api/v1/analyses", () => {
     });
 });
 
+describe("POST /api/v1/analyses with no name and no folder", () => {
+    const createdAnalysis = z.looseObject({
+        id: z.string(),
+        name: z.string(),
+        slug: z.string(),
+        outputDir: z.string(),
+        project: z.looseObject({ id: z.string() }),
+    });
+
+    const send = (body: unknown): Promise<Response> => Promise.resolve(appWith(idleBoot()).request("/api/v1/analyses", json("POST", body)));
+
+    async function create(body: unknown): Promise<z.infer<typeof createdAnalysis>> {
+        const response = await send(body);
+        expect(response.status).toBe(201);
+        return createdAnalysis.parse(await jsonBody(response));
+    }
+
+    /** The message of the error on `folder` of a refused creation, which made no analysis. */
+    async function folderError(body: unknown): Promise<string> {
+        const count = listAnalyses()._unsafeUnwrap().length;
+        const response = await send(body);
+        expect(response.status).toBe(400);
+        const refused = z
+            .looseObject({ error: z.literal("validation_error"), details: z.looseObject({ fieldErrors: z.looseObject({ folder: z.tuple([z.string()]) }) }) })
+            .parse(await jsonBody(response));
+        expect(listAnalyses()._unsafeUnwrap()).toHaveLength(count);
+        return refused.details.fieldErrors.folder[0];
+    }
+
+    test("scenario: Only a project", async () => {
+        const dir = tmp();
+        const { project } = await create({ name: "First", folder: dir });
+        await create({ name: "Newer, in another folder", folder: tmp(), project: project.id });
+        const analysis = await create({ project: project.id });
+        expect(analysis).toMatchObject({ name: "Untitled analysis", slug: "untitled-analysis", project: { id: project.id } });
+        expect(analysis.outputDir).toBe(join(dir, defaultOutputSubdir("untitled-analysis")));
+    });
+
+    test("scenario: The first free number", async () => {
+        const { project } = await create({ name: "untitled analysis", folder: tmp() });
+        await create({ name: "Untitled analysis 3", project: project.id });
+        expect(await create({ project: project.id })).toMatchObject({ name: "Untitled analysis 2" });
+    });
+
+    test("scenario: Two creations at the same time", async () => {
+        const { project } = await create({ name: "First", folder: tmp() });
+        const made = await Promise.all(Array.from({ length: 5 }, () => create({ project: project.id })));
+        expect(made.map((a) => a.name).sort()).toEqual([
+            "Untitled analysis",
+            "Untitled analysis 2",
+            "Untitled analysis 3",
+            "Untitled analysis 4",
+            "Untitled analysis 5",
+        ]);
+        expect(new Set(made.map((a) => a.outputDir)).size).toBe(5);
+    });
+
+    test("scenario: Two projects that share a folder", async () => {
+        const dir = tmp();
+        const projects = ["One", "Two", "Three"].map((name) => createProject({ name: asStr256(name), description: null, tags: [] })._unsafeUnwrap().id);
+        const made = await Promise.all(projects.map((project) => create({ project, folder: dir })));
+        expect(new Set(made.map((a) => a.outputDir)).size).toBe(3);
+        expect(made.map((a) => a.name)).toEqual(["Untitled analysis", "Untitled analysis", "Untitled analysis"]);
+    });
+
+    test("scenario: A project with no home folder", async () => {
+        const project = createProject({ name: asStr256("Cohort"), description: null, tags: [] })._unsafeUnwrap();
+        const [a, b] = [tmp(), tmp()];
+        await seedAnalysis(a, "Old", { projectId: project.id, createdAt: 1 });
+        await seedAnalysis(b, "New", { projectId: project.id, createdAt: 2 });
+        expect((await create({ project: project.id })).outputDir).toBe(join(b, defaultOutputSubdir("untitled-analysis")));
+    });
+
+    test("scenario: No folder is known", async () => {
+        const project = createProject({ name: asStr256("Cohort"), description: null, tags: [] })._unsafeUnwrap();
+        expect(await folderError({ project: project.id })).toContain('"Cohort" has no folder yet');
+        expect(await folderError({})).toBe("Name a folder or a project for the analysis.");
+    });
+
+    test("scenario: The folder is not on the disk", async () => {
+        const dir = tmp();
+        const { project } = await create({ name: "First", folder: dir });
+        rmSync(dir, { recursive: true });
+        expect(await folderError({ project: project.id })).toContain("is not on the disk now");
+        expect(existsSync(dir)).toBe(false);
+    });
+});
+
 describe("POST /api/v1/analyses/link-probe", () => {
     const probing = (links: boolean, devices: Record<string, number>): AnalysisListOpts<PoolRuntime> => ({
         ...LIST_DEFAULT,

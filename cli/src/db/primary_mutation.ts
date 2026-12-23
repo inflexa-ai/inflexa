@@ -123,6 +123,25 @@ export type InsertAnalysisOutcome = {
     items: AddedItem[];
 };
 
+/** The name that the server gives an analysis with no name. A taken name gets a number from 2 up after a space. */
+export const NEUTRAL_ANALYSIS_NAME = "Untitled analysis";
+
+/**
+ * The first of `Untitled analysis`, `Untitled analysis 2`, `Untitled analysis 3`, and so on that no analysis of the
+ * project has, with no regard to case. `LIKE` and `toLowerCase` agree here, because the neutral names are ASCII and
+ * hold no wildcard. The caller holds the write lock, thus no other connection takes the name before the insert.
+ */
+function freeAnalysisName(conn: Database, projectId: string): Str256 {
+    // The statement selects `name` by name, so the row shape below holds.
+    const rows = conn
+        .query<{ name: string }, [string, string]>("SELECT name FROM analyses WHERE project_id = ? AND name LIKE ? || '%'")
+        .all(projectId, NEUTRAL_ANALYSIS_NAME);
+    const taken = new Set(rows.map((row) => row.name.toLowerCase()));
+    let name = NEUTRAL_ANALYSIS_NAME;
+    for (let n = 2; taken.has(name.toLowerCase()); n += 1) name = `${NEUTRAL_ANALYSIS_NAME} ${n}`;
+    return asStr256(name);
+}
+
 /**
  * Inserts a new analysis, with its project and its items, in one `IMMEDIATE` transaction. The caller mints each id
  * (`randomUUIDv7()`) and resolves the slug before calling.
@@ -130,6 +149,8 @@ export type InsertAnalysisOutcome = {
  * - A named project is read in the transaction, and its write lock makes the read a guard: no other connection
  *   deletes the project before the commit. A project row that is gone gives `null` on the ok channel.
  * - A folder choice joins the project of the anchor, else it inserts a new folder project.
+ * - A `null` name gives the first free neutral name of the project, and marks the analysis to take the name of its
+ *   goal ({@link nameAnalysisFromGoal}). The outcome carries the name that the row holds.
  * - The items run the body of {@link addItems} in this transaction, with no second copy of its statements.
  *
  * A foreign-key refusal that remains comes from the anchor (a prune between the anchor write and this
@@ -137,7 +158,7 @@ export type InsertAnalysisOutcome = {
  * `foreign_key`, never `null`.
  */
 export function insertAnalysis(
-    analysis: Omit<Analysis, "projectId">,
+    analysis: Omit<Analysis, "projectId" | "name"> & { name: Str256 | null },
     project: AnalysisProjectChoice,
     items: ItemsToAdd = { refs: [], newSourceId: "", copyPaths: new Set() },
 ): Result<InsertAnalysisOutcome | null, DbError> {
@@ -148,12 +169,24 @@ export function insertAnalysis(
 
             if (target.created) insertProjectRow(conn, target.project);
             const added = addItemsIn(conn, target.project.id, items, analysis.createdAt);
+            // A project that this call made holds no analysis, thus no name of it is taken.
+            const name = analysis.name ?? (target.created ? asStr256(NEUTRAL_ANALYSIS_NAME) : freeAnalysisName(conn, target.project.id));
             conn.query(
-                "INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id, last_activity_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            ).run(analysis.id, analysis.createdAt, analysis.updatedAt, analysis.name, analysis.slug, analysis.anchorId, target.project.id, analysis.createdAt);
+                "INSERT INTO analyses (id, created_at, updated_at, name, slug, name_pending, anchor_id, project_id, last_activity_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ).run(
+                analysis.id,
+                analysis.createdAt,
+                analysis.updatedAt,
+                name,
+                analysis.slug,
+                analysis.name === null ? 1 : 0,
+                analysis.anchorId,
+                target.project.id,
+                analysis.createdAt,
+            );
             return {
                 type: "inserted",
-                analysis: { ...analysis, projectId: target.project.id },
+                analysis: { ...analysis, name, projectId: target.project.id },
                 project: target.project,
                 projectCreated: target.created,
                 sourceId: added.sourceId,
@@ -173,7 +206,7 @@ type FolderHomeRow = { cached_path: string } & (ProjectRow | { [K in keyof Proje
  */
 function resolveAnalysisProject(
     conn: Database,
-    analysis: Omit<Analysis, "projectId">,
+    analysis: Pick<Analysis, "createdAt" | "anchorId">,
     choice: AnalysisProjectChoice,
 ): { project: Project; created: boolean } | null {
     if (choice.type === "named") {
@@ -276,14 +309,27 @@ export function deleteProject(id: ProjectId): Result<{ deleted: number; deletedS
 }
 
 /**
- * Renames an analysis in one targeted write: the name only, thus the slug and the workspace folder stay. It bumps
- * `updated_at`, and raises `last_activity_at` to the same time. Returns rows changed — `0` when no such analysis exists.
+ * Renames an analysis for a person in one targeted write: the slug and the workspace folder stay. The name of the
+ * person stays too, because the analysis no longer waits for the name of its goal. It bumps `updated_at`, and raises
+ * `last_activity_at` to the same time. Returns rows changed — `0` when no such analysis exists.
  */
 export function renameAnalysis(id: string, name: Str256): Result<number, DbError> {
     return tryMutation("renameAnalysis", (conn) => {
         const now = Date.now();
-        return conn.query("UPDATE analyses SET updated_at = ?, name = ?, last_activity_at = MAX(last_activity_at, ?) WHERE id = ?").run(now, name, now, id)
-            .changes;
+        return conn
+            .query("UPDATE analyses SET updated_at = ?, name = ?, name_pending = 0, last_activity_at = MAX(last_activity_at, ?) WHERE id = ?")
+            .run(now, name, now, id).changes;
+    });
+}
+
+/**
+ * Gives an analysis the name of its goal, only while it waits for one, thus one time and never over the name of a
+ * person. The test and the write are one statement. It bumps `updated_at` and leaves `last_activity_at`, because no
+ * person acted. Returns rows changed — `0` when the analysis does not wait, or no such analysis exists.
+ */
+export function nameAnalysisFromGoal(id: string, name: Str256): Result<number, DbError> {
+    return tryMutation("nameAnalysisFromGoal", (conn) => {
+        return conn.query("UPDATE analyses SET updated_at = ?, name = ?, name_pending = 0 WHERE id = ? AND name_pending = 1").run(Date.now(), name, id).changes;
     });
 }
 

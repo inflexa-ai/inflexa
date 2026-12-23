@@ -60,6 +60,7 @@ import { acquireInstanceLock, HARNESS_RUNTIME_LOCK_KEY, instanceLockPath, releas
 import { harnessLogger } from "../../lib/log.ts";
 import { onShutdown } from "../../lib/shutdown.ts";
 import { withinDeadline } from "../../lib/timer.ts";
+import { nameFromGoalAfterTurn, type GoalNameRuntime } from "../analysis/goal_name.ts";
 import { resolveWorkspaceRootPort } from "../analysis/output.ts";
 import { analysisFarmPath, linkPackagesIntoFarm, resolveAnalysisFarm } from "../libs/composition.ts";
 import { resolveProjectViewPort } from "../project/project.ts";
@@ -1043,6 +1044,9 @@ async function bootHarnessRuntimeOnce(
     // Registration + launch throw on failure (DBOS SDK contract) — bridge to
     // Result and release the runtime lock so a failed boot leaves nothing held.
     let pool: Pool | null = null;
+    const assembled = Promise.withResolvers<GoalNameRuntime>();
+    // A boot that fails before any turn leaves no reader of the promise, and its rejection must not end the process.
+    assembled.promise.catch(() => undefined);
     try {
         pool = createPool({
             host: conn.host,
@@ -1503,6 +1507,7 @@ async function bootHarnessRuntimeOnce(
                 // One person owns a local install, and the local credential holds no secret, thus a turn
                 // that a recovery runs after a restart gets the same credential as a new turn.
                 credentialFor: () => makeLocalAuth(),
+                onTurnStarted: nameFromGoalAfterTurn(assembled.promise),
                 // The conversation agent and each step agent get `download`. Its files land in the download folder of the project.
                 projectDownloads:
                     sourceStage === undefined
@@ -1538,6 +1543,7 @@ async function bootHarnessRuntimeOnce(
             exit: () => {},
         });
         const core = booted.runtime;
+        assembled.resolve(core);
 
         const runtime: HarnessRuntime = {
             conversation: conversationBackend,
@@ -1583,6 +1589,7 @@ async function bootHarnessRuntimeOnce(
 
         return ok(runtime);
     } catch (cause) {
+        assembled.reject(cause);
         if (pool) {
             await pool.end().catch(() => {
                 // Already failing boot; pool-drain noise would mask the real cause.

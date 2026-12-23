@@ -401,9 +401,12 @@ describe("migration 11 — the activity time of an analysis", () => {
     });
 
     test("the column is the last one of the table, a NOT NULL integer with the default 0", () => {
-        const columns = migratedMemoryDb()
-            .query<{ name: string; type: string; notnull: number; dflt_value: string | null }, []>("PRAGMA table_info(analyses)")
-            .all();
+        const db = new Database(":memory:");
+        runMigrations(
+            db,
+            migrations.filter((m) => m.version <= 11),
+        )._unsafeUnwrap();
+        const columns = db.query<{ name: string; type: string; notnull: number; dflt_value: string | null }, []>("PRAGMA table_info(analyses)").all();
         const last = columns[columns.length - 1];
         expect(last).toMatchObject({ name: "last_activity_at", type: "INTEGER", notnull: 1, dflt_value: "0" });
     });
@@ -517,7 +520,7 @@ describe("migration 14 — the shape of the tables", () => {
         return db.query<{ sql: string }, [string]>("SELECT sql FROM sqlite_master WHERE name = ?").get(table)?.sql.includes("WITHOUT ROWID") ?? false;
     }
 
-    test("each table holds its columns in the house order, and analyses is not rebuilt, and migrations 15 and 16 append their columns", () => {
+    test("each table holds its columns in the house order, and analyses is not rebuilt, and migrations 15, 16, and 18 append their columns", () => {
         const db = migratedMemoryDb();
         expect(columnsOf(db, "projects")).toEqual([
             "id",
@@ -543,6 +546,7 @@ describe("migration 14 — the shape of the tables", () => {
             "anchor_id",
             "project_id",
             "last_activity_at",
+            "name_pending",
         ]);
         expect(columnsOf(db, "sources")).toEqual(["id", "created_at", "updated_at", "kind", "project_id"]);
         expect(columnsOf(db, "source_items")).toEqual([

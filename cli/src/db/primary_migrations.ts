@@ -735,6 +735,18 @@ export const migrations: Migration[] = [
             ) WITHOUT ROWID;
         `,
     },
+    {
+        // Whether the server gave the analysis its neutral name, and the analysis waits for the name of its goal.
+        // Each analysis that exists has a name of its own, thus it gets 0.
+        //
+        // The `ADD COLUMN` appends the column after the foreign keys, for the reason of migration 15: a rebuild of
+        // `analyses` deletes the rows that cascade from it. No row is rewritten. SQLite reads each row one time to
+        // test the CHECK.
+        version: 18,
+        up: `
+            ALTER TABLE analyses ADD COLUMN name_pending INTEGER NOT NULL DEFAULT 0 CHECK (name_pending IN (0, 1));
+        `,
+    },
 ];
 
 /** The most skipped inputs that one log line of migration 14 names. The line also gives the count of each one. */
