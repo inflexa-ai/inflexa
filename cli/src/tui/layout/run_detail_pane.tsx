@@ -1,3 +1,4 @@
+import { randomUUIDv7 } from "bun";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { Accessor, JSX } from "solid-js";
 import { LayoutEvents, type ScrollBoxRenderable } from "@opentui/core";
@@ -7,11 +8,22 @@ import type { ChatPart } from "@inflexa-ai/harness/contracts/index.js";
 
 import type { ArtifactEntry, ArtifactList } from "../../api/artifacts.ts";
 import type { PausedWork, ResumedWork } from "../../api/paused_work.ts";
-import type { CancelRunResult, RunAskView, RunDecisionList, RunDetail, RunList, RunMethodsView, RunSummary } from "../../api/runs.ts";
+import type {
+    CancelRunResult,
+    RetryRunBody,
+    RetryRunResult,
+    RunAskView,
+    RunDecisionList,
+    RunDetail,
+    RunList,
+    RunMethodsView,
+    RunSummary,
+} from "../../api/runs.ts";
 import { describeClientError, type ClientError } from "../../client/api.ts";
 import { fetchArtifacts, type ArtifactListQuery } from "../../client/artifacts.ts";
 import { holdPausedWork, resumePausedWork } from "../../client/paused_work.ts";
-import { cancelRun, fetchRun, fetchRunDecisions, fetchRunMethods, fetchRunSynthesis, fetchRuns, streamRun } from "../../client/runs.ts";
+import { cancelRun, fetchRun, fetchRunDecisions, fetchRunMethods, fetchRunSynthesis, fetchRuns, retryRun, streamRun } from "../../client/runs.ts";
+import { visibleRow } from "../../lib/env.ts";
 import { GLYPHS, space } from "../../lib/design_system.ts";
 import type { ThemeColors } from "../../lib/design_system.ts";
 import { isKnownPart } from "../../modules/harness/chat_printer.ts";
@@ -69,6 +81,7 @@ export type RunDetailOpts = {
     readonly loadArtifacts: (analysisId: string, query: ArtifactListQuery) => ResultAsync<ArtifactList, ClientError>;
     readonly streamRun: (analysisId: string, runId: string, signal: AbortSignal) => ResultAsync<AsyncGenerator<Result<ChatPart, ClientError>>, ClientError>;
     readonly cancelRun: (analysisId: string, runId: string) => ResultAsync<CancelRunResult, ClientError>;
+    readonly retryRun: (analysisId: string, runId: string, body: RetryRunBody) => ResultAsync<RetryRunResult, ClientError>;
     readonly resumePaused: (analysisId: string, workId: string) => ResultAsync<ResumedWork, ClientError>;
     readonly holdPaused: (analysisId: string, workId: string) => ResultAsync<ResumedWork, ClientError>;
     readonly pausedOf: (analysisId: string, runId: string) => PausedWork | undefined;
@@ -88,6 +101,7 @@ export const DEFAULT_RUN_DETAIL_OPTS: RunDetailOpts = {
     loadArtifacts: (analysisId, query) => fetchArtifacts(analysisId, query),
     streamRun: (analysisId, runId, signal) => streamRun(analysisId, runId, signal),
     cancelRun: (analysisId, runId) => cancelRun(analysisId, runId),
+    retryRun: (analysisId, runId, body) => retryRun(analysisId, runId, body),
     resumePaused: (analysisId, workId) => resumePausedWork(analysisId, workId),
     holdPaused: (analysisId, workId) => holdPausedWork(analysisId, workId),
     pausedOf: (analysisId, runId) => pausedRunOf(analysisId, runId),
@@ -533,6 +547,7 @@ export type RunDetailPaneProps = {
     readonly runId: string;
     readonly title?: string;
     readonly initialStepId?: string;
+    readonly onOpenRun: (runId: string, title?: string) => void;
     readonly onConfirmCancel: (runName: string, onConfirm: () => void) => void;
     readonly onAnswerRunAsk?: (runId: string, ask: RunAskView) => void;
     readonly onDiagnoseInChat: (promptText: string) => void;
@@ -553,7 +568,7 @@ type RunLoadState =
  * - Selected step inspector: blocker/error, methods (`GET {A}/run/:runId/methods`), files (`GET {A}/artifacts?runId&stepId`),
  *   collapsed logs (`l`) and usage (`u`). Never displays step summaries (`deviations.md` #4).
  * - Direct recovery: Resume/Hold when paused, Answer when a run ask is open, Cancel (with danger confirm) when running,
- *   and Diagnose / Retry in chat for failed/partial/blocked runs.
+ *   Retry when a run with a plan ended with no full success, and Diagnose in chat for failed/partial/blocked runs.
  */
 export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
     const renderer = useRenderer();
@@ -586,6 +601,8 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
     });
     let activeScopeKey: string | null = null;
     let scopeGeneration = 0;
+    // The server makes this id the id of the new run, thus a second press after a lost answer starts no second run.
+    let retryAttemptId = randomUUIDv7();
     let snapshotRequestSeq = 0;
     let latestAppliedSnapshotSeq = 0;
     let pollInFlight: { readonly scopeKey: string; readonly startedAt: number } | null = null;
@@ -640,6 +657,7 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         renderer.root.off(LayoutEvents.LAYOUT_CHANGED, scrollToSource);
         activeScopeKey = scopeKey;
         scopeGeneration += 1;
+        retryAttemptId = randomUUIDv7();
         snapshotRequestSeq += 1;
         latestAppliedSnapshotSeq = snapshotRequestSeq;
         pollInFlight = null;
@@ -826,8 +844,7 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
 
     const runTitle = (): string => {
         const d = detail();
-        if (d !== null) return d.planTitle ?? shortRunName(d);
-        return props.title || idTail(props.runId);
+        return visibleRow((d === null ? props.title : (d.planTitle ?? shortRunName(d))) || idTail(props.runId));
     };
 
     function moveStep(delta: -1 | 1): void {
@@ -902,6 +919,33 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         if (isMounted() && props.analysisId === originAnalysisId && props.runId === originRunId) setActionBusy(false);
     }
 
+    const canRetry = (): boolean => {
+        const d = detail();
+        return d !== null && paused() === undefined && d.planId !== null && RUN_STATUS_TERMINAL[d.status] && d.status !== "completed";
+    };
+
+    async function handleRetry(): Promise<void> {
+        const d = detail();
+        if (d === null || d.runId !== props.runId || !canRetry() || actionBusy()) return;
+        const generation = scopeGeneration;
+        const planTitle = d.planTitle;
+        const title = runTitle();
+        const opts = resolvedOpts();
+        setActionBusy(true);
+        setActionError(null);
+        const res = await opts.retryRun(props.analysisId, props.runId, { attemptId: retryAttemptId });
+        const current = isMounted() && generation === scopeGeneration;
+        if (current) setActionBusy(false);
+        if (res.isOk()) {
+            opts.notify({ kind: "info", text: `Started ${title} again.` });
+            if (current) props.onOpenRun(res.value.runId, planTitle);
+        } else {
+            const msg = `Could not retry the run: ${describeClientError(res.error)}`;
+            if (current) setActionError(msg);
+            opts.notify({ kind: "error", text: msg });
+        }
+    }
+
     function handleCancel(): void {
         const d = detail();
         if (d === null || RUN_STATUS_TERMINAL[d.status] || actionBusy()) return;
@@ -973,11 +1017,12 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
             { chord: KEYS.space, run: () => setCompletedOpen((open) => !open), desc: "Toggle completed steps", group: "Run" },
             { chord: { key: "l" }, run: () => setLogsOpen((open) => !open), desc: "Toggle logs", group: "Run" },
             { chord: { key: "u" }, run: () => setUsageOpen((open) => !open), desc: "Toggle usage", group: "Run" },
-            { chord: { key: "r" }, run: () => void handleResume(), desc: "Resume paused run", group: "Run" },
+            // Only a run that did not end has paused work, and only a run that ended has a retry.
+            { chord: { key: "r" }, run: () => void (canRetry() ? handleRetry() : handleResume()), desc: "Resume or retry the run", group: "Run" },
             { chord: { key: "h" }, run: () => void handleHold(), desc: "Hold paused run", group: "Run" },
             { chord: { key: "a" }, run: handleAnswerAsk, desc: "Answer run ask", group: "Run" },
             { chord: { key: "c" }, run: handleCancel, desc: "Cancel run", group: "Run" },
-            { chord: { key: "d" }, run: handleDiagnose, desc: "Diagnose / Retry in chat", group: "Run" },
+            { chord: { key: "d" }, run: handleDiagnose, desc: "Diagnose in chat", group: "Run" },
             { chord: { key: "@" }, run: handleReference, desc: "Reference in composer", group: "Run" },
         ],
     }));
@@ -1073,8 +1118,11 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                                 <Show when={!RUN_STATUS_TERMINAL[d().status]}>
                                     <PrimaryAction role="error" label="[c] Cancel" onActivate={handleCancel} />
                                 </Show>
+                                <Show when={canRetry()}>
+                                    <PrimaryAction role="success" label="[r] Retry" onActivate={() => void handleRetry()} />
+                                </Show>
                                 <Show when={canDiagnose()}>
-                                    <PrimaryAction role="accent" label="[d] Diagnose / Retry in chat" onActivate={handleDiagnose} />
+                                    <PrimaryAction role="accent" label="[d] Diagnose in chat" onActivate={handleDiagnose} />
                                 </Show>
                                 <PrimaryAction role="fgMuted" label="[@] Reference" onActivate={handleReference} />
                             </box>

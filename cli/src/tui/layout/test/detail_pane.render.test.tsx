@@ -75,6 +75,7 @@ const mockRunOpts: RunDetailOpts = {
     loadDecisions: () => okAsync({ decisions: [] }),
     loadArtifacts: () => okAsync({ artifacts: [], total: 0, page: 0, perPage: 20, hasMore: false, extensionCounts: [] }),
     streamRun: () => okAsync((async function* () {})()),
+    retryRun: () => okAsync({ runId: "run-new", retriedFromRunId: "run-1", planId: "plan-1" }),
     cancelRun: () =>
         okAsync({
             runId: "run-abcd1234",

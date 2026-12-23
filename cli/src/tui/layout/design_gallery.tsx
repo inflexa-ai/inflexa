@@ -69,6 +69,7 @@ import {
     mockPlanDetailOpts,
     mockToolStatusCalls,
     mockRunCard,
+    mockFailedRunDetail,
     mockFinishedRunDetail,
     mockRunDetailOpts,
     mockRunFindingsExhibits,
@@ -1238,6 +1239,7 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                             analysisId="mock-analysis"
                             runId={mockRunningRun.runId}
                             focusOnMount={false}
+                            onOpenRun={noop}
                             onConfirmCancel={noop}
                             onDiagnoseInChat={noop}
                             onReference={noop}
@@ -1270,7 +1272,21 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                         />
                     </box>
                 </State>
-                <State n="37" label="run findings">
+                <State n="37" label="common detail pane — a run that failed (Retry starts its plan again, Diagnose asks the chat)">
+                    <box height={18} width="100%" backgroundColor={theme().bg}>
+                        <RunDetailPane
+                            analysisId="mock-analysis"
+                            runId={mockFailedRunDetail.runId}
+                            focusOnMount={false}
+                            onOpenRun={noop}
+                            onConfirmCancel={noop}
+                            onDiagnoseInChat={noop}
+                            onReference={noop}
+                            opts={{ ...mockRunDetailOpts, loadRun: () => okAsync(mockFailedRunDetail) }}
+                        />
+                    </box>
+                </State>
+                <State n="38" label="run findings">
                     <For each={mockRunFindingsExhibits}>
                         {(exhibit) => (
                             <box flexDirection="column" paddingBottom={space.sm}>
@@ -1280,6 +1296,7 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                                         analysisId="mock-analysis"
                                         runId={mockFinishedRunDetail.runId}
                                         focusOnMount={false}
+                                        onOpenRun={noop}
                                         onConfirmCancel={noop}
                                         onDiagnoseInChat={noop}
                                         onReference={noop}

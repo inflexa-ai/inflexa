@@ -10,6 +10,8 @@ import type {
     FarmHealResult,
     PlanApprovalResult,
     PlanView,
+    RetryRunBody,
+    RetryRunResult,
     RunDecisionList,
     RunDetail,
     RunList,
@@ -128,6 +130,19 @@ export function answerRunAsk(
 /** `POST {A}/run/:runId/cancel`: cancel the run and its children. 404 `not_found` for a run of a different analysis. */
 export function cancelRun(analysisId: string, runId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<CancelRunResult, ClientError> {
     return request<CancelRunResult>("POST", `${analysisPath(analysisId)}/run/${encodeURIComponent(runId)}/cancel`, {}, opts);
+}
+
+/**
+ * `POST {A}/run/:runId/retry`: start the plan of a failed, partial, or canceled run again. The same `attemptId` again
+ * gives the same new run. 409 `conflict` for a run that has another status or no plan, and for a plan with an active run.
+ */
+export function retryRun(
+    analysisId: string,
+    runId: string,
+    body: RetryRunBody,
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<RetryRunResult, ClientError> {
+    return request<RetryRunResult>("POST", `${analysisPath(analysisId)}/run/${encodeURIComponent(runId)}/retry`, { body }, opts);
 }
 
 /** `GET {A}/chat-context`: the agent of the conversation, at the open of a chat. */

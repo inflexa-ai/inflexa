@@ -2,11 +2,11 @@ import { afterEach, describe, expect, jest, setSystemTime, test } from "bun:test
 import { parseColor } from "@opentui/core";
 import { testRender } from "@opentui/solid";
 import { err, errAsync, ok, okAsync, ResultAsync } from "neverthrow";
-import { createSignal } from "solid-js";
+import { createSignal, type JSX } from "solid-js";
 
 import type { PausedWork } from "../../../api/paused_work.ts";
-import type { RunDetail, RunSynthesisView } from "../../../api/runs.ts";
-import type { ClientError } from "../../../client/api.ts";
+import type { RetryRunBody, RunDetail, RunSynthesisView } from "../../../api/runs.ts";
+import { describeClientError, type ClientError } from "../../../client/api.ts";
 import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
 import { present } from "../../../lib/present.ts";
 import { streamOf } from "../../../test_support/stream.ts";
@@ -135,6 +135,7 @@ function makeOpts(over: Partial<RunDetailOpts> = {}): RunDetailOpts {
                 finalStatus: "canceled",
                 converged: { steps: true, charge: true, mandate: true },
             }),
+        retryRun: () => okAsync({ runId: "run-new", retriedFromRunId: "run-12345678", planId: "plan-1" }),
         resumePaused: () => okAsync({ workId: "run-12345678", workflows: 1 }),
         holdPaused: () => okAsync({ workId: "run-12345678", workflows: 1 }),
         pausedOf: () => undefined,
@@ -176,6 +177,7 @@ describe("RunDetailPane", () => {
                 <RunDetailPane
                     analysisId="a1"
                     runId="run-12345678"
+                    onOpenRun={() => undefined}
                     onConfirmCancel={() => undefined}
                     onDiagnoseInChat={() => undefined}
                     onReference={() => undefined}
@@ -209,7 +211,7 @@ describe("RunDetailPane", () => {
         }
     });
 
-    test("surfaces Resume and Hold when paused, and Diagnose / Retry in chat on failed runs", async () => {
+    test("surfaces Resume and Hold when paused, and Diagnose in chat on failed runs", async () => {
         const pausedWork: PausedWork = {
             kind: "run",
             workId: "run-12345678",
@@ -230,6 +232,7 @@ describe("RunDetailPane", () => {
                 <RunDetailPane
                     analysisId="a1"
                     runId="run-12345678"
+                    onOpenRun={() => undefined}
                     onConfirmCancel={() => undefined}
                     onDiagnoseInChat={() => undefined}
                     onReference={() => undefined}
@@ -248,7 +251,7 @@ describe("RunDetailPane", () => {
             expect(frame).toContain("Container OOM killed");
             expect(frame).toContain("[r] Resume");
             expect(frame).toContain("[h] Hold");
-            expect(frame).toContain("[d] Diagnose / Retry in chat");
+            expect(frame).toContain("[d] Diagnose in chat");
         } finally {
             setup.renderer.destroy();
         }
@@ -261,6 +264,7 @@ describe("RunDetailPane", () => {
                 <RunDetailPane
                     analysisId="a1"
                     runId="run-missing"
+                    onOpenRun={() => undefined}
                     onConfirmCancel={() => undefined}
                     onDiagnoseInChat={() => undefined}
                     onReference={() => undefined}
@@ -307,6 +311,7 @@ describe("RunDetailPane", () => {
                         analysisId="a1"
                         runId="run-12345678"
                         initialStepId="s3"
+                        onOpenRun={() => undefined}
                         onConfirmCancel={() => undefined}
                         onAnswerRunAsk={(_runId, ask) => {
                             answeredAskIds.push(ask.askId);
@@ -356,6 +361,7 @@ describe("RunDetailPane", () => {
                         analysisId="a1"
                         runId="run-done"
                         initialStepId="s1"
+                        onOpenRun={() => undefined}
                         onConfirmCancel={() => undefined}
                         onDiagnoseInChat={() => undefined}
                         onReference={() => undefined}
@@ -406,6 +412,7 @@ describe("RunDetailPane", () => {
                     analysisId="a1"
                     runId="run-live"
                     initialStepId="s2"
+                    onOpenRun={() => undefined}
                     onConfirmCancel={() => undefined}
                     onDiagnoseInChat={() => undefined}
                     onReference={() => undefined}
@@ -580,6 +587,7 @@ describe("RunDetailPane", () => {
                     analysisId="a1"
                     runId="run-seq"
                     initialStepId="s2"
+                    onOpenRun={() => undefined}
                     onConfirmCancel={() => undefined}
                     onDiagnoseInChat={() => undefined}
                     onReference={() => undefined}
@@ -710,6 +718,7 @@ describe("RunDetailPane", () => {
                         analysisId="a1"
                         runId="run-dup-logs"
                         initialStepId="s1"
+                        onOpenRun={() => undefined}
                         onConfirmCancel={() => undefined}
                         onDiagnoseInChat={() => undefined}
                         onReference={() => undefined}
@@ -790,6 +799,7 @@ describe("Run detail findings", () => {
                 <RunDetailPane
                     analysisId="a1"
                     runId={finishedRun.runId}
+                    onOpenRun={() => undefined}
                     onConfirmCancel={() => undefined}
                     onDiagnoseInChat={() => undefined}
                     onReference={() => undefined}
@@ -814,6 +824,7 @@ describe("Run detail findings", () => {
                 <RunDetailPane
                     analysisId="a1"
                     runId={run.runId}
+                    onOpenRun={() => undefined}
                     onConfirmCancel={() => undefined}
                     onDiagnoseInChat={() => undefined}
                     onReference={() => undefined}
@@ -862,6 +873,7 @@ describe("Run detail findings", () => {
                 <RunDetailPane
                     analysisId="a1"
                     runId={finishedRun.runId}
+                    onOpenRun={() => undefined}
                     onConfirmCancel={() => undefined}
                     onDiagnoseInChat={() => undefined}
                     onReference={() => undefined}
@@ -891,6 +903,7 @@ describe("Run detail findings", () => {
                     <RunDetailPane
                         analysisId="a1"
                         runId={finishedRun.runId}
+                        onOpenRun={() => undefined}
                         onConfirmCancel={() => undefined}
                         onDiagnoseInChat={() => undefined}
                         onReference={() => undefined}
@@ -927,6 +940,7 @@ describe("Run detail findings", () => {
                     <RunDetailPane
                         analysisId="a1"
                         runId={finishedRun.runId}
+                        onOpenRun={() => undefined}
                         onConfirmCancel={() => undefined}
                         onDiagnoseInChat={() => undefined}
                         onReference={() => undefined}
@@ -975,6 +989,7 @@ describe("Run detail findings", () => {
                 <RunDetailPane
                     analysisId="a1"
                     runId={finishedRun.runId}
+                    onOpenRun={() => undefined}
                     onConfirmCancel={() => undefined}
                     onDiagnoseInChat={() => undefined}
                     onReference={() => undefined}
@@ -1004,6 +1019,7 @@ describe("Run detail findings", () => {
                 <RunDetailPane
                     analysisId="a1"
                     runId={finishedRun.runId}
+                    onOpenRun={() => undefined}
                     onConfirmCancel={() => undefined}
                     onDiagnoseInChat={() => undefined}
                     onReference={() => undefined}
@@ -1055,6 +1071,7 @@ describe("Run detail findings", () => {
                     <RunDetailPane
                         analysisId="a1"
                         runId={finishedRun.runId}
+                        onOpenRun={() => undefined}
                         onConfirmCancel={() => undefined}
                         onDiagnoseInChat={() => undefined}
                         onReference={() => undefined}
@@ -1079,6 +1096,7 @@ describe("Run detail findings", () => {
                     <RunDetailPane
                         analysisId="a1"
                         runId={finishedRun.runId}
+                        onOpenRun={() => undefined}
                         onConfirmCancel={() => undefined}
                         onDiagnoseInChat={() => undefined}
                         onReference={() => undefined}
@@ -1129,6 +1147,7 @@ describe("Run detail findings", () => {
                         <RunDetailPane
                             analysisId="a1"
                             runId={runId()}
+                            onOpenRun={() => undefined}
                             onConfirmCancel={() => undefined}
                             onDiagnoseInChat={() => undefined}
                             onReference={() => undefined}
@@ -1180,5 +1199,219 @@ describe("runDecisionLines", () => {
     test("a run with no departure and no applied fallback gives no line", () => {
         expect(runDecisionLines([])).toEqual([]);
         expect(runDecisionLines(mockRunDecisions.decisions.slice(0, 1))).toEqual([]);
+    });
+});
+
+describe("the retry of a run", () => {
+    const refused: ClientError = {
+        type: "http",
+        status: 409,
+        body: { error: "conflict", message: "A run of plan plan-1 is active.", details: { reason: "plan_already_running", activeRunId: "run-other" } },
+    };
+    const lost: ClientError = { type: "aborted" };
+
+    type Outcome = { readonly newRunId: string } | { readonly error: ClientError };
+    type Retry = { readonly runId: string; readonly body: RetryRunBody; readonly answer: (outcome: Outcome) => void };
+
+    /** The pane of one run, with each retry held until the test answers it. */
+    async function openPane(over: Partial<RunDetail>, opts: Partial<RunDetailOpts> = {}) {
+        const retries: Retry[] = [];
+        const opened: { readonly runId: string; readonly title?: string }[] = [];
+        const notices: string[] = [];
+        const [runId, setRunId] = createSignal("run-12345678");
+        const Host = (): JSX.Element => {
+            useKeymapRoot();
+            return (
+                <RunDetailPane
+                    analysisId="a1"
+                    runId={runId()}
+                    focusOnMount={true}
+                    onOpenRun={(id, title) => void opened.push({ runId: id, title })}
+                    onConfirmCancel={() => undefined}
+                    onDiagnoseInChat={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        loadRun: (_analysisId, id) => okAsync(sampleRunDetail({ runId: id, planTitle: `Plan of ${id}`, ...over })),
+                        retryRun: (_analysisId, id, body) =>
+                            new ResultAsync(
+                                new Promise((resolve) => {
+                                    const answer = (outcome: Outcome): void =>
+                                        resolve(
+                                            "error" in outcome ? err(outcome.error) : ok({ runId: outcome.newRunId, retriedFromRunId: id, planId: "plan-1" }),
+                                        );
+                                    retries.push({ runId: id, body, answer });
+                                }),
+                            ),
+                        notify: (notice) => void notices.push(notice.text),
+                        ...opts,
+                    })}
+                />
+            );
+        };
+        const setup = await testRender(() => <Host />, { width: 110, height: 30 });
+        const frame = async (): Promise<string> => {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            return setup.captureCharFrame();
+        };
+        const press = async (key: string): Promise<string> => {
+            setup.mockInput.pressKey(key);
+            return await frame();
+        };
+        await frame();
+        return { setup, retries, opened, notices, setRunId, frame, press };
+    }
+
+    test.each(["failed", "partial", "canceled"] as const)("scenario: Retry a failed run: a %s run", async (status) => {
+        const pane = await openPane({ status });
+        try {
+            expect(await pane.frame()).toContain("[r] Retry");
+            await pane.press("r");
+            expect(pane.retries.map((retry) => retry.runId)).toEqual(["run-12345678"]);
+            expect(pane.opened).toEqual([]);
+            pane.retries[0]?.answer({ newRunId: "run-new" });
+            await pane.frame();
+            expect(pane.opened).toEqual([{ runId: "run-new", title: "Plan of run-12345678" }]);
+        } finally {
+            pane.setup.renderer.destroy();
+        }
+    });
+
+    test("scenario: Retry a failed run: a click, with an attempt id and no thread", async () => {
+        const pane = await openPane({ status: "failed" });
+        try {
+            const rows = (await pane.frame()).split("\n");
+            const y = rows.findIndex((row) => row.includes("[r] Retry"));
+            await pane.setup.mockMouse.click((rows[y] ?? "").indexOf("[r] Retry"), y);
+            await pane.frame();
+            expect(pane.retries.map((retry) => Object.keys(retry.body))).toEqual([["attemptId"]]);
+        } finally {
+            pane.setup.renderer.destroy();
+        }
+    });
+
+    test("a control character of a plan title does not reach the terminal", async () => {
+        const pane = await openPane({ status: "failed", planTitle: "Mel\u001b[31manoma" });
+        try {
+            const frame = await pane.press("r");
+            expect(frame).toContain("Mel[31manoma");
+            expect(frame).not.toContain("\u001b");
+            pane.retries[0]?.answer({ newRunId: "run-new" });
+            await pane.frame();
+            expect(pane.notices).toEqual(["Started Mel[31manoma again."]);
+        } finally {
+            pane.setup.renderer.destroy();
+        }
+    });
+
+    test.each([
+        ["a running run", { status: "running" }],
+        ["a completed run", { status: "completed" }],
+        ["a failed run with no plan", { status: "failed", planId: null, plan: null }],
+    ] satisfies [string, Partial<RunDetail>][])("scenario: A run that gives no retry: %s", async (_name, over) => {
+        const pane = await openPane(over);
+        try {
+            expect(await pane.press("r")).not.toContain("[r] Retry");
+            expect(pane.retries).toEqual([]);
+        } finally {
+            pane.setup.renderer.destroy();
+        }
+    });
+
+    test("scenario: A paused run", async () => {
+        const resumed: string[] = [];
+        const pane = await openPane(
+            { status: "failed" },
+            {
+                pausedOf: () => ({ kind: "run", workId: "run-12345678", analysisId: "a1", userId: "local", waiting: [] }),
+                resumePaused: (_analysisId, workId) => {
+                    resumed.push(workId);
+                    return okAsync({ workId, workflows: 1 });
+                },
+            },
+        );
+        try {
+            const frame = await pane.press("r");
+            expect(frame).toContain("[r] Resume");
+            expect(frame).not.toContain("[r] Retry");
+            expect(resumed).toEqual(["run-12345678"]);
+            expect(pane.retries).toEqual([]);
+        } finally {
+            pane.setup.renderer.destroy();
+        }
+    });
+
+    test("scenario: The server refuses the retry", async () => {
+        const pane = await openPane({ status: "failed" });
+        try {
+            await pane.press("r");
+            pane.retries[0]?.answer({ error: refused });
+            const frame = await pane.frame();
+            expect(frame).toContain("A run of plan plan-1 is active.");
+            expect(frame).toContain("[r] Retry");
+            expect(pane.opened).toEqual([]);
+        } finally {
+            pane.setup.renderer.destroy();
+        }
+    });
+
+    test("scenario: The answer is lost: the second request has the attempt id of the first, and a run that opens again has a new one", async () => {
+        const pane = await openPane({ status: "failed" });
+        try {
+            await pane.press("r");
+            pane.retries[0]?.answer({ error: lost });
+            const frame = await pane.frame();
+            expect(frame).toContain(describeClientError(lost));
+            expect(frame).toContain("[r] Retry");
+            expect(pane.opened).toEqual([]);
+            await pane.press("r");
+            expect(pane.retries).toHaveLength(2);
+            expect(pane.retries[1]?.body.attemptId).toBe(pane.retries[0]?.body.attemptId ?? "none");
+
+            pane.setRunId("run-other");
+            await pane.frame();
+            pane.setRunId("run-12345678");
+            await pane.frame();
+            await pane.press("r");
+            expect(pane.retries).toHaveLength(3);
+            expect(pane.retries[2]?.body.attemptId).not.toBe(pane.retries[0]?.body.attemptId ?? "none");
+        } finally {
+            pane.setup.renderer.destroy();
+        }
+    });
+
+    test("scenario: Two presses", async () => {
+        const pane = await openPane({ status: "failed" });
+        try {
+            pane.setup.mockInput.pressKey("r");
+            pane.setup.mockInput.pressKey("r");
+            await pane.frame();
+            expect(pane.retries).toHaveLength(1);
+        } finally {
+            pane.setup.renderer.destroy();
+        }
+    });
+
+    test.each([
+        ["a new run", { newRunId: "run-new" }, "Started"],
+        ["a refusal", { error: refused }, "A run of plan plan-1 is active."],
+        ["a lost answer", { error: lost }, describeClientError(lost)],
+    ] as const)("scenario: Another run opens before the answer: %s", async (_name, answer, notice) => {
+        const pane = await openPane({ status: "failed" });
+        try {
+            await pane.press("r");
+            pane.setRunId("run-other");
+            await pane.frame();
+            pane.retries[0]?.answer(answer);
+            const frame = await pane.frame();
+            expect(pane.opened).toEqual([]);
+            expect(frame).toContain("Plan of run-other");
+            expect(frame).not.toContain("Could not retry");
+            expect(frame).toContain("[r] Retry");
+            expect(pane.notices).toHaveLength(1);
+            expect(pane.notices[0]).toContain(notice);
+        } finally {
+            pane.setup.renderer.destroy();
+        }
     });
 });

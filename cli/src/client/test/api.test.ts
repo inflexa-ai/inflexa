@@ -96,6 +96,15 @@ describe("request", () => {
         expect(e).toEqual({ type: "http", status: 409, body: { error: "busy", message: "a turn runs", details: { reasons: ["turn"] } } });
     });
 
+    test("the text of an error is one line with no control character", async () => {
+        const refused = withFetch(() => json({ error: "conflict", message: "The \u001b[31mname\nis taken." }, 409));
+        expect((await request("GET", "/x", {}, refused.opts))._unsafeUnwrapErr()).toMatchObject({ type: "http", body: { message: "The [31mname is taken." } });
+        const page = withFetch(() => Promise.resolve(new Response("<p>\u001b]0;x\u0007</p>")));
+        expect((await request("GET", "/x", {}, page.opts))._unsafeUnwrapErr()).toMatchObject({ type: "bad_json", detail: "<p>]0;x</p>" });
+        const frames = await collect(readSseFrames(chunked(["data: \u001b[31mred\n\n"]), BASE));
+        expect(frames.map((frame) => frame._unsafeUnwrapErr())).toMatchObject([{ type: "bad_json", detail: "[31mred" }]);
+    });
+
     test("a body that is not JSON, or an error body that is not an ApiError, is `bad_json`", async () => {
         const text = withFetch(respondWith("<html>proxy</html>", { status: 200 }));
         expect((await request("GET", "/x", {}, text.opts))._unsafeUnwrapErr()).toMatchObject({ type: "bad_json", status: 200, detail: "<html>proxy</html>" });

@@ -30,6 +30,8 @@ import type { ChatPart } from "@inflexa-ai/harness/contracts/index.js";
 
 import type { CancelRunResult, SandboxReadiness } from "../../../api/runs.ts";
 import type { ServerBootState } from "../../../api/server.ts";
+import { describeClientError, type ClientOpts } from "../../../client/api.ts";
+import { retryRun } from "../../../client/runs.ts";
 import { insertAnchor, upsertLlmUsage } from "../../../db/primary_mutation.ts";
 import { db } from "../../../db/primary.ts";
 import { listAnalysisPage, listSeenRunIds } from "../../../db/primary_query.ts";
@@ -1917,6 +1919,23 @@ describe("POST {A}/run/:runId/retry", () => {
         expect(inputs).toMatchObject([{ attemptId, analysisId, projectId: "p1", runId: "r1", identity: { user: "local", org: "local" } }]);
         expect(inputs[0]?.threadId).toBeUndefined();
         expect(present(activityOf(analysisId))).toBeGreaterThan(before);
+    });
+
+    test("the client of the terminal UI starts the retry through this route, and reads the message of a refusal", async () => {
+        const analysisId = seedAnalysis();
+        const optsOf = (app: Hono<ServerEnv<Runtime>>): ClientOpts => ({
+            discover: () => ok({ baseUrl: "http://127.0.0.1", token: "t" }),
+            fetch: (url, init) => Promise.resolve(app.request(url, init)),
+        });
+        const { app, inputs } = retryApp(() => okAsync(retried));
+
+        expect((await retryRun(analysisId, "r1", { attemptId }, optsOf(app)))._unsafeUnwrap()).toEqual(retried);
+        expect(inputs).toMatchObject([{ attemptId, analysisId, runId: "r1" }]);
+        expect(inputs[0]?.threadId).toBeUndefined();
+
+        const busy = retryApp(() => errAsync({ type: "plan_already_running", planId: "pln-1", activeRunId: "r2" }));
+        const refused = (await retryRun(analysisId, "r1", { attemptId }, optsOf(busy.app)))._unsafeUnwrapErr();
+        expect(describeClientError(refused)).toBe("A run of plan pln-1 is active. (HTTP 409 conflict)");
     });
 
     test("the thread of the body gets to the retry, also while a turn runs on it", async () => {
