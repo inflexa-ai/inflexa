@@ -1,7 +1,7 @@
 # Tasks
 
 ## 1. The launcher
-- [ ] 1.1 `launchWith` commits with no start for a `null` input, and takes the queue and the priority
+- [x] 1.1 `launchWith` commits with no start for a `null` input, and takes the queue and the priority
 - [ ] 1.2 `launch` goes, after `remove-analysis-profile`
 
 ## 2. The state

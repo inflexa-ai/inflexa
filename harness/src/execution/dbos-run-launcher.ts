@@ -30,7 +30,7 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import { tryMutation, withTransaction, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { dbosClientFor } from "./dbos-workflow-purger.js";
-import type { LaunchOptions, RunLauncher } from "./run-launcher.js";
+import type { LaunchOptions, LaunchQueue, RunLauncher } from "./run-launcher.js";
 
 /** Attribute carrying the run id on the originating span and on the run's root span. */
 export const ATTR_INFLEXA_RUN_ID = "inflexa.run_id";
@@ -45,7 +45,13 @@ const TRACER_NAME = "inflexa.harness.run-launcher";
 
 /** The run runs the code of this version, the same as a start in this process. */
 function enqueueOptions(workflow: { readonly name: string }, opts: LaunchOptions): Parameters<DBOSClient["enqueue"]>[0] {
-    return { workflowName: workflow.name, queueName: RUN_QUEUE, workflowID: opts.workflowId, appVersion: DBOS.applicationVersion };
+    return {
+        workflowName: workflow.name,
+        queueName: opts.queue?.name ?? RUN_QUEUE,
+        workflowID: opts.workflowId,
+        appVersion: DBOS.applicationVersion,
+        priority: opts.priority,
+    };
 }
 
 export type DbosRunLauncherDeps = {
@@ -56,23 +62,34 @@ export type DbosRunLauncherDeps = {
 
 export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
     const logger = (deps.logger ?? createNoopLogger()).named("run-launcher");
-    let queueRegistered: Promise<unknown> | undefined;
+    const registered = new Map<string, Promise<unknown>>();
 
-    const registerRunQueue = (client: DBOSClient): Promise<unknown> => {
-        // The limits of the queue belong to the operator, thus the launcher writes only the poll of a queue that exists.
-        queueRegistered ??= client
-            .registerQueue(RUN_QUEUE, { onConflict: "never_update" })
-            .then((queue) => queue.setMinPollingIntervalMs(RUN_POLL_MS))
-            .catch((cause: unknown) => {
-                queueRegistered = undefined;
-                throw cause;
-            });
-        return queueRegistered;
+    // The limits of the queue of the runs belong to the operator, thus the launcher writes only the poll of that queue.
+    const registerRunQueue = async (client: DBOSClient): Promise<void> => {
+        const queue = await client.registerQueue(RUN_QUEUE, { onConflict: "never_update" });
+        await queue.setMinPollingIntervalMs(RUN_POLL_MS);
+    };
+
+    /** Register the queue of a launch one time for each launcher. A failed registration runs again at the next launch. */
+    const registerQueue = (client: DBOSClient, queue: LaunchQueue | undefined): Promise<unknown> => {
+        const name = queue?.name ?? RUN_QUEUE;
+        const known = registered.get(name);
+        if (known !== undefined) return known;
+        const registering = (
+            queue === undefined
+                ? registerRunQueue(client)
+                : client.registerQueue(queue.name, { globalConcurrency: queue.globalConcurrency, onConflict: "always_update" })
+        ).catch((cause: unknown) => {
+            registered.delete(name);
+            throw cause;
+        });
+        registered.set(name, registering);
+        return registering;
     };
 
     const enqueue = async <I>(workflow: (input: I) => Promise<unknown>, opts: LaunchOptions, input: I): Promise<void> => {
         const client = await dbosClientFor(deps.pool, logger);
-        await registerRunQueue(client);
+        await registerQueue(client, opts.queue);
         await client.enqueue(enqueueOptions(workflow, opts), input);
     };
 
@@ -128,20 +145,21 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
         launchWith: <I, E>(
             workflow: (input: I) => Promise<unknown>,
             opts: LaunchOptions,
-            write: (client: TransactionQuerier) => ResultAsync<I, E>,
-        ): ResultAsync<void, E | DbError> =>
+            write: (client: TransactionQuerier) => ResultAsync<I | null, E>,
+        ): ResultAsync<boolean, E | DbError> =>
             new ResultAsync(
                 inLaunchSpan(opts.workflowId, async () => {
                     // The registration takes a connection of its own, thus it comes before the transaction holds one.
                     const prepared = await tryMutation("runLauncher.prepare", async () => {
                         const client = await dbosClientFor(deps.pool, logger);
-                        await registerRunQueue(client);
+                        await registerQueue(client, opts.queue);
                         return client;
                     });
                     if (prepared.isErr()) return err(prepared.error);
-                    return withTransaction<undefined, E | DbError>(deps.pool, "runLauncher.launchWith", (client) =>
+                    return withTransaction<boolean, E | DbError>(deps.pool, "runLauncher.launchWith", (client) =>
                         write(client).andThen((input) =>
                             tryMutation("runLauncher.enqueue", async () => {
+                                if (input === null) return false;
                                 // SAFETY: `withTransaction` opened the client on `deps.pool`, a `Pool` of `pg`, thus it is a `PoolClient`.
                                 await prepared.value.enqueueInTransaction(
                                     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the reason is in the comment above
@@ -150,7 +168,7 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
                                     { ...enqueueOptions(workflow, opts), workflowIDReusePolicy: "reject" },
                                     input,
                                 );
-                                return undefined;
+                                return true;
                             }),
                         ),
                     );
