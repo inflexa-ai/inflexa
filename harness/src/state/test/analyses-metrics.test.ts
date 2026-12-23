@@ -3,7 +3,15 @@ import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { queryLatestRunsByAnalyses, queryRunProgressByRuns, queryRunsEndedSince, queryRunsInFlightByAnalyses } from "../analyses-metrics.js";
+import {
+    queryDatasetTotalsByAnalyses,
+    queryLatestRunsByAnalyses,
+    queryRunProgressByRuns,
+    queryRunsEndedSince,
+    queryRunsInFlightByAnalyses,
+} from "../analyses-metrics.js";
+import type { FolderDatasetKind } from "../../input-scan/datasets.js";
+import { upsertListedItems, upsertStepItems, type ItemOf, type WriteOwner } from "../items.js";
 import { presentAt } from "../../lib/present.js";
 
 async function seedAnalysis(pool: Pool, analysisId: string): Promise<void> {
@@ -614,5 +622,112 @@ describe("the usage of a run in the run summaries", () => {
             ["bad-ok", { outputTokens: 9 }],
             ["bad-r", { inputTokens: 7 }],
         ]);
+    });
+});
+
+describe("queryDatasetTotalsByAnalyses", () => {
+    let pool: Pool;
+    let drop: () => Promise<void>;
+
+    function stepItem(path: string, dataset: FolderDatasetKind | null, members = 0): ItemOf<"step"> {
+        const origin = {
+            by: "step",
+            runId: "r1",
+            stepId: "s1",
+            stepTitle: "Step",
+            role: "output",
+            hash: "h",
+            artifactType: "output",
+            template: null,
+        } as const;
+        const facts = { path, sizeBytes: 1, format: null, columns: null, origin };
+        return dataset === null ? { ...facts, kind: "file" } : { ...facts, kind: "dataset", dataset, members };
+    }
+
+    async function stepItems(analysisId: string, items: readonly ItemOf<"step">[]): Promise<void> {
+        (await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "P" }, items))._unsafeUnwrap();
+    }
+
+    async function listedStore(owner: WriteOwner, path: string): Promise<void> {
+        (
+            await upsertListedItems(pool, owner, [
+                {
+                    path,
+                    sizeBytes: 1,
+                    format: "zarr",
+                    columns: null,
+                    version: "v1",
+                    modifiedAt: "2026-12-01T00:00:00.000Z",
+                    kind: "dataset",
+                    dataset: "zarr",
+                    members: 500,
+                },
+            ])
+        )._unsafeUnwrap();
+    }
+
+    beforeAll(async () => {
+        ({ pool, drop } = await withSchema("metrics_datasets"));
+        await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('d1', 'pending')");
+        await stepItems("one-store", [stepItem("cells.zarr", "zarr", 1000), ...["a.csv", "b.csv", "c.csv"].map((path) => stepItem(path, null))]);
+        await stepItems("two-kinds", [stepItem("matrix", "10x", 3), stepItem("series", "dicom", 40)]);
+        await stepItems("tables", [stepItem("a.csv", null)]);
+        await listedStore({ kind: "analysis", analysisId: "tables", projectId: "P" }, "data/inputs/in.zarr");
+        await listedStore({ kind: "index_root", indexRootId: "d1" }, "drive.zarr");
+    });
+
+    afterAll(async () => {
+        await drop();
+    });
+
+    it("gives the datasets of a store beside tables, and the files of the store", async () => {
+        const totals = (await queryDatasetTotalsByAnalyses(pool, ["one-store"]))._unsafeUnwrap();
+
+        expect(totals).toEqual([{ analysisId: "one-store", datasets: 1, files: 1000 }]);
+    });
+
+    it("gives an entry for each analysis with a dataset, and none for one without, in one statement", async () => {
+        const { querier, calls } = countingQuerier(pool);
+
+        const totals = (await queryDatasetTotalsByAnalyses(querier, ["one-store", "two-kinds", "tables", "unknown"]))._unsafeUnwrap();
+
+        expect(totals.sort((a, b) => a.analysisId.localeCompare(b.analysisId))).toEqual([
+            { analysisId: "one-store", datasets: 1, files: 1000 },
+            { analysisId: "two-kinds", datasets: 2, files: 43 },
+        ]);
+        expect(calls()).toBe(1);
+    });
+
+    it("counts no dataset that no step wrote", async () => {
+        const totals = (await queryDatasetTotalsByAnalyses(pool, ["tables", "d1"]))._unsafeUnwrap();
+
+        expect(totals).toEqual([]);
+    });
+
+    it("sends no statement for an empty list", async () => {
+        const { querier, calls } = countingQuerier(pool);
+
+        expect((await queryDatasetTotalsByAnalyses(querier, []))._unsafeUnwrap()).toEqual([]);
+        expect(calls()).toBe(0);
+    });
+
+    it("gives a sum of the files past the range of a 32-bit integer", async () => {
+        await stepItems("large", [stepItem("first.zarr", "zarr", 2_000_000_000), stepItem("second.zarr", "zarr", 2_000_000_000)]);
+
+        const totals = (await queryDatasetTotalsByAnalyses(pool, ["large"]))._unsafeUnwrap();
+
+        expect(totals).toEqual([{ analysisId: "large", datasets: 2, files: 4_000_000_000 }]);
+    });
+
+    it("sends one statement for 1,001 ids, and gives an analysis one entry", async () => {
+        const unknown = Array.from({ length: 998 }, (_, i) => `unknown-${i}`);
+        const ids = ["one-store", ...unknown, "two-kinds", "one-store"];
+        const { querier, calls } = countingQuerier(pool);
+
+        const totals = (await queryDatasetTotalsByAnalyses(querier, ids))._unsafeUnwrap();
+
+        expect(ids).toHaveLength(1001);
+        expect(totals.map((total) => total.analysisId).sort()).toEqual(["one-store", "two-kinds"]);
+        expect(calls()).toBe(1);
     });
 });
