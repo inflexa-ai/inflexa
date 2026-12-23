@@ -18,7 +18,16 @@ import type { ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { RunSession } from "../auth/types.js";
-import { agentOrThrow, CredentialRefused, CredentialSignInNeeded, type AgentBuild, type SignInNeed } from "../catalog/sign-in.js";
+import {
+    agentOrThrow,
+    CredentialRefused,
+    CredentialSignInNeeded,
+    hostFailureOf,
+    HostOutage,
+    type AgentBuild,
+    type HostFailure,
+    type SignInNeed,
+} from "../catalog/sign-in.js";
 import type { PauseCause, PauseEnd, PauseWaiter, WorkKind, PausePart } from "../contracts/chat-parts.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -44,6 +53,22 @@ const PAUSED_WAIT_SECONDS = 60 * 60;
 /** The interval of the reads of a workflow that waits for the renewal of its run credential. */
 const RENEWAL_POLL_MS = 2_000;
 
+const FIRST_OUTAGE_DELAY_MS = 5_000;
+const LAST_OUTAGE_DELAY_MS = 60_000;
+/** The attempts of the first minute. */
+const SHORT_OUTAGE_ATTEMPTS = 12;
+
+/**
+ * The delay before the next attempt of a workflow that waits out an outage where it can record no pause. A person cannot
+ * end that wait early, and an attempt is a cheap read, thus the delays are shorter than those of the pause of a model
+ * request. After the first minute, the random part keeps the workflows of a restart from one common attempt.
+ */
+export function outageDelayMs(attempt: number, random: () => number = Math.random): number {
+    if (attempt < SHORT_OUTAGE_ATTEMPTS) return FIRST_OUTAGE_DELAY_MS;
+    const longest = Math.min(LAST_OUTAGE_DELAY_MS, FIRST_OUTAGE_DELAY_MS * 2 ** (attempt - SHORT_OUTAGE_ATTEMPTS + 1));
+    return longest * (0.5 + random() / 2);
+}
+
 /** The message that ends a wait. */
 export const RESUME_MESSAGE = { kind: "resume" } as const;
 
@@ -62,7 +87,8 @@ export function pauseTopic(pauseId: string): string {
 export function pauseCauseOf(failure: unknown): PauseCause | undefined {
     if (isTurnCredentialMissing(failure)) return { kind: "credential" };
     if (failure instanceof CredentialSignInNeeded) return { kind: "sign-in", target: failure.need.target, owner: failure.need.owner };
-    if (failure instanceof CredentialRefused) return { kind: "credential" };
+    const hostFailure = hostFailureOf(failure);
+    if (hostFailure !== undefined) return { kind: hostFailure instanceof HostOutage ? "outage" : "credential" };
     const model = modelFailureOf(failure);
     switch (model.kind) {
         case "billing":
@@ -117,12 +143,19 @@ export type WorkPause = {
     /** Wait out a cause, for example a gate refusal with the suspend flag. `undefined` where no wait is possible. */
     readonly forCause: (cause: PauseCause, attempt: number, signal?: AbortSignal) => Promise<PauseEnd | undefined>;
     /**
-     * Wait while a pause of the work holds the run credential suspended. False: no pause held it, thus nothing waited.
-     * A cancel of the waiting workflow ends the wait with the cancellation error of DBOS.
+     * Wait out a failure of the host in a place that records nothing: a replay, or a step. After a refused credential,
+     * wait while a pause of the work holds the run credential suspended. After an outage, wait until the next attempt.
+     * `attempt` is the count of the outages in a row before this one. False: nothing waited, because no pause held the
+     * credential.
+     * A cancel of the waiting workflow ends the wait with the cancellation error of DBOS, and the abort signal ends the
+     * wait for an outage.
      * The wait calls no function of DBOS: each one takes a function id and breaks a replay, and a step cannot call one.
      */
-    readonly untilRenewed: () => Promise<boolean>;
+    readonly waitOut: (failure: HostFailure, attempt: number, signal?: AbortSignal) => Promise<boolean>;
 };
+
+/** What a build of an agent and a loop need from the pause of their work. */
+export type BuildPause = Pick<WorkPause, "afterFailure" | "waitOut">;
 
 const STOPPED = Symbol("stopped");
 
@@ -254,23 +287,41 @@ export function workPause(scope: PauseScope): WorkPause {
         return end;
     };
 
+    const reportOutage = (failure: unknown): void => {
+        log.error("work waits for the end of an outage", {
+            code: "work_outage",
+            workflowId: DBOS.workflowID,
+            workId: scope.workId,
+            workKind: scope.workKind,
+            waiter: scope.waiter,
+            ...log.errorFields(failure),
+        });
+    };
+
     return {
         afterFailure: async (failure, attempt, signal) => {
             const cause = pauseCauseOf(failure);
-            return cause === undefined ? undefined : forCause(cause, attempt, signal);
+            if (cause === undefined) return undefined;
+            const canWait = DBOS.isInWorkflow() && !DBOS.isInStep() && signal?.aborted !== true;
+            if (cause.kind === "outage" && attempt === 0 && canWait) reportOutage(failure);
+            return forCause(cause, attempt, signal);
         },
         forCause,
-        untilRenewed: async () => {
+        waitOut: async (failure, attempt, signal) => {
             const workflowId = DBOS.workflowID;
-            if (workflowId === undefined) throw new Error("Only a workflow waits for the renewal of a credential.");
+            if (workflowId === undefined) throw new Error("Only a workflow waits out a failure of the host.");
             const ids = { workflowId, workId: scope.workId, waiter: scope.waiter };
+            const outage = failure instanceof HostOutage;
+            if (outage && attempt === 0 && signal?.aborted !== true) reportOutage(failure);
+            const until = outage ? Date.now() + outageDelayMs(attempt) : 0;
             let readFails = false;
-            for (let waited = false; ; waited = true) {
+            for (let waited = outage; ; waited = true) {
                 const read = await readRunCredentialState(scope.pool, { workflowId, workId: scope.workId });
+                if (read.isOk() && !read.value.live) throw new DBOSErrors.DBOSWorkflowCancelledError(workflowId);
+                if (outage && signal?.aborted === true) return waited;
                 if (read.isOk()) {
-                    if (!read.value.live) throw new DBOSErrors.DBOSWorkflowCancelledError(workflowId);
-                    if (!read.value.suspended) return waited;
-                    if (!waited) log.info("a workflow waits for the renewal of its credential", ids);
+                    if (!read.value.suspended && Date.now() >= until) return waited;
+                    if (!waited && read.value.suspended) log.info("a workflow waits for the renewal of its credential", ids);
                 } else if (!readFails) {
                     // The wait can take days, thus a failed read does not end it. One record for each outage, because the wait reads often.
                     log.warn("the read of the run credential failed, and the wait goes on", {
@@ -280,7 +331,10 @@ export function workPause(scope: PauseScope): WorkPause {
                     });
                 }
                 readFails = read.isErr();
-                await sleep(RENEWAL_POLL_MS, undefined, { ref: false });
+                const left = until - Date.now();
+                const step = left > 0 ? Math.min(left, RENEWAL_POLL_MS) : RENEWAL_POLL_MS;
+                // The abort of the signal is the one rejection of the sleep, and the caller reads the signal.
+                await sleep(step, undefined, { ref: false, signal: outage ? signal : undefined }).catch(() => undefined);
             }
         },
     };
@@ -296,77 +350,102 @@ export async function pauseAtGate(pause: WorkPause, reason: string, signal?: Abo
     return end;
 }
 
-/** Run a read of the host. A refused host credential is a value, because the caller can wait for its renewal. */
-async function orRefusal<T>(attempt: () => Promise<T>): Promise<T | CredentialRefused> {
+/** Run a read of the host. A failure of the host is a value, because the caller can wait it out. */
+async function orHostFailure<T>(attempt: () => Promise<T>): Promise<T | HostFailure> {
     try {
         return await attempt();
     } catch (failure) {
-        if (failure instanceof CredentialRefused) return failure;
-        throw failure;
+        const hostFailure = hostFailureOf(failure);
+        if (hostFailure === undefined) throw failure;
+        return hostFailure;
     }
 }
 
 /**
- * Go on from the outcome of an attempt that the host can refuse: wait while a pause of the work holds the credential
- * suspended, and run the attempt again. A resume or a new pause can come between a refusal and the read of the pauses,
- * thus only two refusals with no pause after each of them fail. With no `untilRenewed`, the first refusal fails.
+ * Go on from the outcome of a read of the host, in a place that records no pause: wait out each failure of the host,
+ * and read again. A resume or a new pause can come between a refusal and the read of the pauses, thus only two
+ * refusals with no pause after each of them fail. With no pause of the work, the first failure fails.
  */
-async function throughSuspension<T>(untilRenewed: WorkPause["untilRenewed"] | undefined, attempt: () => Promise<T>, first: T | CredentialRefused): Promise<T> {
+async function throughHostFailures<T>(
+    pause: Pick<WorkPause, "waitOut"> | undefined,
+    attempt: () => Promise<T>,
+    first: T | HostFailure,
+    signal?: AbortSignal,
+): Promise<T> {
     let outcome = first;
-    for (let waited = true; outcome instanceof CredentialRefused;) {
-        if (untilRenewed === undefined) throw outcome;
+    let outages = 0;
+    for (let waited = true; outcome instanceof HostOutage || outcome instanceof CredentialRefused;) {
+        if (pause === undefined) throw outcome;
         const waitedBefore = waited;
-        waited = await untilRenewed();
-        if (!waited && !waitedBefore) throw outcome;
-        outcome = await orRefusal(attempt);
+        waited = await pause.waitOut(outcome, outages, signal);
+        if (outcome instanceof HostOutage) outages += 1;
+        else if (waited) outages = 0;
+        if (signal?.aborted === true || (!waited && !waitedBefore)) throw outcome;
+        outcome = await orHostFailure(attempt);
     }
     return outcome;
 }
 
 /**
- * The first read of the project view of work that starts, for example a step. A pause of the run can hold the run
- * credential suspended at that time, and then the read waits for the renewal. The call is inside a recorded step: a
- * crash runs the step again, and the body gets no operation and no pause of its own.
+ * A read of the host of work that starts, for example a step. An outage of the host, and a pause of the run that holds
+ * the run credential suspended, make the read wait. The call is inside a recorded step: a crash runs the step again,
+ * and the body gets no operation and no pause of its own.
  */
-export async function viewThroughSuspension(
-    untilRenewed: WorkPause["untilRenewed"] | undefined,
+export async function readWhenHostAnswers<T>(pause: Pick<WorkPause, "waitOut"> | undefined, read: () => Promise<T>): Promise<T> {
+    return await throughHostFailures(pause, read, await orHostFailure(read));
+}
+
+/** The project view of work that starts, through {@link readWhenHostAnswers}. */
+export async function viewWhenHostAnswers(
+    pause: Pick<WorkPause, "waitOut"> | undefined,
     read: () => ResultAsync<ProjectView, ProjectViewFailure>,
 ): Promise<ProjectView> {
-    const attempt = async (): Promise<ProjectView> => {
+    return await readWhenHostAnswers(pause, async () => {
         const view = await read();
-        if (view.isErr() && view.error.kind === "port_failed" && view.error.cause instanceof CredentialRefused) throw view.error.cause;
+        const hostFailure = view.isErr() && view.error.kind === "port_failed" ? hostFailureOf(view.error.cause) : undefined;
+        if (hostFailure !== undefined) throw hostFailure;
         return unwrapOrThrow(view);
-    };
-    return await throughSuspension(untilRenewed, attempt, await orRefusal(attempt));
+    });
+}
+
+/** The outcome of one build, as the step `agent.credential` records it. `null`: the build passed. */
+type BuildCheck = { readonly failed: "credential" | "outage" } | { readonly need: SignInNeed } | null;
+
+function checkOf(built: AgentBuild<unknown> | HostFailure): BuildCheck {
+    if (built instanceof HostOutage) return { failed: "outage" };
+    if (built instanceof CredentialRefused) return { failed: "credential" };
+    return "need" in built ? { need: built.need } : null;
+}
+
+function failureOfCheck(check: Exclude<BuildCheck, null>, built: unknown): Error {
+    if ("need" in check) return new CredentialSignInNeeded(check.need);
+    // A replay can build with a different outcome than the recorded one.
+    if (check.failed === "outage") return built instanceof HostOutage ? built : new HostOutage();
+    return built instanceof CredentialRefused ? built : new CredentialRefused();
 }
 
 /**
- * Build an agent in the body of a workflow. A refused host credential (`CredentialRefused`) pauses the work with the
- * cause `credential`. A build that gives a need pauses the work with the cause `sign-in`. A resume builds the agent
- * again. A step records the result of the check, thus a replay takes the same path. Outside the body of a workflow,
- * the build runs once, and a need fails it.
+ * Build an agent in the body of a workflow. A failure of the host pauses the work: a refused credential
+ * (`CredentialRefused`) with the cause `credential`, and an outage (`HostOutage`) with the cause `outage`. A build that
+ * gives a need pauses the work with the cause `sign-in`. After the wait, the agent is built again. A step records the
+ * result of the check, thus a replay takes the same path. Outside the body of a workflow, or with no pause, the build
+ * runs once, and a need fails it.
  */
 export async function buildPausing<T>(args: {
-    readonly pause: (failure: unknown, attempt: number, signal: AbortSignal) => Promise<PauseEnd | undefined>;
-    /** The wait for the renewal of the run credential. Absent: the work has no run credential that a pause suspends. */
-    readonly untilRenewed?: WorkPause["untilRenewed"];
+    readonly pause: BuildPause | undefined;
     readonly signal: AbortSignal;
     readonly build: () => Promise<AgentBuild<T>>;
 }): Promise<T> {
-    if (!DBOS.isInWorkflow() || DBOS.isInStep()) return agentOrThrow(await args.build());
-    for (let attempt = 0; ; attempt += 1) {
-        const built = await orRefusal(args.build);
-        const check = await DBOS.runStep(
-            (): Promise<{ readonly refused: true } | { readonly need: SignInNeed } | null> =>
-                Promise.resolve(built instanceof CredentialRefused ? { refused: true } : "need" in built ? { need: built.need } : null),
-            { name: "agent.credential" },
-        );
-        if (check === null) {
-            // Only a replay comes here with a refusal: the build passed, and then a pause of the work suspended the credential.
-            return agentOrThrow(await throughSuspension(args.untilRenewed, args.build, built));
-        }
-        const failure = "need" in check ? new CredentialSignInNeeded(check.need) : built instanceof CredentialRefused ? built : new CredentialRefused();
-        const end = await args.pause(failure, attempt, args.signal);
+    const { pause, signal, build } = args;
+    if (pause === undefined || !DBOS.isInWorkflow() || DBOS.isInStep()) return agentOrThrow(await build());
+    for (let attempt = 0; ;) {
+        const built = await orHostFailure(build);
+        const check = await DBOS.runStep(() => Promise.resolve(checkOf(built)), { name: "agent.credential" });
+        // Only a replay passes the check with a failure: the build passed before the restart, and the host fails it now.
+        if (check === null) return agentOrThrow(await throughHostFailures(pause, build, built, signal));
+        const failure = failureOfCheck(check, built);
+        const end = await pause.afterFailure(failure, attempt, signal);
         if (end === undefined || end === "abort") throw failure;
+        attempt = end === "retry" ? attempt + 1 : 0;
     }
 }

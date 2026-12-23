@@ -57,6 +57,7 @@ Durable work is a chat turn, a sub-agent of a turn, a run with its steps and its
 - **GIVEN** a tool whose credential read throws `HostOutage`
 - **WHEN** an agent calls the tool
 - **THEN** the work pauses with the cause `outage`, and the model gets no error of the tool
+- **AND** after the pause, the call has a result that says that it did not run, and the model decides to call again
 - **AND** the calls that completed before do not run again
 
 #### Scenario: The token of an MCP server meets an outage

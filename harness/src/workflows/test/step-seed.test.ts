@@ -28,6 +28,7 @@ import type { KnowledgeClient } from "../../tools/knowledge/client.js";
 import { contractAnswer, fakeKnowledgeClient } from "../../tools/knowledge/__fixtures__/fake-client.js";
 import { composeStepSeed } from "../execute-analysis.js";
 import { createInMemoryCatalog, createInMemoryTemplateCatalog, testRunSetup } from "../../catalog/memory.js";
+import { HostOutage } from "../../catalog/sign-in.js";
 import { buildCustomTemplateVersion } from "../../catalog/template-files.js";
 import type { AgentCatalogs, CatalogOwner } from "../../catalog/types.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput } from "../execute-analysis.js";
@@ -1162,6 +1163,36 @@ describe("composeStepSeed with the custom templates of the analysis", () => {
         expect(seed.prompt).toContain("Notes of analysis one.");
         expect(seed.prompt).not.toContain("Notes of analysis two.");
         expect(owners).toEqual([{ kind: "analysis", analysisId: ANALYSIS_ID, runId: RUN_ID }]);
+    });
+
+    it("waits for a catalog that does not answer, and then reads the template", async () => {
+        const root = await makeWorkspace();
+        const failures = [new HostOutage("the catalog service restarts")];
+        const waits: unknown[] = [];
+        const catalogs: AgentCatalogs = {
+            for: () => {
+                const failure = failures.shift();
+                if (failure !== undefined) throw failure;
+                return createInMemoryCatalog({ templates: createInMemoryTemplateCatalog([myDe("Notes of the template.")]) });
+            },
+        };
+        const step: AnalysisStep = { ...planStep("T1S2"), kind: "template", template: "custom/my-de@1" };
+
+        const seed = await composeStepSeed({
+            input: input([step]),
+            stepId: "T1S2",
+            runId: RUN_ID,
+            deps: { ...deps(root), catalogs },
+            pause: {
+                waitOut: (failure) => {
+                    waits.push(failure);
+                    return Promise.resolve(true);
+                },
+            },
+        });
+
+        expect(seed.prompt).toContain("Notes of the template.");
+        expect(waits).toEqual([expect.any(HostOutage)]);
     });
 });
 

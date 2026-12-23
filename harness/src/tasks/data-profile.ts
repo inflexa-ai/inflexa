@@ -478,7 +478,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             const owned = catalogOf(deps.services, ownerOf("profiler", runSession), runSession);
             const signal = new AbortController().signal;
             const baseAgent = await buildPausing({
-                pause: pause.afterFailure,
+                pause,
                 signal,
                 build: () => buildProfilerAgent(deps.services, owned, sandboxAgentDeps),
             });

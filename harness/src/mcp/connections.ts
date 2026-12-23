@@ -12,7 +12,7 @@ import { z } from "zod";
 import type { McpAgentTools, McpServerFailure, McpToolSource } from "../catalog/equip.js";
 import { credentialOwnerKey, credentialOwnerLevel } from "../catalog/owner.js";
 import type { ResolvedCatalog } from "../catalog/resolve.js";
-import { CredentialRefused, SignInRequired, type SignInNeed } from "../catalog/sign-in.js";
+import { hostFailureOf, SignInRequired, type SignInNeed } from "../catalog/sign-in.js";
 import type { CatalogOwner, McpServerConfig } from "../catalog/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
@@ -201,6 +201,8 @@ export function createMcpConnections(deps: McpConnectionsDeps = {}): McpConnecti
                     if (result.isError === true) return err({ error: output.text || `The MCP tool ${tool.name} failed.`, retryable: false });
                     return ok(output);
                 } catch (failure) {
+                    // The token failed before the request, thus the server did not get the call, and the work pauses.
+                    if (hostFailureOf(failure) !== undefined) throw failure;
                     const error = mcpCallErrorOf(config.name, failure);
                     // A dead connection connects again at the next call. A refused sign-in keeps its connection.
                     if (error.retryable) await closeConnection(key);
@@ -249,8 +251,8 @@ export function createMcpConnections(deps: McpConnectionsDeps = {}): McpConnecti
                 const client = await connection.client;
                 listed = (await client.listTools(undefined, { timeout: CONNECT_TIMEOUT_MS })).tools;
             } catch (failure) {
-                // A refused credential of the host is no state of the server: the build of the agent pauses its work.
-                if (failure instanceof CredentialRefused) {
+                // A failure of the host is no state of the server: the build of the agent pauses its work.
+                if (hostFailureOf(failure) !== undefined) {
                     connection.inFlight -= 1;
                     await closeConnection(key);
                     throw failure;

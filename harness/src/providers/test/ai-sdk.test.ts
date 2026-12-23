@@ -1093,6 +1093,25 @@ describe("the request headers hook", () => {
         expect(model.doStreamCalls).toHaveLength(0);
     });
 
+    it("gives a retryable error on a hook err with the transient flag, and the envelope sends no attempt", async () => {
+        let hookCalls = 0;
+        const model = replyingModel();
+        const provider = createAiSdkProvider({
+            model,
+            resolveRequestHeaders: () => {
+                hookCalls += 1;
+                return errAsync({ reason: "billing does not answer", suspend: false, transient: true });
+            },
+        });
+
+        const failure = providerErrorOf(await drive(provider));
+
+        expect(failure).toMatchObject({ type: "provider", retryable: true });
+        expect(failure.message).toContain("billing does not answer");
+        expect(hookCalls).toBe(1);
+        expect(model.doStreamCalls).toHaveLength(0);
+    });
+
     it("stops the retries when the hook refuses a later attempt", async () => {
         let hookCalls = 0;
         const model = fakeModel(() => Promise.reject(apiError503()));

@@ -36,6 +36,7 @@ import {
     type SlotQueue,
 } from "../../lib/host-workers.js";
 import { measureJson } from "../../lib/json-size.js";
+import { HostOutage, hostFailureOf } from "../../catalog/sign-in.js";
 import { errorMessageOf, errorNameOf } from "../../lib/thrown.js";
 import type { Logger } from "../../lib/logger.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
@@ -173,6 +174,7 @@ type ScriptState = {
     readonly recordCall: (index: number, call: ScriptCall) => void;
     readonly recordEffect: (index: number, reads: readonly ScriptRead[], writes: readonly ScratchFile[]) => void;
     readonly recordNested: (index: number, record: NestedRecord) => void;
+    readonly recordOutage: (outage: HostOutage) => void;
     readonly isClosing: () => boolean;
     readonly isSettled: () => boolean;
     readonly trackPending: (invocationId: string, finalize: () => Promise<void>) => void;
@@ -369,6 +371,8 @@ async function runNestedCall(
             try {
                 result = await (tool.concurrent === true ? runTool() : ctx.callLock.run(runTool));
             } catch (error) {
+                const hostFailure = hostFailureOf(error);
+                if (hostFailure instanceof HostOutage) state.recordOutage(hostFailure);
                 await finish("error", detail);
                 throw error;
             }
@@ -776,6 +780,7 @@ function buildRunScriptTool(
                 for (const entry of entries) if (entry !== undefined) out.push(...entry);
                 return out;
             };
+            let outage: HostOutage | undefined;
             const state: ScriptState = {
                 code,
                 description,
@@ -796,6 +801,9 @@ function buildRunScriptTool(
                 recordNested: (index, record) => {
                     if (closing || settled) return;
                     nestedByIndex[index] = record;
+                },
+                recordOutage: (failure) => {
+                    outage ??= failure;
                 },
                 isClosing: () => closing,
                 isSettled: () => settled,
@@ -902,10 +910,15 @@ function buildRunScriptTool(
                     result = await sandbox.execute(code, { signal: ctx.signal });
                 } finally {
                     launchAbort.abort();
-                    await state.finalizePending();
+                    await state.finalizePending().catch((failure: unknown) => {
+                        if (outage === undefined) throw failure;
+                        log.warn("the end of a nested call failed during an outage of the host", log.errorFields(failure));
+                    });
                 }
                 // A cancel of the call is no result of the script: the loop must see the abort and end the run.
                 ctx.signal.throwIfAborted();
+                // The script can catch the error of its call. The work must still wait for the host.
+                if (outage !== undefined) throw outage;
                 const calls = state.snapshotCalls();
                 const reads = state.snapshotReads();
                 const writes = state.snapshotWrites();

@@ -152,7 +152,7 @@ import type { ReadAccess } from "../workspace/read-access.js";
 import { MAX_PROJECTED_INDEX_ROOTS } from "../app/data-profile-orientation.js";
 import { readSessionProfiles } from "../app/session-profiles.js";
 import { type PlanStep, computeTopologicalLevels, scheduleReady, validatePlanDag } from "./execute-analysis-scheduler.js";
-import { pauseAtGate, viewThroughSuspension, workPause, type WorkPause } from "./pause.js";
+import { pauseAtGate, readWhenHostAnswers, viewWhenHostAnswers, workPause, type WorkPause } from "./pause.js";
 import type { SandboxStepInput, SandboxStepResult } from "./sandbox-step.js";
 import { presentGet } from "../lib/present.js";
 
@@ -716,8 +716,8 @@ export type StepPackageArgs = {
     readonly stepId: string;
     readonly runId: string;
     readonly deps: ExecuteAnalysisDeps;
-    /** The wait of the run for the renewal of its credential. Absent outside a run: a refused view fails the read. */
-    readonly untilRenewed?: WorkPause["untilRenewed"];
+    /** The pause of the run. Absent outside a run: a failure of the host fails the read. */
+    readonly pause?: Pick<WorkPause, "waitOut">;
 };
 
 /** What `gatherStepPackage` gives: the data of the seed, and the template of a template step with the binding of its plan settings. */
@@ -751,7 +751,7 @@ function stepSetupOf(input: Pick<ExecuteAnalysisInput, "setup">, agentId: string
  * the checkpointed seed and served to every replay of this step.
  */
 export async function gatherStepPackage(args: StepPackageArgs): Promise<StepPackage> {
-    const { input, stepId, runId, deps, untilRenewed } = args;
+    const { input, stepId, runId, deps, pause } = args;
 
     const step = input.planStepById[stepId];
     if (!step) {
@@ -770,7 +770,7 @@ export async function gatherStepPackage(args: StepPackageArgs): Promise<StepPack
     };
 
     const logger = deps.logger ?? createNoopLogger();
-    const view = await viewThroughSuspension(untilRenewed, () => resolveProjectViewOf(deps.resolveProjectView, input.runSession, undefined, logger));
+    const view = await viewWhenHostAnswers(pause, () => resolveProjectViewOf(deps.resolveProjectView, input.runSession, undefined, logger));
     const profiles = unwrapOrThrow(
         await readSessionProfiles({ pool: deps.pool, viewOf: () => okAsync(view) }, input.runSession, { fullResults: MAX_PROJECTED_INDEX_ROOTS }),
     );
@@ -812,11 +812,12 @@ export async function gatherStepPackage(args: StepPackageArgs): Promise<StepPack
 
     // Only a template step runs a template, thus only its seed carries the contract.
     const ref = stepTemplateOf(step);
-    const templateSource = createTemplateRouter({
-        knowledge: deps.templateSource,
-        custom: pinnedTemplatesOf(deps.catalogs.for(ownerOf("executor", input.runSession), input.runSession).templates, input.setup.templates),
-    });
-    const contract = isTemplateStep(step) ? await resolveTemplateContract(step, templateSource) : { briefing: {} };
+    const readContract = async (): ReturnType<typeof resolveTemplateContract> => {
+        const { templates } = deps.catalogs.for(ownerOf("executor", input.runSession), input.runSession);
+        const custom = pinnedTemplatesOf(templates, input.setup.templates);
+        return resolveTemplateContract(step, createTemplateRouter({ knowledge: deps.templateSource, custom }));
+    };
+    const contract = isTemplateStep(step) ? await readWhenHostAnswers(pause, readContract) : { briefing: {} };
 
     return {
         briefing: {
@@ -1358,7 +1359,7 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
         synthesisEnabled,
         runAgent: { threadId: runThreadId, latitude },
         stepRuntime: progress.stepStates,
-        untilRenewed: pauseAs({ kind: "run" }).untilRenewed,
+        pause: pauseAs({ kind: "run" }),
     });
     const emitSynthesisSnapshot = (synthesis: SynthesisDagState): Promise<void> =>
         emitStreamPart(buildDagStatePart({ input, runId, levels, stepStates: final.stepStates, synthesis }));
@@ -1576,7 +1577,7 @@ type SchedulerLoopArgs = {
     readonly synthesisEnabled: boolean;
     /** The state of each step, which the loop fills. The end of a failed body reads it. */
     readonly stepRuntime: StepRuntimeMap;
-    readonly untilRenewed: WorkPause["untilRenewed"];
+    readonly pause: Pick<WorkPause, "waitOut">;
 };
 
 type SchedulerLoopOutcome = {
@@ -1696,7 +1697,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
             const checkpointed: StepSeed | string = await DBOS.runStep(
                 () => {
                     stableSpan(seedStepName, "compose-step-seed", { [ATTR_INFLEXA_STEP_ID]: stepId });
-                    return composeStepSeed({ input, stepId, runId, deps, untilRenewed: args.untilRenewed });
+                    return composeStepSeed({ input, stepId, runId, deps, pause: args.pause });
                 },
                 { name: seedStepName, ...FINISHED_WORK_RETRIES },
             );

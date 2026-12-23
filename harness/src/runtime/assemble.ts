@@ -520,7 +520,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             retryDelaysMs: pauseRetryDelaysMs,
             run: runSession === undefined ? undefined : { session: runSession, authorizer: conversation.runAuthorizer },
             logger: conversation.logger,
-        }).afterFailure;
+        });
     const registerPausingSubAgent: SubAgentRegistrar = (name, body, options) => registerSubAgent(name, body, subAgentPauses, options);
 
     // One sandbox module for each runtime: one budget, one lease object, and one reconciler.

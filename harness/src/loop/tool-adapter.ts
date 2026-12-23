@@ -34,7 +34,7 @@ import { describeZodIssueShapes } from "../lib/zod-issue-shape.js";
 import { hintForZodIssue, repairToolInput } from "../lib/zod-issues.js";
 import { classifyProviderError } from "../providers/errors.js";
 import type { ProviderCapabilities } from "../providers/types.js";
-import { CredentialRefused } from "../catalog/sign-in.js";
+import { hostFailureOf } from "../catalog/sign-in.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { BackgroundedCallSignal, type Backgrounded, type BackgroundCalls, type TurnOfCall, type WorkEnd } from "../background/promote.js";
 import {
@@ -476,8 +476,8 @@ async function settleCall(tool: Tool, input: unknown, ctx: ToolContext, run: Too
             result: showsValues ? viewResultValue(tool, data, result.value, run.log) : undefined,
         };
     } catch (err) {
-        // A refused credential of the work is no result of the call: the series fails with it, and the work pauses.
-        if (isFatalToolError(err) || err instanceof CredentialRefused) throw err;
+        // A failure of the host is no result of the call: the series fails with it, and the work pauses.
+        if (isFatalToolError(err) || hostFailureOf(err) !== undefined) throw err;
         // The child of the call continues in the background, and the model reads the placeholder.
         if (err instanceof BackgroundedCallSignal) return err.backgrounded;
         logToolFailure(tool, ctx.invocationId, err, run.log);

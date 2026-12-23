@@ -5,6 +5,7 @@
  */
 
 import type { CredentialOwnerLevel, CredentialTarget } from "../contracts/chat-parts.js";
+import { errorMessageOf, errorNameOf } from "../lib/thrown.js";
 
 export class SignInRequired extends Error {
     override readonly name = "SignInRequired";
@@ -29,8 +30,40 @@ export class SignInRequired extends Error {
 export class CredentialRefused extends Error {
     override readonly name = "CredentialRefused";
 
-    constructor(message = "the host refused the credential of the work") {
-        super(message);
+    constructor(message = "the host refused the credential of the work", options?: ErrorOptions) {
+        super(message, options);
+    }
+}
+
+/**
+ * A service of the host does not answer, and time repairs it. A host throws it from a read of a catalog, from the
+ * `token()` of an MCP server, or from `ResolveProjectView`. The work waits with the cause `outage` and tries again by
+ * itself. A credential that a person must repair is a `CredentialRefused`, never this error.
+ */
+export class HostOutage extends Error {
+    override readonly name = "HostOutage";
+
+    constructor(message = "a service of the host does not answer", options?: ErrorOptions) {
+        super(message, options);
+    }
+}
+
+/** The failures of the host that work waits for. */
+export type HostFailure = CredentialRefused | HostOutage;
+
+/**
+ * The failure of the host in a thrown value, or `undefined` for each other failure. The name decides too, and not only
+ * the class: a replay of DBOS gives a recorded error back as a plain `Error` with its name.
+ */
+export function hostFailureOf(thrown: unknown): HostFailure | undefined {
+    if (thrown instanceof CredentialRefused || thrown instanceof HostOutage) return thrown;
+    switch (errorNameOf(thrown)) {
+        case "CredentialRefused":
+            return new CredentialRefused(errorMessageOf(thrown), { cause: thrown });
+        case "HostOutage":
+            return new HostOutage(errorMessageOf(thrown), { cause: thrown });
+        default:
+            return undefined;
     }
 }
 

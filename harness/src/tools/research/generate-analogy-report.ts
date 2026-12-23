@@ -49,6 +49,7 @@ import { createReadToolOutputTool } from "../read-tool-output.js";
 import { blockerOf, createReportBlockerToolFor, REPORT_TOOL_ID } from "../sandbox/report-blocker.js";
 import { agentReportSummary } from "../../inbox/agent-kinds.js";
 import type { AgentRole } from "../agents.js";
+import { buildPausing } from "../../workflows/pause.js";
 
 /** Sub-agent identity — appended to `callPath`, set as `agentId`. */
 const AGENT_ID = "analogical-reasoner";
@@ -285,7 +286,7 @@ export function createAnalogyRole(deps: GenerateAnalogyReportDeps, registerSubAg
 
     const research = registerSubAgent<AnalogyPayload, AnalogyResult>(
         AGENT_ID,
-        async ({ payload: input, ctx, loop, durably, call }) => {
+        async ({ payload: input, ctx, loop, pause, durably, call }) => {
             const childSession = forSubAgent(ctx.session, AGENT_ID);
             const { instances, pool } = deps;
             const turnId = DBOS.isInWorkflow() ? (DBOS.workflowID ?? ctx.invocationId) : ctx.invocationId;
@@ -300,8 +301,15 @@ export function createAnalogyRole(deps: GenerateAnalogyReportDeps, registerSubAg
                           readInstance: async (threadId) => unwrapOrThrow(await readInstance(pool, threadId)),
                       });
             // The analogy agent is personal: it reads the catalog of the person of the turn, the owner of the thread.
-            const owned = catalogOf(deps.services, ownerOf("analogy", ctx.session), ctx.session);
-            const agent = analogyAgentOf(deps, await requiredRoleSetup(deps.services, owned, await resolveOwned(owned), "analogy"), turn?.tools);
+            const setup = await buildPausing({
+                pause,
+                signal: ctx.signal,
+                build: async () => {
+                    const owned = catalogOf(deps.services, ownerOf("analogy", ctx.session), ctx.session);
+                    return { agent: await requiredRoleSetup(deps.services, owned, await resolveOwned(owned), "analogy") };
+                },
+            });
+            const agent = analogyAgentOf(deps, setup, turn?.tools);
             const history = turn?.history ?? [];
             const opening: readonly LoopMessage[] =
                 turn === undefined ? [{ role: "user", content: buildResearchPrompt(input) }] : turn.openingWith(buildResearchPrompt(input));

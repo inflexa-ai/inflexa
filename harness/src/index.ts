@@ -93,7 +93,7 @@ export type {
     VersionRef,
 } from "./catalog/types.js";
 export { ownerOf, ownersOf, singleCatalog } from "./catalog/owner.js";
-export { CredentialRefused, SignInRequired } from "./catalog/sign-in.js";
+export { CredentialRefused, HostOutage, SignInRequired } from "./catalog/sign-in.js";
 export type { AgentBuild, SignInNeed } from "./catalog/sign-in.js";
 // The shared import pipeline. `@inflexa-ai/harness/contracts/customization-import` gives the same module to a browser.
 export {

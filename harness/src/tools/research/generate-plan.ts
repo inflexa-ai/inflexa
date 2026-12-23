@@ -95,6 +95,7 @@ import type { LogFields, Logger } from "../../lib/logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { decodeObjectString, hintForZodIssue } from "../../lib/zod-issues.js";
 import { loadPlan, upsertPlan } from "../../state/index.js";
+import { buildPausing } from "../../workflows/pause.js";
 
 // ── Tool-level config ──────────────────────────────────────────────
 
@@ -1458,7 +1459,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
     const baseLogger = (deps.logger ?? createNoopLogger()).named("generate-plan");
     const plan = registerSubAgent<PlannerPayload, PlanningAgentOutput>(
         PLANNER_AGENT_ID,
-        async ({ payload: input, ctx, loop, durably, patched }) => {
+        async ({ payload: input, ctx, loop, pause, durably, patched }) => {
             const analysisId = scopeResource(ctx.session.scope).resourceId;
             // Bound per invocation: `analysisId` comes from the call-time session, not from
             // the construction-time deps the factory closes over.
@@ -1694,7 +1695,13 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
             } = plannerOfInvocation(
                 deps,
                 logger,
-                await plannerSetupOf(deps.services, catalogOf(deps.services, ownerOf("planner", ctx.session), ctx.session)),
+                await buildPausing({
+                    pause,
+                    signal: ctx.signal,
+                    build: async () => ({
+                        agent: await plannerSetupOf(deps.services, catalogOf(deps.services, ownerOf("planner", ctx.session), ctx.session)),
+                    }),
+                }),
                 instanceTools,
             );
 

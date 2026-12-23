@@ -5,8 +5,10 @@
  * attempt of a model request, and it adds the headers to the request as the
  * hook gives them. The harness reads no header and makes no header of its own.
  *
- * The hook is not the model wire, thus a refusal stops the call at once, with
- * no retry, and the refused attempt is never sent.
+ * The hook is not the model wire, thus a refusal stops the call at once, and
+ * the refused attempt is never sent. The retry envelope does not retry it. A
+ * transient refusal gives a retryable error, thus the work that can pause waits
+ * and sends the request again.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -33,7 +35,7 @@ export function headersRefusalError(refusal: GateRefusal, workload: string): Pro
         case "credential":
             return { type: "auth", retryable: false, message };
         case "failed":
-            return { type: "provider", retryable: false, message };
+            return { type: "provider", retryable: refusal.transient, message };
         default: {
             const exhaustive: never = refusal;
             return exhaustive;
