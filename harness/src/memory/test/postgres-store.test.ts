@@ -1,13 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import type { Pool } from "pg";
 
+import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { upsertAnalysis } from "../../state/index.js";
 import { upsertStepItems, type ItemOf } from "../../state/items.js";
 import { syntheticUserMessage } from "../ai-sdk-message-storage.js";
 import type { MemoryLink } from "../port.js";
-import { appendAnalysisEntries, findQuotedUserTurn, findQuotedUserTurns, loadAnalysisEntries, type NewAnalysisEntryRow } from "../postgres-store.js";
+import {
+    appendAnalysisEntries,
+    appendUserPreferences,
+    findQuotedUserTurn,
+    findQuotedUserTurns,
+    loadAnalysisEntries,
+    loadNewestPreferences,
+    type NewAnalysisEntryRow,
+} from "../postgres-store.js";
 import { createThreadHistory } from "../thread-history.js";
 import { createThreadStore } from "../thread-store.js";
 
@@ -239,5 +248,131 @@ describe("Postgres analysis entries", () => {
         }
         expect(unwrapOrThrow(await findQuotedUserTurns(pool, { analysisId: "analysis-b", threadId, quotes: ["compare batches"] }))).toEqual([null]);
         expect(unwrapOrThrow(await findQuotedUserTurn(pool, { analysisId, threadId, quote: "updated control" }))).toBe(`${threadId}:msg:user-quote`);
+    });
+});
+
+describe("Postgres user preferences", () => {
+    let pool: Pool;
+    let drop: () => Promise<void>;
+    const person = { orgId: "org-a", userId: "user-1" };
+
+    beforeEach(async () => {
+        ({ pool, drop } = await withSchema("memory_preferences"));
+    });
+
+    afterEach(async () => {
+        await drop();
+    });
+
+    type Item = { readonly id: string; readonly text?: string; readonly supersedes?: string; readonly drops?: string };
+
+    /** One batch of a person. The text of an item with none is its id. */
+    async function write(items: readonly Item[], scope: typeof person = person): Promise<readonly string[]> {
+        const outcome = unwrapOrThrow(
+            await appendUserPreferences(pool, {
+                ...scope,
+                items: items.map((item) => ({ text: item.id, source: "stated", author: { kind: "person", id: scope.userId }, ...item })),
+            }),
+        );
+        if (outcome.kind !== "ok") throw new Error(`unknown target ${outcome.target}`);
+        return outcome.ids;
+    }
+
+    async function read(opts: Parameters<typeof loadNewestPreferences>[2], scope: typeof person = person): Promise<[string, boolean][]> {
+        return unwrapOrThrow(await loadNewestPreferences(pool, scope, opts)).map((preference) => [preference.id, preference.active]);
+    }
+
+    /** `b` replaces `a`, and `d` drops `c`. */
+    async function writeChanges(): Promise<void> {
+        await write([{ id: "a" }]);
+        await write([{ id: "b", supersedes: "a" }]);
+        await write([{ id: "c" }]);
+        await write([{ id: "d", drops: "c" }]);
+        await write([{ id: "e" }]);
+    }
+
+    it("gives the active preferences, the newest first, and counts no replaced or dropped one toward the limit", async () => {
+        await writeChanges();
+        const { querier, calls } = countingQuerier(pool);
+
+        const newest = unwrapOrThrow(await loadNewestPreferences(querier, person, { limit: 3 }));
+
+        expect(newest.map((preference) => [preference.id, preference.active])).toEqual([
+            ["e", true],
+            ["d", true],
+            ["b", true],
+        ]);
+        expect(newest[0]).toMatchObject({ ...person, text: "e", source: "stated", author: { kind: "person", id: "user-1" } });
+        expect(calls()).toBe(1);
+    });
+
+    it("gives the replaced and the dropped preferences with their state when the caller asks", async () => {
+        await writeChanges();
+
+        expect(await read({ limit: 10, includeInactive: true })).toEqual([
+            ["e", true],
+            ["d", true],
+            ["c", false],
+            ["b", true],
+            ["a", false],
+        ]);
+    });
+
+    it("continues before a position, and a new preference moves no older page", async () => {
+        await writeChanges();
+        const first = unwrapOrThrow(await loadNewestPreferences(pool, person, { limit: 2 }));
+        const before = String(first.at(-1)?.seq);
+        const second = await read({ limit: 2, before });
+
+        await write([{ id: "f" }]);
+
+        expect(second).toEqual([["b", true]]);
+        expect(await read({ limit: 2, before })).toEqual(second);
+        expect(await read({ limit: 2, before, includeInactive: true })).toEqual([
+            ["c", false],
+            ["b", true],
+        ]);
+    });
+
+    it("gives a person only their own preferences of the organization", async () => {
+        await write([{ id: "mine" }]);
+        await write([{ id: "other-org" }], { orgId: "org-b", userId: "user-1" });
+        await write([{ id: "other-person" }], { orgId: "org-a", userId: "user-2" });
+
+        expect(await read({ limit: 10, includeInactive: true })).toEqual([["mine", true]]);
+        expect(await read({ limit: 10 }, { orgId: "org-b", userId: "user-1" })).toEqual([["other-org", true]]);
+        expect(await read({ limit: 10 }, { orgId: "org-b", userId: "user-2" })).toEqual([]);
+    });
+
+    it("gives an equal active preference in place of a write, and writes a replaced or dropped text again", async () => {
+        await writeChanges();
+
+        const ids = await write([
+            { id: "f", text: " E " },
+            { id: "g", text: "a" },
+            { id: "h", text: "c" },
+        ]);
+
+        expect(ids).toEqual(["e", "g", "h"]);
+        expect(await read({ limit: 2 })).toEqual([
+            ["h", true],
+            ["g", true],
+        ]);
+    });
+
+    it("writes a text again after an earlier item of the batch replaced its preference", async () => {
+        await write([{ id: "a", text: "Use box plots" }]);
+
+        const ids = await write([
+            { id: "b", text: "Use violin plots", supersedes: "a" },
+            { id: "c", text: "Use box plots" },
+            { id: "d", text: "use box plots" },
+        ]);
+
+        expect(ids).toEqual(["b", "c", "c"]);
+        expect(await read({ limit: 10 })).toEqual([
+            ["c", true],
+            ["b", true],
+        ]);
     });
 });

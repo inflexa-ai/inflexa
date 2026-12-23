@@ -13,6 +13,7 @@ import type { AgentSession } from "../auth/types.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { redactSecrets, redactSplitSecrets } from "../input-sanitization.js";
 import { createNoopLogger } from "../lib/console-logger.js";
+import { clampLimit, decodeCursor, encodeCursor, isBigintText, type InvalidCursor } from "../lib/cursor.js";
 import type { Connectable } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import type { ObserverModel } from "../loop/compaction.js";
@@ -25,7 +26,7 @@ import {
     appendAnalysisEntries,
     appendUserPreferences,
     loadAnalysisEntries,
-    loadUserPreferences,
+    loadNewestPreferences,
     readMemoryWriteReplay,
     scoreMemoryEmbeddings,
     upsertMemoryEmbeddings,
@@ -52,11 +53,13 @@ import type {
     MemoryWriteResult,
     UserPreference,
 } from "./port.js";
-import { MEMORY_TURN_RECALL_LIMIT, renderMemoryCard, renderMemoryDelta } from "./render.js";
+import { MAX_CARD_PREFERENCES, MEMORY_TURN_RECALL_LIMIT, renderMemoryCard, renderMemoryDelta } from "./render.js";
 
 const MAX_ENTRY_CHARS = 4_000;
 const DEFAULT_RECALL_LIMIT = 10;
 const MAX_RECALL_LIMIT = 50;
+const MAX_RANKED_PREFERENCES = 1_000;
+const MAX_PREFERENCE_PAGE = 200;
 const TURN_RECALL_VECTOR_THRESHOLD = 0.55;
 const TURN_RECALL_LEXICAL_THRESHOLD = 0.25;
 
@@ -425,9 +428,9 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
             let preferences: UserPreference[] = [];
             const orgId = input.orgId?.trim();
             if (orgId !== undefined && orgId.length > 0) {
-                const loadedPrefs = await loadUserPreferences(deps.pool, orgId, input.userId);
-                if (loadedPrefs.isErr()) return err(loadedPrefs.error);
-                preferences = loadedPrefs.value;
+                const newest = await loadNewestPreferences(deps.pool, { orgId, userId: input.userId }, { limit: MAX_CARD_PREFERENCES });
+                if (newest.isErr()) return err(newest.error);
+                preferences = [...newest.value].reverse();
             }
             const card = renderMemoryCard({ entries: derived, preferences, orgId });
             recordMemoryTurnInjectedChars("card", card.text.length);
@@ -462,16 +465,19 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                 recordMemoryRecall("user", 0);
                 return ok({ kind: "user", hits: [] });
             }
-            const loaded = await loadUserPreferences(deps.pool, orgId, input.scope.userId);
-            if (loaded.isErr()) return err(loaded.error);
-            const filtered = includeInactive ? loaded.value : loaded.value.filter((pref) => pref.active);
             const trimmedQuery = input.query.trim();
+            const loaded = await loadNewestPreferences(
+                deps.pool,
+                { orgId, userId: input.scope.userId },
+                { limit: trimmedQuery.length === 0 ? limit : MAX_RANKED_PREFERENCES, includeInactive },
+            );
+            if (loaded.isErr()) return err(loaded.error);
             if (trimmedQuery.length === 0) {
-                const hits = filtered.slice(-limit).map((preference) => ({ preference, score: 1 }));
+                const hits = [...loaded.value].reverse().map((preference) => ({ preference, score: 1 }));
                 recordMemoryRecall("user", hits.length);
                 return ok({ kind: "user", hits });
             }
-            const hits = filtered
+            const hits = loaded.value
                 .map((preference) => ({ preference, score: lexicalRelevanceScore(trimmedQuery, preference.text) }))
                 .filter((hit) => hit.score > 0)
                 .sort((a, b) => b.score - a.score || b.preference.seq - a.preference.seq)
@@ -498,9 +504,9 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
 
     function readViewImpl(input: Extract<MemoryReadViewInput, { readonly view: "evidence" }>): ResultAsync<EvidenceView, MemoryPortError>;
     function readViewImpl(input: Extract<MemoryReadViewInput, { readonly view: "catching-up" }>): ResultAsync<CatchingUpView, MemoryPortError>;
-    function readViewImpl(input: Extract<MemoryReadViewInput, { readonly view: "about-me" }>): ResultAsync<AboutMeView, MemoryPortError>;
-    function readViewImpl(input: MemoryReadViewInput): ResultAsync<MemoryView, MemoryPortError>;
-    function readViewImpl(input: MemoryReadViewInput): ResultAsync<MemoryView, MemoryPortError> {
+    function readViewImpl(input: Extract<MemoryReadViewInput, { readonly view: "about-me" }>): ResultAsync<AboutMeView, MemoryPortError | InvalidCursor>;
+    function readViewImpl(input: MemoryReadViewInput): ResultAsync<MemoryView, MemoryPortError | InvalidCursor>;
+    function readViewImpl(input: MemoryReadViewInput): ResultAsync<MemoryView, MemoryPortError | InvalidCursor> {
         if (input.view === "about-me") {
             const orgId = input.scope.orgId.trim();
             if (orgId.length === 0 || input.viewer.orgId !== input.scope.orgId || input.viewer.userId !== input.scope.userId) {
@@ -509,12 +515,20 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                     reason: "about-me view requires viewer orgId and userId to match the requested user scope.",
                 });
             }
-            return loadUserPreferences(deps.pool, orgId, input.scope.userId).map((preferences): AboutMeView => ({
-                view: "about-me",
-                orgId,
-                userId: input.scope.userId,
-                preferences: preferences.filter((pref) => pref.active),
-            }));
+            const before = input.cursor === undefined ? undefined : decodeCursor(input.cursor);
+            if (before === null || (before !== undefined && !isBigintText(before))) return errAsync({ type: "invalid_cursor" });
+            const limit = clampLimit(input.limit, MAX_PREFERENCE_PAGE);
+            return loadNewestPreferences(deps.pool, { orgId, userId: input.scope.userId }, { limit: limit + 1, before }).map((newest): AboutMeView => {
+                const preferences = newest.slice(0, limit);
+                const last = preferences.at(-1);
+                return {
+                    view: "about-me",
+                    orgId,
+                    userId: input.scope.userId,
+                    preferences,
+                    nextCursor: newest.length > limit && last !== undefined ? encodeCursor(String(last.seq)) : null,
+                };
+            });
         }
 
         if (input.viewer.userId.trim().length === 0) {

@@ -420,17 +420,19 @@ export function scoreMemoryEmbeddings(
     });
 }
 
+/** `$1` is the organization and `$2` is the person. */
 const SCOPED_PREFERENCES = `WITH preferences AS NOT MATERIALIZED (
     SELECT * FROM cortex_user_memory WHERE org_id = $1 AND user_id = $2
-), latest_changes AS (
-    SELECT target.id, max(p.seq) AS seq
+), replaced AS MATERIALIZED (
+    SELECT target.id
     FROM preferences p
     CROSS JOIN LATERAL (VALUES (p.supersedes_id), (p.drops_id)) AS target(id)
     WHERE target.id IS NOT NULL
-    GROUP BY target.id
 )`;
 
-const PREFERENCE_IS_ACTIVE = "COALESCE(latest_changes.seq <= p.seq, true)";
+// `NOT IN`, and not `NOT EXISTS`: it keeps one hash of the ids, where the planner can give an anti-join a nested loop.
+// `replaced` holds no NULL, thus the two forms give the same rows.
+const PREFERENCE_IS_ACTIVE = "p.id NOT IN (SELECT id FROM replaced)";
 
 type PreferenceItem = {
     readonly id: string;
@@ -490,7 +492,6 @@ function insertUserPreferences(client: TransactionQuerier, op: string, args: Pre
                  LEFT JOIN LATERAL (
                      SELECT p.id
                      FROM preferences p
-                     LEFT JOIN latest_changes ON latest_changes.id = p.id
                      LEFT JOIN first_changes f ON f.id = p.id
                      WHERE NOT i.changes_state AND lower(btrim(p.text)) = i.normalized_text AND ${PREFERENCE_IS_ACTIVE}
                        AND (f.position IS NULL OR f.position > i.position)
@@ -557,14 +558,28 @@ type PreferenceRow = AuthorRow & {
     readonly created_at: Date;
 };
 
-export function loadUserPreferences(pool: Querier, orgId: string, userId: string): ResultAsync<UserPreference[], DbError> {
-    return tryQuery("memory.loadUserPreferences", async () => {
+/**
+ * The newest `limit` preferences of a person, the newest first: the active ones only, unless `includeInactive`.
+ * `before` is the `seq` of the last preference of the page before.
+ */
+export function loadNewestPreferences(
+    pool: Querier,
+    { orgId, userId }: { readonly orgId: string; readonly userId: string },
+    opts: { readonly limit: number; readonly includeInactive?: boolean; readonly before?: string },
+): ResultAsync<UserPreference[], DbError> {
+    const includeInactive = opts.includeInactive ?? false;
+    const values: unknown[] = [orgId, userId, opts.limit];
+    const older = opts.before === undefined ? "" : `AND p.seq < $${values.push(opts.before)}::bigint`;
+    return tryQuery("memory.loadNewestPreferences", async () => {
         const { rows } = await pool.query<PreferenceRow>(
             `${SCOPED_PREFERENCES}
-             SELECT p.id, p.seq::text, p.text, p.source, p.author_kind, p.author_id, p.author_chat_id, p.created_at, ${PREFERENCE_IS_ACTIVE} AS active
-             FROM preferences p LEFT JOIN latest_changes ON latest_changes.id = p.id
-             ORDER BY p.seq`,
-            [orgId, userId],
+             SELECT p.id, p.seq::text, p.text, p.source, p.author_kind, p.author_id, p.author_chat_id, p.created_at,
+                    ${includeInactive ? PREFERENCE_IS_ACTIVE : "true"} AS active
+             FROM preferences p
+             WHERE ${includeInactive ? "true" : PREFERENCE_IS_ACTIVE} ${older}
+             ORDER BY p.seq DESC
+             LIMIT $3`,
+            values,
         );
         return rows.map((row) => ({
             id: row.id,

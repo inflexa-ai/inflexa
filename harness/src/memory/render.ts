@@ -22,7 +22,7 @@ export const MEMORY_DELTA_MAX_ENTRIES = 20;
 export const MEMORY_TURN_RECALL_LIMIT = 3;
 
 const MAX_LINE_TEXT_CHARS = 240;
-const MAX_CARD_PREFERENCES = 20;
+export const MAX_CARD_PREFERENCES = 20;
 const MAX_CARD_CONSTRAINTS_DECISIONS = 30;
 
 function collapseWhitespace(text: string): string {

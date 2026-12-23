@@ -9,6 +9,7 @@
 import type { ResultAsync } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
+import type { InvalidCursor } from "../lib/cursor.js";
 import type { DbError } from "../lib/db-result.js";
 import type { RunSynthesis } from "../schemas/run-synthesis.js";
 
@@ -275,7 +276,10 @@ export type AboutMeView = {
     readonly view: "about-me";
     readonly orgId: string;
     readonly userId: string;
+    /** The active preferences, the newest first. */
     readonly preferences: readonly UserPreference[];
+    /** The `cursor` of the next page, or `null` on the last page. */
+    readonly nextCursor: string | null;
 };
 
 export type MemoryView = EvidenceView | CatchingUpView | AboutMeView;
@@ -302,7 +306,9 @@ export type MemoryReadViewInput =
           readonly view: "about-me";
           readonly scope: UserMemoryScope;
           readonly viewer: { readonly userId: string; readonly orgId: string };
-          readonly since?: string;
+          /** The most preferences of the page, clamped to 1 to 200. */
+          readonly limit: number;
+          readonly cursor?: string;
       };
 
 export type MemoryPortError =
@@ -321,8 +327,8 @@ export type MemoryPort = {
     recall(input: MemoryRecallInput): ResultAsync<MemoryRecallResult, MemoryPortError>;
     readView(input: Extract<MemoryReadViewInput, { readonly view: "evidence" }>): ResultAsync<EvidenceView, MemoryPortError>;
     readView(input: Extract<MemoryReadViewInput, { readonly view: "catching-up" }>): ResultAsync<CatchingUpView, MemoryPortError>;
-    readView(input: Extract<MemoryReadViewInput, { readonly view: "about-me" }>): ResultAsync<AboutMeView, MemoryPortError>;
-    readView(input: MemoryReadViewInput): ResultAsync<MemoryView, MemoryPortError>;
+    readView(input: Extract<MemoryReadViewInput, { readonly view: "about-me" }>): ResultAsync<AboutMeView, MemoryPortError | InvalidCursor>;
+    readView(input: MemoryReadViewInput): ResultAsync<MemoryView, MemoryPortError | InvalidCursor>;
     /** Optional analysis reclamation hook for non-Postgres adapters invoked by `createAnalysisPurge`. */
     purgeAnalysis?(analysisId: string): ResultAsync<void, MemoryPortError>;
 };
