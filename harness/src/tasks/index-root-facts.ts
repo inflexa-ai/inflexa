@@ -196,7 +196,7 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
         inputSignature: summary.signature,
         profiledAt: new Date().toISOString(),
     });
-    const written = await updateIndexRootFacts(deps.pool, indexRootId, row, facts);
+    const written = await updateIndexRootFacts(deps.pool, indexRootId, row, facts, !described.truncated);
     if (written.isErr()) return storeFailed(written.error);
     return ok(written.value ? { kind: "updated", undescribed: undescribedItems(facts) } : { kind: "running" });
 }

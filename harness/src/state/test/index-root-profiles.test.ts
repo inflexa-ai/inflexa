@@ -26,8 +26,10 @@ import {
     INDEX_ROOT_ID_PAGE_MAX,
     listIndexRootProfileIds,
     lockIndexRootProfiles,
+    queryUnreadIndexRoots,
     readBoundedIndexRootProfiles,
     readIndexRootProfiles,
+    recordIndexRootListing,
     updateIndexRootFacts,
     type IndexRootProfile,
     type IndexRootProfileClaim,
@@ -296,7 +298,7 @@ describe("the ledger of the index root profiles", () => {
             const before = await stored("s1");
             expect(before).toMatchObject({ status: "running", requested: true, started_at: null, completed_at: null });
 
-            expect((await updateIndexRootFacts(pool, "s1", await read("s1"), RESULT))._unsafeUnwrap()).toBe(true);
+            expect((await updateIndexRootFacts(pool, "s1", await read("s1"), RESULT, true))._unsafeUnwrap()).toBe(true);
 
             const after = await stored("s1");
             expect(after).toEqual({ ...before, result: RESULT, started_at: after?.["started_at"], completed_at: after?.["completed_at"] });
@@ -328,7 +330,7 @@ describe("the ledger of the index root profiles", () => {
 
             const written = await behind(
                 async (client) => (await claimIn(client, "s1", "wf-1"))._unsafeUnwrap(),
-                async () => (await updateIndexRootFacts(pool, "s1", seen, RESULT))._unsafeUnwrap(),
+                async () => (await updateIndexRootFacts(pool, "s1", seen, RESULT, true))._unsafeUnwrap(),
             );
 
             expect(written).toBe(false);
@@ -458,7 +460,7 @@ describe("the ledger of the index root profiles", () => {
 
         /** Write `FACTS` over the row that the caller saw, and give whether the write changed the row. */
         async function writeFacts(indexRootId: string, seen: IndexRootProfile | undefined, result: DataProfileResult = FACTS): Promise<boolean> {
-            return (await updateIndexRootFacts(pool, indexRootId, seen, result))._unsafeUnwrap();
+            return (await updateIndexRootFacts(pool, indexRootId, seen, result, true))._unsafeUnwrap();
         }
 
         /** A completed profile of `s1`, as a caller reads it before it reads the files. */
@@ -616,7 +618,7 @@ describe("the ledger of the index root profiles", () => {
         });
 
         it("is stored by the facts write without NUL and with no lone surrogate", async () => {
-            expect((await updateIndexRootFacts(pool, "s1", undefined, unstorable))._unsafeUnwrap()).toBe(true);
+            expect((await updateIndexRootFacts(pool, "s1", undefined, unstorable, true))._unsafeUnwrap()).toBe(true);
             expect((await read("s1"))?.result).toEqual(kept);
         });
     });
@@ -692,6 +694,147 @@ describe("the ledger of the index root profiles", () => {
             expect((await deleteIndexRootProfiles(pool, ["s1"]))._unsafeUnwrap()).toBe(0);
             expect((await deleteIndexRootProfiles(pool, []))._unsafeUnwrap()).toBe(0);
             expect((await readIndexRootProfiles(pool, ["s1", "s2", "s3"]))._unsafeUnwrap().map((row) => row.indexRootId)).toEqual(["s2"]);
+        });
+    });
+
+    describe("the index roots that a search did not read", () => {
+        async function unread(...indexRootIds: string[]): Promise<[string, string][]> {
+            return [...(await queryUnreadIndexRoots(pool, indexRootIds))._unsafeUnwrap()];
+        }
+
+        /** As text, because a JS `Date` drops the microseconds of the column. */
+        async function databaseTime(): Promise<string> {
+            const { rows } = await pool.query<{ now: string }>("SELECT clock_timestamp()::text AS now");
+            return rows[0]?.now ?? "";
+        }
+
+        /** Record a listing that began at `began`, or now. */
+        async function listed(indexRootId: string, began?: string): Promise<void> {
+            (await recordIndexRootListing(pool, indexRootId, began ?? (await databaseTime())))._unsafeUnwrap();
+        }
+
+        async function begin(indexRootId: string, workflowId: string): Promise<void> {
+            (await beginIndexRootProfile(pool, indexRootId, workflowId))._unsafeUnwrap();
+        }
+
+        async function item(indexRootId: string): Promise<void> {
+            await pool.query(
+                `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, version, modified_at)
+                 VALUES ('index_root', $1, 'a.csv', 'listed', 'file', 1, '1', now())`,
+                [indexRootId],
+            );
+        }
+
+        it("gives an index root with no row as not_indexed, and sends no statement for no id", async () => {
+            expect(await unread("s1")).toEqual([["s1", "not_indexed"]]);
+
+            const { querier, calls } = countingQuerier(pool);
+            expect((await queryUnreadIndexRoots(querier, []))._unsafeUnwrap().size).toBe(0);
+            expect(calls()).toBe(0);
+        });
+
+        it("never gives a completed index root, with or with no time of a listing", async () => {
+            (await completeEmpty(pool, "s1"))._unsafeUnwrap();
+            await claim("s2", "wf-2");
+            await complete("s2", "wf-2");
+            await listed("s2");
+
+            expect(await unread("s1", "s2")).toEqual([]);
+        });
+
+        it("gives a pending and a running index root only with no listing and no item", async () => {
+            for (const indexRootId of ["p-bare", "p-listed", "p-items"]) (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
+            for (const indexRootId of ["r-bare", "r-listed", "r-items"]) await claim(indexRootId, `wf-${indexRootId}`);
+            await listed("p-listed");
+            await listed("r-listed");
+            await item("p-items");
+            await item("r-items");
+
+            const found = await unread("p-bare", "p-listed", "p-items", "r-bare", "r-listed", "r-items");
+
+            expect(found.sort()).toEqual([
+                ["p-bare", "not_indexed"],
+                ["r-bare", "indexing"],
+            ]);
+        });
+
+        it("gives a failed index root with no listing since its start, also one with items", async () => {
+            for (const indexRootId of ["never", "before", "after", "no-start"]) await claim(indexRootId, `wf-${indexRootId}`);
+            await listed("before");
+            await listed("no-start");
+            await item("before");
+            for (const indexRootId of ["never", "before", "after"]) await begin(indexRootId, `wf-${indexRootId}`);
+            await listed("after");
+            for (const indexRootId of ["never", "before", "after"]) await fail(indexRootId, `wf-${indexRootId}`, "boom");
+            // An end always writes a start, thus only a write of the row gives a failed row with none.
+            await pool.query("UPDATE cortex_index_root_profiles SET status = 'failed' WHERE index_root_id = 'no-start'");
+
+            const found = await unread("never", "before", "after", "no-start");
+
+            expect(found.sort()).toEqual([
+                ["before", "failed"],
+                ["never", "failed"],
+                ["no-start", "failed"],
+            ]);
+        });
+
+        it("gives a failed index root whose listing began before its start and ended after it", async () => {
+            await claim("s1", "wf-1");
+            const began = await databaseTime();
+            await begin("s1", "wf-1");
+            await listed("s1", began);
+            await fail("s1", "wf-1", "boom");
+
+            expect(await unread("s1")).toEqual([["s1", "failed"]]);
+        });
+
+        it("keeps the later time of two listings that end in the other order", async () => {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+            const older = "2026-12-01T00:00:00.000Z";
+            const newer = "2026-12-02T00:00:00.000Z";
+
+            await listed("s1", newer);
+            await listed("s1", older);
+
+            const { rows } = await pool.query<{ kept: boolean }>(
+                "SELECT listed_at = $1::timestamptz AS kept FROM cortex_index_root_profiles WHERE index_root_id = 's1'",
+                [newer],
+            );
+            expect(rows).toEqual([{ kept: true }]);
+        });
+
+        it("changes nothing for a listing of an index root with no row", async () => {
+            await listed("s1");
+
+            expect(await stored("s1")).toBeUndefined();
+        });
+
+        it("reads a running index root with a dead workflow as failed", async () => {
+            for (const indexRootId of ["dead", "dead-listed"]) {
+                await claim(indexRootId, `wf-${indexRootId}`);
+                await begin(indexRootId, `wf-${indexRootId}`);
+            }
+            await listed("dead-listed");
+            await workflow(pool, "wf-dead", "ERROR");
+            await workflow(pool, "wf-dead-listed", "ERROR");
+
+            expect(await unread("dead", "dead-listed")).toEqual([["dead", "failed"]]);
+        });
+
+        it.each<[string, boolean, [string, string][]]>([
+            ["complete", true, []],
+            ["truncated", false, [["s1", "failed"]]],
+        ])("counts the last complete listing for a facts write after a %s one over a dead attempt that never started", async (_, completeListing, found) => {
+            await claim("s1", "wf-1");
+            await workflow(pool, "wf-1", "ERROR");
+            const seen = await read("s1");
+
+            // A truncated listing records no time, thus this one is then of an earlier listing.
+            await listed("s1");
+            expect((await updateIndexRootFacts(pool, "s1", seen, RESULT, completeListing))._unsafeUnwrap()).toBe(true);
+
+            expect((await read("s1"))?.status).toBe("failed");
+            expect(await unread("s1")).toEqual(found);
         });
     });
 

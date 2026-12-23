@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { fromSafePromise } from "neverthrow";
+import { fromSafePromise, okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
@@ -20,7 +20,14 @@ import { buildSetMenu } from "../../input-scan/menu.js";
 import type { HeaderReadout, ScannedFile } from "../../input-scan/types.js";
 import { presentFind } from "../../lib/present.js";
 import type { NotedTarget } from "../../notes/note-targets.js";
-import { readIndexRootProfiles, type IndexRootProfile } from "../../state/index-root-profiles.js";
+import {
+    ensureIndexRootRow,
+    queryUnreadIndexRoots,
+    readIndexRootProfiles,
+    recordIndexRootListing,
+    type IndexRootProfile,
+    type UnreadIndexRootReason,
+} from "../../state/index-root-profiles.js";
 import { completeProfileOfSource, startSourceProfile } from "../../app/__fixtures__/session-profiles.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createInspectDataProfileTool } from "../../tools/research/inspect-data-profile.js";
@@ -31,7 +38,7 @@ import { absorbProfile } from "../data-profile-absorb.js";
 import { resolveProfile } from "../data-profile-resolve.js";
 import { buildDataProfileResult } from "../data-profile.js";
 import { factsProfile, indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFacts } from "../index-root-facts.js";
-import type { HostFiles } from "../../workspace/host-files.js";
+import { MAX_LIST_PAGE, type HostFiles } from "../../workspace/host-files.js";
 import { diskReads, memoryHost } from "../../workspace/__fixtures__/read-access.js";
 
 const ROOT = "/project/src1";
@@ -301,6 +308,37 @@ describe("refreshIndexRootFacts over a staged folder", () => {
 
         expect(outcome).toEqual({ kind: "running" });
         expect(presentResult(await rowOf("src2"))).toEqual(newer);
+    });
+
+    it.each<[string, number, [string, UnreadIndexRootReason][]]>([
+        ["complete", 1, []],
+        ["truncated", MAX_LIST_PAGE + 1, [["dead-truncated", "failed"]]],
+    ])("after a %s listing over a dead attempt that never started, gives the index root to a search as it should", async (kind, files, found) => {
+        const indexRootId = `dead-${kind}`;
+        (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
+        (await recordIndexRootListing(pool, indexRootId, "2026-01-01T00:00:00.000Z"))._unsafeUnwrap();
+        await startSourceProfile(pool, indexRootId);
+        await pool.query("UPDATE dbos.workflow_status SET status = 'ERROR' WHERE workflow_uuid = $1", [`wf-${indexRootId}`]);
+        const { host } = memoryHost(Object.fromEntries(Array.from({ length: files }, (_, i) => [`f${i}.csv`, "x"])));
+        // The host refuses each page after the first one, thus a listing of more than one page is truncated.
+        const cut: HostFiles = { ...host, list: (session, query) => (query.cursor === null ? host.list(session, query) : okAsync({ kind: "refused" })) };
+        const view: ResolveProjectView = () =>
+            Promise.resolve({
+                project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: "/unused" } }] },
+                output: null,
+                siblings: [],
+            });
+        const deps = {
+            pool,
+            workspaceFs: createWorkspaceFilesystem({ files: cut, resolveProjectView: view }),
+            resolveProjectView: view,
+            runAuthorizer: createLocalRunAuthorizer(),
+        };
+
+        const params = { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId };
+        expect((await refreshIndexRootFacts(deps, params))._unsafeUnwrap().kind).toBe("updated");
+
+        expect([...(await queryUnreadIndexRoots(pool, [indexRootId]))._unsafeUnwrap()]).toEqual(found);
     });
 
     it("changes nothing of a profile that runs", async () => {
