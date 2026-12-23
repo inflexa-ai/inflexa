@@ -157,16 +157,6 @@ The validated shape SHALL serve two purposes, and the requirement SHALL state bo
 - **WHEN** `purgeAnalysis` is called for it
 - **THEN** it returns an error rather than dropping the table that the truncated name resolves to
 
-### Requirement: A purge is not serialized against work still starting on the analysis
-
-`purgeAnalysis` SHALL NOT be specified as serialized against concurrent work on the analysis, and its contract SHALL state the precondition that follows. The mapping from an analysis to its workflows is read once, before any deletion; a run inserted after that read is outside the captured set, and the same purge later deletes the `cortex_runs` row that is the only record naming it. That workflow and everything cascading off it are then attributable to no analysis, and no retry reaches them. A host SHALL therefore quiesce the analysis — no new runs, no new data-profile triggers — before purging it. The operation SHALL NOT claim that a re-run recovers such a workflow, and SHALL NOT enforce the precondition, since it cannot observe a host's in-flight work.
-
-#### Scenario: A run starting mid-purge is not recovered by a retry
-
-- **GIVEN** a run whose workflow starts after the purge has captured its workflow ids
-- **WHEN** the purge completes and is then re-run
-- **THEN** the re-run reports nothing further reclaimed, and the contract does not claim that workflow was recovered
-
 ### Requirement: Purge names what it does not reach
 
 `purgeAnalysis` MUST NOT remove state that it cannot attribute to an analysis.
@@ -309,3 +299,48 @@ Coverage of the workflow footprint is normative, and it is not optional. The DBO
 - **GIVEN** an analysis whose run step holds a lease
 - **WHEN** `purgeAnalysis` completes successfully
 - **THEN** the lease is `released`, and the sandbox reconciler deletes its row when the backend has no machine of the lease
+
+### Requirement: A run that starts during a purge stays reachable
+
+The transaction that deletes the `cortex_*` rows MUST be `READ COMMITTED`, and it MUST lock the row of the analysis before each other data access. That lock MUST exclude the transaction of a launch. Then it MUST read the runs of the analysis again. When it finds a run that the collection of the workflow ids did not find, it MUST fail before it deletes a row, and the purge MUST give an error. A second purge MUST find that run, and it MUST remove its workflow and its rows.
+
+#### Scenario: A launch commits after the purge collected the workflows
+
+- **GIVEN** a purge that collected the workflow ids of an analysis
+- **WHEN** a launch commits a run of that analysis before the purge deletes the rows
+- **THEN** the purge gives an error, and each `cortex_*` row of the analysis stays
+
+#### Scenario: A launch with a new plan
+
+- **GIVEN** a purge that collected the workflow ids of an analysis
+- **WHEN** an ad hoc launch inserts its plan and commits its run before the purge deletes the rows
+- **THEN** the purge gives an error, the same as for a plan that existed
+
+#### Scenario: The first launch of an analysis with no row
+
+- **GIVEN** an analysis with a chat, no plan, and no row in `cortex_analysis_state`
+- **WHEN** its first launch overlaps the deletes of a purge
+- **THEN** the launch waits for the purge, and no workflow of a run stays without the row of its run
+- **AND** the run has no subscription of the chat thread that the purge deleted
+
+#### Scenario: The second purge
+
+- **GIVEN** a purge that failed because of a run that started during it
+- **WHEN** the host purges the analysis again
+- **THEN** the workflow of that run, its row, the thread of its run agent, and its subscription are gone
+
+#### Scenario: A launch waits for the purge
+
+- **GIVEN** a purge that holds the lock of the analysis
+- **WHEN** a launch of a plan of the analysis starts
+- **THEN** the launch waits, finds no plan after the purge, and fails. It leaves no run, no thread, and no subscription, and it revokes its authorization
+
+### Requirement: A host stops the other work before a purge
+
+The purge finds a run that starts after the collection of the workflow ids, and no other workflow, for example a chat turn. Thus the contract of `purgeAnalysis` MUST tell the host to stop the work of the analysis first. The operation MUST NOT enforce it, because it cannot see the work of a host.
+
+#### Scenario: Other work that starts during a purge
+
+- **GIVEN** a workflow that is no run, and that starts after the purge collected the workflow ids
+- **WHEN** the purge ends
+- **THEN** the contract does not claim that the purge removed that workflow

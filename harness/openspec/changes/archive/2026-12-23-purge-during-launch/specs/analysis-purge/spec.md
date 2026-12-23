@@ -29,6 +29,7 @@ The transaction that deletes the `cortex_*` rows MUST be `READ COMMITTED`, and i
 - **GIVEN** an analysis with a chat, no plan, and no row in `cortex_analysis_state`
 - **WHEN** its first launch overlaps the deletes of a purge
 - **THEN** the launch waits for the purge, and no workflow of a run stays without the row of its run
+- **AND** the run has no subscription of the chat thread that the purge deleted
 
 #### Scenario: The second purge
 
@@ -44,7 +45,7 @@ The transaction that deletes the `cortex_*` rows MUST be `READ COMMITTED`, and i
 
 ### Requirement: A host stops the other work before a purge
 
-The purge finds a run that starts after the collection of the workflow ids, and no other workflow, for example a chat turn or a data profile. Thus the contract of `purgeAnalysis` MUST tell the host to stop the work of the analysis first. The operation MUST NOT enforce it, because it cannot see the work of a host.
+The purge finds a run that starts after the collection of the workflow ids, and no other workflow, for example a chat turn. Thus the contract of `purgeAnalysis` MUST tell the host to stop the work of the analysis first. The operation MUST NOT enforce it, because it cannot see the work of a host.
 
 #### Scenario: Other work that starts during a purge
 
