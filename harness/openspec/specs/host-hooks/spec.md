@@ -33,7 +33,7 @@ If `credential` is true and `suspend` is false, the host refuses the credential 
 
 If `transient` is true, the host reports a failure that time can repair. Examples are an outage of a service and a failed write of the host. The flags `suspend` and `credential` win over it. Thus, when `suspend` and `credential` are false, the gate helper MUST give a refusal of the kind `failed` with `transient: true`.
 
-Each refusal of the kind `failed` MUST carry `transient`. It is false when the host did not set the flag. The launch of a stored plan gives the flag to the host, as the `plan-approval` capability describes. Each other gate MUST treat a transient failure as a failure, with no other change.
+Each refusal of the kind `failed` MUST carry `transient`. It is false when the host did not set the flag. The launch of a stored plan gives the flag to the host, as the `plan-approval` capability describes. The request headers hook gives a retryable error, thus the work pauses with the cause `outage`. Each other gate MUST treat a transient failure as a failure, with no other change.
 
 If a notice gives an `err`, the harness MUST log the reason at the error level. The outcome of the operation MUST NOT change, because the work is complete.
 
@@ -138,12 +138,12 @@ The provider MUST call the hook before each attempt of a model request. The prov
 request as the hook gives them. If the hook is absent, the provider MUST add no headers. The harness MUST NOT make an
 attribution header itself.
 
-If the hook gives an `err`, the request MUST fail at once, with no retry, because the hook is not the model wire. The
-provider MUST NOT send the attempt that the hook refused. The provider MUST give a `ProviderError` with
-`retryable: false`. Its message MUST
-name the workload and carry the reason of the host. If `suspend` is true, the error MUST have the kind `suspend`, with
+If the hook gives an `err`, the request MUST fail at once, and the retry envelope of the provider MUST NOT retry it,
+because the hook is not the model wire. The provider MUST NOT send the attempt that the hook refused. The provider MUST
+give a `ProviderError`. Its message MUST name the workload and carry the reason of the host. If `suspend` is true, the error MUST have the kind `suspend`, with
 the reason and with no status. If `suspend` is false and `credential` is true, the error MUST have the kind `auth`.
-Each other refusal MUST give the kind `provider`.
+Each other refusal MUST give the kind `provider`, with
+`retryable: true` when `transient` is true, and `retryable: false` when it is not. Each other kind has `retryable: false`.
 
 #### Scenario: The headers reach the request as the hook gives them
 
@@ -188,6 +188,14 @@ Each other refusal MUST give the kind `provider`.
 - **GIVEN** a wire that fails with a `503`, and a hook that gives `ok` first and `err` second
 - **WHEN** the provider runs the model call
 - **THEN** the provider makes one wire call, and the call gives the `err` of the hook with no further retry
+
+#### Scenario: A hook err with transient gives a retryable error
+
+- **GIVEN** a hook that gives `errAsync({ reason: "r", suspend: false, transient: true })`
+- **WHEN** the provider runs a model call
+- **THEN** the provider sends no request, and the envelope does not retry
+- **AND** the call gives an `err` of the kind `provider` with `retryable: true`, and its message carries `r`
+- **AND** a loop in the body of a workflow that makes the call pauses with the cause `outage`
 
 ### Requirement: The harness carries hook values and host reasons unread
 
