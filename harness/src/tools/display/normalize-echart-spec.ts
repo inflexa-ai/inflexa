@@ -10,7 +10,7 @@
  *
  * 1. **Defaults, not overrides.** Every property is filled in only when the author left it unset —
  *    an explicit, sensible authored `grid`/`legend`/`rotate`/filename is respected. The two forced
- *    fields are `title` (deleted: the `show_user` `title` param is the card heading, so an in-spec
+ *    fields are `title` (deleted: the `draw_chart` `title` param is the card heading, so an in-spec
  *    title is a genuine duplicate render) and `axisLabel.interval` (pinned to `0`: ECharts' default
  *    `"auto"` SILENTLY DROPS labels, which is the exact bug this rule exists to prevent).
  * 2. **Never turn a valid chart invalid.** Nothing here is derived from data that may be absent: a
@@ -31,7 +31,7 @@ const DEFAULT_FILENAME = "chart";
 
 export type NormalizeEchartSpecOptions = {
     /**
-     * The `show_user` `title` param — the card heading rendered above the chart canvas. Seeds the
+     * The `draw_chart` `title` param — the card heading rendered above the chart canvas. Seeds the
      * `saveAsImage` download filename when the author supplied none.
      */
     title?: string;
@@ -101,7 +101,7 @@ export function headerRowCount(dataset: Record<string, unknown>, source: unknown
 /**
  * Category count on the x axis, or `null` when the spec cannot tell us.
  *
- * `null` is the honest answer for a CSV-backed chart (`show_user`'s `dataPath`): the rows are loaded
+ * `null` is the honest answer for a CSV-backed chart (`draw_chart`'s `dataPath`): the rows are loaded
  * by the host at render time and deliberately never pulled through the model's context window, so
  * they are NOT in the spec. Guessing a rotation for an axis of unknown length is worse than not
  * rotating — an unrotated axis is also exactly what the other `null` cases (a value axis: scatter,
@@ -145,7 +145,7 @@ function hasPlacement(option: Record<string, unknown>): boolean {
 /**
  * Apply the ECharts layout invariant to an author-composed spec.
  *
- * - `title` is deleted (always) — the `show_user` `title` param is the visible card heading, and
+ * - `title` is deleted (always) — the `draw_chart` `title` param is the visible card heading, and
  *   `title.subtext` is the documented misuse for stats that belong in the tooltip.
  * - `legend` defaults to `{ bottom: 0 }` for a multi-series chart and `{ show: false }` for a
  *   single-series one (nothing to disambiguate); an authored legend is left alone.
@@ -155,7 +155,7 @@ function hasPlacement(option: Record<string, unknown>): boolean {
  * - `axisLabel.interval` is pinned to `0` on every axis; the x axis is rotated 45° (11–20 categories)
  *   or 90° (>20) unless the author chose a rotation.
  * - `toolbox.feature.saveAsImage` is injected with `type: "png"` and a kebab-case filename derived
- *   from the `show_user` title (falling back to the stripped in-spec title, then `"chart"`).
+ *   from the `draw_chart` title (falling back to the stripped in-spec title, then `"chart"`).
  */
 export function normalizeEchartSpec(spec: Record<string, unknown>, opts: NormalizeEchartSpecOptions = {}): Record<string, unknown> {
     const { title: specTitle, ...out } = spec;
