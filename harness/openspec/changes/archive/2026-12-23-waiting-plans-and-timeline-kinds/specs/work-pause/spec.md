@@ -50,7 +50,7 @@ Workflows of one run that pause at the same time MUST leave one record. A step o
 
 ### Requirement: Only a wait for a person leaves a record
 
-A wait in `retrying`, a pause of a turn, a pause of a profile, and a pause with no run credential MUST leave no record. A hold of a wait in `retrying` MUST leave one, at the time of the hold.
+A wait in `retrying`, a pause of a turn, a pause of a profile, and a pause with no run credential MUST leave no record. A hold moves a wait of a run from `retrying` to `paused`, thus it MUST leave a record by the same rules, at the time of the hold.
 
 #### Scenario: The timer of an outage leaves no record
 
@@ -65,6 +65,6 @@ A wait in `retrying`, a pause of a turn, a pause of a profile, and a pause with 
 
 #### Scenario: A hold leaves a record
 
-- **GIVEN** a step of a run that waits in `retrying`
+- **GIVEN** a run with a run credential whose one step waits in `retrying`
 - **WHEN** a person holds the run
 - **THEN** the run has one record, with the time of the hold
