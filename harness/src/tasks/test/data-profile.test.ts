@@ -24,7 +24,7 @@ import type { LlmUsageRecord, UsageRecorder } from "../../billing/usage-recorder
 import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
 import type { DataProfileResult } from "../../contracts/data-profile.js";
 import { presentAt, presentFind } from "../../lib/present.js";
-import { refuseRunLauncher } from "../../runtime/__fixtures__/construction-core.js";
+import { createDbosRunLauncher } from "../../execution/dbos-run-launcher.js";
 import { fakeLeases, leaseOverClient, type FakeLease } from "../../sandbox/__fixtures__/leases.js";
 import type { ExecRequest, ExecResult, SandboxRef } from "../../sandbox/types.js";
 import { claimIndexRootProfile, readIndexRootProfiles, type IndexRootProfile } from "../../state/index-root-profiles.js";
@@ -33,7 +33,12 @@ import { callTools, reply, scriptedModel, text, toolCall, type ScriptedReply, ty
 import { diskReads } from "../../workspace/__fixtures__/read-access.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ResolveProjectView } from "../../workspace/project-view.js";
-import { runIndexRootProfileBody, type IndexRootProfileDeps, type IndexRootProfileWorkflowInput } from "../index-root-profile.js";
+import {
+    nextIndexRootProfileWorkflowId,
+    runIndexRootProfileBody,
+    type IndexRootProfileDeps,
+    type IndexRootProfileWorkflowInput,
+} from "../index-root-profile.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -162,10 +167,11 @@ async function start(script: (indexRootId: string) => readonly ScriptStep[], opt
         embedding: opts.embedding ?? { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) },
         usageRecorder: opts.usageRecorder,
         pauseRetryDelaysMs: [1_000],
-        runLauncher: refuseRunLauncher(),
+        runLauncher: createDbosRunLauncher({ pool: rig.pool }),
+        queue: { name: `${rig.schemaName}-profiles`, globalConcurrency: 4 },
     });
     cases.set(indexRootId, depsOf());
-    expect((await claimIndexRootProfile(rig.pool, indexRootId, workflowId))._unsafeUnwrap()).toBe(true);
+    expect((await claimIndexRootProfile(rig.pool, indexRootId, workflowId))._unsafeUnwrap()).toEqual({ kind: "claimed", deadWorkflowId: null });
     await DBOS.startWorkflow(profileWorkflow, { workflowID: workflowId })({
         indexRootId,
         runSession: {
@@ -208,7 +214,7 @@ async function profile(script: (indexRootId: string) => readonly ScriptStep[], o
 async function recoverBefore(started: Started, name: string): Promise<IndexRootProfile> {
     const steps = (await DBOS.listWorkflowSteps(started.workflowId)) ?? [];
     const { functionID } = presentFind(steps, (step) => step.name === name, `the step ${name}`);
-    expect((await claimIndexRootProfile(rig.pool, started.indexRootId, started.workflowId))._unsafeUnwrap()).toBe(true);
+    expect((await claimIndexRootProfile(rig.pool, started.indexRootId, started.workflowId))._unsafeUnwrap()).toEqual({ kind: "claimed", deadWorkflowId: null });
     await DBOS.rewindWorkflow(started.workflowId, { startStep: functionID });
     return started.ended();
 }
@@ -413,7 +419,7 @@ describe("the recovery of a profile", () => {
         const afterSubmit = steps.findIndex((step) => step.name === "submit_profile.s1") + 1;
         run.script([done]);
 
-        expect((await claimIndexRootProfile(rig.pool, run.indexRootId, run.workflowId))._unsafeUnwrap()).toBe(true);
+        expect((await claimIndexRootProfile(rig.pool, run.indexRootId, run.workflowId))._unsafeUnwrap()).toEqual({ kind: "claimed", deadWorkflowId: null });
         await DBOS.rewindWorkflow(run.workflowId, { startStep: presentAt(steps, afterSubmit).functionID });
         const recovered = await run.ended();
 
@@ -434,6 +440,36 @@ describe("the recovery of a profile", () => {
         expect(run.requests()).toEqual([]);
         expect(recovered).toEqual(run.end);
         expect(run.revoked).toEqual(["data-profile-completed", "data-profile-completed"]);
+    }, 30_000);
+
+    it("starts one next attempt, and keeps its session, after a stop between the commit of an end with a request and the record of its step", async () => {
+        const entered = Promise.withResolvers<null>();
+        const opened = Promise.withResolvers<null>();
+        const run = await start((id) => [
+            async () => {
+                entered.resolve(null);
+                await opened.promise;
+                return submit("s1", id, "the accepted profile");
+            },
+            done,
+        ]);
+        await entered.promise;
+        expect((await claimIndexRootProfile(rig.pool, run.indexRootId, "a-later-trigger"))._unsafeUnwrap()).toEqual({ kind: "requested" });
+        opened.resolve(null);
+        await run.ended();
+        const next = nextIndexRootProfileWorkflowId(run.indexRootId, run.workflowId);
+        await DBOS.retrieveWorkflow(next).getResult();
+        const end = await run.row();
+        expect(end).toMatchObject({ status: "completed", workflowId: next, requested: false });
+        expect(run.revoked).toEqual(["data-profile-completed"]);
+
+        const steps = (await DBOS.listWorkflowSteps(run.workflowId)) ?? [];
+        await DBOS.rewindWorkflow(run.workflowId, { startStep: presentFind(steps, (step) => step.name === "index-root-profile.settle", "the end").functionID });
+        expect(await run.ended()).toEqual(end);
+
+        expect(run.revoked).toEqual(["data-profile-completed"]);
+        const attempts = await DBOS.listWorkflows({ workflow_id_prefix: `indexrootprofile:${run.indexRootId}:` });
+        expect(attempts.map((attempt) => attempt.workflowID)).toEqual([next]);
     }, 30_000);
 });
 
@@ -474,7 +510,7 @@ describe("the pause and the cancel of a profile", () => {
         expect(run.revoked).toEqual(["data-profile-completed"]);
     }, 30_000);
 
-    it("A removal cancels a profile: the body revokes its session, and writes no end", async () => {
+    it("A cancel of the workflow: the body revokes its session and writes no end, thus the row reads as failed with no result", async () => {
         const entered = Promise.withResolvers<null>();
         const opened = Promise.withResolvers<null>();
         const run = await start((id) => [
@@ -493,6 +529,6 @@ describe("the pause and the cancel of a profile", () => {
         const deadline = Date.now() + 15_000;
         while (run.revoked.length === 0 && Date.now() < deadline) await sleep(25);
         expect(run.revoked).toEqual(["data-profile-stopped"]);
-        expect(await run.row()).toMatchObject({ status: "running", result: null, error: null });
+        expect(await run.row()).toMatchObject({ status: "failed", workflowId: run.workflowId, result: null, completedAt: null });
     }, 30_000);
 });

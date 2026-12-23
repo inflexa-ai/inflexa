@@ -14,16 +14,19 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
-import type { Pool } from "pg";
+import type { Pool, QueryConfig, QueryResultRow } from "pg";
 
-import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
+import { until } from "../../__tests__/setup/host-process.js";
+import { COMMIT_UNANSWERED } from "../../__tests__/setup/run-launcher.js";
 import { silentLogger } from "../../__tests__/setup/logger.js";
 import { makeFakeSandboxClient } from "../../agents/sandbox/__fixtures__/deps.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
-import type { AgentSession } from "../../auth/types.js";
+import type { AgentSession, RunSession } from "../../auth/types.js";
 import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
 import { createDbosRunLauncher } from "../../execution/dbos-run-launcher.js";
+import { dbosClientFor } from "../../execution/dbos-workflow-purger.js";
+import type { LaunchQueue, RunLauncher } from "../../execution/run-launcher.js";
 import type { RunAuthorizer } from "../../execution/run-authorizer.js";
 import { buildSetMenu } from "../../input-scan/menu.js";
 import { detectSets } from "../../input-scan/detect-sets.js";
@@ -31,22 +34,25 @@ import { scanInputTree } from "../../input-scan/scan.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 import type { ChatProvider, EmbeddingProvider } from "../../providers/types.js";
 import { fakeLeases, leaseOverClient, type FakeLeases } from "../../sandbox/__fixtures__/leases.js";
-import type { Querier } from "../../state/db.js";
+import type { Connectable } from "../../lib/db-result.js";
 import { replaceProfileNotes, upsertNotes, type NoteWrite } from "../../state/file-notes.js";
+import type { Querier } from "../../state/db.js";
 import { recordStoredFiles, upsertStepItems } from "../../state/items.js";
 import {
     claimIndexRootProfile,
-    completeIndexRootProfile,
     deleteIndexRootProfiles,
+    endIndexRootProfile,
     readIndexRootProfiles,
     type IndexRootProfile,
 } from "../../state/index-root-profiles.js";
+import { recordPause } from "../../state/paused-work.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../testing.js";
 import { diskVersionOf } from "../../workspace/confined-open.js";
 import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { HostFiles } from "../../workspace/host-files.js";
 import type { ProjectView, ResolveProjectView } from "../../workspace/project-view.js";
 import {
+    profileQueueOf,
     removeIndexRootProfiles,
     runIndexRootProfileBody,
     INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS,
@@ -55,6 +61,7 @@ import {
     type IndexRootProfileTriggerDeps,
     type IndexRootProfileWorkflowInput,
 } from "../index-root-profile.js";
+import { indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFactsDeps } from "../index-root-facts.js";
 import { diskReads, memoryHost } from "../../workspace/__fixtures__/read-access.js";
 
 if (DBOS.isInitialized()) {
@@ -62,7 +69,7 @@ if (DBOS.isInitialized()) {
 }
 
 /** The model and the sandbox module of one source: each test profiles its own source. */
-type Case = { readonly provider: ChatProvider; readonly leases: FakeLeases; readonly workspaceFs?: WorkspaceFilesystem };
+type Case = { readonly provider: ChatProvider; readonly leases: FakeLeases; readonly workspaceFs?: WorkspaceFilesystem; readonly runLauncher?: RunLauncher };
 const cases = new Map<string, Case>();
 let shared: Omit<IndexRootProfileDeps, "provider" | "leases"> | undefined;
 
@@ -119,17 +126,42 @@ function holdNextEmbedding(): { readonly entered: Promise<void>; readonly open: 
 async function indexedSource(indexRootId: string, entry = "group/earlier"): Promise<void> {
     (await claimIndexRootProfile(pool, indexRootId, `${indexRootId}-attempt`))._unsafeUnwrap();
     (await replaceProfileNotes(pool, { kind: "index_root", indexRootId }, [[groupNote(entry)]]))._unsafeUnwrap();
-    (await completeIndexRootProfile(pool, indexRootId, `${indexRootId}-attempt`, null))._unsafeUnwrap();
+    (await endIndexRootProfile(pool, indexRootId, `${indexRootId}-attempt`, { status: "completed", result: null }, "none"))._unsafeUnwrap();
 }
 
-/** A querier over the pool that fails each statement that starts with `start`. */
-function failingStatement(start: string): Querier {
+/** The pool, with a look at each statement of a transaction before it goes out. A throw of the look fails the statement. */
+function watchedPool(look: (statement: string) => void): Connectable {
     return {
-        query: (...args) => {
-            const [config] = args;
-            const text = typeof config === "string" ? config : config.text;
-            if (text.startsWith(start)) return Promise.reject(new Error(`the statement fails: ${start}`));
-            return pool.query(...args);
+        connect: async () => {
+            const client = await pool.connect();
+            return {
+                query: async <R extends QueryResultRow>(config: string | QueryConfig, values?: unknown[]) => {
+                    look(typeof config === "string" ? config : config.text);
+                    return client.query<R>(config, values);
+                },
+                release: () => client.release(),
+            };
+        },
+    };
+}
+
+/** The pool, whose server commits each transaction, and whose answer to the commit of one with a `marked` statement does not arrive. */
+function answerlessPool(marked: string): Querier & Connectable {
+    return {
+        query: pool.query.bind(pool),
+        connect: async () => {
+            const client = await pool.connect();
+            let found = false;
+            return {
+                query: async <R extends QueryResultRow>(config: string | QueryConfig, values?: unknown[]) => {
+                    const statement = typeof config === "string" ? config : config.text;
+                    const answer = await client.query<R>(config, values);
+                    found ||= statement.includes(marked);
+                    if (found && statement === "COMMIT") throw new Error("the connection is gone");
+                    return answer;
+                },
+                release: () => client.release(),
+            };
         },
     };
 }
@@ -162,11 +194,35 @@ const resolveProjectView: ResolveProjectView = (session) => {
     return Promise.resolve(view);
 };
 
+/** The last call-path entry of each run session that the authorizer gave and that a caller revoked, by index root. */
+const authorized = new Map<string, string[]>();
+const revoked = new Map<string, string[]>();
+
+function note(sessions: Map<string, string[]>, { scope, provenance }: Pick<RunSession, "scope" | "provenance">): void {
+    if (scope.kind !== "index_root") throw new Error("the session of a profile has the scope of an index root");
+    sessions.set(scope.indexRootId, [...(sessions.get(scope.indexRootId) ?? []), provenance.callPath.at(-1) ?? ""]);
+}
+
+/** The sessions of an index root that nobody revoked. */
+function openSessions(indexRootId: string): string[] {
+    const closed = new Set(revoked.get(indexRootId));
+    return (authorized.get(indexRootId) ?? []).filter((session) => !closed.has(session));
+}
+
+let sessionCount = 0;
+
 /** The run authorizer of the background work of the embedder: the run session names that work, not a person. */
 const runAuthorizer: RunAuthorizer = {
-    authorize: ({ auth, scope, provenance, frame }) =>
-        okAsync({ runSession: { identity: { user: BACKGROUND_USER, org: "org-1" }, scope, provenance, runFrame: frame, auth }, mandateId: null }),
-    revoke: () => okAsync(undefined),
+    authorize: ({ auth, scope, provenance, frame }) => {
+        const callPath = [...provenance.callPath, `session-${sessionCount++}`];
+        const runSession = { identity: { user: BACKGROUND_USER, org: "org-1" }, scope, provenance: { ...provenance, callPath }, runFrame: frame, auth };
+        note(authorized, runSession);
+        return okAsync({ runSession, mandateId: null });
+    },
+    revoke: (runSession) => {
+        note(revoked, runSession);
+        return okAsync(undefined);
+    },
     revokeByMandateId: () => okAsync(undefined),
     suspend: () => okAsync(undefined),
     renew: () => okAsync(undefined),
@@ -188,12 +244,14 @@ beforeAll(async () => {
         services: testCatalogServices(createInMemoryCatalog()),
         embedding,
         runLauncher: createDbosRunLauncher({ pool }),
+        queue: { name: `${rig.schemaName}-profiles`, globalConcurrency: 4 },
     };
     triggerDeps = {
         logger: silentLogger,
         pool,
         runAuthorizer,
-        runLauncher: createDbosRunLauncher({ pool }),
+        runLauncher: shared.runLauncher,
+        queue: shared.queue,
         resolveProjectView,
         workflow: sourceWorkflow,
     };
@@ -572,7 +630,7 @@ describe("the profile of a source", () => {
         await settled(indexRootId, await runningWorkflowOf(indexRootId));
         expect(await notesOf(indexRootId)).not.toEqual([]);
 
-        (await removeIndexRootProfiles({ pool, logger: silentLogger }, { indexRootIds: [indexRootId, removedId] }))._unsafeUnwrap();
+        (await removeIndexRootProfiles({ pool, logger: silentLogger, runAuthorizer }, { indexRootIds: [indexRootId, removedId] }))._unsafeUnwrap();
 
         expect(await notesOf(indexRootId)).toEqual([]);
         expect(await notesOf(removedId)).toEqual([]);
@@ -595,6 +653,8 @@ describe("the profile of a source", () => {
 
         expect(await rowOf(indexRootId)).toBeUndefined();
         expect(await notesOf(indexRootId)).toEqual([]);
+        expect(await attemptsOf(indexRootId)).toHaveLength(1);
+        expect(openSessions(indexRootId)).toEqual([]);
     }, 30_000);
 
     it("leaves no note of a source that a removal deletes while its profile writes the notes", async () => {
@@ -606,7 +666,7 @@ describe("the profile of a source", () => {
         const workflowId = await runningWorkflowOf(indexRootId);
         await replace.entered;
 
-        (await removeIndexRootProfiles({ pool, logger: silentLogger }, { indexRootIds: [indexRootId] }))._unsafeUnwrap();
+        (await removeIndexRootProfiles({ pool, logger: silentLogger, runAuthorizer }, { indexRootIds: [indexRootId] }))._unsafeUnwrap();
         replace.open();
         await ended;
 
@@ -621,7 +681,13 @@ describe("the profile of a source", () => {
 
         // A removal that sends a separate delete of the notes fails there, after it deleted the row of the profile.
         const removed = await removeIndexRootProfiles(
-            { pool: failingStatement("DELETE FROM cortex_file_notes "), logger: silentLogger },
+            {
+                pool: watchedPool((statement) => {
+                    if (statement.startsWith("DELETE FROM cortex_file_notes ")) throw new Error("the statement fails");
+                }),
+                logger: silentLogger,
+                runAuthorizer,
+            },
             { indexRootIds: [indexRootId] },
         );
         // Whether the removal fails or not, the notes must not outlive the profile row.
@@ -676,7 +742,7 @@ describe("the profile of a source", () => {
         const workflowId = await runningWorkflowOf(indexRootId);
         await held.entered;
 
-        (await removeIndexRootProfiles({ pool, logger: silentLogger }, { indexRootIds: [indexRootId] }))._unsafeUnwrap();
+        (await removeIndexRootProfiles({ pool, logger: silentLogger, runAuthorizer }, { indexRootIds: [indexRootId] }))._unsafeUnwrap();
         held.open();
 
         await expect(DBOS.retrieveWorkflow(workflowId).getResult()).rejects.toThrow("cancelled");
@@ -700,7 +766,9 @@ describe("the profile of a source", () => {
         const runningWorkflow = await runningWorkflowOf(runningId);
         await waiting.entered;
 
-        (await removeIndexRootProfiles({ pool, logger: silentLogger }, { indexRootIds: [runningId, completedId, emptyId, runningId] }))._unsafeUnwrap();
+        (
+            await removeIndexRootProfiles({ pool, logger: silentLogger, runAuthorizer }, { indexRootIds: [runningId, completedId, emptyId, runningId] })
+        )._unsafeUnwrap();
         waiting.open();
 
         await expect(DBOS.retrieveWorkflow(runningWorkflow).getResult()).rejects.toThrow("cancelled");
@@ -709,7 +777,7 @@ describe("the profile of a source", () => {
         expect([...(await notesOf(runningId)), ...(await notesOf(completedId))]).toEqual([]);
     }, 30_000);
 
-    it("removes the profiles of a set of sources with two statements when no profile runs, refuses more ids than the bound, and counts a repeated id once", async () => {
+    it("removes the profiles of a set of sources with one delete when no profile runs, refuses more ids than the bound, and counts a repeated id once", async () => {
         const indexRootIds = Array.from({ length: INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS }, () => rig.nextWorkflowId("src-many-"));
         await pool.query({
             text: "INSERT INTO cortex_index_root_profiles (index_root_id, status) SELECT unnest($1::text[]), 'pending'",
@@ -718,18 +786,17 @@ describe("the profile of a source", () => {
         for (const indexRootId of indexRootIds.slice(0, 3)) {
             (await upsertNotes(pool, { kind: "index_root", indexRootId }, [groupNote("group/g")]))._unsafeUnwrap();
         }
-        const counted = countingQuerier(pool);
+        const statements: string[] = [];
+        const deps = { pool: watchedPool((statement) => statements.push(statement.split(" ", 1)[0] ?? "")), logger: silentLogger, runAuthorizer };
 
-        const refused = await removeIndexRootProfiles({ pool: counted.querier, logger: silentLogger }, { indexRootIds: [...indexRootIds, "one-more"] });
+        const refused = await removeIndexRootProfiles(deps, { indexRootIds: [...indexRootIds, "one-more"] });
         expect(refused._unsafeUnwrapErr()).toEqual({ kind: "invalid", reason: `a removal names more than ${INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS} index roots` });
-        expect(counted.calls()).toBe(0);
+        expect(statements).toEqual([]);
         expect((await readIndexRootProfiles(pool, indexRootIds))._unsafeUnwrap()).toHaveLength(INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS);
 
-        (
-            await removeIndexRootProfiles({ pool: counted.querier, logger: silentLogger }, { indexRootIds: [...indexRootIds, ...indexRootIds.slice(0, 1)] })
-        )._unsafeUnwrap();
+        (await removeIndexRootProfiles(deps, { indexRootIds: [...indexRootIds, ...indexRootIds.slice(0, 1)] }))._unsafeUnwrap();
 
-        expect(counted.calls()).toBe(2);
+        expect(statements).toEqual(["BEGIN", "SELECT", "DELETE", "COMMIT"]);
         expect((await readIndexRootProfiles(pool, indexRootIds))._unsafeUnwrap()).toEqual([]);
         expect(await notesOf(presentAt(indexRootIds, 0, "the first source"))).toEqual([]);
     });
@@ -778,7 +845,422 @@ describe("the profile of a source", () => {
     }, 30_000);
 });
 
+/** The trigger of one test, with parts of its own. */
+function triggerWith(over: Partial<IndexRootProfileTriggerDeps>, indexRootId: string, priority?: number): ReturnType<typeof triggerIndexRootProfile> {
+    return triggerIndexRootProfile({ ...triggerDeps, ...over }, { auth: makeLocalAuth(), indexRootId, priority });
+}
+
+type Attempt = { readonly id: string; readonly status: string; readonly priority: number; readonly startedAt: number | null };
+
+async function attemptsOf(indexRootId: string): Promise<Attempt[]> {
+    const { rows } = await pool.query<Attempt>(
+        'SELECT workflow_uuid AS id, status, priority, started_at_epoch_ms::float8 AS "startedAt" FROM dbos.workflow_status WHERE starts_with(workflow_uuid, $1) ORDER BY created_at',
+        [`indexrootprofile:${indexRootId}:`],
+    );
+    return rows;
+}
+
+/** A profile that waits in its first model call, and the end of that wait. */
+async function heldProfile(
+    over: Partial<IndexRootProfileTriggerDeps> = {},
+    priority?: number,
+): Promise<{ indexRootId: string; workflowId: string; open: () => void }> {
+    const indexRootId = await newSource(READS);
+    const held = gate();
+    caseOf(indexRootId, [held.step(submission(indexRootId, await setIdOf(indexRootId, "raw/"))), reply([text("done")])]);
+    expect((await triggerWith(over, indexRootId, priority))._unsafeUnwrap()).toBe("started");
+    await held.entered;
+    return { indexRootId, workflowId: await runningWorkflowOf(indexRootId), open: held.open };
+}
+
+/** A queue of one test. */
+function queueOf(globalConcurrency: number): LaunchQueue {
+    return { name: rig.nextWorkflowId("queue-"), globalConcurrency };
+}
+
+describe("the start of a profile", () => {
+    it("Eight triggers at one time: one starts, the others request, and one more attempt runs", async () => {
+        const indexRootId = await newSource({});
+        caseOf(indexRootId, []);
+
+        const outcomes = await Promise.all(Array.from({ length: 8 }, () => trigger(indexRootId)));
+
+        expect(outcomes.filter((outcome) => outcome === "started")).toHaveLength(1);
+        expect(outcomes.filter((outcome) => outcome === "requested")).toHaveLength(7);
+        const [first] = await attemptsOf(indexRootId);
+        await nextSettled(indexRootId, first?.id ?? "");
+        expect((await attemptsOf(indexRootId)).map((attempt) => attempt.status)).toEqual(["SUCCESS", "SUCCESS"]);
+        await until("the revoke of each session", () => openSessions(indexRootId).length === 0);
+    }, 30_000);
+
+    it("A lower number goes first: a profile waits in the queue as running with no start time, and a next attempt keeps its priority", async () => {
+        const queue = queueOf(1);
+        const first = await heldProfile({ queue });
+        const [late, soon] = [await newSource({}), await newSource({})];
+        caseOf(late, []);
+        caseOf(soon, []);
+        expect((await triggerWith({ queue }, late, 5))._unsafeUnwrap()).toBe("started");
+        expect((await triggerWith({ queue }, soon, 1))._unsafeUnwrap()).toBe("started");
+        expect(await rowOf(soon)).toMatchObject({ status: "running", startedAt: null });
+        expect((await triggerWith({ queue }, soon, 1))._unsafeUnwrap()).toBe("requested");
+
+        first.open();
+        const [lateAttempt] = await attemptsOf(late);
+        const [soonAttempt] = await attemptsOf(soon);
+        await settled(late, lateAttempt?.id ?? "");
+        await nextSettled(soon, soonAttempt?.id ?? "");
+
+        const attempts = await attemptsOf(soon);
+        expect(attempts.map(({ priority }) => priority)).toEqual([1, 1]);
+        expect(attempts[0]?.startedAt).toBeLessThan((await attemptsOf(late))[0]?.startedAt ?? 0);
+    }, 40_000);
+
+    /** The launcher commits, and the answer of the commit does not arrive. */
+    const losesTheAnswer = (): RunLauncher => ({
+        launchWith: (workflow, opts, write) => triggerDeps.runLauncher.launchWith(workflow, opts, write).andThen(() => errAsync(COMMIT_UNANSWERED)),
+    });
+
+    it("The commit gives no answer: the trigger gives started and keeps the session", async () => {
+        const indexRootId = await newSource({});
+        caseOf(indexRootId, []);
+
+        expect((await triggerWith({ runLauncher: losesTheAnswer() }, indexRootId))._unsafeUnwrap()).toBe("started");
+
+        const [attempt] = await attemptsOf(indexRootId);
+        expect(await settled(indexRootId, attempt?.id ?? "")).toMatchObject({ status: "completed" });
+        expect(authorized.get(indexRootId)).toHaveLength(1);
+    }, 30_000);
+
+    it("waits for the transaction whose commit gave no answer, also when no row existed", async () => {
+        const indexRootId = await newSource({});
+        caseOf(indexRootId, []);
+        const client = await pool.connect();
+        const dbos = await dbosClientFor(pool, silentLogger);
+        let committed = false;
+        const slow: RunLauncher = {
+            launchWith: (workflow, opts, write) =>
+                ResultAsync.fromSafePromise(client.query("BEGIN"))
+                    .andThen(() => write(client))
+                    .andThen((input) => {
+                        void (async () => {
+                            await sleep(300);
+                            const target = { workflowName: workflow.name, queueName: triggerDeps.queue.name, workflowID: opts.workflowId };
+                            await dbos.enqueueInTransaction(client, target, input);
+                            committed = true;
+                            await client.query("COMMIT");
+                            client.release();
+                        })();
+                        return errAsync(COMMIT_UNANSWERED);
+                    }),
+        };
+
+        expect((await triggerWith({ runLauncher: slow }, indexRootId))._unsafeUnwrap()).toBe("started");
+        expect(committed).toBe(true);
+        expect(await attemptsOf(indexRootId)).toHaveLength(1);
+    }, 30_000);
+
+    it("revokes the session and gives store_failed when the start did not commit", async () => {
+        const indexRootId = await newSource({});
+        const never: RunLauncher = { launchWith: () => errAsync(COMMIT_UNANSWERED) };
+
+        expect((await triggerWith({ runLauncher: never }, indexRootId))._unsafeUnwrapErr()).toEqual({ kind: "store_failed", cause: COMMIT_UNANSWERED });
+
+        expect(await attemptsOf(indexRootId)).toEqual([]);
+        expect(openSessions(indexRootId)).toEqual([]);
+        expect(await rowOf(indexRootId)).toBeUndefined();
+    });
+});
+
+describe("a profile whose workflow DBOS gave up", () => {
+    it("reads as failed for a host and for an agent, and the next trigger runs a new profile and revokes the dead session", async () => {
+        const dead = await heldProfile();
+        const { indexRootId } = dead;
+        await pool.query("UPDATE dbos.workflow_status SET status = 'MAX_RECOVERY_ATTEMPTS_EXCEEDED' WHERE workflow_uuid = $1", [dead.workflowId]);
+
+        const read = await rowOf(indexRootId);
+        expect(read?.status).toBe("failed");
+        expect(read?.error).not.toBeNull();
+        expect(indexRootNeedsProfile(read)).toBe(true);
+
+        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
+        expect(await trigger(indexRootId)).toBe("started");
+        expect(revoked.get(indexRootId)).toEqual([presentAt(authorized.get(indexRootId) ?? [], 0)]);
+        const next = await nextSettled(indexRootId, dead.workflowId);
+        expect(next).toMatchObject({ status: "completed", result: null });
+
+        // The process of the test still runs the dead body. Its end finds the row of the new profile, and writes nothing.
+        dead.open();
+        await until("the end of the dead body", () => (revoked.get(indexRootId) ?? []).length === 3);
+        expect(await rowOf(indexRootId)).toEqual(next);
+    }, 40_000);
+});
+
+describe("the facts of an index root whose workflow is dead", () => {
+    const refresh = async (indexRootId: string, over: IndexRootFactsDeps["pool"] = pool): Promise<Awaited<ReturnType<typeof refreshIndexRootFacts>>> => {
+        if (shared === undefined) throw new Error("no shared deps");
+        const { workspaceFs } = shared;
+        const params = { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId };
+        return refreshIndexRootFacts({ pool: over, workspaceFs, resolveProjectView, runAuthorizer }, params);
+    };
+    const deadProfile = async (): Promise<Awaited<ReturnType<typeof heldProfile>>> => {
+        const dead = await heldProfile();
+        await pool.query("UPDATE dbos.workflow_status SET status = 'MAX_RECOVERY_ATTEMPTS_EXCEEDED' WHERE workflow_uuid = $1", [dead.workflowId]);
+        return dead;
+    };
+
+    it("A facts write before the next trigger: the trigger revokes the dead session", async () => {
+        const { indexRootId, workflowId, open } = await deadProfile();
+        expect((await refresh(indexRootId))._unsafeUnwrap()).toMatchObject({ kind: "updated" });
+        expect(await rowOf(indexRootId)).toMatchObject({ status: "failed", workflowId });
+        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
+
+        expect(await trigger(indexRootId)).toBe("started");
+
+        expect(revoked.get(indexRootId)).toEqual([presentAt(authorized.get(indexRootId) ?? [], 0)]);
+        await nextSettled(indexRootId, workflowId);
+        open();
+        await DBOS.retrieveWorkflow(workflowId)
+            .getResult()
+            .catch(() => undefined);
+    }, 40_000);
+
+    it("An index root with no file: the completion revokes the dead session, and keeps the row when the session does not read", async () => {
+        const { indexRootId, workflowId, open } = await deadProfile();
+        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
+
+        const unread = await withFailing("listWorkflows", () => refresh(indexRootId));
+        expect(unread._unsafeUnwrapErr()).toMatchObject({ kind: "store_failed", cause: { op: "indexRootProfiles.sessions" } });
+        expect(await rowOf(indexRootId)).toMatchObject({ status: "failed", workflowId });
+        expect(openSessions(indexRootId)).toHaveLength(1);
+
+        expect((await refresh(indexRootId))._unsafeUnwrap()).toEqual({ kind: "empty" });
+        expect(openSessions(indexRootId)).toEqual([]);
+        open();
+        await DBOS.retrieveWorkflow(workflowId)
+            .getResult()
+            .catch(() => undefined);
+    }, 40_000);
+
+    it("The commit of an empty completion gives no answer: revokes the dead session", async () => {
+        const { indexRootId, workflowId, open } = await deadProfile();
+        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
+
+        expect((await refresh(indexRootId, answerlessPool("DELETE FROM cortex_file_notes")))._unsafeUnwrapErr()).toMatchObject({ kind: "store_failed" });
+
+        expect(await rowOf(indexRootId)).toMatchObject({ status: "completed", workflowId: null });
+        expect(openSessions(indexRootId)).toEqual([]);
+        open();
+        await DBOS.retrieveWorkflow(workflowId)
+            .getResult()
+            .catch(() => undefined);
+    }, 40_000);
+
+    it("A start that takes a dead profile over deletes its pause", async () => {
+        const { indexRootId, workflowId, open } = await deadProfile();
+        const pause = { workflowId, workId: workflowId, indexRootId, userId: BACKGROUND_USER, attempt: 0, topic: "resume", pausedAt: new Date().toISOString() };
+        (await recordPause(pool, { ...pause, workKind: "profile", state: "paused", cause: { kind: "host", reason: "no_funds" } }))._unsafeUnwrap();
+        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
+
+        expect(await trigger(indexRootId)).toBe("started");
+
+        const { rows } = await pool.query("SELECT 1 FROM cortex_paused_work WHERE workflow_id = $1", [workflowId]);
+        expect(rows).toEqual([]);
+        await nextSettled(indexRootId, workflowId);
+        open();
+        await DBOS.retrieveWorkflow(workflowId)
+            .getResult()
+            .catch(() => undefined);
+    }, 40_000);
+
+    it("A trigger that does not read the dead session gives store_failed, and the next trigger revokes it", async () => {
+        const { indexRootId, workflowId, open } = await deadProfile();
+        const dead = presentAt(authorized.get(indexRootId) ?? [], 0);
+        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
+
+        const unread = await withFailing("listWorkflows", () => triggerWith({}, indexRootId));
+        expect(unread._unsafeUnwrapErr()).toMatchObject({ kind: "store_failed", cause: { op: "indexRootProfiles.sessions" } });
+        expect(await rowOf(indexRootId)).toMatchObject({ status: "failed", workflowId });
+        expect(openSessions(indexRootId)).toEqual([dead]);
+
+        expect(await trigger(indexRootId)).toBe("started");
+        expect(revoked.get(indexRootId)).toContain(dead);
+        await nextSettled(indexRootId, workflowId);
+        open();
+        await DBOS.retrieveWorkflow(workflowId)
+            .getResult()
+            .catch(() => undefined);
+    }, 40_000);
+});
+
+describe("a removal and the queue", () => {
+    it("A profile that waits in the queue: cancels it, revokes its session, and deletes its row", async () => {
+        const queue = queueOf(1);
+        const first = await heldProfile({ queue });
+        const waiting = await newSource({});
+        caseOf(waiting, []);
+        expect((await triggerWith({ queue }, waiting))._unsafeUnwrap()).toBe("started");
+
+        (await removeIndexRootProfiles({ pool, logger: silentLogger, runAuthorizer }, { indexRootIds: [waiting] }))._unsafeUnwrap();
+
+        expect((await attemptsOf(waiting)).map(({ status }) => status)).toEqual(["CANCELLED"]);
+        expect(openSessions(waiting)).toEqual([]);
+        expect(await rowOf(waiting)).toBeUndefined();
+        first.open();
+        await settled(first.indexRootId, first.workflowId);
+    }, 30_000);
+
+    /** Wait until `count` statements on the profiles wait for a lock on the server. */
+    const lockWaits = (count: number): Promise<void> =>
+        until(`${count} statements that wait for the row`, async () => {
+            const { rows } = await pool.query<{ n: number }>(
+                `SELECT count(*)::int AS n FROM pg_stat_activity
+                 WHERE wait_event_type = 'Lock' AND datname = current_database() AND query LIKE '%cortex_index_root_profiles%'`,
+            );
+            return rows[0]?.n === count;
+        });
+
+    it.each(["the end", "the removal"] as const)(
+        "A removal at the time of an end with a next attempt: %s takes the row first",
+        async (first) => {
+            const indexRootId = await newSource({});
+            const end = gate();
+            caseOf(indexRootId, []);
+            const launcher = triggerDeps.runLauncher;
+            const runLauncher: RunLauncher = {
+                launchWith: (workflow, opts, write) => ResultAsync.fromSafePromise(end.wait()).andThen(() => launcher.launchWith(workflow, opts, write)),
+            };
+            cases.set(indexRootId, { ...presentCase(indexRootId), runLauncher });
+            expect(await trigger(indexRootId)).toBe("started");
+            await end.entered;
+            const workflowId = await runningWorkflowOf(indexRootId);
+            expect(await trigger(indexRootId)).toBe("requested");
+
+            const holder = await pool.connect();
+            let removal: Promise<void> | undefined;
+            try {
+                await holder.query("BEGIN");
+                await holder.query("SELECT FROM cortex_index_root_profiles WHERE index_root_id = $1 FOR UPDATE", [indexRootId]);
+                const remove = async (): Promise<void> =>
+                    (await removeIndexRootProfiles({ pool, logger: silentLogger, runAuthorizer }, { indexRootIds: [indexRootId] }))._unsafeUnwrap();
+                if (first === "the removal") removal = remove();
+                else end.open();
+                await lockWaits(1);
+                if (removal === undefined) removal = remove();
+                else end.open();
+                await lockWaits(2);
+                await holder.query("COMMIT");
+            } finally {
+                holder.release(true);
+            }
+            await removal;
+            await DBOS.retrieveWorkflow(workflowId)
+                .getResult()
+                .catch(() => undefined);
+
+            await until("the revoke of each session", () => openSessions(indexRootId).length === 0);
+            expect(await rowOf(indexRootId)).toBeUndefined();
+            const attempts = await attemptsOf(indexRootId);
+            expect(attempts).toHaveLength(first === "the end" ? 2 : 1);
+            expect(attempts.at(-1)?.status).toBe("CANCELLED");
+        },
+        30_000,
+    );
+
+    it.each([
+        ["cancelWorkflows", "indexRootProfiles.cancel"],
+        ["listWorkflows", "indexRootProfiles.sessions"],
+    ] as const)(
+        "%s of DBOS fails: keeps the row, and a second removal cancels the profile, revokes its session, and deletes the row",
+        async (method, op) => {
+            const { indexRootId, workflowId, open } = await heldProfile();
+            const remove = (): ReturnType<typeof removeIndexRootProfiles> =>
+                removeIndexRootProfiles({ pool, logger: silentLogger, runAuthorizer }, { indexRootIds: [indexRootId] });
+            const refused = await withFailing(method, remove);
+
+            expect(refused._unsafeUnwrapErr()).toMatchObject({ kind: "store_failed", cause: { op } });
+            expect(await rowOf(indexRootId)).toMatchObject({ status: "running", workflowId });
+
+            (await remove())._unsafeUnwrap();
+            expect(openSessions(indexRootId)).toEqual([]);
+            open();
+            expect((await DBOS.getWorkflowStatus(workflowId))?.status).toBe("CANCELLED");
+            expect(await rowOf(indexRootId)).toBeUndefined();
+        },
+        30_000,
+    );
+
+    it("The commit of a removal gives no answer: revokes the session and ends the leases of the canceled profile", async () => {
+        const { indexRootId, workflowId, open } = await heldProfile();
+        const released: string[] = [];
+        const releaseLeasesOf = (ids: readonly string[]): Promise<void> => {
+            released.push(...ids);
+            return Promise.resolve();
+        };
+
+        const removed = await removeIndexRootProfiles(
+            { pool: answerlessPool("DELETE FROM cortex_index_root_profiles"), logger: silentLogger, runAuthorizer, releaseLeasesOf },
+            { indexRootIds: [indexRootId] },
+        );
+
+        expect(removed._unsafeUnwrapErr()).toMatchObject({ kind: "store_failed" });
+        expect(await rowOf(indexRootId)).toBeUndefined();
+        expect(openSessions(indexRootId)).toEqual([]);
+        expect(released).toEqual([workflowId]);
+        open();
+        await DBOS.retrieveWorkflow(workflowId)
+            .getResult()
+            .catch(() => undefined);
+    }, 30_000);
+
+    it("A delete that fails after the cancel: revokes the session, the row reads as failed, and a second removal deletes the row", async () => {
+        const { indexRootId, workflowId, open } = await heldProfile();
+        const failing = watchedPool((statement) => {
+            if (statement.startsWith("DELETE FROM cortex_index_root_profiles")) throw new Error("the delete fails");
+        });
+        const removeOver = (over: Connectable): ReturnType<typeof removeIndexRootProfiles> =>
+            removeIndexRootProfiles({ pool: over, logger: silentLogger, runAuthorizer }, { indexRootIds: [indexRootId] });
+
+        expect((await removeOver(failing))._unsafeUnwrapErr()).toMatchObject({ kind: "store_failed", cause: { op: "indexRootProfiles.delete" } });
+        expect(await rowOf(indexRootId)).toMatchObject({ status: "failed", workflowId });
+        expect(openSessions(indexRootId)).toEqual([]);
+
+        (await removeOver(pool))._unsafeUnwrap();
+        expect(await rowOf(indexRootId)).toBeUndefined();
+        open();
+        await DBOS.retrieveWorkflow(workflowId)
+            .getResult()
+            .catch(() => undefined);
+    }, 30_000);
+});
+
+/** Run `body` while one management call of DBOS fails. */
+async function withFailing<T>(method: "cancelWorkflows" | "listWorkflows", body: () => PromiseLike<T>): Promise<T> {
+    const real: unknown = Reflect.get(DBOS, method);
+    Reflect.set(DBOS, method, () => Promise.reject(new Error("the system database is down")));
+    try {
+        return await body();
+    } finally {
+        Reflect.set(DBOS, method, real);
+    }
+}
+
 describe("the refusals of the trigger", () => {
+    it("gives the refusal of the run authorizer, and changes no row and starts no workflow", async () => {
+        const indexRootId = await newSource({});
+        const refusing: RunAuthorizer = { ...runAuthorizer, authorize: () => errAsync({ reason: "no credit", suspend: false }) };
+
+        const outcome = await triggerWith({ runAuthorizer: refusing }, indexRootId);
+
+        expect(outcome._unsafeUnwrapErr()).toMatchObject({ gate: "RunAuthorizer.authorize", reason: "no credit" });
+        expect(await rowOf(indexRootId)).toBeUndefined();
+        expect(await attemptsOf(indexRootId)).toEqual([]);
+    });
+
+    it("refuses a limit of the queue that is no positive whole number", () => {
+        for (const concurrency of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) expect(() => profileQueueOf(concurrency)).toThrow("profileConcurrency");
+        expect(profileQueueOf(1).globalConcurrency).toBe(1);
+    });
+
     it("refuses a source that the view of the source scope does not hold, and makes no row and no tree", async () => {
         const indexRootId = rig.nextWorkflowId("src-unheld-");
 

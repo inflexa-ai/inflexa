@@ -711,10 +711,10 @@ export { createPool } from "./lib/storage.js";
 export type { PoolConfig } from "./lib/storage.js";
 export type { Pool } from "pg";
 
-// The profile of an index root (contract H2). An embedder reaches it through `CoreRuntime.triggerIndexRootProfile`,
-// `CoreRuntime.removeIndexRootProfiles`, and `CoreRuntime.reconcileIndexRootProfiles`. A removal takes at most
+// The profile of an index root (contract H2). An embedder reaches it through `CoreRuntime.triggerIndexRootProfile`
+// and `CoreRuntime.removeIndexRootProfiles`. A removal takes at most
 // `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids, thus an embedder with more index roots to remove sends them in chunks of that size.
-export { INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS } from "./tasks/index-root-profile.js";
+export { DEFAULT_PROFILE_CONCURRENCY, INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS } from "./tasks/index-root-profile.js";
 // The free facts of an index root: `CoreRuntime.refreshIndexRootFacts` after each stage, and the test for a trigger.
 export { indexRootNeedsProfile } from "./tasks/index-root-facts.js";
 export type { IndexRootFacts, IndexRootFactsParams, IndexRootFactsRefusal } from "./tasks/index-root-facts.js";

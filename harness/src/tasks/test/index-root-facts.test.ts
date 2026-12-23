@@ -11,15 +11,17 @@ import { dirname, join } from "node:path";
 import { fromSafePromise } from "neverthrow";
 import type { Pool } from "pg";
 
-import { withSchema } from "../../__tests__/setup/postgres.js";
+import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
+import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import type { DataProfileItem, DataProfileResult } from "../../contracts/data-profile.js";
 import { detectSets } from "../../input-scan/detect-sets.js";
 import { buildSetMenu } from "../../input-scan/menu.js";
 import type { HeaderReadout, ScannedFile } from "../../input-scan/types.js";
 import { presentFind } from "../../lib/present.js";
 import type { NotedTarget } from "../../notes/note-targets.js";
-import { claimIndexRootProfile, completeIndexRootProfile, readIndexRootProfiles, type IndexRootProfile } from "../../state/index-root-profiles.js";
+import { readIndexRootProfiles, type IndexRootProfile } from "../../state/index-root-profiles.js";
+import { completeProfileOfSource, startSourceProfile } from "../../app/__fixtures__/session-profiles.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createInspectDataProfileTool } from "../../tools/research/inspect-data-profile.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
@@ -183,7 +185,12 @@ describe("refreshIndexRootFacts over a staged folder", () => {
     }
 
     async function refresh(indexRootId: string): Promise<IndexRootFacts> {
-        const deps = { pool, workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView, resolveWorkspaceRoot: noAnalysis })), resolveProjectView };
+        const deps = {
+            pool,
+            workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView, resolveWorkspaceRoot: noAnalysis })),
+            resolveProjectView,
+            runAuthorizer: createLocalRunAuthorizer(),
+        };
         return (await refreshIndexRootFacts(deps, { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId }))._unsafeUnwrap();
     }
 
@@ -192,7 +199,9 @@ describe("refreshIndexRootFacts over a staged folder", () => {
     }
 
     beforeAll(async () => {
-        ({ pool, drop } = await withSchema("index-root-facts"));
+        const rig = await setupDbosForTests("index-root-facts");
+        pool = rig.pool;
+        drop = () => rig.drop();
         root = await mkdtemp(join(tmpdir(), "harness-index-root-facts-"));
     });
 
@@ -222,7 +231,12 @@ describe("refreshIndexRootFacts over a staged folder", () => {
                 output: null,
                 siblings: [],
             });
-        const deps = { pool, workspaceFs: createWorkspaceFilesystem({ files: host, resolveProjectView: managed }), resolveProjectView: managed };
+        const deps = {
+            pool,
+            workspaceFs: createWorkspaceFilesystem({ files: host, resolveProjectView: managed }),
+            resolveProjectView: managed,
+            runAuthorizer: createLocalRunAuthorizer(),
+        };
         const params = { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId: "managed" };
 
         expect((await refreshIndexRootFacts(deps, params))._unsafeUnwrap()).toEqual({ kind: "updated", undescribed: 1 });
@@ -232,8 +246,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
     it("keeps the note of an item and adds a new file with no note", async () => {
         const fastq = (n: number) => `@r${n}\nACGT\n+\nIIII\n`;
         await stage("src1", { ...Object.fromEntries([1, 2, 3, 4].map((n) => [`raw/S00${n}.fastq`, fastq(n)])), "notes.md": "# Notes\n" });
-        (await claimIndexRootProfile(pool, "src1", "wf-1"))._unsafeUnwrap();
-        (await completeIndexRootProfile(pool, "src1", "wf-1", describedProfile([...reads(4), NOTES])))._unsafeUnwrap();
+        await completeProfileOfSource(pool, "src1", describedProfile([...reads(4), NOTES]), "wf-1");
         await stage("src1", { "meta.csv": "sample,dose\n1,2\n" });
 
         expect(await refresh("src1")).toEqual({ kind: "updated", undescribed: 1 });
@@ -254,8 +267,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
         const stored = presentResult(await rowOf("src2"));
         const described = { ...stored, overview: { summary: "Counts.", organism: null, varies: [] } };
         const items = stored.items.map((item) => ({ ...item, note: { description: "The counts.", kind: "count-matrix" as const } }));
-        (await claimIndexRootProfile(pool, "src2", "wf-2"))._unsafeUnwrap();
-        (await completeIndexRootProfile(pool, "src2", "wf-2", { ...described, items }))._unsafeUnwrap();
+        await completeProfileOfSource(pool, "src2", { ...described, items }, "wf-2");
         await stage("src2", { "counts.csv": "gene,s1,s2,s3\nTP53,1,2,3\n" });
 
         expect(await refresh("src2")).toEqual({ kind: "updated", undescribed: 0 });
@@ -276,15 +288,16 @@ describe("refreshIndexRootFacts over a staged folder", () => {
             read: (...args) =>
                 fromSafePromise(
                     (async () => {
-                        (await claimIndexRootProfile(pool, "src2", "wf-3"))._unsafeUnwrap();
-                        (await completeIndexRootProfile(pool, "src2", "wf-3", newer))._unsafeUnwrap();
+                        await completeProfileOfSource(pool, "src2", newer, "wf-3");
                     })(),
                 ).andThen(() => deps.files.read(...args)),
         };
         const workspaceFs = createWorkspaceFilesystem({ ...deps, files });
 
         const params = { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId: "src2" };
-        const outcome = (await refreshIndexRootFacts({ pool, workspaceFs, resolveProjectView }, params))._unsafeUnwrap();
+        const outcome = (
+            await refreshIndexRootFacts({ pool, workspaceFs, resolveProjectView, runAuthorizer: createLocalRunAuthorizer() }, params)
+        )._unsafeUnwrap();
 
         expect(outcome).toEqual({ kind: "running" });
         expect(presentResult(await rowOf("src2"))).toEqual(newer);
@@ -292,7 +305,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
 
     it("changes nothing of a profile that runs", async () => {
         await stage("src3", { "counts.csv": "gene,s1\nTP53,1\n" });
-        (await claimIndexRootProfile(pool, "src3", "wf-1"))._unsafeUnwrap();
+        await startSourceProfile(pool, "src3");
         const before = await rowOf("src3");
 
         expect(await refresh("src3")).toEqual({ kind: "running" });

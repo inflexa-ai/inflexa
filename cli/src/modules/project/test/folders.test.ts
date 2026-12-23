@@ -79,7 +79,6 @@ async function startedWork(link: LinkCall = DEFAULT_LINK): Promise<SourceWork> {
             refreshIndexRootFacts: () => okAsync({ kind: "updated", undescribed: 0 }),
             triggerIndexRootProfile: () => okAsync("started"),
             removeIndexRootProfiles: () => okAsync(undefined),
-            reconcileIndexRootProfiles: () => okAsync([]),
         },
     });
     return work;

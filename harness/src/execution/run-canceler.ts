@@ -49,7 +49,7 @@ import type { Logger } from "../lib/logger.js";
 import { elapsedSinceIso, recordRunCompleted, recordStepCompleted } from "../lib/metrics.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { ProvenanceSeam, RunProvenanceEvent } from "../provenance/seam.js";
-import { ACTIVE_STATUSES } from "../runtime/mailbox.js";
+import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "../state/db.js";
 import { queryRun, updateRunStatus } from "../state/runs.js";
 import type { RunStatus, StepExecutionRow } from "../state/schema.js";

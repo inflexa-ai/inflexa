@@ -103,7 +103,7 @@ function refuse(): never {
 }
 
 const unusedEmbedding: EmbeddingProvider = { dimensions: 1536, embed: refuse };
-const unusedRunLauncher: RunLauncher = { launch: refuse, launchWith: refuse };
+const unusedRunLauncher: RunLauncher = { launchWith: refuse };
 const unusedWebSearch: WebSearchEngine = { search: refuse };
 const unusedToolOutputStore: ToolOutputStore = {
     put: () => okAsync(undefined),

@@ -46,9 +46,6 @@ const refuseAnchorReportSession: (threadId: string) => Promise<EnsureSessionStat
     throw new Error("not used at composition time");
 };
 const refuseRunLauncher: RunLauncher = {
-    launch() {
-        throw new Error("not used at composition time");
-    },
     launchWith() {
         throw new Error("not used at composition time");
     },

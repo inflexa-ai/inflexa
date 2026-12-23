@@ -98,7 +98,6 @@ const profiles: SourceProfilePorts = {
         }
         return okAsync(undefined);
     },
-    reconcileIndexRootProfiles: () => okAsync([]),
 };
 
 function optsWith(over: Partial<SourceWorkOpts> = {}): SourceWorkOpts {

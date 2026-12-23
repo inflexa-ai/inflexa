@@ -2,16 +2,13 @@
  * The data profile of each index root: the rows of `cortex_index_root_profiles`. A index root profile belongs to no analysis and
  * to no project, thus its row is keyed by the index root alone.
  *
- * A trigger repeats two writes until one of them changes the row: {@link requestIndexRootProfile} sets the request flag
- * of a `running` row, else {@link claimIndexRootProfile} claims the row and writes the id of the new workflow. The
- * terminal write changes the row only when the row names its own workflow, and it gives back the flag that it
- * cleared, thus a change during a profile starts one more attempt. Each write of a trigger and of an attempt is one
- * statement on one row.
+ * The start of an attempt ({@link claimIndexRootProfile}) and its end ({@link endIndexRootProfile}) each take the lock of
+ * the row first, thus they are serial for one index root. A row and its workflow commit together.
  *
- * The terminal write keeps on the row the attempt that ended it and the flag that it cleared (`ended_by`,
- * `end_requested`), and the same write of the same attempt gives that outcome again. A step of DBOS that crashes after
- * its write committed and before DBOS recorded it runs the write again, and the second run must not find a row that it
- * cannot tell from the row of another attempt. The claim of the next attempt reads the same record.
+ * A `running` row whose workflow ended or does not exist reads as `failed`. It keeps that workflow until a claim or an
+ * empty completion gives the id back, thus the caller can revoke its run session. A statement that
+ * waits for a row lock sees the new row beside its old snapshot of `dbos.workflow_status`, thus a writer locks the row in
+ * one statement and tests the workflow in the next one.
  *
  * The times are `TIMESTAMPTZ` from the database clock, and each accessor gives them as ISO 8601 text.
  */
@@ -19,8 +16,10 @@
 import { okAsync, type ResultAsync } from "neverthrow";
 
 import type { DataProfileResult } from "../contracts/data-profile.js";
-import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
+import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { presentFirst } from "../lib/present.js";
 import { storedJson } from "../lib/stored-json.js";
+import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
 
 export type IndexRootProfileLifecycleStatus = "pending" | "running" | "completed" | "failed";
@@ -40,28 +39,40 @@ export type IndexRootProfile = {
     readonly requested: boolean;
 };
 
-/**
- * Outcome of a terminal write. `stamped: false` when the row does not name the workflow, or is neither `running` nor
- * ended by this workflow with this status. `requested` is the flag that the write cleared: when it is set, the
- * workflow starts the next attempt. A second write of the same workflow and status gives the first outcome again.
- */
-export type IndexRootProfileTerminalWrite =
-    | { readonly stamped: false }
-    | { readonly stamped: true; readonly requested: boolean; readonly startedAt: string; readonly completedAt: string };
+/** What a claim did: a profile runs and now has the request flag, or the row is the claim of the caller. */
+export type IndexRootProfileClaim =
+    | { readonly kind: "requested" }
+    /** `deadWorkflowId`: the workflow of a `running` row that was dead, whose run session no code revoked. */
+    | { readonly kind: "claimed"; readonly deadWorkflowId: string | null };
 
-/**
- * A claim commits before its workflow starts. Thus the orphan reconcile fails a claim whose workflow does not exist
- * only past this age, and it never fails the claim of another trigger between its commit and its start.
- */
-export const INDEX_ROOT_PROFILE_CLAIM_GRACE_MS = 60_000;
+/** What an empty completion did: the attempt that runs keeps the row, or the row is completed. */
+export type IndexRootProfileEmptyCompletion =
+    | { readonly kind: "held" }
+    /** `deadWorkflowId`: as in {@link IndexRootProfileClaim}. */
+    | { readonly kind: "completed"; readonly deadWorkflowId: string | null };
 
-const ORPHAN_ERROR = "The workflow of the profile ended, or it never started; the next trigger profiles the index root again";
+/** How an attempt ends: completed with its result (none for an index root with no file to describe), or failed with its reason. */
+export type IndexRootProfileEnding =
+    | { readonly status: "completed"; readonly result: DataProfileResult | null }
+    | { readonly status: "failed"; readonly reason: string };
 
-/**
- * The statuses of a DBOS workflow that still runs. The reconcile reads the row of `dbos.workflow_status` by its key,
- * never by a pattern: a safe id can hold `_`, which `LIKE` reads as a wildcard.
- */
-const ACTIVE_WORKFLOW_STATUSES = ["PENDING", "ENQUEUED", "DELAYED"] as const;
+/** What an end did. `lost`: the row is not `running` under the workflow. `next`: the row is the claim of the next attempt. */
+export type IndexRootProfileEnd =
+    | { readonly kind: "lost" }
+    | { readonly kind: "ended"; readonly startedAt: string; readonly completedAt: string }
+    | { readonly kind: "next"; readonly startedAt: string; readonly completedAt: string };
+
+const DEAD_WORKFLOW_ERROR = "The workflow of the profile stopped before the profile ended; the next trigger profiles the index root again";
+
+// Both tests read the row of `dbos.workflow_status` by its key, never by a pattern: a safe id can hold `_`, which
+// `LIKE` reads as a wildcard.
+const LIVE_WORKFLOW = `w.status IN (${ACTIVE_STATUSES.map((status) => `'${status}'`).join(", ")})`;
+const JOIN_WORKFLOW = "LEFT JOIN dbos.workflow_status w ON w.workflow_uuid = p.workflow_id";
+// `IS NOT TRUE` also holds for a workflow that does not exist, whose status is `NULL`.
+const DEAD_IN_JOIN = `p.status = 'running' AND (${LIVE_WORKFLOW}) IS NOT TRUE`;
+const STATUS_READ = `CASE WHEN ${DEAD_IN_JOIN} THEN 'failed' ELSE p.status END AS status,
+                     CASE WHEN ${DEAD_IN_JOIN} THEN '${DEAD_WORKFLOW_ERROR}' ELSE p.error END AS error`;
+const NOT_HELD = `(p.status <> 'running' OR NOT EXISTS (SELECT FROM dbos.workflow_status w WHERE w.workflow_uuid = p.workflow_id AND ${LIVE_WORKFLOW}))`;
 
 /** The CHECKs of the table type the status, and only the harness writes the result, from a `DataProfileResult`. */
 type ProfileRow = {
@@ -75,7 +86,7 @@ type ProfileRow = {
     requested: boolean;
 };
 
-const COLUMNS = "index_root_id, status, error, started_at, completed_at, result, workflow_id, requested";
+const COLUMNS = `p.index_root_id, ${STATUS_READ}, p.started_at, p.completed_at, p.result, p.workflow_id, p.requested`;
 
 function profileOf(row: ProfileRow): IndexRootProfile {
     return {
@@ -91,217 +102,208 @@ function profileOf(row: ProfileRow): IndexRootProfile {
 }
 
 /** Make a `pending` row for an index root that has none. An item of an index root references its row. */
-export function ensureIndexRootRow(pool: Querier, indexRootId: string): ResultAsync<void, DbError> {
+export function ensureIndexRootRow(q: Querier | TransactionQuerier, indexRootId: string): ResultAsync<void, DbError> {
     return tryMutation("indexRootProfiles.ensure", async () => {
-        await pool.query({
-            text: "INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ($1, 'pending') ON CONFLICT (index_root_id) DO NOTHING",
-            values: [indexRootId],
-        });
+        await q.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ($1, 'pending') ON CONFLICT (index_root_id) DO NOTHING", [
+            indexRootId,
+        ]);
     });
 }
 
-/** Set the request flag of a `running` row. `ok(false)`: the index root has no `running` row, and the trigger claims it. */
-export function requestIndexRootProfile(pool: Querier, indexRootId: string): ResultAsync<boolean, DbError> {
-    return tryMutation("indexRootProfiles.request", async () => {
-        const { rowCount } = await pool.query({
-            text: "UPDATE cortex_index_root_profiles SET requested = true WHERE index_root_id = $1 AND status = 'running'",
-            values: [indexRootId],
-        });
-        return (rowCount ?? 0) > 0;
+type LockedRow = { status: IndexRootProfileLifecycleStatus; workflow_id: string | null };
+
+/**
+ * Make the row when it is absent, and lock it, in one statement. It waits for an open transaction that inserted the same
+ * key. An insert with `DO NOTHING` and a locking read after it find no row when a removal commits between them. The update
+ * sets no key column, thus the lock lets a write of an item take its key share.
+ */
+function lockOrInsertRow(client: TransactionQuerier, indexRootId: string): ResultAsync<LockedRow, DbError> {
+    return tryMutation("indexRootProfiles.lockOrInsert", async () => {
+        const { rows } = await client.query<LockedRow>(
+            `INSERT INTO cortex_index_root_profiles AS p (index_root_id, status) VALUES ($1, 'pending')
+             ON CONFLICT (index_root_id) DO UPDATE SET requested = p.requested
+             RETURNING p.status, p.workflow_id`,
+            [indexRootId],
+        );
+        return presentFirst(rows, "the row of an upsert with no WHERE");
     });
 }
 
 /**
- * Claim the row of an index root for a new attempt: insert it, or move it from each state but `running` to `running`, and
- * write the id of the workflow that the trigger starts next. The earlier result stays until the attempt replaces it.
- * `ok(false)`: a `running` row holds the index root, and the trigger sets its flag.
+ * Claim the row of an index root for the attempt `workflowId`, in the transaction that enqueues that workflow, or set
+ * the request flag of the profile that runs. The earlier result stays until the attempt replaces it.
  */
-export function claimIndexRootProfile(pool: Querier, indexRootId: string, workflowId: string): ResultAsync<boolean, DbError> {
-    return tryMutation("indexRootProfiles.claim", async () => {
-        const { rowCount } = await pool.query({
-            text: `INSERT INTO cortex_index_root_profiles AS p (index_root_id, status, started_at, workflow_id)
-                   VALUES ($1, 'running', clock_timestamp(), $2)
-                   ON CONFLICT (index_root_id) DO UPDATE SET
-                     status = 'running', error = NULL, started_at = EXCLUDED.started_at, completed_at = NULL,
-                     workflow_id = EXCLUDED.workflow_id, requested = false, ended_by = NULL, end_requested = NULL
-                   WHERE p.status <> 'running'`,
-            values: [indexRootId, workflowId],
-        });
-        return (rowCount ?? 0) > 0;
-    });
+export function claimIndexRootProfile(client: TransactionQuerier, indexRootId: string, workflowId: string): ResultAsync<IndexRootProfileClaim, DbError> {
+    return lockOrInsertRow(client, indexRootId).andThen((row) =>
+        tryMutation("indexRootProfiles.claim", async (): Promise<IndexRootProfileClaim> => {
+            const running = row.status === "running";
+            if (running) {
+                const { rows } = await client.query<{ live: boolean }>(
+                    `SELECT EXISTS (SELECT FROM dbos.workflow_status w WHERE w.workflow_uuid = $1 AND ${LIVE_WORKFLOW}) AS live`,
+                    [row.workflow_id],
+                );
+                if (rows[0]?.live === true) {
+                    await client.query("UPDATE cortex_index_root_profiles SET requested = true WHERE index_root_id = $1", [indexRootId]);
+                    return { kind: "requested" };
+                }
+            }
+            await client.query(
+                `UPDATE cortex_index_root_profiles
+                 SET status = 'running', workflow_id = $2, requested = false, error = NULL, started_at = NULL, completed_at = NULL
+                 WHERE index_root_id = $1`,
+                [indexRootId, workflowId],
+            );
+            return { kind: "claimed", deadWorkflowId: running ? row.workflow_id : null };
+        }),
+    );
 }
 
-type TerminalRow = { requested: boolean; started_at: Date; completed_at: Date };
-
-function terminalWriteOf(rows: readonly TerminalRow[]): IndexRootProfileTerminalWrite {
-    const row = rows[0];
-    return row === undefined
-        ? { stamped: false }
-        : { stamped: true, requested: row.requested, startedAt: row.started_at.toISOString(), completedAt: row.completed_at.toISOString() };
+/** Write the start time of the attempt `workflowId`, one time. A row that the attempt does not hold stays as it is. */
+export function beginIndexRootProfile(pool: Querier, indexRootId: string, workflowId: string): ResultAsync<void, DbError> {
+    return tryMutation("indexRootProfiles.begin", async () => {
+        await pool.query(
+            `UPDATE cortex_index_root_profiles SET started_at = clock_timestamp()
+             WHERE index_root_id = $1 AND workflow_id = $2 AND status = 'running' AND started_at IS NULL`,
+            [indexRootId, workflowId],
+        );
+    });
 }
 
 /**
- * The terminal write of the workflow `workflowId`: it changes a `running` row that names this workflow, clears the
- * request flag, gives back the flag that it cleared, and keeps the workflow and that flag on the row. The lock of the
- * read makes a trigger that sets the flag either come before the write, and the write gives the flag, or after it, and
- * the trigger finds no `running` row. The same write again, for a row that this workflow ended with this status, gives
- * the kept outcome and changes nothing.
+ * The end of the attempt `workflowId`, in one transaction. It writes the result or the failure, and a failure keeps the
+ * earlier result. When the request flag is set, the row becomes the claim of `nextWorkflowId`, which the caller enqueues
+ * in the same transaction.
  */
-function settle(
-    pool: Querier,
-    op: string,
+export function endIndexRootProfile(
+    client: TransactionQuerier,
     indexRootId: string,
     workflowId: string,
-    status: "completed" | "failed",
-    set: string,
-    values: readonly unknown[],
-): ResultAsync<IndexRootProfileTerminalWrite, DbError> {
-    return tryMutation(op, async () => {
-        const { rows } = await pool.query<TerminalRow>({
-            text: `WITH old AS (
-                       SELECT index_root_id, requested FROM cortex_index_root_profiles
-                       WHERE index_root_id = $1 AND workflow_id = $2 AND status = 'running'
-                       FOR UPDATE
-                   ), ended AS (
-                       UPDATE cortex_index_root_profiles AS p SET ${set}, completed_at = clock_timestamp(), requested = false,
-                              ended_by = $2, end_requested = old.requested
-                       FROM old WHERE p.index_root_id = old.index_root_id
-                       RETURNING old.requested, p.started_at, p.completed_at
-                   )
-                   SELECT requested, started_at, completed_at FROM ended
-                   UNION ALL
-                   SELECT end_requested, started_at, completed_at FROM cortex_index_root_profiles
-                   WHERE index_root_id = $1 AND ended_by = $2 AND status = '${status}'`,
-            values: [indexRootId, workflowId, ...values],
-        });
-        return terminalWriteOf(rows);
+    end: IndexRootProfileEnding,
+    nextWorkflowId: string,
+): ResultAsync<IndexRootProfileEnd, DbError> {
+    return tryMutation("indexRootProfiles.end", async (): Promise<IndexRootProfileEnd> => {
+        const locked = await client.query<{ requested: boolean; started_at: Date | null }>(
+            `SELECT requested, started_at FROM cortex_index_root_profiles
+             WHERE index_root_id = $1 AND workflow_id = $2 AND status = 'running' FOR UPDATE`,
+            [indexRootId, workflowId],
+        );
+        const row = locked.rows[0];
+        if (row === undefined) return { kind: "lost" };
+
+        const completed = end.status === "completed";
+        const next = row.requested;
+        const { rows } = await client.query<{ at: Date }>(
+            `UPDATE cortex_index_root_profiles AS p SET
+                 result = CASE WHEN $2 THEN $3::jsonb ELSE p.result END,
+                 status = CASE WHEN $5::text IS NOT NULL THEN 'running' WHEN $2 THEN 'completed' ELSE 'failed' END,
+                 error = CASE WHEN $5::text IS NULL THEN $4 END,
+                 workflow_id = COALESCE($5, p.workflow_id),
+                 requested = false,
+                 started_at = CASE WHEN $5::text IS NULL THEN COALESCE(p.started_at, t.at) END,
+                 completed_at = CASE WHEN $5::text IS NULL THEN t.at END
+             FROM (SELECT clock_timestamp() AS at) AS t
+             WHERE p.index_root_id = $1
+             RETURNING t.at`,
+            [
+                indexRootId,
+                completed,
+                completed && end.result !== null ? storedJson(end.result) : null,
+                completed ? null : end.reason,
+                next ? nextWorkflowId : null,
+            ],
+        );
+        const { at } = presentFirst(rows, "the row that the end holds locked");
+        return { kind: next ? "next" : "ended", startedAt: (row.started_at ?? at).toISOString(), completedAt: at.toISOString() };
     });
 }
 
-/** Complete the attempt of `workflowId` with its result, or with none for an index root with no file to describe. See {@link settle}. */
-export function completeIndexRootProfile(
-    pool: Querier,
-    indexRootId: string,
-    workflowId: string,
-    result: DataProfileResult | null,
-): ResultAsync<IndexRootProfileTerminalWrite, DbError> {
-    return settle(pool, "indexRootProfiles.complete", indexRootId, workflowId, "completed", "status = 'completed', error = NULL, result = $3::jsonb", [
-        result === null ? null : storedJson(result),
-    ]);
-}
+/** A row of {@link lockIndexRootProfiles}, with its stored status and not the status that a reader sees. */
+export type LockedIndexRootProfile = {
+    readonly indexRootId: string;
+    readonly status: IndexRootProfileLifecycleStatus;
+    readonly workflowId: string | null;
+};
 
-/**
- * Claim the row of an index root for the next attempt that a profile starts at its end: like {@link claimIndexRootProfile},
- * but only a row that the attempt `endedBy` ended. `workflowId` is the id of the next attempt, and it comes from
- * `endedBy` alone, thus the claim again of a step that DBOS runs again finds its own claim: a `running` row that names
- * `workflowId`. `ok(false)`: a trigger claimed the row, or a removal deleted it.
- */
-export function reclaimIndexRootProfile(pool: Querier, indexRootId: string, workflowId: string, endedBy: string): ResultAsync<boolean, DbError> {
-    return tryMutation("indexRootProfiles.reclaim", async () => {
-        const { rows } = await pool.query<{ claimed: boolean }>({
-            text: `WITH mine AS (
-                       SELECT FROM cortex_index_root_profiles WHERE index_root_id = $1 AND workflow_id = $2 AND status = 'running'
-                   ), claimed AS (
-                       UPDATE cortex_index_root_profiles SET
-                         status = 'running', error = NULL, started_at = clock_timestamp(), completed_at = NULL, workflow_id = $2, requested = false,
-                         ended_by = NULL, end_requested = NULL
-                       WHERE index_root_id = $1 AND status <> 'running' AND ended_by = $3
-                       RETURNING 1
-                   )
-                   SELECT (EXISTS (SELECT FROM mine) OR EXISTS (SELECT FROM claimed)) AS claimed`,
-            values: [indexRootId, workflowId, endedBy],
-        });
-        return rows[0]?.claimed ?? false;
+/** Lock the rows of the given index roots, in the order of the ids, thus two removals cannot deadlock. */
+export function lockIndexRootProfiles(client: TransactionQuerier, indexRootIds: readonly string[]): ResultAsync<LockedIndexRootProfile[], DbError> {
+    if (indexRootIds.length === 0) return okAsync([]);
+    return tryQuery("indexRootProfiles.lock", async () => {
+        const { rows } = await client.query<LockedRow & { index_root_id: string }>(
+            `SELECT index_root_id, status, workflow_id FROM cortex_index_root_profiles
+             WHERE index_root_id = ANY($1::text[]) ORDER BY index_root_id FOR UPDATE`,
+            [[...indexRootIds]],
+        );
+        return rows.map((row) => ({ indexRootId: row.index_root_id, status: row.status, workflowId: row.workflow_id }));
     });
-}
-
-/** Fail the attempt of `workflowId` with a reason. The earlier result stays. See {@link settle}. */
-export function failIndexRootProfile(
-    pool: Querier,
-    indexRootId: string,
-    workflowId: string,
-    error: string,
-): ResultAsync<IndexRootProfileTerminalWrite, DbError> {
-    return settle(pool, "indexRootProfiles.fail", indexRootId, workflowId, "failed", "status = 'failed', error = $3", [error]);
 }
 
 /**
  * Complete the profile of an index root with no file to describe, with no workflow and no result, and delete the notes
- * of the earlier profile, in one transaction. The items stay, because they follow the listing and not the profile. The
- * first statement takes a generation for the row and holds the lock of the row until the commit: it waits for a page of
- * a replace that holds the share lock of the row, and when that page commits, the second statement takes a new snapshot
- * and deletes the notes of that page. A replace of an earlier attempt that ends later writes nothing, and a replace
+ * of the earlier profile, in the transaction of the caller. The items stay, because they follow the listing and not the profile. The
+ * first statement holds the lock of the row until the commit: it waits for a page of a replace that holds the share lock
+ * of the row, and when that page commits, a later statement takes a new snapshot and deletes the notes of that page. The
+ * write takes a generation for the row, thus a replace of an earlier attempt that ends later writes nothing. A replace
  * that a later claim starts waits for the commit, then takes a newer generation and keeps its notes, because nothing
- * deletes after the completion. A `running` row keeps its attempt and its notes: `ok(false)`.
+ * deletes after the completion. A row whose workflow runs keeps its attempt and its notes: `held`. A row whose workflow
+ * is dead is completed too, because no trigger may follow to claim it.
  */
-export function completeEmptyIndexRootProfile(pool: Querier & Connectable, indexRootId: string): ResultAsync<boolean, DbError> {
-    return withTransaction(pool, "indexRootProfiles.completeEmpty", (client) =>
-        tryMutation("indexRootProfiles.completeEmpty.complete", async () => {
-            const { rows } = await client.query({
-                text: `INSERT INTO cortex_index_root_profiles AS p (index_root_id, status, started_at, completed_at, notes_generation)
-                       VALUES ($1, 'completed', clock_timestamp(), clock_timestamp(), nextval('cortex_notes_generation'))
-                       ON CONFLICT (index_root_id) DO UPDATE SET
-                         status = 'completed', error = NULL, started_at = EXCLUDED.started_at, completed_at = EXCLUDED.completed_at,
-                         result = NULL, workflow_id = NULL, requested = false, ended_by = NULL, end_requested = NULL,
-                         notes_generation = GREATEST(p.notes_generation, EXCLUDED.notes_generation)
-                       WHERE p.status <> 'running'
-                       RETURNING 1`,
-                values: [indexRootId],
-            });
-            return rows.length > 0;
-        }).andThen((completed) =>
-            completed
-                ? tryMutation("indexRootProfiles.completeEmpty.clear", async () => {
-                      await client.query({ text: "DELETE FROM cortex_file_notes WHERE owner_id = $1 AND owner_kind = 'index_root'", values: [indexRootId] });
-                      return true;
-                  })
-                : okAsync(false),
-        ),
+export function completeEmptyIndexRootProfile(client: TransactionQuerier, indexRootId: string): ResultAsync<IndexRootProfileEmptyCompletion, DbError> {
+    return lockOrInsertRow(client, indexRootId).andThen((row) =>
+        tryMutation("indexRootProfiles.completeEmpty", async () => {
+            const { rows } = await client.query(
+                `UPDATE cortex_index_root_profiles AS p SET
+                     status = 'completed', error = NULL, started_at = t.at, completed_at = t.at,
+                     result = NULL, workflow_id = NULL, requested = false,
+                     notes_generation = GREATEST(p.notes_generation, nextval('cortex_notes_generation'))
+                 FROM (SELECT clock_timestamp() AS at) AS t
+                 WHERE p.index_root_id = $1 AND ${NOT_HELD}
+                 RETURNING 1`,
+                [indexRootId],
+            );
+            if (rows.length === 0) return { kind: "held" } as const;
+            await client.query("DELETE FROM cortex_file_notes WHERE owner_id = $1 AND owner_kind = 'index_root'", [indexRootId]);
+            // A `running` row that the update takes is dead.
+            return { kind: "completed", deadWorkflowId: row.status === "running" ? row.workflow_id : null } as const;
+        }),
     );
 }
 
 /**
- * Write the facts of an index root as the result of its profile, in one statement, only when the row is still the one
- * that the caller saw. The caller reads the row, then reads the files for a long time with no lock, and `seen` is that
- * read, or `undefined` for no row. `completed_at` is the revision of the row: each terminal write and each write of
- * facts sets it. `ok(false)`: the statement wrote nothing, because the row is `running`, or a later write set another
- * revision, or a removal deleted the row. For `seen` `undefined`, the statement inserts the row, and it writes over a
- * row that appeared only when that row has no revision.
+ * Write the facts of an index root as the result of its profile, only when the row is still the one that the caller saw.
+ * The caller reads the row, then reads the files for a long time with no lock, and `seen` is that read, or `undefined`
+ * for no row. `completed_at` is the revision of the row: each end and each write of facts sets it. `ok(false)`: the
+ * write changed nothing, because a workflow holds the row, or a later write set another revision, or a removal deleted
+ * the row. For `seen` `undefined`, the write makes the row, and it writes over a row that appeared only when that row has
+ * no revision.
  *
- * A `failed` row keeps its status and its error, because the next profile starts from that status. Each other row
- * becomes `completed`. The write keeps the record of the attempt that ended the row, thus the replay of its terminal
- * write still gives the same flag and the same start. That replay gives the completion time of this write.
+ * A `failed` row keeps its status and its error, because the next profile starts from that status. A `running` row here
+ * is dead: it keeps its status and its workflow, thus it reads as `failed` and the next claim gets the id. Each other row
+ * becomes `completed`.
  */
 export function updateIndexRootFacts(
-    pool: Querier,
+    pool: Querier & Connectable,
     indexRootId: string,
     seen: IndexRootProfile | undefined,
     result: DataProfileResult,
 ): ResultAsync<boolean, DbError> {
-    const set = `result = $2::jsonb,
-                 status = CASE WHEN p.status = 'failed' THEN p.status ELSE 'completed' END,
-                 error = CASE WHEN p.status = 'failed' THEN p.error END,
-                 started_at = COALESCE(p.started_at, clock_timestamp()),
-                 completed_at = clock_timestamp()`;
-    // `seen` holds its revision with milliseconds, and the column holds microseconds.
-    const statement =
-        seen === undefined
-            ? {
-                  text: `INSERT INTO cortex_index_root_profiles AS p (index_root_id, status, started_at, completed_at, result)
-                         VALUES ($1, 'completed', clock_timestamp(), clock_timestamp(), $2::jsonb)
-                         ON CONFLICT (index_root_id) DO UPDATE SET ${set}
-                         WHERE p.status <> 'running' AND p.completed_at IS NULL`,
-                  values: [indexRootId, storedJson(result)],
-              }
-            : {
-                  text: `UPDATE cortex_index_root_profiles AS p SET ${set}
-                         WHERE p.index_root_id = $1 AND p.status <> 'running'
-                           AND date_trunc('milliseconds', p.completed_at) IS NOT DISTINCT FROM $3::timestamptz`,
-                  values: [indexRootId, storedJson(result), seen.completedAt],
-              };
-    return tryMutation("indexRootProfiles.updateFacts", async () => {
-        const { rowCount } = await pool.query(statement);
-        return (rowCount ?? 0) > 0;
+    // `seen` holds the revision of the row with milliseconds, and the column holds microseconds.
+    const text = `UPDATE cortex_index_root_profiles AS p SET
+                      result = $2::jsonb,
+                      status = CASE WHEN p.status IN ('failed', 'running') THEN p.status ELSE 'completed' END,
+                      started_at = COALESCE(p.started_at, clock_timestamp()),
+                      completed_at = clock_timestamp()
+                  WHERE p.index_root_id = $1 AND ${NOT_HELD}
+                    AND date_trunc('milliseconds', p.completed_at) IS NOT DISTINCT FROM $3::timestamptz`;
+    return withTransaction(pool, "indexRootProfiles.updateFacts", (client) => {
+        // A read that saw a row never makes one, because a removal can delete the row after the read.
+        const locked =
+            seen === undefined ? lockOrInsertRow(client, indexRootId).map(() => undefined) : lockIndexRootProfiles(client, [indexRootId]).map(() => undefined);
+        return locked.andThen(() =>
+            tryMutation("indexRootProfiles.updateFacts.write", async () => {
+                const { rowCount } = await client.query(text, [indexRootId, storedJson(result), seen?.completedAt ?? null]);
+                return (rowCount ?? 0) > 0;
+            }),
+        );
     });
 }
 
@@ -310,7 +312,8 @@ export function readIndexRootProfiles(pool: Querier, indexRootIds: readonly stri
     if (indexRootIds.length === 0) return okAsync([]);
     return tryQuery("indexRootProfiles.read", async () => {
         const { rows } = await pool.query<ProfileRow>({
-            text: `SELECT ${COLUMNS} FROM cortex_index_root_profiles WHERE index_root_id = ANY($1::text[]) ORDER BY index_root_id`,
+            text: `SELECT ${COLUMNS} FROM cortex_index_root_profiles p ${JOIN_WORKFLOW}
+                   WHERE p.index_root_id = ANY($1::text[]) ORDER BY p.index_root_id`,
             values: [[...indexRootIds]],
         });
         return rows.map(profileOf);
@@ -352,7 +355,7 @@ export function readBoundedIndexRootProfiles(
     if (indexRootIds.length === 0) return okAsync([]);
     return tryQuery("indexRootProfiles.readBounded", async () => {
         const { rows } = await pool.query<BoundedRow>({
-            text: `SELECT p.index_root_id, p.status, p.error, p.started_at, p.completed_at,
+            text: `SELECT p.index_root_id, ${STATUS_READ}, p.started_at, p.completed_at,
                           p.result IS NOT NULL AS has_result,
                           CASE WHEN count(*) FILTER (WHERE p.result IS NOT NULL) OVER (ORDER BY asked.ord) <= $2 THEN p.result END AS result,
                           p.result -> 'partition' -> 'keptFiles' AS kept_files
@@ -362,6 +365,7 @@ export function readBoundedIndexRootProfiles(
                        GROUP BY index_root_id
                    ) AS asked
                    JOIN cortex_index_root_profiles p ON p.index_root_id = asked.index_root_id
+                   ${JOIN_WORKFLOW}
                    ORDER BY asked.ord`,
             values: [[...indexRootIds], fullResults],
         });
@@ -399,39 +403,10 @@ export function listIndexRootProfileIds(q: Querier, after: string | null, limit:
 }
 
 /** Delete the rows of a set of index roots, in one statement, and give the count. An empty set sends no statement. */
-export function deleteIndexRootProfiles(pool: Querier, indexRootIds: readonly string[]): ResultAsync<number, DbError> {
+export function deleteIndexRootProfiles(q: Querier | TransactionQuerier, indexRootIds: readonly string[]): ResultAsync<number, DbError> {
     if (indexRootIds.length === 0) return okAsync(0);
     return tryMutation("indexRootProfiles.delete", async () => {
-        const { rowCount } = await pool.query({
-            text: "DELETE FROM cortex_index_root_profiles WHERE index_root_id = ANY($1::text[])",
-            values: [[...indexRootIds]],
-        });
+        const { rowCount } = await q.query("DELETE FROM cortex_index_root_profiles WHERE index_root_id = ANY($1::text[])", [[...indexRootIds]]);
         return rowCount ?? 0;
-    });
-}
-
-/**
- * Fail each `running` row whose workflow ended, or whose workflow does not exist and whose claim is older than the
- * grace, of one index root, or of each index root when `indexRootId` is absent. Gives the ids of the index roots that it failed.
- * An embedder runs it after the recovery of DBOS, and the trigger runs it for its index root before it sets the flag.
- * A late terminal write of the failed workflow then changes nothing, because the next claim names another workflow.
- */
-export function reconcileOrphanedIndexRootProfiles(
-    pool: Querier,
-    indexRootId?: string,
-    graceMs: number = INDEX_ROOT_PROFILE_CLAIM_GRACE_MS,
-): ResultAsync<string[], DbError> {
-    return tryMutation("indexRootProfiles.reconcileOrphaned", async () => {
-        const { rows } = await pool.query<{ index_root_id: string }>({
-            text: `UPDATE cortex_index_root_profiles AS p
-                   SET status = 'failed', error = $3, completed_at = clock_timestamp(), requested = false
-                   WHERE p.status = 'running' AND ($1::text IS NULL OR p.index_root_id = $1)
-                     AND COALESCE(
-                         (SELECT w.status <> ALL($4::text[]) FROM dbos.workflow_status w WHERE w.workflow_uuid = p.workflow_id),
-                         p.started_at < clock_timestamp() - make_interval(secs => $2::double precision / 1000))
-                   RETURNING p.index_root_id`,
-            values: [indexRootId ?? null, graceMs, ORPHAN_ERROR, [...ACTIVE_WORKFLOW_STATUSES]],
-        });
-        return rows.map((row) => row.index_root_id).sort();
     });
 }

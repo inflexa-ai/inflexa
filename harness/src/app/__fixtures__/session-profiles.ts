@@ -6,7 +6,7 @@
 import { fileItem, groupItem, overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
 import type { DataProfileResult } from "../../contracts/data-profile.js";
 import type { Querier } from "../../state/db.js";
-import { claimIndexRootProfile, completeIndexRootProfile } from "../../state/index-root-profiles.js";
+import { claimIndexRootProfile, endIndexRootProfile, type IndexRootProfileEnding } from "../../state/index-root-profiles.js";
 import type { ProjectView } from "../../workspace/project-view.js";
 
 /** The result of a source with `fileCount` files, whose words and paths name the source. */
@@ -29,9 +29,24 @@ export function sourceProfileResult(indexRootId: string, fileCount: number): Dat
     );
 }
 
-/** Start the profile of a source: its row is `running`, with the result of an earlier attempt when it has one. */
+/** Start the profile of a source: its row is `running` under a live workflow, with the result of an earlier attempt when it has one. */
 export async function startSourceProfile(pool: Querier, indexRootId: string, workflowId = `wf-${indexRootId}`): Promise<void> {
     (await claimIndexRootProfile(pool, indexRootId, workflowId))._unsafeUnwrap();
+    await pool.query({
+        text: `INSERT INTO dbos.workflow_status (workflow_uuid, status, name) VALUES ($1, 'PENDING', 'index-root-profile')
+               ON CONFLICT (workflow_uuid) DO UPDATE SET status = EXCLUDED.status`,
+        values: [workflowId],
+    });
+}
+
+/** End the profile that {@link startSourceProfile} started, the way its workflow does: the row, and then the workflow. */
+export async function endSourceProfile(pool: Querier, indexRootId: string, workflowId: string, end: IndexRootProfileEnding): Promise<void> {
+    expectEnded((await endIndexRootProfile(pool, indexRootId, workflowId, end, `${workflowId}-next`))._unsafeUnwrap().kind);
+    await pool.query({ text: "DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1", values: [workflowId] });
+}
+
+function expectEnded(kind: string): void {
+    if (kind !== "ended") throw new Error(`the end of the profile gave ${kind}`);
 }
 
 /** Profile a source to `completed` with `result`, the way the workflow does: claim the row, then settle it. */
@@ -42,7 +57,7 @@ export async function completeProfileOfSource(
     workflowId = `wf-${indexRootId}`,
 ): Promise<void> {
     await startSourceProfile(pool, indexRootId, workflowId);
-    (await completeIndexRootProfile(pool, indexRootId, workflowId, result))._unsafeUnwrap();
+    await endSourceProfile(pool, indexRootId, workflowId, { status: "completed", result });
 }
 
 /** A view whose project part holds the sources, in the order given, and no other analysis. */

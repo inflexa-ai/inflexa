@@ -23,8 +23,14 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
   profile, and each analysis whose view holds the index root reads it
   ([index-root-data-profile](openspec/specs/index-root-data-profile/spec.md)). The
   embedder starts it with `CoreRuntime.triggerIndexRootProfile`, and no read starts
-  it. The workflow `index-root-profile` lists the files, and it runs the profiler
-  agent in a sandbox. The work list of an analysis does not hold a profile.
+  it. One transaction claims the row of the index root and puts the workflow
+  `index-root-profile` into the queue `data-profile`. A trigger during a profile sets
+  a flag, and the end of that profile starts one more attempt in its transaction.
+  The host gives the count of profiles that run at one time (`profileConcurrency`)
+  and the priority of a trigger. The workflow lists the files, and it runs the
+  profiler agent in a sandbox. A profile whose workflow died reads as `failed`, and
+  the next trigger starts it again. The work list of an analysis does not hold a
+  profile.
 - **Run** — One execution of a workflow against an analysis. Its identifier is
   `runId`, a bare UUID that *is* the DBOS `workflowID`. There is no composite
   prefix and no separate `workflow_id` column. A run has a run directory at
@@ -339,9 +345,10 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   (`billing/noop-usage-recorder.ts`) drops each record.
 - **`RunLauncher`** (`execution/run-launcher.ts`) — it starts a registered
   workflow under an id that the caller chooses. `launchWith` commits the rows of
-  the caller and the start of the workflow in one transaction, thus a run and its
-  workflow exist together or not at all. `launch` starts a data profile, and it has
-  no rows. A tool uses this interface, and never the durability engine. One
+  the caller and the start of the workflow in one transaction, thus a run or a data
+  profile and its workflow exist together or not at all. The caller can give no input
+  for the workflow. The rows then commit, and nothing starts. A caller can also name a
+  queue with a limit. A tool uses this interface, and never the durability engine. One
   host-neutral realization, `createDbosRunLauncher`
   (`execution/dbos-run-launcher.ts`), is shared by each embedder.
 
@@ -501,8 +508,9 @@ An entity of the harness has one of three shapes
 
 Before you make an object, ask if one transaction can hold the change. DBOS can
 enqueue a workflow in a transaction of the caller, thus a row and the start of its
-work commit together, and a unique index refuses a second one. The launch of a run
-works this way (`RunLauncher.launchWith`). Make an object only for a change that one
+work commit together, and a unique index or the lock of the row refuses a second one.
+The launch of a run and the start of a data profile work this way
+(`RunLauncher.launchWith`). Make an object only for a change that one
 transaction cannot hold, for example the start of a machine.
 
 DBOS puts no lock on an object. Thus each call goes through the **mailbox** of the

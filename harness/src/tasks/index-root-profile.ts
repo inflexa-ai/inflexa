@@ -1,54 +1,45 @@
 /**
  * The data profile of an index root (index-root-data-profile spec): one profile for each index root, over the files that
- * the host lists for it, under an index root scope. This module holds the trigger, the end with the next attempt, and
+ * the host lists for it, under an index root scope. This module holds the start, the end with the next attempt, and
  * the removal, over the ledger `cortex_index_root_profiles`. The body is in `data-profile.ts`.
  *
+ * The start and the end each run in one transaction that locks the row of the index root first, thus they are serial for
+ * one index root. A start sets the request flag of a profile that runs, or it claims the row and enqueues a workflow. The
+ * end writes the row, and it enqueues the next attempt when the flag is set. Thus a change during a profile is not lost,
+ * and a claimed row always has its workflow.
+ *
  * A trigger lists no file, because an embedder can call it for many index roots in one request, and a listing can take
- * minutes. It repeats two writes until one of them changes the row: it sets the request flag of a running profile, or it
- * claims the row and starts a workflow. The body lists the files and makes their items the same as the listing. The
- * terminal write of a profile gives back the flag that it cleared, and a set flag starts the next attempt, which takes
- * over the run session. Thus a change during a profile is not lost.
+ * minutes. The body lists the files and makes their items the same as the listing.
  */
 
 import { createHash, randomUUID } from "node:crypto";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { err, errAsync, ok, okAsync, Result, ResultAsync } from "neverthrow";
+import { err, errAsync, ok, okAsync, type Result, ResultAsync } from "neverthrow";
 
 import { scopeRefusal } from "../auth/scope.js";
 import type { AuthContext, IndexRootScope, RunSession } from "../auth/types.js";
 import { DATA_PROFILE_RUN_LITERAL } from "../contracts/data-profile.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
-import type { RunLauncher } from "../execution/run-launcher.js";
+import type { LaunchOptions, LaunchQueue, RunLauncher } from "../execution/run-launcher.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { createNoopLogger } from "../lib/console-logger.js";
-import type { Connectable, DbError } from "../lib/db-result.js";
+import { isUncertainCommit, tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import { passGate, type GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { elapsedSinceIso, recordRunCompleted } from "../lib/metrics.js";
 import { unwrapOrThrow } from "../lib/result.js";
-import type { Querier } from "../state/db.js";
 import { clearPausesOfWorks } from "../state/paused-work.js";
 import {
     claimIndexRootProfile,
-    completeIndexRootProfile,
     deleteIndexRootProfiles,
-    failIndexRootProfile,
-    readIndexRootProfiles,
-    reclaimIndexRootProfile,
-    reconcileOrphanedIndexRootProfiles,
-    requestIndexRootProfile,
+    endIndexRootProfile,
+    ensureIndexRootRow,
+    lockIndexRootProfiles,
+    type IndexRootProfileEnd,
 } from "../state/index-root-profiles.js";
 import { resolveProjectViewOf, type ResolveProjectView, type ViewSession } from "../workspace/project-view.js";
-import {
-    DATA_PROFILE_AGENT_ID,
-    DATA_PROFILE_STEP_LITERAL,
-    profileFailureReason,
-    profileRevoke,
-    runProfileBody,
-    type DataProfileDeps,
-    type ProfileEnd,
-} from "./data-profile.js";
+import { DATA_PROFILE_AGENT_ID, DATA_PROFILE_STEP_LITERAL, profileRevoke, runProfileBody, type DataProfileDeps, type ProfileEnd } from "./data-profile.js";
 
 /** The name of the workflow of an index root profile. */
 export const INDEX_ROOT_PROFILE_WORKFLOW = "index-root-profile";
@@ -58,9 +49,22 @@ export function indexRootProfileWorkflowId(indexRootId: string, nonce: string): 
     return `indexrootprofile:${indexRootId}:${nonce}`;
 }
 
+/** The queue of the profiles, apart from the runs, because the profiles load the model and the machines of all replicas. */
+const PROFILE_QUEUE = "data-profile";
+
+/** How many profiles run at one time in all replicas, when the host gives no limit. */
+export const DEFAULT_PROFILE_CONCURRENCY = 4;
+
+/** The queue of the profiles with the limit of the host. */
+export function profileQueueOf(concurrency: number = DEFAULT_PROFILE_CONCURRENCY): LaunchQueue {
+    if (!Number.isSafeInteger(concurrency) || concurrency < 1)
+        throw new Error(`profileConcurrency must be a whole number of at least 1, not ${String(concurrency)}`);
+    return { name: PROFILE_QUEUE, globalConcurrency: concurrency };
+}
+
 /**
- * The DBOS id of the attempt that follows the attempt `endedBy`. It is a function of that attempt alone, thus a step of
- * DBOS that runs again after its claim committed names the same next attempt, and the next attempt starts once.
+ * The DBOS id of the attempt that follows the attempt `endedBy`. It is a function of that attempt alone, thus the step
+ * of the end that runs again after its commit finds the attempt that it started.
  */
 export function nextIndexRootProfileWorkflowId(indexRootId: string, endedBy: string): string {
     return indexRootProfileWorkflowId(indexRootId, createHash("sha256").update(endedBy).digest("hex").slice(0, 32));
@@ -71,12 +75,15 @@ export type IndexRootProfileWorkflowInput = {
     readonly indexRootId: string;
     /** The run session of the index root scope, from the run authorizer at the trigger. The body never mints. */
     readonly runSession: RunSession;
+    /** The place in the queue of this attempt and of each attempt that follows it. The lowest number starts first. */
+    readonly priority?: number;
 };
 
 /** The construction-time deps of the body of an index root profile. */
 export type IndexRootProfileDeps = DataProfileDeps & {
     /** Starts the next attempt of a profile during which a trigger set the request flag. */
     readonly runLauncher: RunLauncher;
+    readonly queue: LaunchQueue;
 };
 
 /** The deps of the body, with the registered workflow that a next attempt starts. */
@@ -104,7 +111,10 @@ export async function runIndexRootProfileBody(input: IndexRootProfileWorkflowInp
     await runProfileBody({ indexRootId, runSession, workflowId, deps, logger, settle: (end) => settleProfile(input, workflowId, end, deps, logger) });
 }
 
-/** Write the end of the attempt `workflowId`. Then start the next attempt when a trigger asked for one, or give up the run session. */
+/**
+ * Write the end of the attempt `workflowId`, and in the same transaction start the next attempt when a trigger asked for
+ * one. The next attempt takes over the run session, and otherwise this attempt gives it up.
+ */
 async function settleProfile(
     input: IndexRootProfileWorkflowInput,
     workflowId: string,
@@ -112,66 +122,75 @@ async function settleProfile(
     deps: IndexRootProfileBodyDeps,
     logger: Logger,
 ): Promise<void> {
-    const { indexRootId, runSession } = input;
-    const revoke = profileRevoke(deps, runSession, logger);
-    // A step, thus a recovery after the step reads the flag that the write cleared, and starts the next attempt.
-    // A recovery in the window between the commit of the write and the record of the step runs the write again,
-    // and the row gives the outcome that the first run kept on it.
-    const write = await DBOS.runStep(
+    const { indexRootId, runSession, priority } = input;
+    const nextWorkflowId = nextIndexRootProfileWorkflowId(indexRootId, workflowId);
+    const continued = await DBOS.runStep(
         async () => {
-            const written =
-                end.status === "completed"
-                    ? unwrapOrThrow(await completeIndexRootProfile(deps.pool, indexRootId, workflowId, end.result))
-                    : unwrapOrThrow(await failIndexRootProfile(deps.pool, indexRootId, workflowId, end.reason));
-            if (written.stamped) recordRunCompleted({ workflow: "data_profile", status: end.status, durationMs: elapsedSinceIso(written.startedAt) });
-            return written;
+            const written: { end: IndexRootProfileEnd } = { end: { kind: "lost" } };
+            unwrapOrThrow(
+                await deps.runLauncher.launchWith(deps.workflow, launchOptionsOf(deps.queue, nextWorkflowId, priority), (client) =>
+                    endIndexRootProfile(client, indexRootId, workflowId, end, nextWorkflowId).map((ended) => {
+                        written.end = ended;
+                        return ended.kind === "next" ? input : null;
+                    }),
+                ),
+            );
+            if (written.end.kind === "lost") {
+                // A crash after the commit runs this step again, and the row then belongs to the attempt that the step started.
+                logger.warn("the row is not running under this attempt", { write: end.status });
+                return (await DBOS.getWorkflowStatus(nextWorkflowId)) !== null;
+            }
+            recordRunCompleted({ workflow: "data_profile", status: end.status, durationMs: elapsedSinceIso(written.end.startedAt) });
+            return written.end.kind === "next";
         },
         { name: "index-root-profile.settle" },
     );
-    const reason = end.status === "completed" ? "data-profile-completed" : "data-profile-failed";
-    if (!write.stamped) {
-        logger.warn("terminal write skipped: the row is not running under this attempt", { write: end.status });
-        await revoke(reason);
+    if (continued) {
+        logger.info("the next attempt of the profile holds the run session", { nextWorkflowId });
         return;
     }
-    if (write.requested && (await startNextAttempt(input, workflowId, deps, logger))) return;
-    await revoke(reason);
+    await profileRevoke(deps, runSession, logger)(end.status === "completed" ? "data-profile-completed" : "data-profile-failed");
+}
+
+function launchOptionsOf(queue: LaunchQueue, workflowId: string, priority: number | undefined): LaunchOptions {
+    return { workflowId, queue, priority };
 }
 
 /**
- * Start the next attempt of an index root whose request flag a trigger set during this attempt. The next attempt takes over
- * the run session. `false`: no attempt started, because a trigger claimed the row, a removal deleted it, or the start
- * failed. This attempt then revokes its session. The claim names the attempt `endedBy`, which ended the row, and the
- * id of the next attempt comes from `endedBy`: a step that DBOS runs again after its claim committed claims the same
- * row for the same id.
+ * The run sessions that the inputs of the given profile workflows hold. A caller reads them before the commit that takes
+ * the workflow out of its row, because no later call finds the id.
  */
-async function startNextAttempt(input: IndexRootProfileWorkflowInput, endedBy: string, deps: IndexRootProfileBodyDeps, logger: Logger): Promise<boolean> {
-    const { indexRootId, runSession } = input;
-    const workflowId = nextIndexRootProfileWorkflowId(indexRootId, endedBy);
-    const claimed = await DBOS.runStep(async () => unwrapOrThrow(await reclaimIndexRootProfile(deps.pool, indexRootId, workflowId, endedBy)), {
-        name: "index-root-profile.next",
+export function runSessionsOf(workflowIds: readonly string[]): ResultAsync<RunSession[], DbError> {
+    if (workflowIds.length === 0) return okAsync([]);
+    return tryQuery("indexRootProfiles.sessions", async () => {
+        const workflows = await DBOS.listWorkflows({ workflowIDs: [...workflowIds], loadInput: true, loadOutput: false });
+        // SAFETY: only the start and the end of a profile enqueue a workflow under an id of the ledger, and each gives this input.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the reason is in the comment above
+        return workflows.flatMap(({ input }) => (input ?? []) as IndexRootProfileWorkflowInput[]).map(({ runSession }) => runSession);
     });
-    if (!claimed) {
-        logger.info("no next attempt: a trigger started a profile, or a removal deleted the row");
-        return false;
-    }
-    // The body of the next attempt lists after the claim, thus a change after its listing finds a running row and sets its flag.
-    const started = await ResultAsync.fromPromise(deps.runLauncher.launch(deps.workflow, { workflowId }, { indexRootId, runSession }), (cause) => cause);
-    if (started.isOk()) {
-        logger.info("the next attempt of the profile started", { nextWorkflowId: workflowId });
-        return true;
-    }
-    logger.error("the next attempt of the profile did not start", { nextWorkflowId: workflowId, ...logger.errorFields(started.error) });
-    const reason = profileFailureReason(started.error);
-    await DBOS.runStep(async () => unwrapOrThrow(await failIndexRootProfile(deps.pool, indexRootId, workflowId, reason)), {
-        name: "index-root-profile.next-failed",
-    });
-    return false;
 }
+
+/**
+ * Revoke the run sessions of ended profiles. A workflow that DBOS gave up, or that a cancel met in the queue, runs no
+ * code that revokes. A revoke of a session that its body revoked gives `ok` (`RunAuthorizer`). A caller revokes also
+ * when its transaction failed: the workflow ended in each case, and a commit that gave no answer can hold.
+ */
+export async function revokeSessions(
+    deps: Pick<IndexRootProfileDeps, "runAuthorizer">,
+    runSessions: readonly RunSession[],
+    reason: string,
+    logger: Logger,
+): Promise<void> {
+    const revokes = runSessions.map((runSession) => () => profileRevoke(deps, runSession, logger)(reason));
+    await allWithConcurrency(revokes, REVOKE_WIDTH);
+}
+
+/** How many run sessions one call revokes at one time. */
+const REVOKE_WIDTH = 8;
 
 /**
  * What a trigger did:
- * - `started`: the trigger claimed the row, and the workflow of a profile runs. A profile of an index root with no file
+ * - `started`: the trigger claimed the row, and the workflow of a profile runs or waits in the queue. A profile of an index root with no file
  *   to describe completes with no result and no model.
  * - `requested`: a profile runs, and the trigger set its request flag, thus that profile starts one more attempt.
  */
@@ -181,17 +200,14 @@ export type IndexRootProfileTrigger = "started" | "requested";
  * Why a trigger started nothing. A gate refusal comes before any row changes: the scope holds a refused id, the run
  * authorizer refused, or the view of the index root scope does not hold the index root.
  */
-export type IndexRootProfileTriggerRefusal =
-    | GateRefusal
-    | { readonly kind: "store_failed"; readonly cause: DbError }
-    /** The workflow of the claimed profile did not start. The trigger failed the row that it claimed. */
-    | { readonly kind: "launch_failed"; readonly cause: unknown };
+export type IndexRootProfileTriggerRefusal = GateRefusal | { readonly kind: "store_failed"; readonly cause: DbError };
 
 export type IndexRootProfileTriggerDeps = {
     readonly logger?: Logger;
-    readonly pool: Querier & Connectable;
+    readonly pool: Connectable;
     readonly runAuthorizer: RunAuthorizer;
     readonly runLauncher: RunLauncher;
+    readonly queue: LaunchQueue;
     readonly resolveProjectView: ResolveProjectView;
     readonly workflow: (input: IndexRootProfileWorkflowInput) => Promise<void>;
 };
@@ -200,12 +216,14 @@ export type IndexRootProfileTriggerParams = {
     /** The auth of the background work of the embedder for the index root. The run authorizer makes the run session from it. */
     readonly auth: AuthContext;
     readonly indexRootId: string;
+    /** The place in the queue, 0 to 2,147,483,647. The lowest number starts first, and an absent priority is 0. */
+    readonly priority?: number;
 };
 
 /**
  * Trigger the profile of an index root whose files a model did not describe yet (contract H2). The embedder selects the moment. The view of the index root
  * scope must hold the index root before any row changes, thus the harness makes no row and no tree for an index root
- * that the embedder does not hold. The trigger runs the orphan reconcile of the row of the index root first.
+ * that the embedder does not hold.
  */
 export function triggerIndexRootProfile(
     deps: IndexRootProfileTriggerDeps,
@@ -237,7 +255,7 @@ async function authorizeAndTrigger(
     deps: IndexRootProfileTriggerDeps,
     params: IndexRootProfileTriggerParams,
 ): Promise<Result<IndexRootProfileTrigger, IndexRootProfileTriggerRefusal>> {
-    const { indexRootId } = params;
+    const { indexRootId, priority } = params;
     const logger = (deps.logger ?? createNoopLogger()).named("index-root-profile").with({ indexRootId });
     const scope: IndexRootScope = { kind: "index_root", indexRootId };
     const refused = scopeRefusal(scope);
@@ -262,67 +280,79 @@ async function authorizeAndTrigger(
         return err(held.error);
     }
 
-    const triggered = await claimOrRequest(deps, indexRootId, runSession, logger);
-    // A started profile holds the run session until its end. Each other outcome uses none.
-    if (!triggered.isOk() || triggered.value !== "started") await revoke("data-profile-not-started");
-    return triggered;
+    return startOrRequest(deps, { indexRootId, runSession, priority }, logger);
 }
 
-async function claimOrRequest(
+/** Claim the row and start a profile, or set the request flag of the one that runs. A run session that no profile holds is revoked. */
+async function startOrRequest(
     deps: IndexRootProfileTriggerDeps,
-    indexRootId: string,
-    runSession: RunSession,
+    input: IndexRootProfileWorkflowInput,
     logger: Logger,
 ): Promise<Result<IndexRootProfileTrigger, IndexRootProfileTriggerRefusal>> {
-    const storeFailed = (cause: DbError): Result<never, IndexRootProfileTriggerRefusal> => err({ kind: "store_failed", cause });
-    const reconciled = await reconcileOrphanedIndexRootProfiles(deps.pool, indexRootId);
-    if (reconciled.isErr()) return storeFailed(reconciled.error);
-    if (reconciled.value.length > 0) logger.warn("the profile of the index root had no live workflow, and its row failed");
-
-    // Each pass changes a row, or a concurrent trigger or terminal write changed it between the two writes.
-    for (;;) {
-        const requested = await requestIndexRootProfile(deps.pool, indexRootId);
-        if (requested.isErr()) return storeFailed(requested.error);
-        if (requested.value) return ok("requested");
-
-        const workflowId = indexRootProfileWorkflowId(indexRootId, randomUUID());
-        const claimed = await claimIndexRootProfile(deps.pool, indexRootId, workflowId);
-        if (claimed.isErr()) return storeFailed(claimed.error);
-        if (!claimed.value) continue;
-
-        const started = await ResultAsync.fromPromise(deps.runLauncher.launch(deps.workflow, { workflowId }, { indexRootId, runSession }), (cause) => cause);
-        if (started.isOk()) return ok("started");
-        logger.error("the workflow of the profile did not start", { workflowId, ...logger.errorFields(started.error) });
-        const failed = await failIndexRootProfile(deps.pool, indexRootId, workflowId, profileFailureReason(started.error));
-        if (failed.isErr()) logger.error("the row of a profile that did not start did not fail", { workflowId, op: failed.error.op });
-        return err({ kind: "launch_failed", cause: started.error });
+    const { indexRootId, runSession, priority } = input;
+    const workflowId = indexRootProfileWorkflowId(indexRootId, randomUUID());
+    const dead: RunSession[] = [];
+    const launched = await deps.runLauncher.launchWith(deps.workflow, launchOptionsOf(deps.queue, workflowId, priority), (client) =>
+        claimIndexRootProfile(client, indexRootId, workflowId).andThen((claim) => {
+            if (claim.kind === "requested") return okAsync(null);
+            const ended = claim.deadWorkflowId === null ? [] : [claim.deadWorkflowId];
+            return runSessionsOf(ended)
+                .andTee((sessions) => dead.push(...sessions))
+                .andThen(() => clearPausesOfWorks(client, ended))
+                .map(() => input);
+        }),
+    );
+    await revokeSessions(deps, dead, "data-profile-ended", logger);
+    let outcome: Result<boolean, DbError> = launched;
+    if (launched.isErr() && isUncertainCommit(launched.error)) {
+        const exists = await workflowOfLostStart(deps.pool, indexRootId, workflowId);
+        if (exists.isErr()) {
+            logger.warn("the start of a profile is unresolved, and its authorization stays", { workflowId, ...logger.errorFields(exists.error) });
+            return err({ kind: "store_failed", cause: launched.error });
+        }
+        if (exists.value) outcome = ok(true);
     }
+    if (outcome.isOk() && outcome.value) return ok("started");
+    await profileRevoke(deps, runSession, logger)("data-profile-not-started");
+    return outcome.isOk() ? ok("requested") : err({ kind: "store_failed", cause: outcome.error });
+}
+
+/**
+ * Whether a start whose commit gave no answer made its workflow. The insert and the lock wait for the end of that
+ * transaction. The `err` of the answer rolls the insert back, thus a start that took no effect leaves no row.
+ */
+function workflowOfLostStart(pool: Connectable, indexRootId: string, workflowId: string): ResultAsync<boolean, DbError> {
+    return withTransaction<never, DbError | { readonly exists: boolean }>(pool, "indexRootProfiles.lostStart", (client) =>
+        ensureIndexRootRow(client, indexRootId)
+            .andThen(() => lockIndexRootProfiles(client, [indexRootId]))
+            .andThen(() => tryQuery("indexRootProfiles.lostStart.workflow", () => DBOS.getWorkflowStatus(workflowId)))
+            .andThen((status) => err({ exists: status !== null })),
+    ).orElse((end) => ("exists" in end ? ok(end.exists) : err(end)));
 }
 
 export type IndexRootProfileRemovalDeps = {
-    readonly pool: Querier;
+    readonly pool: Connectable;
+    readonly runAuthorizer: RunAuthorizer;
     readonly logger?: Logger;
-    /** Ends the sandbox leases of the cancelled workflow at once. Absent: the owner test of each lease ends it. */
+    /** Ends the sandbox leases of the canceled workflows at once. Absent: the owner test of each lease ends it. */
     readonly releaseLeasesOf?: (workflowIds: readonly string[]) => Promise<void>;
 };
 
 /** The most index root ids that one call of {@link removeIndexRootProfiles} takes. */
 export const INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS = 500;
 
-/** How many running profiles one removal cancels at one time. */
-const REMOVAL_CANCEL_WIDTH = 8;
-
-/** Why {@link removeIndexRootProfiles} removed nothing or stopped: more ids than {@link INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS}, or the store. */
+/** Why {@link removeIndexRootProfiles} removed nothing: more ids than {@link INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS}, or the store. */
 export type IndexRootProfileRemovalRefusal = { readonly kind: "invalid"; readonly reason: string } | { readonly kind: "store_failed"; readonly cause: DbError };
 
 /**
  * Remove the profiles of the index roots that the embedder deletes (contract H2), at most
- * {@link INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS} in one call. First cancel the workflow of each running profile,
- * {@link REMOVAL_CANCEL_WIDTH} at one time. Then delete the rows of the profiles with one statement. The items, the notes, and the download rows of the index roots reference those rows with `ON DELETE
- * CASCADE`, thus the same statement deletes them, and a sync or a replace of the notes that a cancel did not stop writes
- * no row after it. The cancelled body revokes its run session on its way out,
- * and a late next attempt claims no row, because a removed row is gone. A failed cancel stops the removal before the
- * delete, thus the embedder can call it again with the same ids.
+ * {@link INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS} in one call. One transaction locks the rows, cancels the workflow of each
+ * running profile, and deletes the rows. Thus an end that comes first gives its next attempt to the cancel, and an end that
+ * comes later finds no row and starts nothing. The items, the notes, and the downloads of the index roots reference
+ * those rows with `ON DELETE CASCADE`, thus a write that a cancel did not stop adds none after it. A failure keeps the
+ * rows, thus the embedder can call the removal again with the same ids. DBOS commits the cancel on a connection of its
+ * own. Thus after a later failure the rows name canceled workflows and read as `failed`, and the removal still revokes
+ * the sessions and ends the leases of those workflows.
  */
 export function removeIndexRootProfiles(
     deps: IndexRootProfileRemovalDeps,
@@ -333,43 +363,34 @@ export function removeIndexRootProfiles(
         return errAsync({ kind: "invalid", reason: `a removal names more than ${INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS} index roots` });
     }
     const logger = (deps.logger ?? createNoopLogger()).named("index-root-profile");
-    return readIndexRootProfiles(deps.pool, indexRootIds)
-        .andThen((rows) => {
-            const workflowIds = rows.flatMap(({ status, workflowId }) => (status === "running" && workflowId !== null ? [workflowId] : []));
-            if (workflowIds.length === 0) return okAsync(undefined);
-            const cancels = workflowIds.map(
-                (workflowId) => () =>
-                    ResultAsync.fromPromise(DBOS.cancelWorkflow(workflowId), (cause): DbError => ({
-                        type: "mutation_failed",
-                        op: "indexRootProfiles.cancel",
-                        cause,
-                    })).map(() => workflowId),
+    return new ResultAsync(
+        (async () => {
+            const canceled: { readonly ids: string[]; readonly sessions: RunSession[] } = { ids: [], sessions: [] };
+            const removed = await withTransaction(deps.pool, "indexRootProfiles.remove", (client) =>
+                lockIndexRootProfiles(client, indexRootIds).andThen((rows) => {
+                    const running = rows.flatMap(({ status, workflowId }) => (status === "running" && workflowId !== null ? [workflowId] : []));
+                    return runSessionsOf(running).andThen((sessions) =>
+                        cancelWorkflows(running)
+                            .andTee(() => {
+                                canceled.ids.push(...running);
+                                canceled.sessions.push(...sessions);
+                            })
+                            .andThen(() => clearPausesOfWorks(client, running))
+                            .andThen(() => deleteIndexRootProfiles(client, indexRootIds)),
+                    );
+                }),
             );
-            return ResultAsync.fromSafePromise(allWithConcurrency(cancels, REMOVAL_CANCEL_WIDTH)).andThen((results) => {
-                const succeeded = results.flatMap((result) => (result.isOk() ? [result.value] : []));
-                const firstFailure = results.find((result) => result.isErr());
-                const cleanup =
-                    succeeded.length === 0
-                        ? okAsync(undefined)
-                        : clearPausesOfWorks(deps.pool, succeeded).andThen(() =>
-                              ResultAsync.fromSafePromise(
-                                  (deps.releaseLeasesOf?.(succeeded) ?? Promise.resolve()).catch((failure: unknown) => {
-                                      logger.error("the sandbox leases of removed profiles did not end", {
-                                          workflowIds: succeeded,
-                                          ...logger.errorFields(failure),
-                                      });
-                                  }),
-                              ),
-                          );
-                return cleanup.andThen(() => (firstFailure?.isErr() ? errAsync(firstFailure.error) : okAsync(undefined)));
-            });
-        })
-        .andThen(() => deleteIndexRootProfiles(deps.pool, indexRootIds))
-        .map(() => undefined)
-        .mapErr((cause): IndexRootProfileRemovalRefusal => ({ kind: "store_failed", cause }));
+            if (canceled.ids.length > 0) {
+                await revokeSessions(deps, canceled.sessions, "data-profile-removed", logger);
+                await deps.releaseLeasesOf?.(canceled.ids).catch((failure: unknown) => {
+                    logger.error("the sandbox leases of removed profiles did not end", { workflowIds: canceled.ids, ...logger.errorFields(failure) });
+                });
+            }
+            return removed.map(() => undefined).mapErr((cause): IndexRootProfileRemovalRefusal => ({ kind: "store_failed", cause }));
+        })(),
+    );
 }
 
-/** Fail each running index root profile whose workflow ended, or never started. An embedder runs it after the recovery of DBOS. */
-export function reconcileIndexRootProfiles(pool: Querier): ResultAsync<string[], DbError> {
-    return reconcileOrphanedIndexRootProfiles(pool);
+function cancelWorkflows(workflowIds: string[]): ResultAsync<void, DbError> {
+    return workflowIds.length === 0 ? okAsync(undefined) : tryMutation("indexRootProfiles.cancel", () => DBOS.cancelWorkflows(workflowIds));
 }

@@ -61,10 +61,7 @@ export function sourceProfileRowsOf(pool: Querier): SourceProfileRows {
 }
 
 /** The profile of a source in the harness (contract H2). */
-export type SourceProfilePorts = Pick<
-    CoreRuntime,
-    "refreshIndexRootFacts" | "triggerIndexRootProfile" | "removeIndexRootProfiles" | "reconcileIndexRootProfiles"
->;
+export type SourceProfilePorts = Pick<CoreRuntime, "refreshIndexRootFacts" | "triggerIndexRootProfile" | "removeIndexRootProfiles">;
 
 /** What the queues get at the ready edge of the runtime. */
 export type SourceWorkHandle = { readonly rows: SourceProfileRows; readonly profiles: SourceProfilePorts };
@@ -400,9 +397,6 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
      * row goes with its profile and its farm, and each id of Postgres that SQLite does not hold loses its profile. A source row always has its project (the foreign key cascades), thus no row is an orphan.
      */
     async function sweep(handle: SourceWorkHandle): Promise<void> {
-        const reconciled = await handle.profiles.reconcileIndexRootProfiles();
-        if (reconciled.isErr()) log.warn({ err: reconciled.error }, "the orphan reconcile of the source profiles failed");
-
         const entries = await readdir(opts.sourcesDir, { withFileTypes: true }).catch(() => []);
         const roots = entries.filter((entry) => entry.isDirectory() && sourceRootName.safeParse(entry.name).success).map((entry) => entry.name);
         for (let start = 0; start < roots.length; start += SWEEP_CHUNK) {

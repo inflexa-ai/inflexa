@@ -2,8 +2,11 @@
 
 import { randomUUID } from "node:crypto";
 
-import { beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { DBOS } from "@dbos-inc/dbos-sdk";
+import { context, propagation, trace } from "@opentelemetry/api";
+import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 import { Pool } from "pg";
 
@@ -12,7 +15,7 @@ import type { DbError } from "../../lib/db-result.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { upsertPlan } from "../../state/plans.js";
 import { insertRun } from "../../state/runs.js";
-import { createDbosRunLauncher, RUN_QUEUE } from "../dbos-run-launcher.js";
+import { ATTR_INFLEXA_RUN_ID, createDbosRunLauncher, RUN_QUEUE } from "../dbos-run-launcher.js";
 import type { RunLauncher } from "../run-launcher.js";
 
 // An engine that an earlier test file launched refuses a registration. A plain shutdown keeps the workflows that are
@@ -228,5 +231,47 @@ describe("RunLauncher.launchWith", () => {
         await waitForTerminal(runId);
 
         expect(started.get(runId)).toMatchObject({ rowExists: true, parent: undefined });
+    });
+});
+
+describe("the trace of a launch", () => {
+    let exporter: InMemorySpanExporter;
+    let provider: NodeTracerProvider;
+
+    beforeEach(() => {
+        exporter = new InMemorySpanExporter();
+        provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+        provider.register();
+    });
+
+    afterEach(async () => {
+        await provider.shutdown();
+        trace.disable();
+        context.disable();
+        propagation.disable();
+    });
+
+    it("is a root span of its own with a link to the span of the caller, and each of the two names the run", async () => {
+        const chat = trace.getTracer("test").startSpan("POST /chat");
+        const [planId, runId] = [await newPlan(), randomUUID()];
+        (await context.with(trace.setSpan(context.active(), chat), () => launch(planId, runId)))._unsafeUnwrap();
+        chat.end();
+
+        const spans = exporter.getFinishedSpans();
+        const root = spans.find((span) => span.name === "launch run");
+        expect(root?.parentSpanContext).toBeUndefined();
+        expect(root?.spanContext().traceId).not.toBe(chat.spanContext().traceId);
+        expect(root?.links.map((link) => link.context)).toEqual([chat.spanContext()]);
+        expect(root?.attributes[ATTR_INFLEXA_RUN_ID]).toBe(runId);
+        expect(spans.find((span) => span.name === "POST /chat")?.attributes[ATTR_INFLEXA_RUN_ID]).toBe(runId);
+    });
+
+    it("has a span for a launch that fails, and none for rows with no start", async () => {
+        const refuse = (): ResultAsync<never, "refused"> => errAsync("refused" as const);
+        (await launcher.launchWith(run, { workflowId: randomUUID() }, refuse))._unsafeUnwrapErr();
+        expect(exporter.getFinishedSpans().map((span) => span.name)).toEqual(["launch run"]);
+
+        (await launcher.launchWith(run, { workflowId: randomUUID() }, () => okAsync(null)))._unsafeUnwrap();
+        expect(exporter.getFinishedSpans()).toHaveLength(1);
     });
 });

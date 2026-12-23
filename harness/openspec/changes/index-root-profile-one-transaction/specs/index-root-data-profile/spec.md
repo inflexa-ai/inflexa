@@ -59,13 +59,19 @@ The end of a profile SHALL change the row only when the row is `running` under t
 
 ### Requirement: A dead workflow does not hold its index root
 
-A start that finds a `running` row SHALL read the state of the workflow that the row names, in its transaction. When that workflow ended or does not exist, the start SHALL claim the row, and it SHALL revoke the run session that the input of the dead workflow holds. Each read of the ledger SHALL give such a row the status `failed`, with a reason that says that the workflow ended. A write of the facts of the index root SHALL NOT wait for such a row. The harness SHALL need no repair at a boot.
+A start that finds a `running` row SHALL read the state of the workflow that the row names, in its transaction. When that workflow ended or does not exist, the start SHALL claim the row, and it SHALL revoke the run session that the input of the dead workflow holds. Each read of the ledger SHALL give such a row the status `failed`, with a reason that says that the workflow ended. A write of the facts of the index root SHALL NOT wait for such a row, and the row SHALL keep the dead workflow, thus the next start revokes its run session. A completion of an index root with no file SHALL revoke that session itself, because no start may follow. A start or a completion that cannot read that session SHALL give `store_failed` and SHALL keep the row. The harness SHALL need no repair at a boot.
 
 #### Scenario: A trigger after DBOS gave a profile up
 
 - **GIVEN** a `running` row of `src1` whose workflow has the status `MAX_RECOVERY_ATTEMPTS_EXCEEDED`
 - **WHEN** the embedder triggers the profile of `src1`
 - **THEN** the trigger gives `started`, a new profile runs, and the run session of the dead profile is revoked
+
+#### Scenario: A facts write before the next trigger
+
+- **GIVEN** a `running` row of `src1` whose workflow ended, and a facts write of `src1` after it
+- **WHEN** the embedder triggers the profile of `src1`
+- **THEN** the run session of the dead profile is revoked
 
 #### Scenario: A read of a dead profile
 
@@ -108,7 +114,7 @@ The profiles SHALL run in a queue of their own. The host SHALL be able to give t
 
 ### Requirement: A removal revokes each profile that it cancels
 
-`removeIndexRootProfiles` SHALL revoke the run session of each workflow that it cancels, from the input of that workflow, because a workflow that waits in the queue runs no code after a cancel. A failed revoke SHALL go to the log, and it SHALL NOT stop the removal. The removal SHALL cancel the workflows and delete the rows under the locks of the rows, thus no next attempt escapes it. A failed cancel SHALL keep the rows, and the removal SHALL give `store_failed`.
+`removeIndexRootProfiles` SHALL revoke the run session of each workflow that it cancels, from the input of that workflow, because a workflow that waits in the queue runs no code after a cancel. A failed revoke SHALL go to the log, and it SHALL NOT stop the removal. The removal SHALL cancel the workflows and delete the rows under the locks of the rows, thus no next attempt escapes it. A failed cancel, or a failed read of the run sessions, SHALL keep the rows, and the removal SHALL give `store_failed`. After the cancel, the removal SHALL revoke the run sessions and end the leases, also when its commit gives no answer.
 
 #### Scenario: A profile that waits in the queue
 

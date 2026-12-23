@@ -17,8 +17,9 @@ import {
     type DurableObjectClass,
     type WorkflowConfig,
     type WorkflowHandle,
-    type WorkflowStatusString,
 } from "@dbos-inc/dbos-sdk";
+
+import { ACTIVE_STATUSES } from "./workflow-status.js";
 
 export { DurableObject } from "@dbos-inc/dbos-sdk";
 
@@ -27,9 +28,6 @@ const POLL_MS = 200;
 
 /** The slice of a wait for a result. A cancel does not reach a step that runs, thus the wait reads the state of its workflow after each slice. */
 const WAIT_SLICE_MS = 10_000;
-
-/** The statuses of a workflow that did not end. */
-export const ACTIVE_STATUSES: WorkflowStatusString[] = [StatusString.PENDING, StatusString.ENQUEUED, StatusString.DELAYED, StatusString.SUSPENDED];
 
 type Method = (...args: never[]) => Promise<unknown>;
 

@@ -44,7 +44,7 @@ import { agentReportSummary } from "../inbox/agent-kinds.js";
 import { providerOfModel, type ChatProvider, type EmbeddingProvider } from "../providers/types.js";
 import { StoredRunSessionSchema } from "../execution/run-input.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
-import { ACTIVE_STATUSES } from "../runtime/mailbox.js";
+import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import { AnalysisStepSchema, RunnerBriefSchema } from "../schemas/workflow-state.js";
 import type { RunSynthesis } from "../schemas/run-synthesis.js";
 import { MAX_PROJECTED_INDEX_ROOTS } from "../app/data-profile-orientation.js";

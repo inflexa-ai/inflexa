@@ -36,7 +36,7 @@ import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-vi
 import { memoryWorkspace, readAccessOver } from "../../workspace/__fixtures__/read-access.js";
 import { createReadAccess } from "../../workspace/read-access.js";
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
-import { withSchema } from "../../__tests__/setup/postgres.js";
+import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../../app/__fixtures__/session-profiles.js";
 import { DATA_PROFILE_ORIENTATION_MAX_CHARS, MAX_PROJECTED_INDEX_ROOTS } from "../../app/data-profile-orientation.js";
 
@@ -1170,7 +1170,9 @@ describe("the seed of a step of a project with profiled sources", () => {
     let dropDb: () => Promise<void>;
 
     beforeAll(async () => {
-        ({ pool: db, drop: dropDb } = await withSchema("step-seed-sources"));
+        const rig = await setupDbosForTests("step-seed-sources");
+        db = rig.pool;
+        dropDb = () => rig.drop();
     });
 
     afterAll(async () => {
