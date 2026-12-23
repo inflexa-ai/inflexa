@@ -47,19 +47,6 @@ read that path when `summary.md` is absent.
 - **WHEN** a step completes with a non-empty summary
 - **THEN** the summary is at `runs/{runId}/{stepId}/summary.md`, outside the writable mount of the agent
 
-### Requirement: Flat report output directory
-
-The canonical flat report-output directory for an analysis SHALL be
-`{workspaceRoot}/reports/{reportId}`, produced by `reportDir(...)` joined onto the
-resolved workspace root. This path is part of the per-analysis tree and is
-validated so `reportId` cannot contain path-traversal characters.
-
-#### Scenario: Report directory resolves under the analysis tree
-
-- **WHEN** the report directory for `reportId` is computed
-- **THEN** it SHALL return `reports/{reportId}` under the resolved workspace
-  root, and SHALL reject ids that are not safe path segments
-
 ### Requirement: The page of a report session lives under one named directory
 
 The page of a report session and its staged assets MUST live at `{workspaceRoot}/report-sessions/{threadId}/`. The thread id names the directory, thus one session owns one directory and two sessions never collide.
@@ -102,7 +89,7 @@ The safe-id rule (`SAFE_ID` in `src/workspace/paths.ts`) has no length limit. It
 Thus the validator refuses a bad step id at plan time, before the K8s API server can refuse the
 spawn of the step.
 
-The rule applies to a step id only. Each other safe id, for example a report id or a thread id,
+The rule applies to a step id only. Each other safe id, for example a run id or a thread id,
 keeps the safe-id rule alone. Each literal step id of the harness (`synthesis`, `profile`,
 `derive`, and `extract`) obeys the rule too.
 
@@ -127,8 +114,8 @@ keeps the safe-id rule alone. Each literal step id of the harness (`synthesis`, 
 
 #### Scenario: A different safe id keeps the safe-id rule
 
-- **GIVEN** a report id of 80 letters
-- **WHEN** `reportDir` composes the path for that id
+- **GIVEN** a run id of 80 letters
+- **WHEN** `runDir` composes the path for that id
 - **THEN** the path builder accepts the id, because the label rule applies to a step id only
 
 #### Scenario: The literal step ids obey the rule
@@ -147,7 +134,7 @@ The scripts of a conversation and the files that they derive MUST live at `{work
 
 ### Requirement: Each analysis has a workspace tree
 
-Each analysis SHALL have a workspace tree rooted at the embedder-resolved workspace root (`resolveWorkspaceRoot(resourceId)` — see the workspace-root-resolution capability) containing `data/` for immutable input files (per-file directories under `data/inputs/`, staged by the embedder before any run), `runs/` for workflow-run artifacts, `reports/` for flat report output, and `report-sessions/` for the page of a report session. Host paths carry no `{resourceId}` segment — the resolved root already identifies the resource. The `data/` tree SHALL be treated as read-only by every surface; only the work directory of a step, or one declared session write tail, is writable.
+Each analysis SHALL have a workspace tree rooted at the embedder-resolved workspace root (`resolveWorkspaceRoot(resourceId)` — see the workspace-root-resolution capability) containing `data/` for immutable input files (per-file directories under `data/inputs/`, staged by the embedder before any run), `runs/` for workflow-run artifacts, and `report-sessions/` for the page of a report session. Host paths carry no `{resourceId}` segment — the resolved root already identifies the resource. The `data/` tree SHALL be treated as read-only by every surface; only the work directory of a step, or one declared session write tail, is writable.
 
 A sandbox write tail is a workspace-relative path that a sandbox creation declares in place of the work directory of a step. Each segment passes the safe-id discipline of the step builder. The session derivation declares `report-sessions/{threadId}/derived`, and the run path declares none, thus the run mounts stay as they are.
 
