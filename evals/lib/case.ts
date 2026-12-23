@@ -1017,14 +1017,15 @@ export function orients(facts: Readonly<Record<string, RegExp>>): Grader {
     };
 }
 
-/** A description that matches `pattern` speaks for each path that matches `paths`. */
+/** A description that matches `pattern` speaks for each path that matches `paths`. A description of a folder that `paths` matches speaks for each file below it. */
 export function describes(what: string, paths: RegExp, pattern: RegExp): Grader {
     return ({ described, files }) => {
         const wanted = Object.keys(files ?? {}).filter((path) => paths.test(path));
         const found = new Set(
             (described ?? []).filter(({ text }) => pattern.test(text)).flatMap((entry) => entry.paths),
         );
-        const missing = wanted.filter((path) => !found.has(path));
+        const folders = [...found].map((path) => `${path}/`).filter((folder) => paths.test(folder));
+        const missing = wanted.filter((path) => !found.has(path) && !folders.some((folder) => path.startsWith(folder)));
         return wanted.length > 0 && missing.length === 0
             ? { pass: true, detail: `a description of ${what}` }
             : { pass: false, detail: `no description of ${what} for ${missing.length} of ${wanted.length} files` };
