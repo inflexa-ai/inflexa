@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { okAsync } from "neverthrow";
+import { ok, okAsync, ResultAsync } from "neverthrow";
 import type { Pool, PoolClient } from "pg";
 
 import { awaitOk } from "../../lib/test/result-assert.js";
@@ -12,7 +12,7 @@ import { createThreadStore, type ThreadStore } from "../../memory/thread-store.j
 import { insertRunAgent } from "../agent-instances.js";
 import { upsertAnalysis } from "../analyses.js";
 import { lockForLaunch, upsertPlan } from "../plans.js";
-import { createAnalysisPurge } from "../purge-analysis.js";
+import { createAnalysisPurge, type AnalysisPurgeDeps } from "../purge-analysis.js";
 import { subscribeThread } from "../run-subscriptions.js";
 import { insertRun, queryNewestPlanRun } from "../runs.js";
 
@@ -227,16 +227,53 @@ describe("lockForLaunch and the purge of the analysis", () => {
 
     type Seeded = Awaited<ReturnType<typeof seedAnalysis>>;
 
-    /** The inserts of a launch, in the order of the launch. */
-    function insertLaunch(client: PoolClient, { plan, thread, sourceRunId, runId }: Seeded) {
+    /** The inserts of a launch, in the order of the launch. A launch of a new plan is no retry. */
+    function insertLaunch(client: PoolClient, { plan, thread, sourceRunId, runId }: Omit<Seeded, "sourceRunId"> & { sourceRunId?: string }) {
         return insertRun(client, { ...plan, runId, workflowName: "executeAnalysis", retriedFromRunId: sourceRunId })
             .andThen(() => insertRunAgent(client, { runId, analysisId: plan.analysisId, userId: thread.userId }))
             .andThen(() => subscribeThread(client, { runId, threadId: thread.threadId, mode: "wake" }));
     }
 
-    function startPurge(analysisId: string) {
-        const workflows = { findByIdPrefix: () => okAsync([]), cancel: () => okAsync(undefined), deleteWorkflows: () => okAsync(0) };
-        return awaitOk(createAnalysisPurge({ pool, workflows }).purgeAnalysis(analysisId));
+    const NO_WORKFLOWS: AnalysisPurgeDeps["workflows"] = {
+        findByIdPrefix: () => okAsync([]),
+        cancel: () => okAsync(undefined),
+        deleteWorkflows: () => okAsync(0),
+    };
+
+    function purge(analysisId: string, workflows = NO_WORKFLOWS) {
+        return createAnalysisPurge({ pool, workflows }).purgeAnalysis(analysisId);
+    }
+
+    /** The rows that the launch of `runId` leaves, counted for each table. */
+    async function launchRows(planId: string, runId: string) {
+        const { rows } = await pool.query<{ runs: number; plans: number; threads: number; subscriptions: number }>(
+            `SELECT (SELECT count(*) FROM cortex_runs WHERE run_id = $2)::int AS runs,
+                    (SELECT count(*) FROM cortex_plans WHERE plan_id = $1)::int AS plans,
+                    (SELECT count(*) FROM cortex_analysis_threads WHERE run_id = $2 AND thread_type = 'run')::int AS threads,
+                    (SELECT count(*) FROM cortex_run_subscriptions WHERE run_id = $2)::int AS subscriptions`,
+            [planId, runId],
+        );
+        return presentAt(rows, 0, "the count row");
+    }
+
+    /** Purge again, and give the ids that the purge asked the engine to cancel and to delete. */
+    async function purgeAgain(analysisId: string) {
+        const cancelled: string[] = [];
+        const deleted: string[] = [];
+        await awaitOk(
+            purge(analysisId, {
+                ...NO_WORKFLOWS,
+                cancel: (ids) => {
+                    cancelled.push(...ids);
+                    return okAsync(undefined);
+                },
+                deleteWorkflows: (ids) => {
+                    deleted.push(...ids);
+                    return okAsync(ids.length);
+                },
+            }),
+        );
+        return { cancelled, deleted };
     }
 
     async function rowsOf(table: "cortex_runs" | "cortex_plans", analysisId: string): Promise<number> {
@@ -247,17 +284,20 @@ describe("lockForLaunch and the purge of the analysis", () => {
     for (const withThread of [true, false]) {
         const kind = withThread ? "with a thread" : "with no thread";
 
-        it(`makes a purge wait for a launch ${kind}, then removes the run of the launch`, () =>
+        it(`makes a purge wait for a launch ${kind}, then fails it for the run of the launch`, () =>
             inTransactions(async () => {
                 const own = await seedAnalysis("failed");
                 await awaitOk(lockForLaunch(first, { ...own.plan, thread: withThread ? own.thread : undefined }));
-                const purged = startPurge(own.plan.analysisId);
-                // A launch that fails leaves the purge with no reader, and a rejection with no reader fails a different test.
-                purged.catch(() => {});
+                const refusal = purge(own.plan.analysisId).match(
+                    () => undefined,
+                    (error) => error,
+                );
                 await someoneWaitsOn(pool, first);
                 await awaitOk(insertLaunch(first, own));
                 await first.query("COMMIT");
-                await purged;
+                expect(await refusal).toMatchObject({ op: "purgeAnalysis.lateRun" });
+                expect((await launchRows(own.plan.planId, own.runId)).runs).toBe(1);
+                expect((await purgeAgain(own.plan.analysisId)).deleted).toContain(own.runId);
                 expect(await rowsOf("cortex_runs", own.plan.analysisId)).toBe(0);
                 expect(await rowsOf("cortex_plans", own.plan.analysisId)).toBe(0);
             }));
@@ -265,9 +305,10 @@ describe("lockForLaunch and the purge of the analysis", () => {
         it(`makes a launch ${kind} wait for a purge, which ends with no deadlock`, () =>
             inTransactions(async () => {
                 const own = await seedAnalysis("failed");
-                // `first` holds the last row that the purge deletes, thus the purge stops with each other lock held.
-                await first.query("SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1 FOR UPDATE", [own.plan.analysisId]);
-                const purged = startPurge(own.plan.analysisId);
+                // `first` holds the last row that the purge deletes, in the one mode that blocks only that delete. Thus
+                // the purge stops with each lock held.
+                await first.query("SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1 FOR KEY SHARE", [own.plan.analysisId]);
+                const purged = awaitOk(purge(own.plan.analysisId));
                 await someoneWaitsOn(pool, first);
                 const pid = await pidOf(second);
                 const launch = awaitOk(lockForLaunch(second, { ...own.plan, thread: withThread ? own.thread : undefined }));
@@ -282,12 +323,60 @@ describe("lockForLaunch and the purge of the analysis", () => {
         inTransactions(async () => {
             const own = await seedAnalysis("running");
             await awaitOk(lockForLaunch(first, own.plan));
-            const purged = startPurge(own.plan.analysisId);
+            const purged = awaitOk(purge(own.plan.analysisId));
+            // A launch that fails leaves the purge with no reader, and a rejection with no reader fails a different test.
             purged.catch(() => {});
             await someoneWaitsOn(pool, first);
             const refused = (await insertLaunch(first, own))._unsafeUnwrapErr();
             expect(refused).toMatchObject({ type: "constraint_violation", constraint: "idx_cortex_runs_active_plan" });
             await first.query("ROLLBACK");
             await purged;
+        }));
+
+    for (const newPlan of [false, true]) {
+        it(`fails for a launch of ${newPlan ? "a new plan" : "a plan that existed"} that commits after the collection of the workflows`, () =>
+            inTransactions(async () => {
+                const own = await seedAnalysis("failed");
+                const launched = newPlan
+                    ? { ...own, plan: { ...own.plan, planId: own.plan.planId.replace("pln-000", "pln-fff") }, sourceRunId: undefined }
+                    : own;
+                const launch = async (): Promise<void> => {
+                    if (newPlan) await awaitOk(upsertPlan(pool, { ...launched.plan, plan: {} }));
+                    await awaitOk(lockForLaunch(first, { ...launched.plan, thread: launched.thread }));
+                    await awaitOk(insertLaunch(first, launched));
+                    await first.query("COMMIT");
+                };
+                const refused = await purge(own.plan.analysisId, {
+                    ...NO_WORKFLOWS,
+                    deleteWorkflows: () => new ResultAsync(launch().then(() => ok(1))),
+                });
+                expect(refused._unsafeUnwrapErr()).toMatchObject({ op: "purgeAnalysis.lateRun" });
+                expect(await launchRows(launched.plan.planId, own.runId)).toEqual({ runs: 1, plans: 1, threads: 1, subscriptions: 1 });
+
+                const { cancelled, deleted } = await purgeAgain(own.plan.analysisId);
+                expect(cancelled).toContain(own.runId);
+                expect(deleted).toContain(own.runId);
+                expect(await launchRows(launched.plan.planId, own.runId)).toEqual({ runs: 0, plans: 0, threads: 0, subscriptions: 0 });
+            }));
+    }
+
+    it("ends with no deadlock beside a report write of the analysis", () =>
+        inTransactions(async () => {
+            const own = await seedAnalysis("failed");
+            const { analysisId } = own.plan;
+            const reportThread = `report-${analysisId}`;
+            await pool.query("INSERT INTO cortex_report_session_state (thread_id, analysis_id) VALUES ($1, $2)", [reportThread, analysisId]);
+            await first.query("SELECT 1 FROM cortex_report_session_state WHERE thread_id = $1 FOR UPDATE", [reportThread]);
+            const purged = awaitOk(purge(analysisId));
+            purged.catch(() => {});
+            await someoneWaitsOn(pool, first);
+            // The foreign key of the version takes `FOR KEY SHARE` on the row of the analysis.
+            await first.query("INSERT INTO cortex_report_versions (version_id, analysis_id, thread_id, document, snapshot) VALUES ($1, $2, $1, '{}', '{}')", [
+                reportThread,
+                analysisId,
+            ]);
+            await first.query("COMMIT");
+            await purged;
+            expect((await pool.query("SELECT 1 FROM cortex_report_versions WHERE analysis_id = $1", [analysisId])).rowCount).toBe(0);
         }));
 });
