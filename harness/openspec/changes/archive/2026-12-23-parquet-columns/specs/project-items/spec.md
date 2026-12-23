@@ -38,7 +38,7 @@ The Parquet headers of one registration, and those of the notes of one profile, 
 
 ### Requirement: The read of a Parquet header has a memory bound that no footer passes
 
-The harness SHALL read the columns and the row count of a Parquet header in one pass over the bytes of the footer. It SHALL keep at most 10,000 names and the count of all columns, and SHALL build no object for another element. Thus a step or a profile that runs again after a restart can read the same file again.
+The harness SHALL read the columns and the row count of a Parquet header in one pass over the bytes of the footer. It SHALL keep the count of all columns and the first names, at most 10,000 names and at most 256 KiB, and SHALL build no object for another element. A row count that is negative or past the safe integers SHALL make the file no Parquet. Thus a step or a profile that runs again after a restart can read the same file again.
 
 #### Scenario: A profile of a drive with a Parquet table
 - **GIVEN** a drive with the described table `tables/counts.parquet`
