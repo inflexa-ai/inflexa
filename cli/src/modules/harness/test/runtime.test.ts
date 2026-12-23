@@ -55,6 +55,7 @@ import { modelKeyValue } from "../../customization/credentials.ts";
 import { resolveModelConnection, type AgentEffort, type AgentName, type ResolvedHarnessConfig, type ResolvedModelConnection } from "../config.ts";
 import { present } from "../../../lib/present.ts";
 import { freshDb } from "../../../test_support/db.ts";
+import { captureLog } from "../../../test_support/log_capture.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 
 const VM_DOCKER: DetectedExecutor = { executor: { kind: "vm", bindOwnership: "masked" }, ociRuntime: undefined, podmanVersion: undefined };
@@ -1430,13 +1431,18 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
         expect(lastCore?.credentialFor?.({ threadId: "thread-after-a-restart", turnId: "turn-after-a-restart" })).toEqual(makeLocalAuth());
     });
 
-    test("a turn that starts during the boot reads the memory of the booted runtime after its end", async () => {
+    /** The analysis `a1` with no name of its own, thus a turn in it waits for the runtime to read its goal. */
+    function seedUnnamedAnalysis(): void {
         freshDb();
         insertAnchor({ id: "anc", createdAt: 1, updatedAt: 1, cachedPath: "/work/trial", markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
         insertAnalysis(
             { id: "a1", createdAt: 1, updatedAt: 1, name: null, slug: "a1", anchorId: "anc" },
             { type: "folder", newProjectId: "p1" },
         )._unsafeUnwrap();
+    }
+
+    test("a turn that starts during the boot reads the memory of the booted runtime after its end", async () => {
+        seedUnnamedAnalysis();
         const seams = recordingSeams([]);
         const calls: string[] = [];
         const read = Promise.withResolvers<null>();
@@ -1471,6 +1477,25 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
         );
         await read.promise;
         expect(calls).toEqual(["outcome turn-1", "readView"]);
+    });
+
+    test("a turn that starts during a boot that fails stops its wait for the runtime", async () => {
+        seedUnnamedAnalysis();
+        const cause = new Error("dbos exploded");
+        const boot: BootSeams["boot"] = async (deps) => {
+            await deps.core.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId: "turn-1", origin: "user" });
+            throw cause;
+        };
+
+        const log = captureLog();
+        onTestFinished(log.stop);
+        const booted = await bootHarnessRuntime({ seams: { ...recordingSeams([]), boot }, config: testConfig() });
+        expect(booted._unsafeUnwrapErr()).toMatchObject({ type: "runtime_boot_failed", cause });
+
+        // The end of the wait takes only microtasks, thus one turn of the event loop holds it.
+        await new Promise((resolve) => setImmediate(resolve));
+        const ended = log.lines.filter((line) => line.includes("could not name an analysis from its goal") && line.includes(cause.message));
+        expect(ended).toHaveLength(1);
     });
 
     test("the recorder is built once per runtime, not per boot call", async () => {
