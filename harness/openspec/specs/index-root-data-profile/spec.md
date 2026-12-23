@@ -10,7 +10,7 @@ the embedder, and readable by each agent whose view holds the index root.
 
 ### Requirement: One profile ledger row for each index root
 
-The harness SHALL keep the data profile of an index root in one ledger row, keyed by `indexRootId` alone, with the lifecycle states of the analysis profile (`pending`, `running`, `completed`, `failed`) and the result snapshot shape of the analysis profile. The profile SHALL NOT depend on a project or an analysis, and it SHALL link no two index roots. An index root that attaches to another project SHALL keep its profile, and the attach SHALL NOT trigger a profile.
+The harness SHALL keep the data profile of an index root in one ledger row, keyed by `indexRootId` alone, with the states `pending`, `running`, `completed`, and `failed`, and with the stored result (see the `data-profile-init` capability). It is the only data profile: the harness SHALL keep no profile of an analysis. The profile SHALL NOT depend on a project or an analysis, and it SHALL link no two index roots. An index root that attaches to another project SHALL keep its profile, and the attach SHALL NOT trigger a profile.
 
 #### Scenario: Two analyses read one profile
 
@@ -39,65 +39,9 @@ The harness SHALL run the profile of an index root under a session of the `index
 - **WHEN** the profile meets the refusal
 - **THEN** the profile fails, and no paused row of a person waits for it
 
-### Requirement: A request during a profile is not lost
-
-A trigger SHALL repeat two statements until one of them changes a row: set the request flag of a `running` row, else claim the row from any state but `running` and start a profile. The terminal write of a profile SHALL change the row only when the row holds the id of its own workflow, SHALL clear the flag, and SHALL return its earlier value in one statement. When the flag was set, the workflow SHALL start the next attempt.
-
-#### Scenario: An upload during a profile gives one more attempt
-
-- **GIVEN** a profile of `src1` that runs
-- **WHEN** a person uploads two files to `src1`, and the profile then completes
-- **THEN** one more attempt of the profile of `src1` starts, and its input set holds both files
-
-### Requirement: A trigger after the terminal write starts a profile
-
-A trigger that commits after the terminal write of a profile SHALL find no `running` row and SHALL start a new profile.
-
-#### Scenario: An upload at the end of a profile is not lost
-
-- **GIVEN** a profile of `src1` whose terminal write commits, and a trigger of `src1` that commits right after it
-- **WHEN** the trigger runs
-- **THEN** it starts a new profile of `src1`, and the upload is in its input set
-
-### Requirement: A profile whose workflow died does not hold its source
-
-The harness SHALL give an orphan reconcile of the index root ledger: it SHALL set a `running` row to `failed` when the workflow whose id the row holds has ended, or when that workflow does not exist and the claim is older than a grace of 60 seconds. It SHALL find that workflow by its id, not by a pattern. The embedder SHALL run it at its start, and the trigger SHALL run it for its row before it sets the request flag.
-
-#### Scenario: A trigger after a crash starts a new profile
-
-- **GIVEN** a `running` row of `src1` whose workflow died in a crash
-- **WHEN** a person uploads a file to `src1`, and the embedder triggers the profile
-- **THEN** the trigger resets the row and starts a new profile of `src1`
-
-### Requirement: A claim in flight is not an orphan
-
-A reconcile SHALL NOT fail a `running` row whose workflow does not exist yet while its claim is younger than the grace.
-
-#### Scenario: Two uploads a few milliseconds apart start one profile
-
-- **GIVEN** a trigger of `src1` that committed its claim and did not start its workflow yet
-- **WHEN** a second trigger of `src1` runs the reconcile and then sets the flag
-- **THEN** the reconcile keeps the row, the second trigger sets the flag, and one profile of `src1` runs
-
-### Requirement: An incremental profile reuses the absorb of the analysis profile
-
-The profile of an index root SHALL run the absorb of the analysis profile over the staged files of that index root: it SHALL scan the files again, absorb each file that a template of the prior result matches without a model, and start the profiler agent only for the files that no template absorbs. It SHALL count the files of an item with no note as files that no template absorbs. The profile SHALL acquire a sandbox only when the profiler agent asks for one.
-
-#### Scenario: A new sample of a known set needs no agent
-
-- **GIVEN** a completed profile of `src1` with the group `raw/{sample}.fastq`
-- **WHEN** a person uploads `raw/s9.fastq` to `src1`
-- **THEN** the profile adds it to the group and completes without a profiler sandbox
-
-#### Scenario: The model describes the new group only
-
-- **GIVEN** a profile of `src1` with one item that has a note and one item with no note
-- **WHEN** the profile runs
-- **THEN** the seed of the profiler agent carries the note forward, and names the files of the other item as new
-
 ### Requirement: An index root with no staged files has an empty profile
 
-A profile of an index root for which the host lists no file SHALL complete the profile as empty, the same as the analysis profile of an empty input set, and SHALL call no model.
+A profile of an index root for which the host lists no file SHALL complete with no result, and SHALL call no model.
 
 #### Scenario: An index root emptied of files
 
@@ -105,47 +49,19 @@ A profile of an index root for which the host lists no file SHALL complete the p
 - **WHEN** a person deletes each file of `src1`, and the embedder triggers the profile
 - **THEN** the profile of `src1` is completed and empty, and `inspect_data_profile` gives no group of `src1`, and `src1` has no item
 
-### Requirement: Each reader reads the index root profiles of its view
-
-The planner, the step seed, the run agent, and `inspect_data_profile` SHALL read the profiles of the index roots of the view of the session with one statement, only when the view holds its project part. They SHALL give nothing of an index root outside the view, also when an agent names that index root. Until the removal of the analysis profile, a reader SHALL read the analysis profile while no source of the view has a completed profile.
-
-#### Scenario: The planner plans with the index root profile
-
-- **GIVEN** a new analysis with no analysis profile, in a project with a completed profile of `src1` in its view
-- **WHEN** the planner starts
-- **THEN** it reads the profile of `src1`
-
-#### Scenario: An index root of another project does not reach the agent through the profile
-
-- **GIVEN** completed profiles of `src1` of project `P` and `src2` of project `Q`, and a view of analysis `A` of `P` that names only `src1`
-- **WHEN** an agent of `A` calls `inspect_data_profile`, also with `scope: "items"` and `indexRootId: "src2"`
-- **THEN** the result holds nothing of `src2`
-
-#### Scenario: A person without project read gets no index root profile
-
-- **GIVEN** a view that holds no project part
-- **WHEN** the agent calls `inspect_data_profile`
-- **THEN** the tool gives no content of an index root profile
-
-#### Scenario: A profile in flight does not hide the analysis profile
-
-- **GIVEN** an analysis with a completed analysis profile, and a first profile of `src1` that is running
-- **WHEN** the agent calls `inspect_data_profile`
-- **THEN** the tool gives the analysis profile
-
 ### Requirement: The profiler reads the profile of its own index root only
 
-A session of an index root scope SHALL read the profile of its own index root only, with no analysis fallback.
+A session of an index root scope SHALL read the profile of its own index root only.
 
 #### Scenario: The profiler reads the profile of its own index root only
 
 - **GIVEN** a profile of `src1` that runs, and a completed profile of `src2`
 - **WHEN** the profiler of `src1` calls `inspect_data_profile`
-- **THEN** it gets the row of `src1` only, and no analysis profile
+- **THEN** it gets the row of `src1` only
 
 ### Requirement: A reader keeps the profile of each index root apart within one bound
 
-Each reader SHALL keep the profile of each index root apart, with its source id and its name. The step seed and the planner SHALL get the projection of the profiles within the one bound of the projection of the analysis profile, and SHALL name each index root past the bound by its id and its file count.
+Each reader SHALL keep the profile of each index root apart, with its source id and its name. The step seed and the planner SHALL get the projection of the profiles within one bound, and SHALL name each index root past the bound by its id and its file count.
 
 #### Scenario: A seed with many sources stays bounded
 
@@ -155,7 +71,7 @@ Each reader SHALL keep the profile of each index root apart, with its source id 
 
 ### Requirement: The deletion of an index root stops and removes its profile
 
-`removeIndexRootProfiles` SHALL take the ids of at most 500 sources, and SHALL refuse more ids with `invalid` and remove nothing. It SHALL cancel the workflow of each running profile of those index roots, the same as the stop of an analysis profile, and then SHALL delete the rows of the index roots with one statement, which deletes their index rows by the foreign key. The embedder SHALL call it when it deletes index roots, and SHALL NOT call it for an index root that only leaves one project.
+`removeIndexRootProfiles` SHALL take the ids of at most 500 sources, and SHALL refuse more ids with `invalid` and remove nothing. It SHALL lock the rows of those index roots, and under the locks it SHALL cancel the workflow of each running profile. Then the transaction of the locks SHALL delete the rows of its pauses, and the rows of the index roots with one statement, which deletes their index rows by the foreign key. DBOS commits the cancel on its own, thus a delete that fails SHALL keep the rows, and they read as `failed`. After the transaction, the removal SHALL end the leases of the canceled workflows, and a failure of that SHALL go to the log. The embedder SHALL call it when it deletes index roots, and SHALL NOT call it for an index root that only leaves one project.
 
 #### Scenario: A deleted source loses its profile
 
@@ -180,7 +96,7 @@ The embedder SHALL pass to the trigger the credential of its own background work
 
 ### Requirement: The facts of an index root need no model and no sandbox
 
-The harness SHALL give `refreshIndexRootFacts` for an index root. It SHALL list the files of the index root through the port of the host, write their items, detect their groups, and read the headers that the host can read, each within a fixed bound. It SHALL NOT call a model, compute an embedding, or start a sandbox. It SHALL write the result as the profile of the index root: each item of the prior profile that has a note and that still matches SHALL keep its note, and each other item SHALL have its facts and no note. A profile that no model wrote yet SHALL have no overview. It SHALL read the header of a described file again, because a file can change in place. It SHALL write only when the row is still the one that it read before the scan: it SHALL NOT change a row that is `running`, or a row that another write changed during the refresh, also when that write gave no result or a failure. A reader SHALL show an item with no note with its facts and SHALL say that it has no description yet.
+The harness SHALL give `refreshIndexRootFacts` for an index root. It SHALL list the files of the index root through the port of the host, write their items, detect their groups, and read the headers that the host can read, each within a fixed bound. It SHALL NOT call a model, compute an embedding, or start a sandbox. It SHALL write the result as the profile of the index root: each item of the prior profile that has a note and that still matches SHALL keep its note, and each other item SHALL have its facts and no note. A profile that no model wrote yet SHALL have no overview. It SHALL read the header of a described file again, because a file can change in place. It SHALL write only when the row is still the one that it read before the scan: it SHALL NOT change a `running` row whose workflow runs or waits, or a row that another write changed during the refresh, also when that write gave no result or a failure. A reader SHALL show an item with no note with its facts and SHALL say that it has no description yet.
 
 #### Scenario: The first facts of a folder
 
@@ -250,3 +166,271 @@ The input set of an index root profile SHALL be the files that the host lists fo
 
 - **WHEN** the profiler records a member file of `src1`
 - **THEN** its path starts with `/project/src1/`, and a read tool of each analysis whose view holds `src1` opens it
+
+### Requirement: Structurally familiar new files are absorbed without a model
+
+The stored items SHALL name their members by scanner template, by the position and the values of a slot, or by path, never by an id of one scan. A variation that shows in a file name SHALL be stored the same way.
+
+The profile workflow SHALL replay the stored items against a fresh scan before it starts an agent. A file that fits a stored template joins its group, and the facts are computed again, with no sandbox and no model. When the replay covers each kept file, the profile completes there. A file of an item with no note is not covered: the agent gets it as a new file. The notes and the overview stay as they are, and the values of each variation are computed again. When files remain, the agent gets the stored items and only the new files.
+
+The rest of an earlier profile SHALL be stored by path up to a bound. A stored file of the rest is not new: it goes into the rest again. A file of the rest past the bound counts as new, thus the agent gets it again.
+
+When a template, a slot, or a stored path no longer resolves, the profile SHALL run again in full. It SHALL NOT complete with a part of the earlier items.
+
+#### Scenario: Template-matching files absorb deterministically
+
+- **GIVEN** a completed profile whose group covers a per-sample template
+- **WHEN** files for additional samples that match that template are staged
+- **THEN** the replay adds them to the group, computes the counts and the signature again, and completes without a model call
+
+#### Scenario: A new member keeps the notes of its group
+
+- **GIVEN** a group with a note, and one of its files with its own note
+- **WHEN** a new file joins the group
+- **THEN** the note of the group and the note of the file stay
+
+#### Scenario: An unchanged tree costs no model call, residue included
+
+- **GIVEN** a completed profile that left some files in the rest, within its bound
+- **WHEN** the profile runs again over the same tree
+- **THEN** it completes without a model call, and the same files are in the rest
+
+#### Scenario: A variation keeps its slot after a scan that reorders the sets
+
+- **GIVEN** a completed profile whose variation shows in a slot of one set
+- **WHEN** files are staged that make another set come first
+- **THEN** the variation names the same slot of the same template, with values of the new scan
+
+#### Scenario: Novel structure wakes the agent over the delta
+
+- **GIVEN** a completed profile and new files that match no stored item
+- **WHEN** the profile runs again
+- **THEN** the agent gets the stored notes and the new files, and it does not write the stored notes again from nothing
+
+#### Scenario: A stranded recipe falls back loudly
+
+- **GIVEN** stored items whose templates no longer resolve against the fresh scan
+- **WHEN** the profile runs
+- **THEN** it profiles the tree in full, and the log names what did not resolve
+
+#### Scenario: A step that resolves to no group strands rather than deleting it
+
+- **GIVEN** a stored item whose files are all deleted
+- **WHEN** the profile runs
+- **THEN** it does not complete by the replay alone
+
+### Requirement: The accounting of a profile is visible
+
+The stored result SHALL carry the count of the kept files, of the files of each group, of the unclassified files, and of the quarantined files, and `inspect_data_profile` SHALL give them. A large rest SHALL NOT start a profile by itself, because some files resist each description.
+
+#### Scenario: A large rest does not loop
+
+- **GIVEN** a completed profile with a large rest, and no change of the files
+- **WHEN** an agent calls `inspect_data_profile`
+- **THEN** it gets `state: "ready"` with the count of the rest, and no profile starts
+
+### Requirement: No read starts or doubts a profile
+
+A read of a profile SHALL report one state from the ledger row: an attempt that runs, or an attempt that failed, over an earlier result. A `running` row whose workflow ended or does not exist SHALL read as `failed`. It SHALL NOT compare the row with the current files, and it SHALL NOT start a profile, because only the embedder knows when the files changed.
+
+#### Scenario: A completed row with files that it never covered
+
+- **GIVEN** a completed profile, and a file that the embedder added after it with no trigger
+- **WHEN** an agent calls `inspect_data_profile`
+- **THEN** it gets `state: "ready"`, and no profile starts
+
+### Requirement: The result records the files that it covered
+
+The stored result SHALL carry `inputSignature`, the count and one digest of the kept files with their versions, and `profiledAt`, the ISO 8601 time of the completion. The digest SHALL NOT depend on the order of the listing, and a quarantined file SHALL NOT change it. The signature is a record for a person who asks what a profile covered. No code compares it.
+
+#### Scenario: Junk does not change the signature
+
+- **GIVEN** two listings of one index root that differ only by a temporary file of a download
+- **WHEN** the harness computes the signature of each
+- **THEN** the two signatures are equal
+
+### Requirement: A pause of a profile is an outage only
+
+A model request of the profiler that fails for an outage SHALL pause the profile in `retrying`, its row SHALL stay `running`, and the timer SHALL send the request again. Each other cause of a pause SHALL fail the profile with the reason, and no pause row SHALL wait for a person. A refused spawn with no suspend flag SHALL reach the agent as the error of its call, and it SHALL NOT end the profile.
+
+#### Scenario: An outage of the model
+
+- **GIVEN** a profile whose model request fails with an outage
+- **WHEN** the timer ends the wait
+- **THEN** the body sends the request again, and the row stayed `running`
+
+#### Scenario: A refused sandbox does not end the profile
+
+- **GIVEN** a `resolveSandboxLabels` hook that gives an `err` with `suspend: false`
+- **WHEN** the profiler agent calls `acquire_sandbox`, and then submits a profile from the files that the host read
+- **THEN** the call gives the reason of the host, and the profile completes
+
+### Requirement: The body passes a cancel through
+
+The body SHALL pass the cancel of its workflow through its failure path. It SHALL NOT write the ledger row for the cancel. It SHALL revoke the run authorization and release its lease on its way out, because only the body holds the run session.
+
+#### Scenario: A removal cancels a profile
+
+- **GIVEN** a profile of `src1` that runs
+- **WHEN** the embedder calls `removeIndexRootProfiles` for `src1`
+- **THEN** the body revokes its run authorization with the reason `data-profile-stopped`, and it writes no ledger row
+
+### Requirement: Each reader reads the profiles of the index roots of its view
+
+The planner, the step seed, the run agent, and `inspect_data_profile` SHALL read the profiles of the index roots of the view of the session with one statement, only when the view holds its project part. They SHALL give nothing of an index root outside the view, also when an agent names that index root. When no index root of the view has a result, a reader SHALL say what the rows state: a first profile that runs, a failed profile with its reason, or no profile.
+
+#### Scenario: The planner plans with the index root profile
+
+- **GIVEN** a new analysis in a project with a completed profile of `src1` in its view
+- **WHEN** the planner starts
+- **THEN** it reads the profile of `src1`
+
+#### Scenario: An index root of another project does not reach the agent through the profile
+
+- **GIVEN** completed profiles of `src1` of project `P` and `src2` of project `Q`, and a view of analysis `A` of `P` that names only `src1`
+- **WHEN** an agent of `A` calls `inspect_data_profile`, also with `scope: "items"` and `indexRootId: "src2"`
+- **THEN** the result holds nothing of `src2`
+
+#### Scenario: A person without project read gets no index root profile
+
+- **GIVEN** a view that holds no project part
+- **WHEN** the agent calls `inspect_data_profile`
+- **THEN** the tool gives no content of an index root profile
+
+#### Scenario: A first profile runs
+
+- **GIVEN** a view whose one index root has a first profile that runs
+- **WHEN** the planner starts
+- **THEN** its data context says that the profile still runs, and it gives no fact of the files
+
+### Requirement: The start of a profile is one transaction
+
+A trigger SHALL authorize the profile, and SHALL make sure that the view of the index root scope holds the index root, before it changes a row. A refusal of either SHALL change nothing. Then one transaction SHALL lock the row of the index root. When a profile runs, the transaction SHALL set the request flag, and the trigger SHALL give `requested`. Else it SHALL claim the row and enqueue the workflow, and the trigger SHALL give `started`. No observer SHALL see a claimed row with no workflow. The trigger SHALL list no file. A trigger that did not start a profile SHALL revoke its authorization.
+
+#### Scenario: Eight triggers at one time
+
+- **GIVEN** an index root whose profile does not run
+- **WHEN** 8 triggers of it run at the same time
+- **THEN** one gives `started` and the others give `requested`, one workflow runs, and one more attempt runs after it
+
+#### Scenario: A host dies directly after the commit
+
+- **GIVEN** a host that gets SIGKILL directly after the commit of a start
+- **WHEN** a host starts again
+- **THEN** the profile runs to its end, with no repair and no second trigger
+
+#### Scenario: A refused authorization
+
+- **GIVEN** a `RunAuthorizer` whose `authorize` gives an `err`
+- **WHEN** the embedder triggers a profile
+- **THEN** the trigger gives the refusal of the host, no row changes, and no workflow starts
+
+#### Scenario: The commit gives no answer
+
+- **GIVEN** a start whose connection fails during the commit
+- **WHEN** the server completed the commit
+- **THEN** the trigger gives `started`, and it does not revoke the authorization
+
+### Requirement: The end of a profile is one transaction
+
+The end of a profile SHALL change the row only when the row is `running` under the workflow of that profile. One transaction SHALL write the result or the failure. When the request flag is set, the same transaction SHALL clear it, set the row to `running` for the next attempt, and enqueue that attempt with the run session and the priority of this one. Otherwise the profile SHALL revoke its run session. The id of the next attempt SHALL be a function of the id of the attempt before it, thus an end that runs again after a crash starts no second attempt.
+
+#### Scenario: An upload during a profile gives one more attempt
+
+- **GIVEN** a profile of `src1` that runs
+- **WHEN** a person uploads two files to `src1`, the embedder triggers the profile, and the profile then completes
+- **THEN** one more attempt of the profile of `src1` starts, and its input set holds both files
+
+#### Scenario: A trigger at the time of the end
+
+- **WHEN** a trigger of `src1` and the end of its profile run at the same time
+- **THEN** the trigger sets the flag before the end and the end starts the next attempt, or the trigger starts a new profile after the end
+
+#### Scenario: A crash after the commit of the end
+
+- **GIVEN** a profile with a set flag, whose host stops after the commit of the end and before DBOS records the step
+- **WHEN** the workflow recovers
+- **THEN** one next attempt exists, and its run session is not revoked
+
+#### Scenario: A profile that lost its row
+
+- **GIVEN** a profile whose row a removal deleted
+- **WHEN** the profile ends
+- **THEN** it writes no row, starts no attempt, and revokes its run session
+
+### Requirement: A dead workflow does not hold its index root
+
+A start that finds a `running` row SHALL read the state of the workflow that the row names, in its transaction. When that workflow ended or does not exist, the start SHALL claim the row, and it SHALL revoke the run session that the input of the dead workflow holds. Each read of the ledger SHALL give such a row the status `failed`, with a reason that says that the workflow ended. A write of the facts of the index root SHALL NOT wait for such a row, and the row SHALL keep the dead workflow, thus the next start revokes its run session. A completion of an index root with no file SHALL revoke that session itself, because no start may follow. A start or a completion that cannot read that session SHALL give `store_failed` and SHALL keep the row. The harness SHALL need no repair at a boot.
+
+#### Scenario: A trigger after DBOS gave a profile up
+
+- **GIVEN** a `running` row of `src1` whose workflow has the status `MAX_RECOVERY_ATTEMPTS_EXCEEDED`
+- **WHEN** the embedder triggers the profile of `src1`
+- **THEN** the trigger gives `started`, a new profile runs, and the run session of the dead profile is revoked
+
+#### Scenario: A facts write before the next trigger
+
+- **GIVEN** a `running` row of `src1` whose workflow ended, and a facts write of `src1` after it
+- **WHEN** the embedder triggers the profile of `src1`
+- **THEN** the run session of the dead profile is revoked
+
+#### Scenario: A read of a dead profile
+
+- **GIVEN** a `running` row of `src1` with an earlier result, whose workflow has the status `MAX_RECOVERY_ATTEMPTS_EXCEEDED`
+- **WHEN** a host or an agent reads the profile of `src1`
+- **THEN** it reads `failed` with the earlier result, and no row changes
+
+#### Scenario: A read at the time of the end
+
+- **GIVEN** a profile of `src1` that writes its end
+- **WHEN** a host reads the profile of `src1` again and again until its workflow ended
+- **THEN** it reads `running` and then `completed`, and never `failed`
+
+#### Scenario: A read of many index roots
+
+- **WHEN** a host reads the profiles of 100 index roots
+- **THEN** the harness sends one statement
+
+#### Scenario: A read of a profile that waits in the queue
+
+- **GIVEN** a `running` row of `src1` whose workflow waits in the queue
+- **WHEN** a host reads the profile of `src1`
+- **THEN** it reads `running`
+
+### Requirement: The host limits the profiles that run at one time
+
+The profiles SHALL run in a queue of their own. The host SHALL be able to give the count of profiles that run at one time in all of its replicas, and the default SHALL be 4. Each runtime SHALL write the value of its host. A trigger SHALL be able to give a priority, and the lowest number SHALL start first. A next attempt SHALL keep the priority of the attempt before it. A profile that waits in the queue SHALL have the status `running`, and its start time SHALL be the time when its body starts.
+
+#### Scenario: Six profiles with a limit of 4
+
+- **GIVEN** a limit of 4, and 6 triggers of different index roots
+- **WHEN** the profiles start
+- **THEN** 4 run at one time, and the other 2 start when a profile ends
+
+#### Scenario: A lower number goes first
+
+- **GIVEN** a full queue, and two profiles that wait with the priorities 5 and 1
+- **WHEN** a profile ends
+- **THEN** the profile with the priority 1 starts
+
+### Requirement: A removal revokes each profile that it cancels
+
+`removeIndexRootProfiles` SHALL revoke the run session of each workflow that it cancels, from the input of that workflow, because a workflow that waits in the queue runs no code after a cancel. A failed revoke SHALL go to the log, and it SHALL NOT stop the removal. The removal SHALL cancel the workflows and delete the rows under the locks of the rows, thus no next attempt escapes it. A failed cancel, or a failed read of the run sessions, SHALL keep the rows, and the removal SHALL give `store_failed`. After the cancel, the removal SHALL revoke the run sessions and end the leases, also when its commit gives no answer.
+
+#### Scenario: A profile that waits in the queue
+
+- **GIVEN** a profile of `src2` that waits in the queue
+- **WHEN** the embedder calls `removeIndexRootProfiles` for `src2`
+- **THEN** its workflow is canceled, its run session is revoked, and its row is gone
+
+#### Scenario: A removal at the time of an end with a next attempt
+
+- **GIVEN** a profile of `src2` with a set request flag
+- **WHEN** its end and a removal of `src2` run at the same time
+- **THEN** the row of `src2` is gone, and no attempt of `src2` stays active
+
+#### Scenario: A cancel fails
+
+- **GIVEN** a profile of `src2` that runs, and a cancel that fails
+- **WHEN** the embedder calls `removeIndexRootProfiles` for `src2` two times, and the second cancel succeeds
+- **THEN** the first call gives `store_failed` and keeps the row, and the second call cancels the workflow and deletes the row

@@ -139,9 +139,9 @@ The routes MUST be under `/api/v1`, in these groups:
 - the conversation of `{A}`: the threads, the chat, the thread stream, the inbox, and the background calls
 - the agents, the turns, and the asks of `{A}`: the agent instances of a thread, the turns, the asks, and the view, the recorded version, and the export of a report
 - the work of `{A}` (`/api/v1/analyses/:analysisId/work`): the stop of one active work
-- the runs of `{A}`: the runs, one run, its stream, its synthesis, its cancel, its seen mark, the plans, one plan, and its approval
+- the runs of `{A}`: the runs, one run, its stream, its synthesis, its cancel, its retry, its seen mark, the plans, one plan, and its approval
 - the open of `{A}`: the chat context, the sandbox readiness, and the farm heal and link
-- the records of `{A}`: the usage, the provenance, and the artifacts
+- the records of `{A}`: the usage, the provenance, the artifacts, the evidence, and the timeline
 - the package store: the state, the transfers, and the failed flights (retry and delete)
 - the browser sign-in (`/api/v1/session`): the nonce and the sign-in link
 - the file system (`/api/v1/fs`): the home folder, the list of a folder, the bytes of a file, and the preview of a file or a folder

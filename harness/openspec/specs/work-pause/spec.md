@@ -272,7 +272,7 @@ The wait of a consumer reads the pause of a lease from the row of the `start` me
 
 ### Requirement: A host lists the active work, and resumes paused work
 
-The runtime MUST give `CoreRuntime.work`, of the type `WorkSurface`, with `list(analysisId?)`, `stop(session, workId)`, `resume(session, workId)`, and `hold(session, workId)`. A work is a chat turn, a run, or a data profile. `WorkKind` gives its kind, and `Work` is one item of the list.
+The runtime MUST give `CoreRuntime.work`, of the type `WorkSurface`, with `list(analysisId?)`, `stop(session, workId)`, `resume(session, workId)`, and `hold(session, workId)`. A work is a chat turn, a run, or a background call (see "A background call is a kind of work"). The profile of an index root belongs to no analysis, thus it is no work of this surface. `WorkKind` gives its kind, and `Work` is one item of the list.
 
 With an analysis id, `list` MUST give each active work of that analysis. With no analysis id, `list` MUST give each active work of each analysis. Each item MUST carry the analysis id of its work. The count of the reads of one `list` MUST NOT depend on the count of analyses or of work.
 
@@ -280,8 +280,7 @@ With an analysis id, `list` MUST give each active work of that analysis. With no
 
 - A turn: the turn that holds a thread, only when the workflow of the turn is active. A claim of a thread can stay after its turn ends.
 - A run: each run whose row is `running`. The run canceler also closes a row whose workflow ended.
-- A data profile: the profile whose row is `running`, only when the workflow that `data_profile_workflow_id` names is active.
-- The work of each active waiting workflow.
+- The work of each active waiting workflow that belongs to an analysis.
 
 `list` MUST skip and delete a row of a pause whose workflow is no longer active.
 
@@ -331,28 +330,6 @@ A resume in `retrying` MUST end the wait at once. Thus one call gives "retry now
 - **WHEN** a host calls `list` with no analysis id
 - **THEN** the list is empty
 
-### Requirement: A stop of paused work ends it
-
-The stop of a turn, the cancel of a run, and the stop of a data profile MUST end paused work, and they MUST delete the rows of the work. The stop of a turn in the process that runs the turn MUST end the wait through the abort of the turn. The turn then closes as `aborted`.
-
-#### Scenario: A stop of a paused turn
-
-- **GIVEN** a turn that waits in `paused`
-- **WHEN** the host stops the turn
-- **THEN** the turn record is `aborted`, the thread is free for a new turn, and the row of the pause is gone
-
-#### Scenario: A cancel of a paused run
-
-- **GIVEN** a run whose step waits in `paused`
-- **WHEN** the run canceler cancels the run
-- **THEN** the run row is `canceled`, and no row of a pause of the run is left
-
-#### Scenario: A stop of a paused profile
-
-- **GIVEN** a data profile that waits in `paused`
-- **WHEN** the host stops the profile
-- **THEN** the status of the profile workflow is `CANCELLED`, the profile row is `failed`, and no row of a pause of the profile is left
-
 ### Requirement: A person holds work that waits to retry
 
 A wait in `retrying` MUST accept the message `{ kind: "hold" }` on the topic of its pause. On a hold, the wait MUST record its row as `paused` with no retry time, emit its part as `paused`, and wait for a resume with no timer. A wait in `paused` MUST ignore a hold. `CoreRuntime.work.hold` MUST send the hold to each wait of the work in `retrying`, with a key that names the pause, thus a second hold sends nothing new. It MUST give the count of those waits, and `not_found` for work of a different analysis than the session.
@@ -375,36 +352,9 @@ A wait in `retrying` MUST accept the message `{ kind: "hold" }` on the topic of 
 
 #### Scenario: A stop of work of a different analysis
 
-- **GIVEN** a data profile that waits in `paused`
-- **WHEN** a host calls `stop` with the id of the profile workflow and a session of a different analysis
-- **THEN** the result is `not_found`, and the profile still waits
-
-### Requirement: A stop uses the path of the kind of the work
-
-The stop MUST use the path of the kind of the work:
-
-- A turn: `chatTurns.stop` of the runtime.
-- A run: a run canceler that the runtime makes with `createRunCanceler`, with the run charge, the run authorizer, and the provenance hook of the runtime.
-- A data profile: `stopDataProfile` (see the `data-profile-init` capability).
-- A background call: the stop of the call (see the `background-calls` capability).
-
-#### Scenario: A stop of a paused run through the surface
-
-- **GIVEN** a run whose step waits in `paused`
-- **WHEN** a host calls `stop` with the run id
-- **THEN** the result is `stopped` with the item of the run, the run row is `canceled`, and the list of the analysis is empty
-
-#### Scenario: A stop of a paused profile through the surface
-
-- **GIVEN** a data profile that waits in `paused`
-- **WHEN** a host calls `stop` with the id of the profile workflow
-- **THEN** the result is `stopped` with the item of the profile, and the profile row is `failed` with the error `DATA_PROFILE_STOPPED`
-
-#### Scenario: A stop of a background call through the surface
-
-- **GIVEN** a running background call
-- **WHEN** a host calls `stop` with the id of the call
-- **THEN** the result is `stopped` with the item of the call, the row of the call is `canceled`, and the inbox holds one `call.canceled` item
+- **GIVEN** a turn that waits in `paused`
+- **WHEN** a host calls `stop` with the turn id and a session of a different analysis
+- **THEN** the result is `not_found`, and the turn still waits
 
 ### Requirement: A pause for a person suspends the run credential
 
@@ -457,30 +407,8 @@ Work inside a step MUST NOT pause, because a step cannot wait for a message. The
 
 #### Scenario: No workflow ends canceled for a pause
 
-- **WHEN** a data profile pauses with the cause `host`
+- **WHEN** a run pauses with the cause `host`
 - **THEN** the status of its workflow is `PENDING`, and not `CANCELLED`
-
-### Requirement: Each work names its person
-
-`Work` MUST give `userId`, typed `string | null`, the person of the work. The value MUST come from the source row of the work:
-
-- a turn: the user of the active turn on the claim of its thread
-- a run: the user id of the run row
-- a data profile: the user id of the profile row
-
-A work that only its pause rows name MUST take the user id of its rows. A source row with no user id MUST give `null`. Each read of the work surface MUST fill the value, `list` included.
-
-#### Scenario: A running turn names its person
-
-- **GIVEN** a turn that a session of `u1` opened, and that runs with no pause
-- **WHEN** a host lists the active work of the analysis
-- **THEN** the turn has `userId` `u1`
-
-#### Scenario: A running profile names its person
-
-- **GIVEN** a profile whose run session has the `identity.user` `u1`, and that runs with no pause
-- **WHEN** a host lists the active work of the analysis
-- **THEN** the profile has `userId` `u1`
 
 ### Requirement: One read gives the active work of a list of analyses
 
@@ -492,7 +420,7 @@ The items MUST come in this order:
 
 1. Each work that waits, the oldest pause first, with the work id as the tie break.
 2. Each run that does not wait, the newest start first, with the run id as the tie break.
-3. Each turn and each profile that does not wait, by work id.
+3. Each turn that does not wait, by work id.
 
 The read MUST send one SQL statement over the app tables, whatever the length of the list. It MUST then read the status of the listed workflows from DBOS one time. A work whose workflow ended MUST NOT be in the result, thus a result can hold fewer than `limit` items. The statement applies the limit before the status read. Thus a row of an ended pause can also change which work fills the limit, until the read deletes the row. The items of a result MUST obey the order above with the waits that the status read confirms.
 
@@ -501,9 +429,9 @@ The `list` of `WorkSurface` MUST keep its behavior.
 #### Scenario: The paused work of one person across analyses
 
 - **GIVEN** a turn of `u1` in analysis `a1` that waits in `paused`, and a run of `u2` in `a1`
-- **AND** a profile of `u1` in analysis `a2` that waits in `paused`
+- **AND** a turn of `u1` in analysis `a2` that waits in `paused`
 - **WHEN** a host calls `listByAnalyses` with `[a1, a2]`, the user id `u1`, and a limit of 10
-- **THEN** it gives the turn and the profile, each with its waiting workflow, and not the run
+- **THEN** it gives the two turns, each with its waiting workflow, and not the run
 
 #### Scenario: An analysis outside the list
 
@@ -568,3 +496,54 @@ The `list` of `WorkSurface` MUST keep its behavior.
 - **GIVEN** a thread with a `new` wake item and no credential
 - **WHEN** a host lists the active work of the analysis
 - **THEN** the list reports that the thread waits for a person
+
+### Requirement: A stop of a turn or of a run ends its paused work
+
+The stop of a turn and the cancel of a run MUST end paused work, and they MUST delete the rows of the work. The stop of a turn in the process that runs the turn MUST end the wait through the abort of the turn. The turn then closes as `aborted`.
+
+#### Scenario: A stop of a paused turn
+
+- **GIVEN** a turn that waits in `paused`
+- **WHEN** the host stops the turn
+- **THEN** the turn record is `aborted`, the thread is free for a new turn, and the row of the pause is gone
+
+#### Scenario: A cancel of a paused run
+
+- **GIVEN** a run whose step waits in `paused`
+- **WHEN** the run canceler cancels the run
+- **THEN** the run row is `canceled`, and no row of a pause of the run is left
+
+### Requirement: A stop of work uses the path of its kind
+
+The stop MUST use the path of the kind of the work:
+
+- A turn: `chatTurns.stop` of the runtime.
+- A run: a run canceler that the runtime makes with `createRunCanceler`, with the run charge, the run authorizer, and the provenance hook of the runtime.
+- A background call: the stop of the call (see the `background-calls` capability).
+
+#### Scenario: A stop of a paused run through the surface
+
+- **GIVEN** a run whose step waits in `paused`
+- **WHEN** a host calls `stop` with the run id
+- **THEN** the result is `stopped` with the item of the run, the run row is `canceled`, and the list of the analysis is empty
+
+#### Scenario: A stop of a background call through the surface
+
+- **GIVEN** a running background call
+- **WHEN** a host calls `stop` with the id of the call
+- **THEN** the result is `stopped` with the item of the call, the row of the call is `canceled`, and the inbox holds one `call.canceled` item
+
+### Requirement: Each work gives its person
+
+`Work` MUST give `userId`, typed `string | null`, the person of the work. The value MUST come from the source row of the work:
+
+- a turn: the user of the active turn on the claim of its thread
+- a run: the user id of the run row
+
+A work that only its pause rows name MUST take the user id of its rows. A source row with no user id MUST give `null`. Each read of the work surface MUST fill the value, `list` included.
+
+#### Scenario: A running turn names its person
+
+- **GIVEN** a turn that a session of `u1` opened, and that runs with no pause
+- **WHEN** a host lists the active work of the analysis
+- **THEN** the turn has `userId` `u1`

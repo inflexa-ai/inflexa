@@ -53,8 +53,7 @@ lock holds, and it MUST wait or refuse instead of racing them.
 
 The analysis delete flow MUST remove the farm of the analysis. The delete
 runs in the local server, behind the busy gate of the server. The gate
-MUST hold while live work runs: a chat turn, a queued or running profile,
-or a durable run.
+MUST hold while live work runs: a chat turn or a durable run.
 
 The gate MUST read the liveness of a run from the
 durable status of its workflow, not from the run row. Thus a stale

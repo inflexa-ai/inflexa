@@ -167,7 +167,7 @@ This is recorded so the boundary is explicit: no amount of read-side work surfac
 
 ### Requirement: Each activity emission carries its time and keeps its history
 
-A workflow that reports the activity of a step SHALL set `at` on each `data-step-activity` part. The sandbox step and the data profile are such workflows. `at` is an ISO 8601 string from the checkpointed clock of the workflow. Thus a replay of the workflow gives the same value.
+A workflow that reports the activity of a step SHALL set `at` on each `data-step-activity` part. The sandbox step is such a workflow. `at` is an ISO 8601 string from the checkpointed clock of the workflow. Thus a replay of the workflow gives the same value.
 
 After each `data-step-activity` part, the workflow SHALL write one `data-activity-entry` part. The entry holds `id`, `runId`, `stepId`, `phase`, `activity`, and `at`, with the same values as the activity part. The entry `id` is the step part id of the kind `activity-entry`, then the sequence number of the emission in the workflow body. Thus each entry of a stream has its own id, and a replay gives the same id.
 

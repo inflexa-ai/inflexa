@@ -144,7 +144,7 @@ The status mode MUST NOT boot a runtime in its own process, provision anything, 
 
 The change MUST prove DBOS crash recovery against the embedded runtime, with a live run. The proof is to kill the cli mid-workflow, to boot again, and then to confirm two things: the workflow resumes to a terminal state, and the status views report it.
 
-The proof MUST cover both durable workflow types: the analysis-run path (`executeAnalysis`) and the data-profile path (`runDataProfile`).
+The proof MUST cover both durable workflow types: the analysis-run path (`executeAnalysis`) and the data profile of a source (`index-root-profile`).
 
 One recovery path reclaims both. There is one runtime and the executor is `local`, and the launch resolves each in-flight workflow by its registered name. Thus the next boot adopts a killed workflow of either type, `recovery_attempts` increments, and the workflow runs to a terminal state under its original id. The status views then report the outcome.
 

@@ -1,4 +1,4 @@
-/** The data-profile-rerun spec: a stored profile replays against a fresh scan with no model. */
+/** The index-root-data-profile spec: a stored profile replays against a fresh scan with no model. */
 
 import { describe, expect, it } from "bun:test";
 

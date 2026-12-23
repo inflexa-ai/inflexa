@@ -845,7 +845,7 @@ Before a trigger of a chat open or of a message, and at each fire of the timer, 
 
 ### Requirement: The start sweep removes what names no source
 
-At each start, the server MUST run the sweep in the background at the ready edge of the runtime, and MUST serve each route during the sweep. The queues of the sources MUST start after the sweep. The sweep MUST remove each real folder of the sources dir whose name is a UUIDv7 and names no source row, after it removes its profile and its farm; MUST remove the profile of each source id of its Postgres that SQLite does not hold; and MUST run the orphan reconcile of the source ledger. It MUST NOT follow a symbolic link in the sources dir. A source row with no root folder MUST stay. A sweep that fails MUST log its error, and the queues of the sources MUST start in each case.
+At each start, the server MUST run the sweep in the background at the ready edge of the runtime, and MUST serve each route during the sweep. The queues of the sources MUST start after the sweep. The sweep MUST remove each real folder of the sources dir whose name is a UUIDv7 and names no source row, after it removes its profile and its farm; and MUST remove the profile of each source id of its Postgres that SQLite does not hold. It MUST NOT follow a symbolic link in the sources dir. A source row with no root folder MUST stay. A sweep that fails MUST log its error, and the queues of the sources MUST start in each case.
 
 #### Scenario: A setup route serves during the sweep
 
@@ -870,3 +870,9 @@ At each start, the server MUST run the sweep in the background at the ready edge
 - **GIVEN** a start sweep whose read of Postgres fails
 - **WHEN** a client adds an item
 - **THEN** the server logs the error of the sweep, and the pass of the source runs
+
+#### Scenario: A profile whose workflow ended
+
+- **GIVEN** a source with a `running` profile row whose workflow DBOS gave up, and no change of its files
+- **WHEN** the server starts, and a person refreshes the source
+- **THEN** `inflexa source ls` shows `failed` before the refresh, and the refresh starts a new profile

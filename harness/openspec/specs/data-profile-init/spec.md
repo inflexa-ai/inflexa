@@ -2,82 +2,21 @@
 
 ## Purpose
 
-Define the data-profile workflow — the per-analysis pass that characterizes the
-input files so downstream planning has a real data context to reason over. The
-workflow runs the `data-profiler` sandbox agent inside a DBOS-durable body, then
-indexes the profile into the analysis vector store, and stores a result snapshot
-in the `data_profile_status` ledger.
+Define how the profiler agent describes the files of one index root, so that
+downstream planning has a real data context. The body runs in the
+index-root-profile workflow. The ledger, the triggers, and the removal of a
+profile are in the index-root-data-profile spec.
 
-**Input materialization is the embedder's responsibility, not core's.** The
-harness is a host-agnostic library whose every embedder wires its seams at a
-composition root, and input staging differs by embedder — a hosted service
-downloads from object storage; the CLI copies or links local files. Staging is
-therefore a precondition the caller establishes *before* invoking core, not a
-capability core invokes: the harness holds no stager and declares no staging
-seam, and no core code calls stage. The workflow body assumes the
-`data/inputs/` tree is already populated and scans that tree — it never downloads.
-The embedder hands a `StagedInputSummary` in `DataProfileWorkflowInput.inputSummary`:
-the file count, the total bytes, and the input signature that the embedder computes
-with `computeInputSignature`. The summary has a fixed width, thus the DBOS workflow
-input does not grow with the file count. Because inputs are
-immutable and staged exactly once before the run starts, staging need not be a
-durable step — a run recovered on another pod finds the tree already present. A
-staging failure is a caller-side condition: the caller marks the profile failed
-and never triggers the workflow, so nothing is authorized and nothing must be
-revoked.
+**The embedder puts the files in place, not core.** The harness is host-agnostic,
+and the way that files arrive differs by embedder. Core holds no stager, and the
+body scans the tree of the index root as it is. It never downloads.
 
-The agent delivers its result exclusively through a terminal `submit_profile`
-tool, run via `runWithSalvage` (see the harness-agent-loop spec); the tool input
-is validated against `ProfileSubmissionSchema`, so there is no message-text JSON
-parsing. The profiler sandbox has a small fixed size, and the dataset's
-`domain`/`subtype` are free-form strings, not a fixed enum.
+The agent gives its profile only through the `submit_profile` tool, run via
+`runWithSalvage` (see the harness-agent-loop spec). The tool input is validated
+against `ProfileSubmissionSchema`, so there is no message-text JSON parsing. The
+profiler sandbox has a small fixed size.
 
 ## Requirements
-
-### Requirement: Core profiles an already-staged input tree
-
-The workflow body SHALL assume the `data/inputs/` tree is already populated and
-SHALL profile the files of that tree. The workflow input SHALL carry the
-`StagedInputSummary` in `DataProfileWorkflowInput.inputSummary`, and not one entry
-for each file. The harness SHALL hold no stager and declare no staging seam, and the
-body SHALL NOT download input files. When the summary counts zero files the body
-SHALL complete the profile as a no-op without starting a sandbox.
-
-#### Scenario: Body profiles the staged tree without downloading
-
-- **WHEN** the body runs with an `inputSummary` whose `count` is not zero
-- **THEN** it scans and profiles the staged tree and performs no download
-
-#### Scenario: An empty input set completes as a no-op
-
-- **WHEN** the body runs with an `inputSummary` whose `count` is zero
-- **THEN** it marks the profile completed, revokes the run authorization, and starts no sandbox
-
-### Requirement: The staged-input manifest carries the size and mtime of each file
-
-Every `StagedInput` of the embedder's manifest SHALL carry `mtimeMs: number` — the
-source file's last-modification time in epoch milliseconds — alongside `size`. It carries no
-content hash: staging reads no file content. Together `(fileId, size, mtimeMs)` feed the
-kept-files `inputSignature` that the embedder computes with `computeInputSignature` and hands to
-the trigger in the `StagedInputSummary`. A completed profile persists it verbatim: the audit
-record of which bytes the profile covered. Nothing compares it against a later manifest
-(see the data-profile-rerun spec).
-
-`mtimeMs` SHALL be a value the embedder already holds when it produces the manifest: the CLI reads it
-from the `stat` it performs to record `size`; a managed service supplies the object store's
-last-modified epoch. The harness treats it, like `fileId`/`key`/`mountName`, as an opaque label — it
-never interprets, compares, or validates it, and it never reads the source filesystem.
-
-#### Scenario: The manifest element carries size and mtime
-
-- **WHEN** an embedder constructs a `StagedInput` for a source file
-- **THEN** the element SHALL carry the file's `size` in bytes and its `mtimeMs` in epoch milliseconds
-
-#### Scenario: The harness does not interpret the signature
-
-- **WHEN** the data-profile workflow consumes an `inputSummary`
-- **THEN** it SHALL persist its `signature` verbatim as the input signature of the completed result
-- **AND** it SHALL NOT stat the source file, compare mtimes, or reject a summary on the basis of them
 
 ### Requirement: The profiler's output is bounded by the menu, not by file count
 
@@ -113,54 +52,6 @@ link tool, and no error.
 - **GIVEN** an embedder that binds no farm-extension seam
 - **WHEN** the profile runs
 - **THEN** the profiler has no `link_packages`, and the composition does not throw
-
-### Requirement: The profile trigger and the profile run give their outcome as a Result
-
-`runDataProfile` MUST return `ResultAsync<void, DataProfileStartError>`. `DataProfileStartError` MUST have two
-variants:
-
-- `refused`, with the `reason` and the `suspend` flag of the host.
-- `start_failed`, with the `cause` of the failed start.
-
-If `authorize` gives an `err`, `runDataProfile` MUST set the claimed row to `failed`, as the gate requirement
-describes. Then it MUST give the `refused` variant. If the start of the workflow fails, `runDataProfile` MUST set the
-claimed row to `failed` with a bounded reason. Then it MUST give the `start_failed` variant. It MUST NOT reject for
-either variant.
-
-If the promise of `authorize` rejects, that is a defect of the host. `runDataProfile` MUST set the claimed row to
-`failed`, and the rejection MUST pass through with no change.
-
-`triggerDataProfile` MUST return `ResultAsync<DataProfileTriggerResult, DbError>`. Each outcome of
-`DataProfileTriggerResult` MUST be an `ok` value, and that includes `"failed"`. A failed ledger read, a failed claim,
-or a failed empty-set stamp MUST be the `err`. The trigger MUST NOT wait for the dispatch after a claim. The dispatch
-settles its own row. Thus a refusal or a failed start after a claim shows on the ledger only.
-
-#### Scenario: A refused run gives the refusal after it fails the row
-
-- **GIVEN** a profile row that `tryRetryDataProfile` claimed, and a `RunAuthorizer` whose `authorize` gives an `err` with the reason `"no_funds"` and `suspend: false`
-- **WHEN** the caller calls `runDataProfile`
-- **THEN** it gives an `err` of the variant `refused` with the reason `"no_funds"` and `suspend: false`
-- **AND** the profile row is `failed` with the reason `"no_funds"`
-
-#### Scenario: A failed start gives the cause after it fails the row
-
-- **GIVEN** a profile row that `tryRetryDataProfile` claimed, and a DBOS runtime that does not start the workflow
-- **WHEN** the caller calls `runDataProfile`
-- **THEN** it gives an `err` of the variant `start_failed`
-- **AND** the profile row is `failed`
-
-#### Scenario: A ledger fault of the trigger is an err
-
-- **GIVEN** a ledger connection whose read fails
-- **WHEN** the caller calls `triggerDataProfile`
-- **THEN** it gives an `err` with the `DbError` of the read, and not the outcome `"failed"`
-
-#### Scenario: A refusal after a claim of the trigger shows on the ledger
-
-- **GIVEN** a seeded `pending` profile row, and a `RunAuthorizer` whose `authorize` gives an `err`
-- **WHEN** the caller calls `triggerDataProfile`
-- **THEN** it gives `ok("started")`
-- **AND** the profile row then reaches `failed` with the reason of the host
 
 ### Requirement: The data profiler delivers its result through submit_profile
 
@@ -212,133 +103,9 @@ A tree that the scan kept nothing of MUST NOT reach the agent. The body MUST com
 
 #### Scenario: A wholly quarantined tree
 
-- **GIVEN** staged inputs that the scan quarantines in full
+- **GIVEN** an index root whose files the scan quarantines in full
 - **THEN** the body completes the profile with no groups and the full quarantine accounting, and it starts no sandbox and calls no model
 - **AND** `inspect_data_profile` serves its structure scope as available
-
-### Requirement: The profile trigger starts its workflow through the run launcher
-
-`triggerDataProfile` and `runDataProfile` MUST start the profile workflow through the `RunLauncher` of their deps, and never through `DBOS.startWorkflow`. A tool call of a chat turn runs in a step of the turn workflow, and DBOS refuses a workflow start inside a step. The launcher enqueues the workflow inside a workflow, and starts it elsewhere. The id of the profile workflow does not change.
-
-#### Scenario: A tool call of a turn starts the profile
-
-- **GIVEN** a profile row that a claim moved to `running`
-- **WHEN** a step of a workflow calls `runDataProfile`
-- **THEN** the profile workflow starts, the call gives `ok`, and the row stays `running`
-
-### Requirement: The profile trigger authorizes the profile through a gate
-
-`triggerDataProfile` and `runDataProfile` MUST authorize the profile run through
-`RunAuthorizer.authorize` before they start the workflow. `authorize` is a gate
-(see the `host-hooks` capability). It gives a refusal as an `err` value, and it
-never throws. If `authorize` gives an `err`, the trigger MUST NOT start the
-workflow. The trigger MUST set the claimed profile row to `failed`, with the reason
-of the host as the failure reason. Thus the row does not stay `running`.
-
-For each value of `suspend`, the trigger MUST NOT mark the analysis. No work
-exists yet, thus the refusal does not pause (see the `work-pause` capability).
-
-#### Scenario: A refused authorization starts no profile workflow
-
-- **GIVEN** a `RunAuthorizer` whose `authorize` gives an `err` with `suspend: false`
-- **WHEN** `triggerDataProfile` claims the profile row
-- **THEN** no data-profile workflow starts, and the profile row reaches `failed` with the reason of the host
-- **AND** the analysis status does not change
-
-#### Scenario: A refused authorization with a suspension fails the row
-
-- **GIVEN** a `RunAuthorizer` whose `authorize` gives an `err` with `suspend: true`
-- **WHEN** `triggerDataProfile` claims the profile row
-- **THEN** no data-profile workflow starts, and the profile row reaches `failed` with the reason of the host
-- **AND** the analysis status does not change
-
-### Requirement: The profile pauses in place
-
-The data-profile body MUST pause for each cause of the `work-pause` capability that a model request of the profiler gives. During the pause, the profile row MUST stay `running`, and after the resume, the body MUST send the request again.
-
-A refused spawn with the suspend flag MUST pause the start of the machine, under the work of the profile. The `acquire_sandbox` call of the agent MUST continue to wait, and the profile row MUST stay `running`. A refused spawn with no suspend flag MUST reach the agent as the error of its call with the reason of the host, and it MUST NOT end the profile.
-
-The body MUST NOT mark the analysis for a pause, and it MUST NOT revoke the run authorization for a pause. A failure
-with no cause of a pause takes the failure path of the profile.
-
-#### Scenario: A suspend error from the profiler model pauses the profile
-
-- **GIVEN** a model request of the profiler agent that fails with a provider error of kind `suspend` and the reason `"budget_exceeded"`
-- **WHEN** the body gets the error
-- **THEN** the body waits in `paused` with the cause `host` and the reason `"budget_exceeded"`
-- **AND** the profile row stays `running`, and the workflow stays active
-
-#### Scenario: A refused spawn with a suspension pauses the profile
-
-- **GIVEN** a `resolveSandboxLabels` hook that gives an `err` with `suspend: true`
-- **WHEN** the profiler agent calls `acquire_sandbox`
-- **THEN** no sandbox starts, and the start of the machine waits in `paused` under the profile with the reason of the host
-- **AND** the call waits, and the profile row stays `running`
-
-#### Scenario: A failure without a suspension fails the profile
-
-- **GIVEN** a model request of the profiler agent that fails with an error that is no cause of a pause
-- **WHEN** the body gets the error
-- **THEN** the profile row reaches `failed`, and no pause starts
-
-#### Scenario: A refused sandbox does not end the profile
-
-- **GIVEN** a `resolveSandboxLabels` hook that gives an `err` with `suspend: false`
-- **WHEN** the profiler agent calls `acquire_sandbox`, and then submits a profile from the files that the host read
-- **THEN** the call gives the reason of the host, no sandbox and no pause starts, and the profile completes
-
-### Requirement: A host stops the profile
-
-The harness MUST export `stopDataProfile(deps, analysisId, workflowId)` and `DATA_PROFILE_STOPPED`, the error text `"Data profiling was stopped"`. The stop MUST end the profile workflow when it runs and when it waits in a pause. It MUST cancel the workflow, delete the rows of its pauses, and fail the profile row with the error `DATA_PROFILE_STOPPED`. The write MUST change only a `running` row. The stop MUST send the settled notice only when the write changed the row.
-
-#### Scenario: A stop ends a paused profile
-
-- **GIVEN** a profile whose spawn waits in `paused`
-- **WHEN** a host stops the profile
-- **THEN** the status of the profile workflow is `CANCELLED`
-- **AND** the profile row is `failed` with the error `DATA_PROFILE_STOPPED`
-- **AND** no row of a pause of the profile is left, and the active work of the analysis is empty
-- **AND** the body revokes the run authorization with the reason `data-profile-stopped`
-
-#### Scenario: A profile that settled first keeps its status
-
-- **GIVEN** a profile row that is `completed`
-- **WHEN** `stopDataProfile` runs for its workflow
-- **THEN** the profile row stays `completed`, and no settled notice goes out
-
-### Requirement: The body passes the cancel of a stop through
-
-The body MUST pass the cancel of its workflow through its failure path, and it MUST NOT write the profile row for the cancel. The revoke of the run authorization and the teardown of the sandbox MUST stay in the body, which runs them on its way out, because only the body holds the run session. A retry of the profile can start from the `failed` row.
-
-#### Scenario: A stopped profile can start again
-
-- **GIVEN** a profile that a host stopped
-- **WHEN** the embedder retries the profile
-- **THEN** the retry claims the `failed` row, and a new profile workflow starts
-
-### Requirement: The trigger records the person of a profile
-
-`cortex_analysis_state` MUST carry a nullable `data_profile_user_id`, the person of the latest profile attempt. Each claim of a profile MUST set it to null in its claim update. After `RunAuthorizer.authorize` gives the run session, the dispatch MUST write the `identity.user` of that session to the column. The write MUST come before the start of the workflow.
-
-The write MUST change only a row that is `running`. A clear of the profile MUST set the user to null. The completion of an analysis with no input files MUST also set the user to null. A failed write of the user MUST go to the log, and the profile MUST continue with a null user. A refused authorization MUST leave a null user. A versioned migration MUST add the column, and a row that the migration finds MUST keep a null value.
-
-#### Scenario: A started profile names its person
-
-- **GIVEN** a run authorizer that gives a run session with the `identity.user` `u1`
-- **WHEN** the trigger claims and starts the profile of an analysis
-- **THEN** the profile row holds `data_profile_user_id` `u1`
-
-#### Scenario: A clear of the profile clears its person
-
-- **GIVEN** a completed profile of `u1`
-- **WHEN** the host clears the profile
-- **THEN** the profile row holds a null `data_profile_user_id`
-
-#### Scenario: A new claim clears the earlier person
-
-- **GIVEN** a completed profile of `u1`
-- **WHEN** a rerun claims the profile, and the authorization refuses it
-- **THEN** the profile row holds a null `data_profile_user_id`
 
 ### Requirement: A variation names where it shows
 
@@ -432,7 +199,7 @@ The header readouts run in the body, not in a step. One step MUST record that th
 
 On success the body SHALL write the notes of the profile, and store the result in the ledger of the profile. A text that the store refuses (a NUL, or a half of a surrogate pair after a cut) SHALL go from the stored text, and it SHALL NOT fail the write. The scratch of the profiler SHALL be confined to `runs/data-profile/profile`.
 
-The body MUST revoke the run authorization on each terminal path: success, no-op, failure, and a cancel. A pause is not a terminal path (see "The profile pauses in place"). On a cancel, the body revokes and then passes the cancel through (see "A host stops the profile"). `RunAuthorizer.revoke` is a notice (see the `host-hooks` capability). If `revoke` gives an `err`, the body MUST log the reason at the error level. The terminal outcome of the profile MUST NOT change.
+The body MUST revoke the run authorization on each terminal path: success, no-op, failure, and a cancel. When the end starts a next attempt, that attempt takes the run session, and the body MUST NOT revoke it. A pause is not a terminal path. On a cancel, the body revokes and then passes the cancel through. `RunAuthorizer.revoke` is a notice (see the `host-hooks` capability). If `revoke` gives an `err`, the body MUST log the reason at the error level. The terminal outcome of the profile MUST NOT change.
 
 The body SHALL write one row for each group (`input-group`), one for each variation (`input-dimension`), and one for each file or dataset with a note (`input`). It SHALL NOT write a row for a member that has no note of its own. The text of a row SHALL come from the note and the facts, with no model call. The row of a variation SHALL name a column with the count of its values, and it SHALL NOT hold a cell of the file. Two rows SHALL NOT share a key. A write SHALL replace the rows that the earlier profile of the same owner wrote, and it SHALL touch no row of another writer. The embedding and the write SHALL go in batches.
 
@@ -458,7 +225,7 @@ The body SHALL write one row for each group (`input-group`), one for each variat
 
 - **GIVEN** a `RunAuthorizer` whose `revoke` gives an `err`
 - **WHEN** the body completes a profile
-- **THEN** the profile row stays `completed`, and the body emits `Profile complete` and no `failed` activity
+- **THEN** the profile row stays `completed`
 - **AND** the body logs the reason of the `err` at the error level
 
 ### Requirement: The stored profile keeps facts and notes apart
@@ -482,56 +249,6 @@ A fact SHALL NOT be a part of a note, and a note SHALL NOT be a part of the fact
 - **GIVEN** a group where some members lack an expected index file
 - **WHEN** the record is written
 - **THEN** the gap is in the facts of the item, and in no note
-
-### Requirement: inspect_data_profile gives the profile in two scopes
-
-No data-profile file SHALL exist in the workspace. The harness SHALL expose `inspect_data_profile`, which reads the rows of the index roots of the view when one of them holds a completed result, and the row of the analysis otherwise. A session of an index root scope reads its own index root only. The conversation agent and each sandbox agent SHALL hold the tool, and its description SHALL say that no profile file exists.
-
-The tool SHALL be bounded. `scope: "overview"` (the default) gives the overview, the accounting, and the count of the items. `scope: "items"` gives a page of the items (`page`, `pageSize`, default 20, at most 100) with their facts and notes, and it states `total` and `hasMore`. Each path and each pattern SHALL be a path that the read tools take. With the index roots, the overview SHALL give one entry for each, with its id and its name, and `items` SHALL take the `indexRootId` of one.
-
-Each lifecycle state SHALL be a result and not an error: `ready`, `stale`, `pending`, `failed`, `absent`. A `failed` state SHALL carry the recorded time or null, and an earlier result SHALL be served as `stale`. A stale reason SHALL be a fact of the ledger row: an attempt that runs, or an attempt that failed, over an earlier result. A changed input set SHALL NOT be a reason, because the tool holds no current input set.
-
-#### Scenario: The items carry facts and notes
-
-- **GIVEN** a completed profile
-- **WHEN** an agent calls the tool with `scope: "items"`
-- **THEN** it gets each item with its path or pattern, its counts, its header, and its note
-
-#### Scenario: The count of items is not the size of the dataset
-
-- **GIVEN** a profile with 2 items over 3,001 files
-- **WHEN** an agent calls the tool
-- **THEN** the result gives both numbers
-
-#### Scenario: A changed input set is not reported as stale
-
-- **GIVEN** a `completed` row whose seeded input set names files that the stored profile never covered
-- **WHEN** an agent calls `inspect_data_profile`
-- **THEN** it receives `state: "ready"` and no `staleReason`
-
-#### Scenario: A re-profile in flight is reported as stale
-
-- **GIVEN** a row whose status moved to `running` while an earlier result is still stored on it
-- **WHEN** an agent calls `inspect_data_profile`
-- **THEN** it receives `state: "stale"` with the earlier profile and a `staleReason` that names the attempt
-
-#### Scenario: A surviving prior profile is served as stale, not failed
-
-- **GIVEN** a profile row whose latest attempt failed but which still carries an earlier result
-- **WHEN** an agent calls `inspect_data_profile`
-- **THEN** it receives `state: "stale"` with a `staleReason` that names the failed attempt
-
-#### Scenario: The source rows win over the analysis row
-
-- **GIVEN** an analysis with a completed analysis profile, in a project with a completed profile of an index root of the view
-- **WHEN** an agent calls `inspect_data_profile`
-- **THEN** it receives the profiles of the index roots of the view
-
-#### Scenario: The items of one index root
-
-- **GIVEN** a view with the completed profiles of `src1` and `src2`
-- **WHEN** an agent calls the tool with `scope: "items"` and `indexRootId: "src2"`
-- **THEN** it receives the items of `src2` only
 
 ### Requirement: The agent decides the groups through the targets of its notes
 
@@ -622,3 +339,47 @@ The rendering SHALL stay in one bound. When the bound is short, the descriptions
 - **GIVEN** a profile with more items than the bound holds
 - **WHEN** the orientation renders
 - **THEN** the text states how many items it does not show
+
+### Requirement: inspect_data_profile reads the index roots of the view in two scopes
+
+No data-profile file SHALL exist in the workspace. The harness SHALL expose `inspect_data_profile`, which reads the rows of the index roots of the view. A session of an index root scope reads its own index root only. The conversation agent and each sandbox agent SHALL hold the tool, and its description SHALL say that no profile file exists.
+
+The tool SHALL be bounded. `scope: "overview"` (the default) gives the overview, the accounting, and the count of the items. `scope: "items"` gives a page of the items (`page`, `pageSize`, default 20, at most 100) with their facts and notes, and it states `total` and `hasMore`. Each path and each pattern SHALL be a path that the read tools take. With the index roots, the overview SHALL give one entry for each, with its id and its name, and `items` SHALL take the `indexRootId` of one. With no `indexRootId`, `items` SHALL give the items of the one index root that holds a result. When more than one holds a result, it SHALL list the index roots, and it SHALL tell the agent to name one.
+
+Each lifecycle state SHALL be a result and not an error: `ready`, `stale`, `pending`, `failed`, `absent`. A `failed` state SHALL carry the recorded time or null, and an earlier result SHALL be served as `stale`. A stale reason SHALL be a fact of the ledger row: an attempt that runs, or an attempt that failed, over an earlier result. A changed input set SHALL NOT be a reason, because the tool holds no current input set.
+
+#### Scenario: The items carry facts and notes
+
+- **GIVEN** a completed profile
+- **WHEN** an agent calls the tool with `scope: "items"`
+- **THEN** it gets each item with its path or pattern, its counts, its header, and its note
+
+#### Scenario: The count of items is not the size of the dataset
+
+- **GIVEN** a profile with 2 items over 3,001 files
+- **WHEN** an agent calls the tool
+- **THEN** the result gives both numbers
+
+#### Scenario: A changed input set is not reported as stale
+
+- **GIVEN** a `completed` row, and files of the index root that the stored profile never covered
+- **WHEN** an agent calls `inspect_data_profile`
+- **THEN** it receives `state: "ready"` and no `staleReason`
+
+#### Scenario: A re-profile in flight is reported as stale
+
+- **GIVEN** a row whose status moved to `running` while an earlier result is still stored on it
+- **WHEN** an agent calls `inspect_data_profile`
+- **THEN** it receives `state: "stale"` with the earlier profile and a `staleReason` that names the attempt
+
+#### Scenario: A surviving prior profile is served as stale, not failed
+
+- **GIVEN** a profile row whose latest attempt failed but which still carries an earlier result
+- **WHEN** an agent calls `inspect_data_profile`
+- **THEN** it receives `state: "stale"` with a `staleReason` that names the failed attempt
+
+#### Scenario: The items of one index root
+
+- **GIVEN** a view with the completed profiles of `src1` and `src2`
+- **WHEN** an agent calls the tool with `scope: "items"` and `indexRootId: "src2"`
+- **THEN** it receives the items of `src2` only

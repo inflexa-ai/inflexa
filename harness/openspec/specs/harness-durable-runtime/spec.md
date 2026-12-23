@@ -144,7 +144,7 @@ SHALL be the only way tools start durable runs. Core SHALL NOT branch on which r
 
 - **GIVEN** the `execute_analysis` tool
 - **WHEN** it starts a durable run
-- **THEN** it calls `RunLauncher.launch` and never imports the DBOS engine directly
+- **THEN** it calls `RunLauncher.launchWith` and never imports the DBOS engine directly
 
 #### Scenario: The OSS ArtifactRegistry realization never fails a registration
 

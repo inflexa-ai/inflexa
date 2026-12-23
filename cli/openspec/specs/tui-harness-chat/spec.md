@@ -749,7 +749,7 @@ A paused sub-agent of the turn MUST dock the same prompt, because the resume of 
 
 ### Requirement: The TUI shows the paused work of the open analysis
 
-At the open of an analysis and at each poll tick, the TUI MUST read the paused work of the analysis. The sidebar MUST mark a paused run and a paused profile, and their detail dialogs MUST give the cause. A palette command MUST list the paused work of the analysis in a select dialog, and it MUST resume the item that the user selects.
+At the open of an analysis and at each poll tick, the TUI MUST read the paused work of the analysis. The sidebar MUST mark a paused run, and its detail dialog MUST give the cause. A palette command MUST list the paused work of the analysis in a select dialog, and it MUST resume the item that the user selects.
 
 The stream of the open thread gives the frames of a paused turn, also of a turn that a recovery runs after a restart. Thus its `data-pause` frame docks the pause prompt.
 

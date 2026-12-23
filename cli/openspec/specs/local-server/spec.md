@@ -445,8 +445,7 @@ At the start of each stop, the server MUST write one line to its output: its pid
 
 - the mode of a stop in progress
 - the count of the running chat turns
-- the count of the analyses with a profile drive
-- the count of the runs and of the data profiles whose workflow is live, from the count of the live durable work
+- the count of the runs whose workflow is live, from the count of the live durable work
 
 A ledger read that fails MUST give the state `unreadable`. A server with no runtime MUST give `no_runtime`.
 
@@ -616,7 +615,7 @@ The server MUST use SSE only for the stream of a thread and for the run stream. 
 
 Each event of the thread stream MUST carry an `id:` line with the cursor of the event, and the same cursor in the body. A request with `Last-Event-ID` MUST continue after that cursor. A run client gets a full replay.
 
-The run stream MUST deliver the parts of the harness run-event reader, and it MUST close when that reader settles. The reader ends a run that has a run row with a terminal part, also a canceled, a suspended, a failed, and a wedged run. The harness `run-event-stream` capability lists the cases with no terminal part. A run of a different analysis MUST get 404 `not_found`. The stream of a data profile workflow MUST close when that workflow ends.
+The run stream MUST deliver the parts of the harness run-event reader, and it MUST close when that reader settles. The reader ends a run that has a run row with a terminal part, also a canceled, a suspended, a failed, and a wedged run. The harness `run-event-stream` capability lists the cases with no terminal part. A run of a different analysis MUST get 404 `not_found`.
 
 #### Scenario: A quiet run keeps its stream
 
@@ -2184,7 +2183,6 @@ Each item of `GET /api/v1/analyses` MUST carry the analysis view, `anchorPath`, 
 
 - `lastActivityAt`: the stored activity time of the analysis, as an ISO 8601 string.
 - `folderPresent`: `true` when the cached anchor path exists on disk at the request. It is `false` when the path is `null` or does not exist.
-- `profile`: `{ status, profiledFiles, completedAt }` from the grouped profile read of the harness, or `null`.
 - `latestRun`: `{ runId, status, planTitle, doneSteps, totalSteps, startedAt, completedAt }` from the grouped newest-run read of the harness, or `null`. `planTitle` is `null` when the run has no title.
 - `pendingAsks`: the count of the pending asks of the analysis, or `null`.
 - `busy`: the busy reasons that `GET {A}` gives for the same state of the server.
@@ -2194,19 +2192,18 @@ The `sort` query value MUST select the order. `activity` orders by the activity 
 The count of the database reads of one request MUST NOT depend on the page size. The SQLite reads are the page, the total, and the grouped usage, plus the project resolve when `project` is set. When the phase is `ready`, the Postgres reads are these:
 
 - one grouped newest-run read
-- one grouped profile read
 - one grouped read of the live durable work, with the liveness rule of the busy gate
 - one `askGateway.pending()` call
 
 The existence checks of the anchor paths MUST run with a bounded width.
 
-The route reads only SQLite and the disk before the phase is `ready`, thus it MUST answer in each phase. Until the phase is `ready`, `profile`, `latestRun`, and `pendingAsks` MUST be `null`. Then `busy` MUST hold only the reasons that the server knows with no runtime: the chat turn and the profile drive. The SQLite fields MUST stay.
+The route reads only SQLite and the disk before the phase is `ready`, thus it MUST answer in each phase. Until the phase is `ready`, `latestRun` and `pendingAsks` MUST be `null`. Then `busy` MUST hold only the reason that the server knows with no runtime: the chat turn. The SQLite fields MUST stay.
 
-A Postgres read that fails MUST NOT fail the list. This includes the `askGateway.pending()` call. The field of that read MUST be `null` on each item, and the failure MUST go to the log. A failed profile read MUST add `profile_state_unreadable` to the busy reasons of each item with no profile drive. A failed live-work read MUST add `run_state_unreadable` to the busy reasons of each item. The rule of the busy gate is the same: an unreadable state reads as busy.
+A Postgres read that fails MUST NOT fail the list. This includes the `askGateway.pending()` call. The field of that read MUST be `null` on each item, and the failure MUST go to the log. A failed live-work read MUST add `run_state_unreadable` to the busy reasons of each item. The rule of the busy gate is the same: an unreadable state reads as busy.
 
 #### Scenario: A page sorted by activity
 
-- **GIVEN** 30 analyses, each with runs and a profile, in a server whose phase is `ready`
+- **GIVEN** 30 analyses, each with runs, in a server whose phase is `ready`
 - **WHEN** a client sends `GET /api/v1/analyses?sort=activity&perPage=20`
 - **THEN** the server gives the 20 analyses with the newest activity, newest first, each with its summary
 - **AND** it sends the same count of Postgres reads as for `perPage=1`
@@ -2216,7 +2213,7 @@ A Postgres read that fails MUST NOT fail the list. This includes the `askGateway
 - **GIVEN** a server whose phase is `starting`
 - **WHEN** a client sends `GET /api/v1/analyses`
 - **THEN** the server answers 200
-- **AND** each item has `lastActivityAt` and `folderPresent`, and `profile`, `latestRun`, and `pendingAsks` are `null`
+- **AND** each item has `lastActivityAt` and `folderPresent`, and `latestRun` and `pendingAsks` are `null`
 
 #### Scenario: A bad sort value
 
@@ -2985,7 +2982,7 @@ The server MUST read from the store only the turns of the page. Thus a request c
 
 `GET {A}/paused-work` MUST give the paused work of the analysis from `work.list` of the harness, with the analysis id. Each item MUST carry the work id, the kind, the analysis id, and the thread of a turn. It MUST carry each waiting workflow with its waiter, its state, its cause, its attempt, its next retry, and the start of the wait. For the cause `credential`, the item MUST carry the remedy that the server knows for a failed turn.
 
-The waiter names what waits: the turn, a sub-agent with its agent id, a step with its step id, the synthesis, the run at its charge gate, or the profile. A wait that started before the harness recorded the waiter has no waiter, and its waiting workflow MUST then omit the waiter.
+The waiter names what waits: the turn, a sub-agent with its agent id, a step with its step id, the synthesis, or the run at its charge gate. A wait that started before the harness recorded the waiter has no waiter, and its waiting workflow MUST then omit the waiter.
 
 `POST {A}/paused-work/:workId/resume` MUST resume the work through `work.resume`, with the session of the server. It MUST give 200 with the count of the resumed workflows. It MUST give 404 when the analysis has no such paused work. With no runtime, the two routes give 503.
 
@@ -3927,7 +3924,7 @@ The routes MUST be under `/api/v1`, in these groups:
 - the agents, the turns, and the asks of `{A}`: the agent instances of a thread, the turns, the asks, and the view, the recorded version, and the export of a report
 - the work of `{A}` (`/api/v1/analyses/:analysisId/work`): the stop of one active work
 - the runs of `{A}`: the runs, one run, its stream, its synthesis, its cancel, its retry, its seen mark, the plans, one plan, and its approval
-- the profile of `{A}`: the chat context, the data profile, the sandbox readiness, and the farm heal and link
+- the open of `{A}`: the chat context, the sandbox readiness, and the farm heal and link
 - the records of `{A}`: the usage, the provenance, the artifacts, the evidence, and the timeline
 - the package store: the state, the transfers, and the failed flights (retry and delete)
 - the browser sign-in (`/api/v1/session`): the nonce and the sign-in link

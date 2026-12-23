@@ -158,7 +158,7 @@ container runs with `label=disable`. Setup MUST NOT stop on a limit.
 Cli code SHALL import harness symbols only from the `@inflexa-ai/harness` barrel. The
 barrel SHALL be extended (additive exports only) with the embedder runtime surface the
 cli consumes: DBOS lifecycle (`launchDbos`, `shutdownDbos`, `DbosConfig`),
-data-profile registration and trigger (with their dep/param/result types),
+the deps of the data profile of an index root,
 the sandbox client factory and its config types, the workspace
 filesystem factory, the run-engine surface: sandbox-step and
 execute-analysis registration (with dep/input/result and agent-build context types),
