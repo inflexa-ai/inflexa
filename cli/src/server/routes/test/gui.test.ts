@@ -690,6 +690,18 @@ describe("the hashed assets of the previous bundle", () => {
 });
 
 describe("the bundle of Inflexa Pro at /gui/", () => {
+    test("a failed read of `index.html` leaves no policy in the cache: the next request gets the policy with the hash", async () => {
+        const app = await readyApp();
+        const page = join(bundleRoot(), "index.html");
+        const html = await Bun.file(page).text();
+        rmSync(page);
+        expect((await app.request("/gui/")).status).toBe(404);
+        await Bun.write(page, html);
+        const recovered = await app.request("/gui/");
+        expect(recovered.status).toBe(200);
+        expect(recovered.headers.get("Content-Security-Policy")).toContain(cspSource(THEME_SCRIPT));
+    });
+
     test("the page: /gui/ has `Cache-Control: no-cache` and a CSP of its own origin that permits WebAssembly, not `eval`, its inline script by hash, and no remote content (scenarios: The page, Content of another host)", async () => {
         const app = await readyApp();
         const response = await app.request("/gui/");

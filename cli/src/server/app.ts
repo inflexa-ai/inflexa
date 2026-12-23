@@ -192,6 +192,9 @@ function hostOriginGuard(): MiddlewareHandler<ServerEnv> {
     };
 }
 
+/** The values of `Sec-Fetch-Dest` that the session cookie serves for a GET beside `empty`: the page shows or opens the answer, and never runs it as its own code. */
+const COOKIE_GET_DESTINATIONS: ReadonlySet<string> = new Set(["document", "iframe", "image", "audio", "video"]);
+
 /**
  * 401 `unauthorized` unless the request proves a credential, and it sets `credential` for the handler:
  *
@@ -202,7 +205,9 @@ function hostOriginGuard(): MiddlewareHandler<ServerEnv> {
  *      `same-origin` or `none`: `SameSite=Strict` treats `127.0.0.1:<other port>` as the same site, and a page of
  *      another local server can send the cookie in an `<img>` request that carries no `Origin` header. The Host
  *      check accepts each loopback port, thus a request with no `Sec-Fetch-Site` (an old browser) cannot prove
- *      its page, and its cookie does not count either.
+ *      its page, and its cookie does not count either. The cookie counts also only for a
+ *      `Sec-Fetch-Dest` of `empty`, or for a GET of {@link COOKIE_GET_DESTINATIONS}: the API gives data, and a file of
+ *      the machine must never run in the page.
  *
  * A cookie that names no session gets the message that tells the person to sign in again.
  */
@@ -224,7 +229,10 @@ function credentialAuth(token: string, sessions: BrowserSessionStore): Middlewar
         }
         const site = c.req.header("Sec-Fetch-Site");
         let unknownSession = false;
-        if (site === "same-origin" || site === "none") {
+        const destination = c.req.header("Sec-Fetch-Dest") ?? "";
+        // A form sends its POST as `document` or `iframe`, and `fetch` sends `empty`.
+        const servesDestination = destination === "empty" || (c.req.method === "GET" && COOKIE_GET_DESTINATIONS.has(destination));
+        if ((site === "same-origin" || site === "none") && servesDestination) {
             const secret = getCookie(c, sessionCookieName(listenerPort(c)));
             if (secret !== undefined) {
                 if (sessions.hasSession(secret)) {

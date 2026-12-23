@@ -218,7 +218,7 @@ describe("the update routes", () => {
     test("the first read of a browser session starts a check, and a later read gives its checkedAt", async () => {
         const app = await readyApp(updateNexus({ bundleVersion: "v1.3.0" }), updateOpts(fakeRelease(scriptBinary(NEWER)), NEWER));
         const cookie = await signIn(app, TOKEN);
-        const browser = { Cookie: cookie, "Sec-Fetch-Site": "same-origin" };
+        const browser = { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" };
 
         expect((await app.request("/api/v1/updates", { headers: browser })).status).toBe(200);
         await settleActivation();
