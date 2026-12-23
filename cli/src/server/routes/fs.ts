@@ -1,4 +1,4 @@
-import { queryArtifactOrigins, queryRunsByAnalysis, type ArtifactOrigin, type CortexRunRow, type DbError } from "@inflexa-ai/harness";
+import { queryArtifactOrigins, queryDatasets, queryRunsByAnalysis, type ArtifactOrigin, type CortexRunRow, type DbError } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import type { BigIntStats } from "node:fs";
 import { lstat, mkdir, realpath, stat } from "node:fs/promises";
@@ -15,6 +15,7 @@ import {
     type CardPreview,
     type FileKind,
     type FileOrigin,
+    type FolderDataset,
     type FilePreview,
     type FolderEntryView,
     type FolderFacts,
@@ -61,7 +62,7 @@ import { ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, trimTrailing } from "../.
 import { ABSENT_CODES, contains, locateWorkspaceReadRoot } from "../../modules/analysis/boundary.ts";
 import { defaultOutputSubdir } from "../../modules/analysis/output.ts";
 import { extensionOf, fileKindOf, languageOf } from "../../modules/fs/file_kind.ts";
-import { itemMarksOf } from "../../modules/project/project.ts";
+import { sourcePlacesOf, type SourcePlace } from "../../modules/project/project.ts";
 import {
     createSearchIndexCache,
     DEFAULT_SEARCH_LIMITS,
@@ -114,6 +115,8 @@ export type FsRouteOpts = FileRouteOpts &
         readonly entryDetails: typeof entryDetails;
         /** The harness read of the step that wrote each path of a list. A test replaces it, because the real read needs Postgres. */
         readonly artifactOrigins: (pool: Querier, analysisId: string, paths: readonly string[]) => ResultAsync<ArtifactOrigin[], DbError>;
+        /** The harness read of the folders that are one dataset, for the items of an analysis or of a source. A test replaces it, because the real read needs Postgres. */
+        readonly datasets: typeof queryDatasets;
         /** The most bytes that the preview reads from the start of a file. A test sets a small value to cut the head of a small file. */
         readonly previewBytes: number;
         /** The home folder of the server user. A test gives a path behind a link without a change to the `HOME` of the shared process. */
@@ -164,6 +167,7 @@ export const DEFAULT_FS_ROUTE_OPTS: FsRouteOpts = {
     ...DEFAULT_ANALYSIS_GUARD_OPTS,
     entryDetails,
     artifactOrigins: queryArtifactOrigins,
+    datasets: queryDatasets,
     previewBytes: 64 * 1024,
     homedir,
     search: DEFAULT_SEARCH_LIMITS,
@@ -219,15 +223,15 @@ type ListContext = {
     /** The `hidden` value of the request. It sets the hidden rule of `itemCount`. */
     readonly hidden: boolean;
     /** The paths of the request that are an item of the Local files of the project of the analysis, or inside a folder item. */
-    readonly marked: ReadonlySet<string>;
+    readonly places: ReadonlyMap<string, SourcePlace>;
 };
 
-/** The paths of `paths` that are an item of the project of an analysis, or inside a folder item. An analysis that is gone marks none. */
-function itemMarksOfAnalysis(analysisId: string, paths: readonly string[]): Result<Set<string>, LocalDbError> {
-    return getAnalysis(analysisId).andThen((analysis) => (analysis === null ? ok(new Set<string>()) : itemMarksOf(analysis.projectId, paths)));
+/** The places of `paths` in the Local files of the project of an analysis. An analysis that is gone has none. */
+function sourcePlacesOfAnalysis(analysisId: string, paths: readonly string[]): Result<Map<string, SourcePlace>, LocalDbError> {
+    return getAnalysis(analysisId).andThen((analysis) => (analysis === null ? ok(new Map<string, SourcePlace>()) : sourcePlacesOf(analysis.projectId, paths)));
 }
 
-async function entryView(entry: FolderEntry, list: ListContext, opts: FsRouteOpts): Promise<Omit<FolderEntryView, "origin">> {
+async function entryView(entry: FolderEntry, list: ListContext, opts: FsRouteOpts): Promise<Omit<FolderEntryView, keyof LedgerFacts>> {
     const details = await opts.entryDetails(entry, list.identity);
     const isFolder = entry.kind === "folder" || details.link?.targetKind === "folder";
     const itemCount = isFolder
@@ -250,8 +254,63 @@ async function entryView(entry: FolderEntry, list: ListContext, opts: FsRouteOpt
         writable: details.writable,
         hidden: entry.hidden,
         itemCount,
-        isSource: list.marked.has(entry.path),
+        isSource: list.places.has(entry.path),
     };
+}
+
+/** The entries below the workspace root, by their path relative to it. */
+function entriesBelow(entries: readonly FolderEntry[], root: string): Map<string, string> {
+    const relativeOf = new Map<string, string>();
+    for (const entry of entries) {
+        if (entry.path !== root && contains(root, entry.path)) relativeOf.set(relative(root, entry.path).split(sep).join("/"), entry.path);
+    }
+    return relativeOf;
+}
+
+/** What the harness knows of an entry. */
+type LedgerFacts = Pick<FolderEntryView, "origin" | "dataset">;
+
+/**
+ * The dataset of each folder of the page, keyed by the absolute path: one read for the workspace, and one for each
+ * source. A failed read gives none, because a list with no dataset is better than no list.
+ */
+async function readDatasets(
+    entries: readonly FolderEntry[],
+    root: string | null,
+    places: ReadonlyMap<string, SourcePlace>,
+    pool: Querier,
+    analysisId: string,
+    opts: FsRouteOpts,
+): Promise<ReadonlyMap<string, FolderDataset>> {
+    const folders = entries.filter((entry) => entry.kind === "folder");
+    const reads = new Map<string, { owner: Parameters<typeof queryDatasets>[1]; absoluteOf: Map<string, string> }>();
+    if (root !== null) reads.set("workspace", { owner: { kind: "analysis", analysisId }, absoluteOf: entriesBelow(folders, root) });
+    for (const { path } of folders) {
+        const place = places.get(path);
+        if (place === undefined) continue;
+        const read = reads.get(place.sourceId) ?? { owner: { kind: "index_root", indexRootId: place.sourceId }, absoluteOf: new Map<string, string>() };
+        read.absoluteOf.set(place.path, path);
+        reads.set(place.sourceId, read);
+    }
+    const found = new Map<string, FolderDataset>();
+    await Promise.all(
+        [...reads.values()]
+            .filter(({ absoluteOf }) => absoluteOf.size > 0)
+            .map(({ owner, absoluteOf }) =>
+                opts.datasets(pool, owner, [...absoluteOf.keys()]).match(
+                    (datasets) => {
+                        for (const [path, dataset] of datasets) {
+                            const absolute = absoluteOf.get(path);
+                            if (absolute !== undefined) found.set(absolute, { ...dataset });
+                        }
+                    },
+                    (cause) => {
+                        getLogger("server").warn({ err: cause }, "could not read the datasets for the list of a folder");
+                    },
+                ),
+            ),
+    );
+    return found;
 }
 
 /**
@@ -266,10 +325,7 @@ async function readOrigins(
     analysisId: string,
     opts: FsRouteOpts,
 ): Promise<ReadonlyMap<string, FileOrigin>> {
-    const relativeOf = new Map<string, string>();
-    for (const entry of entries) {
-        if (entry.path !== root && contains(root, entry.path)) relativeOf.set(relative(root, entry.path).split(sep).join("/"), entry.path);
-    }
+    const relativeOf = entriesBelow(entries, root);
     if (relativeOf.size === 0) return new Map();
     return opts.artifactOrigins(pool, analysisId, [...relativeOf.keys()]).match(
         (rows) => {
@@ -289,7 +345,7 @@ async function readOrigins(
 }
 
 /**
- * The views of `entries` for one request: the facts, the item count, the input mark, and the origin of each entry, in the
+ * The views of `entries` for one request: the facts, the item count, the input mark, the origin, and the dataset of each entry, in the
  * order of `entries`. The inputs and the workspace root of `analysisId` are read one time for the request, and the origins
  * with one ledger read for `entries`. The error channel holds the 500 response to send.
  */
@@ -302,28 +358,34 @@ async function enrichEntries(
     hidden: boolean,
 ): Promise<Result<FolderEntryView[], Response>> {
     const analysisId = filterValue(c.req.query("analysisId"));
-    let marked = new Set<string>();
+    let places = new Map<string, SourcePlace>();
     let origins: Promise<ReadonlyMap<string, FileOrigin>> = Promise.resolve(new Map());
+    let datasets: Promise<ReadonlyMap<string, FolderDataset>> = Promise.resolve(new Map());
     if (analysisId !== undefined) {
-        const marks = itemMarksOfAnalysis(
+        const held = sourcePlacesOfAnalysis(
             analysisId,
             entries.map((entry) => entry.path),
         );
-        if (marks.isErr()) return err(internalError(c, marks.error, "read the items of the project"));
-        marked = marks.value;
+        if (held.isErr()) return err(internalError(c, held.error, "read the items of the project"));
+        places = held.value;
 
         const runtime = boot.runtime();
         if (runtime !== null) {
             const root = await locateWorkspaceReadRoot(analysisId);
             if (root.isErr()) return err(internalError(c, root.error, "locate the workspace folder"));
             if (root.value !== null) origins = readOrigins(entries, root.value.canonical, runtime.pool, analysisId, opts);
+            datasets = readDatasets(entries, root.value?.canonical ?? null, places, runtime.pool, analysisId, opts);
         }
     }
 
-    const list: ListContext = { identity, hidden, marked };
+    const list: ListContext = { identity, hidden, places };
     const queue = new PQueue({ concurrency: ENTRY_READ_WIDTH });
-    const [views, originOf] = await Promise.all([Promise.all(entries.map((entry) => queue.add(() => entryView(entry, list, opts)))), origins]);
-    return ok(views.map((view): FolderEntryView => ({ ...view, origin: originOf.get(view.path) ?? null })));
+    const [views, originOf, datasetOf] = await Promise.all([
+        Promise.all(entries.map((entry) => queue.add(() => entryView(entry, list, opts)))),
+        origins,
+        datasets,
+    ]);
+    return ok(views.map((view): FolderEntryView => ({ ...view, origin: originOf.get(view.path) ?? null, dataset: datasetOf.get(view.path) ?? null })));
 }
 
 /** The `hidden` query value of the list and the search: absent is false. The error channel holds the 400 response to send. */
@@ -727,6 +789,17 @@ async function analysisPlaces(
         runtime !== null && workspace !== null
             ? readOrigins(entries, workspace.canonical, runtime.pool, analysisId, opts)
             : Promise.resolve(new Map<string, FileOrigin>());
+    const held =
+        analysis.value === null
+            ? ok(new Map<string, SourcePlace>())
+            : sourcePlacesOf(
+                  analysis.value.projectId,
+                  refs.map((item) => item.path),
+              );
+    if (held.isErr()) return err(internalError(c, held.error, "read the items of the project"));
+    const places = held.value;
+    const datasets =
+        runtime === null ? new Map<string, FolderDataset>() : readDatasets(entries, workspace?.canonical ?? null, places, runtime.pool, analysisId, opts);
     const runs =
         runtime !== null && workspace !== null
             ? await opts.listRuns(runtime.pool, analysisId, { limit: PLACE_RUNS_CAP }).match(
@@ -738,17 +811,18 @@ async function analysisPlaces(
               )
             : [];
 
-    const list: ListContext = { identity, hidden: false, marked: new Set(refs.map((item) => item.path)) };
-    const [views, originOf, runPlaces] = await Promise.all([
+    const list: ListContext = { identity, hidden: false, places };
+    const [views, originOf, datasetOf, runPlaces] = await Promise.all([
         Promise.all(entries.map((entry) => queue.add(() => entryView(entry, list, opts)))),
         origins,
+        datasets,
         workspace === null ? [] : runPlacesOf(workspace.canonical, runs, queue),
     ]);
     items.push({
         kind: "sources",
         label: "Local files",
         count: listed.value.total,
-        entries: views.map((view): FolderEntryView => ({ ...view, origin: originOf.get(view.path) ?? null })),
+        entries: views.map((view): FolderEntryView => ({ ...view, origin: originOf.get(view.path) ?? null, dataset: datasetOf.get(view.path) ?? null })),
     });
     items.push(...runPlaces);
     return ok(items);
@@ -1054,8 +1128,8 @@ export function fsRoutes(boot: ServerBoot<PoolRuntime>, opts: FsRouteOpts = DEFA
         const made = await ResultAsync.fromPromise(mkdir(path), (cause) => cause);
         if (made.isErr()) return makeFolderError(c, path, made.error);
         const entry: FolderEntry = { name: name.value, path, kind: "folder", hidden: name.value.startsWith(".") };
-        const list: ListContext = { identity, hidden: false, marked: new Set() };
-        return c.json({ ...(await entryView(entry, list, opts)), origin: null } satisfies FolderEntryView, 201);
+        const list: ListContext = { identity, hidden: false, places: new Map() };
+        return c.json({ ...(await entryView(entry, list, opts)), origin: null, dataset: null } satisfies FolderEntryView, 201);
     });
 
     routes.post("/recents", async (c) => {

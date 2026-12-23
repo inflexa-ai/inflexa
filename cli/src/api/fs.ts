@@ -54,6 +54,19 @@ export type FolderEntryView = {
     isSource: boolean;
     /** The step that wrote the file, from the artifact ledger. `null` when the ledger has no run and step for the path, and without `analysisId`. */
     origin: FileOrigin | null;
+    /** The facts of a folder that is one dataset. `null` for each other entry, and without `analysisId`. */
+    dataset: FolderDataset | null;
+};
+
+/** A folder of many files that are one thing: a Zarr store, a 10x matrix, or a DICOM series. */
+export type FolderDataset = {
+    kind: "zarr" | "10x" | "dicom";
+    /** The count of the files of the dataset. */
+    files: number;
+    /** The bytes of the files of the dataset. */
+    sizeBytes: number;
+    /** True when the folder also holds a file that is not of the dataset. */
+    otherFiles: boolean;
 };
 
 /** The run and the step that wrote a file. */

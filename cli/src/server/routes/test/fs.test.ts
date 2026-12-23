@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, s
 import { open } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
-import type { ArtifactOrigin } from "@inflexa-ai/harness";
+import type { ArtifactOrigin, Dataset } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { err, errAsync, ok, okAsync } from "neverthrow";
 import { z } from "zod";
@@ -46,6 +46,7 @@ const entryBody = z.looseObject({
     itemCount: maybe,
     isSource: maybe,
     origin: maybe,
+    dataset: maybe,
 });
 const folderListBody = z.looseObject({ entries: z.array(entryBody), folder: z.looseObject({ path: z.string(), readable: maybe }), total: z.number() });
 const searchResultBody = z.looseObject({ truncated: z.boolean(), hits: z.array(z.looseObject({ subpath: z.string(), entry: entryBody })) });
@@ -296,6 +297,7 @@ describe("GET /api/v1/fs/list", () => {
             itemCount: null,
             isSource: false,
             origin: null,
+            dataset: null,
         });
     });
 
@@ -453,6 +455,7 @@ describe("GET /api/v1/fs/list", () => {
         expect(body.folder.path).toBe("/");
         for (const entry of body.entries) {
             expect(Object.keys(entry).sort()).toEqual([
+                "dataset",
                 "hidden",
                 "isSource",
                 "itemCount",
@@ -731,6 +734,63 @@ describe("GET /api/v1/fs/list isSource and origin", () => {
             ["hit3.csv", null],
             ["hit4.csv", null],
         ]);
+    });
+
+    test("gives the dataset of a folder of a source and of a step, from the items of each owner", async () => {
+        const store = { kind: "zarr", files: 501, sizeBytes: 9000, otherFiles: false } as const;
+        const matrix = { kind: "10x", files: 3, sizeBytes: 45, otherFiles: true } as const;
+        const known: Record<string, ReadonlyMap<string, Dataset>> = {
+            analysis: new Map([["runs/r1/s1/output/cells.zarr", store]]),
+            index_root: new Map([[`${basename(outside)}/s1`, matrix]]),
+        };
+        const asked: { owner: string; paths: readonly string[] }[] = [];
+        const app = (boot: ServerBoot<PoolRuntime>): ReturnType<typeof fsRoutes> =>
+            fsRoutes(boot, {
+                ...DEFAULT_FS_ROUTE_OPTS,
+                acquireLock: () => ({ acquired: true }),
+                artifactOrigins: () => okAsync([]),
+                datasets: (_pool, owner, paths) => {
+                    asked.push({ owner: owner.kind, paths });
+                    return okAsync(known[owner.kind] ?? new Map());
+                },
+            });
+        const datasetsOf = async (boot: ServerBoot<PoolRuntime>, path: string, query = "&analysisId=a1"): Promise<unknown[][]> => {
+            const response = await app(boot).request(`/list?path=${encodeURIComponent(path)}${query}`);
+            return folderListBody.parse(await jsonBody(response)).entries.map((e) => [e.name, e.dataset]);
+        };
+        mkdirSync(join(outside, "s1"));
+        mkdirSync(join(outside, "raw"));
+        writeFileSync(join(outside, "meta.csv"), "x");
+        declareSource(outside, true);
+        const output = seedOutput();
+        mkdirSync(join(output, "cells.zarr"));
+
+        expect(await datasetsOf(readyBoot, outside)).toEqual([
+            ["raw", null],
+            ["s1", matrix],
+            ["meta.csv", null],
+        ]);
+        expect(await datasetsOf(readyBoot, output)).toEqual([
+            ["cells.zarr", store],
+            ["de.csv", null],
+            ["other.csv", null],
+        ]);
+        expect(asked).toEqual([
+            { owner: "index_root", paths: [`${basename(outside)}/raw`, `${basename(outside)}/s1`] },
+            { owner: "analysis", paths: ["runs/r1/s1/output/cells.zarr"] },
+        ]);
+
+        expect(await datasetsOf(idleBoot(), output)).toEqual([
+            ["cells.zarr", null],
+            ["de.csv", null],
+            ["other.csv", null],
+        ]);
+        expect(await datasetsOf(readyBoot, output, "")).toEqual([
+            ["cells.zarr", null],
+            ["de.csv", null],
+            ["other.csv", null],
+        ]);
+        expect(asked).toHaveLength(2);
     });
 
     test("sends no ledger read for a folder outside the workspace, and gives null origins", async () => {
@@ -1203,6 +1263,7 @@ describe("GET /api/v1/fs/search", () => {
                 language: "text",
                 isSource: false,
                 origin: null,
+                dataset: null,
             },
             subpath: "figures",
         });
@@ -1727,6 +1788,7 @@ describe("POST /api/v1/fs/folders", () => {
             itemCount: 0,
             isSource: false,
             origin: null,
+            dataset: null,
         });
         expect(readdirSync(join(root, "results"))).toEqual([]);
     });

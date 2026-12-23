@@ -1128,6 +1128,7 @@ export const mockRunArtifacts: ArtifactList = {
             fileType: "text/csv",
             kind: "table",
             language: "csv",
+            dataset: null,
             role: "step_output",
             ownerKind: "run",
             runId: mockRunningRun.runId,
