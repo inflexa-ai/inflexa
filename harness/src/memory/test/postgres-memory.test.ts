@@ -1,7 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
@@ -18,6 +15,7 @@ import { createPostgresMemory } from "../postgres-memory.js";
 import { MEMORY_DELTA_MAX_CHARS } from "../render.js";
 import { createThreadHistory } from "../thread-history.js";
 import { createThreadStore } from "../thread-store.js";
+import type { RunSynthesis } from "../../schemas/run-synthesis.js";
 
 const ANALYSIS_A = "analysis-mem-a";
 const ANALYSIS_B = "analysis-mem-b";
@@ -28,7 +26,6 @@ const ORG_B = "org-b";
 
 let pool: Pool;
 let drop: () => Promise<void>;
-const tempDirs: string[] = [];
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("memory-postgres"));
@@ -38,7 +35,6 @@ beforeEach(async () => {
 
 afterEach(async () => {
     await drop();
-    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
 async function seedUserMessage(analysisId: string, threadId: string, content: string, synthetic = false): Promise<string> {
@@ -530,50 +526,38 @@ describe("createPostgresMemory", () => {
         expect(recalled.hits[0]?.score).toBeGreaterThan(0.9);
     });
 
-    it("folds run synthesis.json into analysis memory, keeps automatic refutes contested, and stays idempotent", async () => {
-        const root = await mkdtemp(join(tmpdir(), "memory-fold-test-"));
-        tempDirs.push(root);
+    it("folds the synthesis of a run into analysis memory, keeps automatic refutes contested, and stays idempotent", async () => {
         await seedRun(ANALYSIS_A, "run-fold-1");
         await seedRun(ANALYSIS_A, "run-fold-2");
         await seedFiles(ANALYSIS_A, "run-fold-1", ["runs/run-fold-1/T1S1/output/gsea.tsv", "runs/run-fold-1/T1S1/output/kras_enrichment.png"]);
         await seedFiles(ANALYSIS_A, "run-fold-2", ["runs/run-fold-2/T1S1/output/de_batch_adjusted.tsv", "runs/run-fold-2/T1S1/output/batch_pca.png"]);
 
-        const synthesisDir1 = join(root, "runs", "run-fold-1");
-        const synthesisDir2 = join(root, "runs", "run-fold-2");
-        await mkdir(synthesisDir1, { recursive: true });
-        await mkdir(synthesisDir2, { recursive: true });
-
-        await writeFile(
-            join(synthesisDir1, "synthesis.json"),
-            JSON.stringify({
-                runId: "run-fold-1",
-                findings: [
-                    {
-                        title: "KRAS pathway active",
-                        description: "KRAS downstream genes are upregulated in responders.",
-                        verdict: "supported",
-                        confidence: "medium",
-                        confirmation: "GSEA NES=1.9, FDR=0.03 in discovery cohort",
-                        stepId: "T1S1",
-                        references: [{ pmid: "31501552", citation: "Doe 2019", concordance: "supports" }],
-                        files: ["runs/run-fold-1/T1S1/output/gsea.tsv"],
-                        deliverables: ["runs/run-fold-1/T1S1/output/kras_enrichment.png"],
-                    },
-                ],
-                limitations: ["Small sample size (n=8)"],
-            }),
-            "utf8",
-        );
+        const synthesis1: RunSynthesis = {
+            runId: "run-fold-1",
+            findings: [
+                {
+                    title: "KRAS pathway active",
+                    description: "KRAS downstream genes are upregulated in responders.",
+                    verdict: "supported",
+                    confidence: "medium",
+                    confirmation: "GSEA NES=1.9, FDR=0.03 in discovery cohort",
+                    stepId: "T1S1",
+                    references: [{ pmid: "31501552", citation: "Doe 2019", concordance: "supports" }],
+                    files: ["runs/run-fold-1/T1S1/output/gsea.tsv"],
+                    deliverables: ["runs/run-fold-1/T1S1/output/kras_enrichment.png"],
+                },
+            ],
+            limitations: ["Small sample size (n=8)"],
+        };
 
         const memory1 = createPostgresMemory({
             pool,
-            resolveWorkspaceRoot: () => Promise.resolve(root),
         });
 
         const firstFold = (
             await memory1.write({
                 scope: { kind: "analysis", analysisId: ANALYSIS_A },
-                draft: { kind: "run-ended", runId: "run-fold-1" },
+                draft: { kind: "run-ended", runId: "run-fold-1", synthesis: synthesis1 },
                 author: { kind: "agent", id: "run-agent", runId: "run-fold-1" },
                 callKey: "run-fold:run-fold-1",
             })
@@ -586,7 +570,7 @@ describe("createPostgresMemory", () => {
         const replayFold = (
             await memory1.write({
                 scope: { kind: "analysis", analysisId: ANALYSIS_A },
-                draft: { kind: "run-ended", runId: "run-fold-1" },
+                draft: { kind: "run-ended", runId: "run-fold-1", synthesis: synthesis1 },
                 author: { kind: "agent", id: "run-agent", runId: "run-fold-1" },
                 callKey: "run-fold:run-fold-1",
             })
@@ -594,27 +578,23 @@ describe("createPostgresMemory", () => {
         expect(replayFold).toEqual(firstFold);
 
         // Second run refutes the first finding via observer fold -> marks it contested (NOT refuted).
-        await writeFile(
-            join(synthesisDir2, "synthesis.json"),
-            JSON.stringify({
-                runId: "run-fold-2",
-                findings: [
-                    {
-                        title: "KRAS signal disappears after batch adjustment",
-                        description: "Batch-adjusted DE shows no KRAS enrichment (FDR=0.72).",
-                        verdict: "not_supported",
-                        confidence: "high",
-                        confirmation: "Batch-adjusted limma FDR=0.72",
-                        stepId: "T1S1",
-                        references: [],
-                        files: ["runs/run-fold-2/T1S1/output/de_batch_adjusted.tsv"],
-                        deliverables: ["runs/run-fold-2/T1S1/output/batch_pca.png"],
-                    },
-                ],
-                limitations: [],
-            }),
-            "utf8",
-        );
+        const synthesis2: RunSynthesis = {
+            runId: "run-fold-2",
+            findings: [
+                {
+                    title: "KRAS signal disappears after batch adjustment",
+                    description: "Batch-adjusted DE shows no KRAS enrichment (FDR=0.72).",
+                    verdict: "not_supported",
+                    confidence: "high",
+                    confirmation: "Batch-adjusted limma FDR=0.72",
+                    stepId: "T1S1",
+                    references: [],
+                    files: ["runs/run-fold-2/T1S1/output/de_batch_adjusted.tsv"],
+                    deliverables: ["runs/run-fold-2/T1S1/output/batch_pca.png"],
+                },
+            ],
+            limitations: [],
+        };
         const foldObserver = scriptedModel([
             reply([
                 text(
@@ -628,7 +608,6 @@ describe("createPostgresMemory", () => {
         ]);
         const memory2 = createPostgresMemory({
             pool,
-            resolveWorkspaceRoot: () => Promise.resolve(root),
             observer: { provider: foldObserver.provider, model: "small-test" },
         });
         const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "p1", threadId: "t1" } });
@@ -636,7 +615,7 @@ describe("createPostgresMemory", () => {
         (
             await memory2.write({
                 scope: { kind: "analysis", analysisId: ANALYSIS_A },
-                draft: { kind: "run-ended", runId: "run-fold-2" },
+                draft: { kind: "run-ended", runId: "run-fold-2", synthesis: synthesis2 },
                 author: { kind: "agent", id: "run-agent", runId: "run-fold-2" },
                 callKey: "run-fold:run-fold-2",
                 session,
@@ -669,22 +648,12 @@ describe("createPostgresMemory", () => {
         expect(catchingUp.openQuestionCount).toBe(1);
         expect(catchingUp.latestConfirmed).toBeNull();
 
-        // Missing synthesis.json degrades cleanly.
-        const missingSynth = (
-            await memory2.write({
-                scope: { kind: "analysis", analysisId: ANALYSIS_A },
-                draft: { kind: "run-ended", runId: "run-without-synthesis" },
-                author: { kind: "agent", id: "run-agent", runId: "run-without-synthesis" },
-            })
-        )._unsafeUnwrap();
-        expect(missingSynth).toEqual({ accepted: true, entryIds: [] });
-
         // Replaying run-fold-2 with the same callKey short-circuits BEFORE invoking the observer LLM again.
         const callsBeforeReplay = foldObserver.calls.length;
         const replayFold2 = (
             await memory2.write({
                 scope: { kind: "analysis", analysisId: ANALYSIS_A },
-                draft: { kind: "run-ended", runId: "run-fold-2" },
+                draft: { kind: "run-ended", runId: "run-fold-2", synthesis: synthesis2 },
                 author: { kind: "agent", id: "run-agent", runId: "run-fold-2" },
                 callKey: "run-fold:run-fold-2",
                 session,
@@ -694,8 +663,7 @@ describe("createPostgresMemory", () => {
         expect(foldObserver.calls.length).toBe(callsBeforeReplay);
     });
 
-    it("folds inline draft.synthesis without reading disk, batches writes atomically, and enforces blank viewer refusal", async () => {
-        // Inline draft.synthesis works even when resolveWorkspaceRoot is omitted.
+    it("batches the writes of a fold atomically, and enforces blank viewer refusal", async () => {
         await seedFiles(ANALYSIS_A, "run-inline-1", ["runs/run-inline-1/T1S1/output/fgsea.tsv", "runs/run-inline-1/T1S1/output/myc_plot.png"]);
         const memory = createPostgresMemory({ pool });
         const inlineFold = (

@@ -1,19 +1,21 @@
 /**
- * The synthesis of a run: the checks of a submitted synthesis, the PMID record of the lookups, and the disk reads and
- * writes of the synthesis record. The run agent submits the synthesis (`agents/run-agent.ts`), and the checks here
- * refuse what its schema cannot: a step id that no summary holds, a theme that names no finding, a key reference that
- * no finding cites, a PMID that is not numeric or that no lookup of the turn returned, and a method reference that the
- * method sources of its step do not list.
+ * The synthesis of a run: the checks of a submitted synthesis, the PMID record of the lookups, the write of the synthesis
+ * record, and the reads of the summaries and the synthesis records of finished work. The run agent submits the synthesis
+ * (`agents/run-agent.ts`), and the checks here refuse what its schema cannot: a step id that no summary holds, a theme
+ * that names no finding, a key reference that no finding cites, a PMID that is not numeric or that no lookup of the turn
+ * returned, and a method reference that the method sources of its step do not list.
  */
 
-import { open, readFile } from "node:fs/promises";
 import { join } from "node:path";
+
+import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
+import type { AgentSession } from "../auth/types.js";
 import { writeFileWithinRoot } from "../lib/fs-helpers.js";
 import { isAllDigits } from "../lib/text.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { tryFs } from "../lib/fs-result.js";
+import type { FsError } from "../lib/fs-result.js";
 import { safeParseJsonAs } from "../lib/parse-json.js";
 
 import {
@@ -29,6 +31,7 @@ import { citationKeyOfSource } from "./step-methods.js";
 import type { RunSynthesisPart } from "../contracts/chat-parts.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import { isSafeId, runDir, stepRunId, stepSummaryPaths } from "../workspace/paths.js";
+import type { ReadAccess } from "../workspace/read-access.js";
 
 import type { ChatDataPart } from "../loop/types.js";
 import { readToolResultImages, withToolCallRecord, withToolResultImages, type Tool } from "../tools/define-tool.js";
@@ -205,13 +208,60 @@ export function checkSynthesis(synthesis: SynthesisDraft, ctx: SynthesisCheckCon
     ];
 }
 
-// ── Disk I/O — load summaries + persist synthesis ───────────────────
+// ── The files of a run: the summaries of its steps and its synthesis ─
 
-export type LoadStepSummariesInput = {
-    /** Absolute host root of the analysis's workspace tree. */
-    readonly workspaceRoot: string;
+/** Reads the files of a finished step or run from the place where the host keeps them. */
+export type FinishedWorkReader = {
+    readonly readAccess: ReadAccess;
+    /** A session of the analysis that holds the run. */
+    readonly session: AgentSession;
+};
+
+/** The most bytes that one read takes of a summary or of a synthesis record. The two are small by construction. */
+const TEXT_CAP_BYTES = 1024 * 1024;
+
+/** `whole` is false for a text that the cap cut. */
+type HeadText = { readonly kind: "ok"; readonly text: string; readonly whole: boolean } | { readonly kind: "absent" } | { readonly kind: "refused" };
+
+/**
+ * The text of each path of the own tree, in the order of the paths. `absent`: the file is in no place. `refused`: the host
+ * does not serve the path, for example because a link leaves the tree. A read that fails fails the call, thus no caller
+ * takes a fault for an absence.
+ */
+async function readTexts({ readAccess, session }: FinishedWorkReader, paths: readonly string[]): Promise<Result<HeadText[], FsError>> {
+    const outcomes = await readAccess.firstBytes(session, paths, TEXT_CAP_BYTES, (bytes, file) => ({
+        kind: "ok" as const,
+        text: bytes.toString("utf8"),
+        whole: file.size <= TEXT_CAP_BYTES,
+    }));
+    const texts: HeadText[] = [];
+    for (const [index, outcome] of outcomes.entries()) {
+        switch (outcome.kind) {
+            case "ok":
+                texts.push(outcome.value);
+                break;
+            case "not_found":
+                texts.push({ kind: "absent" });
+                break;
+            case "out_of_scope":
+                texts.push({ kind: "refused" });
+                break;
+            case "changed":
+                return err({ type: "read_failed", op: "finishedWork.read", path: paths[index], cause: new Error("the file changes now") });
+            case "failed":
+                return err(outcome.error);
+            default: {
+                const unhandled: never = outcome;
+                throw new Error(`unhandled outcome: ${JSON.stringify(unhandled)}`);
+            }
+        }
+    }
+    return ok(texts);
+}
+
+export type LoadStepSummariesInput = FinishedWorkReader & {
     readonly runId: string;
-    readonly completedSteps: readonly string[];
+    readonly stepIds: readonly string[];
     readonly agentByStepId?: Readonly<Record<string, string>>;
     /** The steps that a retry reused, each mapped to the run that ran it. Each other step ran in `runId`. */
     readonly reusedStepRunById?: Readonly<Record<string, string>>;
@@ -220,39 +270,43 @@ export type LoadStepSummariesInput = {
 /** A summary that a step wrote, with the run that holds it and its workspace-relative path. */
 export type LoadedStepSummary = StepSummary & { readonly runId: string; readonly path: string };
 
+/** `missing` names each step with no summary, or an empty one. The caller knows which steps completed, thus it decides what that means. */
+export type LoadedStepSummaries = { readonly summaries: readonly LoadedStepSummary[]; readonly missing: readonly string[] };
+
 /**
- * Read the summary of each completed step: `summary.md` of the step directory, or `output/summary.md` for a step
- * that ran before the work directory existed. Steps with missing or empty summaries are silently dropped — the
- * caller decides what to do when the resulting array is empty.
+ * Read the summary of each step, in the order of the steps: `summary.md` of the step directory, or `output/summary.md`
+ * for a step that ran before the work directory existed.
  */
-export async function loadStepSummariesFromDisk(args: LoadStepSummariesInput): Promise<LoadedStepSummary[]> {
-    const out: LoadedStepSummary[] = [];
-    for (const stepId of args.completedSteps) {
+export async function loadStepSummaries(args: LoadStepSummariesInput): Promise<Result<LoadedStepSummaries, FsError>> {
+    const steps = args.stepIds.map((stepId) => {
         const runId = stepRunId(args.reusedStepRunById, stepId, args.runId);
-        for (const path of stepSummaryPaths(runId, stepId)) {
-            let markdown: string;
-            try {
-                markdown = await readFile(join(args.workspaceRoot, path), "utf8");
-            } catch {
-                // Missing summary at this path — the next path, or none. Steps that produced no summary do not
-                // contribute to synthesis.
-                continue;
-            }
-            if (markdown.trim().length > 0) out.push({ stepId, agentId: args.agentByStepId?.[stepId] ?? "analyst", markdown, runId, path });
-            break;
+        return { stepId, runId, paths: stepSummaryPaths(runId, stepId) };
+    });
+    const read = await readTexts(
+        args,
+        steps.flatMap(({ paths }) => paths),
+    );
+    return read.map((texts) => {
+        const summaries: LoadedStepSummary[] = [];
+        const missing: string[] = [];
+        let at = 0;
+        for (const { stepId, runId, paths } of steps) {
+            // A step can put a link at these paths that leaves the tree. The host refuses such a path at each read, thus a
+            // refusal is a missing summary and not a failure of the run.
+            const found = paths.flatMap((path, index) => {
+                const read = texts[at + index];
+                return read?.kind === "ok" ? [{ path, text: read.text }] : [];
+            })[0];
+            at += paths.length;
+            if (found === undefined || found.text.trim() === "") missing.push(stepId);
+            else summaries.push({ stepId, agentId: args.agentByStepId?.[stepId] ?? "analyst", markdown: found.text, runId, path: found.path });
         }
-    }
-    return out;
+        return { summaries, missing };
+    });
 }
 
 /** The file name of the synthesis record inside the run directory. */
 const SYNTHESIS_FILE = "synthesis.json";
-
-/**
- * The cap of one synthesis read. A synthesis record is small by construction, and the cap bounds the
- * cost of a file that is not. A file over the cap gives no text, because a cut JSON text cannot parse.
- */
-const SYNTHESIS_CAP_BYTES = 1024 * 1024;
 
 export type PersistSynthesisInput = {
     /** Absolute host root of the analysis's workspace tree. */
@@ -272,63 +326,43 @@ export async function persistSynthesis(args: PersistSynthesisInput): Promise<{ r
     return { path, sizeBytes: Buffer.byteLength(text) };
 }
 
-export type ReadSynthesisInput = {
-    /** Absolute host root of the analysis's workspace tree. */
-    readonly workspaceRoot: string;
-    readonly runId: string;
-};
-
 /**
- * Read the text of a synthesis record under the cap, or give `undefined` when the bytes do not come back.
- *
- * The read takes a bounded byte window, thus a file of any size costs the cap. A run id that can escape
- * the run tree, an absent file, a genuine read fault, and a file over the cap each give `undefined`,
- * because a collection reports no error for one record.
+ * The text of the synthesis record of each run, in the order of the runs. `undefined`: the record is in no place, it is
+ * over the cap, or the id of the run can escape the run tree. A record that the host refuses fails the call.
  */
-export async function readSynthesisText(args: ReadSynthesisInput): Promise<string | undefined> {
-    // The path builder refuses an id that can escape the run tree with a throw. The guard keeps the read on
-    // the value channel.
-    if (!isSafeId(args.runId)) {
-        return undefined;
-    }
-    const absolute = join(args.workspaceRoot, runDir(args.runId), SYNTHESIS_FILE);
-    return tryFs<string | undefined>(
-        "runSynthesis.readText",
-        async () => {
-            const handle = await open(absolute, "r");
-            try {
-                // The window takes one byte more than the cap. A read that fills it states that the file
-                // holds more bytes than the cap admits, thus the two conditions stay apart.
-                const buffer = Buffer.alloc(SYNTHESIS_CAP_BYTES + 1);
-                // One read of a network-backed file can give fewer bytes than the window holds. Such a
-                // short read cuts the text in the middle of the JSON, and the record then parses to no
-                // key at all. Thus the loop reads again from the offset that the last read reached, and
-                // it stops when the window fills or when a read gives no byte.
-                let filled = 0;
-                while (filled < buffer.length) {
-                    const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled);
-                    if (bytesRead === 0) {
-                        break;
-                    }
-                    filled += bytesRead;
-                }
-                return filled > SYNTHESIS_CAP_BYTES ? undefined : buffer.subarray(0, filled).toString("utf8");
-            } finally {
-                await handle.close();
+export async function readSynthesisTexts(reader: FinishedWorkReader, runIds: readonly string[]): Promise<Result<(string | undefined)[], FsError>> {
+    const safe = runIds.filter(isSafeId);
+    const paths = safe.map((runId) => `${runDir(runId)}/${SYNTHESIS_FILE}`);
+    const read = await readTexts(reader, paths);
+    return read.andThen((texts): Result<(string | undefined)[], FsError> => {
+        const textOf = new Map<string, string>();
+        for (const [index, runId] of safe.entries()) {
+            const text = texts[index];
+            if (text?.kind === "refused") {
+                return err({ type: "read_failed", op: "finishedWork.read", path: paths[index], cause: new Error("the host refuses the file") });
             }
-        },
-        { path: absolute, onAbsent: () => undefined },
-    ).unwrapOr(undefined);
+            // A cut JSON text cannot parse.
+            if (text?.kind === "ok" && text.whole) textOf.set(runId, text.text);
+        }
+        return ok(runIds.map((runId) => textOf.get(runId)));
+    });
 }
 
 /**
  * The validated synthesis record of a run as the flat `data-run-synthesis` part, the shape that the run
- * stream carries for the same record. It gives `null` for each fault of {@link readSynthesisText}, for text
- * that is not JSON, and for JSON that fails {@link RunSynthesisSchema}. The run row stays the authority on
- * whether a synthesis exists, thus the read does not consult it.
+ * stream carries for the same record. It gives `null` for a record that {@link readSynthesisTexts} does not
+ * give, for text that is not JSON, and for JSON that fails {@link StoredRunSynthesisSchema}. A read that fails is
+ * an `err`, thus a caller can read again. The run row stays the authority on whether a synthesis exists, thus the
+ * read does not consult it.
  */
-export async function readRunSynthesis(args: ReadSynthesisInput): Promise<RunSynthesisPart | null> {
-    const text = await readSynthesisText(args);
+export async function readRunSynthesis({
+    runId,
+    ...reader
+}: FinishedWorkReader & { readonly runId: string }): Promise<Result<RunSynthesisPart | null, FsError>> {
+    return (await readSynthesisTexts(reader, [runId])).map(([text]) => synthesisPartOf(runId, text));
+}
+
+function synthesisPartOf(runId: string, text: string | undefined): RunSynthesisPart | null {
     if (text === undefined) {
         return null;
     }
@@ -341,7 +375,7 @@ export async function readRunSynthesis(args: ReadSynthesisInput): Promise<RunSyn
     if (!parsed.success) {
         return null;
     }
-    return { type: "data-run-synthesis", ...runSynthesisPartFields(args.runId, parsed.data) };
+    return { type: "data-run-synthesis", ...runSynthesisPartFields(runId, parsed.data) };
 }
 
 // ── Embedding text ──────────────────────────────────────────────────

@@ -4,7 +4,7 @@
  * Covers two layers:
  *   1. The checks of a submitted synthesis — `checkSynthesis` gives back the semantic issues, and the method sources of
  *      the run decide each method reference. The PMID record of the lookups (`pmidsIn`).
- *   2. Disk + persistence helpers — `loadStepSummariesFromDisk` reads from the on-disk layout, `persistSynthesis`
+ *   2. Disk + persistence helpers — `loadStepSummaries` reads from the on-disk layout, `persistSynthesis`
  *      writes the JSON, and `buildRunSynthesisPart` emits the chat data part shape.
  *
  * The `submit` and the `report` of the run agent, which run these checks, are in `agents/test/run-agent.test.ts`.
@@ -21,11 +21,12 @@ import {
     buildRunSynthesisPart,
     checkSynthesis,
     formatSynthesisEmbeddingText,
-    loadStepSummariesFromDisk,
+    loadStepSummaries,
     methodSourcesBlock,
     persistSynthesis,
     pmidsIn,
     readRunSynthesis,
+    type FinishedWorkReader,
 } from "../run-synthesis.js";
 import { flattenDataPart } from "../../contracts/chat-frame.js";
 import { RunSynthesisPartSchema } from "../../contracts/schemas/chat-parts.js";
@@ -34,8 +35,16 @@ import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import type { RunSynthesis, SynthesisDraft } from "../../schemas/run-synthesis.js";
 import { presentAt } from "../../lib/present.js";
 import type { RunStepMethods } from "../run-methods.js";
+import { makeSession } from "../../providers/__fixtures__/session.js";
+import { errAsync, okAsync } from "neverthrow";
+import { memoryHost, memoryWorkspace, readAccessOver } from "../../workspace/__fixtures__/read-access.js";
+import type { HostFiles } from "../../workspace/host-files.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { createReadAccess } from "../../workspace/read-access.js";
 
 const RUN_ID = "run-001";
+
+const readerOver = (root: string): FinishedWorkReader => ({ readAccess: readAccessOver(root), session: makeSession() });
 
 /**
  * A valid synthesis payload that satisfies both the Zod schema and the
@@ -181,7 +190,18 @@ describe("pmidsIn", () => {
     });
 });
 
-describe("loadStepSummariesFromDisk", () => {
+describe("loadStepSummaries", () => {
+    it("takes a summary that the host refuses as missing, and still gives the other summaries", async () => {
+        const { host } = memoryHost({ "runs/r1/a/summary.md": "# A", "runs/r1/b/summary.md": "# B" });
+        const list: HostFiles["list"] = (session, query) => (query.path.startsWith("runs/r1/b") ? okAsync({ kind: "refused" }) : host.list(session, query));
+        const readAccess = createReadAccess({ files: { ...host, list }, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) });
+
+        const loaded = (await loadStepSummaries({ readAccess, session: makeSession(), runId: "r1", stepIds: ["a", "b"] }))._unsafeUnwrap();
+
+        expect(loaded.summaries.map(({ stepId, markdown }) => [stepId, markdown])).toEqual([["a", "# A"]]);
+        expect(loaded.missing).toEqual(["b"]);
+    });
+
     let tempDir = "";
     beforeAll(async () => {
         tempDir = await mkdtemp(join(tmpdir(), "cortex-synthesis-"));
@@ -197,25 +217,27 @@ describe("loadStepSummariesFromDisk", () => {
         await rm(tempDir, { recursive: true, force: true });
     });
 
-    it("reads non-empty summaries and skips missing/empty ones", async () => {
-        const out = await loadStepSummariesFromDisk({
-            workspaceRoot: join(tempDir, "analysis-001"),
+    it("gives the summary of each step that has one, and names each step with none or an empty one", async () => {
+        const read = await loadStepSummaries({
+            ...readerOver(join(tempDir, "analysis-001")),
             runId: RUN_ID,
-            completedSteps: ["T1S1", "T1S2", "T1S3-missing"],
+            stepIds: ["T1S1", "T1S2", "T1S3-missing"],
         });
-        expect(out).toHaveLength(1);
-        expect(presentAt(out, 0).stepId).toBe("T1S1");
-        expect(presentAt(out, 0).markdown).toContain("step one");
+        const { summaries, missing } = read._unsafeUnwrap();
+        expect(summaries.map(({ stepId, markdown, path }) => [stepId, markdown, path])).toEqual([
+            ["T1S1", "## step one\n\nresults.", `runs/${RUN_ID}/T1S1/output/summary.md`],
+        ]);
+        expect(missing).toEqual(["T1S2", "T1S3-missing"]);
     });
 
     it("reads a step whose id names an inherited property from the run, not from the prototype", async () => {
-        const out = await loadStepSummariesFromDisk({
-            workspaceRoot: join(tempDir, "analysis-001"),
+        const read = await loadStepSummaries({
+            ...readerOver(join(tempDir, "analysis-001")),
             runId: RUN_ID,
-            completedSteps: ["constructor", "T1S1"],
+            stepIds: ["constructor", "T1S1"],
             reusedStepRunById: {},
         });
-        expect(out.map((summary) => [summary.stepId, summary.runId])).toEqual([["T1S1", RUN_ID]]);
+        expect(read._unsafeUnwrap().summaries.map((summary) => [summary.stepId, summary.runId])).toEqual([["T1S1", RUN_ID]]);
     });
 });
 
@@ -320,7 +342,7 @@ describe("readRunSynthesis", () => {
     it("gives the part that the synthesis sink writes for the same record, and the part passes RunSynthesisPartSchema", async () => {
         await persistSynthesis({ workspaceRoot: root, runId: RUN_ID, synthesis });
 
-        const part = await readRunSynthesis({ workspaceRoot: root, runId: RUN_ID });
+        const part = (await readRunSynthesis({ ...readerOver(root), runId: RUN_ID }))._unsafeUnwrap();
 
         if (part === null) throw new Error("the synthesis record is on disk, so the read gives the part");
         expect(flattenDataPart(buildRunSynthesisPart(RUN_ID, synthesis))).toEqual(part);
@@ -329,8 +351,25 @@ describe("readRunSynthesis", () => {
         expect(part.findings[0]?.references).toEqual(presentAt(synthesis.findings, 0).references);
     });
 
-    it("gives null when no record is on disk", async () => {
-        expect(await readRunSynthesis({ workspaceRoot: root, runId: "run-absent" })).toBeNull();
+    it("gives the part of a record that is only in the storage of the host", async () => {
+        const stored = memoryWorkspace({ "runs/run-old/synthesis.json": JSON.stringify({ ...synthesis, runId: "run-old" }) });
+
+        const part = (await readRunSynthesis({ readAccess: stored.fs.readAccess, session: makeSession(), runId: "run-old" }))._unsafeUnwrap();
+
+        expect(part).toMatchObject({ id: "synthesis-run-old", limitations: ["Single cohort."] });
+    });
+
+    it("gives the failure of a host that does not answer", async () => {
+        const list: HostFiles["list"] = () => errAsync({ type: "fetch_failed", op: "storage.list", cause: new Error("the storage is down") });
+        const readAccess = createReadAccess({ files: { ...memoryHost({}).host, list }, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) });
+
+        const read = await readRunSynthesis({ readAccess, session: makeSession(), runId: "run-old" });
+
+        expect(read._unsafeUnwrapErr()).toMatchObject({ type: "fetch_failed", op: "storage.list" });
+    });
+
+    it("gives null when no record is in any place", async () => {
+        expect((await readRunSynthesis({ ...readerOver(root), runId: "run-absent" }))._unsafeUnwrap()).toBeNull();
     });
 
     it("decodes a legacy synthesis record whose findings lack verdict, confirmation, files, and deliverables", async () => {
@@ -352,7 +391,7 @@ describe("readRunSynthesis", () => {
             }),
         );
 
-        const part = await readRunSynthesis({ workspaceRoot: root, runId: "run-legacy" });
+        const part = (await readRunSynthesis({ ...readerOver(root), runId: "run-legacy" }))._unsafeUnwrap();
         expect(part).not.toBeNull();
         expect(part?.findings[0]).toMatchObject({
             stepId: "A",
@@ -368,22 +407,22 @@ describe("readRunSynthesis", () => {
     it("gives null for a record whose finding lacks a required title", async () => {
         await writeRecord("run-no-title", JSON.stringify({ runId: "run-no-title", findings: [{ stepId: "A", description: "x", confidence: "high" }] }));
 
-        expect(await readRunSynthesis({ workspaceRoot: root, runId: "run-no-title" })).toBeNull();
+        expect((await readRunSynthesis({ ...readerOver(root), runId: "run-no-title" }))._unsafeUnwrap()).toBeNull();
     });
 
     it("gives null for a record over the cap", async () => {
         await writeRecord("run-huge", JSON.stringify({ ...synthesis, runId: "run-huge", limitations: ["x".repeat(1024 * 1024 + 64)] }));
 
-        expect(await readRunSynthesis({ workspaceRoot: root, runId: "run-huge" })).toBeNull();
+        expect((await readRunSynthesis({ ...readerOver(root), runId: "run-huge" }))._unsafeUnwrap()).toBeNull();
     });
 
     it("gives null for text that is not JSON", async () => {
         await writeRecord("run-garbage", "{ not json");
 
-        expect(await readRunSynthesis({ workspaceRoot: root, runId: "run-garbage" })).toBeNull();
+        expect((await readRunSynthesis({ ...readerOver(root), runId: "run-garbage" }))._unsafeUnwrap()).toBeNull();
     });
 
     it("gives null for a run id that can escape the run tree", async () => {
-        expect(await readRunSynthesis({ workspaceRoot: root, runId: "../run-001" })).toBeNull();
+        expect((await readRunSynthesis({ ...readerOver(root), runId: "../run-001" }))._unsafeUnwrap()).toBeNull();
     });
 });

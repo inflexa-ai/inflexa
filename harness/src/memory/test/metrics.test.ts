@@ -124,7 +124,7 @@ describe("memory OTel metrics", () => {
             (
                 await memory.write({
                     scope: { kind: "analysis", analysisId },
-                    draft: { kind: "run-ended", runId: "run-m2" },
+                    draft: { kind: "run-ended", runId: "run-m2", synthesis: { runId: "run-m2", findings: [], limitations: [] } },
                     author: { kind: "agent", id: "runner", runId: "run-m2" },
                     session,
                 })

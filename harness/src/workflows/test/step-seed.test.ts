@@ -33,6 +33,9 @@ import type { AgentCatalogs, CatalogOwner } from "../../catalog/types.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput } from "../execute-analysis.js";
 import { singleCatalog } from "../../catalog/owner.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
+import { memoryWorkspace, readAccessOver } from "../../workspace/__fixtures__/read-access.js";
+import { createReadAccess } from "../../workspace/read-access.js";
+import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import {
     completeProfileOfAnalysis,
@@ -158,6 +161,7 @@ function deps(workspaceRoot: string, state: FakeState = {}, knowledge?: Knowledg
         },
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+        readAccess: readAccessOver(workspaceRoot),
         synthesisModel: "test-synthesis-model",
         runCharge: createNoopRunCharge(),
         runAuthorizer: {
@@ -441,20 +445,56 @@ describe("composeStepSeed", () => {
         expect(prompt).toContain("More analyses of the project are readable");
     });
 
-    it("omits a dependency that produced no summary rather than blocking the dispatch", async () => {
+    it("hands off a reused dependency whose folder is only in the storage of the host", async () => {
+        const stored = memoryWorkspace({ "runs/run-0/T1S1/summary.md": "# DE results\n\nSTORED_FINDING: 412 genes." });
+
+        const { prompt } = await composeStepSeed({
+            input: { ...input([planStep("T1S1"), planStep("T1S2", ["T1S1"])]), reusedStepRunById: { T1S1: "run-0" } },
+            stepId: "T1S2",
+            runId: RUN_ID,
+            deps: { ...deps(await makeWorkspace()), readAccess: stored.fs.readAccess },
+        });
+
+        expect(prompt).toContain("STORED_FINDING");
+        expect(prompt).toContain(`- Full summary: \`/${ANALYSIS_ID}/runs/run-0/T1S1/summary.md\``);
+    });
+
+    it("names a completed dependency with no summary in any place, with its files, and logs an error", async () => {
         const root = await makeWorkspace();
         await writeStepSummary(root, "T1S1", "FIRST_DEP_SUMMARY");
-        // T1S0 completed but wrote no summary.md — nothing to hand off.
+        const logger = createCapturingLogger();
 
         const { prompt } = await composeStepSeed({
             input: input([planStep("T1S0"), planStep("T1S1"), planStep("T1S2", ["T1S0", "T1S1"])]),
             stepId: "T1S2",
             runId: RUN_ID,
-            deps: deps(root),
+            deps: { ...deps(root, { artifactsByStep: { T1S0: [{ path: "runs/run-1/T1S0/work/de.csv", artifact_type: "output" }] } }), logger },
         });
 
         expect(prompt).toContain("FIRST_DEP_SUMMARY");
-        expect(prompt).not.toContain("T1S0");
+        expect(prompt).toContain("### T1S0 (analyst)\nThis step completed, but its summary is missing. Read its files for its results.");
+        expect(prompt).toContain(`- Work directory: \`/${ANALYSIS_ID}/runs/${RUN_ID}/T1S0/work\``);
+        expect(prompt).toContain(`/${ANALYSIS_ID}/runs/${RUN_ID}/T1S0/work/de.csv`);
+        expect(prompt).not.toContain("T1S0/summary.md");
+        expect(logger.records.filter(({ level }) => level === "error").map(({ fields }) => [fields.runId, fields.stepId])).toEqual([[RUN_ID, "T1S0"]]);
+    });
+
+    it("fails when the host does not read the summary of a dependency", async () => {
+        const down = createReadAccess({
+            files: {
+                list: () => errAsync({ type: "fetch_failed", op: "storage.list", cause: new Error("the storage is down") }),
+                read: () => errAsync({ type: "fetch_failed", op: "storage.read", cause: new Error("the storage is down") }),
+            },
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+        });
+        const composed = composeStepSeed({
+            input: input([planStep("T1S1"), planStep("T1S2", ["T1S1"])]),
+            stepId: "T1S2",
+            runId: RUN_ID,
+            deps: { ...deps(await makeWorkspace()), readAccess: down },
+        });
+
+        await expect(composed).rejects.toMatchObject({ value: { type: "fetch_failed", op: "storage.list" } });
     });
 
     it("includes the data orientation when a profile is persisted", async () => {

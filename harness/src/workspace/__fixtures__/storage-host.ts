@@ -178,7 +178,7 @@ const MergeCursorSchema = z.object({
     cursor: z.string().nullable(),
     /** The last path that the disk gave. */
     last: z.string(),
-    /** Each folder that the disk gave. `null`: the disk gave all of it. A path: it left the disk, and the storage gives what comes after that path. */
+    /** Each folder, and each file in no step folder, that the disk gave. `null`: the disk gave all of it. A path: it left the disk, and the storage gives what comes after that path. */
     given: z.record(z.string(), z.string().nullable()),
 });
 
@@ -191,7 +191,7 @@ function stepFolderOf(path: string): string | undefined {
     return segments[0] === "runs" && segments.length >= 3 ? segments.slice(0, 3).join("/") : undefined;
 }
 
-/** The step folder that holds a file. A file of the run folder itself is in none, thus it is on the disk. */
+/** The step folder that holds a file. A file of the run folder itself is in none. */
 function stepFolderOfFile(path: string): string | undefined {
     return path.split("/").length > 3 ? stepFolderOf(path) : undefined;
 }
@@ -206,8 +206,9 @@ function isAfter(path: string, last: string): boolean {
 
 /**
  * `HostFiles` of a managed host: the own tree is on the shared disk while a step folder is there, and each other root
- * is in the storage. A path in no step folder is on the disk. A listing gives the entries of the disk first, then the
- * entries of the storage that the disk did not give.
+ * is in the storage. A file of the run folder itself and a file below `imports/` are in the storage when the disk does not
+ * hold them. Each other path is on the disk. A listing gives the entries of the disk first, then the entries of the
+ * storage that the disk did not give.
  *
  * A step folder leaves the disk in one move, and its files stay the same. After each page of the disk, the host looks
  * if the step folders that hold its files are still there. The page gives no entry of a folder that is gone, and the storage gives
@@ -239,6 +240,7 @@ export function createMergedFiles(disk: HostFiles, stored: HostFiles): HostFiles
         const given = { ...at.given };
         // The entry of a folder is all that a listing above it gives, thus a move cannot cut it.
         for (const folder of folders) given[stepFolderOf(folder) ?? folder] = null;
+        for (const file of files) if (stepFolderOfFile(file.path) === undefined) given[file.path] = null;
         for (const folder of held) given[folder] = gone.has(folder) ? (at.given[folder] ?? (lastStep === folder ? at.last : "")) : null;
         const page = {
             files: files.filter((file) => !gone.has(stepFolderOfFile(file.path) ?? "")),
@@ -258,14 +260,14 @@ export function createMergedFiles(disk: HostFiles, stored: HostFiles): HostFiles
         const listed = await stored.list(session, { ...query, cursor: at.cursor });
         if (listed.isErr() || listed.value.kind === "refused") return listed;
         const { files, folders, nextCursor } = listed.value;
-        const isNew = (path: string, folder: string | undefined): boolean => {
-            if (folder?.split("/")[0] !== "runs") return false;
-            const after = at.given[folder];
+        const isNew = (path: string, unit: string): boolean => {
+            if (!["runs", "imports"].includes(unit.split("/")[0] ?? "")) return false;
+            const after = at.given[unit];
             return after === undefined || (after !== null && isAfter(path, after));
         };
         return ok({
             kind: "ok",
-            files: files.filter((file) => isNew(file.path, stepFolderOfFile(file.path))),
+            files: files.filter((file) => isNew(file.path, stepFolderOfFile(file.path) ?? file.path)),
             folders: folders.filter((folder) => isNew(folder, stepFolderOf(folder) ?? folder)),
             nextCursor: nextCursor === null ? null : JSON.stringify({ ...at, cursor: nextCursor }),
         });
@@ -293,7 +295,8 @@ export function createMergedFiles(disk: HostFiles, stored: HostFiles): HostFiles
                         const step = stepFolderOfFile(range.file.path);
                         const there = step === undefined ? ok(true) : await onDisk(session, step);
                         if (there.isErr()) return err(there.error);
-                        const read = await (there.value ? disk : stored).read(session, root, [range]);
+                        let read = await (there.value ? disk : stored).read(session, root, [range]);
+                        if (step === undefined && read.isOk() && read.value[0]?.kind === "absent") read = await stored.read(session, root, [range]);
                         if (read.isErr()) return read;
                         const outcome = read.value[0];
                         // A version of the disk names nothing in the storage, thus the file is another version there.

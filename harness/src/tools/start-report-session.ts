@@ -34,7 +34,7 @@ import type { MemoryPort } from "../memory/port.js";
 import { defineTool, type Tool, type ToolError } from "./define-tool.js";
 import { durableStepKey, stepUuid } from "./workspace/edit-file.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
-import { analysisScopeOf } from "../auth/types.js";
+import { analysisScopeOf, type AgentSession } from "../auth/types.js";
 
 /**
  * The brief of the ask, plus the one override of the advice.
@@ -83,7 +83,7 @@ export type StartReportSessionToolDeps = {
      * after the seed of the child lands. The composition binds it, thus the tool
      * carries no stale value of its own.
      */
-    readonly anchorSession?: (threadId: string) => Promise<EnsureSessionStateResult>;
+    readonly anchorSession?: (threadId: string, session: AgentSession) => Promise<EnsureSessionStateResult>;
     /**
      * The provenance seam of the composition. The tool hands it to the spawn,
      * which emits the creation of the session at the moment that the child lands.
@@ -211,7 +211,7 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
                 }
             }
 
-            const spawned = await spawn.spawnReportSession(parentThreadId, brief, childThreadId, ctx.session.identity.user);
+            const spawned = await spawn.spawnReportSession(parentThreadId, brief, childThreadId, ctx.session);
             if (spawned.isOk()) {
                 const child = spawned.value;
                 // The part rides the started arm only. The existing-session arm

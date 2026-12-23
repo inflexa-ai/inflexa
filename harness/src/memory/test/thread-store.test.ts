@@ -17,6 +17,7 @@ import { createReportSessionStateStore } from "../../state/report-session-state.
 import { createReportVersionStore } from "../../state/report-versions.js";
 import { citedSnapshot, validDocument, validDraftDocument } from "../../state/test/__fixtures__/report-docs.js";
 import type { ReportView } from "../../contracts/report-view.js";
+import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 
 const emptyView: ReportView = { version: 1, document: validDocument, values: {}, citations: {}, sources: [], markers: {} };
 
@@ -1377,7 +1378,11 @@ describe("listThreads gives the page state of each report", () => {
         expect((await sessions().persistDocument({ threadId: "r-rendered", document: validDraftDocument, expected: null }))._unsafeUnwrap()).toBe("persisted");
         // The gateway is the one that `preview_report` stamps through.
         expect(
-            await createReportSessionRuntime({ pool }).gateway.saveRenderedView("r-rendered", { hash: "sha256:rendered", view: emptyView }, validDraftDocument),
+            await createReportSessionRuntime({ pool, readAccess: refusingReadAccess }).gateway.saveRenderedView(
+                "r-rendered",
+                { hash: "sha256:rendered", view: emptyView },
+                validDraftDocument,
+            ),
         ).toEqual({
             outcome: "stamped",
         });

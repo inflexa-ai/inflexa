@@ -11,8 +11,8 @@ A host can store the files of a finished step and then remove its folder from th
 - **The synthesis of a run comes through the port of the host**, for the pin of a report, the run stream, and the read that a host calls. A read that fails fails the pin, because a pin is made one time.
 - The memory takes the synthesis from the run and reads no file.
 - **BREAKING for an embedder:**
-  - `readRunSynthesis` takes `{ readAccess, session, runId }` in place of `{ workspaceRoot, runId }`.
-  - `CoreRuntime.reportSession.ensureSessionState` takes the session of the caller after the thread id.
+  - `readRunSynthesis` takes `{ readAccess, session, runId }` in place of `{ workspaceRoot, runId }`, and gives a `Result`: a read that fails is an `err`, and no record is `null`.
+  - `CoreRuntime.reportSession.ensureSessionState` takes the session of the caller after the thread id, and refuses a session of another analysis.
   - The draft `run-ended` of `MemoryPort.write` always holds its `synthesis`, and `createPostgresMemory` takes no `resolveWorkspaceRoot`.
 
 ## Capabilities

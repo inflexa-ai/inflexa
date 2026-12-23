@@ -225,7 +225,7 @@ export function createRecordVersionTool(deps: RecordVersionToolDeps): Tool<Recor
             return result.replaced ? "version updated" : `version ${result.versionId}`;
         },
         execute: async (_input, ctx): Promise<Result<RecordVersionResult, ToolError>> => {
-            const opened = await openReportThread(deps.gateway, ctx.session.scope);
+            const opened = await openReportThread(deps.gateway, ctx.session);
             if (opened.isErr()) {
                 return ok({ outcome: "refused", refusal: opened.error });
             }

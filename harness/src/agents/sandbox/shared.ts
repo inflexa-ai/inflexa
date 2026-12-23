@@ -297,7 +297,6 @@ export function createSandboxAgent(deps: SandboxAgentDeps, spec: SandboxAgentSpe
             ...equipment.mcp.script,
             ...createReadScriptTools({
                 workspaceFs: deps.workspaceFs,
-                resolveWorkspaceRoot: () => Promise.resolve(deps.step.workspaceRoot),
                 lineage: readLineage,
             }),
         ],

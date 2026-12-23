@@ -189,8 +189,8 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
         authoring.read_outline,
         authoring.read_block,
         ...createReportScriptTools({ gateway, workspaceFs, resolveWorkspaceRoot, derivations, provenance, syncSessionFile, logger }),
-        createReadPdfTool({ workspaceFs, resolveWorkspaceRoot }),
-        createRenderChartTool({ workspaceFs, resolveWorkspaceRoot, scratch: scriptScratch }),
+        createReadPdfTool({ workspaceFs }),
+        createRenderChartTool({ workspaceFs, scratch: scriptScratch }),
     ];
 
     const forTurn = async (turn: TurnScope): Promise<AgentDefinition> => {

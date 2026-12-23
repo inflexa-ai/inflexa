@@ -75,11 +75,15 @@ async function walk(files: HostFiles, root: ReadRoot, path: string, recursive: b
 
 async function find(files: HostFiles, root: ReadRoot, path: string): Promise<ListedFile> {
     const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    const page = (await files.list(SESSION, { root, path: folder, recursive: false, cursor: null, pageSize: 1000 }))._unsafeUnwrap();
-    if (page.kind === "refused") throw new Error("the folder is refused");
-    const file = page.files.find((entry) => entry.path === path);
-    if (file === undefined) throw new Error(`no file at ${path}`);
-    return file;
+    let cursor: string | null = null;
+    do {
+        const page: FolderPage | Refused = (await files.list(SESSION, { root, path: folder, recursive: false, cursor, pageSize: 1000 }))._unsafeUnwrap();
+        if (page.kind === "refused") throw new Error("the folder is refused");
+        const file = page.files.find((entry) => entry.path === path);
+        if (file !== undefined) return file;
+        cursor = page.nextCursor;
+    } while (cursor !== null);
+    throw new Error(`no file at ${path}`);
 }
 
 async function readText(files: HostFiles, root: ReadRoot, file: FileAtVersion, start = 0, length = file.size): Promise<string> {
@@ -350,6 +354,31 @@ describe("a host that merges the disk and the storage", () => {
 
         expect(await walk(merged, OWN, "runs/r1", false)).toMatchObject({ files: ["runs/r1/synthesis.json"], folders: ["runs/r1/a", "runs/r1/b"] });
         expect(await readText(merged, OWN, await find(merged, OWN, "runs/r1/synthesis.json"))).toBe("{}");
+    });
+
+    it.each([1, 2, 1000])("gives a synthesis and an import that only the storage holds, one time, with pages of %d", async (pageSize) => {
+        for (const path of ["runs/r1/synthesis.json", "imports/old.csv"]) await putInStorage(OWN, path, "stored");
+        await putOnDisk(OWN, "imports/new.csv", "working copy");
+        await putInStorage(OWN, "imports/new.csv", "old copy");
+
+        expect(await walk(merged, OWN, "runs/r1", false, pageSize)).toMatchObject({
+            files: ["runs/r1/synthesis.json"],
+            folders: ["runs/r1/a", "runs/r1/b"],
+        });
+        expect(await walk(merged, OWN, "imports", true, pageSize)).toMatchObject({ files: ["imports/new.csv", "imports/old.csv"] });
+        expect(await readText(merged, OWN, await find(merged, OWN, "runs/r1/synthesis.json"))).toBe("stored");
+        expect(await readText(merged, OWN, await find(merged, OWN, "imports/new.csv"))).toBe("working copy");
+    });
+
+    it("says that a file of the run folder changed after it went to the storage", async () => {
+        const path = "runs/r1/synthesis.json";
+        await putOnDisk(OWN, path, "{}");
+        const working = await find(merged, OWN, path);
+        await putInStorage(OWN, path, "{}");
+        await rm(join(base, "own", path));
+
+        expect(await readText(merged, OWN, working)).toBe("<changed>");
+        expect(await readText(merged, OWN, await find(merged, OWN, path))).toBe("{}");
     });
 
     it("reads the working copy, and says that the file changed after its folder went to the storage", async () => {

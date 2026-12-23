@@ -15,7 +15,7 @@ import { join } from "node:path";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import type { Scope } from "../../auth/types.js";
+import type { AgentSession, Scope } from "../../auth/types.js";
 import { presentFirst, presentGet } from "../../lib/present.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { createThreadStore } from "../../memory/thread-store.js";
@@ -27,6 +27,14 @@ import { insertRun } from "../../state/runs.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createReportAuthoringTools } from "../../tools/report-authoring/authoring-tools.js";
 import { createReportSessionRuntime } from "../report-session-runtime.js";
+import { makeSession } from "../../providers/__fixtures__/session.js";
+import { memoryHost, readAccessOver, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
+import { errAsync } from "neverthrow";
+import type { HostFiles } from "../../workspace/host-files.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { createReadAccess } from "../../workspace/read-access.js";
+
+const sessionOf = (analysisId: string): AgentSession => makeSession({ scope: { kind: "analysis", analysisId, projectId: "p1" } });
 
 const DOC_ONE: DraftDocument = {
     title: "Report one",
@@ -78,9 +86,9 @@ describe("createReportSessionRuntime", () => {
         const earlyPath = "runs/r1/output/de.csv";
         await seedStepItem(pool, analysisId, earlyPath, { hash: "sha256:aaa" });
 
-        const runtime = createReportSessionRuntime({ pool });
+        const runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
 
-        const first = await runtime.gateway.load(threadId);
+        const first = await runtime.gateway.load(threadId, sessionOf(analysisId));
         expect(first.outcome).toBe("found");
         if (first.outcome !== "found") throw new Error("expected found");
         expect(Object.keys(first.state.snapshot.artifacts)).toEqual([earlyPath]);
@@ -90,7 +98,7 @@ describe("createReportSessionRuntime", () => {
         // A new artifact lands after the pin. The stored membership must not grow.
         await seedStepItem(pool, analysisId, "runs/r2/output/late.csv", { hash: "sha256:bbb" });
 
-        const second = await runtime.gateway.load(threadId);
+        const second = await runtime.gateway.load(threadId, sessionOf(analysisId));
         expect(second.outcome).toBe("found");
         if (second.outcome !== "found") throw new Error("expected found");
         // The membership is the frozen anchor. The late artifact is not a member, thus
@@ -103,10 +111,10 @@ describe("createReportSessionRuntime", () => {
         const threadId = "thread-recover";
         await seedAnalysis(analysisId);
 
-        const runtime = createReportSessionRuntime({ pool });
+        const runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
 
         // The thread does not exist yet. The anchor resolves no analysis, thus it fails.
-        const failed = await runtime.ensureSessionState(threadId);
+        const failed = await runtime.ensureSessionState(threadId, sessionOf(analysisId));
         expect(failed.outcome).toBe("failed");
         // A failed ensure writes no row, thus a later run pins again.
         expect(await rowCount(threadId)).toBe(0);
@@ -114,14 +122,53 @@ describe("createReportSessionRuntime", () => {
         // The store recovers: the thread lands. The analysis holds no artifact, which is a
         // valid empty snapshot and not a failure.
         await seedThread(threadId, analysisId);
-        const ready = await runtime.ensureSessionState(threadId);
+        const ready = await runtime.ensureSessionState(threadId, sessionOf(analysisId));
         expect(ready.outcome).toBe("ready");
         expect(await rowCount(threadId)).toBe(1);
 
-        const loaded = await runtime.gateway.load(threadId);
+        const loaded = await runtime.gateway.load(threadId, sessionOf(analysisId));
         expect(loaded.outcome).toBe("found");
         if (loaded.outcome !== "found") throw new Error("expected found");
         expect(loaded.state.snapshot.artifacts).toEqual({});
+    });
+
+    it("pins on a later call after a read of a synthesis failed, and keeps no empty citation list", async () => {
+        const analysisId = "analysis-outage";
+        const threadId = "thread-outage";
+        await seedAnalysis(analysisId);
+        await seedThread(threadId, analysisId);
+        (await insertRun(pool, { runId: "run-outage", analysisId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
+        const { host } = memoryHost({ "runs/run-outage/synthesis.json": JSON.stringify({ keyReferences: [{ pmid: "12345" }] }) });
+        let down = true;
+        const list: HostFiles["list"] = (...args) =>
+            down ? errAsync({ type: "fetch_failed", op: "storage.list", cause: new Error("the storage is down") }) : host.list(...args);
+        const readAccess = createReadAccess({ files: { ...host, list }, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) });
+        const runtime = createReportSessionRuntime({ pool, readAccess });
+
+        const failed = await runtime.ensureSessionState(threadId, sessionOf(analysisId));
+        expect(failed).toEqual({ outcome: "failed", kind: "unavailable", detail: "the read of the synthesis of a run failed" });
+        expect(await rowCount(threadId)).toBe(0);
+
+        down = false;
+        const loaded = await runtime.gateway.load(threadId, sessionOf(analysisId));
+        expect(loaded.outcome === "found" ? loaded.state.snapshot.citations : loaded).toEqual(["pmid:12345"]);
+    });
+
+    it("refuses the session of another analysis before it pins, and writes no session row", async () => {
+        const analysisId = "analysis-owner";
+        const threadId = "thread-owner";
+        await seedAnalysis(analysisId);
+        await seedThread(threadId, analysisId);
+        const runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
+
+        const loaded = await runtime.gateway.load(threadId, sessionOf("analysis-other"));
+
+        expect(loaded.outcome === "other-analysis" ? loaded.detail : loaded).toContain(`belongs to the analysis ${analysisId}`);
+        expect(await rowCount(threadId)).toBe(0);
+
+        // The row of an earlier pin gives another analysis nothing either.
+        expect((await runtime.ensureSessionState(threadId, sessionOf(analysisId))).outcome).toBe("ready");
+        expect(await runtime.ensureSessionState(threadId, sessionOf("analysis-other"))).toMatchObject({ outcome: "failed", kind: "other-analysis" });
     });
 
     it("refuses a conversation thread and writes no session row", async () => {
@@ -131,9 +178,9 @@ describe("createReportSessionRuntime", () => {
         // A conversation thread, not a report thread. The anchor operation carries a report session only.
         (await createThreadStore(pool).createThread({ userId: "u-1", threadId, analysisId }))._unsafeUnwrap();
 
-        const runtime = createReportSessionRuntime({ pool });
+        const runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
 
-        const failed = await runtime.ensureSessionState(threadId);
+        const failed = await runtime.ensureSessionState(threadId, sessionOf(analysisId));
         expect(failed.outcome).toBe("failed");
         if (failed.outcome === "failed") {
             expect(failed.detail).toContain("conversation");
@@ -150,19 +197,19 @@ describe("createReportSessionRuntime", () => {
         await seedThread(threadOne, analysisId);
         await seedThread(threadTwo, analysisId);
 
-        const runtime = createReportSessionRuntime({ pool });
+        const runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
 
         // The load anchors each row before the persist. The pin writes the row first, and
         // the load hands the persist the prior document as the concurrency token.
-        const loadedOne = await runtime.gateway.load(threadOne);
-        const loadedTwo = await runtime.gateway.load(threadTwo);
+        const loadedOne = await runtime.gateway.load(threadOne, sessionOf(analysisId));
+        const loadedTwo = await runtime.gateway.load(threadTwo, sessionOf(analysisId));
         if (loadedOne.outcome !== "found" || loadedTwo.outcome !== "found") throw new Error("expected found");
 
         expect((await runtime.gateway.persist(threadOne, DOC_ONE, loadedOne.token)).outcome).toBe("persisted");
         expect((await runtime.gateway.persist(threadTwo, DOC_TWO, loadedTwo.token)).outcome).toBe("persisted");
 
-        const readOne = await runtime.gateway.load(threadOne);
-        const readTwo = await runtime.gateway.load(threadTwo);
+        const readOne = await runtime.gateway.load(threadOne, sessionOf(analysisId));
+        const readTwo = await runtime.gateway.load(threadTwo, sessionOf(analysisId));
         if (readOne.outcome !== "found" || readTwo.outcome !== "found") throw new Error("expected found");
         // Two threads hold two documents. Neither draft leaks into the other.
         expect(readOne.state.document).toEqual(DOC_ONE);
@@ -178,16 +225,16 @@ describe("createReportSessionRuntime", () => {
         await seedStepItem(pool, analysisId, earlyPath, { hash: "sha256:aaa" });
 
         // The first runtime instance pins the snapshot and writes the row.
-        const writer = createReportSessionRuntime({ pool });
-        const written = await writer.gateway.load(threadId);
+        const writer = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
+        const written = await writer.gateway.load(threadId, sessionOf(analysisId));
         expect(written.outcome).toBe("found");
 
         // A new artifact lands after the row is written.
         await seedStepItem(pool, analysisId, "runs/r2/output/late.csv", { hash: "sha256:bbb" });
 
         // A fresh runtime instance reads the stored snapshot, and it pins nothing.
-        const reader = createReportSessionRuntime({ pool });
-        const reloaded = await reader.gateway.load(threadId);
+        const reader = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
+        const reloaded = await reader.gateway.load(threadId, sessionOf(analysisId));
         expect(reloaded.outcome).toBe("found");
         if (reloaded.outcome !== "found") throw new Error("expected found");
         expect(Object.keys(reloaded.state.snapshot.artifacts)).toEqual([earlyPath]);
@@ -200,7 +247,7 @@ describe("createReportSessionRuntime", () => {
         await writeFile(join(dir, "synthesis.json"), JSON.stringify({ runId, keyReferences: pmids.map((pmid) => ({ pmid })) }), "utf8");
     }
 
-    it("carries the citation evidence into the stored snapshot through the seam", async () => {
+    it("carries the citation evidence into the stored snapshot", async () => {
         const analysisId = "analysis-citations";
         const threadId = "thread-citations";
         const runId = "run-citations";
@@ -211,13 +258,13 @@ describe("createReportSessionRuntime", () => {
         try {
             await writeSynthesis(root, runId, ["12345", "678"]);
 
-            const runtime = createReportSessionRuntime({ pool, resolveWorkspaceRoot: () => Promise.resolve(root) });
-            const ensured = await runtime.ensureSessionState(threadId);
+            const runtime = createReportSessionRuntime({ pool, readAccess: readAccessOver(root) });
+            const ensured = await runtime.ensureSessionState(threadId, sessionOf(analysisId));
             expect(ensured.outcome).toBe("ready");
 
             // The stored row is the anchor. A fresh runtime reads it back, thus the assertion is on the
             // durable state and not on the return of the pin.
-            const loaded = await createReportSessionRuntime({ pool, resolveWorkspaceRoot: () => Promise.resolve(root) }).gateway.load(threadId);
+            const loaded = await createReportSessionRuntime({ pool, readAccess: readAccessOver(root) }).gateway.load(threadId, sessionOf(analysisId));
             expect(loaded.outcome).toBe("found");
             if (loaded.outcome !== "found") throw new Error("expected found");
             expect(loaded.state.snapshot.citations).toEqual(["pmid:12345", "pmid:678"]);
@@ -248,8 +295,8 @@ describe("createReportSessionRuntime", () => {
         const pinnedPath = "runs/r1/output/de.csv";
         await seedStepItem(pool, analysisId, pinnedPath, { hash: "sha256:aaa" });
 
-        const runtime = createReportSessionRuntime({ pool });
-        const pinned = await runtime.gateway.load(threadId);
+        const runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
+        const pinned = await runtime.gateway.load(threadId, sessionOf(analysisId));
         expect(pinned.outcome).toBe("found");
         if (pinned.outcome !== "found") throw new Error("expected found");
         expect(Object.keys(pinned.state.snapshot.artifacts)).toEqual([pinnedPath]);
@@ -264,7 +311,7 @@ describe("createReportSessionRuntime", () => {
 
         // A fresh runtime reads the row, thus the merge runs on the durable state and not on a value that
         // the append held.
-        const served = await createReportSessionRuntime({ pool }).gateway.load(threadId);
+        const served = await createReportSessionRuntime({ pool, readAccess: refusingReadAccess }).gateway.load(threadId, sessionOf(analysisId));
         expect(served.outcome).toBe("found");
         if (served.outcome !== "found") throw new Error("expected found");
         expect(Object.keys(served.state.snapshot.artifacts).sort()).toEqual([record.outputPath, pinnedPath].sort());
@@ -289,8 +336,8 @@ describe("createReportSessionRuntime", () => {
         await seedThread(threadId, analysisId);
         await seedStepItem(pool, analysisId, "runs/r1/output/de.csv", { hash: "sha256:aaa" });
 
-        const runtime = createReportSessionRuntime({ pool });
-        await runtime.gateway.load(threadId);
+        const runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
+        await runtime.gateway.load(threadId, sessionOf(analysisId));
         const record = derivation(threadId, "yield.csv", "runs/r1/output/de.csv", "sha256:aaa");
         expect((await runtime.derivations.appendDerivation(threadId, record))._unsafeUnwrap()).toBe("appended");
 
@@ -312,7 +359,7 @@ describe("createReportSessionRuntime", () => {
         )._unsafeUnwrap();
         expect(added.applied).toBe(true);
 
-        const loaded = await runtime.gateway.load(threadId);
+        const loaded = await runtime.gateway.load(threadId, sessionOf(analysisId));
         if (loaded.outcome !== "found") throw new Error("expected found");
         const section = presentFirst(loaded.state.document.sections);
         const table = presentFirst(section.blocks);
@@ -324,7 +371,7 @@ describe("createReportSessionRuntime", () => {
         const threadId = "thread-authoring-rerun";
         await seedAnalysis(analysisId);
         await seedThread(threadId, analysisId);
-        const runtime = createReportSessionRuntime({ pool });
+        const runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
         let key = "wf-authoring:3";
         const tools = createReportAuthoringTools(runtime.gateway, { stepKey: () => key });
         const { ctx } = makeToolContext();
@@ -337,7 +384,7 @@ describe("createReportSessionRuntime", () => {
             return presentFirst(rows).n;
         };
         const sections = async (): Promise<string[]> => {
-            const loaded = await runtime.gateway.load(threadId);
+            const loaded = await runtime.gateway.load(threadId, sessionOf(analysisId));
             if (loaded.outcome !== "found") throw new Error("expected found");
             return loaded.state.document.sections.map((section) => section.id);
         };
@@ -366,8 +413,8 @@ describe("createReportSessionRuntime", () => {
         const threadId = "thread-persist-replay";
         await seedAnalysis(analysisId);
         await seedThread(threadId, analysisId);
-        const runtime = createReportSessionRuntime({ pool });
-        await runtime.gateway.load(threadId);
+        const runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
+        await runtime.gateway.load(threadId, sessionOf(analysisId));
         const landed = { applied: true as const, changed: [], events: [] };
 
         const first = await runtime.gateway.persist(threadId, DOC_ONE, null, { key: "wf-persist:5", result: landed });
@@ -376,33 +423,8 @@ describe("createReportSessionRuntime", () => {
 
         expect(first).toEqual({ outcome: "persisted" });
         expect(second).toEqual({ outcome: "replayed", landed });
-        const loaded = await runtime.gateway.load(threadId);
+        const loaded = await runtime.gateway.load(threadId, sessionOf(analysisId));
         if (loaded.outcome !== "found") throw new Error("expected found");
         expect(loaded.state.document).toEqual(DOC_ONE);
-    });
-
-    it("lands the pin with no citation when the deps bind no workspace root", async () => {
-        const analysisId = "analysis-no-seam";
-        const threadId = "thread-no-seam";
-        const runId = "run-no-seam";
-        await seedAnalysis(analysisId);
-        await seedThread(threadId, analysisId);
-        (await insertRun(pool, { runId, analysisId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
-        const root = await mkdtemp(join(tmpdir(), "session-no-seam-"));
-        try {
-            await writeSynthesis(root, runId, ["12345"]);
-
-            // The deps bind no root, thus the record on disk reaches no key.
-            const runtime = createReportSessionRuntime({ pool });
-            const ensured = await runtime.ensureSessionState(threadId);
-            expect(ensured.outcome).toBe("ready");
-
-            const loaded = await runtime.gateway.load(threadId);
-            expect(loaded.outcome).toBe("found");
-            if (loaded.outcome !== "found") throw new Error("expected found");
-            expect(loaded.state.snapshot.citations).toEqual([]);
-        } finally {
-            await rm(root, { recursive: true, force: true });
-        }
     });
 });

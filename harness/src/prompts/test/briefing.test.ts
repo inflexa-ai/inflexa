@@ -72,8 +72,7 @@ function handoff(overrides: Partial<UpstreamHandoff> = {}): UpstreamHandoff {
     return {
         stepId: "T1S1",
         agentId: "analyst",
-        summaryMarkdown: "UPSTREAM_GIST",
-        summaryPath: "/an-1/runs/run-1/T1S1/summary.md",
+        summary: { markdown: "UPSTREAM_GIST", path: "/an-1/runs/run-1/T1S1/summary.md" },
         workDir: "/an-1/runs/run-1/T1S1/work",
         artifacts: ["/an-1/runs/run-1/T1S1/work/de.csv"],
         ...overrides,
@@ -376,7 +375,7 @@ describe("renderUpstream", () => {
     });
 
     it("clamps each dependency's summary to the excerpt budget and points at the full document", () => {
-        const rendered = renderUpstream([handoff({ summaryMarkdown: "M".repeat(5_000) })]);
+        const rendered = renderUpstream([handoff({ summary: { markdown: "M".repeat(5_000), path: "/an-1/runs/run-1/T1S1/summary.md" } })]);
         const excerptStart = rendered.indexOf("M");
         let excerptEnd = Math.max(excerptStart, 0);
         while (excerptEnd < rendered.length && rendered.charAt(excerptEnd) === "M") excerptEnd++;
@@ -389,8 +388,7 @@ describe("renderUpstream", () => {
     function dependency(i: number): UpstreamHandoff {
         return handoff({
             stepId: `T1S${i}`,
-            summaryMarkdown: `GIST_${i}`,
-            summaryPath: `/an-1/runs/run-1/T1S${i}/summary.md`,
+            summary: { markdown: `GIST_${i}`, path: `/an-1/runs/run-1/T1S${i}/summary.md` },
             workDir: `/an-1/runs/run-1/T1S${i}/work`,
         });
     }
@@ -426,10 +424,12 @@ describe("renderUpstream", () => {
         expect(rendered).toContain("+4 more");
     });
 
-    it("still renders a dependency's paths when its summary is empty", () => {
-        const rendered = renderUpstream([handoff({ summaryMarkdown: "" })]);
-        expect(rendered).toContain("T1S1");
-        expect(rendered).toContain("/an-1/runs/run-1/T1S1/work");
+    it("says that the summary of a dependency is missing, in full and in the list, and still gives its paths", () => {
+        const none = { ...dependency(MAX_UPSTREAM_DEPS), summary: null };
+        const rendered = renderUpstream([handoff({ summary: null }), ...Array.from({ length: MAX_UPSTREAM_DEPS - 1 }, (_, i) => dependency(i + 2)), none]);
+        expect(rendered).toContain("### T1S1 (analyst)\nThis step completed, but its summary is missing. Read its files for its results.\n- Work directory:");
+        expect(rendered).toContain("/an-1/runs/run-1/T1S1/work/de.csv");
+        expect(rendered).toContain(`\`${none.stepId}\` (analyst): its summary is missing, work \`${none.workDir}\``);
     });
 });
 
@@ -562,7 +562,7 @@ describe("composeStepBriefing", () => {
             step: fullyPopulatedStep(),
             workspace: WORKSPACE,
             profiles: analysisProfiles(profile),
-            upstream: [handoff(), handoff({ stepId: "T1S9", summaryMarkdown: "OTHER" })],
+            upstream: [handoff(), handoff({ stepId: "T1S9", summary: null })],
             memory: MEMORY,
             template: brief(),
         };

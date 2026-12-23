@@ -448,7 +448,6 @@ const plannerRole = createPlannerRole(
             get pool() {
                 return rig.pool;
             },
-            resolveWorkspaceRoot: () => Promise.resolve("/workspace"),
         },
         get instances() {
             return instancesOfRig();

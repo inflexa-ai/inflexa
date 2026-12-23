@@ -84,6 +84,9 @@ import { singleCatalog } from "../../catalog/owner.js";
 import { testRunSetup, createInMemoryCatalog } from "../../catalog/memory.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { isRetryableRunStatus } from "../../tools/execute-analysis.js";
+import { memoryHost, readAccessOver, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
+import type { HostFiles } from "../../workspace/host-files.js";
+import { createReadAccess } from "../../workspace/read-access.js";
 
 // ── Fake DBOS surface ────────────────────────────────────────────────
 
@@ -569,6 +572,7 @@ function makeDeps(opts: {
         },
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/tmp/cortex-execute-analysis-test", id)),
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+        readAccess: refusingReadAccess,
         memory: createPostgresMemory({
             pool: {
                 query: () => Promise.resolve({ rows: [], rowCount: 0 }),
@@ -2230,9 +2234,9 @@ describe("executeAnalysis child seed", () => {
         // The step's in-sandbox workspace frame, resolved from the run coordinates.
         expect(seedB).toContain("/a1/runs/run-test/B");
         expect(seedB).toContain("/a1");
-        // No upstream block: A completed but wrote no summary to the (absent) tree,
-        // so there is nothing to hand off and the section collapses out.
-        expect(seedB).not.toContain("Upstream results");
+        // A completed and wrote no summary, thus the seed of its dependent says so.
+        expect(seedB).toContain("### A (");
+        expect(seedB).toContain("This step completed, but its summary is missing.");
     });
 
     it("fails the step dispatch when the plan data for a step is missing from the workflow input", async () => {
@@ -2585,6 +2589,25 @@ function synthesisOfStepA(): SynthesisDraft {
     };
 }
 
+/** A memory that keeps the arguments of each write. */
+function memorySpy(): { readonly memory: MemoryPort; readonly writeCalls: unknown[] } {
+    const writeCalls: unknown[] = [];
+    return {
+        writeCalls,
+        memory: {
+            readTurn: () => okAsync({ records: [], cursor: 0 }),
+            write: (args) => {
+                writeCalls.push(args);
+                return okAsync({ accepted: true, entryIds: ["M1"] });
+            },
+            recall: () => okAsync({ kind: "analysis", hits: [] }),
+            readView: () => {
+                throw new Error("readView unused in fold test");
+            },
+        },
+    };
+}
+
 describe("the synthesis part of a run", () => {
     it("writes data-run-synthesis flat from the synthesis.json of the run agent, and the part passes RunSynthesisPartSchema", async () => {
         const base = await mkdtemp(join(tmpdir(), "cortex-synthesis-stream-"));
@@ -2595,7 +2618,7 @@ describe("the synthesis part of a run", () => {
             scriptRunAgent({ kind: "produced" });
             dbosState.resultOnStep.delete("run-agent.read-synthesis");
 
-            const result = await runExecuteAnalysisBody(input([{ id: "A" }]), { ...deps, resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)) });
+            const result = await runExecuteAnalysisBody(input([{ id: "A" }]), { ...deps, readAccess: readAccessOver(join(base, "a1")) });
 
             expect(result.status).toBe("completed");
             const part = dbosState.emittedParts.find((p) => p.type === "data-run-synthesis");
@@ -2612,26 +2635,15 @@ describe("the synthesis part of a run", () => {
         try {
             const synthesis = { runId: "run-test", ...synthesisOfStepA() };
             await persistSynthesis({ workspaceRoot: join(base, "a1"), runId: "run-test", synthesis });
-            const writeCalls: unknown[] = [];
-            const memorySpy: MemoryPort = {
-                readTurn: () => okAsync({ records: [], cursor: 0 }),
-                write: (args) => {
-                    writeCalls.push(args);
-                    return okAsync({ accepted: true, entryIds: ["M1"] });
-                },
-                recall: () => okAsync({ kind: "analysis", hits: [] }),
-                readView: () => {
-                    throw new Error("readView unused in fold test");
-                },
-            };
+            const { memory, writeCalls } = memorySpy();
             const { deps } = makeDeps({ pool: makeFakePool(), childResults: completeResults("A") });
             scriptRunAgent({ kind: "produced" });
             dbosState.resultOnStep.delete("run-agent.read-synthesis");
 
             const result = await runExecuteAnalysisBody(input([{ id: "A" }]), {
                 ...deps,
-                memory: memorySpy,
-                resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
+                memory,
+                readAccess: readAccessOver(join(base, "a1")),
             });
 
             expect(result.status).toBe("completed");
@@ -2644,6 +2656,58 @@ describe("the synthesis part of a run", () => {
         } finally {
             await rm(base, { recursive: true, force: true });
         }
+    });
+
+    /** Run A over a storage that holds the synthesis, and whose first `failures` listings fail. */
+    async function runOverStorage(failures: number) {
+        const synthesis = { runId: "run-test", ...synthesisOfStepA() };
+        const { host } = memoryHost({ "runs/run-test/synthesis.json": JSON.stringify(synthesis) });
+        let listings = 0;
+        const list: HostFiles["list"] = (...args) =>
+            ++listings <= failures ? errAsync({ type: "fetch_failed", op: "storage.list", cause: new Error("the storage is down") }) : host.list(...args);
+        const readAccess = createReadAccess({ files: { ...host, list }, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) });
+        const { memory, writeCalls } = memorySpy();
+        const logger = createCapturingLogger();
+        const { deps } = makeDeps({ pool: makeFakePool(), childResults: completeResults("A") });
+        scriptRunAgent({ kind: "produced" });
+        dbosState.resultOnStep.delete("run-agent.read-synthesis");
+        const result = await runExecuteAnalysisBody(input([{ id: "A" }]), { ...deps, memory, logger, readAccess });
+        return { result, writeCalls, logger, parts: dbosState.emittedParts.filter((part) => part.type === "data-run-synthesis") };
+    }
+
+    it("reads the synthesis again after a failed read", async () => {
+        const { result, writeCalls, parts } = await runOverStorage(1);
+
+        expect(result.status).toBe("completed");
+        expect(parts).toHaveLength(1);
+        expect(writeCalls).toHaveLength(1);
+    });
+
+    it("completes the run when each read of the synthesis fails, and logs the cause", async () => {
+        const { result, writeCalls, logger, parts } = await runOverStorage(Number.POSITIVE_INFINITY);
+
+        expect(result.status).toBe("completed");
+        expect(parts).toEqual([]);
+        expect(writeCalls).toEqual([]);
+        const failed = logger.records.filter(({ msg }) => msg.includes("the read of the synthesis of the run failed"));
+        expect(failed.map(({ level, fields }) => [level, fields.runId])).toEqual([["warn", "run-test"]]);
+    });
+
+    it("completes the run with a warning and no fold when the synthesis does not read", async () => {
+        const { memory, writeCalls } = memorySpy();
+        const logger = createCapturingLogger();
+        const { deps } = makeDeps({ pool: makeFakePool(), childResults: completeResults("A") });
+        scriptRunAgent({ kind: "produced" });
+        dbosState.resultOnStep.delete("run-agent.read-synthesis");
+
+        const result = await runExecuteAnalysisBody(input([{ id: "A" }]), { ...deps, memory, logger });
+
+        expect(result.status).toBe("completed");
+        expect(dbosState.emittedParts.filter((part) => part.type === "data-run-synthesis")).toEqual([]);
+        expect(writeCalls).toEqual([]);
+        expect(
+            logger.records.filter(({ msg }) => msg.includes("the synthesis of the run did not read")).map(({ level, fields }) => [level, fields.runId]),
+        ).toEqual([["warn", "run-test"]]);
     });
 });
 

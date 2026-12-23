@@ -28,7 +28,6 @@
  * `call.done` item. A message to an instance that asks is the answer of the ask.
  */
 
-import type { ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { createReadScriptTools } from "../script/file-tools.js";
 import type { ScriptRuntime } from "../script/run-script.js";
 import { createReadSurfaceTools, type ReadSurfaceDeps } from "../workspace/read-surface.js";
@@ -1374,7 +1373,7 @@ export type GeneratePlanDeps = EnvironmentStorePaths & {
     /** The agent catalog: the executors that a plan can assign, and the attachments of the planner. */
     readonly services: CatalogServices;
     /** The read-only workspace: the file tools, the search, the data profile, and the script reads of a PDF and a table. */
-    readonly workspace: ReadSurfaceDeps & { readonly resolveWorkspaceRoot: ResolveWorkspaceRoot };
+    readonly workspace: ReadSurfaceDeps;
     /** Where the VM of `run_script` comes from, for the script reads. See `ScriptRuntime`. */
     readonly scriptRuntime?: ScriptRuntime;
     /**

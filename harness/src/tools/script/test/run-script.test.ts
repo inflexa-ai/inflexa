@@ -464,7 +464,6 @@ describe("run_script with a scratch directory", () => {
         });
         const fileTools = createScriptFileTools({
             workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot })),
-            resolveWorkspaceRoot,
             scratch,
         });
         const { ctx, emitted } = makeToolContext();

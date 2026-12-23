@@ -36,6 +36,7 @@
 import type { Result } from "neverthrow";
 import type { Pool } from "pg";
 
+import type { AgentSession } from "../auth/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { describeDbError, type DbError } from "../lib/db-result.js";
 import { nullProtoRecord } from "../lib/null-proto.js";
@@ -58,7 +59,7 @@ import type {
     SessionStatePersist,
     SessionStateToken,
 } from "../tools/report-authoring/authoring-tools.js";
-import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
+import type { ReadAccess } from "../workspace/read-access.js";
 
 /** The empty draft of a fresh session. The pin writes the snapshot first, thus the document is empty here. */
 const EMPTY_DRAFT: DraftDocument = { title: "", sections: [] };
@@ -68,14 +69,15 @@ const PIN_FAILURE_DETAIL: Record<PinSnapshotError["kind"], string> = {
     "ledger-read-failed": "the artifact ledger read failed",
     "run-listing-failed": "the run listing read failed",
     "plan-read-failed": "the plan read or the template read of a run failed",
+    "synthesis-read-failed": "the read of the synthesis of a run failed",
 };
 
 /**
- * How a failed anchor ends. `absent-thread` and `wrong-thread-type` are permanent
- * conditions, and `unavailable` is a transient store or pin fault. The gateway load
+ * How a failed anchor ends. `absent-thread`, `wrong-thread-type`, and
+ * `other-analysis` (the session is of another analysis than the thread) are permanent conditions, and `unavailable` is a transient store or pin fault. The gateway load
  * carries the distinction, thus the tool tells a permanent refusal from a transient one.
  */
-export type EnsureFailureKind = "absent-thread" | "wrong-thread-type" | "unavailable";
+export type EnsureFailureKind = "absent-thread" | "wrong-thread-type" | "other-analysis" | "unavailable";
 
 /**
  * The outcome of the anchor operation. `ready` carries the durable row, whose
@@ -86,11 +88,8 @@ export type EnsureSessionStateResult = { outcome: "ready"; state: StoredSessionS
 
 export type ReportSessionRuntimeDeps = {
     readonly pool: Pool;
-    /**
-     * The workspace-root seam of the pin. The citation evidence of an analysis sits on disk under the
-     * root, thus a composition that binds no seam pins the artifact map alone.
-     */
-    readonly resolveWorkspaceRoot?: ResolveWorkspaceRoot;
+    /** Gives the pin the synthesis of each run, which holds the citation evidence of the analysis. */
+    readonly readAccess: ReadAccess;
     readonly logger?: Logger;
 };
 
@@ -110,7 +109,8 @@ export type ReportSessionRuntime = {
     readonly derivations: Pick<ReportSessionStateStore, "appendDerivation">;
     /** The stored state for the reads of a host. */
     readonly state: Pick<ReportSessionStateStore, "readDraft" | "readState">;
-    ensureSessionState(threadId: string): Promise<EnsureSessionStateResult>;
+    /** `session` is a session of the analysis of the thread. The pin reads the files of the analysis with it. */
+    ensureSessionState(threadId: string, session: AgentSession): Promise<EnsureSessionStateResult>;
 };
 
 /**
@@ -171,16 +171,9 @@ export function createReportSessionRuntime(deps: ReportSessionRuntimeDeps): Repo
      * Pin the snapshot and write the row. A pin failure writes no row, thus a
      * later run pins again. The write is insert-if-absent, thus two concurrent
      * first runs make one row and both read the winner back.
-     *
-     * The pin takes the workspace-root seam for the citation evidence. An absent
-     * seam pins no citation, thus a citation block of the session resolves against
-     * an empty list. The warning names that condition one time for each session.
      */
-    async function pinAndWrite(threadId: string, analysisId: string): Promise<EnsureSessionStateResult> {
-        if (deps.resolveWorkspaceRoot === undefined) {
-            log.warn("the composition binds no workspace root, thus the pin carries no citation evidence", { threadId, analysisId });
-        }
-        const pinned = await pinReportSnapshot(pool, analysisId, deps.resolveWorkspaceRoot ? { resolveWorkspaceRoot: deps.resolveWorkspaceRoot } : {});
+    async function pinAndWrite(threadId: string, analysisId: string, session: AgentSession): Promise<EnsureSessionStateResult> {
+        const pinned = await pinReportSnapshot(pool, analysisId, { readAccess: deps.readAccess, session });
         if (pinned.isErr()) {
             log.error("the snapshot pin failed", { threadId, analysisId, kind: pinned.error.kind, ...log.errorFields(pinned.error.cause) });
             const detail = PIN_FAILURE_DETAIL[pinned.error.kind];
@@ -193,14 +186,26 @@ export function createReportSessionRuntime(deps: ReportSessionRuntimeDeps): Repo
         );
     }
 
-    async function ensureSessionState(threadId: string): Promise<EnsureSessionStateResult> {
+    /** The refusal of a session of another analysis. The host reads the files of its analysis, thus a pin would mix the two. */
+    function refusalOf(threadId: string, analysisId: string, session: AgentSession): EnsureSessionStateResult | undefined {
+        const scoped = session.scope.kind === "analysis" ? session.scope.analysisId : undefined;
+        if (scoped === analysisId) return undefined;
+        log.error("the session is not of the analysis of the thread", { threadId, analysisId, sessionAnalysisId: scoped });
+        return {
+            outcome: "failed",
+            kind: "other-analysis",
+            detail: `the thread ${threadId} belongs to the analysis ${analysisId}, not to that of the session`,
+        };
+    }
+
+    async function ensureSessionState(threadId: string, session: AgentSession): Promise<EnsureSessionStateResult> {
         const read = await store.readState(threadId);
         if (read.isErr()) {
             return storeFault(threadId, read.error);
         }
         if (read.value !== null) {
             // The row exists, thus the anchor holds and the pin stays single.
-            return { outcome: "ready", state: read.value };
+            return refusalOf(threadId, read.value.analysisId, session) ?? { outcome: "ready", state: read.value };
         }
         const thread = await threads.getThread(threadId);
         if (thread.isErr()) {
@@ -219,7 +224,10 @@ export function createReportSessionRuntime(deps: ReportSessionRuntimeDeps): Repo
             log.error("the thread is not a report thread", { threadId, threadType: thread.value.threadType });
             return { outcome: "failed", kind: "wrong-thread-type", detail: `the thread is a ${thread.value.threadType} thread, not a report thread` };
         }
-        return pinAndWrite(threadId, thread.value.analysisId);
+        const { analysisId } = thread.value;
+        const refused = refusalOf(threadId, analysisId, session);
+        if (refused !== undefined) return refused;
+        return pinAndWrite(threadId, analysisId, session);
     }
 
     /**
@@ -256,14 +264,16 @@ export function createReportSessionRuntime(deps: ReportSessionRuntimeDeps): Repo
     }
 
     const gateway: ReportSessionStateGateway = {
-        async load(threadId: string, callKey?: string): Promise<SessionStateLoad> {
-            const ensured = await ensureSessionState(threadId);
+        async load(threadId: string, session: AgentSession, callKey?: string): Promise<SessionStateLoad> {
+            const ensured = await ensureSessionState(threadId, session);
             if (ensured.outcome === "failed") {
                 switch (ensured.kind) {
                     case "absent-thread":
                         return { outcome: "absent" };
                     case "wrong-thread-type":
                         return { outcome: "wrong-type", detail: ensured.detail };
+                    case "other-analysis":
+                        return { outcome: "other-analysis", detail: ensured.detail };
                     case "unavailable":
                         return { outcome: "failed", detail: ensured.detail };
                 }

@@ -58,6 +58,7 @@ import { ResultAsync, errAsync, okAsync } from "neverthrow";
 import { formatReportBriefSeed, type ReportBrief } from "../contracts/report-brief.js";
 import type { Querier } from "../state/db.js";
 import { type Connectable, type DbError } from "../lib/db-result.js";
+import type { AgentSession } from "../auth/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import type { DomainError } from "../lib/result.js";
@@ -147,7 +148,7 @@ export type ReportSessionSpawnDeps = {
      * spawn, and the first session tool call pins instead, because the operation
      * is idempotent.
      */
-    readonly anchorSession?: (threadId: string) => Promise<EnsureSessionStateResult>;
+    readonly anchorSession?: (threadId: string, session: AgentSession) => Promise<EnsureSessionStateResult>;
     /**
      * The provenance seam. The spawn reads its session emit member, and no other
      * member. The spawn is the birth of the session, thus it is the one site that
@@ -185,14 +186,14 @@ export type ReportSessionSpawn = {
      * one. A child with that id already stands after a first spawn, thus a
      * second spawn gives it back and writes no second seed.
      *
-     * `userId` is the person of the session that spawns. The child takes it as
-     * its owner.
+     * `session` is the session that spawns. The child takes its person as its
+     * owner, and the pin reads the files of the analysis with it.
      */
     spawnReportSession(
         parentThreadId: string,
         brief: ReportBrief,
         childThreadId: string | undefined,
-        userId: string,
+        session: AgentSession,
     ): ResultAsync<Thread, SpawnRefusal | DbError | ThreadInputError>;
     /**
      * The report sessions of one analysis, through the thread listing narrowed
@@ -292,11 +293,11 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
      * session tool call pins again, and a purge on a transient store fault would
      * cost the user the whole session. Thus the failure rides the logger alone.
      */
-    async function pinSessionSnapshot(child: Thread): Promise<Thread> {
+    async function pinSessionSnapshot(child: Thread, session: AgentSession): Promise<Thread> {
         const anchor = deps.anchorSession;
         if (anchor === undefined) return child;
         try {
-            const pinned = await anchor(child.threadId);
+            const pinned = await anchor(child.threadId, session);
             if (pinned.outcome === "failed") {
                 log.warn("the snapshot pin of the new session failed", {
                     threadId: child.threadId,
@@ -345,9 +346,10 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
         parentThreadId: string,
         brief: ReportBrief,
         givenChildThreadId: string | undefined,
-        userId: string,
+        session: AgentSession,
     ): ResultAsync<Thread, SpawnRefusal | DbError | ThreadInputError> {
         const childThreadId = givenChildThreadId ?? randomUUID();
+        const userId = session.identity.user;
         const spawned = store.getThread(parentThreadId).andThen((parent): ResultAsync<Thread, SpawnRefusal | DbError | ThreadInputError> => {
             // An absent parent and an archived one arrive the same way — `getThread`
             // filters the tombstone — and both refuse as `parent_not_found`.
@@ -399,7 +401,7 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
                         )
                         // The pin follows the seed. `pinSessionSnapshot` never
                         // rejects, thus the safe bridge adds no error variant.
-                        .andThen((child) => ResultAsync.fromSafePromise(pinSessionSnapshot(child)))
+                        .andThen((child) => ResultAsync.fromSafePromise(pinSessionSnapshot(child, session)))
                 );
             });
         });

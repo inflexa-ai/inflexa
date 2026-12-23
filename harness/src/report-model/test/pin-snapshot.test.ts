@@ -15,8 +15,16 @@ import { parseSnapshot } from "../../state/snapshot-parse.js";
 import { createFixtureResolver } from "../fixture-resolver.js";
 import { pinReportSnapshot } from "../pin-snapshot.js";
 import type { CitationRecords } from "../reference-resolver.js";
+import { errAsync, okAsync } from "neverthrow";
+import type { FinishedWorkReader } from "../../execution/run-synthesis.js";
+import { makeSession } from "../../providers/__fixtures__/session.js";
+import { memoryHost, memoryWorkspace, readAccessOver } from "../../workspace/__fixtures__/read-access.js";
+import type { HostFiles } from "../../workspace/host-files.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { createReadAccess } from "../../workspace/read-access.js";
 
 const ANALYSIS = "analysis-pin";
+const NO_FILES: FinishedWorkReader = { readAccess: memoryWorkspace({}).fs.readAccess, session: makeSession() };
 
 const DE_TABLE = "runs/run-1/step-1/output/de.csv";
 const VOLCANO = "runs/run-1/step-1/figures/volcano.png";
@@ -39,7 +47,7 @@ describe("pinReportSnapshot", () => {
         await seedStepItem(pool, ANALYSIS, DE_TABLE, { hash: "sha256:aaa" });
         await seedStepItem(pool, ANALYSIS, VOLCANO, { hash: "sha256:bbb", artifactType: "figure" });
 
-        const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
+        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, NO_FILES))._unsafeUnwrap();
 
         expect(snapshot.artifacts).toEqual({ [DE_TABLE]: { hash: "sha256:aaa", fileType: "output" }, [VOLCANO]: { hash: "sha256:bbb", fileType: "figure" } });
     });
@@ -53,7 +61,7 @@ describe("pinReportSnapshot", () => {
             ])
         )._unsafeUnwrap();
 
-        const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
+        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, NO_FILES))._unsafeUnwrap();
 
         expect(Object.keys(snapshot.artifacts)).toEqual([DE_TABLE]);
     });
@@ -63,7 +71,7 @@ describe("pinReportSnapshot", () => {
         // pin, and not from an empty table.
         await seedStepItem(pool, "analysis-other", DE_TABLE);
 
-        const result = await pinReportSnapshot(pool, ANALYSIS);
+        const result = await pinReportSnapshot(pool, ANALYSIS, NO_FILES);
 
         expect(result.isOk()).toBe(true);
         expect(result._unsafeUnwrap().artifacts).toEqual({});
@@ -71,7 +79,7 @@ describe("pinReportSnapshot", () => {
 
     it("holds no entry for an artifact that registers after the pin", async () => {
         await seedStepItem(pool, ANALYSIS, DE_TABLE, { hash: "sha256:aaa" });
-        const earlier = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
+        const earlier = (await pinReportSnapshot(pool, ANALYSIS, NO_FILES))._unsafeUnwrap();
 
         await seedStepItem(pool, ANALYSIS, LATE_TABLE, { hash: "sha256:ddd" });
 
@@ -79,7 +87,7 @@ describe("pinReportSnapshot", () => {
 
         // The later pin proves that the row landed. Without it, the absence above could come from a
         // write that never happened.
-        const later = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
+        const later = (await pinReportSnapshot(pool, ANALYSIS, NO_FILES))._unsafeUnwrap();
         expect(Object.keys(later.artifacts).sort()).toEqual([DE_TABLE, LATE_TABLE].sort());
     });
 
@@ -88,7 +96,7 @@ describe("pinReportSnapshot", () => {
         // the entry vanishes. The null-prototype map keeps the key an own member of the snapshot.
         await seedStepItem(pool, ANALYSIS, "__proto__", { hash: "sha256:eee" });
 
-        const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
+        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, NO_FILES))._unsafeUnwrap();
 
         expect(Object.hasOwn(snapshot.artifacts, "__proto__")).toBe(true);
         expect(snapshot.artifacts["__proto__"]).toEqual({ hash: "sha256:eee", fileType: "output" });
@@ -97,7 +105,7 @@ describe("pinReportSnapshot", () => {
     it("copies no row into an entry", async () => {
         await seedStepItem(pool, ANALYSIS, DE_TABLE, { hash: "sha256:aaa" });
 
-        const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
+        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, NO_FILES))._unsafeUnwrap();
 
         const entry = snapshot.artifacts[DE_TABLE];
         if (entry === undefined) throw new Error("the snapshot holds no entry for the derived table");
@@ -117,10 +125,7 @@ describe("the citation evidence of the pin", () => {
         await rm(root, { recursive: true, force: true });
     });
 
-    /** The seam of the test. One analysis maps onto the one temporary tree. */
-    function resolveRoot(): Promise<string> {
-        return Promise.resolve(root);
-    }
+    const reader = (): FinishedWorkReader => ({ readAccess: readAccessOver(root), session: makeSession() });
 
     async function seedRun(runId: string): Promise<void> {
         (await insertRun(pool, { runId, analysisId: ANALYSIS, workflowName: "executeAnalysis" }))._unsafeUnwrap();
@@ -134,12 +139,12 @@ describe("the citation evidence of the pin", () => {
     }
 
     async function pinCitations(): Promise<string[] | undefined> {
-        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, { resolveWorkspaceRoot: resolveRoot }))._unsafeUnwrap();
+        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, reader()))._unsafeUnwrap();
         return snapshot.citations;
     }
 
     async function pinCitationRecords(): Promise<CitationRecords | undefined> {
-        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, { resolveWorkspaceRoot: resolveRoot }))._unsafeUnwrap();
+        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, reader()))._unsafeUnwrap();
         return snapshot.citationRecords;
     }
 
@@ -220,17 +225,48 @@ describe("the citation evidence of the pin", () => {
     it("gives no key and no error for a run that holds no synthesis record", async () => {
         await seedRun("run-bare");
 
-        const result = await pinReportSnapshot(pool, ANALYSIS, { resolveWorkspaceRoot: resolveRoot });
+        const result = await pinReportSnapshot(pool, ANALYSIS, reader());
 
         expect(result.isOk()).toBe(true);
         expect(result._unsafeUnwrap().citations).toEqual([]);
+    });
+
+    it("pins the citations of a record that is only in the storage of the host", async () => {
+        await seedRun("run-old");
+        const stored = memoryWorkspace({ "runs/run-old/synthesis.json": JSON.stringify({ keyReferences: [{ pmid: "12345", citation: "Hugo 2016" }] }) });
+
+        const pinned = await pinReportSnapshot(pool, ANALYSIS, { readAccess: stored.fs.readAccess, session: makeSession() });
+
+        expect(pinned._unsafeUnwrap().citations).toEqual(["pmid:12345"]);
+    });
+
+    it("fails the pin when the host does not read a record", async () => {
+        await seedRun("run-1");
+        const { host } = memoryHost({ "runs/run-1/synthesis.json": "{}" });
+        const read: HostFiles["read"] = () => errAsync({ type: "fetch_failed", op: "storage.read", cause: new Error("the storage is down") });
+        const readAccess = createReadAccess({ files: { ...host, read }, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) });
+
+        const pinned = await pinReportSnapshot(pool, ANALYSIS, { readAccess, session: makeSession() });
+
+        expect(pinned._unsafeUnwrapErr()).toMatchObject({ kind: "synthesis-read-failed", cause: { op: "storage.read" } });
+    });
+
+    it("fails the pin when the host refuses a record", async () => {
+        await seedRun("run-1");
+        const { host } = memoryHost({ "runs/run-1/synthesis.json": "{}" });
+        const files: HostFiles = { ...host, list: () => okAsync({ kind: "refused" }) };
+        const readAccess = createReadAccess({ files, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) });
+
+        const pinned = await pinReportSnapshot(pool, ANALYSIS, { readAccess, session: makeSession() });
+
+        expect(pinned._unsafeUnwrapErr()).toMatchObject({ kind: "synthesis-read-failed", cause: { path: "runs/run-1/synthesis.json" } });
     });
 
     it("gives no key and no error for a malformed record", async () => {
         await seedRun("run-broken");
         await writeSynthesis("run-broken", "{ this is not json");
 
-        const result = await pinReportSnapshot(pool, ANALYSIS, { resolveWorkspaceRoot: resolveRoot });
+        const result = await pinReportSnapshot(pool, ANALYSIS, reader());
 
         expect(result.isOk()).toBe(true);
         expect(result._unsafeUnwrap().citations).toEqual([]);
@@ -241,26 +277,17 @@ describe("the citation evidence of the pin", () => {
         // The record parses, but its bytes pass 1 MiB. A cut text cannot parse, thus the read gives none.
         await writeSynthesis("run-huge", JSON.stringify({ keyReferences: [{ pmid: "12345", description: "x".repeat(1024 * 1024 + 64) }] }));
 
-        const result = await pinReportSnapshot(pool, ANALYSIS, { resolveWorkspaceRoot: resolveRoot });
+        const result = await pinReportSnapshot(pool, ANALYSIS, reader());
 
         expect(result.isOk()).toBe(true);
         expect(result._unsafeUnwrap().citations).toEqual([]);
-    });
-
-    it("pins no citation when the composition gives no workspace-root seam", async () => {
-        await seedRun("run-1");
-        await writeSynthesis("run-1", JSON.stringify({ keyReferences: [{ pmid: "12345" }] }));
-
-        const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
-
-        expect(snapshot.citations).toEqual([]);
     });
 
     it("resolves a citation reference over a pinned synthesis pmid", async () => {
         await seedRun("run-agree");
         await writeSynthesis("run-agree", JSON.stringify({ keyReferences: [{ pmid: "31234", citation: "Smith 2020" }] }));
 
-        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, { resolveWorkspaceRoot: resolveRoot }))._unsafeUnwrap();
+        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, reader()))._unsafeUnwrap();
         const reference: CitationReference = { kind: "citation", idKind: "pmid", id: "31234", raw: "Smith 2020" };
         const resolved = await createFixtureResolver().resolve(reference, snapshot);
 
@@ -363,11 +390,11 @@ describe("the citation evidence of the pin", () => {
         (await insertRun(pool, { runId, analysisId: ANALYSIS, workflowName: "executeAnalysis", planId }))._unsafeUnwrap();
     }
 
-    it("names the steps of a run from its plan, also with no workspace root, and leaves out a step with no name and a run with no plan", async () => {
+    it("names the steps of a run from its plan, also with no synthesis, and leaves out a step with no name and a run with no plan", async () => {
         await seedGroundedRun("run-named");
         (await insertRun(pool, { runId: "run-bare", analysisId: ANALYSIS, workflowName: "executeAnalysis", planId: null }))._unsafeUnwrap();
 
-        const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
+        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, NO_FILES))._unsafeUnwrap();
 
         expect({ ...snapshot.stepNames }).toEqual({ "run-named": { T1S2: "Differential expression" } });
         expect(parseSnapshot(snapshot)._unsafeUnwrap().stepNames).toEqual({ "run-named": { T1S2: "Differential expression" } });
@@ -418,7 +445,7 @@ describe("the citation evidence of the pin", () => {
     it("resolves a DOI citation that an author types in a different case", async () => {
         await seedGroundedRun("run-doi");
 
-        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, { resolveWorkspaceRoot: resolveRoot }))._unsafeUnwrap();
+        const snapshot = (await pinReportSnapshot(pool, ANALYSIS, reader()))._unsafeUnwrap();
         const reference: CitationReference = {
             kind: "citation",
             idKind: "doi",
@@ -438,7 +465,7 @@ describe("the citation evidence of the pin", () => {
         await pool.query("DROP TABLE cortex_plans CASCADE");
         await pool.query("CREATE TABLE cortex_plans ()");
 
-        const result = await pinReportSnapshot(pool, ANALYSIS, { resolveWorkspaceRoot: resolveRoot });
+        const result = await pinReportSnapshot(pool, ANALYSIS, reader());
 
         expect(result.isErr()).toBe(true);
         expect(result._unsafeUnwrapErr().kind).toBe("plan-read-failed");
@@ -453,7 +480,7 @@ describe("the citation evidence of the pin", () => {
         await pool.query("DROP TABLE cortex_runs CASCADE");
         await pool.query("CREATE TABLE cortex_runs ()");
 
-        const result = await pinReportSnapshot(pool, ANALYSIS, { resolveWorkspaceRoot: resolveRoot });
+        const result = await pinReportSnapshot(pool, ANALYSIS, reader());
 
         expect(result.isErr()).toBe(true);
         expect(result._unsafeUnwrapErr().kind).toBe("run-listing-failed");

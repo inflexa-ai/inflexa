@@ -19,6 +19,7 @@
  *      `study.artifacts.hash` equal `sha256sum` of the bytes the sync target
  *      will receive at upload time — the equivalence `SyncConfirm` checks.
  */
+import { createHash } from "node:crypto";
 import type { Stats } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
@@ -34,14 +35,15 @@ import { indexedPathsOf } from "../input-scan/companions.js";
 import { isMemberOf } from "../input-scan/datasets.js";
 import type { Querier } from "../state/db.js";
 import { readDownloadSources, type ProjectFile } from "../state/downloads.js";
-import { readItemsBefore, type ItemBefore } from "../state/items.js";
+import { readItemsBefore, readWrittenItemsBefore, type ItemBefore } from "../state/items.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ProjectView } from "../workspace/project-view.js";
 import { openOtherAnalysisFile } from "../workspace/disk-roots.js";
-import { toIndexRootFilePath, type ReadAccess } from "../workspace/read-access.js";
+import { toIndexRootFilePath, type BatchOutcome, type ReadableFile, type ReadAccess } from "../workspace/read-access.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
-import { classifyWithinRoot, computeSha256File, computeSha256Handle, hasValidContentHash } from "../lib/fs-helpers.js";
+import { allWithConcurrency } from "../lib/async-utils.js";
+import { classifyWithinRoot, computeSha256, computeSha256File, computeSha256Handle, hasValidContentHash } from "../lib/fs-helpers.js";
 import { recordArtifactReconcileDropped, recordLineageInputDropped } from "../lib/metrics.js";
 import { errnoOf } from "../lib/fs-result.js";
 import { presentAt } from "../lib/present.js";
@@ -177,7 +179,7 @@ export async function reconcileManifestWithDisk(input: ReconcileManifestInput): 
  * | `own` source | skip |
  * | Own tree or other analysis: a ref that has a hash and a size | skip |
  * | Own tree: outside the tree, by its path or through a symlink | drop |
- * | Own tree: `ENOENT` at the stat | drop |
+ * | Own tree: `ENOENT` at the stat or at the hash | {@link attestStoredReads} |
  * | Own tree: not a regular file, for example a directory | drop |
  * | Own tree: a different fault of the stat, or a fault of the hash | throw, with a log record |
  * | Own tree: a fault of `realpath` that {@link classifyWithinRoot} rethrows | throw, with no log record here |
@@ -188,13 +190,24 @@ export async function reconcileManifestWithDisk(input: ReconcileManifestInput): 
  * | Project: a file whose version now is that of its item from before the start | that version, and its size |
  * | Project: a failed query of the items or the downloads | throw, with a log record |
  * | Project: each other, also when the host gives no version | drop |
- * | Other analysis: {@link openOtherAnalysisFile} gives no file, or a fault of the read | drop |
+ * | Other analysis: {@link openOtherAnalysisFile} finds no file | {@link attestStoredReads} |
+ * | Other analysis: {@link openOtherAnalysisFile} refuses the path, or a fault of the read | drop |
  * | Other analysis: a change time at or after the start of the step | drop |
  * | Other analysis: each other | the hash and the size of the disk |
+ * | Not on the disk: the host does not hold it, refuses it, or does not answer | drop |
+ * | Not on the disk, own tree: a ref that has a hash | its hash, and the size that the host gives |
+ * | Not on the disk: a file with the size and a hash in its item from before the start of the step | that hash, and its size |
+ * | Not on the disk, own tree: each other file | the hash and the size of the bytes that the host gives |
+ * | Not on the disk, other analysis: a file whose item, or the item of its dataset, is from before the start of the step | the same |
+ * | Not on the disk, other analysis: each other file | drop |
+ * | Not on the disk: a file whose version changes before the read of its bytes | drop |
+ * | Not on the disk: a failed query of the items | throw, with a log record |
  *
  * Thus each ref that is left has a hash, except an `own` ref.
  *
  * The reasons:
+ * - Not on the disk: a host can move the folder of a finished step into a storage, at any time. The port of the host then
+ *   gives the file. Only the port says that a file is there: an item stays when a person deletes the file.
  * - Own tree: a missing path, a directory, or a path outside the tree is not drift, and failing the
  *   step over one killed real analyses in the field. The sandbox can legitimately open paths above
  *   its mount. The capture layers report *attempted* opens, not completed ones — the Python audit
@@ -204,10 +217,10 @@ export async function reconcileManifestWithDisk(input: ReconcileManifestInput): 
  *   failed query.
  *
  * The checks and the stats run one ref at a time, in ref order, thus their drops keep that order.
- * The hashes of the own tree run last, in a queue of {@link INPUT_HASH_WIDTH}, and each one first asks
- * {@link inputHashCache}: a step reads the same inputs as the steps before it. When more than one
- * read throws, the `realpath` fault comes first, then the query, then the first stat or hash fault in
- * ref order. A stat fault ends the checks. A fault that a different throw hides has no log record.
+ * The hashes of the own tree run after them, in a queue of {@link INPUT_HASH_WIDTH}, and each one first asks
+ * {@link inputHashCache}: a step reads the same inputs as the steps before it. The reads that are not on
+ * the disk come last. When more than one read throws, the `realpath` fault comes first, then the query of
+ * the project files, then the first stat or hash fault in ref order. A stat fault ends the checks. A fault that a different throw hides has no log record.
  */
 async function fillInputHashesFromDisk(
     collector: ProvenanceCollector,
@@ -222,6 +235,7 @@ async function fillInputHashesFromDisk(
     const resourceRoot = path.resolve(workspaceRoot);
     const toHash: { readonly ref: InputRef; readonly hostPath: string; readonly info: Stats; readonly attestation: Record<string, unknown> }[] = [];
     const projectReads: BeyondRead[] = [];
+    const notOnDisk: BeyondRead[] = [];
     const otherAnalysisReads: BeyondRead[] = [];
     let statFailure: { readonly cause: unknown; readonly fields: Record<string, unknown> } | undefined;
 
@@ -278,12 +292,7 @@ async function fillInputHashesFromDisk(
             info = await stat(hostPath);
         } catch (err) {
             if (errnoOf(err) === "ENOENT") {
-                // Warn, not debug: a capture layer named a file this step never
-                // consumed, and the count of those is how a reader tells a noisy
-                // hook from an artifact that genuinely vanished under the step.
-                logger.warn("dropping input not present at reconcile from lineage", { ...attestation, hostPath, dropSite: "input-enoent" });
-                recordLineageInputDropped({ agentId, reason: "missing" });
-                collector.dropInput(ref);
+                notOnDisk.push({ ref, attestation: { ...attestation, hostPath } });
                 continue;
             }
             statFailure = { cause: err, fields: { ...attestation, hostPath, throwSite: "input-stat", ...logger.errorFields(err) } };
@@ -307,7 +316,7 @@ async function fillInputHashesFromDisk(
     }
 
     await attestProjectReads(projectReadsInView(projectReads, beyond.view, collector, agentId, logger), beyond, { runId, stepId }, collector, agentId, logger);
-    await attestOtherAnalysisReads(otherAnalysisReads, beyond, collector, agentId, logger);
+    notOnDisk.push(...(await attestOtherAnalysisReads(otherAnalysisReads, beyond, collector, agentId, logger)));
 
     const queue = new PQueue({ concurrency: INPUT_HASH_WIDTH });
     // Two refs to one file in this step share one read.
@@ -331,6 +340,10 @@ async function fillInputHashesFromDisk(
     for (const [index, settled] of hashes.entries()) {
         const { ref, info, hostPath, attestation } = presentAt(toHash, index, "the input that was hashed");
         if (settled.status === "rejected") {
+            if (errnoOf(settled.reason) === "ENOENT") {
+                notOnDisk.push({ ref, attestation: { ...attestation, hostPath } });
+                continue;
+            }
             logger.error("cannot attest input — hash failed", { ...attestation, hostPath, throwSite: "input-hash", ...logger.errorFields(settled.reason) });
             throw settled.reason;
         }
@@ -341,9 +354,10 @@ async function fillInputHashesFromDisk(
         logger.error("cannot attest input — stat failed", statFailure.fields);
         throw statFailure.cause;
     }
+    await attestStoredReads(notOnDisk, beyond, { runId, stepId }, resourceId, collector, agentId, logger);
 }
 
-/** A read beyond the own tree, with the fields of its log records. */
+/** A read that needs more than the disk of the own tree, with the fields of its log records. */
 type BeyondRead = { readonly ref: InputRef; readonly attestation: Record<string, unknown> };
 
 /**
@@ -363,7 +377,7 @@ function projectReadsInView(reads: readonly BeyondRead[], view: ProjectView, col
 }
 
 /** Whether the version of an item is one of its file: another file below the folder of a dataset is no member of it. */
-function namesFile({ path, item, shape }: ItemBefore): boolean {
+function namesFile({ path, item, shape }: Pick<ItemBefore, "path" | "item" | "shape">): boolean {
     return path === item || (shape !== "file" && shape !== "indexed" && isMemberOf(shape, path.slice(item.length + 1)));
 }
 
@@ -447,8 +461,8 @@ async function attestProjectReads(
 /**
  * Attest each read of a file of another analysis from the bytes at its canonical path, opened below the tree of that
  * analysis with no block, then the change time of the same descriptor. A change time at or after the start of the step
- * means that no hash names the bytes that the step read. {@link fillInputHashesFromDisk} owns the outcome of each other
- * read.
+ * means that no hash names the bytes that the step read. It gives the reads whose file is not on the disk.
+ * {@link fillInputHashesFromDisk} owns the outcome of each other read.
  */
 async function attestOtherAnalysisReads(
     reads: readonly BeyondRead[],
@@ -456,7 +470,8 @@ async function attestOtherAnalysisReads(
     collector: ProvenanceCollector,
     agentId: string,
     logger: Logger,
-): Promise<void> {
+): Promise<BeyondRead[]> {
+    const notOnDisk: BeyondRead[] = [];
     const queue = new PQueue({ concurrency: INPUT_HASH_WIDTH });
     const opened = await Promise.all(
         reads.map((read) =>
@@ -471,6 +486,10 @@ async function attestOtherAnalysisReads(
     );
     for (const [index, outcome] of opened.entries()) {
         const read = presentAt(reads, index, "the read of another analysis");
+        if (outcome.isOk() && outcome.value.kind === "not_found") {
+            notOnDisk.push(read);
+            continue;
+        }
         if (outcome.isErr() || outcome.value.kind !== "ok") {
             const why = outcome.isErr() ? outcome.error.type : outcome.value.kind;
             logger.warn("dropping an input of another analysis that the step cannot read again", {
@@ -495,6 +514,169 @@ async function attestOtherAnalysisReads(
         read.ref.hash = hash;
         read.ref.size = size;
     }
+    return notOnDisk;
+}
+
+/**
+ * Attest each read whose file is not on the disk: the port of the host finds the file, and its item from before the start
+ * of the step gives the hash. A file with no such hash is read through the port. The item of a dataset holds a digest over
+ * all members, which is the hash of no file, thus a member is read too. {@link fillInputHashesFromDisk} owns the outcome
+ * of each read.
+ */
+async function attestStoredReads(
+    reads: readonly BeyondRead[],
+    beyond: BeyondReads,
+    step: { readonly runId: string; readonly stepId: string },
+    ownId: string,
+    collector: ProvenanceCollector,
+    agentId: string,
+    logger: Logger,
+): Promise<void> {
+    if (reads.length === 0) return;
+    const isOwn = ({ ref }: BeyondRead): boolean => ref.analysisId === undefined || ref.analysisId === ownId;
+    const drop = (read: BeyondRead, why: "absent" | "directory" | "unread" | "undated", cause: Record<string, unknown> = {}): void => {
+        collector.dropInput(read.ref);
+        if (!isOwn(read)) {
+            logger.warn("dropping an input of another analysis that the step cannot read again", {
+                ...read.attestation,
+                ...cause,
+                why,
+                dropSite: "other-analysis-unread",
+            });
+            recordLineageInputDropped({ agentId, reason: "other-analysis-unread" });
+        } else if (why === "directory") {
+            logger.debug("dropping non-file input from lineage", read.attestation);
+            recordLineageInputDropped({ agentId, reason: "directory" });
+        } else if (why === "absent") {
+            // Warn, not debug: a capture layer named a file this step never
+            // consumed, and the count of those is how a reader tells a noisy
+            // hook from an artifact that genuinely vanished under the step.
+            logger.warn("dropping input not present at reconcile from lineage", { ...read.attestation, dropSite: "input-enoent" });
+            recordLineageInputDropped({ agentId, reason: "missing" });
+        } else {
+            logger.warn("dropping an input that the host does not read", { ...read.attestation, ...cause, dropSite: "input-unread" });
+            recordLineageInputDropped({ agentId, reason: "unread" });
+        }
+    };
+
+    const found = await beyond.readAccess.findEach(
+        beyond.session,
+        reads.map(({ ref }) => ref.path),
+    );
+    if (found.isErr()) {
+        const cause = { op: found.error.op, ...logger.errorFields(found.error.cause) };
+        for (const read of reads) drop(read, "unread", cause);
+        return;
+    }
+    const there: { readonly read: BeyondRead; readonly file: ReadableFile; readonly analysisId: string }[] = [];
+    for (const [index, outcome] of found.value.entries()) {
+        const read = presentAt(reads, index, "the read of the outcome");
+        switch (outcome.kind) {
+            case "file": {
+                const { root } = outcome.file.target;
+                there.push({ read, file: outcome.file, analysisId: root.kind === "sibling" ? root.analysisId : ownId });
+                break;
+            }
+            case "directory":
+                drop(read, "directory");
+                break;
+            case "not_found":
+                drop(read, "absent");
+                break;
+            case "out_of_scope":
+                drop(read, "unread", { refused: true });
+                break;
+            default: {
+                const unhandled: never = outcome;
+                throw new Error(`unhandled outcome: ${JSON.stringify(unhandled)}`);
+            }
+        }
+    }
+
+    const items = await readWrittenItemsBefore(
+        beyond.pool,
+        there.map(({ file, analysisId }) => ({ analysisId, path: file.target.relative })),
+        step,
+    );
+    if (items.isErr()) {
+        logger.error("cannot attest stored inputs — the read of the items failed", { throwSite: "written-items", op: items.error.op });
+        throw new Error("the items of the stored inputs could not be read", { cause: items.error });
+    }
+    const itemOf = new Map(items.value.map((item) => [`/${item.analysisId}/${item.path}`, item]));
+
+    const toRead: typeof there = [];
+    for (const entry of there) {
+        const { read, file } = entry;
+        const item = itemOf.get(file.target.canonical);
+        const isItem = item !== undefined && item.item === item.path && item.sizeBytes === file.size;
+        const isMember = item !== undefined && item.item !== item.path && namesFile(item);
+        // A read tool of the step gives the hash of the bytes that it read.
+        const hash = isOwn(read) && hasValidContentHash(read.ref.hash) ? read.ref.hash : isItem ? item.hash : null;
+        if (hash !== null && hasValidContentHash(hash)) attest(read.ref, hash, file.size);
+        else if (isOwn(read) || isItem || isMember) toRead.push(entry);
+        else drop(read, "undated");
+    }
+
+    const hashes = await hashStoredFiles(
+        beyond,
+        toRead.map(({ file }) => file),
+    );
+    for (const [index, outcome] of hashes.entries()) {
+        const { read, file } = presentAt(toRead, index, "the read of the hash");
+        // Another version came after the checks of the item, thus nothing says that the step read these bytes.
+        if (outcome.kind === "ok" && outcome.file.version !== file.version) drop(read, "unread");
+        else if (outcome.kind === "ok") attest(read.ref, outcome.value, file.size);
+        else if (outcome.kind === "failed") drop(read, "unread", { op: outcome.error.op, ...logger.errorFields(outcome.error.cause) });
+        else drop(read, outcome.kind === "changed" ? "unread" : "absent");
+    }
+}
+
+function attest(ref: InputRef, hash: string, size: number): void {
+    ref.hash = hash;
+    ref.size = size;
+}
+
+/** The most bytes of a stored file that one read holds. A file up to this size is read whole, with others in one call of the host. */
+const STORED_WINDOW_BYTES = 8 * 1024 * 1024;
+
+/** The hash of each file, in the order of the files. The port promises one content for a path at a version, thus the cache keeps it. */
+async function hashStoredFiles({ readAccess, session }: BeyondReads, files: readonly ReadableFile[]): Promise<BatchOutcome<string>[]> {
+    const keyOf = ({ target, version }: ReadableFile): string => JSON.stringify([target.canonical, version]);
+    const outcomes = new Map<ReadableFile, BatchOutcome<string>>();
+    for (const file of files) {
+        const value = inputHashCache.get(keyOf(file));
+        if (value !== undefined) outcomes.set(file, { kind: "ok", file, value });
+    }
+    // `findEach` gives one object for each path, thus two reads of one file share one read of its bytes.
+    const unread = [...new Set(files)].filter((file) => !outcomes.has(file));
+    const small = unread.filter(({ size }) => size <= STORED_WINDOW_BYTES);
+    const large = unread.filter(({ size }) => size > STORED_WINDOW_BYTES);
+    // A changed file is found again, and its new version can be longer than the window. Such a file gives no hash of a part.
+    const smallHashes = await readAccess.firstBytes(session, small, STORED_WINDOW_BYTES, (bytes, file) =>
+        bytes.length === file.size ? computeSha256(bytes) : undefined,
+    );
+    for (const [index, outcome] of smallHashes.entries()) {
+        const file = presentAt(small, index, "the file of the hash");
+        if (outcome.kind !== "ok") outcomes.set(file, outcome);
+        else outcomes.set(file, outcome.value === undefined ? { kind: "changed" } : { ...outcome, value: outcome.value });
+    }
+    const largeHashes = await allWithConcurrency(
+        large.map((file) => async (): Promise<BatchOutcome<string>> => {
+            const read = await readAccess.open(session, file, {}, async ({ file: { size }, bytes }) => {
+                const hash = createHash("sha256");
+                for (let start = 0; start < size; start += STORED_WINDOW_BYTES) hash.update(await bytes(start, STORED_WINDOW_BYTES));
+                return `sha256:${hash.digest("hex")}`;
+            });
+            return read.match(
+                (outcome): BatchOutcome<string> => outcome,
+                (error) => ({ kind: "failed", error }),
+            );
+        }),
+        INPUT_HASH_WIDTH,
+    );
+    for (const [index, outcome] of largeHashes.entries()) outcomes.set(presentAt(large, index, "the file of the hash"), outcome);
+    for (const outcome of outcomes.values()) if (outcome.kind === "ok") rememberInputHash(keyOf(outcome.file), outcome.value);
+    return files.map((file) => outcomes.get(file) ?? { kind: "not_found" });
 }
 
 /** How many input files one reconcile hashes at one time. Each slot streams one file. */
@@ -504,9 +686,10 @@ const INPUT_HASH_WIDTH = 4;
 const INPUT_HASH_CACHE_LIMIT = 10_000;
 
 /**
- * The hash of each input file that a reconcile of this process hashed, oldest first. The key holds the
- * host path, the device, the inode, the size, the mtime, and the ctime of the stat: an edit in place
- * changes the mtime or the ctime, and a replacement changes the inode, thus a hit is the same bytes.
+ * The hash of each input file that a reconcile of this process hashed, oldest first. The key of a stored file is its path
+ * and its version. The key of a file on the disk holds the host path, the device, the inode, the size, the mtime, and the
+ * ctime of the stat: an edit in place changes the mtime or the ctime, and a replacement changes the inode, thus a hit is
+ * the same bytes.
  */
 const inputHashCache = new Map<string, string>();
 

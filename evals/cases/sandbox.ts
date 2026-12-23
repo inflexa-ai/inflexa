@@ -224,8 +224,7 @@ export function deHandoff(stepId: string): UpstreamHandoff {
     return {
         stepId,
         agentId: "analyst",
-        summaryMarkdown: DE_SUMMARY,
-        summaryPath: `${dir}/summary.md`,
+        summary: { markdown: DE_SUMMARY, path: `${dir}/summary.md` },
         workDir: `${dir}/work`,
         artifacts: [`${dir}/work/de_results.csv`],
     };
@@ -236,8 +235,7 @@ function qcHandoff(stepId: string): UpstreamHandoff {
     return {
         stepId,
         agentId: "analyst",
-        summaryMarkdown: QC_SUMMARY,
-        summaryPath: `${dir}/summary.md`,
+        summary: { markdown: QC_SUMMARY, path: `${dir}/summary.md` },
         workDir: `${dir}/work`,
         artifacts: [`${dir}/work/qc_metrics.csv`],
     };
@@ -697,7 +695,7 @@ function upstreamFitHandoff(): UpstreamHandoff {
     const handoff = deHandoff("T1S1");
     return {
         ...handoff,
-        summaryMarkdown: `# Differential expression\n\nThe template tpl-pydeseq2-two-group@1.0.0 ran the PyDESeq2 Wald test, treated against control. ${RESPONDING} of ${GENE_COUNT} genes at adjusted p < 0.05. The table \`de_results.csv\` holds gene_id, symbol, baseMean, log2FoldChange, and padj.\n`,
+        summary: { markdown: `# Differential expression\n\nThe template tpl-pydeseq2-two-group@1.0.0 ran the PyDESeq2 Wald test, treated against control. ${RESPONDING} of ${GENE_COUNT} genes at adjusted p < 0.05. The table \`de_results.csv\` holds gene_id, symbol, baseMean, log2FoldChange, and padj.\n`, path: `${ROOT}/runs/run-001/T1S1/summary.md` },
         artifacts: [...handoff.artifacts, `${handoff.workDir}/tpl-pydeseq2-two-group.py`],
     };
 }

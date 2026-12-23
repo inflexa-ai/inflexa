@@ -132,7 +132,10 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
     gives pages of a folder, and ranges of a file at a version. The embedder
     decides if the bytes come from a disk or from a storage. The harness ships
     the realization for a disk, `createWorkspaceDiskFiles`
-    ([host-files](openspec/specs/host-files/spec.md)).
+    ([host-files](openspec/specs/host-files/spec.md)). The harness reads finished
+    work the same way, because the folder of a step can leave the disk after its
+    run: the step summaries, the synthesis of a run, and an input of a step that
+    is not on the disk. It opens only the files of the current step directly.
   - **Mutate surface** (`WorkspaceMutator`) — `write_file` and `edit_file`, plus
     the raw `execute_command` chokepoint. Only `execute_command` is
     **sandbox-gated**. `write_file` and `edit_file` resolve the path, confine it

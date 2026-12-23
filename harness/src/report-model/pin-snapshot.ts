@@ -10,8 +10,8 @@
  *
  * The snapshot carries the citation evidence beside the artifact map. The pinned set is the literature
  * that the synthesis engaged, and two fields of a run synthesis carry it: the key references and the
- * references of each finding. The records live in the run tree on disk. Thus the pin reads that tree
- * through the workspace-root seam of the caller.
+ * references of each finding. The records live in the run tree, which the host can keep on a disk or in a
+ * storage. Thus the pin reads them through the read access, for the session of the caller.
  *
  * A reference that carries a short citation also pins a bibliography record beside its key. The key list
  * keeps the membership role, thus the record map is optional and it changes no resolution.
@@ -26,7 +26,7 @@ import { z } from "zod";
 
 import { normalizeCitationKey } from "../contracts/report-reference.js";
 import { readRunMethods } from "../execution/run-methods.js";
-import { readSynthesisText } from "../execution/run-synthesis.js";
+import { readSynthesisTexts, type FinishedWorkReader } from "../execution/run-synthesis.js";
 import { citationKeyOfSource } from "../execution/step-methods.js";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { parseUnknownRecord, UnknownRecordSchema } from "../lib/unknown-containers.js";
@@ -36,27 +36,16 @@ import type { Querier } from "../state/db.js";
 import { loadPlan } from "../state/plans.js";
 import { queryRunsByAnalysis } from "../state/runs.js";
 import type { CortexRunRow } from "../state/schema.js";
-import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ArtifactSnapshot, CitationRecord, ReportSnapshot, StepNames } from "./reference-resolver.js";
 
 /**
- * The reason that the pin gave no snapshot. The ledger read and the run listing are the two operations
- * that can fail. An analysis with no registered artifact and an analysis with no synthesis on disk are
- * normal answers, thus absence is not a member of this set. `cause` carries the underlying fault for a
- * log.
+ * The reason that the pin gave no snapshot. An analysis with no registered artifact and an analysis with no
+ * synthesis are normal answers, thus absence is not a member of this set. `cause` carries the underlying
+ * fault for a log.
  */
 export type PinSnapshotError = {
-    kind: "ledger-read-failed" | "run-listing-failed" | "plan-read-failed";
+    kind: "ledger-read-failed" | "run-listing-failed" | "plan-read-failed" | "synthesis-read-failed";
     cause: unknown;
-};
-
-/** The construction options of the pin. */
-export type PinReportSnapshotOptions = {
-    /**
-     * The workspace-root seam of the caller. The citation evidence sits on disk, thus a composition
-     * that binds no seam pins the artifact map alone.
-     */
-    readonly resolveWorkspaceRoot?: ResolveWorkspaceRoot;
 };
 
 /** The page size of the run listing. The listing walks the pages until a short page ends the walk. */
@@ -189,34 +178,30 @@ type CollectedCitations = {
  *
  * The pinned set is the literature that the synthesis engaged, and both fields of a record carry it: the
  * key references and the references of each finding. The keys dedupe, and they sort in code-unit order.
- * Thus one disk state gives one list, and a second pin over that state gives the same list.
+ * Thus one state of the files gives one list, and a second pin over that state gives the same list.
  *
  * The first record of a key wins. The key references of a record walk before its findings, thus the
  * curated description survives a duplicate that names the same paper with a narrower text.
  *
- * A run listing that fails fails the collection, because a store fault is not absence. Each other fault
- * is a normal condition: an unresolvable workspace root, an absent record, an unreadable record, and a
- * malformed record each give no key and no error.
+ * A read that fails fails the collection. A session pins one time, thus an empty list from a short outage would stay.
+ * An absent record and a malformed record are normal conditions, and each gives no key and no error.
  */
 async function collectCitations(
     pool: Querier,
-    resolveWorkspaceRoot: ResolveWorkspaceRoot,
+    reader: FinishedWorkReader,
     analysisId: string,
     runs: readonly CortexRunRow[],
 ): Promise<Result<CollectedCitations, PinSnapshotError>> {
-    let root: string;
-    try {
-        root = await resolveWorkspaceRoot(analysisId);
-    } catch {
-        // The seam signals an unresolvable resource by a rejection. The artifact map still states the
-        // membership of the session, thus the fault costs the citation list alone.
-        return ok({ keys: [], records: new Map() });
-    }
+    const texts = await readSynthesisTexts(
+        reader,
+        runs.map(({ runId }) => runId),
+    );
+    if (texts.isErr()) return err({ kind: "synthesis-read-failed", cause: texts.error });
 
     const keys = new Set<string>();
     const records = new Map<string, CitationRecord>();
-    for (const run of runs) {
-        const text = await readSynthesisText({ workspaceRoot: root, runId: run.runId });
+    for (const [index, run] of runs.entries()) {
+        const text = texts.value[index];
         const entries = text === undefined ? [] : citationsOf(text);
         const methods = await readRunMethods({ pool, analysisId, runId: run.runId, planId: run.planId });
         if (methods.isErr()) {
@@ -277,11 +262,7 @@ async function collectStepNames(pool: Querier, analysisId: string, runs: readonl
  * count of artifacts and never with the size of the data. A read of an artifact belongs to the value
  * tier, which runs one time for each report version.
  */
-export async function pinReportSnapshot(
-    pool: Querier,
-    analysisId: string,
-    options: PinReportSnapshotOptions = {},
-): Promise<Result<ReportSnapshot, PinSnapshotError>> {
+export async function pinReportSnapshot(pool: Querier, analysisId: string, reader: FinishedWorkReader): Promise<Result<ReportSnapshot, PinSnapshotError>> {
     const ledgerRows = await queryAnalysisArtifacts(pool, analysisId);
     if (ledgerRows.isErr()) return err({ kind: "ledger-read-failed", cause: ledgerRows.error.cause });
 
@@ -300,10 +281,7 @@ export async function pinReportSnapshot(
     // A citation reference resolves against this list: the resolver refuses a key that the list does not
     // hold. Thus the pin must state which external ids the analysis engaged, and a session with an empty
     // list can bind no citation block.
-    if (options.resolveWorkspaceRoot === undefined) {
-        return ok({ artifacts, citations: [], ...stepNames });
-    }
-    const citations = await collectCitations(pool, options.resolveWorkspaceRoot, analysisId, runs.value);
+    const citations = await collectCitations(pool, reader, analysisId, runs.value);
     // A collection that recorded nothing stores no map. Thus the snapshot of an analysis whose synthesis
     // carries no citation text reads the same as a pin that predates the map.
     return citations.map(({ keys, records }) =>

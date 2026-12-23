@@ -19,7 +19,7 @@ import { computeSha256File } from "../../lib/fs-helpers.js";
 import type { ArtifactManifestEntry } from "../../schemas/artifact-manifest.js";
 import { presentAt } from "../../lib/present.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
-import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
+import { memoryWorkspace } from "../../workspace/__fixtures__/read-access.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 /** The reconcile of one DE run under the suite root: the fixture ids, and the caller's manifest and collector. */
@@ -44,12 +44,12 @@ function reconcileDeRun(
 
 const RID = "a1";
 
-/** A step that reads nothing beyond its own tree: no item and no file of another analysis reaches it. */
+/** A step that reads nothing beyond its own tree, over a host that holds no more than the disk. */
 const NO_BEYOND_READS = {
     pool: { query: () => Promise.resolve({ rows: [], rowCount: 0 }) },
     view: EMPTY_PROJECT_VIEW,
-    readAccess: refusingReadAccess,
-    session: makeSession(),
+    readAccess: memoryWorkspace({}).fs.readAccess,
+    session: makeSession({ scope: { kind: "analysis", analysisId: RID, projectId: "p1" } }),
     resolveWorkspaceRoot: () => Promise.reject(new Error("the step reads no file of another analysis")),
     startedAtFsMs: 0,
 };
@@ -546,6 +546,62 @@ describe("reconcileManifestWithDisk — input hashes at scale", () => {
             expect(presentAt(second.collector.getTrackedInputs(), 0).hash).not.toBe(firstHash);
         } finally {
             __clearInputHashCacheForTest();
+            await rm(sessionPath, { recursive: true, force: true });
+        }
+    });
+
+    test("a read of an own file and an input with a hash and a size stay as they are, with no look at the disk", async () => {
+        const sessionPath = await mkdtemp(join(tmpdir(), "cortex-reconcile-"));
+        const root = join(sessionPath, RID);
+        try {
+            const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001" });
+            const attested = { hash: `sha256:${"a".repeat(64)}`, size: 7 };
+            collector.trackInputAccess(`/${RID}`, "runs/run-001/de/work/own.csv", null);
+            collector.trackInputAccess(`/${RID}`, "data/inputs/f1/read.csv", attested);
+
+            await reconcileDeRun(root, [], collector);
+
+            expect(collector.getTrackedInputs()).toMatchObject([{ source: "own" }, { source: "input", ...attested }]);
+        } finally {
+            await rm(sessionPath, { recursive: true, force: true });
+        }
+    });
+
+    test("a fault of the stat fails the reconcile, with a log record that names the read", async () => {
+        const sessionPath = await mkdtemp(join(tmpdir(), "cortex-reconcile-"));
+        const root = join(sessionPath, RID);
+        const logger = createCapturingLogger();
+        try {
+            await mkdir(join(root, "data/inputs/local"), { recursive: true });
+            await writeFile(join(root, "data/inputs/local/a.csv"), "x\n");
+            const path = `/${RID}/data/inputs/local/a.csv/below`;
+
+            const reconcile = reconcileStagedFrame({ root, reads: [{ path, layers: ["python"] }], logger });
+
+            await expect(reconcile).rejects.toMatchObject({ code: "ENOTDIR" });
+            expect(logger.records.filter(({ level }) => level === "error").map(({ fields }) => [fields.throwSite, fields.path])).toEqual([
+                ["input-stat", path],
+            ]);
+        } finally {
+            await rm(sessionPath, { recursive: true, force: true });
+        }
+    });
+
+    test("a folder that refuses the resolution of a path fails the reconcile, with no log record", async () => {
+        const sessionPath = await mkdtemp(join(tmpdir(), "cortex-reconcile-"));
+        const root = join(sessionPath, RID);
+        const locked = join(root, "data/inputs/locked");
+        const logger = createCapturingLogger();
+        try {
+            await mkdir(locked, { recursive: true });
+            await chmod(locked, 0o000);
+
+            const reconcile = reconcileStagedFrame({ root, reads: [{ path: `/${RID}/data/inputs/locked/a.csv`, layers: ["python"] }], logger });
+
+            await expect(reconcile).rejects.toMatchObject({ code: "EACCES" });
+            expect(logger.records.filter(({ level }) => level === "error")).toEqual([]);
+        } finally {
+            await chmod(locked, 0o755);
             await rm(sessionPath, { recursive: true, force: true });
         }
     });

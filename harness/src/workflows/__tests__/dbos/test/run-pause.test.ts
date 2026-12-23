@@ -59,6 +59,7 @@ import { reply, scriptedModel, text, type ScriptStep } from "../../../../testing
 import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
 import { runSandboxStepBody, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../../../sandbox-step.js";
 import { EMPTY_PROJECT_VIEW } from "../../../../workspace/project-view.js";
+import { readAccessOver } from "../../../../workspace/__fixtures__/read-access.js";
 
 /** The deps of a work surface in this file: a local run authorizer, and the stops that a test does not reach. */
 const WORK_DEPS = {
@@ -170,7 +171,8 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         sandboxStepCallable: sandboxStep,
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-        memory: createPostgresMemory({ pool: rig.pool, resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot) }),
+        readAccess: readAccessOver(workspaceRoot),
+        memory: createPostgresMemory({ pool: rig.pool }),
         synthesisModel: "test-model",
         runCharge: current.runCharge,
         runAuthorizer: {

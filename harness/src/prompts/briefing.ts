@@ -560,15 +560,16 @@ export function renderOrientation(profiles: SessionProfiles | null | undefined):
 /**
  * One completed dependency's handoff. The seed carries the gist plus the PATHS
  * to the rest — an agent that needs more than the excerpt reads the summary at
- * `summaryPath` rather than having the whole document pushed into its context.
+ * `summary.path` rather than having the whole document pushed into its context.
  */
 export type UpstreamHandoff = {
     readonly stepId: string;
     readonly agentId: string;
-    /** The dependency's step summary. Clamped to {@link UPSTREAM_SUMMARY_MAX_CHARS} here, not by the caller. */
-    readonly summaryMarkdown: string;
-    /** In-sandbox absolute path of the full summary. */
-    readonly summaryPath: string;
+    /**
+     * The summary of the dependency, and its in-sandbox absolute path. `null` when the completed step has none. The text is
+     * clamped to {@link UPSTREAM_SUMMARY_MAX_CHARS} here, not by the caller.
+     */
+    readonly summary: { readonly markdown: string; readonly path: string } | null;
     /** In-sandbox absolute path of the dependency's work directory: its scripts and its results. */
     readonly workDir: string;
     /** In-sandbox absolute paths of the artifacts the dependency registered. */
@@ -584,7 +585,7 @@ export function renderUpstream(handoffs: readonly UpstreamHandoff[]): string {
     const listed = handoffs.slice(MAX_UPSTREAM_DEPS, MAX_UPSTREAM_DEPS + MAX_LISTED_UPSTREAM_DEPS);
     if (listed.length > 0) {
         blocks.push(
-            `More completed dependencies:\n${bullets(listed.map((h) => `\`${h.stepId}\` (${h.agentId}): summary \`${h.summaryPath}\`, work \`${h.workDir}\``))}`,
+            `More completed dependencies:\n${bullets(listed.map((h) => `\`${h.stepId}\` (${h.agentId}): ${h.summary === null ? "its summary is missing" : `summary \`${h.summary.path}\``}, work \`${h.workDir}\``))}`,
         );
     }
 
@@ -604,10 +605,11 @@ export function renderUpstream(handoffs: readonly UpstreamHandoff[]): string {
 function renderHandoff(handoff: UpstreamHandoff): string {
     const lines = [`### ${handoff.stepId} (${handoff.agentId})`];
 
-    const excerpt = clamp(handoff.summaryMarkdown.trim(), UPSTREAM_SUMMARY_MAX_CHARS);
-    if (excerpt.length > 0) lines.push(excerpt);
-
-    lines.push(`- Full summary: \`${handoff.summaryPath}\``);
+    if (handoff.summary === null) {
+        lines.push("This step completed, but its summary is missing. Read its files for its results.");
+    } else {
+        lines.push(clamp(handoff.summary.markdown.trim(), UPSTREAM_SUMMARY_MAX_CHARS), `- Full summary: \`${handoff.summary.path}\``);
+    }
     lines.push(`- Work directory: \`${handoff.workDir}\``);
 
     if (handoff.artifacts.length > 0) {

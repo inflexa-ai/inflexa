@@ -27,6 +27,8 @@ import { fixedTurnAgent, type TurnAgent } from "../../agents/turn-agent.js";
 import type { ThreadType } from "../../memory/thread-store.js";
 import * as leasesModule from "../../sandbox/leases.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { makeSession } from "../../providers/__fixtures__/session.js";
+import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 
 // A fixed turn agent over a bare `AgentDefinition` stands in for the assembled conversation agent: the
 // resolver only ever hands back the object the registry holds, so its internals
@@ -117,9 +119,9 @@ describe("the report session handle", () => {
 
         // The exposed handle is the runtime's turn-start anchor. The assignment proves
         // that the `CoreRuntime` field type accepts it; a drift fails tsc.
-        const handle: CoreRuntime["reportSession"] = createReportSessionRuntime({ pool });
+        const handle: CoreRuntime["reportSession"] = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
 
-        const ready = await handle.ensureSessionState(threadId);
+        const ready = await handle.ensureSessionState(threadId, makeSession({ scope: { kind: "analysis", analysisId, projectId: "p1" } }));
         expect(ready.outcome).toBe("ready");
     });
 });
@@ -368,7 +370,14 @@ describe("the items of the session files of the composition", () => {
             const threadId = "thread-report-ledger";
             (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
             (await createThreadStore(pool).createThread({ userId: "u-1", threadId, analysisId, type: "report" }))._unsafeUnwrap();
-            expect((await createReportSessionRuntime({ pool }).ensureSessionState(threadId)).outcome).toBe("ready");
+            expect(
+                (
+                    await createReportSessionRuntime({ pool, readAccess: refusingReadAccess }).ensureSessionState(
+                        threadId,
+                        makeSession({ scope: { kind: "analysis", analysisId, projectId: "p1" } }),
+                    )
+                ).outcome,
+            ).toBe("ready");
             const runtime = assembleCoreRuntime({
                 mcp: { stdio: "allow" },
                 resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
