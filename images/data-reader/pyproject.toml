@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["anndata", "mudata", "mypy", "pytest", "ruff"]
+dev = ["anndata", "mudata", "mypy", "pytest", "rdata", "ruff"]
 
 [tool.uv]
 package = false
@@ -33,7 +33,7 @@ strict = true
 files = ["data_reader", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["h5py.*", "pyseccomp", "anndata.*", "mudata.*", "scipy.*", "pandas.*"]
+module = ["h5py.*", "pyseccomp", "anndata.*", "mudata.*", "scipy.*", "pandas.*", "rdata.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 
