@@ -42,7 +42,9 @@ The own reader walks the stream one time. For each part it keeps the kind, the p
 
 ### 2. The reader drops what a read does not need, while it unpacks
 
-The names of the slots of an S4 object come before their values. In a read of the facts, a map, a column, or a name, the arrays of numbers below the slot `assays` are skipped and take no memory. A read of a gene keeps them, up to the memory limit. Above it, only the gene is refused.
+The names of the slots of an S4 object come before their values. In a read of the facts, a map, a column, or a name, the arrays of numbers below the slot `assays` are skipped and take no memory. A read of a gene keeps them, up to the memory limit. Above it, only the gene is refused, and the facts already give 0 parts. The slots `scale.data`, `graphs`, `neighbors`, `images`, and `tools` are skipped in each read, because no read needs them.
+
+The newer assay of Seurat keeps its layers in a list, and R writes the names of a list after its values. Thus the reader cannot know which layer is `scale.data` when it goes by. A dense layer that ends after the first 1 GiB of the stream is left out, because it is nearly always the scaled numbers. When the normalized layer itself is such a dense one, the facts give 0 parts. A smaller object keeps each layer.
 
 The service fetches the file in order, some ranges at a time, and the decoder unpacks each piece as it comes. R writes gzip, bzip2, xz, and no compression. Newer versions can write zstd, which Python 3.13 cannot unpack. It gives `unsupported` with the reason `compression`.
 
@@ -81,7 +83,7 @@ A request that finds no room for 5 seconds gets 503 `busy` with `Retry-After`, a
 
 `cells.py` has the sample, the region, the facts, and the search. Today it also opens HDF5. This change splits it: a study is a list of parts, each with its maps, columns, names, and matrix as functions. `cells_hdf5.py` makes them from HDF5, with the new tree of H5Seurat, and `cells_r.py` from an object of R. The formulas of the sample exist one time.
 
-- **Names decide.** A reduction or a layer can have other cells than the study, or another order. The reader matches the names, as R does. Two equal names in one list give `unsupported`.
+- **Names decide in Seurat.** A reduction or a layer can have other cells than the study, or another order. The reader matches the names, as R does. Two equal names in one list give `unsupported`. H5Seurat keeps no names for a reduction, thus one with fewer cells is no map. SingleCellExperiment keeps its parts in one order, and R gives them the names of the object. Thus the place decides there, and an object with no names of cells still opens.
 - **Which numbers:** Seurat: the active assay, its layer `data`, else `counts`. SingleCellExperiment: `logcounts`, else `counts`. A layer in parts (`data.1`, `data.2`), a dense or a delayed matrix with no numbers in the file: 0 parts.
 - The matrices of R are genes x cells, stored by column. This is the layout "by cell" of the first step. The class for it works on an array in memory, thus it has no parts: `featureParts` is 1.
 - An RData file with one study of cells and other objects opens as cells. With two studies it gives the summary, because the viewer has one set of cells and the reader must not choose.
@@ -92,7 +94,7 @@ A grid shows some hundred rows. The answer is JSON, with one list for each colum
 
 Each read unpacks the file again. Thus an app must read the visible rows and not the whole table of a large file.
 
-A class changes what the numbers of a column mean. The reader knows: factor, `Date`, `POSIXct`, `integer64`, and plain vectors. Each other class gives the text `<class>` in each entry.
+A class changes what the numbers of a column mean. The reader knows: factor, `Date`, `POSIXct`, `integer64`, and plain vectors. The whole class must be one of these: a more exact name in front of a known one can change the meaning, thus it is unknown. Each other class gives the text `<class>` in each entry. A sparse matrix has no table, thus it gets a summary.
 
 ## Risks / Trade-offs
 

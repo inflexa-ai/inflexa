@@ -61,6 +61,11 @@ class Reader:
             assert self._more.wait_for(lambda: len(self.lines) > at, timeout=10)
             return self.lines[at]
 
+    def logged(self, **fields: Any) -> None:
+        """Wait for a line with these fields. The line of an earlier read can come late, thus a number does not find it."""
+        with self._more:
+            assert self._more.wait_for(lambda: any(fields.items() <= line.items() for line in self.lines), timeout=10)
+
     def close(self) -> None:
         self.process.terminate()
         self.process.wait(timeout=10)

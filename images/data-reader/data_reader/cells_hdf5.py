@@ -14,9 +14,7 @@ from data_reader.hdf5 import Array, Hdf5, is_vector, vector, within
 from data_reader.matrix import Dense, Matrix, SparseByCell, SparseByFeature
 from data_reader.table import Groups, Names
 
-_SYMBOLS = ("gene_symbols", "gene_symbol", "feature_name", "gene_name", "gene_names", "symbol")
 _SPARSE: dict[str, type[SparseByCell | SparseByFeature]] = {"csr_matrix": SparseByCell, "csc_matrix": SparseByFeature}
-_IDS = ("gene_ids", "gene_id", "feature_id", "ensembl_id")
 
 
 def opened(hdf5: Hdf5) -> Study:
@@ -56,7 +54,7 @@ def _anndata(hdf5: Hdf5, file: h5py.Group) -> Part:
         count=shape[0],
         maps=_maps(hdf5, file["obsm"], shape[0]) if _is_group(file, "obsm") else {},
         columns=_columns_of(hdf5, cells, shape[0]),
-        features=lambda: _feature_names(hdf5, features, shape[1], _index(features), _SYMBOLS, _IDS),
+        features=lambda: _feature_names(hdf5, features, shape[1], _index(features), table.SYMBOLS, table.IDS),
         feature_count=shape[1],
         matrix=matrix,
     )
@@ -83,7 +81,7 @@ def _loom(hdf5: Hdf5, file: h5py.File) -> Part:
         count=cells,
         maps=_maps(hdf5, file["col_attrs"], cells),
         columns=_columns(hdf5, file["col_attrs"], cells, (name for name in file["col_attrs"] if name not in ("CellID", "obs_names"))),
-        features=lambda: _feature_names(hdf5, names, features, index, ("Gene", *_SYMBOLS), _IDS) if index else Names([], []),
+        features=lambda: _feature_names(hdf5, names, features, index, ("Gene", *table.SYMBOLS), table.IDS) if index else Names([], []),
         feature_count=features,
         matrix=Dense(hdf5, file["matrix"], 1),
     )

@@ -1,7 +1,7 @@
 """The names and the columns of an annotated matrix, from each layout that AnnData and Loom write."""
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Literal, NamedTuple
 
 import h5py
@@ -15,6 +15,11 @@ ColumnKind = Literal["groups", "values"]
 _NAMES = "biufOSU"
 # R stores a missing integer, logical value, or code of a factor as the smallest i4.
 MISSING_IN_R = -(1 << 31)
+
+
+# The names that a table of features gives to its symbols and to its other names.
+SYMBOLS = ("gene_symbols", "gene_symbol", "feature_name", "gene_name", "gene_names", "symbol")
+IDS = ("gene_ids", "gene_id", "feature_id", "ensembl_id")
 
 
 class Groups(NamedTuple):
@@ -80,14 +85,14 @@ def column(hdf5: Hdf5, node: h5py.Group | h5py.Dataset, categories: h5py.Dataset
         if _has_codes(node):
             return _coded(hdf5, node["codes"], node["categories"])
         if node["values"].dtype.kind in "OSU":
-            return _grouped(text(hdf5, node))
+            return grouped(text(hdf5, node))
         values, absent = column(hdf5, node["values"], None), hdf5.load(node["mask"])
         if isinstance(values, Groups):
             return Groups(np.where(absent, np.int8(-1), values.codes), values.names)
         return np.where(absent, np.nan, values)
     if node.dtype.kind == "b":
         return Groups(hdf5.load(node).astype("i1"), ["False", "True"])
-    return _grouped(text(hdf5, node)) if node.dtype.kind in "OSU" else hdf5.load(node)
+    return grouped(text(hdf5, node)) if node.dtype.kind in "OSU" else hdf5.load(node)
 
 
 def _has_codes(node: h5py.Group) -> bool:
@@ -101,22 +106,36 @@ def _coded(hdf5: Hdf5, node: object, categories: h5py.Dataset) -> Groups:
     return Groups(within(codes, -1, len(names) - 1).astype(_smallest(len(names))), names)
 
 
-def _grouped(values: list[str]) -> Groups:
+def grouped(values: list[str]) -> Groups:
     # Loom has no missing text, thus its writers use an empty one.
     names = sorted({value for value in values if value})
     codes = {name: code for code, name in enumerate(names)} | {"": -1}
     return Groups(np.fromiter((codes[value] for value in values), dtype=_smallest(len(names)), count=len(values)), names)
 
 
-def factor(codes: Array, names: list[str]) -> Groups:
-    """A factor of R, whose codes start at 1."""
-    present = within(np.where(codes == MISSING_IN_R, 0, codes), 0, len(names))
-    return Groups((present - 1).astype(_smallest(len(names))), names)
+def factor(codes: Array, levels: Sequence[str | None]) -> Groups:
+    """A factor of R, whose codes start at 1. A missing entry can also have a level of its own, which has no name."""
+    names: list[str] = []
+    places: list[int] = []
+    for level in levels:
+        places.append(-1 if level is None else len(names))
+        if level is not None:
+            names.append(level)
+    # The last place is for the code -1.
+    places.append(-1)
+    return Groups(np.array(places)[_present(codes, 1, len(levels))].astype(_smallest(len(names))), names)
 
 
 def flags(values: Array) -> Groups:
     """The logical values of R."""
-    return Groups(within(np.where(values == MISSING_IN_R, -1, values), -1, 1).astype("i1"), ["False", "True"])
+    return Groups(_present(values, 0, 1).astype("i1"), ["False", "True"])
+
+
+def _present(values: Array, low: int, high: int) -> Array:
+    """The values from 0, and -1 for the one number that R uses for a missing entry."""
+    found, held = np.full(len(values), -1, dtype="i8"), values != MISSING_IN_R
+    found[held] = within(values[held], low, high) - low
+    return found
 
 
 def integers(values: Array) -> Array:

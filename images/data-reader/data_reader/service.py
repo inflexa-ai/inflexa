@@ -41,7 +41,7 @@ STATUS: dict[Code, int] = {
     "busy": 503,
 }
 
-_FORMATS = ("h5ad", "h5mu", "loom", "10x", "h5seurat")
+_FORMATS = ("h5ad", "h5mu", "loom", "10x", "h5seurat", "rds", "rdata")
 _LAYOUTS = ("by_cell", "by_feature", "dense", "none")
 _DECODER_ERRORS = ("bad_request", "not_found", "too-large", "unsupported")
 _RANGES = 16_384
@@ -125,7 +125,7 @@ class Reader:
         try:
             async with asyncio.timeout(granted.ends - GRANT_MARGIN_SECONDS - time.time()) as deadline:
                 body = await self._body(granted.files[0], read, line)
-                return await _send(request, body, "json" if read.kind in ("facts", "features") else "octet-stream", deadline, line)
+                return await _send(request, body, "json" if read.kind in ("facts", "features", "rows") else "octet-stream", deadline, line)
         except TimeoutError:
             raise ReadError("grant_expired", "token") from None
         except ReadError:
