@@ -6,7 +6,16 @@ import { z } from "zod";
 
 import { canonicalText } from "../canonical.js";
 import { openEnvelope, pae, signEnvelope } from "../dsse.js";
-import { advanceHead, computeCommitment, computeSubjectKey, formatLeafRecord, leafRecordHash, parseLeafRecord, type SubjectHead } from "../leaf_record.js";
+import {
+    advanceHead,
+    computeCommitment,
+    computeSubjectKey,
+    formatLeafRecord,
+    leafRecordHash,
+    parseLeafRecord,
+    readLeafRecord,
+    type SubjectHead,
+} from "../leaf_record.js";
 import { createMemoryLog } from "../memory_log.js";
 import { type JsonObject, openStatement, type ProvStatement, readStatement, signStatement, subjectIdOf } from "../predicates.js";
 import { keyIdOf, publicKeyBytes, publicKeySchema, trustedKey, type TrustedKey } from "../public_key.js";
@@ -87,7 +96,7 @@ const leafFile = z.strictObject({
     }),
     records: z.strictObject({
         accept: z.array(z.strictObject({ ...vector, ...leafFields, kindKnown: z.boolean(), record: z.string(), leafHash: z.string() })).min(1),
-        refuse: z.array(z.strictObject({ ...refusal, record: z.string() })).min(1),
+        refuse: z.array(z.union([z.strictObject({ ...refusal, record: z.string() }), z.strictObject({ ...refusal, recordHex: z.string() })])).min(1),
     }),
 });
 
@@ -210,6 +219,7 @@ describe("leaf-record.json", () => {
 
     test.each(leaf.records.accept)("accepts: $name", ({ name: _name, rule: _rule, record, leafHash, ...fields }) => {
         expect(parseLeafRecord(record)._unsafeUnwrap()).toEqual(fields);
+        expect(readLeafRecord(utf8(record))._unsafeUnwrap()).toEqual(fields);
         expect(leafRecordHash(record)).toBe(leafHash);
         const written = formatLeafRecord(fields);
         // A writer writes only a known kind.
@@ -217,7 +227,8 @@ describe("leaf-record.json", () => {
     });
 
     test.each(leaf.records.refuse)("refuses: $name", (v) => {
-        expect<string>(parseLeafRecord(v.record)._unsafeUnwrapErr().type).toBe(v.reason);
+        const record = "record" in v ? utf8(v.record) : bytes(v.recordHex);
+        expect<string>(readLeafRecord(record)._unsafeUnwrapErr().type).toBe(v.reason);
     });
 });
 
@@ -230,8 +241,8 @@ const { signer, key } = await makeAuthor();
 describe("predicates.json", () => {
     const log = () => createMemoryLog({ origin: ORIGIN, authorKeys: [key] });
     const sign = async (payload: Uint8Array): Promise<string> => (await signEnvelope(signer, payload))._unsafeUnwrap();
-    const append = async (to: ReturnType<typeof log>, payload: Uint8Array): Promise<string> => {
-        const appended = await to.append(ANALYSIS_ID, [await sign(payload)]);
+    const append = async (to: ReturnType<typeof log>, payload: Uint8Array, analysisId = ANALYSIS_ID): Promise<string> => {
+        const appended = await to.append(analysisId, [await sign(payload)]);
         if (appended.isErr()) return appended.error.type;
         return appended.value.results[0].duplicate ? "same" : "new";
     };
@@ -267,8 +278,9 @@ describe("predicates.json", () => {
 
     test.each(predicates.retries)("a second record: $name", async (v) => {
         const target = log();
-        expect(await append(target, utf8(v.first))).toBe("new");
-        expect(await append(target, utf8(v.second))).toBe(v.result === "conflict" ? "event_conflict" : v.result);
+        const analysisOf = (payload: string): string => z.string().parse(jsonOf(payload).predicate.analysisId);
+        expect(await append(target, utf8(v.first), analysisOf(v.first))).toBe("new");
+        expect(await append(target, utf8(v.second), analysisOf(v.second))).toBe(v.result === "conflict" ? "event_conflict" : v.result);
         expect(target.size()).toBe(v.result === "new" ? 2 : 1);
     });
 });

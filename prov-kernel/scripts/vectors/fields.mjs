@@ -200,6 +200,7 @@ export const FIELDS = {
     rotation: { origin: "origin", ...publicKey },
     close: { origin: "origin", "lost?": "object", "lost.first": "count", "lost.last": "count" },
     successor: { origin: "origin", retired: "object", "retired.origin": "origin", "retired.size": "count", "retired.root": "hash" },
+    replay: { origin: "origin", time: "time", first: "count", last: "count" },
     unknownType: { origin: "origin" },
 };
 

@@ -37,6 +37,7 @@ inflexa.ai/prov/leaf/v1
 ```
 
 - **Lines.** A record has these lines and no other line. Only a line feed ends a line. A carriage return is a character of its line.
+- **Bytes.** A reader that decodes the bytes keeps a byte order mark, thus the first line is then wrong. A byte that is not UTF-8 is a wrong character of its line, and it has the reason of that line.
 - **Header.** The first line is the exact text above. A different format gets a different first line.
 - **Kind.** A word of the letters `a` to `z` and hyphens. The first and the last character is a letter. The maximum length is 64 characters.
   - The known kinds are `entry`, `snapshot`, `gap`, `key`, `redact`, and `operator`.
@@ -108,7 +109,7 @@ These rules apply to each predicate, and to each object in it that has a table o
 | `analysisId` | a UUID: 8, 4, 4, 4, and 12 lowercase hex digits with a hyphen between two groups. Each version and each variant is correct |
 | `eventId` | a text from durable state. A retry makes the same value |
 | `scope` | a text: the run or the chat session of the event |
-| `order` | a count: the place of the event in its scope. The parts of one event have one `order` |
+| `order` | a count: the place of the event in its scope. The first event of a scope has `0`, and each next one has one more. The parts of one event have one `order`. If a number has no entry, a `gap` names it |
 | `part`? | `i/n` in decimal with no leading zero, `1` <= `i` <= `n`, and `2` <= `n` <= `999`. An event with one part has no `part`, thus `1/1` is refused |
 | `writer`? | a text: the recorder that wrote the entry, for a diagnosis only |
 | `delta` | an object: one PROV-JSON chunk. A reader of the entry does not do a check of the PROV-JSON |
@@ -144,13 +145,13 @@ These rules apply to each predicate, and to each object in it that has a table o
 | `action` | `bind` or `revoke` |
 | `publicKey` | a public key. The key id is not a field: a reader computes it |
 | `role` | only for `bind`: `cortex` or `cli` |
-| `owner`? | only for `bind`: a hash, the salted reference to the owner |
+| `owner`? | only for `bind`: a hash, the salted reference to the owner. Each `bind` of one key has the same `role` and the same `owner` |
 | `reason` | only for `revoke`: a reason. `compromise` means that another person can have the key |
-| `untrusted`? | only for `revoke`: `{"origin", "fromLeaf"}`, an origin and a count. The first leaf of that log that nobody must trust. For `compromise` with no `untrusted`, no leaf of the key is trusted |
+| `untrusted`? | only for `revoke`: `{"origin", "fromLeaf"}`, an origin and a count. In that log, nobody must trust a record of this key at the index `fromLeaf` or after it. For `compromise` with no `untrusted`, no record of this key is trusted |
 
 A `key` predicate with no `untrusted` names no log, thus one envelope serves each log of an environment.
 
-An `untrusted` that names another log has in this log the effect of an absent `untrusted`. This rule is for each `reason`. Thus for `compromise`, no leaf of the key in this log is trusted.
+An `untrusted` that names another log has in this log the effect of an absent `untrusted`. This rule is for each `reason`. Thus for `compromise`, no record of the key in this log is trusted.
 
 A `bind` after a `revoke` of the same key has no effect. A new start needs a new key.
 
@@ -173,8 +174,11 @@ A `redact` covers each earlier leaf of its chain, and it is the last leaf of the
 | `recovery` | `restoredTo` (a UTC time), `sizeBefore` and `sizeAfter` (counts: the size before and after the replay), `incident` (a text) |
 | `incident` | `incident` (a text) |
 | `rotation` | `publicKey`: the next key of the log |
-| `close` | `lost`? : `{"first", "last"}`, two counts, `first` <= `last`: the leaves that nobody can recover |
+| `close` | `lost`? : `{"first", "last"}`, two counts, `first` <= `last`: the indexes in the log of the first and of the last leaf that nobody can recover |
 | `successor` | `retired`: `{"origin", "size", "root"}`, an origin, a count, and a hash: the log that this log replaces |
+| `replay` | `time` (a UTC time), `first` and `last` (counts, `first` <= `last`): indexes in the log. Each `entry` from the leaf `first` to the leaf `last` is a replay of an older document, made at that time. A writer appends the record after the leaf `last` |
+
+A `close` is the last leaf of its log.
 
 A *UTC time* is `YYYY-MM-DDThh:mm:ss`, then a point and one or more digits if there is a part of a second, then `Z`. The date must exist. The hour is `00` to `23`, the minute is `00` to `59`, and the second is `00` to `59`, thus a leap second is refused.
 
@@ -251,10 +255,86 @@ The trust file lists the log keys of one environment. A release of a verifier ho
 - **Verifier key.** The verifier key of a log is the signed-note key with the origin of the log as its name and the public key of the list. Thus each log has its own verifier key, and the list has no line for a log.
 - The status is part of the result. A checkpoint under a `compromised` key is not sufficient alone.
 
+## The head claim
+
+A leaf cannot show that no later leaf of its subject exists. The head claim shows it. It says: in this tree, this leaf is the last leaf of this subject.
+
+A head claim is an envelope with a Statement, and it obeys "The envelope" and "The Statement" with these values:
+
+- The predicate type is `https://inflexa.ai/prov/head/v1`.
+- A writer gives `head` as the `name` of the `subject`, and the digest of the canonical text of the predicate as its `sha256`. A reader takes no fact from the `subject`, as for each entry.
+- A key of the log signs it. Thus its key is in the trust file.
+
+A head claim is not a leaf, and `head` is not a kind of a leaf. A reader of an entry refuses it with the reason `kind`.
+
+| Field | Value |
+| --- | --- |
+| `origin` | the origin of the log |
+| `treeSize` | a count of 1 or more: the size of the tree |
+| `rootHash` | a hash: the root of the tree of that size |
+| `subjectKey` | a hash: the subject key of the subject |
+| `subjectSeq` | a count: the `subjectSeq` of the last leaf of the subject. It is not more than `leafIndex` |
+| `leafIndex` | a count: the index of that leaf. It is less than `treeSize` |
+| `leafHash` | a hash: the leaf hash of that leaf |
+
+No other field is permitted. The words *origin*, *count*, and *hash* have the meaning of "The predicates".
+
+The claim is a statement of the operator of the log, and the checkpoint does not cover it. Only a read of the full log shows that it is correct.
+
+## The bundle
+
+A bundle is a set of files. With a trust file, it is sufficient for the verification of the history of one analysis, with no network. Its version is `inflexa.ai/prov/bundle/v1`, and that name fixes the format of each file.
+
+### The files of a bundle
+
+A **chain folder** holds all leaves of one subject below the size of the checkpoint. Each chain folder has the same form. A bundle has these chain folders:
+
+- The root of the bundle: the analysis.
+- `keys/<n>/`: a key with a valid signature on an `entry`, a `snapshot`, or a `gap` of the analysis. Each such key has exactly one folder. `<n>` counts from `0` with no hole, and the order of the keys has no meaning. A key with no leaf below the size of the checkpoint has no folder, because no head claim about it is possible. A key that only a removed envelope names has no folder.
+- `log/`: the log itself, with its `operator` records. The folder is there when the log has such a leaf below the size of the checkpoint. A person can remove the folder. Thus its absence does not show that the log has no such record.
+
+| File | Present | Content | Maximum |
+| --- | --- | --- | --- |
+| `manifest.json` | always | `{"format":"inflexa.ai/prov/bundle/v1"}` | 64 KiB |
+| `checkpoint.txt` | always | the checkpoint of each proof and of each head claim: a signed note, in its exact bytes | 64 KiB |
+| `policy.txt` | always | two lines for other tools: `log <verifier key>`, with a key that signed the checkpoint, and `quorum none`. A verifier takes no fact from this file | 64 KiB |
+| `subject.json` | in each chain folder, but not after an erasure | `{"salt":"<salt>","subjectId":"<subject id>"}`. The salt is 64 lowercase hex digits. The subject id is `analysis:<analysisId>` in the root, `key:<key id>` in `keys/<n>/`, and `log:<origin>` in `log/` | 64 KiB |
+| `history/<first>.jsonl` | in each chain folder | the leaves. Refer to "A line of the history" | 4 MiB |
+| `head.tlog-proof` | in each chain folder | the inclusion proof of the last leaf, in the format `c2sp.org/tlog-proof@v1`. Its checkpoint has the bytes of `checkpoint.txt` | 64 KiB |
+| `head.intoto.json` | in each chain folder | the head claim of the subject, for the tree of `checkpoint.txt` | 1.5 MiB |
+| `document.prov.json` | when the newest `snapshot` of the history has a stored document that is not above the maximum | the exact bytes that the `sha256` of that `snapshot` names | 256 MiB |
+| `consistency/<m>-<n>.txt` | when a person asks for it with a receipt | the consistency proof from the tree of the size `<m>` to the tree of the size `<n>` (RFC 6962 section 2.1.2), with 1 <= `<m>` <= `<n>`. One hash on each line, in standard base64 with padding. The file is empty when the sizes are equal | 64 KiB |
+
+- **Text.** Each JSON text, and each line of a history, obeys "The text". `document.prov.json` is the exception: its bytes are the bytes of the recorder.
+- **The end of a file.** A line feed ends each line of `policy.txt`, of a history, and of a consistency proof. A file with one JSON text has no line feed at its end. `document.prov.json` is the exception: a writer adds no byte to it and removes none.
+- **Numbers in a name.** `<m>`, `<n>`, and the `<n>` of a key folder are decimals with no leading zero. `<first>` has 12 digits, with leading zeros.
+- **The document can be older than the head.** `document.prov.json` holds the leaves through the `throughSeq` of its `snapshot`. The history can continue after that leaf.
+- **The two sizes of a consistency proof.** One is the size of the receipt, and the other is the size of the checkpoint. A receipt can be older or newer than the checkpoint. The log service writes the file only for a receipt that is not newer.
+- **An extra line.** A writer puts no `extra` line into a `tlog-proof`. A reader takes no fact from one.
+- **Another file.** A reader ignores a file that this section does not name.
+- **The container.** A bundle can be a ZIP file with the method deflate. Each name is in ASCII, and it comes one time. The ZIP file has no entry for a folder. The sizes of a file can come after its data, and Zip64 is only for a file that is too large without it.
+
+### A line of the history
+
+A history starts at the first leaf of its subject, and it has no hole. `<first>` is the `subjectSeq` of the first line of the file. Each file has one or more lines, and the next file continues with the next leaf. A line is an object with these fields, and with no other field:
+
+| Field | Value |
+| --- | --- |
+| `leaf` | the exact text of the leaf record, with its last line feed |
+| `leafIndex` | a count: the index of the leaf in the log |
+| `subjectSeq` | a count: the `subjectSeq` of the leaf record |
+| `envelope`? | the exact text of the envelope |
+| `nonce`? | the nonce as 64 lowercase hex digits |
+
+- No leaf record holds its own index. The `prevLeafIndex` of the next leaf names it, and the inclusion proof shows it for the last leaf.
+- **A payload that an erasure removed.** The line has no `envelope` and no `nonce`. The two are absent together. The salt of the subject goes away also, thus that chain folder has no `subject.json`.
+
 ## The files
 
+The program `scripts/vectors/generate.mjs` makes each JSON file of this directory from nothing, except `fold.json`. It does not use the code of the kernel. A test compares its output with the files. The deltas of `fold.json` come from the events of the kernel, thus this program cannot make them. A new vector goes to the end of its list.
+
 - A field with a name that ends in `Hex` holds bytes as lowercase hex.
-- `envelope`, `payload`, and `record` are JSON strings. Their UTF-8 bytes are the input. A vector with an input that is not UTF-8 has `envelopeHex` or `payloadHex` in its place.
+- `envelope`, `payload`, and `record` are JSON strings. Their UTF-8 bytes are the input. A vector with an input that is not UTF-8 has `envelopeHex`, `payloadHex`, or `recordHex` in its place.
 - `rule` names the source of the rule. A name with no RFC and no specification is a section or a rule of this file.
 - An `accept` vector holds the inputs and each intermediate value.
 - A `refuse` vector holds an input that a reader must refuse, and the `reason`.
@@ -320,24 +400,49 @@ A test that passes does not show these rules. Each implementation needs its own 
 - The salt and the nonce come from a secure generator. The nonce is new for each envelope, and all leaves of one subject have the same salt.
 - A subject id is well-formed Unicode.
 - A writer writes only a known kind, and the log service refuses a leaf kind that does not match the predicate.
-- A leaf record is UTF-8. A reader that decodes its bytes keeps a byte order mark, thus the header is then wrong.
 - If an input breaks two rules, a reader gives the first reason of the table.
 - The caller of a reader compares the keys that signed with the kind.
 - The rules of a `revoke`, and of a `bind` after it. These need the chain of the key.
+- The first `order` of a scope, and each next one. These need the full history.
+- The head claim and the bundle. The verifier (#1104) brings their vectors.
 - The trust file.
 
 ### Open until the verifier
 
-The verifier of a bundle (#1104) defines these relations between a leaf, its envelope, and the keys, with a reason and with vectors. Until then, a reader of one record does not do a check of them:
+The verifier of a bundle (#1104) brings these relations between the parts of a log and of a bundle. Each one comes with a rule, a reason, and a vector. Until then, a reader of one record does not do a check of them. An open relation is not a permission: a writer must obey each rule of this file, also a rule that no reader examines.
 
+- The checkpoint, its signatures, and the trust file.
 - The kind of a leaf, and the kind of its envelope.
+- The envelope and the nonce of a line, and the commitment of its leaf record.
+- The `leafIndex` and the `subjectSeq` of a line, its leaf record, the next line, and the size of the checkpoint.
+- The `<first>` of a file name, and the first line of that file.
+- `subject.json`, and the subject key of the leaves.
 - The subject key of a leaf, and the subject id of its predicate.
 - The `origin` of a predicate, and the log that holds it.
 - The `subjectKey`, the `throughSeq`, and the `throughLeafHash` of a `redact`, and its own leaf.
+- A `redact` in the chain of a key, or in the chain of the log.
 - The `throughSeq` and the `throughLeafHash` of a `snapshot`, and the leaf that they name. This includes a `snapshot` that names no earlier leaf.
 - The key that can sign a `key`, a `redact`, or an `operator`, and the `bind` that a recorder needs before its first record.
+- More than one signature on one record.
+- The newest state of a signer key at the checkpoint.
+- A second `bind` of one key with another `role` or `owner`.
+- A `revoke` as the first leaf of a key.
 - A second `revoke` of one key, for example first with the reason `retired` and then with `compromise`.
 - The effect of a `revoke` with no `untrusted` and with another reason than `compromise`.
+- Two leaves of one event, and an absent part of an event.
+- Two parts of one event with another `scope`, `order`, or count of parts.
+- Two events of one scope with one `order`, and an absent number that no `gap` names.
+- A number in the `orders` of a `gap` that also has an `entry`.
+- A leaf after a `close`, and a `replay` before a leaf that it names.
+- A `recovery`, a `rotation`, or a `successor`, and the log.
+- The head claim, the inclusion proof, and the last leaf of a chain folder.
+- The status of the key that signed a head claim, for example `compromised`.
+- A file, a line, or a payload that is absent from a bundle.
+- A manifest of another version, a file that breaks its format or its maximum, and a folder that breaks the layout.
+- `document.prov.json`, and the history.
+- A receipt, and the checkpoint.
+
+The verifier also says what a bundle cannot show, for example a leaf outside its chain, or a lost event after the last `order` of a scope.
 
 ### The open inputs
 

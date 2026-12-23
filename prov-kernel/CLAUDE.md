@@ -67,6 +67,7 @@ bun test                # Unit tests (in src/test/)
 bun run typecheck       # the type check command over tsconfig.json (covers the test files)
 bun run lint            # oxlint (oxlint.config.ts)
 bun run smoke           # load dist/ under Node, one QName, one sign/verify roundtrip, one log entry, one fold
+node scripts/vectors/generate.mjs    # Write vectors/*.json from their source, except fold.json
 ```
 
 **Runtime**: browser and server. A module in `src/` must not import a
@@ -142,8 +143,11 @@ fixture and record the change in `SPEC.md`.
 - **Wire format**: [`SPEC.md`](SPEC.md) — the contract for an independent
   implementation.
 - **Log formats**: [`vectors/README.md`](vectors/README.md) — the rules of the leaf
-  record, the DSSE profile, the predicates, the fold, the keys, and the trust file, and the
-  vectors that the Go implementation shares. A published vector does not change.
+  record, the DSSE profile, the predicates, the fold, the keys, the trust file, the
+  head claim, and the bundle, and the vectors that the Go implementation shares. A
+  published vector does not change. `scripts/vectors/` makes each vector file except
+  `fold.json`. It must not import the kernel, thus a defect of the kernel cannot come
+  into these vectors.
 - **Specs**: [`openspec/specs/`](openspec/specs/) — the feature
   specifications, and the source of truth for the design decisions.
 - **Package README**: [`README.md`](README.md) — the surface a consumer faces.
