@@ -10,6 +10,7 @@ import {
     deleteAnalysis,
     insertAnalysis,
     insertAnchor,
+    nameAnalysisFromGoal,
     recordAnalysisActivity,
     recordRecentFile,
     recordRunSeen,
@@ -23,6 +24,7 @@ import {
     getAnchor,
     getProjectWithCount,
     getRunSeenBaseline,
+    isAnalysisNamePending,
     listAnalysisNames,
     listAnalysisPage,
     listPins,
@@ -209,6 +211,102 @@ describe("the rename of an analysis", () => {
 
     test("a rename of an unknown id changes 0 rows", () => {
         expect(renameAnalysis("nope", asStr256("final"))._unsafeUnwrap()).toBe(0);
+    });
+});
+
+describe("the neutral name of an analysis", () => {
+    let project: string;
+    let other: string;
+
+    beforeEach(() => {
+        insertAnchor(anchor("anc"))._unsafeUnwrap();
+        project = createProject({ name: asStr256("P"), description: null, tags: [] })._unsafeUnwrap().id;
+        other = createProject({ name: asStr256("Q"), description: null, tags: [] })._unsafeUnwrap().id;
+    });
+
+    /** Inserts an analysis with the given name, or with no name, and gives the name of the outcome. */
+    function insert(id: string, name: string | null, projectId = project): string | undefined {
+        const entity = { ...analysis(id, 1_000), name: name === null ? null : asStr256(name) };
+        return insertAnalysis(entity, { type: "named", projectId })._unsafeUnwrap()?.analysis.name;
+    }
+
+    test("the first analysis with no name gets the neutral name, and waits for its goal", () => {
+        expect(insert("a1", null)).toBe("Untitled analysis");
+
+        expect(getAnalysis("a1")._unsafeUnwrap()?.name).toBe(asStr256("Untitled analysis"));
+        expect(isAnalysisNamePending("a1")._unsafeUnwrap()).toBe(true);
+    });
+
+    test("a project that the insert makes gives the first name", () => {
+        const outcome = insertAnalysis({ ...analysis("a1", 1_000), name: null }, { type: "folder", newProjectId: "prj-new" })._unsafeUnwrap();
+
+        expect(outcome).toMatchObject({ projectCreated: true, analysis: { name: "Untitled analysis" } });
+        expect(isAnalysisNamePending("a1")._unsafeUnwrap()).toBe(true);
+    });
+
+    test("an analysis with a name does not wait", () => {
+        expect(insert("a1", "QC")).toBe("QC");
+
+        expect(isAnalysisNamePending("a1")._unsafeUnwrap()).toBe(false);
+    });
+
+    test("the first free number is picked, with no regard to case", () => {
+        insert("a1", "untitled analysis");
+        insert("a3", "Untitled analysis 3");
+
+        expect(insert("new1", null)).toBe("Untitled analysis 2");
+        expect(insert("new2", null)).toBe("Untitled analysis 4");
+    });
+
+    test("a name in another project does not count", () => {
+        insert("a1", "Untitled analysis", other);
+
+        expect(insert("new", null)).toBe("Untitled analysis");
+    });
+
+    test("a name that is no neutral name takes no number", () => {
+        insert("a1", "Untitled analysis x");
+        insert("a2", "Untitled analysis 02");
+
+        expect(insert("new1", null)).toBe("Untitled analysis");
+        expect(insert("new2", null)).toBe("Untitled analysis 2");
+    });
+
+    test("the name of the goal comes one time, and leaves the slug and the activity time", () => {
+        insert("a1", null);
+
+        expect(nameAnalysisFromGoal("a1", asStr256("IL16 in responders"))._unsafeUnwrap()).toBe(1);
+        expect(nameAnalysisFromGoal("a1", asStr256("another goal"))._unsafeUnwrap()).toBe(0);
+
+        const named = getAnalysis("a1")._unsafeUnwrap();
+        expect(named).toMatchObject({ name: "IL16 in responders", slug: "a1" });
+        expect(named?.updatedAt).toBeGreaterThan(1_000);
+        expect(activityOf("a1")).toBe(1_000);
+        expect(isAnalysisNamePending("a1")._unsafeUnwrap()).toBe(false);
+    });
+
+    test.each(["mine", "Untitled analysis"])("a rename by a person to %p blocks the name of the goal", (name) => {
+        insert("a1", null);
+
+        renameAnalysis("a1", asStr256(name))._unsafeUnwrap();
+
+        expect(isAnalysisNamePending("a1")._unsafeUnwrap()).toBe(false);
+        expect(nameAnalysisFromGoal("a1", asStr256("goal"))._unsafeUnwrap()).toBe(0);
+        expect(getAnalysis("a1")._unsafeUnwrap()?.name).toBe(asStr256(name));
+    });
+
+    test("the name of the goal does not change an explicit name", () => {
+        insert("a1", "QC");
+        const before = getAnalysis("a1")._unsafeUnwrap();
+
+        expect(nameAnalysisFromGoal("a1", asStr256("goal"))._unsafeUnwrap()).toBe(0);
+
+        expect(getAnalysis("a1")._unsafeUnwrap()).toEqual(before);
+    });
+
+    test("an unknown id does not wait, and takes no name", () => {
+        expect(isAnalysisNamePending("nope")._unsafeUnwrap()).toBe(false);
+        expect(nameAnalysisFromGoal("nope", asStr256("goal"))._unsafeUnwrap()).toBe(0);
     });
 });
 

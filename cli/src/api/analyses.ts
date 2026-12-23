@@ -109,9 +109,14 @@ export type AnalysisDetail = AnalysisView & {
 
 /** The body of `POST /api/v1/analyses`. The server validates the name. */
 export type CreateAnalysisRequest = {
-    name: string;
-    /** The absolute path of the folder that becomes the anchor of the analysis. It must be writable. */
-    folder: string;
+    /** Absent: the first free `Untitled analysis` name of the project. The analysis then takes the name of its goal one time. */
+    name?: string;
+    /**
+     * The absolute path of the folder that becomes the anchor of the analysis. It must be writable. Absent: the home
+     * folder of the project, else the folder of its newest analysis. With neither, the server gives 400
+     * `validation_error` on `folder`.
+     */
+    folder?: string;
     /** A project by id or by name. Absent: the project of the folder, else a new project of the folder. */
     project?: string;
     /** Absolute paths that become items of the Local files source of the project. */

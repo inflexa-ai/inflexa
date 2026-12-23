@@ -1803,6 +1803,7 @@ describe("POST {A}/plans/:planId/approve", () => {
             {},
             { threadId: "" },
             { threadId: "../t1", newestRunId: null },
+            { threadId: "t 1", newestRunId: null },
             { threadId: "t\u0000", newestRunId: null },
             { threadId: 7 },
             { threadId: "t1" },
@@ -2009,7 +2010,7 @@ describe("POST {A}/run/:runId/retry", () => {
     test("400 for a body with no attempt id, an attempt id that is not a UUID, or a thread id that is empty or not safe, and no retry", async () => {
         const analysisId = seedAnalysis();
         const { app, inputs } = retryApp(() => okAsync(retried));
-        for (const body of [{}, { attemptId: "r2" }, { attemptId, threadId: "" }, { attemptId, threadId: "../t1" }]) {
+        for (const body of [{}, { attemptId: "r2" }, { attemptId, threadId: "" }, { attemptId, threadId: "../t1" }, { attemptId, threadId: "t 1" }]) {
             const response = await retry(app, analysisId, body);
             expect(response.status).toBe(400);
             expect(await jsonBody(response)).toMatchObject({ error: "validation_error" });

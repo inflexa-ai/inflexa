@@ -182,8 +182,8 @@ export const DEFAULT_ANALYSIS_LIST_OPTS: AnalysisListOpts = {
 const sortQuery = z.enum(["activity", "created"] satisfies AnalysisSort[]);
 
 const createBody = z.object({
-    name: z.string(),
-    folder: absolutePath,
+    name: z.string().optional(),
+    folder: absolutePath.optional(),
     project: z.string().optional(),
     sources: z.array(absolutePath).max(MAX_REQUEST_PATHS).optional(),
     copy: z.array(absolutePath).max(MAX_REQUEST_PATHS).optional(),
@@ -295,7 +295,7 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
     routes.post("/", async (c) => {
         const body = await readBody(c, createBody, { maxBytes: SOURCE_PATHS_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
-        const name = validName(c, body.value.name);
+        const name = body.value.name === undefined ? ok(undefined) : validName(c, body.value.name);
         if (name.isErr()) return name.error;
 
         let projectId: string | undefined;

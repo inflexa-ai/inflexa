@@ -27,24 +27,36 @@ import {
 import { env } from "../../lib/env.ts";
 import { withinDeadline } from "../../lib/timer.ts";
 
-// The lock of each project (project-view, "The project of an analysis is stable while it has work"): the tail of
-// the queue of the holders, by project id. A holder waits for the tail that it found, and the last holder removes
-// its tail, thus an idle project holds no entry.
-const lockTails = new Map<string, Promise<void>>();
+/** The tail of the queue of the holders of each lock. A holder waits for the tail that it found, and the last holder removes its tail. */
+type LockTails = Map<string, Promise<void>>;
 
-async function lockOne(projectId: string): Promise<() => void> {
-    const previous = lockTails.get(projectId) ?? Promise.resolve();
+// The lock of each project (project-view, "The project of an analysis is stable while it has work"), by project id.
+const projectTails: LockTails = new Map();
+
+// The lock of each folder that gets a new analysis, by canonical path.
+const folderTails: LockTails = new Map();
+
+async function lockOne(tails: LockTails, key: string): Promise<() => void> {
+    const previous = tails.get(key) ?? Promise.resolve();
     let release = (): void => {};
     const held = new Promise<void>((resolve) => {
         release = resolve;
     });
     const tail = previous.then(() => held);
-    lockTails.set(projectId, tail);
+    tails.set(key, tail);
     await previous;
     return () => {
         release();
-        if (lockTails.get(projectId) === tail) lockTails.delete(projectId);
+        if (tails.get(key) === tail) tails.delete(key);
     };
+}
+
+/**
+ * Take the lock of a folder that gets a new analysis, by its canonical path. Take it before the lock of a project: no
+ * holder of a project lock waits for a folder.
+ */
+export function lockFolder(path: string): Promise<() => void> {
+    return lockOne(folderTails, path);
 }
 
 /**
@@ -53,7 +65,7 @@ async function lockOne(projectId: string): Promise<() => void> {
  */
 export async function lockProjects(projectIds: readonly string[]): Promise<() => void> {
     const releases: (() => void)[] = [];
-    for (const id of [...new Set(projectIds)].sort()) releases.push(await lockOne(id));
+    for (const id of [...new Set(projectIds)].sort()) releases.push(await lockOne(projectTails, id));
     let released = false;
     return () => {
         if (released) return;

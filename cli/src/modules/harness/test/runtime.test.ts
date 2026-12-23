@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUIDv7 } from "bun";
 import { z } from "zod";
-import { ok, okAsync, err, errAsync, type Result } from "neverthrow";
+import { ok, okAsync, err, errAsync, type Result, type ResultAsync } from "neverthrow";
 import {
     createAskGateway,
     createCitationResolver,
@@ -19,6 +19,7 @@ import {
     type CreateSandboxClientConfig,
     type EmbeddingProvider,
     type LlmUsageRecord,
+    type MemoryPortError,
     type ThreadAgentResolver,
 } from "@inflexa-ai/harness";
 import { inProcessChatTurns } from "@inflexa-ai/harness/testing";
@@ -30,7 +31,7 @@ import { errorOf } from "../../../lib/cause.ts";
 import { createCredentialSource, type Credential, type CredentialError, type CredentialScheme, type CredentialSource } from "../../../lib/credential.ts";
 import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
 import { addLogStream, flushLogs } from "../../../lib/log.ts";
-import { claimStoreFlight, deleteStoreFlight } from "../../../db/primary_mutation.ts";
+import { claimStoreFlight, deleteStoreFlight, insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
 import { fakeFetch, respondWith, fetchInputUrl } from "../../../test_support/fake_fetch.ts";
 import type { ChatSetupError, ModelAccess } from "../../proxy/models.ts";
 import { HELPER_SECRET_PARTS, helperSecretFile } from "../../../test_support/helper_secret.ts";
@@ -53,6 +54,7 @@ import { agentProviderInner, currentAgentModels } from "../agent_switch.ts";
 import { modelKeyValue } from "../../customization/credentials.ts";
 import { resolveModelConnection, type AgentEffort, type AgentName, type ResolvedHarnessConfig, type ResolvedModelConnection } from "../config.ts";
 import { present } from "../../../lib/present.ts";
+import { freshDb } from "../../../test_support/db.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 
 const VM_DOCKER: DetectedExecutor = { executor: { kind: "vm", bindOwnership: "masked" }, ociRuntime: undefined, podmanVersion: undefined };
@@ -1426,6 +1428,49 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
         await awaitOk(bootHarnessRuntime({ seams: recordingSeams([]), config: testConfig() }));
 
         expect(lastCore?.credentialFor?.({ threadId: "thread-after-a-restart", turnId: "turn-after-a-restart" })).toEqual(makeLocalAuth());
+    });
+
+    test("a turn that starts during the boot reads the memory of the booted runtime after its end", async () => {
+        freshDb();
+        insertAnchor({ id: "anc", createdAt: 1, updatedAt: 1, cachedPath: "/work/trial", markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
+        insertAnalysis(
+            { id: "a1", createdAt: 1, updatedAt: 1, name: null, slug: "a1", anchorId: "anc" },
+            { type: "folder", newProjectId: "p1" },
+        )._unsafeUnwrap();
+        const seams = recordingSeams([]);
+        const calls: string[] = [];
+        const read = Promise.withResolvers<null>();
+        await awaitOk(
+            bootHarnessRuntime({
+                seams: {
+                    ...seams,
+                    boot: async (deps) => {
+                        await deps.core.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId: "turn-1", origin: "user" });
+                        const booted = await seams.boot(deps);
+                        const outcome = (turnId: string): Promise<null> => {
+                            calls.push(`outcome ${turnId}`);
+                            return Promise.resolve(null);
+                        };
+                        const readView = (): ResultAsync<never, MemoryPortError> => {
+                            calls.push("readView");
+                            read.resolve(null);
+                            return errAsync({ type: "query_failed", op: "test", cause: "no database" });
+                        };
+                        return {
+                            ...booted,
+                            runtime: {
+                                ...booted.runtime,
+                                chatTurns: { ...booted.runtime.chatTurns, outcome },
+                                memory: { ...booted.runtime.memory, readView },
+                            },
+                        };
+                    },
+                },
+                config: testConfig(),
+            }),
+        );
+        await read.promise;
+        expect(calls).toEqual(["outcome turn-1", "readView"]);
     });
 
     test("the recorder is built once per runtime, not per boot call", async () => {
