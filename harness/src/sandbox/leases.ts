@@ -364,37 +364,41 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         /** Start the machine of a granted lease, unless it has one. A start that fails ends the lease. */
         async start(input: StartInput): Promise<StartOutcome> {
             const leaseId = this.objectID;
-            for (;;) {
-                let spawned: SpawnOutcome;
-                try {
-                    spawned = await DBOS.runStep(() => spawn(leaseId, DBOS.workflowID ?? leaseId, input), { name: "lease.spawn" });
-                } catch (failure) {
-                    if (isWorkflowCancellation(failure)) throw failure;
+            const methodId = DBOS.workflowID ?? leaseId;
+            try {
+                for (;;) {
+                    const spawned = await DBOS.runStep(() => spawn(leaseId, methodId, input), { name: "lease.spawn" });
+                    if (spawned.kind === "ready") return spawned;
+                    const { scope } = input.session;
+                    // An index root has no person who can resume a pause, thus the refusal ends its lease.
+                    if (spawned.kind === "suspended" && scope.kind === "analysis") {
+                        const pause = workPause({
+                            pool,
+                            workId: input.work.id,
+                            workKind: input.work.kind,
+                            waiter: waiterOf(input),
+                            analysisId: scope.analysisId,
+                            userId: input.session.identity.user,
+                            // A host reads the stream of the work. The wait of the consumer mirrors the pause into it.
+                            emit: () => Promise.resolve(),
+                            retryDelaysMs: config.pauseRetryDelaysMs,
+                            run: { session: input.session, authorizer: config.runAuthorizer },
+                            logger,
+                        });
+                        await pauseAtGate(pause, spawned.reason);
+                        continue;
+                    }
                     await DBOS.runStep(() => end(leaseId), { name: "lease.release" });
-                    throw failure;
+                    return spawned.kind === "suspended" ? { kind: "refused", reason: spawned.reason } : spawned;
                 }
-                if (spawned.kind === "ready") return spawned;
-                const { scope } = input.session;
-                // An index root has no person who can resume a pause, thus the refusal ends its lease.
-                if (spawned.kind === "suspended" && scope.kind === "analysis") {
-                    const pause = workPause({
-                        pool,
-                        workId: input.work.id,
-                        workKind: input.work.kind,
-                        waiter: waiterOf(input),
-                        analysisId: scope.analysisId,
-                        userId: input.session.identity.user,
-                        // A host reads the stream of the work. The wait of the consumer mirrors the pause into it.
-                        emit: () => Promise.resolve(),
-                        retryDelaysMs: config.pauseRetryDelaysMs,
-                        run: { session: input.session, authorizer: config.runAuthorizer },
-                        logger,
-                    });
-                    await pauseAtGate(pause, spawned.reason);
-                    continue;
-                }
-                await DBOS.runStep(() => end(leaseId), { name: "lease.release" });
-                return spawned.kind === "suspended" ? { kind: "refused", reason: spawned.reason } : spawned;
+            } catch (failure) {
+                if (isWorkflowCancellation(failure)) throw failure;
+                const release = async (): Promise<void> => {
+                    unwrapOrThrow(await clearPauses(pool, [methodId]));
+                    await end(leaseId);
+                };
+                await DBOS.runStep(release, { name: "lease.release" });
+                throw failure;
             }
         }
 
@@ -489,6 +493,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         } catch (failure) {
             if (failure instanceof DBOSErrors.DBOSAwaitedWorkflowCancelledError) return { kind: "refused", reason: "released" };
             if (failure instanceof DBOSErrors.DBOSWorkflowCancelledError) throw failure;
+            await mirror(undefined);
             logger.error("the start of a machine failed", { leaseId: lease.leaseId, ...logger.errorFields(failure) });
             return { kind: "failed", detail: detailOf(failure, binding) };
         }

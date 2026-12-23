@@ -155,6 +155,10 @@ let projectView: ProjectView = EMPTY_PROJECT_VIEW;
 /** The read volume gate of the host. A test sets it, and each other test runs without it. */
 let resolveReadVolume: ResolveReadVolume | undefined;
 
+/** Whether the suspend notice of the host rejects, which is a defect of the host. */
+let suspendRejects = false;
+const localAuthorizer = createLocalRunAuthorizer();
+
 const READ_VOLUME: SandboxReadVolume = {
     volume: { csi: { driver: "files.example.com", volumeAttributes: { mount: "m-1" } } },
     mounts: [{ mountPath: "/project/ir-1", subPath: "project/ir-1" }],
@@ -171,7 +175,11 @@ const leases = createSandboxLeases({
     get resolveReadVolume() {
         return resolveReadVolume;
     },
-    runAuthorizer: createLocalRunAuthorizer(),
+    runAuthorizer: {
+        ...localAuthorizer,
+        suspend: (session, reason) =>
+            suspendRejects ? new ResultAsync(Promise.reject(new Error("the suspend notice has a defect"))) : localAuthorizer.suspend(session, reason),
+    },
     idlePeriodMs: 1_000,
     logger: logs,
     dbosClient: () => dbosClientFor(livePool(), silentLogger),
@@ -323,6 +331,7 @@ afterAll(async () => {
 
 beforeEach(() => {
     resolveReadVolume = undefined;
+    suspendRejects = false;
     backend.spawned.length = 0;
     backend.standingAtSpawn.length = 0;
     backend.torn.length = 0;
@@ -602,11 +611,36 @@ describe("the label gate", () => {
 
     it("ends the lease when the start of its machine throws, thus the lease holds no capacity", async () => {
         resolveReadVolume = () => new ResultAsync(Promise.reject(new Error("the gate has a defect")));
-        const run = start(rig.nextWorkflowId("an-"), (lease) => lease.acquire(SMALL));
+        // The owner still runs at the read of the lease, thus no sweep released it.
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => ({ outcome: await lease.acquire(SMALL), lease: await leaseOf(DBOS.workflowID ?? "") }));
+
+        expect(await run.result).toEqual({ outcome: { kind: "failed", detail: "the gate has a defect" }, lease: undefined });
+        expect(backend.spawned).toHaveLength(0);
+    }, 60_000);
+
+    it("ends the lease and its pause when the pause of the start throws", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        backend.refusals.push({ reason: "account_frozen", suspend: true });
+        suspendRejects = true;
+        const run = start(analysisId, async (lease) => ({ outcome: await lease.acquire(SMALL), lease: await leaseOf(DBOS.workflowID ?? "") }));
+
+        expect(await run.result).toEqual({ outcome: { kind: "failed", detail: "the suspend notice has a defect" }, lease: undefined });
+        expect((await queryPausesOfWork(livePool(), { analysisId }, RUN_ID))._unsafeUnwrap()).toEqual([]);
+    }, 60_000);
+
+    it("ends the mirrored pause when the start throws after the resume", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        const answers: ResolveReadVolume[] = [
+            () => errAsync({ reason: "no_mandate", suspend: true }),
+            () => new ResultAsync(Promise.reject(new Error("the gate has a defect"))),
+        ];
+        resolveReadVolume = (machine) => presentAt(answers.splice(0, 1), 0)(machine);
+        const run = start(analysisId, (lease) => lease.acquire(SMALL));
+        await until(() => Promise.resolve(run.parts.some((part) => part.state === "paused") ? true : undefined), "the mirrored pause part");
+        await resumeRun(analysisId);
 
         expect(await run.result).toEqual({ kind: "failed", detail: "the gate has a defect" });
-        expect(await leaseOf(run.caseId)).toBeUndefined();
-        expect(backend.spawned).toHaveLength(0);
+        expect(run.parts.map((part) => part.state)).toEqual(["paused", "running"]);
     }, 60_000);
 
     it("ends the lease at a refusal with no suspend flag, and acquire gives the reason", async () => {
