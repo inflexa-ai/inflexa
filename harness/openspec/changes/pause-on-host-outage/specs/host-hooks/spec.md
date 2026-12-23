@@ -145,4 +145,4 @@ Each other refusal MUST give the kind `provider`, with
 - **WHEN** the provider runs a model call
 - **THEN** the provider sends no request, and the envelope does not retry
 - **AND** the call gives an `err` of the kind `provider` with `retryable: true`, and its message carries `r`
-- **AND** a workflow that makes the call pauses with the cause `outage`
+- **AND** a loop in the body of a workflow that makes the call pauses with the cause `outage`

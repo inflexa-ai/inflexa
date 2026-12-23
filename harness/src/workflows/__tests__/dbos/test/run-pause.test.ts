@@ -38,7 +38,7 @@ import { retryRun, type RetryRunInput } from "../../../../app/retry-run.js";
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
 import type { RunChargeOutcome } from "../../../../billing/run-charge.js";
 import { createInMemoryCatalog, testCatalogServices, testRunSetup, TEST_RUN_MODELS } from "../../../../catalog/memory.js";
-import { CredentialRefused } from "../../../../catalog/sign-in.js";
+import { CredentialRefused, HostOutage } from "../../../../catalog/sign-in.js";
 import type { ArtifactRegistry } from "../../../../execution/artifact-registry.js";
 import { createAgentInstances, type AgentInstances } from "../../../../agents/instances.js";
 import { createThreadWatches, readThread, type ThreadEvent } from "../../../../app/thread-stream.js";
@@ -113,6 +113,8 @@ type RunCase = {
     readonly mandate?: { suspended: boolean; refusals: number };
     /** Which body gets a refusal of its project view while the mandate is suspended. Absent: none. */
     readonly refusedView?: "run" | "step";
+    /** The service of the host that does not answer while `down`, and the reads that failed. Absent: each one answers. */
+    readonly outage?: { readonly of: "catalog" | "run-view" | "step-view"; down: boolean; failures: number };
     /** The steps that a step waits for. Absent: none. */
     readonly dependsOn?: Readonly<Record<string, readonly string[]>>;
     /** The ids of the steps whose child workflow started, in start order. */
@@ -144,8 +146,16 @@ function mandateAuthorizer({ mandate }: RunCase): RunAuthorizer {
     return { ...createLocalRunAuthorizer(), suspend: set(true), renew: set(false) };
 }
 
+/** Does the service not answer now? A true answer counts as one failed read. */
+function outageOf({ outage }: RunCase, service: "catalog" | "run-view" | "step-view"): boolean {
+    if (outage?.down !== true || outage.of !== service) return false;
+    outage.failures += 1;
+    return true;
+}
+
 /** The project view of the host for one body of the run. */
 function viewOf(current: RunCase, body: "run" | "step"): Promise<ProjectView> {
+    if (outageOf(current, `${body}-view`)) return Promise.reject(new HostOutage("the service restarts"));
     const { mandate } = current;
     if (mandate?.suspended !== true || current.refusedView !== body) return Promise.resolve(EMPTY_PROJECT_VIEW);
     mandate.refusals += 1;
@@ -176,6 +186,7 @@ function stepDeps(current: RunCase, stepId: string): SandboxStepDeps {
             ...services,
             catalogs: {
                 for: (owner, session) => {
+                    if (outageOf(current, "catalog")) throw new HostOutage("the service restarts");
                     if (current.mandate?.suspended === true) {
                         current.mandate.refusals += 1;
                         throw new CredentialRefused("the mandate is suspended");
@@ -330,7 +341,7 @@ const acceptingRegistry: ArtifactRegistry = {
 /** Make the analysis, the plan, and the run row, and the case of the run. The run id is the id of the parent workflow. */
 async function prepareRun(
     prefix: string,
-    values: Partial<Pick<RunCase, "sandboxClient" | "artifactRegistry" | "runCharge" | "instances" | "mandate" | "refusedView" | "dependsOn">> & {
+    values: Partial<Pick<RunCase, "sandboxClient" | "artifactRegistry" | "runCharge" | "instances" | "mandate" | "refusedView" | "outage" | "dependsOn">> & {
         readonly scripts: Readonly<Record<string, readonly ScriptStep[]>>;
     },
 ): Promise<{ runId: string; planId: string; current: RunCase }> {
@@ -370,6 +381,7 @@ async function prepareRun(
         instances: values.instances,
         mandate: values.mandate,
         refusedView: values.refusedView,
+        outage: values.outage,
         dependsOn: values.dependsOn,
         childStarts: [],
         childEnds: [],
@@ -704,6 +716,74 @@ describe("the pause of a run", () => {
         expect((await queryRun(rig.pool, runId))._unsafeUnwrap()?.status).toBe("canceled");
         expect(current.childStarts).not.toContain("S3");
         expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
+    }, 60_000);
+
+    for (const of of ["run-view", "step-view"] as const) {
+        it(`a step that starts during an outage of the ${of} waits, and the run completes when the host answers`, async () => {
+            const outage = { of, down: true, failures: 0 };
+            const { runId, planId, current } = await prepareRun(`run-outage-${of}`, { outage, scripts: { S1: completesStep() } });
+            const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+            await waitFor("the failed view", () => Promise.resolve(outage.failures > 0 || undefined));
+            // The retries of the dispatch end 3 s after the first failure.
+            await sleep(4_000);
+            outage.down = false;
+
+            expect(await handle.getResult()).toMatchObject({ status: "completed", completedSteps: ["S1"], failedSteps: [] });
+        }, 60_000);
+    }
+
+    /** Start a run whose step waits for its first reply, and recover the step while the catalog of the host does not answer. */
+    async function recoverDuringOutage(
+        prefix: string,
+    ): Promise<{ runId: string; current: RunCase; step: string; outage: { down: boolean; failures: number } }> {
+        const outage = { of: "catalog" as const, down: false, failures: 0 };
+        const asked = Promise.withResolvers<undefined>();
+        const openRequest = Promise.withResolvers<never>();
+        const { runId, planId, current } = await prepareRun(prefix, {
+            outage,
+            scripts: {
+                S1: [
+                    () => {
+                        asked.resolve(undefined);
+                        return openRequest.promise;
+                    },
+                    ...completesStep(),
+                ],
+            },
+        });
+        await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+        await asked.promise;
+        const step = (await queryStepsByRun(rig.pool, runId))._unsafeUnwrap()[0]?.childWorkflowId;
+        if (step === null || step === undefined) throw new Error("the step has no workflow");
+
+        outage.down = true;
+        for (const workflowId of [runId, step]) await DBOS.resumeWorkflow(workflowId);
+        await waitFor("the failed build of the recovered step", () => Promise.resolve(outage.failures > 0 || undefined));
+        // A stop of the process ends the request of the old execution, and two open requests of one workflow are refused.
+        openRequest.reject(new Error("the process stopped"));
+        await waitFor("the end of the old execution of the step", () => Promise.resolve(current.childEnds.includes("S1") || undefined));
+        return { runId, current, step, outage };
+    }
+
+    it("a step that recovers during an outage of the host waits, and the run completes when the host answers", async () => {
+        const { runId, outage } = await recoverDuringOutage("run-outage-restart");
+        outage.down = false;
+
+        expect(await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(runId).getResult()).toMatchObject({
+            status: "completed",
+            completedSteps: ["S1"],
+            failedSteps: [],
+        });
+    }, 60_000);
+
+    it("a cancel ends the wait of a step that recovered during an outage, with no more build", async () => {
+        const { current, step, outage } = await recoverDuringOutage("run-outage-cancel");
+        const failures = outage.failures;
+
+        await DBOS.cancelWorkflow(step);
+        await waitFor("the end of the canceled step", () => Promise.resolve(current.childEnds.length === 2 || undefined));
+        expect(outage.failures).toBe(failures);
+        expect((await DBOS.getWorkflowStatus(step))?.status).toBe("CANCELLED");
     }, 60_000);
 
     it("a refused charge with the suspend flag pauses the run before any step, and the steps run after the resume", async () => {

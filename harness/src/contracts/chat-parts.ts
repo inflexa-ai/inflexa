@@ -623,7 +623,7 @@ export type SubAgentActivityPart = {
 /**
  * Why durable work waits:
  *
- * - `outage`: a provider outage that outlived its retries.
+ * - `outage`: a provider outage that outlived its retries, or an outage of a service of the host.
  * - `credential`: the credential of the work, which the endpoint or the host refused, or which the host did not give.
  * - `sign-in`: an attached credential of the agent, for example an MCP server, that needs a sign-in of its owner.
  * - `host`: a refusal of the host, with its reason.

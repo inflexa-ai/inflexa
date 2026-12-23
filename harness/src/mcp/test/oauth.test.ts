@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import type { OAuthClientProvider, StoredOAuthClientInformation, StoredOAuthTokens } from "@modelcontextprotocol/client";
 
 import { createInMemoryCatalog } from "../../catalog/memory.js";
-import { SignInRequired } from "../../catalog/sign-in.js";
+import { CredentialRefused, HostOutage, SignInRequired } from "../../catalog/sign-in.js";
 import type { CatalogOwner } from "../../catalog/types.js";
 import { resolveCatalog } from "../../catalog/resolve.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
@@ -105,6 +105,33 @@ describe("an AuthProvider of the host", () => {
             { server: "remote", reason: "sign-in necessary", target: fixture.url, signIn: { target: { kind: "mcp", url: fixture.url } } },
         ]);
     });
+
+    for (const failure of [new HostOutage(), new CredentialRefused()]) {
+        it(`lets ${failure.name} of the token reach the build and the call, thus the work waits`, async () => {
+            fixture = await startMcpOAuthFixture();
+            const { provider } = await signedIn(fixture);
+            connections = createMcpConnections();
+            let fails = true;
+            const token = (): Promise<string | undefined> => (fails ? Promise.reject(failure) : Promise.resolve(provider.stored()?.access_token));
+            const catalog = await resolveCatalog(
+                createInMemoryCatalog({
+                    mcpServers: [
+                        { name: "remote", transport: { kind: "http", url: fixture.url, headers: {}, auth: { token } }, approval: "never", scriptable: false },
+                    ],
+                }),
+            );
+            await expect(connections.toolsFor(["remote"], catalog, OWNER)).rejects.toBe(failure);
+            expect(connections.failuresOf(OWNER).size).toBe(0);
+
+            fails = false;
+            const tools = await connections.toolsFor(["remote"], catalog, OWNER);
+            const whoami = tools.direct.find((tool) => tool.id === "mcp__remote__whoami");
+            fails = true;
+            await expect(whoami?.execute({}, makeToolContext().ctx)).rejects.toBe(failure);
+            fails = false;
+            expect((await whoami?.execute({}, makeToolContext().ctx))?.isOk()).toBe(true);
+        });
+    }
 
     it("gives the reason sign-in necessary when the server refuses a request with no token", async () => {
         fixture = await startMcpOAuthFixture();

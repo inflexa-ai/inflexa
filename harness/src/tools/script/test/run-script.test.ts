@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { err, ok } from "neverthrow";
 import { z } from "zod";
 
+import { HostOutage } from "../../../catalog/sign-in.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 
 import { runLoop, withRunScript } from "../../../loop/run-loop.js";
@@ -54,6 +55,48 @@ async function run(code: string, tools: readonly Tool[] = [searchGene, pubmed]):
 }
 
 describe("run_script", () => {
+    test("throws an outage of the host that a nested call met, also when the script catches it", async () => {
+        const outage = new HostOutage("the vault does not answer");
+        const vault = defineTool({
+            id: "vault",
+            description: "Read a value of the host.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            execute: () => Promise.reject(outage),
+        });
+        await expect(run("try { await tools.vault({}); } catch {} return 1;", [vault])).rejects.toBe(outage);
+    });
+
+    test("throws the outage also when the end of a call that still runs fails", async () => {
+        const outage = new HostOutage("the vault does not answer");
+        const vault = defineTool({
+            id: "vault",
+            description: "Read a value of the host.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            execute: () => Promise.reject(outage),
+        });
+        const slow = defineTool({
+            id: "slow",
+            description: "Never ends.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            concurrent: true,
+            execute: () => new Promise<never>(() => undefined),
+        });
+        const ctx: ToolContext = {
+            ...makeToolContext().ctx,
+            emit: (frame) => {
+                if (frame.type === "tool-finished" && frame.name === "slow") throw new Error("the stream does not answer");
+            },
+        };
+        const code = "void tools.slow({}).catch(() => {}); try { await tools.vault({}); } catch {} return 1;";
+        await expect(createRunScriptTool([vault, slow]).execute({ code }, ctx)).rejects.toBe(outage);
+    });
+
     test("runs tools in parallel, and only what the script prints and returns comes back", async () => {
         const result = await run(`
             const [genes, papers] = await Promise.all([

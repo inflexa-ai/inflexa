@@ -150,7 +150,7 @@ const turns = registerRunAgentTurns({
     resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
     pauseOf: () => ({
         afterFailure: async (failure, attempt, signal = new AbortController().signal) => await pause?.(failure, attempt, signal),
-        untilRenewed: async () => {
+        waitOut: async () => {
             const waited = suspension !== undefined;
             await suspension?.renewed;
             return waited;

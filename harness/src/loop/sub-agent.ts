@@ -43,6 +43,7 @@ import { placeholderText } from "../background/kinds.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { addChatUsage, type AgentRunUsage } from "./metrics.js";
+import type { BuildPause } from "../workflows/pause.js";
 import type { LoopOptions } from "./run-loop.js";
 import { credentialGuard, currentRootTurn, liveAuth, turnCredentials, withRootTurn } from "./turn-credentials.js";
 
@@ -63,6 +64,8 @@ export type SubAgentCall<P> = {
      * before the change replays its old operations, thus it gets false. A plain call in a process gets true.
      */
     readonly patched: (name: string) => Promise<boolean>;
+    /** The pause of the work of the child, for the build of its agent. Absent in a process. */
+    readonly pause?: BuildPause;
     /** The background call of the caller, when the call can move to the background. Absent in a process and in a run. */
     readonly call?: { readonly callId: string; readonly threadId: string };
 };
@@ -117,8 +120,8 @@ export type SubAgentWork = {
     readonly runSession?: RunSession;
 };
 
-/** Gives the pause of the loops of a child, which writes its part through `emit`. The assembly gives it. */
-export type SubAgentPauses = (work: SubAgentWork, waiter: PauseWaiter, emit: (part: PausePart) => Promise<void>) => LoopOptions["pause"];
+/** Gives the pause of a child, for its build and its loops, which writes its part through `emit`. The assembly gives it. */
+export type SubAgentPauses = (work: SubAgentWork, waiter: PauseWaiter, emit: (part: PausePart) => Promise<void>) => BuildPause;
 
 /** The work of a child, from its input. A data profile runs under one constant frame and starts no child, thus it gives none. */
 function workOf(input: SubAgentInput<unknown>): SubAgentWork | undefined {
@@ -225,8 +228,9 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
                         invocationId: input.invocationId,
                         turnUsage,
                         modelMiddleware: [credentialGuard(authOf)],
-                        pause,
+                        pause: pause?.afterFailure,
                     },
+                    pause,
                     durably: (stepName, step) => DBOS.runStep(step, { name: stepName }),
                     patched: (patchName) => DBOS.patch(patchName),
                     call: input.call === undefined ? undefined : { callId: input.call.callId, threadId: input.call.threadId },

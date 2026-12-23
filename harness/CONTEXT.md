@@ -1113,8 +1113,10 @@ not fail ([work-pause](openspec/specs/work-pause/spec.md)).
   with the same input. Each step name is identical, thus the whole body hits the
   cache. The step names carry no attempt number, for example `<agentId>.model`,
   `<tool>.<toolCallId>`, `open-running-charge`, and `close-running-charge`.
-- The causes are an outage after the retries of the provider, a `suspend` error
-  or a gate refusal with the suspend flag, and a refused or missing credential.
+- The causes are an outage after the retries of the provider, an outage of a
+  service of the host, a `suspend` error or a gate refusal with the suspend flag,
+  and a refused or missing credential. A host names its outage with `HostOutage`,
+  or with `transient: true` of the request headers hook.
   The suspend map of the provider makes the `suspend` error. Its default maps
   `402` to `payment_required`. The harness carries the reason of the host and
   never reads it.
@@ -1123,8 +1125,11 @@ not fail ([work-pause](openspec/specs/work-pause/spec.md)).
   replays it to the same wait. The loop waits at the failed request and sends it
   again. A gate waits at the refusal and runs again.
 - An outage starts in `retrying`: the wait ends at a deadline, and the request
-  runs again. After the last delay, and for each other cause, the wait is
-  `paused`, and only a resume or a stop ends it.
+  runs again. The last delay repeats with no end. For each other cause, the wait
+  is `paused`, and only a resume or a stop ends it.
+- Two places can record no pause: a replay of a build that passed, and the first
+  reads of a run, of a step, and of the run agent. The work waits there in place
+  and tries again (`waitOut` of `workflows/pause.ts`).
 - Each waiting workflow writes a row in `cortex_paused_work` and a `data-pause`
   part in the stream of its work. A host lists the active work, stops it, and
   resumes or holds paused work with `CoreRuntime.work`. A stop ends a turn or a

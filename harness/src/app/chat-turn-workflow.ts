@@ -1019,7 +1019,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         },
         retryDelaysMs: deps.pauseRetryDelaysMs,
         logger: deps.logger,
-    }).afterFailure;
+    });
     const transport: TurnTransport = {
         signal,
         emit: writer.emit,
@@ -1058,10 +1058,10 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                       signal,
                       waitSeconds: deps.askWaitSeconds ?? DEFAULT_ASK_WAIT_SECONDS,
                   }),
-        pause: turnPause,
+        pause: turnPause.afterFailure,
     };
     // The tools of the turn come from the catalog of the moment. A recovery builds them again from the catalog of
-    // its own moment, thus it uses the tools that are available then. A refused host credential pauses the turn.
+    // its own moment, thus it uses the tools that are available then. A failure of the host pauses the turn.
     // A person answers the chat agent, thus a server that needs a sign-in leaves its tools out, and the build gives no need.
     const agent = await buildPausing({
         pause: turnPause,

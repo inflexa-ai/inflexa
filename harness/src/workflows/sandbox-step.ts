@@ -105,7 +105,7 @@ import { createFileMetadataCell, SUBMIT_FILE_METADATA_TOOL_ID, type FileMetadata
 import { hasSuccessfulTemplateRun, RUN_TEMPLATE_TOOL_ID, type StepTemplate } from "../tools/knowledge/run-template.js";
 import type { AskGateway } from "../tools/approval/gateway.js";
 import { workflowApproval } from "../tools/approval/workflow-approval.js";
-import { buildPausing, pauseAtGate, viewThroughSuspension, workPause } from "./pause.js";
+import { buildPausing, pauseAtGate, viewWhenHostAnswers, workPause } from "./pause.js";
 
 /** The catalog of the analysis of a step, read under the session of its run. */
 function stepCatalogOf(deps: Pick<SandboxStepDeps, "services">, input: Pick<SandboxStepInput, "runSession">): OwnedCatalog {
@@ -480,7 +480,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         logger,
     });
 
-    const startView = await DBOS.runStep(() => viewThroughSuspension(pause.untilRenewed, () => deps.workspaceFs.readAccess.view(input.runSession)), {
+    const startView = await DBOS.runStep(() => viewWhenHostAnswers(pause, () => deps.workspaceFs.readAccess.view(input.runSession)), {
         name: "read-view",
     });
 
@@ -549,8 +549,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     // `durableCalls` gives to the provider. Thus the loop needs no signal here.
     const neverAbort = new AbortController().signal;
     const agent = await buildPausing({
-        pause: pause.afterFailure,
-        untilRenewed: pause.untilRenewed,
+        pause,
         signal: neverAbort,
         build: () => buildStepAgent(deps.services, stepCatalogOf(deps, input), stepAgentDeps, input.setup),
     });

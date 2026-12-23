@@ -395,7 +395,7 @@ const pausingResearcher = registerSubAgent<{ readonly brief: string }, string>(
         );
         return finalText(messages);
     },
-    (work, waiter, emit) => workPause({ pool: rig.pool, ...work, waiter, emit }).afterFailure,
+    (work, waiter, emit) => workPause({ pool: rig.pool, ...work, waiter, emit }),
 );
 
 const pausingResearch = defineTool({
