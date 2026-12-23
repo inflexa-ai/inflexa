@@ -31,6 +31,7 @@ def memory_of(named_r: bool) -> int:
 
 def read_file(channel: socket.socket, named_r: bool, size: int, read: Read) -> None:
     # The service imports this module too, and it needs none of the libraries that decode.
+    from data_reader import cells_hdf5
     from data_reader.cells import Cells
     from data_reader.hdf5 import Hdf5
     from data_reader.r import is_r
@@ -43,7 +44,7 @@ def read_file(channel: socket.socket, named_r: bool, size: int, read: Read) -> N
             if is_r(remote.read(8)) != named_r or named_r:
                 raise ReadError("unsupported", "layout")
             remote.seek(0)
-            body = Cells(Hdf5(remote), report).answer(read)
+            body = Cells(cells_hdf5.opened(Hdf5(remote)), report).answer(read)
         except Exception:
             if remote.error:
                 raise remote.error from None
