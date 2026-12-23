@@ -15,7 +15,7 @@
 - [x] 3.2 `waitOut`, and `buildPausing` over the whole pause
 - [x] 3.3 The builds of the sub-agents
 
-- [x] 3.4 A stop of a turn whose build waits closes the turn: two failing tests first, then the close in the wrapper of the workflow
+- [x] 3.4 A stop of a turn whose build waits closes the turn: two failing tests first, then the close at the failed build
 
 ## 4. The record and the texts
 

@@ -68,6 +68,7 @@ import { endCall, PROCESS_INCARNATION, promotedChildrenOf, readCall as readCallR
 import { createBackgroundCalls, runOutside, signalTargetOfCall, type BackgroundCalls } from "../background/promote.js";
 import { setSubAgentCalls } from "../loop/sub-agent.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
+import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { buildPausing, workPause } from "../workflows/pause.js";
 import type { AskReply } from "../tools/approval/contract.js";
 import type { AnswerOutcome } from "../tools/approval/queries.js";
@@ -383,7 +384,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                         signal.kind === "interrupt" ? interrupts.interrupt(input.turnId) : messageFor(input.turnId),
                     );
                 return await withRootTurn(input.turnId, () =>
-                    runTurnWorkflow({ ...deps, hub, interrupts, kinds, background, wakeThread }, input, controller.signal),
+                    runTurnWorkflow({ ...deps, hub, interrupts, kinds, background, wakeThread, cancelTurn }, input, controller.signal),
                 );
             } finally {
                 unsubscribe?.();
@@ -430,6 +431,45 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         const status = await DBOS.getWorkflowStatus(turnId);
         return status !== null && ACTIVE_STATUSES.has(status.status);
     };
+
+    /** End a turn from outside its body: the cancel ends the workflow and its sub-agents, and the harness closes its records. */
+    async function cancelTurn(turnId: string): Promise<void> {
+        const status = await DBOS.getWorkflowStatus(turnId);
+        if (status === null || !ACTIVE_STATUSES.has(status.status)) return;
+        // A promoted child continues after the stop of its turn, thus the cancel of the turn leaves its children, and
+        // each child that the call table does not name gets its own cancel.
+        await DBOS.cancelWorkflow(turnId);
+        const children = await DBOS.listWorkflows({ parentWorkflowID: turnId, status: ["PENDING", "ENQUEUED"], loadInput: false, loadOutput: false });
+        const promoted = new Set(
+            unwrapOrThrow(
+                await promotedChildrenOf(
+                    deps.pool,
+                    children.map((child) => child.workflowID),
+                ),
+            ),
+        );
+        await Promise.all(
+            children.filter((child) => !promoted.has(child.workflowID)).map((child) => DBOS.cancelWorkflow(child.workflowID, { cancelChildren: true })),
+        );
+        const cleared = await clearPausesOfWork(deps.pool, turnId);
+        if (cleared.isErr()) logger.warn("the pauses of a canceled turn did not clear", { turnId, op: cleared.error.op });
+        const input = StoredTurnInputSchema.safeParse(status.input);
+        if (!input.success) return;
+        const [{ threadId, openingItemId }] = input.data;
+        // A stop before the first take finds the message of the turn new, and a wake must not run it again.
+        if (openingItemId !== undefined) {
+            const withdrawn = await withdrawItem(deps.pool, threadId, openingItemId, { cause: "stop" });
+            if (withdrawn.isErr()) logger.warn("the message of a canceled turn was not withdrawn", { turnId, op: withdrawn.error.op });
+        }
+        const closed = await closeOpenTurnRecords(deps.pool, threadId);
+        if (closed.isErr()) logger.warn("the record of a canceled turn did not close", { turnId, op: closed.error.op });
+        // A cancel between the take and the store of the items loses them, thus they return to the inbox.
+        const returned = await returnUnstoredItems(deps.pool, threadId, turnId);
+        if (returned.isErr()) logger.warn("the items of a canceled turn did not return", { turnId, op: returned.error.op });
+        await releaseThreadOfTurn(deps.pool, threadId, turnId).unwrapOr(undefined);
+        // The canceled turn never reaches its own wake, thus the items that wait claim the free thread here.
+        await wakeThread(threadId);
+    }
 
     /**
      * Start a wake turn for the items of a free thread. The claim reads the credential of the thread and the cap of
@@ -657,47 +697,8 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 controller.abort(new DOMException("The user stopped the turn.", "AbortError"));
                 return;
             }
-            // No process of this host runs the turn: the cancel ends the workflow and its sub-agents, and the harness
-            // closes its records.
-            const status = await DBOS.getWorkflowStatus(turnId);
-            if (status === null || !ACTIVE_STATUSES.has(status.status)) return;
-            // A promoted child continues after the stop of its turn, thus the cancel of the turn leaves its children, and
-            // each child that the call table does not name gets its own cancel.
-            await DBOS.cancelWorkflow(turnId);
-            const children = await DBOS.listWorkflows({ workflow_id_prefix: `${turnId}-`, status: "PENDING", loadInput: false, loadOutput: false });
-            const promoted = new Set(
-                unwrapOrThrow(
-                    await promotedChildrenOf(
-                        deps.pool,
-                        children.map((child) => child.workflowID),
-                    ),
-                ),
-            );
-            // The prefix also lists the children of a promoted child, and they continue with it.
-            const ofPromoted = (id: string): boolean => [...promoted].some((parent) => id.startsWith(`${parent}-`));
-            await Promise.all(
-                children
-                    .filter((child) => !promoted.has(child.workflowID) && !ofPromoted(child.workflowID))
-                    .map((child) => DBOS.cancelWorkflow(child.workflowID, { cancelChildren: true })),
-            );
-            const cleared = await clearPausesOfWork(deps.pool, turnId);
-            if (cleared.isErr()) logger.warn("the pauses of a canceled turn did not clear", { turnId, op: cleared.error.op });
-            const input = StoredTurnInputSchema.safeParse(status.input);
-            if (!input.success) return;
-            const [{ threadId, openingItemId }] = input.data;
-            // A stop before the first take finds the message of the turn new, and a wake must not run it again.
-            if (openingItemId !== undefined) {
-                const withdrawn = await withdrawItem(deps.pool, threadId, openingItemId, { cause: "stop" });
-                if (withdrawn.isErr()) logger.warn("the message of a canceled turn was not withdrawn", { turnId, op: withdrawn.error.op });
-            }
-            const closed = await closeOpenTurnRecords(deps.pool, threadId);
-            if (closed.isErr()) logger.warn("the record of a canceled turn did not close", { turnId, op: closed.error.op });
-            // A cancel between the take and the store of the items loses them, thus they return to the inbox.
-            const returned = await returnUnstoredItems(deps.pool, threadId, turnId);
-            if (returned.isErr()) logger.warn("the items of a canceled turn did not return", { turnId, op: returned.error.op });
-            await releaseThreadOfTurn(deps.pool, threadId, turnId).unwrapOr(undefined);
-            // The canceled turn never reaches its own wake, thus the items that wait claim the free thread here.
-            await wakeThread(threadId);
+            // No process of this host runs the turn.
+            await cancelTurn(turnId);
         },
 
         async stopCall(callId) {
@@ -844,6 +845,7 @@ type TurnWorkflowDeps = ChatTurnWorkflowDeps & {
     readonly kinds: KindRegistry;
     readonly background: BackgroundCalls;
     readonly wakeThread: (threadId: string) => Promise<void>;
+    readonly cancelTurn: (turnId: string) => Promise<void>;
 };
 
 async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, signal: AbortSignal): Promise<ChatTurnEnd> {
@@ -1067,6 +1069,11 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         pause: turnPause,
         signal,
         build: async () => ({ agent: await turnAgent.value.forTurn({ analysisId: input.analysisId, session }) }),
+    }).catch(async (failure: unknown) => {
+        // A stop during the build leaves the body before the turn can close itself. A replay can record no new operation
+        // here, thus the close runs outside the workflow, as for a turn of no process.
+        if (signal.aborted && !isWorkflowCancellation(failure)) await runOutside(() => deps.cancelTurn(input.turnId));
+        throw failure;
     });
     const ran = await runOpenTurn(
         deps,
