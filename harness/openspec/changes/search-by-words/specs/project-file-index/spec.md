@@ -148,6 +148,20 @@ A hit of a file or of a dataset MUST give `fileTime` in ISO 8601. For a file tha
 - **WHEN** a search finds both
 - **THEN** the first hit has the time of 2026-11-01, and the second hit has the time of 2026-12-01
 
+### Requirement: A hit gives the title of its own note
+
+A hit of a file or of a dataset MUST give `title`, the title of its own note. It MUST be `null` when the file has no own note, when its note has no title, and when it only has the note of its group. A hit of a group or of a dimension MUST give `null`. The search MUST NOT match a word on a title.
+
+#### Scenario: A file with a title
+- **GIVEN** a file whose note has the title `Volcano, basaloid vs SCC`
+- **WHEN** a search finds the file by its name
+- **THEN** the hit has this title
+
+#### Scenario: A file with only the note of its group
+- **GIVEN** a file of a group with a note, and no note on the file
+- **WHEN** a search finds the file by its name
+- **THEN** the hit has the words of the note of the group, and its title is `null`
+
 ### Requirement: A page names the index roots that the search did not read
 
 Each page MUST give `unread`: each index root of the view that the search did not read, with `indexRootId`, `name`, and `reason`. The reason MUST be one of:

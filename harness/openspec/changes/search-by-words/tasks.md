@@ -12,6 +12,7 @@
 - [x] 2.4 `why` with the text and the position, for a file, a group, and a dimension. `match` and `FileHitMatch` go.
 - [x] 2.5 `fileTime`.
 - [x] 2.6 Measure 50,000 and 500,000 files with notes. Decide on an index.
+- [x] 2.7 `title`, from the own note.
 
 ## 3. The index roots that were not read
 
