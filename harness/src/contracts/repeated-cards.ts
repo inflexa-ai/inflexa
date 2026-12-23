@@ -1,6 +1,6 @@
 // The cards of one message that repeat an earlier card. Browser-safe: each import from outside `contracts/` is a type import.
 
-import type { FileReferencePart, KnownChatPart } from "./chat-parts.js";
+import type { FileReferenceEntry, FileReferencePart, KnownChatPart } from "./chat-parts.js";
 import { isKnownPartType } from "./part-registry.js";
 
 // The guard narrows by the registry key alone, the same as `isKnownPartFrame`: `checkChatPart` checks the payload of a
@@ -28,6 +28,14 @@ export function repeatedPlanIndexes(parts: readonly { readonly type: string }[])
 }
 
 /**
+ * The path that names the file of an entry in the whole project: `/{analysisId}/...` for a file of another analysis, and
+ * the path of the entry for each other file.
+ */
+export function fileReferencePath({ path, fromAnalysis }: Pick<FileReferenceEntry, "path" | "fromAnalysis">): string {
+    return fromAnalysis === undefined ? path : `/${fromAnalysis.analysisId}/${path}`;
+}
+
+/**
  * The file cards of a message that lose a file to a later card, by index, with the files that stay. A card that keeps
  * no file maps to null. A card that keeps each of its files is not in the map.
  *
@@ -41,8 +49,8 @@ export function supersededFileReferences(parts: readonly { readonly type: string
     for (let index = parts.length - 1; index >= 0; index--) {
         const part = parts[index];
         if (part === undefined || !isKnownPart(part) || part.type !== "data-file-reference") continue;
-        const files = part.files.filter((file) => !later.has(file.path));
-        for (const file of part.files) later.add(file.path);
+        const files = part.files.filter((file) => !later.has(fileReferencePath(file)));
+        for (const file of part.files) later.add(fileReferencePath(file));
         if (files.length === part.files.length) continue;
         superseded.set(index, files.length === 0 ? null : { ...part, files });
     }

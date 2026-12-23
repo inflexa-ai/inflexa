@@ -367,6 +367,20 @@ describe("readFileReference", () => {
         expect(out.entries.map((e) => e.fromAnalysis)).toEqual([{ analysisId: "a2", name: "qc" }, undefined]);
     });
 
+    test("a project file keeps its path, and the top of a source gives no folder to open", () => {
+        const galleryOf = (...paths: string[]) => readFileReference({ type: "data-file-reference", id: "g", files: paths.map((path) => ({ path })) });
+
+        const below = galleryOf("/project/s1/trial/a.csv", "/project/s1/trial/b.csv");
+        const top = galleryOf("/project/s1/a.csv", "/project/s1/b.csv");
+
+        expect(below.entries.map((entry) => entry.target)).toEqual([
+            { kind: "workspace-file", path: "/project/s1/trial/a.csv" },
+            { kind: "workspace-file", path: "/project/s1/trial/b.csv" },
+        ]);
+        expect(below.folderPath).toBe("/project/s1/trial");
+        expect(top.folderPath).toBeUndefined();
+    });
+
     test("a single-file reference carries no folder affordance", () => {
         const out = readFileReference({ type: "data-file-reference", id: "g", files: [{ path: "runs/r/out.csv" }] });
         expect(out.entries[0]?.name).toBe("out.csv");

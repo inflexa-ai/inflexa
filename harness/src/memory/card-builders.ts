@@ -20,7 +20,8 @@ import type { Querier } from "../state/db.js";
 
 import type { DbError } from "../lib/db-result.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import type { PlanClaimView, PlanPart } from "../contracts/chat-parts.js";
+import type { FileReferenceEntry, FileReferencePart, PlanClaimView, PlanPart } from "../contracts/chat-parts.js";
+import { fileReferencePath } from "../contracts/repeated-cards.js";
 import { PlanPartSchema } from "../contracts/schemas/chat-parts.js";
 import { templateSourceOf } from "../catalog/templates.js";
 import { AnalysisPlanSchema, isTemplateStep, stepTemplateOf, type ClaimView } from "../schemas/workflow-state.js";
@@ -189,20 +190,8 @@ export function buildPresentationCardData(input: Record<string, unknown>): Prese
 /** Max files a `show_file` group may reference; multiple render as a gallery. */
 export const MAX_FILES = 10;
 
-/** One referenced file in a `data-file-reference` card. */
-export type FileReferenceEntryData = {
-    path: string;
-    runId?: string;
-    caption?: string;
-    fromAnalysis?: { analysisId: string; name: string };
-};
-
-/** The `data-file-reference` payload: a group of referenced analysis artifacts. */
-export type FileReferenceCardData = {
-    id: string;
-    title?: string;
-    files: FileReferenceEntryData[];
-};
+/** The `data-file-reference` payload: a group of files. */
+type FileReferenceCardData = Omit<FileReferencePart, "type">;
 
 /** Extracts `runId` from paths shaped `runs/{runId}/...`; undefined otherwise. */
 export function deriveRunId(path: string): string | undefined {
@@ -230,7 +219,7 @@ export function buildFileReferenceCardData(input: Record<string, unknown>): File
     const rawFiles = Array.isArray(input.files) ? input.files : [];
     if (rawFiles.length === 0 || rawFiles.length > MAX_FILES) return null;
 
-    const files: FileReferenceEntryData[] = [];
+    const files: FileReferenceEntry[] = [];
     for (const raw of rawFiles) {
         const file = parseUnknownRecord(raw);
         if (file === undefined) return null;
@@ -241,13 +230,8 @@ export function buildFileReferenceCardData(input: Record<string, unknown>): File
     return fileReferenceCard(title, files);
 }
 
-/**
- * The `data-file-reference` payload of entries whose paths are decided: each path is in the analysis that made the file,
- * and an entry of another analysis carries its marker. The id hashes the analysis of such an entry with its path, thus
- * one path of two analyses gives two cards.
- */
-export function fileReferenceCard(title: string | undefined, entries: readonly Omit<FileReferenceEntryData, "runId">[]): FileReferenceCardData {
-    const files = entries.map((entry): FileReferenceEntryData => ({ ...entry, runId: deriveRunId(entry.path) }));
-    const keys = files.map((file) => (file.fromAnalysis === undefined ? file.path : `/${file.fromAnalysis.analysisId}/${file.path}`));
-    return { id: `pres-${fileGroupHash(keys, title)}`, title, files };
+/** The `data-file-reference` payload of entries whose paths are decided. One path of two analyses gives two ids. */
+export function fileReferenceCard(title: string | undefined, entries: readonly Omit<FileReferenceEntry, "runId">[]): FileReferenceCardData {
+    const files = entries.map((entry): FileReferenceEntry => ({ ...entry, runId: deriveRunId(entry.path) }));
+    return { id: `pres-${fileGroupHash(files.map(fileReferencePath), title)}`, title, files };
 }
