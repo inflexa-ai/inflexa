@@ -6,8 +6,11 @@ import { applyProvEvent, auditProvPhi, PROV_UNIFY_OPTIONS } from "@inflexa-ai/pr
 import { Hono } from "hono";
 import { z } from "zod";
 
+import { db } from "../../../db/primary.ts";
 import { insertAnchor, updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
+import { getAnalysisIntegrity } from "../../../db/primary_query.ts";
 import { Bus } from "../../../lib/bus.ts";
+import { present } from "../../../lib/present.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir, invalidateWorkspaceRoot } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
@@ -101,6 +104,44 @@ beforeEach(async () => {
 afterEach(() => {
     resetSigningForTests(null);
     rmSync(home, { recursive: true, force: true });
+});
+
+describe("GET {A}/provenance/document", () => {
+    test("scenario: The signed document", async () => {
+        (await loadOrGenerateKeypair())._unsafeUnwrap();
+        initProvenanceRecording();
+        try {
+            Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: ANALYSIS.id, actor: { kind: "anonymous" } });
+            expect(getAnalysisIntegrity(ANALYSIS.id)._unsafeUnwrap()?.provenance).toBeNull();
+
+            const response = await get("document");
+
+            expect(response.status).toBe(200);
+            const stored = present(getAnalysisIntegrity(ANALYSIS.id)._unsafeUnwrap());
+            expect(stored.provenance).toContain(ANALYSIS.id);
+            expect(stored.signature).not.toBeNull();
+            expect(await jsonBody(response)).toEqual({ provJson: stored.provenance, chainHash: stored.chainHash, signature: stored.signature });
+        } finally {
+            resetProvenanceRecorderForTests();
+        }
+    });
+
+    test("scenario: A document with no signature, and its text stays as it is stored", async () => {
+        const text = '{ "entity": {},\n  "agent": {} }\n';
+        db()._unsafeUnwrap().run("UPDATE analyses SET provenance = ? WHERE id = ?", [text, ANALYSIS.id]);
+
+        const response = await get("document");
+
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual({ provJson: text, chainHash: "", signature: "" });
+    });
+
+    test("scenario: No record yet", async () => {
+        const response = await get("document");
+
+        expect(response.status).toBe(404);
+        expect(await jsonBody(response)).toEqual({ error: "not_found", message: "The analysis has no provenance yet." });
+    });
 });
 
 describe("POST {A}/provenance/export", () => {
