@@ -19,5 +19,5 @@ None.
 
 ## Impact
 
-- `src/workflows/pause.ts` and `src/state/paused-work.ts`. No migration, and no new operation in the body of a workflow.
+- `src/workflows/pause.ts`, the new `src/workflows/wait-in-place.ts`, and `src/state/paused-work.ts`. No migration, and no new operation in the body of a workflow.
 - The clients read the list of the work already, thus they show it with no change. The live stream of an open chat gets no part, because a replay can add no write to the stream.

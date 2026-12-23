@@ -36,6 +36,9 @@ import { EMPTY_PROJECT_VIEW, type ResolveProjectView } from "../../../../workspa
 import { createAgentTools, type AgentRole } from "../../../../tools/agents.js";
 import type { Tool, ToolContext } from "../../../../tools/define-tool.js";
 
+/** A pause whose reads of the host run with no row. */
+const inPlace = <T>(reads: () => Promise<T>): Promise<T> => reads();
+
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
 }
@@ -151,7 +154,7 @@ function sendTool(
             services: testCatalogServices(createInMemoryCatalog()),
             workspaceFs: makeFakeWorkspaceFs(),
             resolveWorkspaceRoot: () => Promise.resolve("/workspace"),
-            pauseOf: () => ({ afterFailure: () => Promise.resolve(undefined), waitOut: () => Promise.resolve(false) }),
+            pauseOf: () => ({ afterFailure: () => Promise.resolve(undefined), inPlace, waitOut: () => Promise.resolve(false) }),
         },
         inProcessSubAgent,
     );

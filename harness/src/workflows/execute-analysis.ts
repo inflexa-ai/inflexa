@@ -152,7 +152,7 @@ import type { ReadAccess } from "../workspace/read-access.js";
 import { MAX_PROJECTED_INDEX_ROOTS } from "../app/data-profile-orientation.js";
 import { readSessionProfiles } from "../app/session-profiles.js";
 import { type PlanStep, computeTopologicalLevels, scheduleReady, validatePlanDag } from "./execute-analysis-scheduler.js";
-import { pauseAtGate, readWhenHostAnswers, viewWhenHostAnswers, workPause, type WorkPause } from "./pause.js";
+import { pauseAtGate, readWhenHostAnswers, viewWhenHostAnswers, workPause, type InPlacePause, type WorkPause } from "./pause.js";
 import type { SandboxStepInput, SandboxStepResult } from "./sandbox-step.js";
 import { presentGet } from "../lib/present.js";
 
@@ -717,7 +717,7 @@ export type StepPackageArgs = {
     readonly runId: string;
     readonly deps: ExecuteAnalysisDeps;
     /** The pause of the run. Absent outside a run: a failure of the host fails the read. */
-    readonly pause?: Pick<WorkPause, "waitOut">;
+    readonly pause?: InPlacePause;
 };
 
 /** What `gatherStepPackage` gives: the data of the seed, and the template of a template step with the binding of its plan settings. */
@@ -1577,7 +1577,7 @@ type SchedulerLoopArgs = {
     readonly synthesisEnabled: boolean;
     /** The state of each step, which the loop fills. The end of a failed body reads it. */
     readonly stepRuntime: StepRuntimeMap;
-    readonly pause: Pick<WorkPause, "waitOut">;
+    readonly pause: InPlacePause;
 };
 
 type SchedulerLoopOutcome = {

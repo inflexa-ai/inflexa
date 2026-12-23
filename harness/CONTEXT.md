@@ -1130,7 +1130,10 @@ not fail ([work-pause](openspec/specs/work-pause/spec.md)).
   is `paused`, and only a resume or a stop ends it.
 - Two places can record no pause: a replay of a build that passed, and the first
   reads of a run, of a step, and of the run agent. The work waits there in place
-  and tries again (`waitOut` of `workflows/pause.ts`).
+  and tries again (`waitOut` of `workflows/pause.ts`). After 1 minute it writes a
+  row with the topic `in-place:<uuid>`, thus the list shows it as `retrying` and a
+  person controls it (`workflows/wait-in-place.ts`). It writes no part in the
+  stream.
 - Each waiting workflow writes a row in `cortex_paused_work` and a `data-pause`
   part in the stream of its work. A host lists the active work, stops it, and
   resumes or holds paused work with `CoreRuntime.work`. A stop ends a turn or a
