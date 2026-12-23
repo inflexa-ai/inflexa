@@ -94,6 +94,8 @@ export type FileHit = {
     readonly type: FileHitType;
     /** The path of an item, or the key of a group or a dimension. */
     readonly entry: string;
+    /** The title of the own note of an item. `null` for each other hit: the title of a group note never goes to a file. */
+    readonly title: string | null;
     /** One for each word of the query, in the typed order. Empty: found by meaning only. */
     readonly why: readonly WordMatch[];
     /** ISO 8601. A listed file: its last change. A written file: its first write. A group or a dimension: `null`. */
@@ -335,7 +337,7 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
                CASE WHEN i.origin = 'listed' THEN i.modified_at ELSE i.created_at END AS file_time,
                COALESCE(i.run_id, n.run_id) AS run_id, COALESCE(i.step_id, n.step_id) AS step_id,
                COALESCE(i.step_title, n.step_title) AS step_title,
-               n.target, n.kind, n.name, n.pattern, n.files, n.seen_in, n.header_path, n.header_columns,
+               n.target, n.kind, n.title, n.name, n.pattern, n.files, n.seen_in, n.header_path, n.header_columns,
                ${noteText("n")} AS note, ${cut("n")} AS words, g.kind AS group_kind, ${cut("g")} AS group_words
         FROM (SELECT count(*)::int AS items FROM cortex_items i WHERE ${inReach("i")}) AS c
         LEFT JOIN hits h ON true
@@ -369,6 +371,7 @@ const HitRowSchema = z.object({
     step_title: z.string().nullable(),
     target: z.enum(["item", "text", "group", "dimension"]).nullable(),
     kind: z.enum(FILE_KIND_IDS).nullable(),
+    title: z.string().nullable(),
     name: z.string().nullable(),
     pattern: z.string().nullable(),
     files: z.number().int().nullable(),
@@ -457,6 +460,7 @@ function hitOf(row: HitRow, words: readonly SearchWord[]): FileHit {
         owner: row.owner_kind === "analysis" ? { kind: "analysis", analysisId: row.owner_id } : { kind: "index_root", indexRootId: row.owner_id },
         type: typeOf(row),
         entry: row.key,
+        title: row.title,
         why,
         fileTime: row.file_time?.toISOString() ?? null,
         score: row.score,

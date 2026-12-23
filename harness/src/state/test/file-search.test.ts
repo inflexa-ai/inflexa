@@ -155,6 +155,7 @@ describe("searchFiles", () => {
                 owner: { kind: "analysis", analysisId: "A" },
                 type: "output-group",
                 entry: "runs/r1/de/figures",
+                title: null,
                 why: [],
                 fileTime: null,
                 score: 1,
@@ -193,6 +194,35 @@ describe("searchFiles", () => {
             format: "csv",
         });
         expect(group).toMatchObject({ entry: "runs/r1/de/figures", why: [] });
+    });
+
+    it("gives the title of the own note of a file, and none for another file or a group", async () => {
+        const key = "runs/r1/de/figures";
+        const [titled, older, grouped] = [`${key}/titled.png`, `${key}/older.png`, `${key}/grouped.png`];
+        for (const path of [titled, older, grouped]) await output(A, path);
+        await notes(A, [
+            { note: { target: "item", path: titled, note: { title: "Volcano of TP53", description: "a plot", kind: "figure" } }, embedding: NEAR },
+            itemNote(older, "a plot"),
+            { ...groupNote(key), step: STEP },
+        ]);
+        (
+            await setItemGroups(
+                pool,
+                A,
+                [titled, older, grouped].map((path) => ({ path, key })),
+                { kind: "step", ...STEP },
+            )
+        )._unsafeUnwrap();
+
+        const found = (await search({ vector: null, text: "png" }))._unsafeUnwrap().hits;
+
+        expect(Object.fromEntries(found.map((hit) => [hit.entry, [hit.title, hit.descriptionOf]]))).toEqual({
+            [titled]: ["Volcano of TP53", "item"],
+            [older]: [null, "item"],
+            [grouped]: [null, "group"],
+            [key]: [null, "group"],
+        });
+        expect((await search({ vector: null, text: "TP53" }))._unsafeUnwrap().hits).toEqual([]);
     });
 
     it("gives column matches beside the group and keeps same-key groups of different analyses", async () => {
