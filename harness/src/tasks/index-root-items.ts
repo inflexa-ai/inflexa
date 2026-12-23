@@ -16,6 +16,7 @@ import type { Logger } from "../lib/logger.js";
 import { presentFirst } from "../lib/present.js";
 import type { Querier } from "../state/db.js";
 import { deleteDownloads, readDownloadPage } from "../state/downloads.js";
+import { recordIndexRootListing } from "../state/index-root-profiles.js";
 import { copyOutputColumns, ITEM_PAGE_ROWS, knownAnalyses } from "../state/items.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { PROJECT_ROOT } from "../workspace/read-access.js";
@@ -142,7 +143,9 @@ async function writeListing(
     if (written.isErr()) return written;
     const copied = await copyOutputColumns(pool, indexRootId, places);
     if (copied.isErr()) return err(copied.error);
-    return all.truncated ? ok(undefined) : dropGoneDownloads(pool, indexRootId, all, listedAfter);
+    if (all.truncated) return ok(undefined);
+    const dropped = await dropGoneDownloads(pool, indexRootId, all, listedAfter);
+    return dropped.isErr() ? dropped : recordIndexRootListing(pool, indexRootId, listedAfter);
 }
 
 /**
