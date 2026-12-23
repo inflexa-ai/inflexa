@@ -90,7 +90,7 @@ necessary.
 - **THEN** the snapshot holds the entry of that table, and it holds no row of it
 
 ### Requirement: The pin collects the citation evidence
-The pin MUST collect the citation ids of each run synthesis into the snapshot citation list: the key references, and the per-finding references. Each PMID becomes the key `pmid:<id>`, and the keys dedupe and sort in code-unit order. The collection reads the synthesis record of each run of the analysis. An absent synthesis, an unreadable one, and a malformed one each give no keys and no error, because absence is a normal condition. A composition that gives no workspace-root seam pins no citations, and the pin still lands. A failed run listing MUST fail the pin, because a store fault is not absence.
+The pin MUST collect the citation ids of each run synthesis into the snapshot citation list: the key references, and the per-finding references. Each PMID becomes the key `pmid:<id>`, and the keys dedupe and sort in code-unit order. The collection reads the synthesis record of each run of the analysis through the port of the host. An absent synthesis and a malformed one each give no keys and no error, because absence is a normal condition. A read of the host that fails MUST fail the pin with the kind `synthesis-read-failed`, and a failed run listing MUST fail the pin, because a fault is not absence and the pin of a session lands one time.
 
 The pin MUST also collect the method sources of each run. A method source is a DOI or a PubMed id of a claim view of the stored plan that a step cites. The pin MUST collect each source, also a source past the bound of the display list. The record of a method source MUST be its title and its year. The pin MUST also collect the key of each method reference of a synthesis. A run with no synthesis MUST still give its method sources. A failed plan read MUST fail the pin with the kind `plan-read-failed`.
 
@@ -107,6 +107,15 @@ The pin MUST also store a citation record beside each key that carries one: the 
 #### Scenario: An absent synthesis pins no key and no error
 - **WHEN** the pin runs for an analysis whose run directory holds no synthesis record
 - **THEN** the pin lands with an empty citation list, and no failure returns
+
+#### Scenario: A synthesis that left the disk pins its keys
+- **GIVEN** a run whose synthesis record is only in the storage of the host
+- **WHEN** the pin runs for the analysis
+- **THEN** the stored snapshot citation list holds the keys of that record
+
+#### Scenario: A host that does not answer fails the pin
+- **WHEN** the read of a synthesis record fails
+- **THEN** the pin fails with the kind `synthesis-read-failed`, no row is written, and a later call pins again
 
 #### Scenario: A per-finding PMID pins too
 - **WHEN** a synthesis carries a PMID only inside the references of one finding

@@ -40,7 +40,7 @@ The session runtime MUST bind the per-session state to the thread, behind the si
 - **THEN** the tool returns typed data that names the missing thread id, and it does not throw
 
 ### Requirement: The snapshot pins at session start
-The runtime MUST give an idempotent operation that makes sure that the session state of a thread exists. The first run of the operation MUST pin the snapshot with `pinReportSnapshot`, and it MUST write the row. The pin MUST carry the citation evidence of the analysis beside the artifact map, through the workspace-root seam of the runtime. Every later call MUST read the stored snapshot, and it MUST NOT pin again. A pin failure MUST return as typed data, and a later call can pin again, because no row was written.
+The runtime MUST give an idempotent operation that makes sure that the session state of a thread exists. The first run of the operation MUST pin the snapshot with `pinReportSnapshot`, and it MUST write the row. The operation MUST take the session of its caller, because the host reads for a session. A session of another analysis than the thread MUST be a permanent failure, with no pin and no row, also when the row exists. The pin MUST carry the citation evidence of the analysis beside the artifact map, through the port of the host. Every later call MUST read the stored snapshot, and it MUST NOT pin again. A pin failure MUST return as typed data, and a later call can pin again, because no row was written.
 
 The spawn MUST run the operation directly after the seed of the child lands. The spawn mints one moment, and the two pins of that moment are the anchor of the transcript and the snapshot of the data. A pin at the first tool call of a later turn reads a different moment. A run can register an artifact between the two, and the session then cites an artifact that the anchor never held.
 
@@ -63,6 +63,12 @@ The serving path of a report turn MUST run the operation at the start of the tur
 
 - **WHEN** the pin fails at the spawn
 - **THEN** the spawn gives the child, and the next call pins again
+
+#### Scenario: A session of another analysis pins nothing
+
+- **GIVEN** a report thread of the analysis `A` with no row
+- **WHEN** a caller runs the operation with a session of the analysis `B`
+- **THEN** it gets a failure that names `A`, and no row is written
 
 #### Scenario: The first served turn pins before any tool call
 - **WHEN** the first turn of a report thread starts
