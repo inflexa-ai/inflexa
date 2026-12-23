@@ -8,7 +8,8 @@ import json
 import socket
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -20,6 +21,7 @@ from yarl import URL
 
 from data_reader import service, storage
 from data_reader.limits import ANSWER_BYTES, ANSWER_PIECE_BYTES
+from data_reader.room import Room
 from tests.host import Host, send
 
 LEFT = 3
@@ -181,12 +183,14 @@ def test_a_refusal_after_the_end_tells_nothing_of_the_file(scene: Scene, late: b
 def test_the_grant_ends_while_the_read_waits_for_a_place(scene: Scene, capsys: pytest.CaptureFixture[str]) -> None:
     waits = threading.Event()
 
-    class Full(asyncio.Semaphore):
-        async def acquire(self) -> Any:
+    class Full(Room):
+        @asynccontextmanager
+        async def place(self, decoder_memory: int) -> AsyncIterator[None]:
             waits.set()
             await asyncio.Event().wait()
+            yield
 
-    scene.patch.setattr(asyncio, "Semaphore", Full)
+    scene.patch.setattr(service, "Room", Full)
 
     async def end() -> None:
         await asyncio.to_thread(waits.wait)

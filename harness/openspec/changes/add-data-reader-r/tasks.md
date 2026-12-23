@@ -6,7 +6,7 @@
 - [x] 1.2 Write the reader of the stream: the unpack in order, the index, the skip of the arrays that a read does not need, and the values. Verify: it ends at the last byte of each file, and each value is equal to `rdata` and to R.
 - [x] 1.3 Write the checks of decision 3. Verify: tests that change each length, count, and reference of a file, cut it at each place, nest it 100,000 times, and unpack it without end. Each gives `unsupported` or `too-large`, with bounded memory and time, and never another value.
 
-- [ ] 1.4 Give each format its memory limit from the name in the grant, refuse a content that does not match, and count the memory of the reads that run. Verify: tests for the scenarios of "The reads fit the machine" and "The name and the content agree", with a machine that the test sets.
+- [x] 1.4 Give each format its memory limit from the name in the grant, refuse a content that does not match, and count the memory of the reads that run. Verify: tests for the scenarios of "The reads fit the machine" and "The name and the content agree", with a machine that the test sets.
 
 ## 2. The cells
 

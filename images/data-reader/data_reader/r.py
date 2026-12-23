@@ -17,7 +17,7 @@ import numpy as np
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Array
 from data_reader.limits import KEPT_BYTES, MIB, R_DEPTH, R_PARTS, UNPACKED_BYTES
-from data_reader.remote import Remote
+from data_reader.remote import BLOCK, Remote
 
 _FETCHED = 32 * MIB
 _PIECE = 8 * MIB
@@ -118,7 +118,8 @@ def is_r(start: bytes) -> bool:
 def _fetched(remote: Remote) -> Iterator[bytes]:
     for at in range(0, remote.size, _FETCHED):
         end = min(at + _FETCHED, remote.size)
-        remote.plan([(at, end)])
+        # The first block is already here, because it says what the file is.
+        remote.plan([(max(at, BLOCK), end)] if end > BLOCK else [])
         for start in range(at, end, _PIECE):
             remote.seek(start)
             yield remote.read(min(_PIECE, end - start))
