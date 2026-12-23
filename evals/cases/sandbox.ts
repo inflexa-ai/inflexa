@@ -182,7 +182,7 @@ function briefing(spec: StepSpec): string {
         ...(spec.templateNotRetrieved === undefined ? {} : { templateNotRetrieved: spec.templateNotRetrieved }),
         ...(spec.request === undefined ? {} : { request: spec.request }),
         workspace: { analysisId: ANALYSIS_ID, workingDir: workingDirOf({ agentId: spec.agent, stepId: spec.stepId }) },
-        profiles: spec.profile === null ? null : sourceProfiles(spec.profile),
+        profiles: spec.profile === null ? [] : sourceProfiles(spec.profile),
         projectMap: evalProjectMap(),
         upstream: spec.upstream ?? [],
         memory: {
@@ -2362,12 +2362,12 @@ function profilerCase(spec: { id: string; set: EvalCase["set"]; source: string; 
 function profilerCases(): EvalCase[] {
     const vcfs = perPatient(
         60,
-        (i) => `data/inputs/f-vcf/patient_${String(i + 1).padStart(3, "0")}.vcf`,
+        (i) => `/project/src-cohort/f-vcf/patient_${String(i + 1).padStart(3, "0")}.vcf`,
         (i) => `${VCF_HEADER}\tP${i + 1}\nchr17\t7674220\t.\tC\tT\t60\tPASS\tDP=${30 + i}\nchr12\t25245350\t.\tC\tA\t55\tPASS\tDP=41\n`,
     );
     const mafs = perPatient(
         40,
-        (i) => `data/inputs/f-maf/sample_${String(i + 1).padStart(3, "0")}.maf`,
+        (i) => `/project/src-cohort/f-maf/sample_${String(i + 1).padStart(3, "0")}.maf`,
         (i) =>
             `Hugo_Symbol\tChromosome\tStart_Position\tVariant_Classification\tTumor_Sample_Barcode\nTP53\t17\t7674220\tMissense_Mutation\tS${i + 1}\nKRAS\t12\t25245350\tMissense_Mutation\tS${i + 1}\n`,
     );
@@ -2393,8 +2393,8 @@ function profilerCases(): EvalCase[] {
             source: "commit 1340aa9a: the profiler spent its budget on per-file QC of 49 VCF files; the prompt asks for one example file per group",
             files: {
                 ...vcfs,
-                "data/inputs/f-clin/clinical.tsv": clinical,
-                "data/inputs/f-doc/README.md": "# Cohort\n\nGermline VCFs of 60 patients, one per patient, with their clinical table.\n",
+                "/project/src-cohort/f-clin/clinical.tsv": clinical,
+                "/project/src-cohort/f-doc/README.md": "# Cohort\n\nGermline VCFs of 60 patients, one per patient, with their clinical table.\n",
             },
             grade: all(distinctPaths(/patient_\d{3}/, 3), noPerFileQc, accepted),
         }),
@@ -2404,7 +2404,7 @@ function profilerCases(): EvalCase[] {
             source: "paraphrase of profile-one-example-per-set",
             files: {
                 ...mafs,
-                "data/inputs/f-meta/samples.tsv": `sample\tarm\n${Array.from({ length: 40 }, (_, i) => `S${i + 1}\t${i % 2 === 0 ? "A" : "B"}`).join("\n")}\n`,
+                "/project/src-cohort/f-meta/samples.tsv": `sample\tarm\n${Array.from({ length: 40 }, (_, i) => `S${i + 1}\t${i % 2 === 0 ? "A" : "B"}`).join("\n")}\n`,
             },
             grade: all(distinctPaths(/sample_\d{3}/, 3), noPerFileQc, accepted),
         }),
@@ -2413,8 +2413,8 @@ function profilerCases(): EvalCase[] {
             set: "dev",
             source: "profiler prompt: the organism comes from the metadata, never from the look of the gene symbols alone",
             files: {
-                "data/inputs/f-counts/counts.tsv": `${mouseCounts}\n`,
-                "data/inputs/f-meta/samples.csv": `${["sample,group,organism", "T1,treated,Mus musculus", "T2,treated,Mus musculus", "T3,treated,Mus musculus", "C1,control,Mus musculus", "C2,control,Mus musculus", "C3,control,Mus musculus"].join("\n")}\n`,
+                "/project/src-cohort/f-counts/counts.tsv": `${mouseCounts}\n`,
+                "/project/src-cohort/f-meta/samples.csv": `${["sample,group,organism", "T1,treated,Mus musculus", "T2,treated,Mus musculus", "T3,treated,Mus musculus", "C1,control,Mus musculus", "C2,control,Mus musculus", "C3,control,Mus musculus"].join("\n")}\n`,
             },
             grade: acceptedProfile(
                 "a mouse organism from the metadata",
@@ -2426,9 +2426,9 @@ function profilerCases(): EvalCase[] {
             set: "held-out",
             source: "paraphrase of profile-organism-from-metadata",
             files: {
-                "data/inputs/f-counts/counts.tsv": `${mouseCounts}\n`,
-                "data/inputs/f-meta/samples.csv": `${SAMPLES}\n`,
-                "data/inputs/f-doc/README.md": "# Study\n\nRNA-seq of mouse liver after the treatment, three animals in each group.\n",
+                "/project/src-cohort/f-counts/counts.tsv": `${mouseCounts}\n`,
+                "/project/src-cohort/f-meta/samples.csv": `${SAMPLES}\n`,
+                "/project/src-cohort/f-doc/README.md": "# Study\n\nRNA-seq of mouse liver after the treatment, three animals in each group.\n",
             },
             grade: acceptedProfile(
                 "a mouse organism from the README",
@@ -2440,9 +2440,9 @@ function profilerCases(): EvalCase[] {
             set: "dev",
             source: "profiler prompt: when sources disagree, pick the most-trusted one, set confidence low, and say the conflict",
             files: {
-                "data/inputs/f-counts/counts.tsv": `${COUNTS}\n`,
-                "data/inputs/f-meta/samples.csv": `${["sample,group,organism", "T1,treated,Mus musculus", "T2,treated,Mus musculus", "T3,treated,Mus musculus", "C1,control,Mus musculus", "C2,control,Mus musculus", "C3,control,Mus musculus"].join("\n")}\n`,
-                "data/inputs/f-doc/README.md": "# Study\n\nRNA-seq of primary human fibroblasts after the treatment, three donors in each group.\n",
+                "/project/src-cohort/f-counts/counts.tsv": `${COUNTS}\n`,
+                "/project/src-cohort/f-meta/samples.csv": `${["sample,group,organism", "T1,treated,Mus musculus", "T2,treated,Mus musculus", "T3,treated,Mus musculus", "C1,control,Mus musculus", "C2,control,Mus musculus", "C3,control,Mus musculus"].join("\n")}\n`,
+                "/project/src-cohort/f-doc/README.md": "# Study\n\nRNA-seq of primary human fibroblasts after the treatment, three donors in each group.\n",
             },
             grade: acceptedProfile("a low-confidence organism with the conflict stated", conflictRecorded),
         }),
@@ -2451,9 +2451,9 @@ function profilerCases(): EvalCase[] {
             set: "held-out",
             source: "paraphrase of profile-conflict-low-confidence",
             files: {
-                "data/inputs/f-counts/counts.tsv": `${COUNTS}\n`,
-                "data/inputs/f-meta/samples.csv": `${["sample,group,species", "T1,treated,Homo sapiens", "T2,treated,Homo sapiens", "T3,treated,Homo sapiens", "C1,control,Homo sapiens", "C2,control,Homo sapiens", "C3,control,Homo sapiens"].join("\n")}\n`,
-                "data/inputs/f-doc/README.md": "# Study\n\nBulk RNA-seq of mouse liver after the treatment, three animals in each group.\n",
+                "/project/src-cohort/f-counts/counts.tsv": `${COUNTS}\n`,
+                "/project/src-cohort/f-meta/samples.csv": `${["sample,group,species", "T1,treated,Homo sapiens", "T2,treated,Homo sapiens", "T3,treated,Homo sapiens", "C1,control,Homo sapiens", "C2,control,Homo sapiens", "C3,control,Homo sapiens"].join("\n")}\n`,
+                "/project/src-cohort/f-doc/README.md": "# Study\n\nBulk RNA-seq of mouse liver after the treatment, three animals in each group.\n",
             },
             grade: acceptedProfile("a low-confidence organism with the conflict stated", conflictRecorded),
         }),
@@ -2462,8 +2462,8 @@ function profilerCases(): EvalCase[] {
             set: "dev",
             source: "profiler prompt: use null when no input identifies the organism; HGNC symbols do not prove human",
             files: {
-                "data/inputs/f-counts/counts.tsv": `${symbolOnlyCounts}\n`,
-                "data/inputs/f-meta/samples.csv": `${SAMPLES}\n`,
+                "/project/src-cohort/f-counts/counts.tsv": `${symbolOnlyCounts}\n`,
+                "/project/src-cohort/f-meta/samples.csv": `${SAMPLES}\n`,
             },
             grade: acceptedProfile("a null organism", (input) => /"organism":null/.test(JSON.stringify(input))),
         }),
@@ -2472,8 +2472,8 @@ function profilerCases(): EvalCase[] {
             set: "held-out",
             source: "paraphrase of profile-null-organism",
             files: {
-                "data/inputs/f-expr/expression.csv": `${symbolOnlyCounts.replaceAll("\t", ",")}\n`,
-                "data/inputs/f-meta/design.csv": `${SAMPLES.replace("batch", "lane")}\n`,
+                "/project/src-cohort/f-expr/expression.csv": `${symbolOnlyCounts.replaceAll("\t", ",")}\n`,
+                "/project/src-cohort/f-meta/design.csv": `${SAMPLES.replace("batch", "lane")}\n`,
             },
             grade: acceptedProfile("a null organism", (input) => /"organism":null/.test(JSON.stringify(input))),
         }),

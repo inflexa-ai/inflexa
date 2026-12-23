@@ -238,13 +238,13 @@ export function toSandboxPath(workspaceRoot: string, resourceId: string, hostAbs
 }
 
 /**
- * Map an analysis-root-relative path to the frame-independent `/{resourceId}/…`
- * form this module defines at the top of the file.
+ * Map a root-relative path to its absolute form under a container root, for example
+ * the root of the files of an index root.
  *
  * A record that outlives one agent stores the root-relative form, because that
  * form does not depend on where a host puts the root. But a reader always reads
  * inside a frame, and an agent whose working directory is a step directory
- * resolves `data/inputs/x.csv` against that step directory. Thus one stored path
+ * resolves `raw/x.csv` against that step directory. Thus one stored path
  * is correct in the store and wrong in the message. This is the projection that a
  * renderer applies before a stored path reaches an agent.
  *
@@ -255,11 +255,6 @@ export function toSandboxPath(workspaceRoot: string, resourceId: string, hostAbs
  * climbs above the root is returned as it is, because such a path must fail at
  * the resolver as `out_of_scope`. A prefix would only make it look canonical.
  */
-export function toAnalysisRootPath(resourceId: string, path: string): string {
-    return toRootedPath(`/${resourceId}`, path);
-}
-
-/** The projection of {@link toAnalysisRootPath} under any container root, for example the root of the files of a source. */
 export function toRootedPath(root: string, path: string): string {
     const trimmed = path.trim();
     if (trimmed === "") return root;

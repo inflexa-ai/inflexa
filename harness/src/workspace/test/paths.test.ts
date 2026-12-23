@@ -10,7 +10,7 @@ import {
     resolveWorkspacePath,
     stepWritePrefix,
     tailWritePrefix,
-    toAnalysisRootPath,
+    toRootedPath,
     toSandboxPath,
 } from "../paths.js";
 
@@ -310,31 +310,31 @@ describe("toSandboxPath", () => {
     });
 });
 
-describe("toAnalysisRootPath", () => {
+describe("toRootedPath", () => {
     it("roots a stored root-relative path", () => {
-        expect(toAnalysisRootPath(ANALYSIS, "data/inputs/x.csv")).toBe(`/${ANALYSIS}/data/inputs/x.csv`);
-        expect(toAnalysisRootPath(ANALYSIS, "")).toBe(`/${ANALYSIS}`);
+        expect(toRootedPath(`/${ANALYSIS}`, "data/inputs/x.csv")).toBe(`/${ANALYSIS}/data/inputs/x.csv`);
+        expect(toRootedPath(`/${ANALYSIS}`, "")).toBe(`/${ANALYSIS}`);
     });
 
     it("is idempotent on a path that already carries the root", () => {
         const rooted = `/${ANALYSIS}/data/inputs/x.csv`;
-        expect(toAnalysisRootPath(ANALYSIS, rooted)).toBe(rooted);
-        expect(toAnalysisRootPath(ANALYSIS, toAnalysisRootPath(ANALYSIS, "data/inputs/x.csv"))).toBe(rooted);
-        expect(toAnalysisRootPath(ANALYSIS, `/${ANALYSIS}`)).toBe(`/${ANALYSIS}`);
+        expect(toRootedPath(`/${ANALYSIS}`, rooted)).toBe(rooted);
+        expect(toRootedPath(`/${ANALYSIS}`, toRootedPath(`/${ANALYSIS}`, "data/inputs/x.csv"))).toBe(rooted);
+        expect(toRootedPath(`/${ANALYSIS}`, `/${ANALYSIS}`)).toBe(`/${ANALYSIS}`);
     });
 
     it("reads the near-misses a model writes as the same file", () => {
         for (const written of ["/data/inputs/x.csv", "./data/inputs/x.csv", "data//inputs/x.csv", "  data/inputs/x.csv  ", "data/./inputs/x.csv"]) {
-            expect(toAnalysisRootPath(ANALYSIS, written)).toBe(`/${ANALYSIS}/data/inputs/x.csv`);
+            expect(toRootedPath(`/${ANALYSIS}`, written)).toBe(`/${ANALYSIS}/data/inputs/x.csv`);
         }
     });
 
     it("keeps the wildcard segments of a kind's glob", () => {
-        expect(toAnalysisRootPath(ANALYSIS, "data/inputs/vcf/*.vcf.gz")).toBe(`/${ANALYSIS}/data/inputs/vcf/*.vcf.gz`);
+        expect(toRootedPath(`/${ANALYSIS}`, "data/inputs/vcf/*.vcf.gz")).toBe(`/${ANALYSIS}/data/inputs/vcf/*.vcf.gz`);
     });
 
     it("returns a path that climbs above the root unchanged, so the resolver rejects it", () => {
-        expect(toAnalysisRootPath(ANALYSIS, "../other/x.csv")).toBe("../other/x.csv");
+        expect(toRootedPath(`/${ANALYSIS}`, "../other/x.csv")).toBe("../other/x.csv");
         expect(resolveWorkspacePath({ workspaceRoot: ROOT, analysisId: ANALYSIS, path: "../other/x.csv" }).kind).toBe("out_of_scope");
     });
 
@@ -345,7 +345,7 @@ describe("toAnalysisRootPath", () => {
         const frameLocal = resolveWorkspacePath({ workspaceRoot: ROOT, analysisId: ANALYSIS, path: stored, workingDir: STEP_DIR });
         expect(frameLocal.kind === "ok" && frameLocal.relative).not.toBe(stored.split("/").join(sep));
 
-        const rooted = resolveWorkspacePath({ workspaceRoot: ROOT, analysisId: ANALYSIS, path: toAnalysisRootPath(ANALYSIS, stored), workingDir: STEP_DIR });
+        const rooted = resolveWorkspacePath({ workspaceRoot: ROOT, analysisId: ANALYSIS, path: toRootedPath(`/${ANALYSIS}`, stored), workingDir: STEP_DIR });
         expect(rooted.kind).toBe("ok");
         if (rooted.kind === "ok") expect(rooted.relative).toBe(stored.split("/").join(sep));
     });

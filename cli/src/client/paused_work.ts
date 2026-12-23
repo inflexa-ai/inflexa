@@ -10,7 +10,7 @@ function pausedWorkPath(analysisId: string): string {
 
 /**
  * `GET {A}/paused-work`: the paused work of an analysis, in one page of the largest size. The paused work of one
- * analysis is a few items: each item is a turn, a run, or the data profile that waits.
+ * analysis is a few items: each item is a turn, a run, or a background call that waits.
  */
 export function fetchPausedWork(analysisId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<PausedWorkList, ClientError> {
     const params = new URLSearchParams({ page: "0", perPage: String(MAX_PER_PAGE) });

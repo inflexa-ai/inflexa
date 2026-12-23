@@ -82,13 +82,8 @@ import { blockerOf, createReportBlockerToolFor, REPORT_TOOL_ID } from "../sandbo
 import { createKnowledgeTools, type KnowledgeClient, type KnowledgeRecommendAnswer, type SkeletonStep } from "../knowledge/index.js";
 import { buildTemplateDiscovery, pinCustomTemplates, validateCustomTemplates } from "./custom-templates.js";
 
-import {
-    DATA_PROFILE_ORIENTATION_MAX_CHARS,
-    MAX_PROJECTED_INDEX_ROOTS,
-    buildDataProfileOrientation,
-    buildIndexRootProfilesOrientation,
-} from "../../app/data-profile-orientation.js";
-import { readSessionProfiles, type ProfiledIndexRoot, type SessionProfiles } from "../../app/session-profiles.js";
+import { DATA_PROFILE_ORIENTATION_MAX_CHARS, MAX_PROJECTED_INDEX_ROOTS, buildIndexRootProfilesOrientation } from "../../app/data-profile-orientation.js";
+import { readSessionProfiles, type ProfiledIndexRoot } from "../../app/session-profiles.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../../config/resource-limits.js";
 import { plannerSystemPrompt } from "../../prompts/planner.js";
 import { hydratePlanSteps, PlannerPlanSchema, type GeneratePlanOutput, type PlannerPlan, type PlanningAgentOutput } from "../../schemas/plan-schemas.js";
@@ -99,7 +94,7 @@ import { createNoopLogger } from "../../lib/console-logger.js";
 import type { LogFields, Logger } from "../../lib/logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { decodeObjectString, hintForZodIssue } from "../../lib/zod-issues.js";
-import { loadPlan, upsertPlan, type DataProfileResult, type DataProfileStatus } from "../../state/index.js";
+import { loadPlan, upsertPlan } from "../../state/index.js";
 
 // ── Tool-level config ──────────────────────────────────────────────
 
@@ -443,57 +438,23 @@ export function formatPriorPlan(parentPlanId: string, plan: unknown): string | n
 export type DataGrounding =
     /** The profiles of the index roots of the view, when an index root holds one. Each index root carries its own qualification. */
     | { kind: "index_roots"; indexRoots: readonly ProfiledIndexRoot[] }
-    | { kind: "ready"; result: DataProfileResult }
-    /** A profile IS available, but may not describe the analysis's current inputs. */
-    | { kind: "provisional"; result: DataProfileResult; reasons: readonly string[] }
     /** Profiling is in flight and no earlier profile exists. */
     | { kind: "pending" }
     /** Profiling failed and no earlier profile exists. */
     | { kind: "failed"; error: string | null }
-    /** Never profiled, cleared, or nothing to profile. */
+    /** Never profiled, or nothing to profile. */
     | { kind: "absent" };
 
 /**
- * Read the profile ledger row into a grounding variant.
- *
- * A profile is re-invoked by the embedder when the input set changes, never derived
- * as stale on read, so the only qualification this can raise is one the ledger row
- * states outright: an attempt that superseded this result is running, or failed.
+ * The grounding of the profiles that the session reads. A failed read is no profile. With no result of any index root, a
+ * profile that runs comes before a failed one, because its facts can still come.
  */
-function classifyGrounding(status: DataProfileStatus | null): DataGrounding {
-    // `loadDataProfileStatus` collapses "no analysis row" and "profile cleared"
-    // into one null, deliberately — both mean "no profile" to a consumer.
-    if (!status) return { kind: "absent" };
-
-    const result = status.result;
-    if (!result) {
-        if (status.status === "failed") return { kind: "failed", error: status.error };
-        // `completed` with no result is the empty-manifest path: there were no
-        // input files to profile. "Nothing is known about the data" is the honest
-        // reading of that, not a failure.
-        if (status.status === "completed") return { kind: "absent" };
-        return { kind: "pending" };
-    }
-
-    // A result outlives the attempt that superseded it: `tryRerun` / `tryRetry`
-    // preserve `data_profile_result` on purpose, so a non-`completed` status
-    // carrying a result means what is on the row is the PREVIOUS profile.
-    const reasons: string[] = [];
-    if (status.status === "pending" || status.status === "running") {
-        reasons.push("a re-profile is in progress — this is the previous profile");
-    }
-    if (status.status === "failed") {
-        reasons.push(`the most recent profiling attempt failed (${status.error ?? "no reason recorded"}) — this is the previous profile`);
-    }
-
-    return reasons.length > 0 ? { kind: "provisional", result, reasons } : { kind: "ready", result };
-}
-
-/** The grounding of the profiles that the session reads. A failed read is no profile. */
-function groundingOf(profiles: SessionProfiles | null): DataGrounding {
-    if (profiles === null) return { kind: "absent" };
-    if (profiles.kind === "analysis") return classifyGrounding(profiles.status);
-    return profiles.indexRoots.some((indexRoot) => indexRoot.hasResult) ? { kind: "index_roots", indexRoots: profiles.indexRoots } : { kind: "absent" };
+function groundingOf(indexRoots: readonly ProfiledIndexRoot[] | null): DataGrounding {
+    if (indexRoots === null) return { kind: "absent" };
+    if (indexRoots.some((indexRoot) => indexRoot.hasResult)) return { kind: "index_roots", indexRoots };
+    if (indexRoots.some(({ status }) => status === "running" || status === "pending")) return { kind: "pending" };
+    const failed = indexRoots.find(({ status }) => status === "failed");
+    return failed === undefined ? { kind: "absent" } : { kind: "failed", error: failed.error };
 }
 
 /** What a seed says when it has no dataset facts to give the planner. */
@@ -503,11 +464,8 @@ const NO_FACTS_GUIDANCE =
 /**
  * Render the seed's `## Data Context` from the grounding.
  *
- * The facts come from `buildDataProfileOrientation` — the same bounded projector
- * the sandbox step seed uses, so a step and the plan that produced it are oriented
- * by identical text. It is not re-derived here, and the planner cannot reach past
- * it: the planner has no `inspect_data_profile` tool, so what this section does not
- * say is simply not known to it.
+ * The facts come from `buildIndexRootProfilesOrientation`, the same bounded projector that the seed of a step uses, thus a
+ * step and the plan that produced it are oriented by identical text.
  *
  * An absent profile renders NOTHING — no heading, no apology. Planning without
  * dataset facts is worse-grounded but entirely possible, and a section announcing
@@ -518,7 +476,7 @@ const NO_FACTS_GUIDANCE =
  *
  * Pure — the same grounding renders the same string.
  */
-export function renderDataContext(grounding: DataGrounding, analysisId: string): string {
+export function renderDataContext(grounding: DataGrounding): string {
     switch (grounding.kind) {
         case "absent":
             return "";
@@ -545,24 +503,9 @@ export function renderDataContext(grounding: DataGrounding, analysisId: string):
                     `so no dataset facts are available. ${NO_FACTS_GUIDANCE}`,
             ].join("\n");
 
-        case "ready":
-        case "provisional": {
-            const lines = [
-                "## Data Context",
-                "",
-                "From this analysis's persisted data profile — the authoritative record of what the input data " +
-                    "is, derived by profiling the files themselves. Nobody typed it; ground your plan in it.",
-                "",
-                buildDataProfileOrientation(grounding.result, analysisId, DATA_PROFILE_ORIENTATION_MAX_CHARS),
-            ];
-            if (grounding.kind === "provisional") {
-                lines.push(
-                    "",
-                    `PROVISIONAL — this profile may not describe the analysis's current inputs: ${grounding.reasons.join("; ")}. ` +
-                        "Plan on it, but keep the plan robust to any fact above having moved.",
-                );
-            }
-            return lines.join("\n");
+        default: {
+            const exhaustive: never = grounding;
+            return exhaustive;
         }
     }
 }
@@ -1654,7 +1597,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                     },
                 );
                 const grounding = groundingOf(profiles);
-                const dataContextBlock = renderDataContext(grounding, analysisId);
+                const dataContextBlock = renderDataContext(grounding);
 
                 // Package availability is mandatory grounding, not an optional planner
                 // lookup. Read the inventory host-side before the loop and put its

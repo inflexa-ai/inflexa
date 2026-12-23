@@ -54,8 +54,8 @@ const DISCOVERY: ServerDiscovery = {
 /** A server whose file carries its start token: a silent port then means a busy server, not a reused pid. */
 const BUSY_DISCOVERY: ServerDiscovery = { ...DISCOVERY, processStart: "the start of the server" };
 
-const IDLE: ServerActivity = { stopping: null, turns: 0, durable: { state: "counted", runs: 0, profiles: 0 } };
-const BUSY: ServerActivity = { stopping: null, turns: 1, durable: { state: "counted", runs: 0, profiles: 0 } };
+const IDLE: ServerActivity = { stopping: null, turns: 0, durable: { state: "counted", runs: 0 } };
+const BUSY: ServerActivity = { stopping: null, turns: 1, durable: { state: "counted", runs: 0 } };
 
 const STARTING: ServerState = {
     version: pkg.version,

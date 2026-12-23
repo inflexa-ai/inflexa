@@ -5,8 +5,6 @@
 
 import { fileItem, groupItem, overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
 import type { DataProfileResult } from "../../contracts/data-profile.js";
-import { upsertAnalysis } from "../../state/analyses.js";
-import { completeDataProfile, tryStartDataProfile } from "../../state/data-profile.js";
 import type { Querier } from "../../state/db.js";
 import { claimIndexRootProfile, completeIndexRootProfile } from "../../state/index-root-profiles.js";
 import type { ProjectView } from "../../workspace/project-view.js";
@@ -54,11 +52,4 @@ export function viewOfSources(sources: readonly { readonly indexRootId: string; 
         output: null,
         siblings: [],
     };
-}
-
-/** Profile an analysis to `completed` with `result`, the way the workflow does: seed the row, claim it, then settle it. */
-export async function completeProfileOfAnalysis(pool: Querier, analysisId: string, result: DataProfileResult): Promise<void> {
-    (await upsertAnalysis(pool, analysisId, null, 1))._unsafeUnwrap();
-    (await tryStartDataProfile(pool, analysisId))._unsafeUnwrap();
-    (await completeDataProfile(pool, analysisId, result))._unsafeUnwrap();
 }

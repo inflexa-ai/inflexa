@@ -192,3 +192,42 @@ A client can call a route with no request body. If such a route can work for lon
 
 - **WHEN** a client sends `GET /api/v1/analyses/a1/inputs`
 - **THEN** the server answers 404 `not_found`, because no route has the path
+
+### Requirement: The server lists and resumes paused work
+
+`GET {A}/paused-work` MUST give the paused work of the analysis from `work.list` of the harness, with the analysis id. Each item MUST carry the work id, the kind, the analysis id, and the thread of a turn. It MUST carry each waiting workflow with its waiter, its state, its cause, its attempt, its next retry, and the start of the wait. For the cause `credential`, the item MUST carry the remedy that the server knows for a failed turn.
+
+The waiter names what waits: the turn, a sub-agent with its agent id, a step with its step id, the synthesis, or the run at its charge gate. A wait that started before the harness recorded the waiter has no waiter, and its waiting workflow MUST then omit the waiter.
+
+`POST {A}/paused-work/:workId/resume` MUST resume the work through `work.resume`, with the session of the server. It MUST give 200 with the count of the resumed workflows. It MUST give 404 when the analysis has no such paused work. With no runtime, the two routes give 503.
+
+The stop of paused work MUST use the existing routes: the abort of a turn, and the cancel of a run.
+
+#### Scenario: A client resumes a paused run
+
+- **GIVEN** a run of the analysis whose step waits in `paused`
+- **WHEN** a client sends `POST {A}/paused-work/:workId/resume` with the run id
+- **THEN** the server gives 200 with one workflow, and the step sends its request again
+
+#### Scenario: A credential pause carries its remedy
+
+- **GIVEN** a turn that waits in `paused` with the cause `credential`, and a provider login that is dead
+- **WHEN** a client sends `GET {A}/paused-work`
+- **THEN** the item of the turn carries the remedy to sign in again
+
+#### Scenario: Two waiting steps name their steps
+
+- **GIVEN** a run of the analysis whose steps `s1` and `s2` wait in `paused`
+- **WHEN** a client sends `GET {A}/paused-work`
+- **THEN** the item of the run holds two waiting workflows, with the waiters `{ kind: "step", stepId: "s1" }` and `{ kind: "step", stepId: "s2" }`, and each has the start of its wait
+
+#### Scenario: A wait from before the upgrade has no waiter
+
+- **GIVEN** a run of the analysis whose waiting workflow has no waiter in the harness
+- **WHEN** a client sends `GET {A}/paused-work`
+- **THEN** the waiting workflow of the run has no waiter, and the item stays in the list
+
+#### Scenario: An unknown work id
+
+- **WHEN** a client sends `POST {A}/paused-work/:workId/resume` with an id that no paused work has
+- **THEN** the server gives 404

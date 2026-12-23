@@ -5,7 +5,7 @@ import { catalogOf } from "../../../catalog/equip.js";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createNoopLogger } from "../../../lib/console-logger.js";
 import { makeFakeChatProvider, makeFakeWorkspaceFs } from "../../../agents/sandbox/__fixtures__/deps.js";
-import { completeProfileOfSource, sourceProfileResult, viewOfSources } from "../../../app/__fixtures__/session-profiles.js";
+import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../../../app/__fixtures__/session-profiles.js";
 import { refusingReadAccess } from "../../../workspace/__fixtures__/read-access.js";
 import type { ProjectView } from "../../../workspace/project-view.js";
 import type { ReadAccess } from "../../../workspace/read-access.js";
@@ -34,7 +34,8 @@ import {
 } from "../../../schemas/workflow-state.js";
 import { planPartOf } from "../../../memory/card-builders.js";
 import { fileItem, overview, profileResult } from "../../../contracts/__fixtures__/data-profile.js";
-import { loadPlan, loadPlanRecord, type DataProfileResult } from "../../../state/index.js";
+import { failIndexRootProfile } from "../../../state/index-root-profiles.js";
+import { loadPlan, loadPlanRecord, upsertAnalysis } from "../../../state/index.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptedModel, type ScriptStep } from "../../../testing.js";
 import type { Tool, ToolContext } from "../../define-tool.js";
 import { fakeKnowledgeClient, SNAPSHOT } from "../../knowledge/__fixtures__/fake-client.js";
@@ -251,8 +252,8 @@ const submitPlan = (id: string, plan: unknown) => toolCall(id, "submit", { plan,
 /** A profile carrying every fact a caller used to have to re-type by hand. */
 const RICH_PROFILE = profileResult(
     [
-        fileItem("data/inputs/f1/counts.csv", { description: "Raw gene-level count matrix", kind: "count-matrix" }),
-        fileItem("data/inputs/f2/metadata.csv", {
+        fileItem("raw/counts.csv", { description: "Raw gene-level count matrix", kind: "count-matrix" }),
+        fileItem("raw/metadata.csv", {
             description: "Sample metadata",
             kind: "sample-sheet",
             watchOut: "Sample S7 has a library size 4x below the median",
@@ -261,24 +262,8 @@ const RICH_PROFILE = profileResult(
     { overview: overview({ summary: "Bulk RNA-seq of skin: 6 AD_lesional vs 6 Control, unpaired, single batch." }) },
 );
 
-const SEED_FILE_IDS = ["file-aaa", "file-bbb"];
-
-type SeedOptions = {
-    /** `data_profile_status`. NULL is the honest "no profile" state. */
-    readonly dpStatus?: string | null;
-    readonly result?: DataProfileResult | null;
-    /** The ids of the CURRENT input set, stored as their count in `seed_input_count`, which a stale profile no longer covers. */
-    readonly seed?: string[] | null;
-};
-
-async function seedAnalysis(pool: Pool, analysisId: string, opts: SeedOptions = {}): Promise<void> {
-    const now = new Date().toISOString();
-    await pool.query({
-        text: `INSERT INTO cortex_analysis_state
-           (analysis_id, status, context, data_profile_status, data_profile_result, seed_input_count, created_at, updated_at)
-           VALUES ($1, 'active', NULL, $2, $3::jsonb, $4, $5, $6)`,
-        values: [analysisId, opts.dpStatus ?? null, opts.result ? JSON.stringify(opts.result) : null, opts.seed ? opts.seed.length : null, now, now],
-    });
+async function seedAnalysis(pool: Pool, analysisId: string): Promise<void> {
+    (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
 }
 
 describe("generatePlan loop-driving tool", () => {
@@ -309,6 +294,21 @@ describe("generatePlan loop-driving tool", () => {
                 registrar,
             ),
         );
+    }
+
+    /** A read-only workspace whose port gives `view` to each session. */
+    function workspaceOver(view: ProjectView | undefined): GeneratePlanDeps["workspace"] {
+        const viewOf = (): ReturnType<ReadAccess["view"]> =>
+            view === undefined ? errAsync({ kind: "port_failed", cause: new Error("the port is down") }) : okAsync(view);
+        return {
+            workspaceFs: { ...makeFakeWorkspaceFs(), readAccess: { ...refusingReadAccess, view: viewOf } },
+            pool,
+        };
+    }
+
+    /** The deps of a planner whose view holds the index root `indexRootId` alone. */
+    function over(indexRootId: string): Partial<GeneratePlanDeps> {
+        return { workspace: workspaceOver(viewOfSources([{ indexRootId, name: "Study" }])) };
     }
 
     // ── Outcome shaping ──────────────────────────────────────────────
@@ -406,7 +406,7 @@ describe("generatePlan loop-driving tool", () => {
 
     it("ends the salvage at its accepted plan, with no more request", async () => {
         const analysisId = "an-salvage-stop";
-        await seedAnalysis(pool, analysisId, { dpStatus: null });
+        await seedAnalysis(pool, analysisId);
         const model = scriptedModel([reply([text("Here is a plan, described in prose.")]), callTools(submitPlan("t1", validCandidate())), submitted]);
 
         const result = planResultOf((await toolFor(model.provider).execute(INPUT, toolContext(analysisId)))._unsafeUnwrap());
@@ -418,7 +418,7 @@ describe("generatePlan loop-driving tool", () => {
     it("keeps an accepted plan that is longer than the cap of a tool result", async () => {
         // The record of the call holds the plan, and the accepted plan ends the run with no more request.
         const analysisId = "an-long-plan";
-        await seedAnalysis(pool, analysisId, { dpStatus: null });
+        await seedAnalysis(pool, analysisId);
         const question = `Which genes differ between the two conditions? ${"The contrast is treated against control. ".repeat(1000)}`;
         const model = scriptedModel([callTools(submitPlan("t1", validCandidate({ question }))), submitted]);
 
@@ -439,7 +439,7 @@ describe("generatePlan loop-driving tool", () => {
 
     it("gives a refused candidate its issues, and the planner submits again", async () => {
         const analysisId = "an-refused-candidate";
-        await seedAnalysis(pool, analysisId, { dpStatus: null });
+        await seedAnalysis(pool, analysisId);
         const model = scriptedModel([
             callTools(submitPlan("t1", validCandidate({ depends_on: ["T9S9"] }))),
             callTools(submitPlan("t2", validCandidate())),
@@ -462,7 +462,7 @@ describe("generatePlan loop-driving tool", () => {
 
     it("refuses a step whose agent is not an executor of the catalog, at the path of that step", async () => {
         const analysisId = "an-unknown-agent";
-        await seedAnalysis(pool, analysisId, { dpStatus: null });
+        await seedAnalysis(pool, analysisId);
         const model = scriptedModel([
             callTools(submitPlan("t1", validCandidate({ agent: "bulk-transcriptomics-agent" }))),
             callTools(submitPlan("t2", validCandidate())),
@@ -494,7 +494,7 @@ describe("generatePlan loop-driving tool", () => {
             });
 
         async function refusedIssues(analysisId: string, packages: readonly string[], fixed: readonly string[]): Promise<string> {
-            await seedAnalysis(pool, analysisId, { dpStatus: null });
+            await seedAnalysis(pool, analysisId);
             const model = scriptedModel([
                 callTools(submitPlan("t1", validCandidate({ packages }))),
                 callTools(submitPlan("t2", validCandidate({ packages: fixed }))),
@@ -517,7 +517,7 @@ describe("generatePlan loop-driving tool", () => {
         });
 
         it("accepts a plan whose packages each resolve to one package", async () => {
-            await seedAnalysis(pool, "an-resolved", { dpStatus: null });
+            await seedAnalysis(pool, "an-resolved");
             const model = scriptedModel([callTools(submitPlan("t1", validCandidate({ packages: ["pydeseq2", "r:igraph", "DESeq2"] }))), submitted]);
             const result = planResultOf(
                 (await toolFor(model.provider, { readPoolInventory: census }).execute(INPUT, toolContext("an-resolved")))._unsafeUnwrap(),
@@ -528,7 +528,7 @@ describe("generatePlan loop-driving tool", () => {
 
     it("shows no card of a completed plan: the chat shows it with show_plan", async () => {
         const analysisId = "an-card";
-        await seedAnalysis(pool, analysisId, { dpStatus: null });
+        await seedAnalysis(pool, analysisId);
         const emitted: unknown[] = [];
         const model = scriptedModel([callTools(submitPlan("t1", validCandidate())), submitted]);
 
@@ -540,7 +540,7 @@ describe("generatePlan loop-driving tool", () => {
 
     it("stores the request of the call with the plan, and the planner does not write it", async () => {
         const analysisId = "an-request";
-        await seedAnalysis(pool, analysisId, { dpStatus: null });
+        await seedAnalysis(pool, analysisId);
         const model = scriptedModel([callTools(submitPlan("t1", validCandidate())), submitted]);
 
         const result = planResultOf((await toolFor(model.provider).execute(INPUT, toolContext(analysisId)))._unsafeUnwrap());
@@ -554,7 +554,7 @@ describe("generatePlan loop-driving tool", () => {
 
     it("persists one plan when the persist of the same call runs again, and a new call persists a new plan", async () => {
         const analysisId = "an-rerun";
-        await seedAnalysis(pool, analysisId, { dpStatus: null });
+        await seedAnalysis(pool, analysisId);
         const runOnce = async (invocationId: string): Promise<GeneratePlanOutput> => {
             const model = scriptedModel([callTools(submitPlan("t1", validCandidate())), submitted]);
             return planResultOf((await toolFor(model.provider).execute(INPUT, toolContext(analysisId, { invocationId })))._unsafeUnwrap());
@@ -588,14 +588,11 @@ describe("generatePlan loop-driving tool", () => {
 
         it("seeds the planner with the persisted profile's facts, none of which the caller supplied", async () => {
             const analysisId = "an-profiled";
-            await seedAnalysis(pool, analysisId, {
-                dpStatus: "completed",
-                result: RICH_PROFILE,
-                seed: SEED_FILE_IDS,
-            });
+            await seedAnalysis(pool, analysisId);
+            await completeProfileOfSource(pool, "plan-profiled", RICH_PROFILE);
             const model = blockImmediately();
 
-            await awaitOk(toolFor(model.provider).execute(INPUT, toolContext(analysisId)));
+            await awaitOk(toolFor(model.provider, over("plan-profiled")).execute(INPUT, toolContext(analysisId)));
 
             const seed = plannerSeed(model);
             const context = dataContextBlock(seed);
@@ -606,15 +603,15 @@ describe("generatePlan loop-driving tool", () => {
             expect(context).toContain("Homo sapiens (taxon 9606)");
             expect(context).toContain("6 AD_lesional vs 6 Control, unpaired, single batch");
             expect(context).toContain("Sample S7 has a library size 4x below the median");
-            expect(context).toContain("data/inputs/f1/counts.csv");
+            expect(context).toContain("raw/counts.csv");
             expect(context).toContain("Raw gene-level count matrix");
-            expect(context).not.toContain("PROVISIONAL");
+            expect(context).not.toContain("— PROVISIONAL");
             expect(seed).toContain("## Research Question");
         });
 
         /** Run the planner over one recommend call and the given submit calls, with a knowledge client. */
         async function plannedWithAnswer(analysisId: string, candidates: readonly unknown[], logger?: CapturingLogger): Promise<GeneratePlanOutput> {
-            await seedAnalysis(pool, analysisId, { dpStatus: null });
+            await seedAnalysis(pool, analysisId);
             const { client } = fakeKnowledgeClient();
             const script: ScriptStep[] = [
                 callTools(toolCall("t1", "knowledge_recommend", SITUATION)),
@@ -627,7 +624,7 @@ describe("generatePlan loop-driving tool", () => {
         }
 
         it("refuses a plan after a recommend answer until a knowledge_check reviews the draft", async () => {
-            await seedAnalysis(pool, "an-unchecked", { dpStatus: null });
+            await seedAnalysis(pool, "an-unchecked");
             const { client, calls } = fakeKnowledgeClient();
             const plan = validCandidate({
                 id: "T1S2",
@@ -649,7 +646,7 @@ describe("generatePlan loop-driving tool", () => {
         });
 
         it("completes a plan with no grounding when the service does not answer the recommend call", async () => {
-            await seedAnalysis(pool, "an-recommend-down", { dpStatus: null });
+            await seedAnalysis(pool, "an-recommend-down");
             const { client, calls } = fakeKnowledgeClient({ recommend: { match: "unavailable", reason: "connect ECONNREFUSED" } });
             const model = scriptedModel([
                 callTools(toolCall("t1", "knowledge_recommend", SITUATION)),
@@ -667,7 +664,7 @@ describe("generatePlan loop-driving tool", () => {
         });
 
         it("completes a plan when the service answers the recommend call and then does not answer the check", async () => {
-            await seedAnalysis(pool, "an-check-down", { dpStatus: null });
+            await seedAnalysis(pool, "an-check-down");
             const { client, calls } = fakeKnowledgeClient({ check: { match: "unavailable", reason: "Request timed out after 30000ms" } });
             const plan = validCandidate({
                 id: "T1S2",
@@ -730,7 +727,7 @@ describe("generatePlan loop-driving tool", () => {
             const corrected = validCandidate({ id: "T1S2", grounding: { ...grounding, departures: [{ ...departure, rule: "R-0001@e7d0" }] } });
 
             const analysisId = "an-departure-refused";
-            await seedAnalysis(pool, analysisId, { dpStatus: null });
+            await seedAnalysis(pool, analysisId);
             const { client } = fakeKnowledgeClient();
             const model = scriptedModel([
                 callTools(toolCall("t1", "knowledge_recommend", SITUATION)),
@@ -843,7 +840,7 @@ describe("generatePlan loop-driving tool", () => {
             };
             const renamed = validCandidate({ id: "T9S9", grounding });
             const corrected = validCandidate({ id: "T1S2", grounding });
-            await seedAnalysis(pool, "an-renamed-step", { dpStatus: null });
+            await seedAnalysis(pool, "an-renamed-step");
             const { client } = fakeKnowledgeClient();
             const model = scriptedModel([
                 callTools(toolCall("t1", "knowledge_recommend", SITUATION)),
@@ -862,7 +859,7 @@ describe("generatePlan loop-driving tool", () => {
             const grounding = { status: "grounded", snapshot: SNAPSHOT.digest, claims: ["R-0001@e7d0"], reason: "DESeq2 Wald test per R-0001@e7d0" };
             const malformed = validCandidate({ id: "T1S2", grounding: { ...grounding, settings: { alpha: 0.1 } } });
             const corrected = validCandidate({ id: "T1S2", grounding });
-            await seedAnalysis(pool, "an-malformed-settings", { dpStatus: null });
+            await seedAnalysis(pool, "an-malformed-settings");
             const { client } = fakeKnowledgeClient();
             const model = scriptedModel([
                 callTools(toolCall("t1", "knowledge_recommend", SITUATION)),
@@ -944,7 +941,7 @@ describe("generatePlan loop-driving tool", () => {
                 grounding: { status: "grounded", snapshot: SNAPSHOT.digest, claims: ["R-0001@e7d0"], reason: "DESeq2 Wald test per R-0001@e7d0" },
             });
             const analysisId = "an-card-claims";
-            await seedAnalysis(pool, analysisId, { dpStatus: null });
+            await seedAnalysis(pool, analysisId);
             const { client } = fakeKnowledgeClient();
             const model = scriptedModel([
                 callTools(toolCall("t1", "knowledge_recommend", SITUATION)),
@@ -1135,7 +1132,7 @@ describe("generatePlan loop-driving tool", () => {
 
         it("accepts a plan that the model sent as a JSON-encoded string", async () => {
             const analysisId = "an-string-plan";
-            await seedAnalysis(pool, analysisId, { dpStatus: null });
+            await seedAnalysis(pool, analysisId);
             // A small model on a large nested schema encodes the object as a string.
             // The permissive arg schema accepts the string, thus the loop repair never
             // runs, and the planner decodes it before its own validation.
@@ -1149,9 +1146,7 @@ describe("generatePlan loop-driving tool", () => {
 
         it("plans without a profile: no data-context section, and the plan still lands", async () => {
             const analysisId = "an-unprofiled";
-            // A real analysis with a NULL profile status — the honest "never profiled"
-            // state `loadDataProfileStatus` collapses to null.
-            await seedAnalysis(pool, analysisId, { dpStatus: null });
+            await seedAnalysis(pool, analysisId);
             const model = scriptedModel([callTools(submitPlan("t1", validCandidate())), submitted]);
 
             const result = planResultOf((await toolFor(model.provider).execute(INPUT, toolContext(analysisId)))._unsafeUnwrap());
@@ -1172,19 +1167,9 @@ describe("generatePlan loop-driving tool", () => {
             expect(persisted.rows).toHaveLength(1);
         });
 
-        /** A read-only workspace whose port gives `view` to each session. */
-        function workspaceOver(view: ProjectView | undefined): GeneratePlanDeps["workspace"] {
-            const viewOf = (): ReturnType<ReadAccess["view"]> =>
-                view === undefined ? errAsync({ kind: "port_failed", cause: new Error("the port is down") }) : okAsync(view);
-            return {
-                workspaceFs: { ...makeFakeWorkspaceFs(), readAccess: { ...refusingReadAccess, view: viewOf } },
-                pool,
-            };
-        }
-
-        it("plans with the source profile of a new analysis that has no analysis profile", async () => {
+        it("plans with the profile of an index root of the project", async () => {
             const analysisId = "an-new-in-project";
-            await seedAnalysis(pool, analysisId, { dpStatus: null });
+            await seedAnalysis(pool, analysisId);
             await completeProfileOfSource(pool, "plan-src1", sourceProfileResult("plan-src1", 12));
             const model = blockImmediately();
 
@@ -1200,7 +1185,7 @@ describe("generatePlan loop-driving tool", () => {
 
         it("plans without dataset facts when the view of the session cannot be resolved, and records why", async () => {
             const analysisId = "an-view-down";
-            await seedAnalysis(pool, analysisId, { dpStatus: "completed", result: RICH_PROFILE, seed: SEED_FILE_IDS });
+            await seedAnalysis(pool, analysisId);
             const model = blockImmediately();
             const logger = createCapturingLogger();
 
@@ -1210,50 +1195,28 @@ describe("generatePlan loop-driving tool", () => {
             expect(logger.records.some((record) => record.msg.includes("the view of the session could not be resolved"))).toBe(true);
         });
 
-        it("does not re-derive a changed input set as stale — a completed row is served as ready", async () => {
-            const analysisId = "an-stale";
-            // The seed names a file the stored profile never covered. Re-profiling is
-            // invoked by the embedder that owns the input mutation, so a row still
-            // reading `completed` is a row nothing has superseded.
-            await seedAnalysis(pool, analysisId, {
-                dpStatus: "completed",
-                result: RICH_PROFILE,
-                seed: ["file-aaa", "file-bbb", "file-ccc"],
-            });
-            const model = blockImmediately();
-
-            await awaitOk(toolFor(model.provider).execute(INPUT, toolContext(analysisId)));
-
-            const context = dataContextBlock(plannerSeed(model));
-            expect(context).not.toContain("PROVISIONAL");
-            expect(context).toContain("Homo sapiens (taxon 9606)");
-        });
-
         it("marks a re-profile in flight PROVISIONAL, serving the previous profile", async () => {
             const analysisId = "an-reprofiling";
-            // `tryRerunDataProfile` preserves `data_profile_result`, so a running row
-            // can still carry the previous profile.
-            await seedAnalysis(pool, analysisId, {
-                dpStatus: "running",
-                result: RICH_PROFILE,
-                seed: SEED_FILE_IDS,
-            });
+            await seedAnalysis(pool, analysisId);
+            await completeProfileOfSource(pool, "plan-reprofiling", RICH_PROFILE);
+            await startSourceProfile(pool, "plan-reprofiling", "wf-next");
             const model = blockImmediately();
 
-            await awaitOk(toolFor(model.provider).execute(INPUT, toolContext(analysisId)));
+            await awaitOk(toolFor(model.provider, over("plan-reprofiling")).execute(INPUT, toolContext(analysisId)));
 
             const context = dataContextBlock(plannerSeed(model));
-            expect(context).toContain("PROVISIONAL");
+            expect(context).toContain("— PROVISIONAL");
             expect(context).toContain("re-profile is in progress");
             expect(context).toContain("Homo sapiens (taxon 9606)");
         });
 
         it("says so in the seed when profiling is still running and has produced nothing yet", async () => {
             const analysisId = "an-pending";
-            await seedAnalysis(pool, analysisId, { dpStatus: "running", result: null, seed: ["file-aaa"] });
+            await seedAnalysis(pool, analysisId);
+            await startSourceProfile(pool, "plan-pending");
             const model = blockImmediately();
 
-            await awaitOk(toolFor(model.provider).execute(INPUT, toolContext(analysisId)));
+            await awaitOk(toolFor(model.provider, over("plan-pending")).execute(INPUT, toolContext(analysisId)));
 
             const context = dataContextBlock(plannerSeed(model));
             expect(context).toContain("still being profiled");
@@ -1263,14 +1226,12 @@ describe("generatePlan loop-driving tool", () => {
 
         it("says so in the seed when profiling failed and no earlier profile exists", async () => {
             const analysisId = "an-failed";
-            await seedAnalysis(pool, analysisId, { dpStatus: "failed", result: null, seed: ["file-aaa"] });
-            await pool.query({
-                text: "UPDATE cortex_analysis_state SET data_profile_error = $1 WHERE analysis_id = $2",
-                values: ["profiler ran out of memory", analysisId],
-            });
+            await seedAnalysis(pool, analysisId);
+            await startSourceProfile(pool, "plan-failed", "wf-failed");
+            (await failIndexRootProfile(pool, "plan-failed", "wf-failed", "profiler ran out of memory"))._unsafeUnwrap();
             const model = blockImmediately();
 
-            await awaitOk(toolFor(model.provider).execute(INPUT, toolContext(analysisId)));
+            await awaitOk(toolFor(model.provider, over("plan-failed")).execute(INPUT, toolContext(analysisId)));
 
             const context = dataContextBlock(plannerSeed(model));
             expect(context).toContain("Data profiling failed");
@@ -1280,15 +1241,12 @@ describe("generatePlan loop-driving tool", () => {
 
         it("keeps user-supplied facts in their own section, apart from the server-derived orientation", async () => {
             const analysisId = "an-notes";
-            await seedAnalysis(pool, analysisId, {
-                dpStatus: "completed",
-                result: RICH_PROFILE,
-                seed: SEED_FILE_IDS,
-            });
+            await seedAnalysis(pool, analysisId);
+            await completeProfileOfSource(pool, "plan-notes", RICH_PROFILE);
             const model = blockImmediately();
             const note = "Samples 3 and 7 were re-sequenced; treat batch B as the reference.";
 
-            await awaitOk(toolFor(model.provider).execute({ ...INPUT, brief: note }, toolContext(analysisId)));
+            await awaitOk(toolFor(model.provider, over("plan-notes")).execute({ ...INPUT, brief: note }, toolContext(analysisId)));
 
             const seed = plannerSeed(model);
             expect(seed).toContain("## Brief");
@@ -1315,7 +1273,7 @@ describe("generatePlan loop-driving tool", () => {
 
         it("refuses the third call with an identical input, runs no listing for it, and the run continues", async () => {
             const analysisId = "an-guard-identical";
-            await seedAnalysis(pool, analysisId, { dpStatus: null });
+            await seedAnalysis(pool, analysisId);
             const model = scriptedModel([
                 callTools(search("r1", "hallmark"), search("r2", "hallmark"), search("r3", "hallmark")),
                 callTools(submitPlan("t1", validCandidate())),
@@ -1336,7 +1294,7 @@ describe("generatePlan loop-driving tool", () => {
 
         it("refuses the call past the budget of one tool", async () => {
             const analysisId = "an-guard-budget";
-            await seedAnalysis(pool, analysisId, { dpStatus: null });
+            await seedAnalysis(pool, analysisId);
             const packages = Array.from({ length: 13 }, (_, i) => toolCall(`p${i + 1}`, "list_available_packages", { query: `package-${i + 1}` }));
             const model = scriptedModel([callTools(...packages), callTools(submitPlan("t1", validCandidate())), submitted]);
 
@@ -1350,7 +1308,7 @@ describe("generatePlan loop-driving tool", () => {
 
         it("never refuses a terminal tool, also past the total budget of the run", async () => {
             const analysisId = "an-guard-total";
-            await seedAnalysis(pool, analysisId, { dpStatus: null });
+            await seedAnalysis(pool, analysisId);
             const { client } = fakeKnowledgeClient();
             // Forty calls with distinct inputs, each tool inside its own budget, reach the total budget.
             const searches = [
@@ -1376,7 +1334,7 @@ describe("generatePlan loop-driving tool", () => {
 
         it("refuses the same calls when the same calls run again, as a replay does", async () => {
             const refusedIn = async (analysisId: string): Promise<string[]> => {
-                await seedAnalysis(pool, analysisId, { dpStatus: null });
+                await seedAnalysis(pool, analysisId);
                 const ids = ["r1", "r2", "r3", "r4"];
                 const model = scriptedModel([
                     callTools(...ids.map((id) => search(id, "hallmark"))),
@@ -1399,7 +1357,7 @@ describe("generatePlan loop-driving tool", () => {
 
         it("ends the search after six refusals, and the salvage lets only the terminal tools run", async () => {
             const analysisId = "an-guard-looping";
-            await seedAnalysis(pool, analysisId, { dpStatus: null });
+            await seedAnalysis(pool, analysisId);
             // Two calls run, and the six after them are refused.
             const looping = Array.from({ length: 8 }, (_, i) => search(`r${i + 1}`, "hallmark"));
             const model = scriptedModel([callTools(...looping), callTools(search("r9", "another collection")), callTools(submitPlan("t1", validCandidate()))]);
@@ -1431,9 +1389,9 @@ describe("generatePlan loop-driving tool", () => {
     // turn, which is what these assertions protect.
 
     describe("outcome records", () => {
-        function loggedToolFor(model: ScriptedModel): { tool: Tool; logger: CapturingLogger } {
+        function loggedToolFor(model: ScriptedModel, extra: Partial<GeneratePlanDeps> = {}): { tool: Tool; logger: CapturingLogger } {
             const logger = createCapturingLogger();
-            return { tool: toolFor(model.provider, { logger }), logger };
+            return { tool: toolFor(model.provider, { ...extra, logger }), logger };
         }
 
         /** The one per-invocation outcome record, failing loudly if there is not exactly one. */
@@ -1445,7 +1403,7 @@ describe("generatePlan loop-driving tool", () => {
 
         it("records a submitted plan once, at info, with the elapsed time and analysis", async () => {
             const analysisId = "an-log-ok";
-            await seedAnalysis(pool, analysisId, { dpStatus: "completed", result: RICH_PROFILE, seed: SEED_FILE_IDS });
+            await seedAnalysis(pool, analysisId);
             const { tool, logger } = loggedToolFor(scriptedModel([callTools(submitPlan("t1", validCandidate())), submitted]));
 
             const result = planResultOf((await tool.execute(INPUT, toolContext(analysisId)))._unsafeUnwrap());
@@ -1545,15 +1503,16 @@ describe("generatePlan loop-driving tool", () => {
 
         it("opens with a seed census, so a run that never returns can be weighed against what it was handed", async () => {
             const analysisId = "an-log-seed";
-            await seedAnalysis(pool, analysisId, { dpStatus: "completed", result: RICH_PROFILE, seed: SEED_FILE_IDS });
-            const { tool, logger } = loggedToolFor(blockImmediately());
+            await seedAnalysis(pool, analysisId);
+            await completeProfileOfSource(pool, "plan-census", RICH_PROFILE);
+            const { tool, logger } = loggedToolFor(blockImmediately(), over("plan-census"));
 
             await awaitOk(tool.execute({ ...INPUT, brief: "Use limma-voom." }, toolContext(analysisId)));
 
             const started = logger.records.filter((r) => r.msg.endsWith("plan generation started"));
             expect(started).toHaveLength(1);
             expect(presentAt(started, 0).level).toBe("info");
-            expect(presentAt(started, 0).fields).toMatchObject({ grounding: "ready", analysisId });
+            expect(presentAt(started, 0).fields).toMatchObject({ grounding: "index_roots", analysisId });
 
             // Sizes, never content: the seed carries the research question and the dataset's
             // facts, which belong in the model's context and not in a log file.
@@ -1588,7 +1547,7 @@ describe("generatePlan loop-driving tool", () => {
 
         it("nests model prose under one key and omits it where something else explains the outcome", async () => {
             const analysisId = "an-log-prose";
-            await seedAnalysis(pool, analysisId, { dpStatus: "completed", result: RICH_PROFILE, seed: SEED_FILE_IDS });
+            await seedAnalysis(pool, analysisId);
             // A real planner narrates alongside its tool call, and that narration quotes the
             // dataset it was handed. On a submitted plan nothing needs it: the terminal tool
             // already recorded what was decided, so the prose would be model output describing
@@ -1615,7 +1574,7 @@ describe("generatePlan loop-driving tool", () => {
 
         it("shows a budget spent on rejected submits as exactly that, not as a silent no-outcome", async () => {
             const analysisId = "an-log-thrash";
-            await seedAnalysis(pool, analysisId, { dpStatus: "completed", result: RICH_PROFILE, seed: SEED_FILE_IDS });
+            await seedAnalysis(pool, analysisId);
             // Every request submits a plan whose `depends_on` names a step that does not exist:
             // schema-valid, semantically impossible, rejected forever. This is the shape that
             // burns the whole step cap and its salvage with no accepted plan.
@@ -1649,7 +1608,7 @@ describe("generatePlan loop-driving tool", () => {
 
         it("names the attempt a plan was accepted on — a success that nearly was not one", async () => {
             const analysisId = "an-log-late";
-            await seedAnalysis(pool, analysisId, { dpStatus: "completed", result: RICH_PROFILE, seed: SEED_FILE_IDS });
+            await seedAnalysis(pool, analysisId);
             const { tool, logger } = loggedToolFor(
                 scriptedModel([
                     callTools(submitPlan("t1", validCandidate({ depends_on: ["T9S9"] }))),

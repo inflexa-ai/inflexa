@@ -80,6 +80,7 @@ export type CortexStateOpts = {
 };
 import { addTheAgentInstances } from "./20261201120100_add_the_agent_instances.js";
 import { addTheRunAgent } from "./20261202120000_add_the_run_agent.js";
+import { keepOneDataProfile } from "./20261223140000_keep_one_data_profile.js";
 
 export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Record<string, Migration> {
     return {
@@ -150,5 +151,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261222160000_start_a_run_with_its_row": startARunWithItsRow,
         "20261223120000_keep_one_item_for_each_file": keepOneItemForEachFile(logger),
         "20261223130000_permit_a_dataset_of_a_step": permitADatasetOfAStep,
+        "20261223140000_keep_one_data_profile": keepOneDataProfile,
     };
 }

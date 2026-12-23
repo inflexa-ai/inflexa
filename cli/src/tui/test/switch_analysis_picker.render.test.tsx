@@ -77,7 +77,6 @@ function analysisIn(dir: string, name: string, usage?: UsageTotals): AnalysisSum
         anchorPath: dir,
         lastActivityAt: new Date(Date.UTC(2026, 8, next)).toISOString(),
         folderPresent: true,
-        profile: null,
         latestRun: null,
         pendingAsks: null,
         busy: [],

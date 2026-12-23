@@ -37,9 +37,10 @@ The harness wrote phases and phrases for a reader that followed the profile of a
 
 ### D6. The database part
 
-One migration drops the columns `data_profile_*` and `seed_input_count` of `cortex_analysis_state`. The queries of `state/data-profile.ts`, of `queryDataProfileStatusByAnalyses`, and the profile branch of `queryWorkByAnalyses` go in the same change.
+One migration drops the columns `data_profile_*` and `seed_input_count` of `cortex_analysis_state`. It also ends each live workflow of the names `data-profile` and `index-root-profile`, and it sets the rows of the running index root profiles to `pending`, before DBOS recovers a workflow. The body of a profile loses its stream writes, thus a workflow of the earlier code cannot replay it. An earlier migration ends such workflows too, but a database of a developer or of a test environment can have run it already. The queries of `state/data-profile.ts`, of `queryDataProfileStatusByAnalyses`, and the profile branch of `queryWorkByAnalyses` go in the same change.
 
 ## Risks
 
 - **A host still calls a deleted function.** Each one is an import of the barrel, thus the typecheck of the host fails before its release.
+- **A host reads a dropped column with SQL of its own.** A typecheck does not find it. The CLI has one such query (`server/durable_work.ts`), and its tests run on the migrated schema. The managed host has one in its reconcile of the profile, which goes.
 - **The seed of the profiler changes in the evals.** The cases profile an index root and not an analysis. They run before and after the change.

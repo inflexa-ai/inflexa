@@ -19,14 +19,14 @@ import { putItem, returnUnstoredItems, takeItems } from "../../inbox/items.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { queryWorkByAnalyses } from "../active-work.js";
 import { upsertAnalysis } from "../analyses.js";
-import { tryStartDataProfile } from "../data-profile.js";
-import { initCortexState } from "../init.js";
 import { HARNESS_WORKFLOW_NAMES, RELEASE_END_REASON } from "../migrations/20261216120000_end_the_workflows_of_the_earlier_release.js";
 import { queryPauses } from "../paused-work.js";
 import { insertStepExecution, seedStepExecutions } from "../step-executions.js";
-import { forgetMigrationsFrom } from "./migration-replay.js";
+import { forgetMigrationsFrom, migrateTo } from "./migration-replay.js";
 
 const MIGRATION = "20261216120000_end_the_workflows_of_the_earlier_release";
+/** The last release whose `cortex_analysis_state` holds the profile of an analysis, which these tests read. */
+const SCHEMA_OF_THE_PROFILE = "20261223130000_permit_a_dataset_of_a_step";
 
 const WORKFLOWS: readonly (readonly [id: string, name: string, status: string, parent?: string])[] = [
     ["turn-old", "chat-turn", "PENDING"],
@@ -55,8 +55,8 @@ async function seedWorkflows(pool: Pool): Promise<void> {
 
 /** The rows of the work of an earlier release: a turn, a run with its steps, a profile, and a pause with no project. */
 async function seedWork(pool: Pool): Promise<void> {
-    (await upsertAnalysis(pool, "a1", null, 2))._unsafeUnwrap();
-    expect((await tryStartDataProfile(pool, "a1"))._unsafeUnwrap()).toBe(true);
+    (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
+    await pool.query("UPDATE cortex_analysis_state SET data_profile_status = 'running', seed_input_count = 2 WHERE analysis_id = 'a1'");
     (await createThreadStore(pool).createThread({ threadId: "t1", analysisId: "a1", userId: "u1" }))._unsafeUnwrap();
     await pool.query("UPDATE cortex_analysis_threads SET active_turn_id = 'turn-old', active_turn_user_id = 'u1', active_turn_claimed_at = now()");
     await pool.query("INSERT INTO cortex_thread_turns (thread_id, start_seq, status) VALUES ('t1', 1, 'open'), ('t1', 0, 'done')");
@@ -94,7 +94,7 @@ async function seedWork(pool: Pool): Promise<void> {
 /** Run the migration again, as at the first start of this release on a database of the earlier release. */
 async function migrateAgain(pool: Pool): Promise<void> {
     await forgetMigrationsFrom(pool, MIGRATION);
-    await initCortexState(pool);
+    await migrateTo(pool, SCHEMA_OF_THE_PROFILE);
 }
 
 async function expectWorkEnded(pool: Pool): Promise<void> {
@@ -132,7 +132,7 @@ async function expectWorkEnded(pool: Pool): Promise<void> {
 }
 
 async function seedCoalesceConflicts(pool: Pool): Promise<void> {
-    (await upsertAnalysis(pool, "a1", null, 2))._unsafeUnwrap();
+    (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
     (await createThreadStore(pool).createThread({ threadId: "t1", analysisId: "a1", userId: "u1" }))._unsafeUnwrap();
     (await createThreadStore(pool).createThread({ threadId: "t2", analysisId: "a1", userId: "u1" }))._unsafeUnwrap();
 
@@ -431,7 +431,7 @@ describe("the end of the workflows of the earlier release", () => {
 
     it("cancels each pending workflow of the harness that a row of its schema names or descends from, and no other workflow, and ends the rows of the work", async () => {
         const { pool } = database;
-        await initCortexState(pool);
+        await migrateTo(pool, SCHEMA_OF_THE_PROFILE);
         await makeWorkflowTable(pool);
         await seedWorkflows(pool);
         await seedWork(pool);
@@ -463,17 +463,17 @@ describe("the end of the workflows of the earlier release", () => {
     it("cancels only the workflows that the rows of its own schema name, with two state schemas on one database", async () => {
         const { pool } = database;
         await makeWorkflowTable(pool);
-        await initCortexState(pool);
+        await migrateTo(pool, SCHEMA_OF_THE_PROFILE);
         await pool.query("CREATE SCHEMA second");
         // pg keeps the password of a pool as a property that a spread does not copy.
         const second = new Pool({ ...pool.options, password: pool.options.password, options: "-c search_path=second,public" });
         try {
-            await initCortexState(second);
+            await migrateTo(second, SCHEMA_OF_THE_PROFILE);
             for (const [schemaPool, tag] of [
                 [pool, "a"],
                 [second, "b"],
             ] as const) {
-                (await upsertAnalysis(schemaPool, `an-${tag}`, null, 2))._unsafeUnwrap();
+                (await upsertAnalysis(schemaPool, `an-${tag}`, null))._unsafeUnwrap();
                 await schemaPool.query(
                     `INSERT INTO cortex_runs (run_id, analysis_id, workflow_name, status, started_at)
                      VALUES ($1, $2, 'executeTargetAssessment', 'running', '2026-12-01T00:00:00.000Z')`,
@@ -503,13 +503,13 @@ describe("the end of the workflows of the earlier release", () => {
     it("cancels each pending scheduled workflow and each workflow under one, whichever schema owns it, and no unowned workflow of another name", async () => {
         const { pool } = database;
         await makeWorkflowTable(pool);
-        await initCortexState(pool);
+        await migrateTo(pool, SCHEMA_OF_THE_PROFILE);
         await pool.query("CREATE SCHEMA second");
         // pg keeps the password of a pool as a property that a spread does not copy.
         const second = new Pool({ ...pool.options, password: pool.options.password, options: "-c search_path=second,public" });
         try {
-            await initCortexState(second);
-            (await upsertAnalysis(second, "an-b", null, 2))._unsafeUnwrap();
+            await migrateTo(second, SCHEMA_OF_THE_PROFILE);
+            (await upsertAnalysis(second, "an-b", null))._unsafeUnwrap();
             await second.query(
                 `INSERT INTO cortex_runs (run_id, analysis_id, workflow_name, status, started_at)
                  VALUES ('run-b', 'an-b', 'executeAnalysis', 'running', '2026-12-01T00:00:00.000Z')`,
@@ -550,7 +550,7 @@ describe("the end of the workflows of the earlier release", () => {
 
     it("ends the rows of the work with no error when the database has no table of workflows", async () => {
         const { pool } = database;
-        await initCortexState(pool);
+        await migrateTo(pool, SCHEMA_OF_THE_PROFILE);
         await seedWork(pool);
 
         await migrateAgain(pool);
@@ -567,12 +567,12 @@ describe("the end of the workflows of the earlier release", () => {
         await seedWorkflows(pool);
         const before = await workflowStatuses(pool);
 
-        await initCortexState(pool);
+        await migrateTo(pool, SCHEMA_OF_THE_PROFILE);
         await pool.query("CREATE SCHEMA second");
         // pg keeps the password of a pool as a property that a spread does not copy.
         const second = new Pool({ ...pool.options, password: pool.options.password, options: "-c search_path=second,public" });
         try {
-            await initCortexState(second);
+            await migrateTo(second, SCHEMA_OF_THE_PROFILE);
         } finally {
             await second.end();
         }
@@ -582,7 +582,7 @@ describe("the end of the workflows of the earlier release", () => {
 
     it("keeps a new paused row and its project after the migration", async () => {
         const { pool } = database;
-        await initCortexState(pool);
+        await migrateTo(pool, SCHEMA_OF_THE_PROFILE);
         await makeWorkflowTable(pool);
         await seedWork(pool);
         await migrateAgain(pool);
@@ -606,7 +606,7 @@ describe("the end of the workflows of the earlier release", () => {
 
     it("merges returned items that share a coalesce key with a new item or another returned item, and keeps all item ids", async () => {
         const { pool } = database;
-        await initCortexState(pool);
+        await migrateTo(pool, SCHEMA_OF_THE_PROFILE);
         await seedCoalesceConflicts(pool);
 
         await migrateAgain(pool);
@@ -616,7 +616,7 @@ describe("the end of the workflows of the earlier release", () => {
 });
 
 describe("the names of the workflows of the harness", () => {
-    it("match assembleCoreRuntime after the retirement of file-index-move", async () => {
+    it("match assembleCoreRuntime after the retirement of file-index-move and data-profile", async () => {
         const { assembleCoreRuntime } = await import("../../runtime/assemble.js");
         const { conversationDeps, constructionSandbox, constructionWorkflows } = await import("../../runtime/__fixtures__/construction-core.js");
         const registrations = takeRegistrations();
@@ -633,6 +633,8 @@ describe("the names of the workflows of the harness", () => {
             registrations.restore();
         }
 
-        expect([...new Set(registrations.names)].sort()).toEqual(HARNESS_WORKFLOW_NAMES.filter((name) => name !== "file-index-move").sort());
+        expect([...new Set(registrations.names)].sort()).toEqual(
+            HARNESS_WORKFLOW_NAMES.filter((name) => name !== "file-index-move" && name !== "data-profile").sort(),
+        );
     });
 });

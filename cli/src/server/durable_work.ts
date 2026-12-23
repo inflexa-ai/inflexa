@@ -2,15 +2,14 @@ import { StatusString } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { okAsync, ResultAsync } from "neverthrow";
 
-/** The count of the runs, of the data profiles, and of the chat turns whose durable workflow is live. */
-export type LiveDurableWork = { runs: number; profiles: number; turns: number };
+/** The count of the runs and of the chat turns whose durable workflow is live. */
+export type LiveDurableWork = { runs: number; turns: number };
 
 /** The DBOS statuses of a workflow that runs, or that will run. The harness treats the same set as live. */
 const LIVE_WORKFLOW_STATUSES: readonly string[] = [StatusString.PENDING, StatusString.ENQUEUED, StatusString.DELAYED];
 
 /**
- * The liveness rule, as three SQL predicates over `cortex_runs r`, `cortex_analysis_state s`, and
- * `cortex_analysis_threads t`. Parameter `$2` is {@link LIVE_WORKFLOW_STATUSES}. The one-analysis count, the grouped
+ * The liveness rule, as SQL predicates over `cortex_runs r` and `cortex_analysis_threads t`. Parameter `$2` is {@link LIVE_WORKFLOW_STATUSES}. The one-analysis count, the grouped
  * count, and the list of live run ids share the text, thus the busy gate and the lists cannot disagree on what is
  * live.
  *
@@ -22,35 +21,27 @@ const RUN_IS_LIVE = `r.status = 'running'
                           AND EXISTS (SELECT 1 FROM dbos.workflow_status ws
                                        WHERE ws.status = ANY($2::text[])
                                          AND (ws.workflow_uuid = r.run_id OR ws.workflow_uuid LIKE r.run_id || '-%'))`;
-const PROFILE_IS_LIVE = `s.data_profile_status = 'running'
-                          AND EXISTS (SELECT 1 FROM dbos.workflow_status ws
-                                       WHERE ws.status = ANY($2::text[])
-                                         AND ws.workflow_uuid = s.data_profile_workflow_id)`;
 const TURN_IS_LIVE = `t.active_turn_id IS NOT NULL
                           AND EXISTS (SELECT 1 FROM dbos.workflow_status ws
                                        WHERE ws.status = ANY($2::text[])
                                          AND ws.workflow_uuid = t.active_turn_id)`;
 
 /**
- * The runs, the data profiles, and the chat turns whose durable workflow is live, in one read: of one analysis, or of
+ * The runs and the chat turns whose durable workflow is live, in one read: of one analysis, or of
  * each analysis when `analysisId` is absent. The busy gate and the activity count of a stop both read it.
  *
  * A ledger row counts only while a live workflow stands behind it: a crashed host leaves a `running` row for
  * ever, while its workflow settles terminal. Thus the DBOS status table is the liveness record. The harness
  * exports no read of that table, thus this query reads it. The run status set is the one of
- * `queryActiveRunsByAnalysis` of the harness, and a run counts with its `<runId>-N` children. A profile row
- * whose workflow id is not recorded yet does not count: its profile drive counts instead.
+ * `queryActiveRunsByAnalysis` of the harness, and a run counts with its `<runId>-N` children.
  */
 export function countLiveDurableWork(pool: Querier, analysisId?: string): ResultAsync<LiveDurableWork, unknown> {
     return ResultAsync.fromPromise(
-        pool.query<{ runs: string; profiles: string; turns: string }>({
+        pool.query<{ runs: string; turns: string }>({
             text: `SELECT
                      (SELECT COUNT(*) FROM cortex_runs r
                         WHERE ($1::text IS NULL OR r.analysis_id = $1::text)
                           AND ${RUN_IS_LIVE}) AS runs,
-                     (SELECT COUNT(*) FROM cortex_analysis_state s
-                        WHERE ($1::text IS NULL OR s.analysis_id = $1::text)
-                          AND ${PROFILE_IS_LIVE}) AS profiles,
                      (SELECT COUNT(*) FROM cortex_analysis_threads t
                         WHERE ($1::text IS NULL OR t.analysis_id = $1::text)
                           AND ${TURN_IS_LIVE}) AS turns`,
@@ -59,7 +50,6 @@ export function countLiveDurableWork(pool: Querier, analysisId?: string): Result
         (cause) => cause,
     ).map((result) => ({
         runs: Number(result.rows[0]?.runs ?? 0),
-        profiles: Number(result.rows[0]?.profiles ?? 0),
         turns: Number(result.rows[0]?.turns ?? 0),
     }));
 }
@@ -72,14 +62,11 @@ export function countLiveDurableWork(pool: Querier, analysisId?: string): Result
 export function countLiveDurableWorkByAnalysis(pool: Querier, analysisIds: readonly string[]): ResultAsync<Map<string, LiveDurableWork>, unknown> {
     if (analysisIds.length === 0) return okAsync(new Map<string, LiveDurableWork>());
     return ResultAsync.fromPromise(
-        pool.query<{ analysis_id: string; runs: string; profiles: string; turns: string }>({
+        pool.query<{ analysis_id: string; runs: string; turns: string }>({
             text: `SELECT ids.analysis_id,
                      (SELECT COUNT(*) FROM cortex_runs r
                         WHERE r.analysis_id = ids.analysis_id
                           AND ${RUN_IS_LIVE}) AS runs,
-                     (SELECT COUNT(*) FROM cortex_analysis_state s
-                        WHERE s.analysis_id = ids.analysis_id
-                          AND ${PROFILE_IS_LIVE}) AS profiles,
                      (SELECT COUNT(*) FROM cortex_analysis_threads t
                         WHERE t.analysis_id = ids.analysis_id
                           AND ${TURN_IS_LIVE}) AS turns
@@ -87,9 +74,7 @@ export function countLiveDurableWorkByAnalysis(pool: Querier, analysisIds: reado
             values: [analysisIds, LIVE_WORKFLOW_STATUSES],
         }),
         (cause) => cause,
-    ).map(
-        (result) => new Map(result.rows.map((row) => [row.analysis_id, { runs: Number(row.runs), profiles: Number(row.profiles), turns: Number(row.turns) }])),
-    );
+    ).map((result) => new Map(result.rows.map((row) => [row.analysis_id, { runs: Number(row.runs), turns: Number(row.turns) }])));
 }
 
 /**

@@ -270,8 +270,8 @@ const PROVIDER_BODY_EXCERPT_MAX_LEN = 120;
  * here rather than at a consumer because most `ProviderError` consumers truncate nothing at all, and the
  * one that does would let an unbounded body crowd out the workload and status ahead of it.
  *
- * The body is an UNTRUSTED upstream/proxy payload, and this excerpt lands verbatim in the ledger's
- * `data_profile_error` (surfaced to the UI) and the logs, whereas the composed lead does not — so
+ * The body is an UNTRUSTED upstream/proxy payload, and this excerpt lands verbatim in the
+ * `error` of a profile row (surfaced to the UI) and the logs, whereas the composed lead does not — so
  * secrets are redacted here and nowhere else on the message. Redaction runs on the FULL body before
  * truncation: a token straddling the cut would otherwise be sliced into an unmatchable fragment that
  * leaks. `redactSecrets` matches only prefixed formats (API keys, JWTs, bearer tokens, connection

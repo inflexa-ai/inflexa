@@ -39,7 +39,7 @@ import { detectSets } from "@inflexa-ai/harness/input-scan/detect-sets.js";
 import { readHeaders } from "@inflexa-ai/harness/input-scan/enrich.js";
 import { readoutTargets } from "@inflexa-ai/harness/input-scan/readout-budget.js";
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
-import { buildDataProfileOrientation } from "@inflexa-ai/harness/app/data-profile-orientation.js";
+import { buildIndexRootProfilesOrientation } from "@inflexa-ai/harness/app/data-profile-orientation.js";
 import { ProfileSubmissionSchema } from "@inflexa-ai/harness/schemas/data-profile-schemas.js";
 import {
     buildDataProfileResult,
@@ -49,11 +49,11 @@ import {
     type ProfileScan,
 } from "@inflexa-ai/harness/tasks/data-profile.js";
 import { createWorkspaceFilesystem } from "@inflexa-ai/harness/workspace/filesystem.js";
-import { createWorkspaceDiskFiles, INDEX_ROOT_FILES_DIR } from "@inflexa-ai/harness/workspace/disk-roots.js";
+import { createWorkspaceDiskFiles, INDEX_ROOT_FILES_DIR, INDEX_ROOT_PROFILE_DIR } from "@inflexa-ai/harness/workspace/disk-roots.js";
 
 import { evalCatalogOf, evalServices, stepInstanceTools } from "./agent.js";
 import { evalDownloads } from "./downloads.js";
-import { ANALYSIS_ID, analysisScope, evalProjectView, SOURCE_ID } from "./project.js";
+import { ANALYSIS_ID, evalProjectView, SOURCE_ID, SOURCE_NAME, sourceScope } from "./project.js";
 import { generateInputs, openRealSandbox, type RealSandbox } from "./docker-exec.js";
 
 export { ANALYSIS_ID };
@@ -96,7 +96,7 @@ export type SandboxSetup = {
     readonly stepId: string;
     /**
      * The files of the trial before the step. A key that starts with `/project/{sourceId}/` is a staged file of the
-     * source of the cases (`lib/project.ts`). Each other key is an analysis-relative path.
+     * source of the cases (`lib/project.ts`), and the data profiler profiles them. Each other key is an analysis-relative path.
      */
     readonly files: Readonly<Record<string, string>>;
     /** The packages that the farm of the analysis holds. */
@@ -109,7 +109,7 @@ export type SandboxSetup = {
     readonly template?: { readonly step: StepTemplate; readonly source: Partial<TemplateSource> };
     /**
      * A Python program that writes the binary inputs of a real trial under the working directory of the program,
-     * which is the root of the staged files of the source, or the root of the analysis for the data profiler. A scripted trial reads the stub text of `files` in their place.
+     * which is the root of the staged files of the source. A scripted trial reads the stub text of `files` in their place.
      */
     readonly generate?: string;
     /**
@@ -127,17 +127,22 @@ export type SandboxSetup = {
 /** How a command of a trial runs: the rules of the case, or a container of the sandbox image. */
 export type ExecMode = "scripted" | "docker";
 
-/** The agent id of the data profiler, which profiles the inputs before any run. */
+/** The agent id of the data profiler, which profiles the staged files of the source before any run. */
 export const PROFILER_ID = "data-profiler";
 
-/** The analysis-relative working directory of a setup: the step directory of the run, or the scratch of the profiler. */
+/** The id that owns the tree of a trial: the analysis of a step, or the source of the profiler. */
+function resourceIdOf({ agentId }: Pick<SandboxSetup, "agentId">): string {
+    return agentId === PROFILER_ID ? SOURCE_ID : ANALYSIS_ID;
+}
+
+/** The working directory of a setup in the tree of the trial: the step directory of the run, or the scratch of the profiler. */
 function workingPathOf(setup: Pick<SandboxSetup, "agentId" | "stepId">): string {
     return setup.agentId === PROFILER_ID ? `runs/${DATA_PROFILE_RUN_LITERAL}/profile` : `runs/${RUN_ID}/${setup.stepId}/${STEP_WORK_DIR}`;
 }
 
 /** The in-sandbox working directory of a setup. */
 export function workingDirOf(setup: Pick<SandboxSetup, "agentId" | "stepId">): string {
-    return `/${ANALYSIS_ID}/${workingPathOf(setup)}`;
+    return `/${resourceIdOf(setup)}/${workingPathOf(setup)}`;
 }
 
 /** A sandbox agent in one trial: the agent, the files that the step left, and the commands that no rule answered. */
@@ -548,11 +553,12 @@ export async function openSandboxTrial(
 ): Promise<SandboxTrial> {
     mkdirSync(TRIALS_DIR, { recursive: true });
     const dir = mkdtempSync(join(TRIALS_DIR, `${options.label}-`));
-    const root = join(dir, ANALYSIS_ID);
+    const profiler = setup.agentId === PROFILER_ID;
+    const resourceId = resourceIdOf(setup);
     const sourceRoot = join(dir, "sources", SOURCE_ID);
     const sourceFiles = join(sourceRoot, INDEX_ROOT_FILES_DIR);
+    const root = profiler ? join(sourceRoot, INDEX_ROOT_PROFILE_DIR) : join(dir, ANALYSIS_ID);
     const workingDir = join(root, workingPathOf(setup));
-    const profiler = setup.agentId === PROFILER_ID;
     const [staged, own] = partition(setup.files);
     writeTree(root, own);
     writeTree(sourceFiles, staged);
@@ -562,9 +568,9 @@ export async function openSandboxTrial(
 
     let real: RealSandbox | undefined;
     if (options.exec === "docker" && setup.scriptedOnly !== true) {
-        if (setup.generate !== undefined) await generateInputs(setup.generate, profiler ? root : sourceFiles);
+        if (setup.generate !== undefined) await generateInputs(setup.generate, sourceFiles);
         real = await openRealSandbox({
-            analysisId: ANALYSIS_ID,
+            analysisId: resourceId,
             runId: profiler ? DATA_PROFILE_RUN_LITERAL : RUN_ID,
             stepId: profiler ? "profile" : setup.stepId,
             treeRoot: root,
@@ -589,8 +595,8 @@ export async function openSandboxTrial(
         if (absolute === PROJECT_PREFIX.slice(0, -1) || absolute.startsWith(PROJECT_PREFIX)) {
             return write ? undefined : below(sourceFiles, absolute, PROJECT_PREFIX);
         }
-        if (!absolute.startsWith(`/${ANALYSIS_ID}/`)) return undefined;
-        return below(root, absolute, `/${ANALYSIS_ID}/`);
+        if (!absolute.startsWith(`/${resourceId}/`)) return undefined;
+        return below(root, absolute, `/${resourceId}/`);
     };
     const caseRules = setup.exec ?? [];
     const linked = new Set<string>();
@@ -763,7 +769,7 @@ export async function openSandboxTrial(
         fileMetadata: profiler ? undefined : createFileMetadataCell(),
         toolOutputStore: options.toolOutputStore,
         step: {
-            // Each agent acquires its sandbox with `acquire_sandbox`. A profile of the inputs of a case reads each header on
+            // Each agent acquires its sandbox with `acquire_sandbox`. A profile reads each header on
             // the host, thus its body leases no sandbox either.
             lease: leaseOverClient(
                 { exec: real === undefined ? exec : (_ref, request) => real.exec(request) },
@@ -771,7 +777,7 @@ export async function openSandboxTrial(
                 { held: false },
             ),
             workspaceRoot: root,
-            analysisId: ANALYSIS_ID,
+            analysisId: resourceId,
             allowedWritePrefix: workingDir,
             template: setup.template?.step,
         },
@@ -786,22 +792,22 @@ export async function openSandboxTrial(
     let seed: string | undefined;
     let orientationOf: SandboxTrial["orientationOf"];
     if (profiler) {
-        // The profile body scans the inputs and reads their headers before the agent starts, and it composes the seed
+        // The profile body scans the files of the source and reads their headers before the agent starts, and it composes the seed
         // from the menu of the scan. It leases no sandbox.
-        const session = makeSession({ scope: analysisScope });
-        const scan = await scanInputTree({ session, fs: deps.workspaceFs, root: "data/inputs" });
+        const session = makeSession({ scope: sourceScope });
+        const scan = await scanInputTree({ session, fs: deps.workspaceFs, root: `/project/${SOURCE_ID}` });
         const detected = detectSets(scan.files);
         const targets = readoutTargets(detected);
         const headers = await readHeaders({
             targets,
             session,
             fs: deps.workspaceFs,
-            mountRoot: `/${ANALYSIS_ID}`,
+            mountRoot: `/${SOURCE_ID}`,
             emit: async () => {},
         });
         const menu = buildSetMenu(detected, { truncated: scan.manifest.truncated, headers });
         seed = composeProfilerSeed({
-            analysisId: ANALYSIS_ID,
+            indexRootId: SOURCE_ID,
             workingDir: workingDirOf(setup),
             maxRequests: agent.maxIterations,
             menu,
@@ -812,7 +818,9 @@ export async function openSandboxTrial(
         orientationOf = async (input) => {
             const resolution = await resolveSubmission(ProfileSubmissionSchema.parse(input), profileScan, false);
             const signature = { count: detected.fileCount, digest: "eval" };
-            return buildDataProfileOrientation(buildDataProfileResult(resolution, signature, "2026-12-22T08:00:00.000Z"), ANALYSIS_ID);
+            const result = buildDataProfileResult(resolution, signature, "2026-12-22T08:00:00.000Z");
+            const source = { indexRootId: SOURCE_ID, name: SOURCE_NAME, status: "completed", error: null, hasResult: true, result, fileCount: detected.keptFileCount } as const;
+            return buildIndexRootProfilesOrientation([source]) ?? "";
         };
     }
     return {

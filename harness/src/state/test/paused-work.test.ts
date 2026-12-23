@@ -89,12 +89,12 @@ describe("the rows of the paused work", () => {
             attempt: 2,
             retryAt: "2026-10-28T10:05:00.000Z",
         });
-        const credential = pause({ workflowId: "wf-profile", workId: "profile-1", workKind: "profile", cause: { kind: "credential" } });
+        const credential = pause({ workflowId: "wf-credential", workId: "run-3", cause: { kind: "credential" } });
         const host = pause({ workflowId: "wf-step" });
         await record(retrying, credential, host);
 
         expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "turn-1"))._unsafeUnwrap()).toEqual([retrying]);
-        expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "profile-1"))._unsafeUnwrap()).toEqual([credential]);
+        expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "run-3"))._unsafeUnwrap()).toEqual([credential]);
         expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "run-1"))._unsafeUnwrap()).toEqual([host]);
     });
 
@@ -247,7 +247,8 @@ describe("the rows of the paused work", () => {
 describe("the paused work of an index root", () => {
     it("stores and reads the pause of the profile of an index root, and no list of the work of an analysis holds it", async () => {
         const indexRootPause: PauseRecord = {
-            ...pause({ workflowId: "wf-source", workId: "profile-src", workKind: "profile" }),
+            ...pause({ workflowId: "wf-source", workId: "profile-src" }),
+            workKind: "profile",
             analysisId: undefined,
             indexRootId: "src-1",
         };

@@ -310,10 +310,10 @@ export type ShutdownAccepted = {
     activeTurns: number;
 };
 
-/** The durable work of the server, from the run ledger and the profile ledger. */
+/** The durable work of the server, from the run ledger. */
 export type DurableWork =
-    /** Each run and data profile whose workflow is live. */
-    | { state: "counted"; runs: number; profiles: number }
+    /** Each run whose workflow is live. */
+    | { state: "counted"; runs: number }
     /** The runtime is not ready, thus no workflow runs in this server. */
     | { state: "no_runtime" }
     /** The ledger read failed: the count is not known. */

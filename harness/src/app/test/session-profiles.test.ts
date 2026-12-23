@@ -1,7 +1,6 @@
 /**
  * The reader of the profiles of a session: the rows of the sources of the view in one statement, in the order of the
- * view, the analysis profile while no source of the view holds a result, the own source only for a source scope, and
- * the full result only of the first sources within the bound of the read.
+ * view, the own source only for a source scope, and the full result only of the first sources within the bound of the read.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -10,24 +9,15 @@ import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { Scope } from "../../auth/types.js";
-import { overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { EMPTY_PROJECT_VIEW, resolveProjectViewOf, type ProjectView } from "../../workspace/project-view.js";
-import {
-    completeProfileOfAnalysis,
-    completeProfileOfSource,
-    sourceProfileResult,
-    startSourceProfile,
-    viewOfSources,
-} from "../__fixtures__/session-profiles.js";
+import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../__fixtures__/session-profiles.js";
 import { completeEmptyIndexRootProfile } from "../../state/index-root-profiles.js";
-import { readSessionProfiles, type SessionProfiles, type SessionProfilesDeps } from "../session-profiles.js";
+import { readSessionProfiles, type ProfiledIndexRoot, type SessionProfilesDeps } from "../session-profiles.js";
 
 const ANALYSIS_A: Scope = { kind: "analysis", analysisId: "A", projectId: "P" };
 const ANALYSIS_B: Scope = { kind: "analysis", analysisId: "B", projectId: "Q" };
-
-const ANALYSIS_RESULT = profileResult([], { overview: overview({ summary: "The inputs of the analysis." }) });
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -45,15 +35,10 @@ function depsOver(view: ProjectView): SessionProfilesDeps {
     return { pool, viewOf: (session) => resolveProjectViewOf(() => Promise.resolve(view), session, undefined, createNoopLogger()) };
 }
 
-async function read(view: ProjectView, scope: Scope = ANALYSIS_A, options: { fullResults?: number; indexRootId?: string } = {}): Promise<SessionProfiles> {
+async function read(view: ProjectView, scope: Scope = ANALYSIS_A, options: { fullResults?: number; indexRootId?: string } = {}): Promise<ProfiledIndexRoot[]> {
     return (
         await readSessionProfiles(depsOver(view), makeSession({ scope }), { fullResults: options.fullResults ?? 4, indexRootId: options.indexRootId })
     )._unsafeUnwrap();
-}
-
-function sourcesOf(profiles: SessionProfiles): SessionProfiles & { kind: "index_roots" } {
-    if (profiles.kind !== "index_roots") throw new Error(`expected the source profiles, got the ${profiles.kind} profile`);
-    return profiles;
 }
 
 describe("the profiles of the sources of the view", () => {
@@ -61,41 +46,30 @@ describe("the profiles of the sources of the view", () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
         await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
 
-        const profiles = sourcesOf(
-            await read(
-                viewOfSources([
-                    { indexRootId: "src2", name: "Second\u202e source\n" },
-                    { indexRootId: "missing", name: "No row" },
-                    { indexRootId: "src1", name: "First" },
-                ]),
-            ),
+        const profiles = await read(
+            viewOfSources([
+                { indexRootId: "src2", name: "Second\u202e source\n" },
+                { indexRootId: "missing", name: "No row" },
+                { indexRootId: "src1", name: "First" },
+            ]),
         );
 
-        expect(profiles.indexRoots.map((source) => [source.indexRootId, source.name, source.fileCount])).toEqual([
+        expect(profiles.map((source) => [source.indexRootId, source.name, source.fileCount])).toEqual([
             ["src2", "Second source", 5],
             ["src1", "First", 3],
         ]);
-        expect(profiles.indexRoots.map((source) => source.result?.overview?.summary)).toEqual(["The study of src2.", "The study of src1."]);
+        expect(profiles.map((source) => source.result?.overview?.summary)).toEqual(["The study of src2.", "The study of src1."]);
     });
 
     it("gives two analyses of two projects whose views hold one source the one profile of that source", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
         const view = viewOfSources([{ indexRootId: "src1", name: "Shared" }]);
 
-        const ofA = sourcesOf(await read(view, ANALYSIS_A));
-        const ofB = sourcesOf(await read(view, ANALYSIS_B));
+        const ofA = await read(view, ANALYSIS_A);
+        const ofB = await read(view, ANALYSIS_B);
 
-        expect(ofA.indexRoots).toEqual(ofB.indexRoots);
-        expect(ofA.indexRoots.map((source) => source.result?.overview?.summary)).toEqual(["The study of src1."]);
-    });
-
-    it("gives the source rows and not the analysis row when a source of the view holds a result", async () => {
-        await completeProfileOfAnalysis(pool, "A", ANALYSIS_RESULT);
-        await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
-
-        const profiles = sourcesOf(await read(viewOfSources([{ indexRootId: "src1", name: "One" }])));
-
-        expect(profiles.indexRoots.map((source) => source.indexRootId)).toEqual(["src1"]);
+        expect(ofA).toEqual(ofB);
+        expect(ofA.map((source) => source.result?.overview?.summary)).toEqual(["The study of src1."]);
     });
 
     it("gives only the first sources that hold a result their result, and each other source its file count", async () => {
@@ -103,9 +77,9 @@ describe("the profiles of the sources of the view", () => {
         for (const [index, id] of ["s1", "s2", "s3", "s4"].entries()) await completeProfileOfSource(pool, id, sourceProfileResult(id, 10 + index));
         const view = viewOfSources(["s0", "s1", "s2", "s3", "s4"].map((indexRootId) => ({ indexRootId, name: indexRootId })));
 
-        const profiles = sourcesOf(await read(view, ANALYSIS_A, { fullResults: 2 }));
+        const profiles = await read(view, ANALYSIS_A, { fullResults: 2 });
 
-        expect(profiles.indexRoots.map((source) => [source.indexRootId, source.hasResult, source.result !== null, source.fileCount])).toEqual([
+        expect(profiles.map((source) => [source.indexRootId, source.hasResult, source.result !== null, source.fileCount])).toEqual([
             ["s0", false, false, null],
             ["s1", true, true, 10],
             ["s2", true, true, 11],
@@ -115,77 +89,52 @@ describe("the profiles of the sources of the view", () => {
     });
 });
 
-describe("the fallback to the analysis profile", () => {
-    it("reads the analysis profile when no index root is in the view", async () => {
-        await completeProfileOfAnalysis(pool, "A", ANALYSIS_RESULT);
+describe("a view with no profile", () => {
+    it("gives no row when the view holds no index root, or none with a row", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
 
-        const profiles = await read({ project: { indexRoots: [] }, output: null, siblings: [] });
-
-        expect(profiles).toMatchObject({
-            kind: "analysis",
-            analysisId: "A",
-            status: { status: "completed", result: { overview: { summary: "The inputs of the analysis." } } },
-        });
+        expect(await read({ project: { indexRoots: [] }, output: null, siblings: [] })).toEqual([]);
+        expect(await read(viewOfSources([{ indexRootId: "src2", name: "Two" }]))).toEqual([]);
     });
 
-    it("gives the source rows and not the analysis row when a source of the view completed with no staged file", async () => {
-        await completeProfileOfAnalysis(pool, "A", ANALYSIS_RESULT);
+    it("gives the row of a source that completed with no file, with no result", async () => {
         expect((await completeEmptyIndexRootProfile(pool, "src1"))._unsafeUnwrap()).toBe(true);
 
-        const profiles = sourcesOf(await read(viewOfSources([{ indexRootId: "src1", name: "One" }])));
-
-        expect(profiles.indexRoots.map((source) => [source.indexRootId, source.status, source.hasResult])).toEqual([["src1", "completed", false]]);
-    });
-
-    it("reads the analysis profile while the first profile of each source of the view runs", async () => {
-        await completeProfileOfAnalysis(pool, "A", ANALYSIS_RESULT);
-        await startSourceProfile(pool, "src1");
-
         const profiles = await read(viewOfSources([{ indexRootId: "src1", name: "One" }]));
 
-        expect(profiles).toMatchObject({ kind: "analysis", status: { status: "completed", result: { overview: { summary: "The inputs of the analysis." } } } });
-    });
-
-    it("gives no analysis profile for an analysis with none", async () => {
-        const profiles = await read(viewOfSources([{ indexRootId: "src1", name: "One" }]));
-
-        expect(profiles).toEqual({ kind: "analysis", analysisId: "A", status: null });
+        expect(profiles.map((source) => [source.indexRootId, source.status, source.hasResult])).toEqual([["src1", "completed", false]]);
     });
 });
 
 describe("a source that the session names", () => {
-    it("gives no row of a source outside the view, and no analysis profile", async () => {
-        await completeProfileOfAnalysis(pool, "A", ANALYSIS_RESULT);
+    it("gives no row of a source outside the view", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
         await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
 
         const profiles = await read(viewOfSources([{ indexRootId: "src1", name: "One" }]), ANALYSIS_A, { indexRootId: "src2" });
 
-        expect(profiles).toEqual({ kind: "index_roots", indexRoots: [] });
+        expect(profiles).toEqual([]);
     });
 
     it("gives the row of a source of the view only", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
         await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
 
-        const profiles = sourcesOf(
-            await read(
-                viewOfSources([
-                    { indexRootId: "src1", name: "One" },
-                    { indexRootId: "src2", name: "Two" },
-                ]),
-                ANALYSIS_A,
-                { indexRootId: "src2", fullResults: 1 },
-            ),
+        const profiles = await read(
+            viewOfSources([
+                { indexRootId: "src1", name: "One" },
+                { indexRootId: "src2", name: "Two" },
+            ]),
+            ANALYSIS_A,
+            { indexRootId: "src2", fullResults: 1 },
         );
 
-        expect(profiles.indexRoots.map((source) => [source.indexRootId, source.result?.overview?.summary])).toEqual([["src2", "The study of src2."]]);
+        expect(profiles.map((source) => [source.indexRootId, source.result?.overview?.summary])).toEqual([["src2", "The study of src2."]]);
     });
 });
 
 describe("a session of a source scope", () => {
-    it("reads the row of its own source only, with no fallback, also when the port names another source", async () => {
+    it("reads the row of its own source only, also when the port names another source", async () => {
         await startSourceProfile(pool, "src1");
         await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
         const view = viewOfSources([
@@ -193,15 +142,14 @@ describe("a session of a source scope", () => {
             { indexRootId: "src2", name: "src2" },
         ]);
 
-        const profiles = sourcesOf(await read(view, { kind: "index_root", indexRootId: "src1" }));
+        const profiles = await read(view, { kind: "index_root", indexRootId: "src1" });
 
-        expect(profiles.indexRoots.map((source) => [source.indexRootId, source.status, source.hasResult])).toEqual([["src1", "running", false]]);
+        expect(profiles.map((source) => [source.indexRootId, source.status, source.hasResult])).toEqual([["src1", "running", false]]);
     });
 });
 
 describe("a failure", () => {
     it("gives the failure of the view, and reads no profile in its place", async () => {
-        await completeProfileOfAnalysis(pool, "A", ANALYSIS_RESULT);
         const deps: SessionProfilesDeps = { pool, viewOf: () => errAsync({ kind: "port_failed", cause: new Error("the port is down") }) };
 
         const read = await readSessionProfiles(deps, makeSession({ scope: ANALYSIS_A }), { fullResults: 4 });
@@ -221,6 +169,6 @@ describe("a failure", () => {
     it("reads nothing for the empty view of a source scope", async () => {
         const profiles = await read(EMPTY_PROJECT_VIEW, { kind: "index_root", indexRootId: "src1" });
 
-        expect(profiles).toEqual({ kind: "index_roots", indexRoots: [] });
+        expect(profiles).toEqual([]);
     });
 });

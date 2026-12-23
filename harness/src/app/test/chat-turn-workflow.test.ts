@@ -76,7 +76,6 @@ const WORK_DEPS = {
     runAuthorizer: createLocalRunAuthorizer(),
     stopTurn: () => Promise.reject(new Error("no turn stops in this file")),
     runCanceler: { cancel: () => Promise.reject(new Error("no run stops in this file")) },
-    stopProfile: () => Promise.reject(new Error("no profile stops in this file")),
 };
 
 if (DBOS.isInitialized()) {

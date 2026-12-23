@@ -299,7 +299,7 @@ export type StepActivityPart = {
 };
 
 /**
- * One activity emission of a step or a data profile, kept in the run stream with no reconciliation. The fold
+ * One activity emission of a step, kept in the run stream with no reconciliation. The fold
  * delivers each entry in write order.
  */
 export type ActivityEntryPart = {
@@ -696,6 +696,9 @@ export type ModelRefusalPart = { type: "data-model-refusal" } & ModelRefusal;
  * step to its run. A `call` is a background call: a tool call that continues after its turn stopped waiting for it.
  */
 export type WorkKind = "turn" | "run" | "profile" | "call";
+
+/** The kind of a work of an analysis. The profile of an index root belongs to no analysis. */
+export type AnalysisWorkKind = Exclude<WorkKind, "profile">;
 
 /**
  * What waits in a pause. A sub-agent names its agent id, and a sandbox step names its step id. `synthesis` and `run`

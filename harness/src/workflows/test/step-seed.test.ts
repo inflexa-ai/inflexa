@@ -37,13 +37,7 @@ import { memoryWorkspace, readAccessOver } from "../../workspace/__fixtures__/re
 import { createReadAccess } from "../../workspace/read-access.js";
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import {
-    completeProfileOfAnalysis,
-    completeProfileOfSource,
-    sourceProfileResult,
-    startSourceProfile,
-    viewOfSources,
-} from "../../app/__fixtures__/session-profiles.js";
+import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../../app/__fixtures__/session-profiles.js";
 import { DATA_PROFILE_ORIENTATION_MAX_CHARS, MAX_PROJECTED_INDEX_ROOTS } from "../../app/data-profile-orientation.js";
 
 const ANALYSIS_ID = "an-1";
@@ -74,10 +68,13 @@ async function writeStepSummary(
     await writeFile(join(dir, "summary.md"), markdown, "utf8");
 }
 
+/** The one index root of the view of a session. */
+const SOURCE_ID = "seed-src";
+
 type FakeMemoryEntries = readonly MemoryEntryWithState[];
 
 type FakeState = {
-    /** `cortex_analysis_state.data_profile_result` for this analysis. */
+    /** The profile of the one index root of the project. */
     readonly profile?: DataProfileResult;
     /** The outputs of the steps, keyed by step id. */
     readonly artifactsByStep?: Record<string, Array<{ path: string; artifact_type: string | null }>>;
@@ -114,17 +111,19 @@ function fakePool(state: FakeState): Pool {
     const query = (config: string | { text: string; values?: readonly unknown[] }, values?: readonly unknown[]) => {
         const q = typeof config === "string" ? { text: config, values } : config;
         const text = q.text.trim();
-        if (text.startsWith("SELECT data_profile_status")) {
+        if (text.includes("JOIN cortex_index_root_profiles")) {
             if (!state.profile) return Promise.resolve({ rows: [], rowCount: 0 });
             return Promise.resolve({
                 rows: [
                     {
-                        data_profile_status: "completed",
-                        data_profile_error: null,
-                        data_profile_started_at: null,
-                        data_profile_completed_at: null,
-                        data_profile_result: state.profile,
-                        seed_input_count: 1,
+                        index_root_id: SOURCE_ID,
+                        status: "completed",
+                        error: null,
+                        started_at: null,
+                        completed_at: null,
+                        has_result: true,
+                        result: state.profile,
+                        kept_files: 1,
                     },
                 ],
                 rowCount: 1,
@@ -160,7 +159,7 @@ function deps(workspaceRoot: string, state: FakeState = {}, knowledge?: Knowledg
             return Promise.reject(new Error("sandboxStepCallable should not be invoked in the seed tests"));
         },
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
-        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+        resolveProjectView: () => Promise.resolve(viewOfSources([{ indexRootId: SOURCE_ID, name: "Study" }])),
         readAccess: readAccessOver(workspaceRoot),
         synthesisModel: "test-synthesis-model",
         runCharge: createNoopRunCharge(),
@@ -286,7 +285,7 @@ function input(steps: readonly AnalysisStep[]): ExecuteAnalysisInput {
     };
 }
 
-const PROFILE = profileResult([fileItem("data/inputs/counts.csv", { description: "raw counts", kind: "count-matrix" })], {
+const PROFILE = profileResult([fileItem("counts.csv", { description: "raw counts", kind: "count-matrix" })], {
     overview: overview({ summary: "bulk RNA-seq of tumour vs normal, transcriptomics" }),
 });
 
@@ -509,7 +508,7 @@ describe("composeStepSeed", () => {
         expect(prompt).toContain("Data orientation");
         expect(prompt).toContain("transcriptomics");
         expect(prompt).toContain("Homo sapiens");
-        expect(prompt).toContain("data/inputs/counts.csv");
+        expect(prompt).toContain(`/project/${SOURCE_ID}/counts.csv`);
     });
 
     it("omits the orientation section when the analysis has not been profiled", async () => {
@@ -1215,8 +1214,7 @@ describe("the seed of a step of a project with profiled sources", () => {
         expect(orientation.indexOf("Index root /project/seed-s0")).toBeLessThan(orientation.indexOf("Index root /project/seed-s1"));
     });
 
-    it("projects the analysis profile while the first profile of each source of the view runs", async () => {
-        await completeProfileOfAnalysis(db, ANALYSIS_ID, PROFILE);
+    it("gives no orientation while the first profile of each source of the view runs", async () => {
         await startSourceProfile(db, "seed-running");
 
         const { prompt } = await composeStepSeed({
@@ -1226,8 +1224,6 @@ describe("the seed of a step of a project with profiled sources", () => {
             deps: dbDeps(await makeWorkspace(), viewOfSources([{ indexRootId: "seed-running", name: "Running" }])),
         });
 
-        const orientation = orientationOf(prompt);
-        expect(orientation).toContain("Homo sapiens");
-        expect(orientation).not.toContain("/project/seed-running");
+        expect(prompt).not.toContain("## Data orientation");
     });
 });

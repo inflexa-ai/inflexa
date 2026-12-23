@@ -23,7 +23,6 @@ const COLUMNS: ColumnSpec[] = [
     { table: "cortex_runs", column: "user_id", dataType: "text" },
     { table: "cortex_analysis_threads", column: "user_id", dataType: "text" },
     { table: "cortex_analysis_threads", column: "active_turn_user_id", dataType: "text" },
-    { table: "cortex_analysis_state", column: "data_profile_user_id", dataType: "text" },
     { table: "cortex_paused_work", column: "user_id", dataType: "text" },
     { table: "cortex_step_executions", column: "usage", dataType: "jsonb" },
 ];
@@ -141,10 +140,6 @@ describe("the person columns", () => {
 
         const run = await pool.query<{ user_id: string | null }>("SELECT user_id FROM cortex_runs WHERE run_id = 'r1'");
         expect(run.rows[0]?.user_id).toBeNull();
-        const state = await pool.query<{ data_profile_user_id: string | null }>(
-            "SELECT data_profile_user_id FROM cortex_analysis_state WHERE analysis_id = 'a1'",
-        );
-        expect(state.rows[0]?.data_profile_user_id).toBeNull();
         // The end of the workflows of the earlier release deletes each paused row.
         const pause = await pool.query("SELECT user_id FROM cortex_paused_work WHERE workflow_id = 'w1'");
         expect(pause.rows).toEqual([]);

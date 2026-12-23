@@ -32,8 +32,8 @@ it.
 - `lib/project.ts` gives the project of each trial: the source `src-cohort`, whose
   staged files are at `/project/src-cohort/...`. A chat turn gets the Project Map of
   that project as its record. A sandbox case writes a file of the source with a key that
-  starts with `/project/src-cohort/`, and the trial mounts it read-only. The cases of
-  the data profiler keep the analysis tree under `data/inputs/`.
+  starts with `/project/src-cohort/`, and the trial mounts it read-only. The data
+  profiler profiles the files of that source.
 - A call of `run_script` is followed in the trial by the calls of its script.
   These nested calls have no input.
 - A sandbox case with `summary` asks the step agent for its step summary after

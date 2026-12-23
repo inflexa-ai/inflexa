@@ -1,42 +1,24 @@
 /**
- * Data-profile DBOS workflow — scans the already-staged input tree, runs the
- * data-profiler agent over the scan, and writes its notes into the notes of the
- * owner (`profile-notes.ts`). Inputs are staged under `data/inputs/` by the embedder before the
- * run (see the data-profile-init spec); the body assumes a populated tree and never
- * downloads.
- *
- * Recoverable: a crashed Cortex pod resumes the workflow from the DBOS step
- * cache. The run authorization is minted at the async edge (`triggerDataProfile`)
- * and rides in `input.runSession`; the body never mints. The body revokes the
- * authorization on every terminal path.
- *
- * The `cortex_analysis_state.data_profile_status` ledger (claimed via
- * `tryStartDataProfile` / `tryRerunDataProfile` / `tryRetryDataProfile`)
- * still drives the UI status and the trigger's return value. Concurrent
- * triggers dedup via the ledger CAS (only one `tryStart/tryRerun/tryRetry`
- * UPDATE wins); each winning attempt starts a workflow under a per-attempt id.
+ * The body of the data profile of an index root (data-profile-init spec): find and scan the files of the index root, absorb
+ * an earlier profile that covers them, and run the profiler agent over the files that no template absorbs. The result
+ * goes into the notes of the index root (`profile-notes.ts`) and into its ledger row. The trigger, the ledger, and the next
+ * attempt are in `index-root-profile.ts`.
  */
 
-import { runOutside } from "../background/promote.js";
-import { putItem } from "../inbox/items.js";
-import type { Connectable, DbError } from "../lib/db-result.js";
-import type { KindRegistry } from "../inbox/kinds.js";
+import type { Connectable } from "../lib/db-result.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
-import { randomUUID } from "node:crypto";
-import { ResultAsync, err, ok, type Result } from "neverthrow";
+import { ok, type Result } from "neverthrow";
 
-import { forStep, forSubAgent, type AgentSession, type AuthContext, type RunSession } from "../auth/types.js";
+import { forStep, forSubAgent, type AgentSession, type RunSession } from "../auth/types.js";
 import { presentFirst } from "../lib/present.js";
 import { collapseWhitespace } from "../lib/text.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import type { ExtendAnalysisFarm } from "../sandbox/types.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
-import type { RunLauncher } from "../execution/run-launcher.js";
-import type { StagedInputSummary } from "../execution/staged-input.js";
 import { buildProfilerAgent } from "../agents/sandbox/index.js";
 import { catalogOf, type CatalogServices } from "../catalog/equip.js";
 import { ownerOf } from "../catalog/owner.js";
@@ -45,24 +27,23 @@ import type { SandboxAgentDeps } from "../agents/sandbox/shared.js";
 import { runWithSalvage, type LoopStep } from "../loop/run-loop.js";
 import { recordedInputOf } from "../loop/tool-adapter.js";
 import type { ToolOutputStore } from "../loop/tool-output.js";
-import { createNoopLogger } from "../lib/console-logger.js";
 import type { Querier } from "../state/db.js";
-import { deliverNotice, passGate, type GateRefusal, type NoticeFailure } from "../lib/hooks.js";
+import { deliverNotice } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { defineTool, type Tool, type ToolError } from "../tools/define-tool.js";
 import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
-import { renderIndexRootWorkspace, renderSandbox, renderTurnBudget, renderWorkspace } from "../prompts/briefing.js";
+import { renderIndexRootWorkspace, renderSandbox, renderTurnBudget } from "../prompts/briefing.js";
 import type { BoundLease, SandboxLeases } from "../sandbox/leases.js";
 import { buildPausing, workPause } from "../workflows/pause.js";
-import { clearPausesOfWork, type PauseOwner } from "../state/paused-work.js";
+import { readIndexRootProfiles } from "../state/index-root-profiles.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
-import { STAGED_INPUT_ROOT, toSandboxPath, type ResolveWorkspaceRoot } from "../workspace/paths.js";
-import { PROJECT_ROOT } from "../workspace/read-access.js";
+import { resolveSessionRoot } from "../workspace/disk-roots.js";
+import { toSandboxPath, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import type { ResolveProjectView } from "../workspace/project-view.js";
 
 import { DATA_PROFILE_RESOURCES } from "../sandbox/estimate-data-profile-resources.js";
-import { generateExecutionId } from "../sandbox/execution-id.js";
 import { z } from "zod";
 
 import { ProfileSubmissionSchema, type ProfileSubmission } from "../schemas/data-profile-schemas.js";
@@ -71,32 +52,15 @@ import { detectSets } from "../input-scan/detect-sets.js";
 import { buildSetMenu, renderSetMenu, type SetMenu } from "../input-scan/menu.js";
 import type { ReadoutTarget } from "../input-scan/readout-budget.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
-import { analysisOwnerOf } from "../workspace/item-owner.js";
-import { listTree, scanListing, type TreeListing } from "../input-scan/scan.js";
-import type { InputScan } from "../input-scan/types.js";
+import { scanListing, type TreeListing } from "../input-scan/scan.js";
 import type { HeaderReadout } from "../input-scan/types.js";
-import { writeListedItems } from "./listed-items.js";
+import { canonicalRootOf, listIndexRoot, syncIndexRootItems, type IndexRootSyncFailure } from "./index-root-items.js";
 import { writeProfileNotes, type NotedProfile } from "./profile-notes.js";
 import { absorbProfile, renderAbsorbDelta, replayReadoutTargets, type AbsorbKind, type AbsorbOutcome } from "./data-profile-absorb.js";
 import { formatResolutionErrors, resolveProfile, type ProfileResolution } from "./data-profile-resolve.js";
 import { namedColumns, readColumns } from "./profile-columns.js";
 import { notedTargetOf } from "../notes/note-targets.js";
-import {
-    completeDataProfile,
-    completeEmptyDataProfile,
-    failDataProfile,
-    loadDataProfileStatus,
-    loadSeedInputCount,
-    recordDataProfileUser,
-    recordDataProfileWorkflowId,
-    tryRerunDataProfile,
-    tryStartDataProfile,
-    type DataProfileInputSignature,
-    type DataProfileResult,
-    type DataProfileTerminalWrite,
-} from "../state/index.js";
-import { elapsedSinceIso, recordRunCompleted } from "../lib/metrics.js";
-import { createProfileActivityEmitter, type ProfileActivityEmitter } from "./data-profile-activity.js";
+import type { DataProfileInputSignature, DataProfileResult } from "../contracts/data-profile.js";
 // The run literal is declared in `contracts/` — a consumer reads it back off recorded usage, and this
 // module is unimportable to one that only wants the string (see the constant's own doc).
 import { DATA_PROFILE_RUN_LITERAL } from "../contracts/data-profile.js";
@@ -121,46 +85,30 @@ const SubmitOutcomeSchema = z.discriminatedUnion("status", [
 
 type SubmitOutcome = z.infer<typeof SubmitOutcomeSchema>;
 
-/** What a profile covers: the staged inputs of an analysis, or the files of an index root. */
-export type ProfilerSeedFrame = { readonly analysisId: string } | { readonly indexRootId: string };
-
 /**
  * The first message of the profiler. No scheduler composes a briefing for it, thus this message is its briefing: the
  * system prompt names no paths, because it is static for each agent type. The workspace frame and the resource budget
  * use the same words as the step briefing.
  */
-export function composeProfilerSeed(
-    args: ProfilerSeedFrame & {
-        /** The in-sandbox working directory of the profiler. */
-        readonly workingDir: string;
-        /** The request cap of the loop of the profiler. */
-        readonly maxRequests: number;
-        readonly menu: SetMenu;
-        readonly absorb: AbsorbOutcome;
-    },
-): string {
-    const frame =
-        "analysisId" in args
-            ? {
-                  task: `Profile the input data for this analysis: say what the dataset is, so planning can proceed.`,
-                  workspace: renderWorkspace({ analysisId: args.analysisId, workingDir: args.workingDir }),
-                  root: STAGED_INPUT_ROOT,
-              }
-            : {
-                  task: `Profile the files of this source: say what the dataset is, so planning can proceed.`,
-                  workspace: renderIndexRootWorkspace({ indexRootId: args.indexRootId, workingDir: args.workingDir }),
-                  root: `${PROJECT_ROOT}/${args.indexRootId}`,
-              };
+export function composeProfilerSeed(args: {
+    readonly indexRootId: string;
+    /** The in-sandbox working directory of the profiler. */
+    readonly workingDir: string;
+    /** The request cap of the loop of the profiler. */
+    readonly maxRequests: number;
+    readonly menu: SetMenu;
+    readonly absorb: AbsorbOutcome;
+}): string {
     return [
-        frame.task,
+        `Profile the files of this source: say what the dataset is, so planning can proceed.`,
         ``,
-        frame.workspace,
+        renderIndexRootWorkspace({ indexRootId: args.indexRootId, workingDir: args.workingDir }),
         ``,
         renderSandbox({ of: "profile", size: DATA_PROFILE_RESOURCES }),
         ``,
         renderTurnBudget(args.maxRequests),
         ``,
-        renderSetMenu(args.menu, frame.root),
+        renderSetMenu(args.menu, canonicalRootOf(args.indexRootId)),
         ``,
         args.absorb.kind === "partial"
             ? renderAbsorbDelta(args.absorb)
@@ -234,17 +182,6 @@ function selectedSubmission(
     return chosen === undefined ? undefined : { ...chosen, count: submissions.length };
 }
 
-/** The settle of one profile claim: the ledger row left `running`, and the terminal write stamped it. */
-export type DataProfileSettlement = {
-    readonly analysisId: string;
-    readonly status: "completed" | "failed";
-    /** The `data_profile_completed_at` that the terminal write stamped, as an ISO 8601 string. */
-    readonly completedAt: string;
-};
-
-/** The notice of a profile settle. The workflow body calls it one time for each settled claim. */
-export type NotifyDataProfileSettled = (settlement: DataProfileSettlement) => ResultAsync<void, NoticeFailure>;
-
 /** The body's construction-time deps — closed over at registration. */
 export type DataProfileDeps = EnvironmentStorePaths & {
     /** Operational logging seam; omitted falls back to no-op. */
@@ -256,6 +193,8 @@ export type DataProfileDeps = EnvironmentStorePaths & {
     readonly workspaceFs: WorkspaceFilesystem;
     /** Workspace-root resolution seam (see workspace/paths.ts). */
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    /** The view of the index root scope gives the root of the index root. */
+    readonly resolveProjectView: ResolveProjectView;
     /** Model id — provenance / metric label; the provider owns the wire model. */
     readonly model: string;
     readonly runAuthorizer: RunAuthorizer;
@@ -278,35 +217,10 @@ export type DataProfileDeps = EnvironmentStorePaths & {
      * Unbound keeps the current shape: no link tool, and no error.
      */
     readonly extendAnalysisFarm?: ExtendAnalysisFarm;
-    /**
-     * Notice of each profile settle, for the records of the embedder. Unbound, the
-     * body calls nothing. It is not a provenance hook.
-     */
-    readonly notifyDataProfileSettled?: NotifyDataProfileSettled;
-    /** The inbox of the thread that started a profile. Absent: the profile puts no item. */
-    readonly profileItems?: { readonly pool: Connectable; readonly kinds: KindRegistry; readonly wake: (threadId: string) => Promise<void> };
     /** The delays of the timer of an outage. Absent: the default of the pause. */
     readonly pauseRetryDelaysMs?: readonly number[];
     /** Where the VM of `run_script` comes from, for the lookups of the profiler. */
     readonly scriptRuntime?: ScriptRuntime;
-};
-
-/**
- * Workflow input. JSON-serialisable — DBOS persists it as the workflow's
- * input row. The `RunSession` carries the run authorization; the body reads it
- * and never mints.
- */
-export type DataProfileWorkflowInput = {
-    readonly analysisId: string;
-    readonly runSession: RunSession;
-    /**
-     * The summary of the input files staged under `data/inputs/` before the run started (see the
-     * data-profile-init spec). The body assumes the tree is populated and scans it — it never downloads.
-     * Fixed-width, thus the DBOS workflow input does not grow with the file count.
-     */
-    readonly inputSummary: StagedInputSummary;
-    /** The thread that started the profile. Present: the end of the profile is an item of its inbox. */
-    readonly threadId?: string;
 };
 
 /** The stored result of a resolution. */
@@ -322,25 +236,19 @@ export function buildDataProfileResult(resolution: ProfileResolution, inputSigna
 async function readSetHeaders(args: {
     readonly session: RunSession;
     readonly deps: DataProfileDeps;
-    /** The id that the sandbox mounts the own tree at. */
-    readonly ownId: string;
+    readonly indexRootId: string;
     readonly targets: readonly ReadoutTarget[];
     readonly skipHostParquet: boolean;
     readonly logger: Logger;
 }): Promise<ReadonlyMap<string, HeaderReadout>> {
-    const { session, deps, ownId, targets, skipHostParquet, logger } = args;
+    const { session, deps, indexRootId, targets, skipHostParquet, logger } = args;
     try {
-        return await readHeaders({ targets, skipHostParquet, session, fs: deps.workspaceFs, mountRoot: `/${ownId}`, emit: async () => {} });
+        return await readHeaders({ targets, skipHostParquet, session, fs: deps.workspaceFs, mountRoot: `/${indexRootId}`, emit: async () => {} });
     } catch (err) {
         if (isWorkflowCancellation(err)) throw err;
         logger.warn("input-scan header readout failed (non-fatal)", logger.errorFields(err));
         return new Map();
     }
-}
-
-/** What a profile of files that the scan kept none of says. */
-function quarantinedSummary({ quarantine }: DataProfileResult["partition"]): string {
-    return `The scan kept none of the ${quarantine.count} files: each one is OS junk, an editor file, or a part of a download.`;
 }
 
 /**
@@ -350,29 +258,25 @@ function quarantinedSummary({ quarantine }: DataProfileResult["partition"]): str
 function logProfileMonitoring(
     logger: Logger,
     args: {
-        /** Absent on a profile of an empty input set. */
-        readonly record?: DataProfileResult;
+        /** Absent on a profile of no file. */
+        readonly result?: DataProfileResult;
         readonly repairRounds: number;
         readonly absorb: AbsorbKind;
     },
 ): void {
-    const { record, repairRounds, absorb } = args;
+    const { result, repairRounds, absorb } = args;
     logger.info("profile monitoring", {
         absorb,
         repairRounds,
-        items: record?.items.length ?? 0,
-        otherKinds: (record?.items ?? []).filter((item) => item.note?.kind === "other").length,
-        contestedFiles: record?.partition.contested.files ?? 0,
-        unclassifiedFiles: record?.partition.unclassifiedFiles ?? 0,
-        keptFiles: record?.partition.keptFiles ?? 0,
-        scanTruncated: record?.partition.scanTruncated ?? false,
+        items: result?.items.length ?? 0,
+        otherKinds: (result?.items ?? []).filter((item) => item.note?.kind === "other").length,
+        contestedFiles: result?.partition.contested.files ?? 0,
+        unclassifiedFiles: result?.partition.unclassifiedFiles ?? 0,
+        keptFiles: result?.partition.keptFiles ?? 0,
+        scanTruncated: result?.partition.scanTruncated ?? false,
     });
 }
 
-/**
- * Register the data-profile workflow with DBOS. Returns the registered
- * callable so `triggerDataProfile` can dispatch it through the run launcher.
- */
 /**
  * Project the workflow deps onto the profiler agent bag. The farm-extension
  * seam rides only when the embedder bound one, and the substrate then gates
@@ -395,52 +299,18 @@ export function profilerSandboxAgentDeps(deps: DataProfileDeps, step: SandboxAge
     };
 }
 
-export function registerDataProfileWorkflow(deps: DataProfileDeps): (input: DataProfileWorkflowInput) => Promise<void> {
-    return DBOS.registerWorkflow((input: DataProfileWorkflowInput) => runDataProfileBody(input, deps), { name: "data-profile" });
-}
+/** How a profile ends: completed with its result (none for an index root with no file to describe), or failed with its reason. */
+export type ProfileEnd = { readonly status: "completed"; readonly result: DataProfileResult | null } | { readonly status: "failed"; readonly reason: string };
 
-/**
- * Body extracted so tests can drive it without registering a workflow.
- * Updates `cortex_analysis_state` status to 'completed' on success or
- * 'failed' on error, and revokes the run authorization on every terminal path.
- */
-export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: DataProfileDeps): Promise<void> {
-    const logger = (deps.logger ?? createNoopLogger()).named("data-profile").with({ analysisId: input.analysisId });
-    const subject = await analysisSubject(input, deps, logger);
-    await runProfileBody(subject, input.runSession, deps, logger);
-}
-
-/** How a profile ends: completed with its record (none for an empty input set), or failed with its reason. */
-export type ProfileEnd =
-    | { readonly status: "completed"; readonly record?: DataProfileResult; readonly summary: string }
-    | { readonly status: "failed"; readonly reason: string };
-
-/**
- * What one profile covers, and each part of the body that differs by it: the staged inputs of an analysis, or the
- * files of an index root. The scan, the absorb, the readouts, the profiler agent, and the resolution are one path.
- */
-export type ProfileSubject = {
-    /** The id of the own tree: the sandbox mounts the tree at `/{ownId}`, and the scratch of the profile is below it. */
-    readonly ownId: string;
-    readonly seedFrame: ProfilerSeedFrame;
-    /** Find the files that the profile covers, and give their count, their bytes, and their signature. */
-    readonly inputs: () => Promise<StagedInputSummary>;
-    /** Scan the files that the profile covers. */
-    readonly scan: (session: AgentSession) => Promise<InputScan>;
-    readonly pauseOwner: PauseOwner;
-    /** False when no person can resume the profile: a cause that needs a person fails it, and only an outage waits. */
-    readonly resumable: boolean;
-    /** The summary of a profile of an empty input set. */
-    readonly emptySummary: string;
-    /** The host root of the own tree. */
-    readonly workspaceRoot: () => Promise<string>;
-    /** The root that a lease of the profile records. Absent: the lease resolves the root of its analysis. */
-    readonly leaseRoot?: (workspaceRoot: string) => string;
-    /** The first work of the body, inside its failure path. */
-    readonly begin?: () => Promise<void>;
-    /** The result of the earlier profile, which the absorb replays. */
-    readonly prior: () => Promise<DataProfileResult | null>;
-    readonly writeNotes: (profile: NotedProfile) => Promise<void>;
+/** One attempt of the profile of an index root. */
+export type ProfileAttempt = {
+    readonly indexRootId: string;
+    /** The run session of the index root scope, from the run authorizer at the trigger. The body never mints. */
+    readonly runSession: RunSession;
+    /** The DBOS workflow that the body runs in. */
+    readonly workflowId: string;
+    readonly deps: DataProfileDeps;
+    readonly logger: Logger;
     /** Settle the row of the profile, and give up its run session. */
     readonly settle: (end: ProfileEnd) => Promise<void>;
 };
@@ -450,149 +320,72 @@ export function profileRevoke(deps: Pick<DataProfileDeps, "runAuthorizer">, runS
     return (reason) => deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(runSession, reason));
 }
 
-const EMPTY_LISTING: TreeListing = { files: [], datasets: [], truncated: false, refused: false, unreadCandidates: 0 };
-
-/** The analysis profile: the inputs under `data/inputs/`, the ledger on `cortex_analysis_state`, and the inbox of its thread. */
-async function analysisSubject(input: DataProfileWorkflowInput, deps: DataProfileDeps, logger: Logger): Promise<ProfileSubject> {
-    const { analysisId, runSession } = input;
-    const owner = analysisOwnerOf(runSession.scope);
-    const revoke = profileRevoke(deps, runSession, logger);
-    // A body outside a workflow has no replay, thus it takes the new path.
-    const itemsOn =
-        input.threadId === undefined || deps.profileItems === undefined ? false : DBOS.isInWorkflow() ? await DBOS.patch(PROFILE_ITEMS_PATCH) : true;
-    const ended = (end: { readonly state: "ready"; readonly summary: string } | { readonly state: "failed"; readonly error: string }): Promise<void> =>
-        itemsOn ? putProfileEnded(deps, input, end, logger) : Promise.resolve();
-
-    return {
-        ownId: analysisId,
-        seedFrame: { analysisId },
-        inputs: () => Promise.resolve(input.inputSummary),
-        scan: async (session) => {
-            const args = { session, fs: deps.workspaceFs, root: STAGED_INPUT_ROOT };
-            const listing = await listTree(args);
-            if (!listing.refused) unwrapOrThrow(await writeListedItems({ pool: deps.pool, logger }, owner, "", listing));
-            return scanListing(args, listing);
-        },
-        pauseOwner: { analysisId },
-        resumable: true,
-        emptySummary: "The analysis has no input files.",
-        // A resolver rejection fails the workflow loudly (workspace-root-resolution
-        // contract) — profiling an analysis whose root cannot be resolved is
-        // meaningless, so no softer handling is warranted.
-        workspaceRoot: () => deps.resolveWorkspaceRoot(analysisId),
-        begin: async () => {
-            // Record which workflow owns this profile before anything else, so a consumer that resolves
-            // the id from the ledger can subscribe from the earliest possible moment. Guarded on a real
-            // ambient id: this body is also driven directly (outside a workflow), where the synthetic
-            // fallback used further down names no workflow at all and must never reach the ledger.
-            const ownWorkflowId = DBOS.workflowID;
-            if (ownWorkflowId === undefined) return;
-            await DBOS.runStep(
-                async () => {
-                    // A refused CAS is a normal in-band outcome, not a failure: the row left
-                    // `running` underneath us (cleared, or stale-expired and re-claimed), which is
-                    // the ledger correctly moving on. There is nothing to repair, and the profile's
-                    // own work is unaffected — only its observability is.
-                    if (!unwrapOrThrow(await recordDataProfileWorkflowId(deps.pool, analysisId, ownWorkflowId))) {
-                        logger.warn("workflow-id record skipped: ledger row not running (cleared or re-claimed concurrently)");
-                    }
-                },
-                { name: "record-workflow-id" },
-            );
-        },
-        prior: async () => unwrapOrThrow(await loadDataProfileStatus(deps.pool, analysisId))?.result ?? null,
-        writeNotes: async (profile) => {
-            // An empty input set has no scan, thus the items of the earlier inputs go here.
-            if (profile === "empty") unwrapOrThrow(await writeListedItems({ pool: deps.pool, logger }, owner, "", EMPTY_LISTING));
-            await writeProfileNotes({
-                pool: deps.pool,
-                embedding: deps.embedding,
-                readAccess: deps.workspaceFs.readAccess,
-                owner,
-                root: "",
-                session: runSession,
-                profile,
-                logger,
-            });
-        },
-        settle: async (end) => {
-            const write =
-                end.status === "completed"
-                    ? unwrapOrThrow(await completeDataProfile(deps.pool, analysisId, end.record))
-                    : unwrapOrThrow(await failDataProfile(deps.pool, analysisId, end.reason));
-            await settleTerminalWrite(logger, analysisId, write, end.status, deps.notifyDataProfileSettled, () =>
-                ended(end.status === "completed" ? { state: "ready", summary: end.summary } : { state: "failed", error: end.reason }),
-            );
-            await revoke(end.status === "completed" ? "data-profile-completed" : "data-profile-failed");
-        },
-    };
+function syncFailureReason(kind: IndexRootSyncFailure["kind"]): string {
+    return kind === "scan_failed" ? "the files of the index root did not list" : "the items of the index root were not written";
 }
 
 /**
- * The body of a profile, for each subject: find and scan the files, absorb a prior recipe when it covers them, and run
- * the profiler agent over the files that no template absorbs. The subject settles each terminal path.
+ * Run one attempt: find and scan the files, absorb an earlier profile when it covers them, and run the profiler agent over
+ * the files that no template absorbs. `settle` ends each path but a cancel.
  */
-export async function runProfileBody(subject: ProfileSubject, runSession: RunSession, deps: DataProfileDeps, logger: Logger): Promise<void> {
-    const { ownId } = subject;
-
-    // The profile's activity channel. The write to the stream is bound here, while every phase and
-    // phrase lives in the emitter — the phrases are the observable contract of
-    // this capability, and a body that composed its own strings is a body they can drift from.
-    // The frame is the workflow's synthetic one: both values are constants shared by every analysis,
-    // so they identify nothing and consumers are required not to key on them.
-    const activity: ProfileActivityEmitter = createProfileActivityEmitter(
-        (part) => DBOS.writeStream("events", part),
-        { runId: DATA_PROFILE_RUN_LITERAL, stepId: DATA_PROFILE_STEP_LITERAL },
-        logger,
-        () => DBOS.now(),
-    );
+export async function runProfileBody({ indexRootId, runSession, workflowId, deps, logger, settle }: ProfileAttempt): Promise<void> {
+    const writeNotes = (profile: NotedProfile): Promise<void> =>
+        writeProfileNotes({
+            pool: deps.pool,
+            embedding: deps.embedding,
+            readAccess: deps.workspaceFs.readAccess,
+            owner: { kind: "index_root", indexRootId },
+            root: canonicalRootOf(indexRootId),
+            session: runSession,
+            profile,
+            logger,
+        });
 
     try {
-        await subject.begin?.();
-
-        const inputSummary = await subject.inputs();
-        logger.info("the inputs of the profile", { count: inputSummary.count, totalBytes: inputSummary.totalBytes });
-        if (inputSummary.count === 0) {
-            logger.warn("no input files");
-            // One event per completed profile, this one included: the counters are how the
-            // catalogue's fit is measured, and a completion that emitted none would make the
-            // empty-set path invisible to the same monitoring that watches every other.
+        // The listing of the sync, for the scan after it. A recovery replays the step of the sync, thus it lists again.
+        let described: TreeListing | undefined;
+        const summary = await DBOS.runStep(
+            async () => {
+                const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, runSession, indexRootId);
+                if (synced.isErr()) throw new Error(syncFailureReason(synced.error.kind), { cause: synced.error.cause });
+                ({ described } = synced.value);
+                return synced.value.summary;
+            },
+            { name: "index-root-profile.items" },
+        );
+        logger.info("the files of the profile", { count: summary.count, totalBytes: summary.totalBytes });
+        if (summary.count === 0) {
+            logger.warn("no file to describe");
             logProfileMonitoring(logger, { repairRounds: 0, absorb: "none" });
-            await subject.writeNotes("empty");
-            await subject.settle({ status: "completed", summary: subject.emptySummary });
-            // This is a terminal completion like any other, so it reports one — a consumer watching
-            // an empty-set profile sees it settle rather than seeing the stream simply stop.
-            await activity.complete();
+            await writeNotes("empty");
+            await settle({ status: "completed", result: null });
             return;
         }
 
-        const executionId = generateExecutionId(DATA_PROFILE_AGENT_ID);
-        const workflowId = DBOS.workflowID ?? `${DATA_PROFILE_RUN_LITERAL}:${executionId}`;
-        // The profile waits in place, with its row `running`: the profile pauses, and it does not fail.
+        // An outage waits in place, with the row `running`. No person resumes the profile, thus each other cause fails it.
         const pause = workPause({
             pool: deps.pool,
             workId: workflowId,
             workKind: "profile",
             waiter: { kind: "profile" },
-            ...subject.pauseOwner,
-            resumable: subject.resumable,
+            indexRootId,
+            resumable: false,
             userId: runSession.identity.user,
             emit: (part) => DBOS.writeStream("events", part),
             retryDelaysMs: deps.pauseRetryDelaysMs,
             run: { session: runSession, authorizer: deps.runAuthorizer },
             logger,
         });
-        const childSession = forSubAgent(runSession, DATA_PROFILE_AGENT_ID);
-        const workspaceRoot = await subject.workspaceRoot();
+        const session = forSubAgent(runSession, DATA_PROFILE_AGENT_ID);
+        const workspaceRoot = await resolveSessionRoot(
+            { resolveWorkspaceRoot: deps.resolveWorkspaceRoot, resolveProjectView: deps.resolveProjectView, logger },
+            runSession,
+        );
         const profileWritePrefix = `${workspaceRoot}/runs/${DATA_PROFILE_RUN_LITERAL}/${DATA_PROFILE_STEP_LITERAL}`;
 
-        // 3. The deterministic scan, before any container and before the agent's first turn.
-        // It is always needed and its result does not depend on agent judgement, so spending
-        // an agent turn to request it would be waste — and a briefing carrying one line per
-        // input file consumes context that carries no structure. It runs BEFORE the sandbox
-        // because the absorb below may complete the profile without ever needing one.
-        await activity.scanning();
-        const scan = await subject.scan(childSession);
+        // The scan runs before a sandbox, because the absorb below can complete the profile with none.
+        described ??= unwrapOrThrow(await listIndexRoot(deps, session, indexRootId)).described;
+        const scan = await scanListing({ session, fs: deps.workspaceFs, root: canonicalRootOf(indexRootId) }, described);
         const detected = detectSets(scan.files);
         const scannedMenu = buildSetMenu(detected, { truncated: scan.manifest.truncated });
         logger.info("input scan complete", {
@@ -604,80 +397,67 @@ export async function runProfileBody(subject: ProfileSubject, runSession: RunSes
             quarantined: detected.quarantine.count,
             truncated: scan.manifest.truncated,
         });
+        const completeWith = async (
+            resolution: ProfileResolution,
+            monitoring: { readonly repairRounds: number; readonly absorb: AbsorbKind },
+        ): Promise<void> => {
+            const result = buildDataProfileResult(resolution, summary.signature, new Date().toISOString());
+            await writeNotes({ result, memberPaths: resolution.memberPaths });
+            logProfileMonitoring(logger, { result, ...monitoring });
+            await settle({ status: "completed", result });
+        };
 
-        // 3a. A tree the scan kept nothing of. There is no menu to author against and no file
-        // to describe, so a model pass would produce an empty submission. The quarantine accounting is the whole finding, and it is a
-        // real one: it names every file and why each was set aside.
+        // The scan kept nothing, thus no file is there to describe. The accounting of the quarantine is the whole finding.
         if (detected.keptFileCount === 0) {
             logger.warn("every scanned file was quarantined", { scanned: detected.fileCount, quarantined: detected.quarantine.count });
             const resolution = resolveProfile(
                 { entries: [], overview: null },
                 { detected, menu: scannedMenu, columns: new Map(), final: true, leftOut: new Set() },
             );
-            const record = buildDataProfileResult(resolution, inputSummary.signature, new Date().toISOString());
-            await activity.indexing();
-            await subject.writeNotes({ result: record, memberPaths: resolution.memberPaths });
-            logProfileMonitoring(logger, { record, repairRounds: 0, absorb: "none" });
-            await subject.settle({ status: "completed", record, summary: quarantinedSummary(record.partition) });
-            await activity.complete();
+            await completeWith(resolution, { repairRounds: 0, absorb: "none" });
             return;
         }
 
-        // 3b. The headers, before the replay: a file can change in place, thus the header of a stored item can be old.
-        const prior = await subject.prior();
+        // The headers come before the replay: a file can change in place, thus the header of a stored item can be old.
+        // A step, because the end of this attempt replaces the stored result: a recovery after that write must not read it as
+        // the earlier profile.
+        const prior = await DBOS.runStep(async () => unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result ?? null, {
+            name: "index-root-profile.prior",
+        });
         const targets = replayReadoutTargets(detected, prior);
         // The readouts run in the body, not in a step, and a step records their result. A recovery that replays the
         // step before them comes after a stop during or after them, thus it skips the host decode that can stop the
         // process. A recovery after their end gets the recorded result, thus the seed of the agent stays the same.
-        const recorded = DBOS.isInWorkflow();
-        let firstReadout = !recorded;
-        if (recorded) {
-            await DBOS.runStep(
-                () => {
-                    firstReadout = true;
-                    return Promise.resolve();
-                },
-                { name: PROFILE_HEADER_READOUT_STEP },
-            );
-        }
-        if (!firstReadout) logger.warn("profile recovered after it reached its readouts: the host Parquet readout does not run again");
-        const read = await readSetHeaders({
-            session: childSession,
-            deps,
-            ownId,
-            targets,
-            skipHostParquet: !firstReadout,
-            logger,
-        });
-        const headers = recorded ? new Map(await DBOS.runStep(() => Promise.resolve([...read]), { name: PROFILE_HEADER_RESULT_STEP })) : read;
+        const readout = { first: false };
+        await DBOS.runStep(
+            () => {
+                readout.first = true;
+                return Promise.resolve();
+            },
+            { name: PROFILE_HEADER_READOUT_STEP },
+        );
+        if (!readout.first) logger.warn("profile recovered after it reached its readouts: the host Parquet readout does not run again");
+        const read = await readSetHeaders({ session, deps, indexRootId, targets, skipHostParquet: !readout.first, logger });
+        const headers = new Map(await DBOS.runStep(() => Promise.resolve([...read]), { name: PROFILE_HEADER_RESULT_STEP }));
         const menu: SetMenu = { ...scannedMenu, headers };
 
-        // 3c. Absorption — replay the stored items of the earlier profile against the fresh scan. When they cover
-        // every kept file, the profile completes here: a folder of files that fit a described group needs no model.
-        const scanned = { fs: deps.workspaceFs, session: childSession, detected };
+        // When the stored items of the earlier profile cover every kept file, the profile completes with no model.
+        const scanned = { fs: deps.workspaceFs, session, detected };
         const absorb = absorbProfile(prior, detected, menu, await readColumns(scanned, namedColumns(prior?.overview?.varies ?? [])));
         if (absorb.kind === "stranded") {
             logger.warn("the earlier profile does not fit the files any more: profiling from scratch", { reason: absorb.reason });
         }
         if (absorb.kind === "full") {
-            const record = buildDataProfileResult(absorb.resolution, inputSummary.signature, new Date().toISOString());
-            logger.info("absorbed the earlier profile", { items: record.items.length, keptFiles: record.partition.keptFiles });
-            await activity.indexing();
-            await subject.writeNotes({ result: record, memberPaths: absorb.resolution.memberPaths });
-            logProfileMonitoring(logger, { record, repairRounds: 0, absorb: absorb.kind });
-            await subject.settle({ status: "completed", record, summary: record.overview?.summary ?? "" });
-            await activity.complete();
+            logger.info("absorbed the earlier profile", { items: absorb.resolution.items.length, keptFiles: absorb.resolution.partition.keptFiles });
+            await completeWith(absorb.resolution, { repairRounds: 0, absorb: absorb.kind });
             return;
         }
 
-        // 4. Run the data-profiler agent. Only a call of the agent acquires the lease of the profile, by the key of this
-        // workflow. A refused spawn with the suspend flag pauses the lease workflow under the profile, and the call waits
-        // through the pause.
-        const leaseRoot = subject.leaseRoot?.(workspaceRoot);
+        // Only a call of the agent acquires the lease of the profile, by the key of this workflow.
         const bound = deps.leases.bind({
             leaseKey: workflowId,
             session: forStep(runSession, DATA_PROFILE_STEP_LITERAL),
-            indexRootPath: leaseRoot,
+            indexRootPath: workspaceRoot,
             work: { kind: "profile", id: workflowId },
             emit: (part) => DBOS.writeStream("events", part),
         });
@@ -687,10 +467,7 @@ export async function runProfileBody(subject: ProfileSubject, runSession: RunSes
             const sandboxAgentDeps: SandboxAgentDeps = profilerSandboxAgentDeps(deps, {
                 lease,
                 workspaceRoot,
-                analysisId: ownId,
-                // The profiler writes Python scripts and intermediate artifacts under
-                // the synthetic step path; the post-agent `rm -rf runs/data-profile/`
-                // cleanup wipes them.
+                analysisId: indexRootId,
                 allowedWritePrefix: profileWritePrefix,
             });
 
@@ -706,39 +483,22 @@ export async function runProfileBody(subject: ProfileSubject, runSession: RunSes
             });
             const agentDef = { ...baseAgent, tools: [...baseAgent.tools, submitProfileTool, PROFILE_REPORT_TOOL] };
 
-            // The profiler runs outside `executeAnalysis`, so no scheduler composes a
-            // briefing for it — this prompt IS its briefing, and the sandbox system
-            // prompt names no paths (it is static per agent type, for the prompt cache).
-            // Its workspace frame and its resource budget therefore have to be stated here,
-            // in the same words the step briefing uses.
             const prompt = composeProfilerSeed({
-                ...subject.seedFrame,
-                workingDir: toSandboxPath(workspaceRoot, ownId, profileWritePrefix),
+                indexRootId,
+                workingDir: toSandboxPath(workspaceRoot, indexRootId, profileWritePrefix),
                 maxRequests: agentDef.maxIterations,
                 menu,
                 absorb,
             });
 
-            // Covers the gap between a ready sandbox and the agent's first tool call, which would
-            // otherwise still read as `Starting sandbox` long after the container was up. The run
-            // path's `Running ${agentId}` serves the same purpose at the same point.
-            await activity.agentStarting();
-
             const run = await runWithSalvage(
                 agentDef,
                 [{ role: "user", content: prompt }],
-                childSession,
+                session,
                 {
                     provider: deps.provider,
                     signal,
-                    // Every tool call the profiler makes becomes live activity. Only `tool-started`
-                    // is forwarded: the loop's other events (iteration boundaries, model deltas,
-                    // tool completions) describe machinery rather than work, and the panel this
-                    // feeds carries a single line whose value is that it always names what is
-                    // happening now. The events of a tool call arrive from inside its step.
-                    emit: async (event) => {
-                        if (event.type === "tool-started") await activity.forTool(event.toolUseId, event.name, event.detail);
-                    },
+                    emit: async () => {},
                     invocationId: workflowId,
                     usageRecorder: deps.usageRecorder,
                     toolOutputStore: deps.toolOutputStore,
@@ -768,54 +528,26 @@ export async function runProfileBody(subject: ProfileSubject, runSession: RunSes
             // A submission that no call accepted resolves as final: nothing that follows can repair it, so a contested
             // file goes into the rest rather than to whichever group the agent happened to write first.
             const resolution = await resolveSubmission(selected.submission, profileScan, !selected.accepted);
-
-            // 5. Write the notes.
-            //
-            // Reported as `indexing`, not `persisting`: the contract defines `persisting` as step
-            // bytes uploading to an artifact store, and a profile uploads nothing — its durable
-            // products are its notes and the ledger row.
-            await activity.indexing();
-
-            const record = buildDataProfileResult(resolution, inputSummary.signature, new Date().toISOString());
-            await subject.writeNotes({ result: record, memberPaths: resolution.memberPaths });
-            logProfileMonitoring(logger, { record, repairRounds: selected.count - 1, absorb: absorb.kind });
-
-            // 6. Complete. The scratch tree is gone; this row is all that survives.
-            await subject.settle({ status: "completed", record, summary: selected.submission.summary });
-            // LAST statement of the success path, and that placement is the guarantee that exactly
-            // one terminal activity is ever emitted. Everything that could still throw — the ledger
-            // write above, the revoke — is already behind us, so any failure on the way here reaches
-            // the catch having emitted no terminal at all and reports `failed` alone. Emitted any
-            // earlier, a failing write would produce BOTH terminals and leave the fold's winner
-            // decided by arrival order. The release below emits nothing for the same reason.
-            await activity.complete();
+            await completeWith(resolution, { repairRounds: selected.count - 1, absorb: absorb.kind });
         } finally {
             try {
                 await lease.release();
             } catch (releaseErr) {
                 // The sweep of the leases releases a lease that this release missed.
-                logger.warn("release failed (non-fatal)", { executionId, ...logger.errorFields(releaseErr) });
+                logger.warn("release failed (non-fatal)", { workflowId, ...logger.errorFields(releaseErr) });
             }
         }
     } catch (err) {
         if (isWorkflowCancellation(err)) {
-            // `stopDataProfile` writes the row, but only the body holds the run session.
+            // The canceler owns the row, but only the body holds the run session.
             await profileRevoke(deps, runSession, logger)("data-profile-stopped");
             throw err;
         }
         // A failure with a cause of a pause waited in the loop, thus this one fails the profile.
         logger.error("profile failed", logger.errorFields(err));
-        const reason = profileFailureReason(err);
-        await subject.settle({ status: "failed", reason });
-        // The same bounded, user-safe line the ledger receives — never the raw error, whose paths and
-        // stack frames stay in the log record above. This is the only other terminal emission, so
-        // reaching it means the success path did not emit one.
-        await activity.failed(reason);
+        await settle({ status: "failed", reason: profileFailureReason(err) });
     }
 }
-
-/** The patch of the body that puts the end of the profile into the inbox of the thread that started it. */
-const PROFILE_ITEMS_PATCH = "profile-items";
 
 /** The step that a run of the body records before its header readouts. */
 const PROFILE_HEADER_READOUT_STEP = "profile-header-readout";
@@ -824,408 +556,8 @@ const PROFILE_HEADER_READOUT_STEP = "profile-header-readout";
 const PROFILE_HEADER_RESULT_STEP = "profile-header-result";
 
 /**
- * Put the `profile.ended` item into the inbox of the thread of the profile, as a step, and wake the thread after the
- * commit. The id of the item derives from the workflow, thus a step that runs again puts no second item.
- */
-async function putProfileEnded(
-    deps: DataProfileDeps,
-    input: DataProfileWorkflowInput,
-    end: { readonly state: "ready"; readonly summary: string } | { readonly state: "failed"; readonly error: string },
-    logger: Logger,
-): Promise<void> {
-    const items = deps.profileItems;
-    const threadId = input.threadId;
-    if (items === undefined || threadId === undefined) return;
-    // Only a body outside a workflow, which a test drives, has no workflow id: its profiles of one analysis share the id.
-    const profileId = DBOS.workflowID ?? DATA_PROFILE_RUN_LITERAL;
-    const item = items.kinds.itemOf("profile.ended", {
-        threadId,
-        source: `profile:${profileId}`,
-        payload: { analysisId: input.analysisId, profileId, ...end },
-    });
-    const put = async (): Promise<boolean> =>
-        await putItem(items.pool, item).match(
-            (outcome) => outcome !== "duplicate" && item.wake,
-            (error) => {
-                logger.warn("the end of the profile did not reach the inbox of its thread", { threadId, op: error.op });
-                return false;
-            },
-        );
-    const wakes = DBOS.isInWorkflow() ? await DBOS.runStep(put, { name: "profile-item" }) : await put();
-    if (wakes)
-        await runOutside(() => items.wake(threadId)).catch((error: unknown) =>
-            logger.warn("the wake of the thread of a profile failed", { threadId, ...logger.errorFields(error) }),
-        );
-}
-
-/**
- * Log a terminal ledger write the running-CAS refused: the row was cleared
- * (emptied inputs) or expired (stale-timeout) out from under a live workflow, so
- * there is no `running` row to stamp. Not an error — the ledger correctly moved
- * on; the workflow still revokes its own authorization on the same terminal path.
- */
-function logTerminalNoop(logger: Logger, analysisId: string, write: string): void {
-    logger.warn("terminal write skipped: ledger row not running (cleared or expired concurrently)", { analysisId, write });
-}
-
-/**
- * Settle one terminal write of the profile ledger. A refused stamp is logged
- * (see `logTerminalNoop`) and sends no notice. An accepted stamp records the
- * profile's run outcome and then delivers the settle notice when the deps bind
- * one: the CAS admits one write per `running` claim, so this is the exactly-once
- * point of the transition — a recovery replay of the body finds the row no
- * longer `running`, and does neither again. The duration runs from the
- * `data_profile_started_at` the claim stamped, never from a body-local clock.
- * A crash between the stamp and the notice loses that one notice.
- */
-async function settleTerminalWrite(
-    logger: Logger,
-    analysisId: string,
-    write: DataProfileTerminalWrite,
-    status: "completed" | "failed",
-    notify: NotifyDataProfileSettled | undefined,
-    ended?: () => Promise<void>,
-): Promise<void> {
-    if (!write.stamped) {
-        logTerminalNoop(logger, analysisId, status === "completed" ? "completion" : "failure");
-        return;
-    }
-    recordRunCompleted({ workflow: "data_profile", status, durationMs: elapsedSinceIso(write.startedAt) });
-    // The item of the thread shares the gate of the notice: a profile whose row left `running` tells nobody.
-    await ended?.();
-    if (notify === undefined) return;
-    await deliverNotice(logger, "notifyDataProfileSettled", notify({ analysisId, status, completedAt: write.completedAt }));
-}
-
-/**
- * What the trigger did:
- * - `"started"`: a first profile claimed the row and a workflow runs.
- * - `"restarted"`: a re-profile claimed a `completed` row and a workflow runs.
- * - `"already_running"`: a workflow already owns the row, and nothing new ran.
- * - `"completed"`: the analysis has no input files, so the row is `completed` at once
- *   with no result. No workflow ran (see {@link completeEmptyDataProfile}).
- * - `"failed"`: the trigger refused the call, and the row is unchanged.
- */
-export type DataProfileTriggerResult = "started" | "restarted" | "already_running" | "completed" | "failed";
-
-/**
- * Why the dispatch of a claimed profile started no workflow. The dispatch writes `failed` to the claimed
- * row before a caller reads the `err`:
- * - `refused`: `RunAuthorizer.authorize` gave an `err`. `reason` and `suspend` are the values of the host.
- * - `start_failed`: DBOS did not start the workflow. `cause` is the throw of DBOS.
- */
-export type DataProfileStartError =
-    | { readonly type: "refused"; readonly reason: string; readonly suspend: boolean }
-    | { readonly type: "start_failed"; readonly cause: unknown };
-
-/** A one-line, user-facing description of a `DataProfileStartError`. */
-export function describeDataProfileStartError(e: DataProfileStartError): string {
-    switch (e.type) {
-        case "refused":
-            return `the profile run was not authorized: ${e.reason}`;
-        case "start_failed":
-            return `the profile workflow did not start: ${profileFailureReason(e.cause)}`;
-    }
-}
-
-/**
- * Route-side deps for triggering the data-profile workflow: the ledger pool,
- * the run authorizer, and the registered workflow callable. The body's
- * construction-time deps are closed over at registration
- * (`registerDataProfileWorkflow`); the route never holds them.
- */
-export type DataProfileTriggerDeps = {
-    /** Operational logging seam; omitted falls back to no-op. */
-    readonly logger?: Logger;
-    readonly pool: Querier;
-    readonly runAuthorizer: RunAuthorizer;
-    /**
-     * Starts the profile workflow. A tool call of a chat turn runs in a step, and DBOS refuses a workflow start
-     * inside a step, thus the start goes through the launcher, which enqueues there.
-     */
-    readonly runLauncher: RunLauncher;
-    readonly workflow: (input: DataProfileWorkflowInput) => Promise<void>;
-};
-
-/**
- * Identity + staged inputs for a profile run. The caller (the managed route /
- * the CLI) stages `data/inputs/` BEFORE triggering (see the data-profile-init spec) and passes the
- * summary of the resulting manifest here; this trigger never stages — it forwards the summary
- * into the workflow input.
- */
-export type DataProfileTriggerParams = {
-    readonly auth: AuthContext;
-    readonly analysisId: string;
-    readonly projectId: string;
-    readonly inputSummary: StagedInputSummary;
-    /** The thread that starts the profile. Present: the end of the profile is an item of its inbox. */
-    readonly threadId?: string;
-};
-
-/**
- * Resolve the `RunSession` the workflow runs under. Whether the authorization
- * is freshly minted or reused is decided by the `RunAuthorizer` seam from the
- * opaque auth; this passes that auth straight through and never inspects it.
- */
-export function authorizeDataProfile(deps: DataProfileTriggerDeps, params: DataProfileTriggerParams): ResultAsync<RunSession, GateRefusal> {
-    const { auth, analysisId, projectId } = params;
-    return passGate(
-        "RunAuthorizer.authorize",
-        deps.runAuthorizer.authorize({
-            auth,
-            scope: { kind: "analysis", analysisId, projectId },
-            provenance: { agentId: DATA_PROFILE_AGENT_ID, callPath: [DATA_PROFILE_AGENT_ID] },
-            frame: { runId: DATA_PROFILE_RUN_LITERAL, stepId: DATA_PROFILE_STEP_LITERAL },
-        }),
-    ).map(({ runSession }) => runSession);
-}
-
-/**
- * Per-attempt DBOS workflow id. The `nonce` is fresh per attempt (a bare
- * `randomUUID()` minted at the trigger), so each (re-)profile of the same
- * analysis gets a distinct id. DBOS workflow ids are permanent idempotency
- * keys: a stable `dataprofile:{analysisId}` would make every attempt after the
- * first a no-op — a re-profile/retry would dedup against the first (terminal)
- * run, the body would never re-execute, and the ledger would sit at 'running'
- * until it timed out. Concurrent double-starts are already prevented by the
- * ledger CAS in tryStart/tryRerun/tryRetry, so the id does not need to dedup
- * them. (`runId` is the constant `DATA_PROFILE_RUN_LITERAL`, so it can't key
- * the id; an explicit nonce is what distinguishes attempts.)
- */
-export function dataProfileWorkflowId(analysisId: string, nonce: string): string {
-    return `dataprofile:${analysisId}:${nonce}`;
-}
-
-/**
- * Start the data-profile workflow under the authorization and a per-attempt id
- * `dataprofile:{analysisId}:{nonce}` — concurrent triggers are already
- * serialized by the ledger CAS. The caller has already staged the inputs and
- * supplied their summary in `params.inputSummary`; this forwards it into the
- * workflow input. The handle result is not awaited.
- */
-async function startDataProfileWorkflow(deps: DataProfileTriggerDeps, params: DataProfileTriggerParams, runSession: RunSession): Promise<void> {
-    const attemptNonce = randomUUID();
-    await deps.runLauncher.launch(
-        deps.workflow,
-        { workflowId: dataProfileWorkflowId(params.analysisId, attemptNonce) },
-        {
-            analysisId: params.analysisId,
-            runSession,
-            inputSummary: params.inputSummary,
-            threadId: params.threadId,
-        },
-    );
-}
-
-/**
- * Authorize and start a claimed profile. The claim already flipped the row to
- * `running`, thus a refused authorization and a failed start each settle the
- * row as `failed` before the `err`, and the row never wedges at `running`. A
- * rejected `authorize` promise is a defect of the host: the row is settled the
- * same way, and the rejection passes through.
- */
-async function dispatchClaimedProfile(
-    deps: DataProfileTriggerDeps,
-    params: DataProfileTriggerParams,
-    phase: string,
-): Promise<Result<void, DataProfileStartError>> {
-    const authorized = await Promise.resolve(authorizeDataProfile(deps, params)).catch(async (defect: unknown) => {
-        await compensateStartFailure(deps, params.analysisId, phase, defect);
-        throw defect;
-    });
-    if (authorized.isErr()) {
-        await refuseClaimedProfile(deps, params.analysisId, phase, authorized.error);
-        return err({ type: "refused", reason: authorized.error.reason, suspend: authorized.error.kind === "suspended" });
-    }
-    const recorded = await recordDataProfileUser(deps.pool, params.analysisId, authorized.value.identity.user);
-    if (recorded.isErr()) {
-        const logger = (deps.logger ?? createNoopLogger()).named("data-profile").with({ analysisId: params.analysisId });
-        logger.warn("the person of the profile was not recorded", { phase, op: recorded.error.op });
-    }
-    const started = await ResultAsync.fromPromise(startDataProfileWorkflow(deps, params, authorized.value), (cause) => cause);
-    if (started.isErr()) {
-        await compensateStartFailure(deps, params.analysisId, phase, started.error);
-        return err({ type: "start_failed", cause: started.error });
-    }
-    return ok(undefined);
-}
-
-/**
- * Attempt to claim and run data profiling for an analysis, then start the workflow
- * fire-and-forget for whichever claim won. Safe to call from multiple sites
- * concurrently: the claims are CAS UPDATEs, so at most one caller dispatches.
- *
- * Every claim requires a non-zero `seed_input_count` — a profile must always name
- * the input set it covers. The startable claim takes `'pending'` or a NULL status (NULL is
- * the cleared-then-reseeded state); the rerun claim takes `'completed'`. A `'failed'`
- * row is claimed by neither: retrying a failure is a deliberate act the caller drives
- * through `tryRetryDataProfile` + `runDataProfile`.
- *
- * An analysis with no input files takes none of the claims. An empty input set against
- * a seed that names no file stamps the row `completed` at once, with no result and no
- * workflow (see {@link completeEmptyDataProfile}), and the trigger returns
- * `"completed"`. An empty input set against a seed that names files is a divergence
- * between the caller and the ledger, and the trigger refuses it.
- *
- * Returns what happened, so the caller can surface it (e.g. in the seed response). A
- * failed ledger read or claim is the `err`. The dispatch settles its own row, thus a
- * refusal or a failed start after a claim shows on the ledger only.
- */
-export function triggerDataProfile(deps: DataProfileTriggerDeps, params: DataProfileTriggerParams): ResultAsync<DataProfileTriggerResult, DbError> {
-    return new ResultAsync(claimAndDispatchProfile(deps, params));
-}
-
-async function claimAndDispatchProfile(deps: DataProfileTriggerDeps, params: DataProfileTriggerParams): Promise<Result<DataProfileTriggerResult, DbError>> {
-    const logger = (deps.logger ?? createNoopLogger()).named("data-profile").with({ analysisId: params.analysisId });
-    const { analysisId } = params;
-    // ADVISORY pre-check, not the enforcement — the claim CAS carries the same seed
-    // conjunct (see `SEEDED` in state/data-profile.ts) and is what actually makes a
-    // seedless `running` row impossible. This read exists only to name the cause: on
-    // the ordinary non-racing path it turns an opaque "no claim matched" into a
-    // precise reason. A seed of zero files is not a seed. Reads via
-    // `loadSeedInputCount`, which returns null for BOTH a missing analysis row and
-    // a NULL-seed row (`loadDataProfileStatus` would hide the seed of a cleared row).
-    const seedRead = await loadSeedInputCount(deps.pool, analysisId);
-    if (seedRead.isErr()) return err(seedRead.error);
-    const seeded = seedRead.value;
-
-    if (params.inputSummary.count === 0) {
-        // The trigger validates the input set it is about to dispatch against the ledger
-        // seed. A seeded row profiled against an EMPTY set would claim `running` and
-        // then hit the body's empty-set path, and complete with a NULL result while
-        // the seed still names files. Refuse the divergence before any claim.
-        if (seeded !== null && seeded > 0) {
-            logger.error("trigger rejected: empty input set dispatched against a non-empty seed", { seededCount: seeded });
-            return ok("failed");
-        }
-
-        // The analysis has no input files, so there is nothing to profile. The row is
-        // `completed` at once, with no workflow. The CAS carries the same seed
-        // predicate as this pre-read, so a seed upsert that lands in between cannot be
-        // hidden behind a finished profile: the stamp refuses, and the status read
-        // below names the cause.
-        const completed = await completeEmptyDataProfile(deps.pool, analysisId);
-        if (completed.isErr()) return err(completed.error);
-        if (completed.value) return ok("completed");
-        const current = await loadDataProfileStatus(deps.pool, analysisId);
-        if (current.isErr()) return err(current.error);
-        if (current.value?.status === "running") return ok("already_running");
-        logger.error("trigger rejected: empty-set completion refused (no analysis row, or the seed now names files)");
-        return ok("failed");
-    }
-
-    // A non-empty input set against a seed that names no file: the caller skipped the
-    // seed, or the analysis row is missing. Name the cause before any claim.
-    if (seeded === null || seeded === 0) {
-        logger.error("trigger rejected: no seeded input set (missing analysis row or caller skipped seeding)");
-        return ok("failed");
-    }
-
-    const started = await tryStartDataProfile(deps.pool, analysisId);
-    if (started.isErr()) return err(started.error);
-    if (started.value) {
-        dispatchInBackground(deps, params, "Run");
-        return ok("started");
-    }
-    const restarted = await tryRerunDataProfile(deps.pool, analysisId);
-    if (restarted.isErr()) return err(restarted.error);
-    if (restarted.value) {
-        dispatchInBackground(deps, params, "Re-run");
-        return ok("restarted");
-    }
-    const status = await loadDataProfileStatus(deps.pool, analysisId);
-    if (status.isErr()) return err(status.error);
-    return ok(status.value?.status === "running" ? "already_running" : "failed");
-}
-
-/** The dispatch settles the row on each arm and logs a defect, thus the trigger keeps no outcome of it. */
-function dispatchInBackground(deps: DataProfileTriggerDeps, params: DataProfileTriggerParams, phase: string): void {
-    void dispatchClaimedProfile(deps, params, phase).catch(() => undefined);
-}
-
-/**
- * Compensate a start that failed after the claim. The ledger CAS in
- * `tryStart`/`tryRerun`/`tryRetry` already flipped the row to `running`; if the
- * dispatch never landed a workflow, DBOS has nothing to recover, so without
- * this the row would sit at `running` forever and every later trigger would
- * report `already_running`. Failing the ledger lets the retry path recover.
- * Best-effort — a compensation write that itself fails is only logged, since
- * there is no further channel to report it on.
- */
-async function compensateStartFailure(deps: DataProfileTriggerDeps, analysisId: string, phase: string, cause: unknown): Promise<void> {
-    const logger = (deps.logger ?? createNoopLogger()).named("data-profile").with({ analysisId });
-    logger.error("start failed", { phase, ...logger.errorFields(cause) });
-    await failClaimedProfile(deps, analysisId, phase, profileFailureReason(cause));
-}
-
-async function refuseClaimedProfile(deps: DataProfileTriggerDeps, analysisId: string, phase: string, refusal: GateRefusal): Promise<void> {
-    const logger = (deps.logger ?? createNoopLogger()).named("data-profile").with({ analysisId });
-    logger.error("the profile was not authorized", { phase, reason: refusal.reason, suspend: refusal.kind === "suspended" });
-    // No work exists yet, thus a refusal with the suspend flag fails the row the same as each other refusal.
-    await failClaimedProfile(deps, analysisId, phase, refusal.reason);
-}
-
-async function failClaimedProfile(deps: DataProfileTriggerDeps, analysisId: string, phase: string, reason: string): Promise<void> {
-    const logger = (deps.logger ?? createNoopLogger()).named("data-profile").with({ analysisId });
-    const failed = await failDataProfile(deps.pool, analysisId, reason);
-    if (failed.isErr()) {
-        logger.error("failed to mark failed after a start error", { phase, err: failed.error });
-    } else if (!failed.value.stamped) {
-        // The row this compensation was written to fail is no longer `running` — a
-        // concurrent clear/expire already moved it on, so the running-CAS refused the
-        // stamp. Nothing wedged at `running`, which is the outcome compensation exists
-        // to guarantee; just record the no-op.
-        logTerminalNoop(logger, analysisId, "compensation");
-    } else {
-        // A profile that failed at start is a failed profile: its claim opened a run the ledger now closes.
-        recordRunCompleted({ workflow: "data_profile", status: "failed", durationMs: elapsedSinceIso(failed.value.startedAt) });
-    }
-}
-
-/**
- * Start the data-profile workflow for an already-claimed analysis (the retry
- * route claims via `tryRetryDataProfile`, then calls this). The caller does not
- * wait for the completion of the workflow. A refused authorization and a failed
- * start each settle the row as `failed` before the `err` (see
- * {@link dispatchClaimedProfile}), thus a caller that minted an authorization
- * can revoke it.
- */
-export function runDataProfile(deps: DataProfileTriggerDeps, params: DataProfileTriggerParams): ResultAsync<void, DataProfileStartError> {
-    return new ResultAsync(dispatchClaimedProfile(deps, params, "Retry"));
-}
-
-/** The ledger error of a profile that a stop ended. A client shows it, and a retry can follow it. */
-export const DATA_PROFILE_STOPPED = "Data profiling was stopped";
-
-/** What the stop of a data profile reaches: the ledger pool, and the notice of a settled profile. */
-export type DataProfileStopDeps = {
-    readonly pool: Querier;
-    readonly logger?: Logger;
-    readonly notifyDataProfileSettled?: NotifyDataProfileSettled;
-};
-
-/**
- * Stop the profile workflow of an analysis, and fail its row. The body passes a cancel through its failure path,
- * thus the row, the rows of its pauses, and the settled notice converge here. The revoke of the mandate and the
- * teardown of the sandbox stay in the body, which runs them on its way out. The `running` guard of the row write keeps a profile that settled first.
- */
-export async function stopDataProfile(deps: DataProfileStopDeps, analysisId: string, workflowId: string): Promise<void> {
-    const logger = (deps.logger ?? createNoopLogger()).named("data-profile").with({ analysisId });
-    await DBOS.cancelWorkflow(workflowId);
-    const cleared = await clearPausesOfWork(deps.pool, workflowId);
-    if (cleared.isErr()) logger.warn("the pauses of a stopped profile did not clear", { op: cleared.error.op });
-    const failed = await failDataProfile(deps.pool, analysisId, DATA_PROFILE_STOPPED);
-    if (failed.isErr()) {
-        logger.error("the row of a stopped profile did not fail", { op: failed.error.op });
-        return;
-    }
-    await settleTerminalWrite(logger, analysisId, failed.value, "failed", deps.notifyDataProfileSettled);
-}
-
-/**
- * Concise, UI-safe failure reason. `data_profile_error` is surfaced verbatim
- * to the frontend, so raw errors — K8s API response bodies, multi-line stack
- * traces — must never reach it. The full error is preserved in the logs; this
+ * Concise, UI-safe failure reason. A host shows the error of the row, so raw errors — K8s API response bodies,
+ * multi-line stack traces — must never reach it. The full error is preserved in the logs; this
  * collapses to a single bounded line for display.
  */
 const PROFILE_ERROR_MAX_LEN = 200;

@@ -22,6 +22,7 @@ const unusedEmbedding: EmbeddingProvider = {
     },
 };
 import type { ExtendAnalysisFarm } from "../../sandbox/types.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { profilerSandboxAgentDeps, type DataProfileDeps } from "../data-profile.js";
 import { fakeLeases } from "../../sandbox/__fixtures__/leases.js";
 import { agentOrThrow } from "../../catalog/sign-in.js";
@@ -40,6 +41,7 @@ function makeProfileDeps(over: Partial<DataProfileDeps> = {}): DataProfileDeps {
         leases: fakeLeases(makeFakeSandboxAgentDeps().step.lease),
         workspaceFs: makeFakeWorkspaceFs(),
         resolveWorkspaceRoot: (resourceId: string) => Promise.resolve(`/tmp/sessions/${resourceId}`),
+        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         model: "claude-opus-4-7",
         // The projection copies fields and calls nothing, so an empty stub is safe.
         runAuthorizer: createLocalRunAuthorizer(),

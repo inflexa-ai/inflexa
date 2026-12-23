@@ -1,25 +1,25 @@
 /**
- * The read of the active work of a list of analyses, in one statement over the four sources of work: the claims of
- * the turns, the `running` runs, the `running` profiles, and the rows of the paused work. The rows carry no active
+ * The read of the active work of a list of analyses, in one statement over the sources of work: the claims of
+ * the turns, the `running` runs, and the rows of the paused work. The rows carry no active
  * test, because only DBOS knows which workflow still runs. The caller applies that test.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import type { WorkKind } from "../contracts/chat-parts.js";
+import type { AnalysisWorkKind } from "../contracts/chat-parts.js";
 import { PauseWaiterSchema, PauseCauseSchema } from "../contracts/schemas/chat-parts.js";
 import { tryQuery, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 import type { AnalysisPauseRecord } from "./paused-work.js";
 
-/** The source row that names a work. A work that no claim, run, or profile row names has `pause` as its source. */
-export type WorkSource = "turn" | "run" | "profile" | "pause";
+/** The source row that names a work. A work that no claim or run row names has `pause` as its source. */
+export type WorkSource = "turn" | "run" | "pause";
 
 /** One work of the read, with each pause row of the work. */
 export type WorkCandidate = {
     readonly workId: string;
-    readonly kind: WorkKind;
+    readonly kind: AnalysisWorkKind;
     readonly source: WorkSource;
     readonly analysisId: string;
     readonly threadId: string | null;
@@ -41,18 +41,18 @@ export type WorkByAnalysesInput = {
 
 const MAX_WORK_BY_ANALYSES = 200;
 
-const SOURCE_OF_RANK: readonly WorkSource[] = ["turn", "run", "profile", "pause"];
+const SOURCE_OF_RANK: readonly WorkSource[] = ["turn", "run", "pause"];
 
 const WorkRowSchema = z.object({
     work_id: z.string(),
-    kind: z.enum(["turn", "run", "profile"]),
-    source_rank: z.number().int().min(1).max(4),
+    kind: z.enum(["turn", "run"]),
+    source_rank: z.number().int().min(1).max(3),
     analysis_id: z.string(),
     thread_id: z.string().nullable(),
     user_id: z.string().nullable(),
     started_at: z.string().nullable(),
     p_workflow_id: z.string().nullable(),
-    p_work_kind: z.enum(["turn", "run", "profile"]).nullable(),
+    p_work_kind: z.enum(["turn", "run"]).nullable(),
     p_waiter: PauseWaiterSchema.nullable(),
     p_analysis_id: z.string().nullable(),
     p_thread_id: z.string().nullable(),
@@ -68,7 +68,7 @@ const WorkRowSchema = z.object({
 /*
  * The order has three groups. A work that waits comes first, the oldest pause first and the work id as the tie
  * break. A run that does not wait comes next, the newest start first and the run id, descending, as the tie break.
- * A turn or a profile that does not wait comes last, by work id. The group is a total order, thus a limit cuts it at
+ * A turn that does not wait comes last, by work id. The group is a total order, thus a limit cuts it at
  * the same place on each call.
  */
 const WORK_ORDER = `CASE WHEN first_paused_at IS NOT NULL THEN 0 WHEN source_rank = 2 THEN 1 ELSE 2 END,
@@ -79,8 +79,8 @@ const WORK_ORDER = `CASE WHEN first_paused_at IS NOT NULL THEN 0 WHEN source_ran
 
 /**
  * The active work of a list of analyses, with each pause row of each work, in one statement. An empty list gives an
- * empty result and sends no query. One source row names each work: the claim of a turn, a `running` run, or a
- * `running` profile, in that order of preference, and else its first pause row.
+ * empty result and sends no query. One source row names each work: the claim of a turn or a `running` run, in that
+ * order of preference, and else its first pause row.
  */
 export function queryWorkByAnalyses(pool: Querier, input: WorkByAnalysesInput): ResultAsync<WorkCandidate[], DbError> {
     if (input.analysisIds.length === 0) return okAsync([]);
@@ -104,11 +104,7 @@ export function queryWorkByAnalyses(pool: Querier, input: WorkByAnalysesInput): 
                      FROM cortex_runs
                      WHERE analysis_id = ANY($1::text[]) AND status = 'running'
                      UNION ALL
-                     SELECT data_profile_workflow_id, 'profile', 3, analysis_id, NULL::text, data_profile_user_id, NULL::text
-                     FROM cortex_analysis_state
-                     WHERE analysis_id = ANY($1::text[]) AND data_profile_status = 'running' AND data_profile_workflow_id IS NOT NULL
-                     UNION ALL
-                     SELECT work_id, work_kind, 4, analysis_id, thread_id, user_id, NULL::text
+                     SELECT work_id, work_kind, 3, analysis_id, thread_id, user_id, NULL::text
                      FROM pause_first
                  ) candidates
                  ORDER BY work_id, source_rank

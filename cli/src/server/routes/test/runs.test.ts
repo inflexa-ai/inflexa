@@ -12,7 +12,6 @@ import {
     type ApprovePlanInput,
     type ApprovePlanRefusal,
     type CortexRunRow,
-    type DataProfileStatus,
     type DbError,
     type PlanApproval,
     type PlanPage,
@@ -27,7 +26,7 @@ import {
 } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 
-import { DATA_PROFILE_RUN_LITERAL, type ChatPart } from "@inflexa-ai/harness/contracts/index.js";
+import type { ChatPart } from "@inflexa-ai/harness/contracts/index.js";
 
 import type { CancelRunResult, SandboxReadiness } from "../../../api/runs.ts";
 import type { ServerBootState } from "../../../api/server.ts";
@@ -132,7 +131,6 @@ const UNEXPECTED: RunRoutesOpts<Runtime> = {
     loadPlanRecord: failing("loadPlanRecord"),
     listPlanRunIds: failing("listPlanRunIds"),
     listPlans: failing("listPlans"),
-    loadProfile: failing("loadProfile"),
     subscribeRun: failing("subscribeRun"),
     cancelRun: failing("cancelRun"),
     decisionsOf: failing("decisionsOf"),
@@ -232,10 +230,6 @@ function planRecord(overrides: Partial<PlanRecord> = {}): PlanRecord {
         createdAt: "2026-10-01T00:00:00.000Z",
         ...overrides,
     };
-}
-
-function profileRow(overrides: Partial<DataProfileStatus> = {}): DataProfileStatus {
-    return { status: "completed", error: null, startedAt: null, completedAt: null, result: null, workflowId: null, seedInputCount: null, ...overrides };
 }
 
 /** A new analysis row in the test database. */
@@ -1344,21 +1338,6 @@ describe("GET {A}/run/:runId/stream", () => {
         expect(await sseFrames(await app.request(`/api/v1/analyses/${analysisId}/run/r1/stream`))).toEqual(parts);
     });
 
-    test("the workflow id of the data profile of the analysis is a stream of the analysis", async () => {
-        const subscribed: string[] = [];
-        const app = appWith({
-            getRun: () => okAsync(null),
-            loadProfile: (_pool, analysisId) => okAsync(analysisId === "mine" ? profileRow({ status: "running", workflowId: "wf-profile" }) : null),
-            subscribeRun: (_pool, options) => {
-                subscribed.push(options.runId);
-                return Promise.resolve();
-            },
-        });
-        expect((await app.request("/api/v1/analyses/mine/run/wf-profile/stream")).status).toBe(200);
-        expect(subscribed).toEqual(["wf-profile"]);
-        expect((await app.request("/api/v1/analyses/other/run/wf-profile/stream")).status).toBe(404);
-    });
-
     test("404 `not_found` for a run of a different analysis, with no subscription", async () => {
         const app = appWith({ getRun: () => okAsync(runRow({ runId: "r1", analysisId: "other" })) });
         const response = await app.request("/api/v1/analyses/mine/run/r1/stream");
@@ -1499,16 +1478,10 @@ describe("POST {A}/run/:runId/cancel", () => {
 });
 
 describe("GET {A}/chat-context", () => {
-    test("gives the agent and the profile state, and drives nothing", async () => {
+    test("gives the agent of the conversation", async () => {
         const analysisId = seedAnalysis();
-        const app = appWith({ loadProfile: () => okAsync(profileRow({ status: "running", startedAt: "2026-10-01T10:00:00.000Z", workflowId: "wf" })) });
-        const body = await jsonBody(app.request(`/api/v1/analyses/${analysisId}/chat-context`));
-        expect(body).toMatchObject({
-            analysisId,
-            agentId: "conversation-agent",
-            dataProfile: { status: "running", workflowId: "wf", startedAt: "2026-10-01T10:00:00.000Z" },
-        });
-        expect(body).not.toHaveProperty("parity");
+        const body = await jsonBody(appWith({}).request(`/api/v1/analyses/${analysisId}/chat-context`));
+        expect(body).toEqual({ analysisId, agentId: "conversation-agent" });
     });
 
     test("starts the legacy move of the marked analyses of its project and a pass of its sources, and waits for neither", async () => {
@@ -1516,7 +1489,6 @@ describe("GET {A}/chat-context", () => {
         const moved: string[] = [];
         const passed: string[] = [];
         const app = appWith({
-            loadProfile: () => okAsync(profileRow()),
             moveLegacySiblings: (projectId) => moved.push(projectId),
             passSources: (projectId) => {
                 passed.push(projectId);
@@ -1533,30 +1505,6 @@ describe("GET {A}/chat-context", () => {
         const response = await appWith({}).request("/api/v1/analyses/gone/chat-context");
         expect(response.status).toBe(404);
         expect(await jsonBody(response)).toEqual({ error: "not_found", message: "No analysis gone." });
-    });
-});
-
-describe("GET {A}/data-profile", () => {
-    test("`status: null` for an analysis that was never profiled", async () => {
-        const app = appWith({ loadProfile: () => okAsync(null) });
-        expect(await jsonBody(app.request("/api/v1/analyses/x/data-profile"))).toEqual({ status: null });
-    });
-
-    test("the ledger row, with the usage of the profile calls", async () => {
-        const analysisId = seedAnalysis();
-        seedUsage(analysisId, { runId: DATA_PROFILE_RUN_LITERAL }, 42);
-        const app = appWith({ loadProfile: () => okAsync(profileRow({ status: "failed", error: "no files", seedInputCount: 1 })) });
-        const view = await jsonBody(app.request(`/api/v1/analyses/${analysisId}/data-profile`));
-        expect(view).toEqual({
-            status: "failed",
-            error: "no files",
-            startedAt: null,
-            completedAt: null,
-            result: null,
-            workflowId: null,
-            seedInputCount: 1,
-            usage: { calls: 1, inputTokens: 42 },
-        });
     });
 });
 
