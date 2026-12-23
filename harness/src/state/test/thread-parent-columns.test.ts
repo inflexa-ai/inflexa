@@ -77,10 +77,9 @@ describe("cortex_analysis_threads parent and type columns", () => {
         expect(rows[0]).toEqual({ title: "Kept", thread_type: "conversation", parent_thread_id: null, parent_seq: null });
     });
 
-    // The subtree walk joins on parent_thread_id with no deleted_at predicate,
-    // and neither can the referential trigger behind ON DELETE CASCADE. Postgres
-    // uses a partial index only where it can prove the predicate holds, so a
-    // predicate on this index takes both paths to a sequential scan.
+    // The referential trigger behind ON DELETE CASCADE reads this column with no
+    // deleted_at predicate. Postgres uses a partial index only where it can prove
+    // the predicate, so a predicate on this index gives the trigger a sequential scan.
     it("indexes the parent column over every row, live or archived", async () => {
         const definition = (await threadIndexes()).idx_cortex_analysis_threads_parent_fk;
         expect(definition).toContain("(parent_thread_id)");
@@ -205,6 +204,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261223120000_keep_one_item_for_each_file",
             "20261223130000_permit_a_dataset_of_a_step",
             "20261223140000_keep_one_data_profile",
+            "20261223150000_drop_the_thread_index_of_the_tool_outputs",
         ]);
     }, 20_000);
 });

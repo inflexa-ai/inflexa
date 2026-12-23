@@ -26,6 +26,7 @@ import type { AgentDefinition, EmitFn } from "../../loop/types.js";
 import { compactionMarkerOf, contextRecordOf, isInterruptedMessage, turnStartOf, withRequestInputTokens } from "../../memory/ai-sdk-message-storage.js";
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
 import { createThreadStore } from "../../memory/thread-store.js";
+import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
 import { conversationRecordTurn, createThreadHistory, type StoredMessage } from "../../memory/thread-history.js";
 import { NOT_RUN_TOOL_RESULT } from "../../memory/tool-call-integrity.js";
 import { deriveThreadTitle } from "../../memory/derive-thread-title.js";
@@ -355,7 +356,7 @@ describe("prepareChatTurn", () => {
         const events: SessionProvenanceEvent[] = [];
         const store = createThreadStore(pool);
         (await store.createThread({ userId: "user-001", threadId: "t-archived", analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
-        (await store.archiveThread("t-archived"))._unsafeUnwrap();
+        await archiveThreadRow(pool, "t-archived");
 
         const result = await prepareChatTurn(
             { pool, resolveProjectView: NO_VIEW, provenance: { emitSessionEvent: (event) => events.push(event) } },
@@ -378,7 +379,7 @@ describe("prepareChatTurn", () => {
         const events: SessionProvenanceEvent[] = [];
         const store = createThreadStore(pool);
         (await store.createThread({ userId: "user-001", threadId: "t-archived-b", analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
-        (await store.archiveThread("t-archived-b"))._unsafeUnwrap();
+        await archiveThreadRow(pool, "t-archived-b");
 
         const result = await prepareChatTurn(
             { pool, resolveProjectView: NO_VIEW, provenance: { emitSessionEvent: (event) => events.push(event) } },
@@ -1276,7 +1277,7 @@ describe("the run of a chat turn", () => {
     it("gives not_found for a turn on an archived thread, sends no model request, and leaves the thread archived", async () => {
         const store = createThreadStore(pool);
         (await store.createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "Archived" }))._unsafeUnwrap();
-        (await store.archiveThread(THREAD))._unsafeUnwrap();
+        await archiveThreadRow(pool, THREAD);
         const model = scriptedModel([]);
 
         const result = await runInProcessTurn(depsFor(resolverFor(agentWith([echoTool()])), model), params());

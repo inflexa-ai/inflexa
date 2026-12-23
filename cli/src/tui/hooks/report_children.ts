@@ -24,9 +24,7 @@ const [children, setChildren] = createSignal<readonly ThreadSummary[]>(NO_CHILDR
  * The live report children of the open conversation thread, in the order that the store gives them.
  * Read it in a tracking scope to repaint on a bind or a refresh.
  *
- * LIVE alone, and nothing here does the filter. The store hides an archived row unless
- * `includeArchived` widens the listing, and an archive stamps the whole subtree. Thus an archived
- * child leaves this surface at the next refresh, and a caller needs no rule of its own for it.
+ * LIVE alone, and nothing here does the filter: the store gives no archived row.
  */
 export const reportChildren = children;
 

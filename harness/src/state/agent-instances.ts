@@ -238,7 +238,7 @@ export function waitingStepMessages(pool: Querier, runThreadId: string, stepId: 
 
 /**
  * Remove the messages that wait for a step that never started, and give the ids of those steps. A step that never
- * started has no thread row, thus the purge of a thread or of an analysis cannot find its inbox.
+ * started has no thread row, thus the purge of an analysis cannot find its inbox.
  */
 export function dropUnstartedStepMessages(pool: Querier & Connectable, runThreadId: string, stepIds: readonly string[]): ResultAsync<string[], DbError> {
     const stepOf = new Map(stepIds.map((stepId) => [stepThreadIdOf(runThreadId, stepId), stepId] as const));

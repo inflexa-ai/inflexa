@@ -11,42 +11,10 @@
  * a workflow step feels immediately wrong.
  *
  * A thread may name another as its parent, so the rows under one analysis form
- * a forest rather than a flat list. The three lifecycle verbs each answer that
- * edge differently, and the differences are the substance of this module.
+ * a forest rather than a flat list.
  *
- * `archiveThread` is recoverable: it stamps `deleted_at` on the named thread
- * and on every descendant, and because `getThread` and the default
- * `listThreads` filter `deleted_at IS NULL` an archived thread is
- * indistinguishable from an absent one while its row and every one of its
- * `messages` rows stay in storage. `unarchiveThread` clears the stamp on ONE
- * row and the thread reads as it did; a listing widened with `includeArchived`
- * is the only way to obtain the id it takes, so the recovery is reachable by a
- * host that holds no thread ids it obtained elsewhere.
- * `purgeThread` is not recoverable: it removes the `messages` rows, the recorded
- * message ids, the turn records, the report session-state rows, the kept tool outputs, and the metadata rows of the whole subtree in one
- * transaction, so a failure partway leaves them all — never a thread stripped of
- * its transcript, nor a transcript with nothing naming it. It is the thread-scoped member of this package's
- * reclamation vocabulary — `purgeAnalysis` reclaims an analysis's whole
- * persisted footprint, `purgeThread` one subtree's.
- *
- * The directory of a report session takes the name of its thread id. Thus
- * `purgeThread` gives back the ids that it erased, because a host that reclaims
- * those directories has no other source for the set.
- *
- * A purge creates no orphan of its own, but it is NOT serialized against a
- * concurrent `appendTurn`: `messages` carries no foreign key to
- * `cortex_analysis_threads`, and the append deliberately tolerates a missing
- * metadata row. A turn committing after the purge therefore persists messages
- * under a `thread_id` that no longer resolves to an analysis, leaving them
- * unreachable by any later thread- or analysis-scoped reclamation. Stop writes
- * to every thread in the subtree — unbind each from any live conversation —
- * before purging its root; this store cannot observe a host's in-flight turns,
- * so it does not enforce that.
- *
- * The items have the same race. A session write that commits after the purge
- * leaves an item that a thread id with no thread owns. No later purge of a thread
- * reaches that item, and only the delete of its folder or the purge of its
- * analysis removes it.
+ * A stored row can carry `deleted_at` from an earlier version. Each read treats
+ * that row as absent.
  */
 
 import { randomUUID } from "node:crypto";
@@ -57,7 +25,6 @@ import { type DbError, type Connectable, tryMutation, tryQuery, withTransaction 
 import { presentFirst } from "../lib/present.js";
 import type { DomainError } from "../lib/result.js";
 import type { Querier } from "../state/db.js";
-import { waitForMessageIdBackfill } from "./message-ids.js";
 import { appendTurnIn, type ConversationTurn } from "./thread-history.js";
 
 /**
@@ -107,10 +74,8 @@ export type Thread = {
     readonly createdAt: Date;
     readonly updatedAt: Date;
     /**
-     * The archive tombstone — `null` on a live thread, the moment it left view
-     * on an archived one. Required rather than optional: a row is always one or
-     * the other, so a caller listing archived threads has no `undefined` case to
-     * fall through and render a tombstoned conversation as live.
+     * The time that an earlier version stored on the row, or `null` on a live thread. Each read treats a row with a
+     * time as absent. `createThread` gives an existing row back with it, thus a caller can refuse that thread.
      */
     readonly deletedAt: Date | null;
     /** The id of the model that the thread runs on. `null`: the model of the host. */
@@ -196,22 +161,10 @@ export type ListThreadsInput = {
     readonly page?: number;
     readonly perPage?: number;
     /**
-     * Widen the listing to archived threads alongside live ones. It widens, it
-     * does not switch: a caller wanting only the archived rows filters the
-     * result on `deletedAt`, which an archived-only listing could not be
-     * widened back out of.
-     */
-    readonly includeArchived?: boolean;
-    /**
      * Narrow to one kind of session, exact match. Omitting it narrows NOTHING —
      * a caller that supplies no filter receives every type, which is what a
      * session picker wants: a user browsing an analysis expects to reach a
      * report session directly.
-     *
-     * That is the opposite polarity to `includeArchived`, which widens a listing
-     * that is narrow by default, and the difference is deliberate. An archived
-     * thread is hidden state — showing it takes an explicit ask. A report
-     * session is not hidden state, so nothing has to ask for it.
      */
     readonly type?: ThreadType;
     /** Narrow to one thread's direct children, exact match. Same polarity as `type`: omitting it narrows nothing. */
@@ -259,7 +212,7 @@ export type ThreadStore = {
      * existing id is a no-op that preserves the existing row (including its
      * `created_at`) and reads none of the supplied type, parent, or anchor. A
      * caller that needs those persisted compares them against the returned row.
-     * Returns the live row.
+     * Returns the stored row, live or archived.
      *
      * Refused with a `ThreadInputError`, no row written: a parent belonging to
      * another analysis, a parent supplied without its anchor or an anchor
@@ -287,49 +240,9 @@ export type ThreadStore = {
      */
     setModel(threadId: string, model: string | null): ResultAsync<Thread | null, DbError>;
     /**
-     * Soft-delete the subtree: stamp `deleted_at` on the named thread and on
-     * every descendant reachable through `parent_thread_id`, at any depth, so a
-     * hidden thread never leaves a visible child behind. Every row and every one
-     * of their messages remain, and any thread in the subtree that was already
-     * archived keeps the stamp it got the first time.
-     */
-    archiveThread(threadId: string): ResultAsync<void, DbError>;
-    /**
-     * Clear `deleted_at` on the named thread ALONE, returning it and its
-     * messages to view exactly as they read before the archive; every descendant
-     * is left as it was found. No-op on a live or absent thread.
-     *
-     * The asymmetry against `archiveThread` is what keeps the schema honest. A
-     * symmetric cascade would restore a child the user had archived on its own
-     * beforehand, so a row would have to record whether a cascade or a
-     * deliberate action set its tombstone — a fourth column carrying nothing
-     * else. With the asymmetry no row needs that distinction, and every archived
-     * thread is recovered the same way: by naming it, which a listing widened
-     * with `includeArchived` supplies.
-     */
-    unarchiveThread(threadId: string): ResultAsync<void, DbError>;
-    /**
-     * Reclaim the subtree's whole footprint: the named thread, every descendant
-     * reachable through `parent_thread_id` at any depth, and the `messages` rows
-     * and the turn records of every one of them, removed together in one transaction. Unrecoverable — no
-     * thread row, message, or turn record survives. The ledger rows of the files that the threads own stay, with the
-     * analysis as their owner, because the store removes no file: a host that removes a folder of a session also deletes
-     * its rows. Until then, the path of each row under `conversation-sessions/<id>/` or `report-sessions/<id>/` keeps
-     * the erased thread id. A session write that commits after the purge can leave a row that an erased thread owns
-     * (see the race above). A `thread_id` with no row succeeds as a no-op.
-     *
-     * The value holds the id of each thread that the purge erased, the named one
-     * and every descendant, in no promised order. A purge that erases nothing
-     * gives back an empty array. The directory of a report session takes the
-     * name of its thread id, thus a host that reclaims those directories has no
-     * other source for the set that went.
-     */
-    purgeThread(threadId: string): ResultAsync<readonly string[], DbError>;
-    /**
-     * Threads for one analysis, newest-updated first, paginated. Live threads
-     * only unless `includeArchived` widens the set, and every type under every
-     * parent unless `type` / `parentThreadId` narrow it; `total` and `hasMore`
-     * always describe whichever set the page was drawn from.
+     * Live threads for one analysis, newest-updated first, paginated. Every type
+     * under every parent unless `type` / `parentThreadId` narrow it; `total` and
+     * `hasMore` always describe the set the page was drawn from.
      */
     listThreads(input: ListThreadsInput): ResultAsync<ThreadPage, DbError>;
     /**
@@ -383,25 +296,6 @@ type ThreadRow = {
  */
 const THREAD_COLUMNS =
     "thread_id, analysis_id, title, thread_type, parent_thread_id, parent_seq::text AS parent_seq, created_at, updated_at, deleted_at, model, user_id, project_id";
-
-/**
- * The named thread plus every descendant reachable through `parent_thread_id`,
- * at any depth. Fixed text taking the thread id as `$1`, and the single
- * definition the subtree statements share, so archive and purge cannot come to
- * walk to different depths.
- *
- * `UNION`, not `UNION ALL`: deduplicating against the rows already collected
- * makes the walk terminate even if a row ever came to name an ancestor as its
- * parent — a shape no write path here produces, and one the column does not
- * forbid either.
- */
-const SUBTREE_CTE = `WITH RECURSIVE subtree(thread_id) AS (
-     SELECT thread_id FROM cortex_analysis_threads WHERE thread_id = $1
-     UNION
-     SELECT child.thread_id
-       FROM cortex_analysis_threads child
-       JOIN subtree ON child.parent_thread_id = subtree.thread_id
-   )`;
 
 type ListedThreadRow = ThreadRow & {
     readonly report_version_id: string | null;
@@ -556,8 +450,7 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
         if (parentThreadId === null) return insertThread(input);
 
         // A data-integrity rule, not an authorization one: it keeps a parent edge
-        // inside a single analysis, so a subtree walk can never cross into
-        // another analysis's rows. The store never compares a caller's request
+        // inside a single analysis. The store never compares a caller's request
         // scope against a row.
         return parentAnalysisOf(parentThreadId).andThen((parentAnalysisId): ResultAsync<Thread, DbError | ThreadInputError> => {
             if (parentAnalysisId !== null && parentAnalysisId !== input.analysisId) {
@@ -629,228 +522,6 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
         ).map(({ rows }) => (rows[0] ? toThread(rows[0]) : null));
     }
 
-    function archiveThread(threadId: string): ResultAsync<void, DbError> {
-        return tryMutation("thread-store.archiveThread", () =>
-            pool.query(
-                // The stamp reaches the whole subtree because a hidden thread must
-                // not leave a visible child behind — and to any depth, since the
-                // column permits a grandchild and a one-level sweep would leave one
-                // listed under a parent the user can no longer see.
-                //
-                // The tombstone guard is what makes a second archive change nothing:
-                // the stamp records when a thread left view, and re-stamping it would
-                // push that moment forward on every repeat. It sits on the UPDATE and
-                // not on the walk, because a walk that stopped at an already-archived
-                // child would never reach the live grandchild underneath it.
-                //
-                // `NOW()` is the transaction's clock, so every row this sweep reaches
-                // carries the same stamp — one archive action reads back as one moment.
-                //
-                // `updated_at` is untouched, for the reason `unarchiveThread` carries:
-                // it orders the listing by conversation activity, and moving a thread
-                // out of view is not activity.
-                `${SUBTREE_CTE}
-         UPDATE cortex_analysis_threads
-         SET deleted_at = NOW()
-         WHERE thread_id IN (SELECT thread_id FROM subtree) AND deleted_at IS NULL`,
-                [threadId],
-            ),
-        ).map(() => undefined);
-    }
-
-    function unarchiveThread(threadId: string): ResultAsync<void, DbError> {
-        return tryMutation("thread-store.unarchiveThread", () =>
-            pool.query(
-                // One row, against an archive that sweeps the subtree. The asymmetry
-                // is what keeps the schema honest: a symmetric cascade would restore
-                // a child the user had archived on its own before the parent was, so
-                // a row would have to record whether a cascade or a deliberate action
-                // set its tombstone — a fourth column carrying nothing else. With the
-                // asymmetry no row carries that distinction, and every archived
-                // thread is recovered the same way, by naming it.
-                //
-                // `updated_at` is untouched on purpose: it orders the listing by
-                // conversation activity, and restoring a thread to view is not
-                // activity — a restored thread lands back where its last turn left it.
-                `UPDATE cortex_analysis_threads
-         SET deleted_at = NULL
-         WHERE thread_id = $1 AND deleted_at IS NOT NULL`,
-                [threadId],
-            ),
-        ).map(() => undefined);
-    }
-
-    function purgeThread(threadId: string): ResultAsync<readonly string[], DbError> {
-        // One transaction for every statement: `messages` is attributable to an
-        // analysis only by joining through `cortex_analysis_threads`, so a metadata
-        // row removed without its messages strands them beyond the reach of any
-        // later reclamation. Either the whole set goes or none of it does.
-        //
-        // The explicit message delete must reach the same depth the database
-        // cascade reaches. The cascade on `parent_thread_id` removes a
-        // descendant's row recursively, but it cannot touch that descendant's
-        // `messages` — no foreign key connects them — so a one-level delete here
-        // would strand a grandchild's transcript exactly as a bare cascade strands
-        // a child's.
-        //
-        // The session state of a report thread goes the same way, and for the same
-        // reason: `cortex_report_session_state` carries no foreign key to
-        // `cortex_analysis_threads` either, so the cascade cannot reach it. Its row
-        // holds a whole draft document, and a purged thread can never be composed
-        // again, so a row left behind is dead weight until the analysis purge runs.
-        // The stored results of its authoring calls go with it, for the same reason.
-        //
-        // Messages go first, and the thread rows go last: the walk every statement
-        // shares reads the very rows the last one removes. Thus a thread delete before
-        // the others leaves the subtree unresolvable before a later statement names its
-        // transcripts and its drafts.
-        //
-        // The last statement names the exact set of erased threads through the
-        // same walk, thus `RETURNING` is the whole source of the ids. A separate
-        // read cannot supply them: before the delete it costs a round trip on a
-        // set that can still change, and after it the rows are gone.
-        return withTransaction(pool, "thread-store.purgeThread", (client) =>
-            waitForMessageIdBackfill(client, "thread-store.purgeThread")
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.messages", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         DELETE FROM messages WHERE thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.messageIds", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         DELETE FROM cortex_message_ids WHERE thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.turnRecords", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         DELETE FROM cortex_thread_turns WHERE thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.reportSessionState", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         DELETE FROM cortex_report_session_state WHERE thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.authoringResults", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         DELETE FROM cortex_authoring_results WHERE thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                // A kept text of a run names no thread, thus it stays for the analysis purge.
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.toolOutputs", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         DELETE FROM cortex_tool_outputs WHERE thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                // The inbox of a thread, its wake records, its run subscriptions, and its dead letters carry no foreign key either.
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.inboxItems", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         DELETE FROM cortex_inbox_items WHERE thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.inboxItemIds", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         DELETE FROM cortex_inbox_item_ids WHERE thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.threadWakes", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         DELETE FROM cortex_thread_wakes WHERE thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.runSubscriptions", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         DELETE FROM cortex_run_subscriptions WHERE thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.stepWatches", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         DELETE FROM cortex_step_watches WHERE thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.agentDeadLetters", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         DELETE FROM cortex_agent_dead_letters WHERE thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                // The analysis takes each item that a thread of the subtree owns, and the item stays: the host decides
-                // about the bytes, and a file can stay on disk after its session goes. The statement reads the items of
-                // one analysis through the key, because no index serves `thread_id`.
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.sessionItemThreads", () =>
-                        client.query(
-                            `${SUBTREE_CTE}
-         UPDATE cortex_items SET origin = 'analysis', thread_id = NULL
-          WHERE owner_id = (SELECT analysis_id FROM cortex_analysis_threads WHERE thread_id = $1)
-            AND owner_kind = 'analysis'
-            AND origin = 'thread'
-            AND thread_id IN (SELECT thread_id FROM subtree)`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                .andThen(() =>
-                    tryMutation("thread-store.purgeThread.thread", () =>
-                        client.query<{ thread_id: string }>(
-                            `${SUBTREE_CTE}
-         DELETE FROM cortex_analysis_threads WHERE thread_id IN (SELECT thread_id FROM subtree)
-         RETURNING thread_id`,
-                            [threadId],
-                        ),
-                    ),
-                )
-                .map(({ rows }) => rows.map((row) => row.thread_id)),
-        );
-    }
-
     function listThreads(input: ListThreadsInput): ResultAsync<ThreadPage, DbError> {
         const perPage = Math.min(Math.max(input.perPage ?? DEFAULT_PER_PAGE, 1), MAX_PER_PAGE);
         const page = Math.max(input.page ?? 0, 0);
@@ -861,19 +532,9 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
         // fragment AND the values it binds — makes them unable to disagree. Every
         // predicate is fixed text and every value rides as a bound parameter, so
         // no caller string ever reaches the SQL.
-        //
-        // The widened scope is the one that cannot use the `analysis_id` index,
-        // which is partial on `deleted_at IS NULL`: dropping the predicate drops
-        // the index with it, so an archived-inclusive listing scans. Deliberate —
-        // the live listing is the hot path and keeps its index, while widening is a
-        // rare, user-initiated recovery. A deployment that made it routine would
-        // want a plain `analysis_id` index beside the partial one, not this listing
-        // changed. A listing narrowed by parent is indexed either way: the
-        // `parent_thread_id` index carries no predicate, for the subtree walk's sake.
         const scopeValues: unknown[] = [input.analysisId];
         // An agent instance is a thread of an agent, not a session of a person, thus no list of the sessions gives it.
-        const predicates = ["analysis_id = $1", "instance_key IS NULL"];
-        if (!input.includeArchived) predicates.push("deleted_at IS NULL");
+        const predicates = ["analysis_id = $1", "instance_key IS NULL", "deleted_at IS NULL"];
         if (input.type !== undefined) {
             scopeValues.push(input.type);
             predicates.push(`thread_type = $${scopeValues.length}`);
@@ -1006,9 +667,6 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
         updateTitle,
         setAutoTitle,
         setModel,
-        archiveThread,
-        unarchiveThread,
-        purgeThread,
         listThreads,
         listRecentThreads,
         resolveConversationThread,

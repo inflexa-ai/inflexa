@@ -39,8 +39,6 @@ export type ThreadQuery = {
     /** The list holds no agent instance, thus only these two types narrow it. */
     readonly type?: Extract<ThreadType, "conversation" | "report">;
     readonly parentThreadId?: string;
-    /** Add the archived threads to the live ones. */
-    readonly includeArchived?: boolean;
 };
 
 /** `GET {A}/conversation`: the one canonical live conversation thread of an analysis (created if absent). */
@@ -58,7 +56,6 @@ export function fetchThreads(
     const params = pageParams(page);
     if (query.type !== undefined) params.set("type", query.type);
     if (query.parentThreadId !== undefined) params.set("parentThreadId", query.parentThreadId);
-    if (query.includeArchived === true) params.set("includeArchived", "true");
     return request<ThreadList>("GET", `${analysisPath(analysisId)}/threads?${params.toString()}`, {}, opts);
 }
 

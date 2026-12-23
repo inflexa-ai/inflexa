@@ -5,6 +5,7 @@ import { presentFirst } from "../../lib/present.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore, type ThreadStore } from "../../memory/thread-store.js";
+import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
 import type { MemoryPort } from "../../memory/port.js";
 import { createPostgresMemory } from "../../memory/postgres-memory.js";
 import { upsertAnalysis } from "../../state/analyses.js";
@@ -195,7 +196,7 @@ describe("spawnReportSession refusals", () => {
 
     it("refuses an archived parent with parent_not_found and writes no row", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
-        (await store.archiveThread("p1"))._unsafeUnwrap();
+        await archiveThreadRow(pool, "p1");
 
         const failed = (await spawn.spawnReportSession("p1", BRIEF, undefined, SESSION))._unsafeUnwrapErr();
 
@@ -539,7 +540,7 @@ describe("reportSessionDelta", () => {
     it("gives no child and no count when the one report child is archived", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
         const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, SESSION))._unsafeUnwrap();
-        (await store.archiveThread(child.threadId))._unsafeUnwrap();
+        await archiveThreadRow(pool, child.threadId);
 
         const delta = (await spawn.reportSessionDelta("p1"))._unsafeUnwrap();
 

@@ -9,7 +9,6 @@ import type { Pool } from "pg";
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { createThreadStore } from "../../memory/thread-store.js";
 import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../db.js";
 import { setItemGroups, upsertNotes } from "../file-notes.js";
@@ -524,21 +523,6 @@ describe("the versions of stored files", () => {
             [null, null],
             [null, null],
             [null, null],
-        ]);
-    });
-
-    it("keeps the stored copy when the thread is purged", async () => {
-        const owner = analysis("stored-purge");
-        const place = { analysisId: owner.analysisId, indexRootId: "drive", folder: "" };
-        const store = createThreadStore(pool);
-        const file = sessionItem("conversation-sessions/stored-thread/output.csv", { by: "thread", threadId: "stored-thread", hash: "sha256:chat" });
-        (await store.createThread({ threadId: file.origin.threadId, analysisId: owner.analysisId, userId: "u1" }))._unsafeUnwrap();
-        (await upsertSessionItem(pool, owner, file))._unsafeUnwrap();
-        expect((await recordStoredFiles(pool, place, [{ path: file.path, sizeBytes: file.sizeBytes, version: "drive-v1" }]))._unsafeUnwrap()).toBe(1);
-
-        (await store.purgeThread(file.origin.threadId))._unsafeUnwrap();
-        expect(await rowsOf(owner.analysisId)).toMatchObject([
-            { path: file.path, origin: "analysis", thread_id: null, stored_version: "drive-v1", stored_index_root_id: place.indexRootId },
         ]);
     });
 

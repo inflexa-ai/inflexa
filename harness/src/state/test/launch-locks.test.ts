@@ -9,6 +9,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { presentAt } from "../../lib/present.js";
 import type { TransactionQuerier } from "../../lib/db-result.js";
 import { createThreadStore, type ThreadStore } from "../../memory/thread-store.js";
+import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
 import { insertRunAgent } from "../agent-instances.js";
 import { upsertAnalysis } from "../analyses.js";
 import { lockForLaunch, upsertPlan } from "../plans.js";
@@ -187,7 +188,7 @@ describe("lockForLaunch with a thread", () => {
         inTransactions(async () => {
             expect((await awaitOk(lockForLaunch(first, LAUNCH))).threadIsLive).toBe(true);
             let settled = false;
-            const archived = awaitOk(threads.archiveThread(OWN.threadId)).finally(() => {
+            const archived = archiveThreadRow(pool, OWN.threadId).finally(() => {
                 settled = true;
             });
             await someoneWaitsOn(pool, first);

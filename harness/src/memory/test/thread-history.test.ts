@@ -33,6 +33,7 @@ import {
     type TurnWriteResult,
 } from "../thread-history.js";
 import { createThreadStore } from "../thread-store.js";
+import { archiveThreadRow } from "../__fixtures__/archive-thread.js";
 import { presentAt, presentFind, presentLast } from "../../lib/present.js";
 
 const THREAD = "analysis-thread-1";
@@ -356,7 +357,7 @@ describe("appendTurn thread activity", () => {
     it("leaves a soft-deleted thread's tombstone unmoved while persisting the turn", async () => {
         const store = createThreadStore(pool);
         (await store.createThread({ userId: "u-1", threadId: THREAD, analysisId: ANALYSIS, title: "Deleted" }))._unsafeUnwrap();
-        (await store.archiveThread(THREAD))._unsafeUnwrap();
+        await archiveThreadRow(pool, THREAD);
 
         // Read the timestamp as text: the driver parses `timestamptz` into a JS
         // `Date`, and at millisecond resolution a bump this fast can land inside

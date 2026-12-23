@@ -9,6 +9,7 @@ import type { Pool } from "pg";
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { createThreadStore } from "../../memory/thread-store.js";
+import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
 import type { DraftDocument } from "../../report-model/draft.js";
 import { createFixtureResolver } from "../../report-model/fixture-resolver.js";
 import type { ReportSnapshot } from "../../report-model/reference-resolver.js";
@@ -213,7 +214,7 @@ describe("a read of a host", () => {
         await seed("t-archived", draftWith("Hidden"));
         await preview("t-archived");
         await record("t-archived");
-        (await createThreadStore(pool).archiveThread("t-archived"))._unsafeUnwrap();
+        await archiveThreadRow(pool, "t-archived");
         expect((await reads.draftView(sessionOf("t-archived")))._unsafeUnwrap()).toBeNull();
         expect((await reads.versionView(sessionOf("t-archived")))._unsafeUnwrap()).toBeNull();
     });

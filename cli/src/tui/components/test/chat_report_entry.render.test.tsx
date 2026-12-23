@@ -239,25 +239,6 @@ describe("the report entries of a mounted transcript", () => {
         expect(rowOf(frame, REQUEST_2)).toBeLessThan(rowOf(frame, REPLY_2));
         expect(rowOf(frame, REPLY_2)).toBeLessThan(rowOf(frame, REQUEST_3));
     });
-
-    test("an archived child leaves the surface, and each other child keeps its own position", async () => {
-        // An archive stamps the whole subtree and the listing hides the stamped row, thus the entry goes
-        // at the next refresh. The survivors keep their own anchors: one at its part, one at the tail.
-        const rows = rowsWithSpawns(11, ["child-1"]).map((r) => (r.seq === 13 ? { ...r, spawns: ["child-2"] } : r));
-        const all = [
-            reportSummary({ id: "child-1", title: "Volcano report", parentThreadId: SID }),
-            reportSummary({ id: "child-2", title: "Pathway report", parentThreadId: SID, archivedAt: "2026-07-09T09:30:00.000Z" }),
-            reportSummary({ id: "child-3", title: "Enrichment report", parentThreadId: SID }),
-        ];
-        const frame = await frameWith(
-            rows,
-            all.filter((t) => t.archivedAt === undefined),
-        );
-
-        expect(frame).not.toContain("Pathway report");
-        expect(rowOf(frame, "Volcano report")).toBeLessThan(rowOf(frame, REQUEST_2));
-        expect(rowOf(frame, REPLY_3)).toBeLessThan(rowOf(frame, "Enrichment report"));
-    });
 });
 
 // The banner under the stream carries the remedy of a failed turn. A remedy is the part of the message that

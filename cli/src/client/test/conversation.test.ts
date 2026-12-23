@@ -185,8 +185,8 @@ describe("fetchThread", () => {
 describe("fetchThreads", () => {
     test("sends each filter that is set as a query value", async () => {
         const { opts, urls } = withFetch(() => Response.json({ threads: [], total: 0, page: 1, perPage: 5, hasMore: false }));
-        (await fetchThreads("a1", { type: "report", parentThreadId: "p1", includeArchived: true }, { page: 1, perPage: 5 }, opts))._unsafeUnwrap();
-        expect(urls).toEqual([`${BASE}/api/v1/analyses/a1/threads?page=1&perPage=5&type=report&parentThreadId=p1&includeArchived=true`]);
+        (await fetchThreads("a1", { type: "report", parentThreadId: "p1" }, { page: 1, perPage: 5 }, opts))._unsafeUnwrap();
+        expect(urls).toEqual([`${BASE}/api/v1/analyses/a1/threads?page=1&perPage=5&type=report&parentThreadId=p1`]);
     });
 });
 

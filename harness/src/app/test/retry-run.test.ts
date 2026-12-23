@@ -9,6 +9,7 @@ import { createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../
 import type { AuthorizeRunInput, RunAuthorizer } from "../../execution/run-authorizer.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
+import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
 import { insertRun, queryRun, queryRunsByAnalysis, updateRunStatus, upsertAnalysis, upsertPlan, type RunStatus } from "../../state/index.js";
 import { setAnalysisProject } from "../../state/items.js";
 import { seedStepExecutions, updateStepExecution, type UpdateStepExecutionInput } from "../../state/step-executions.js";
@@ -180,7 +181,7 @@ describe("retryRun", () => {
             auth: makeLocalAuth(),
         };
         const first = (await retryRun(depsOf(d), input))._unsafeUnwrap();
-        (await createThreadStore(pool).archiveThread(THREAD_ID))._unsafeUnwrap();
+        await archiveThreadRow(pool, THREAD_ID);
 
         expect((await retryRun(depsOf(d), input))._unsafeUnwrap()).toEqual(first);
         expect(d.launches.map((launch) => launch.workflowId)).toEqual([first.runId]);
@@ -222,11 +223,7 @@ describe("retryRun", () => {
             depsOf(d, {
                 runAuthorizer: {
                     ...d.runAuthorizer,
-                    authorize: (input) =>
-                        createThreadStore(pool)
-                            .archiveThread(THREAD_ID)
-                            .mapErr((cause) => ({ reason: cause.op, suspend: false }))
-                            .andThen(() => d.runAuthorizer.authorize(input)),
+                    authorize: (input) => ResultAsync.fromSafePromise(archiveThreadRow(pool, THREAD_ID)).andThen(() => d.runAuthorizer.authorize(input)),
                 },
             });
 
