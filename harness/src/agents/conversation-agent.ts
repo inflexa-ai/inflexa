@@ -73,7 +73,7 @@ import {
     createWriteFileTool,
     createShowFileTool,
 } from "../tools/workspace/index.js";
-import { showUserTool } from "../tools/display/index.js";
+import { createDrawChartTool, createShowUserTool } from "../tools/display/index.js";
 import { createRecallMemoryTool, createRememberTool } from "../tools/memory/index.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { createListAvailablePackagesTool } from "../tools/sandbox/list-available-packages.js";
@@ -136,8 +136,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      * Omitted falls back to the no-op recorder.
      */
     readonly usageRecorder?: UsageRecorder;
-    /** Adds `read_tool_output`, and each loop-driving tool gives the same store to its sub-agent. */
-    readonly toolOutputStore?: ToolOutputStore;
+    /** Holds the drawn charts and the long tool results. Each loop-driving tool gives the same store to its sub-agent. */
+    readonly toolOutputStore: ToolOutputStore;
     /**
      * The agent catalog. Each turn reads it: the connectors, the skills, and the MCP servers of the agent, the
      * executors of `execute_analysis`, and whether the analogy reasoner is on.
@@ -448,7 +448,8 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
                 logger: deps.logger,
             }),
             // Display.
-            showUserTool,
+            createDrawChartTool({ workspaceFs, toolOutputStore }),
+            createShowUserTool({ toolOutputStore }),
             createShowPlanTool(pool),
             createReadPlanTool(pool),
             createShowFileTool(workspaceFs),
@@ -458,7 +459,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             createListFilesTool(workspaceFs, pool),
             createFileStatTool(workspaceFs, pool),
             createGrepTool(workspaceFs),
-            ...(toolOutputStore ? [createReadToolOutputTool(toolOutputStore)] : []),
+            createReadToolOutputTool(toolOutputStore),
             // The test render of a template directory that the agent wrote.
             createRenderTemplateTool(workspaceFs),
             // Workspace write pair over the session-scoped mutate seam. The working

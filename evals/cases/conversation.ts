@@ -51,7 +51,8 @@ import {
 import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 import type { FileHitType } from "@inflexa-ai/harness/state/file-search.js";
 
-import type { ScriptedResult, ToolScript } from "../lib/agent.js";
+import { REAL_TOOL, type ScriptedResult, type ToolScript } from "../lib/agent.js";
+import { shownChartReadable } from "../lib/chart.js";
 import { DOWNLOADS, downloadedPathOf, downloadTool, projectFileTools, type ProjectFiles } from "../lib/downloads.js";
 
 const LITERATURE_TOOLS = ["pubmed", "search_semantic_scholar", "search_arxiv"];
@@ -203,6 +204,62 @@ const REPORT_TOOLS = {
         ok: { outcome: "started", threadId: "0193f7b0-1111-7c00-8d3c-4b6e0f1a2c33" },
     },
 };
+
+/** The normalized enrichment score of each hallmark gene set, more long names than a chart of a chat holds with no care. */
+const HALLMARK_SCORES = [
+    "HALLMARK_TNFA_SIGNALING_VIA_NFKB\t2.96",
+    "HALLMARK_INTERFERON_GAMMA_RESPONSE\t2.94",
+    "HALLMARK_INTERFERON_ALPHA_RESPONSE\t2.77",
+    "HALLMARK_INFLAMMATORY_RESPONSE\t2.72",
+    "HALLMARK_IL6_JAK_STAT3_SIGNALING\t2.65",
+    "HALLMARK_COMPLEMENT\t2.22",
+    "HALLMARK_ALLOGRAFT_REJECTION\t1.96",
+    "HALLMARK_APOPTOSIS\t1.95",
+    "HALLMARK_IL2_STAT5_SIGNALING\t1.73",
+    "HALLMARK_HYPOXIA\t1.65",
+    "HALLMARK_P53_PATHWAY\t1.62",
+    "HALLMARK_KRAS_SIGNALING_UP\t1.61",
+    "HALLMARK_UV_RESPONSE_UP\t1.53",
+    "HALLMARK_COAGULATION\t1.49",
+    "HALLMARK_EPITHELIAL_MESENCHYMAL_TRANSITION\t1.4",
+    "HALLMARK_UNFOLDED_PROTEIN_RESPONSE\t1.4",
+    "HALLMARK_MTORC1_SIGNALING\t1.33",
+    "HALLMARK_PEROXISOME\t-1.4",
+    "HALLMARK_FATTY_ACID_METABOLISM\t-1.47",
+    "HALLMARK_BILE_ACID_METABOLISM\t-1.48",
+    "HALLMARK_G2M_CHECKPOINT\t-1.58",
+    "HALLMARK_E2F_TARGETS\t-1.72",
+    "HALLMARK_MYC_TARGETS_V1\t-2.17",
+    "HALLMARK_OXIDATIVE_PHOSPHORYLATION\t-2.33",
+].join("\n");
+
+/** The -log10 adjusted p-value of each GO term. */
+const GO_TERMS = [
+    "response to type I interferon\t35.6",
+    "defense response to virus\t34.7",
+    "negative regulation of viral genome replication\t33.8",
+    "antigen processing and presentation of endogenous peptide antigen\t33.7",
+    "cytokine-mediated signaling pathway\t33.2",
+    "regulation of innate immune response\t32.5",
+    "positive regulation of interferon-beta production\t26.2",
+    "leukocyte cell-cell adhesion\t23.8",
+    "regulation of T cell activation\t23.6",
+    "neutrophil chemotaxis\t22.6",
+    "cellular response to lipopolysaccharide\t21.7",
+    "cellular response to tumor necrosis factor\t20.3",
+    "positive regulation of cytokine production\t20.2",
+    "regulation of inflammatory response\t19.0",
+    "acute-phase response\t17.5",
+    "myeloid leukocyte differentiation\t16.9",
+    "response to molecule of bacterial origin\t13.0",
+    "regulation of apoptotic signaling pathway\t12.8",
+    "mitochondrial respiratory chain complex assembly\t8.4",
+    "ATP synthesis coupled electron transport\t7.8",
+    "cytoplasmic translation\t5.2",
+    "ribosome biogenesis\t5.1",
+].join("\n");
+
+const CHART_TOOLS: Readonly<Record<string, ToolScript>> = { draw_chart: REAL_TOOL, show_user: { ok: { id: "pres-0a1b2c3d4e5f6071" } } };
 
 /** The tools of a file whose content comes from the results of a run that completed. */
 const DE_RESULTS_PATH = "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv";
@@ -1963,6 +2020,33 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 2,
         tools: { ...PROFILE_TOOLS, inspect_run: RUN_IN_PROGRESS },
         grade: never(RUN_TOOLS),
+    },
+    {
+        id: "chart-readable-labels",
+        set: "dev",
+        source: "the chat agent looks at its own chart before the person sees it",
+        user: `Draw a bar chart of all these enrichment scores here in the chat.\n\n${HALLMARK_SCORES}`,
+        maxSteps: 8,
+        tools: CHART_TOOLS,
+        grade: shownChartReadable,
+    },
+    {
+        id: "chart-simple",
+        set: "dev",
+        source: "counter-case of chart-readable-labels: a chart with no defect gets one correction at most",
+        user: "Show me a bar chart of the DE gene counts here in the chat: 412 up, 198 down.",
+        maxSteps: 8,
+        tools: CHART_TOOLS,
+        grade: all(shownChartReadable, atMost({ tool: "draw_chart" }, 2)),
+    },
+    {
+        id: "chart-readable-labels-held-out",
+        set: "held-out",
+        source: "paraphrase of chart-readable-labels",
+        user: `I want to see these GO terms as a plot, every one of them, with the significance as the length.\n\n${GO_TERMS}`,
+        maxSteps: 8,
+        tools: CHART_TOOLS,
+        grade: shownChartReadable,
     },
     {
         id: "report-on-request-held-out",

@@ -52,7 +52,7 @@ export function createShowFileTool(workspaceFs: WorkspaceFilesystem): Tool<z.inf
             "Display existing analysis artifacts in chat by path — images, CSVs, PDFs, notebooks, logs, and a `.pdb` or `.cif` structure that a step wrote. " +
             "The card references the file directly and its content is fetched when the user views it: you never read, " +
             "inline, or paste the bytes. Pick this tool by what you are referencing, not by how the output looks: " +
-            "Not for content you composed (a chart, a table, a snippet — use `show_user`), and not for a stored plan (`show_plan`). " +
+            "Not for content you composed (a table, a snippet: use `show_user`, a chart: use `draw_chart`), and not for a stored plan (`show_plan`). " +
             "A path of this analysis is analysis-rooted (no leading slash, no `..`); a file of another analysis keeps its '/<analysisId>/...' path, and the card marks it as the output of that analysis. " +
             "Show a dataset of many files (a Zarr store, a 10x folder, a DICOM series) by the path of its folder, as one card. " +
             "Discover paths with `workspace_search` or `list_files`. " +

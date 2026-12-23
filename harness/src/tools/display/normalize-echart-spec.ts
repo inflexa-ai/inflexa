@@ -86,7 +86,7 @@ function laysOutByRow(spec: Record<string, unknown>): boolean {
 }
 
 /** Header rows to discount from a `dataset.source` array, per ECharts' `sourceHeader` rules. */
-function headerRowCount(dataset: Record<string, unknown>, source: unknown[]): number {
+export function headerRowCount(dataset: Record<string, unknown>, source: unknown[]): number {
     const declared = dataset.sourceHeader;
     if (declared === true) return 1;
     if (declared === false) return 0;
