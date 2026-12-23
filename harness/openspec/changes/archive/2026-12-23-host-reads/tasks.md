@@ -31,7 +31,7 @@
 
 ## 6. Integration
 
-- [ ] 6.1 Run the lint, the types, and the tests of the changed packages of the harness and the CLI, with the harness linked into the CLI
+- [x] 6.1 Run the lint, the types, and the tests of the changed packages of the harness and the CLI, with the harness linked into the CLI
 - [x] 6.2 Measure the reads on large data, and write the sizes and the numbers into the design
 
 ## Workflow follow-up
