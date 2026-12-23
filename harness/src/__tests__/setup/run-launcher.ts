@@ -31,12 +31,13 @@ export function recordingRunLauncher(pool: Connectable, opts: { failsToStart?: b
         launch: () => Promise.reject(new Error("a run starts with its row")),
         launchWith: (_workflow, { workflowId }, write) =>
             withTransaction(pool, "test.launchWith", (client) =>
-                write(client).andThen((input): ResultAsync<void, DbError> => {
+                write(client).andThen((input): ResultAsync<boolean, DbError> => {
+                    if (input === null) return okAsync(false);
                     if (opts.failsToStart === true) return errAsync(START_REFUSED);
                     launches.push({ workflowId, input, atMs: Date.now() });
-                    return okAsync(undefined);
+                    return okAsync(true);
                 }),
-            ).andThen((): ResultAsync<void, DbError> => (opts.losesTheAnswer === true ? errAsync(COMMIT_UNANSWERED) : okAsync(undefined))),
+            ).andThen((started): ResultAsync<boolean, DbError> => (opts.losesTheAnswer === true ? errAsync(COMMIT_UNANSWERED) : okAsync(started))),
     };
     return { runLauncher, launches };
 }

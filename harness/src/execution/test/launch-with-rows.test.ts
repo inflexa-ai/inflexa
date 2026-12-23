@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 
 import { beforeAll, describe, expect, it } from "bun:test";
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { errAsync, type ResultAsync } from "neverthrow";
+import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 import { Pool } from "pg";
 
 import { setupDbosForTests, waitForTerminal, type DbosTestRig } from "../../__tests__/setup/dbos.js";
@@ -45,6 +45,15 @@ const launchFrom = DBOS.registerWorkflow(
     { name: "launch-with-rows-caller" },
 );
 
+/** A workflow that says that it runs, and then waits for a release. */
+const hold = DBOS.registerWorkflow(
+    async (_id: string): Promise<void> => {
+        await DBOS.setEvent("held", true);
+        await DBOS.recv("release", 60);
+    },
+    { name: "launch-with-rows-hold" },
+);
+
 let plans = 0;
 async function newPlan(): Promise<string> {
     const planId = `pln-${(plans++).toString(16).padStart(8, "0")}`;
@@ -53,7 +62,7 @@ async function newPlan(): Promise<string> {
     return planId;
 }
 
-function launch(planId: string, runId: string): ResultAsync<void, DbError> {
+function launch(planId: string, runId: string): ResultAsync<boolean, DbError> {
     return launcher.launchWith(run, { workflowId: runId }, (client) =>
         insertRun(client, { runId, analysisId: "a1", workflowName: "executeAnalysis", planId }).map(() => ({ runId })),
     );
@@ -164,6 +173,53 @@ describe("RunLauncher.launchWith", () => {
         } finally {
             await single.end();
         }
+    });
+
+    it("commits the rows and starts no workflow when the caller gives no input", async () => {
+        const runId = randomUUID();
+        const planId = await newPlan();
+        const launched = await launcher.launchWith(run, { workflowId: runId }, (client) =>
+            insertRun(client, { runId, analysisId: "a1", workflowName: "executeAnalysis", planId }).map(() => null),
+        );
+
+        expect(launched._unsafeUnwrap()).toBe(false);
+        expect(await stored([runId])).toEqual({ runs: 1, workflows: 0 });
+    });
+
+    it("runs at most the limit of a queue at one time, and the lowest priority number first", async () => {
+        const queue = { name: `limited-${randomUUID()}`, globalConcurrency: 2 };
+        const enter = async (id: string, priority: number): Promise<void> => {
+            const launched = await launcher.launchWith(hold, { workflowId: id, queue, priority }, () => okAsync(id));
+            expect(launched._unsafeUnwrap()).toBe(true);
+        };
+        const ids = { first: randomUUID(), second: randomUUID(), late: randomUUID(), soon: randomUUID() };
+        await enter(ids.first, 0);
+        await enter(ids.second, 0);
+        await DBOS.getEvent(ids.first, "held", 30);
+        await DBOS.getEvent(ids.second, "held", 30);
+        await enter(ids.late, 5);
+        await enter(ids.soon, 1);
+
+        await DBOS.send(ids.first, "go", "release");
+        await DBOS.getEvent(ids.soon, "held", 30);
+        expect((await DBOS.getWorkflowStatus(ids.second))?.status).toBe("PENDING");
+        expect((await DBOS.getWorkflowStatus(ids.late))?.status).toBe("ENQUEUED");
+
+        for (const id of [ids.second, ids.soon, ids.late]) await DBOS.send(id, "go", "release");
+        expect((await waitForTerminal(ids.late))?.status).toBe("SUCCESS");
+    });
+
+    it("writes the limit that the caller gives over the limit of an earlier host", async () => {
+        const name = `limited-${randomUUID()}`;
+        const earlier = await DBOS.registerQueue(name, { globalConcurrency: 1 });
+        const id = randomUUID();
+        (
+            await createDbosRunLauncher({ pool: rig.pool }).launchWith(hold, { workflowId: id, queue: { name, globalConcurrency: 3 } }, () => okAsync(id))
+        )._unsafeUnwrap();
+
+        expect(await earlier.getGlobalConcurrency()).toBe(3);
+        await DBOS.send(id, "go", "release");
+        await waitForTerminal(id);
     });
 
     it("makes no child of the workflow whose step launches the run", async () => {
