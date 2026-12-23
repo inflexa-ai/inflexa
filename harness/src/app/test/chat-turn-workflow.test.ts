@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { fixedTurnAgent } from "../../agents/turn-agent.js";
+import { HostOutage } from "../../catalog/sign-in.js";
 import { APICallError, type LanguageModelV4CallOptions, type LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { err, errAsync, ok, okAsync } from "neverthrow";
@@ -360,6 +361,17 @@ const standInTurn = DBOS.registerWorkflow(
 );
 
 /** A workflow that waits until its cancel, under the id of a child of a child. */
+const neverStarts = DBOS.registerWorkflow(() => Promise.reject(new Error("no process starts this workflow")), { name: "chat-turn-test-never-starts" });
+
+/** A workflow with a child that stays in its queue, because no process reads the queue. */
+const turnWithQueuedChild = DBOS.registerWorkflow(
+    async (): Promise<void> => {
+        await DBOS.startWorkflow(neverStarts, { workflowID: `${String(DBOS.workflowID)}-s1`, queueName: "queue-of-no-process" })();
+        await DBOS.recv<string>("never", 60);
+    },
+    { name: "chat-turn-test-queued-child" },
+);
+
 const parkedGrandchild = DBOS.registerWorkflow(
     async (): Promise<void> => {
         await DBOS.recv<string>("never", 60);
@@ -513,11 +525,22 @@ function turnPool(): Querier & Connectable {
 /** The compaction rules of the agent of a test that compacts. Absent: the agent never compacts. */
 let compactionRules: CompactionRules | undefined;
 
+/** The catalog service of the host: while it is down, each build of the chat agent fails and counts. */
+const catalogService = { down: false, failures: 0 };
+
 const agents: ThreadAgentResolver = {
-    forThread: (threadType) =>
-        threadType === "conversation"
-            ? ok(fixedTurnAgent(compactionRules === undefined ? agent : { ...agent, compaction: compactionRules }))
-            : err({ type: "unregistered_thread_type", threadType }),
+    forThread: (threadType) => {
+        if (threadType !== "conversation") return err({ type: "unregistered_thread_type", threadType });
+        const fixed = fixedTurnAgent(compactionRules === undefined ? agent : { ...agent, compaction: compactionRules });
+        return ok({
+            ...fixed,
+            forTurn: (turn) => {
+                if (!catalogService.down) return fixed.forTurn(turn);
+                catalogService.failures += 1;
+                return Promise.reject(new HostOutage("the catalog service restarts"));
+            },
+        });
+    },
 };
 
 /** The view that the port gives each turn. A test sets it, and the next turn reads it. */
@@ -1400,6 +1423,86 @@ describe("a chat turn as a workflow", () => {
         const stored = await transcriptOf(threadId);
         expect(stored.flatMap((message) => message.parts.filter((part) => part.type === "data-model-retry"))).toEqual([]);
     }, 30_000);
+
+    it("shows a turn whose build meets an outage as retrying, and a stop closes it and frees its thread", async () => {
+        provider = scriptedModel([reply([text("the next turn")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        catalogService.down = true;
+        let turnId: string;
+        try {
+            turnId = await startTurn(threadId);
+            expect(await pausedWorkOf(turnId)).toMatchObject({ waiting: [{ workflowId: turnId, state: "retrying", cause: { kind: "outage" } }] });
+            await turns.stop(turnId);
+            await DBOS.retrieveWorkflow(turnId)
+                .getResult()
+                .catch(() => undefined);
+        } finally {
+            catalogService.down = false;
+        }
+
+        // The turn never took its message, thus the stop withdraws it and leaves no record. A reader of the turn ends.
+        expect(await turnRecords(threadId)).toEqual([]);
+        await readAll(turnId);
+        expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("CANCELLED");
+        const items = await rig.pool.query("SELECT state, withdrawn_cause FROM cortex_inbox_items WHERE thread_id = $1", [threadId]);
+        expect(items.rows).toEqual([{ state: "withdrawn", withdrawn_cause: "stop" }]);
+        expect(await work.list(ANALYSIS)).toEqual([]);
+        await DBOS.retrieveWorkflow(await startTurn(threadId)).getResult();
+        expect((await turnRecords(threadId)).at(-1)).toEqual({ status: "done", reason: null });
+    }, 30_000);
+
+    it("shows a recovered turn that waits out an outage as active with no wait, and a stop closes it and frees its thread", async () => {
+        parkedWrite = false;
+        credentialAfterRestart = makeLocalAuth();
+        provider = scriptedModel([callTools(toolCall("c1", "crash_after", {})), reply([text("the next turn")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const turnId = await startTurn(threadId);
+        await waitUntil(() => parkedWrite);
+        catalogService.down = true;
+        catalogService.failures = 0;
+        try {
+            await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
+            await waitUntil(() => catalogService.failures > 0);
+
+            expect(await work.list(ANALYSIS)).toMatchObject([{ workId: turnId, kind: "turn", waiting: [] }]);
+            await turns.stop(turnId);
+            await DBOS.retrieveWorkflow(turnId)
+                .getResult()
+                .catch(() => undefined);
+        } finally {
+            catalogService.down = false;
+        }
+
+        expect(await turnRecords(threadId)).toEqual([{ status: "aborted", reason: null }]);
+        await readAll(turnId);
+        expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("CANCELLED");
+        expect(await work.list(ANALYSIS)).toEqual([]);
+        await DBOS.retrieveWorkflow(await startTurn(threadId)).getResult();
+        expect((await turnRecords(threadId)).at(-1)).toEqual({ status: "done", reason: null });
+    }, 30_000);
+
+    // The id of a wake turn holds the message id of the host.
+    for (const { form, turn, other } of [
+        { form: "a percent sign", turn: "%", other: "a" },
+        { form: "an underscore", turn: "_", other: "a" },
+        { form: "a backslash", turn: "\\", other: "a" },
+        { form: "the start of the id of another turn", turn: "a", other: "a-b" },
+    ]) {
+        it(`cancels the waiting child of a stopped turn, and no other workflow, when the id of the turn holds ${form}`, async () => {
+            const thread = randomUUID();
+            const turnId = `notify-${thread}-${turn}`;
+            const foreign = `notify-${thread}-${other}`;
+            for (const workflowID of [turnId, foreign]) await DBOS.startWorkflow(turnWithQueuedChild, { workflowID })();
+            const stateOf = async (id: string): Promise<string | undefined> => (await DBOS.getWorkflowStatus(id))?.status;
+            await waitUntilAsync(async () => (await stateOf(`${turnId}-s1`)) === "ENQUEUED" && (await stateOf(`${foreign}-s1`)) === "ENQUEUED");
+
+            await turns.stop(turnId);
+
+            const states = await Promise.all([turnId, `${turnId}-s1`, foreign, `${foreign}-s1`].map(stateOf));
+            await DBOS.cancelWorkflow(foreign, { cancelChildren: true });
+            expect(states).toEqual(["CANCELLED", "CANCELLED", "PENDING", "ENQUEUED"]);
+        }, 30_000);
+    }
 
     it("closes a paused turn as aborted on a stop, and frees its thread", async () => {
         const scripted = scriptedModel([{ fail: Object.assign(new Error("HTTP 402"), { statusCode: 402 }) }]);

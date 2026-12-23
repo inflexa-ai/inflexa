@@ -35,7 +35,7 @@ A failure of the host reaches the work at three kinds of places:
 
 **6. The attempt counts the retries of the timer.** `buildPausing` counts each pass today. It now counts as the loop does: a retry adds one, and a resume starts again. Thus an outage after a pause for a person starts with the first delay.
 
-**7. A stop during a build closes the turn from outside its body.** The stop aborts the signal of the turn, and the build throws. The body of the turn cannot close the turn then, because a replay can record no new operation. Thus the wrapper of the workflow runs the close that `stop` uses for a turn of no process: it cancels the workflow, withdraws the message, closes the record, and releases the thread. Without it, the thread stays with a turn that ended, and the next message waits in its inbox.
+**7. A stop during a build closes the turn from outside its body.** The stop aborts the signal of the turn, and the build throws. The body of the turn cannot close the turn then, because a replay can record no new operation. Thus the failed build runs, outside the workflow, the close that `stop` uses for a turn of no process: it cancels the workflow, withdraws the message, closes the record, and releases the thread. Without it, the thread stays with a turn that ended, and the next message waits in its inbox.
 
 ## No request is billed two times
 
