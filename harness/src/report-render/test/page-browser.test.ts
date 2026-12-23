@@ -370,7 +370,9 @@ describe.skipIf(CHROME === undefined)("the HTML file in a browser", () => {
         const ink = (): Promise<unknown> =>
             tab.read(`echarts.getInstanceByDom(${chartOf("curves")}.querySelector(".report-chart-live"))?.getOption().legend[0].textStyle.color`);
         await tab.chart("curves");
-        expect([await sheet(), await ink()]).toEqual(["rgb(255, 255, 255)", LIGHT_CHART_STYLE.quiet]);
+        await setting("light");
+        await until(async () => (await ink()) === LIGHT_CHART_STYLE.quiet);
+        expect(await sheet()).toBe("rgb(255, 255, 255)");
         await setting("dark");
         await until(async () => (await ink()) === DARK_CHART_STYLE.quiet);
         expect(await sheet()).toBe("rgb(21, 22, 26)");
