@@ -468,10 +468,11 @@ const ACTIVATION_HEADERS: Readonly<Record<string, string>> = {
 };
 
 /**
- * The CSP of the `index.html` of a bundle: scripts and connections of this origin, and each inline script of the file
- * by its hash. The inline theme script of the first paint thus runs, and an injected script does not. A plugin, a
- * `<base>` change, and a frame of the page in a different origin are refused too. `'wasm-unsafe-eval'` lets the page
- * compile the WebAssembly module of its code highlighter.
+ * The CSP of the `index.html` of a bundle. The page shows data of an analysis, thus it loads content of this origin only.
+ * Each other source is one that the app uses: each inline script of the file by its hash, `'wasm-unsafe-eval'` for
+ * the WebAssembly module of its code highlighter, the inline styles of its components, the images in the page (`data:`)
+ * and in its memory (`blob:`), and a font in its style sheet (`data:`). `base-uri`, `form-action`, and `frame-ancestors`
+ * do not fall back to `default-src`.
  */
 async function pageCsp(indexPath: string): Promise<string> {
     const hashes: string[] = [];
@@ -497,7 +498,17 @@ async function pageCsp(indexPath: string): Promise<string> {
             getLogger("server").warn({ err: cause, path: indexPath }, "could not read the inline scripts of index.html for its CSP");
             return "";
         });
-    return `script-src 'self' 'wasm-unsafe-eval'${hashes.map((hash) => ` ${hash}`).join("")}; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`;
+    return [
+        "default-src 'self'",
+        `script-src 'self' 'wasm-unsafe-eval'${hashes.map((hash) => ` ${hash}`).join("")}`,
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+    ].join("; ");
 }
 
 /**
