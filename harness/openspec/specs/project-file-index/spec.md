@@ -135,19 +135,25 @@ The harness SHALL keep the notes of agents apart from the items. A note SHALL ha
 
 ### Requirement: The embedded text is the words of a note and the facts of its item
 
-The embedded text of the note of an item SHALL be the path, the kind and the format, the step title, the words with the warning, and the column names of a table, each present part joined with ` | `. It SHALL hold no byte of the file beyond the header that gives the column names, and no stand-in sentence for a missing description.
+The embedded text of the note of an item SHALL be the path, the kind and the format, the step title, the title of the file, the words with the warning, and the column names of a table, each present part joined with ` | `. It SHALL hold no byte of the file beyond the header that gives the column names, and no stand-in sentence for a missing description.
 
 #### Scenario: A table embeds its column names
 
-- **GIVEN** a step output `output/de.csv` whose header is `gene,log2FoldChange,padj`, with the description `Differential expression of treated against control`
+- **GIVEN** a step output `output/de.csv` whose header is `gene,log2FoldChange,padj`, with the title `Treated vs control, all genes` and the description `Differential expression of treated against control`
 - **WHEN** the pipeline indexes it
-- **THEN** the embedded text names the path, `csv`, the step title, the description, and the three column names
+- **THEN** the embedded text names the path, `csv`, the step title, the title of the file, the description, and the three column names
 
 #### Scenario: A file with no note has no embedded text
 
 - **GIVEN** a step output that the step agent did not describe
 - **WHEN** the pipeline indexes it
 - **THEN** the harness asks for no embedding for that file, and its item exists
+
+#### Scenario: A title is in the embedded text
+
+- **GIVEN** a figure with the title `Volcano, basaloid vs SCC`
+- **WHEN** the pipeline indexes it
+- **THEN** the embedded text names the title before the description
 
 ### Requirement: The search reads the items and the notes that the view holds
 The search SHALL read, in one statement, the items and the notes of the own analysis, of every other analysis of the project of the scope, and of each index root of the view. It SHALL rank no note of another embedding width. A session of an index root scope SHALL read the rows of its index root only. A session of a project scope has no own analysis, and SHALL read the rows of each analysis of the project and of each index root of the view. Before the statement, the search SHALL ask the port for each analysis of the project that the list does not name, at most 50 in one ask, and SHALL read only the analyses that the view names. It SHALL refuse a project with more than 2,000 analyses with an error that names the limit.
@@ -279,7 +285,7 @@ The function SHALL rank by meaning only when the caller gives the embedding of t
 - **THEN** the exact matches come first, the nearest notes fill the limit, and `nextCursor` is `null`
 
 ### Requirement: A host reads the notes of a list of paths
-The harness SHALL give, for one analysis and a list of paths below it, the own note of each file that has one, by path: the description, the kind, and the warning. A file with no own note SHALL have no entry, because the words of a group do not say what one file is. The read SHALL send one statement for each page of at most 1,000 paths, and none for an empty list. The host checks the access to the analysis.
+The harness SHALL give, for one analysis and a list of paths below it, the own note of each file that has one, by path: the title, the description, the kind, and the warning. A note from before the titles SHALL give no title. A file with no own note SHALL have no entry, because the words of a group do not say what one file is. The read SHALL send one statement for each page of at most 1,000 paths, and none for an empty list. The host checks the access to the analysis.
 
 #### Scenario: A file with its own note
 - **GIVEN** a table with a note, in a group that has a note too
@@ -293,3 +299,34 @@ The harness SHALL give, for one analysis and a list of paths below it, the own n
 #### Scenario: A page of results
 - **WHEN** a host asks for 200 paths, and then for an empty list
 - **THEN** one statement gives each entry of the first list, and the second sends none
+
+#### Scenario: A note from before the titles
+- **GIVEN** a file whose note has the title `Volcano, basaloid vs SCC`, and a file whose note is from before the titles
+- **WHEN** a host asks for the two paths
+- **THEN** the first entry holds the title, and the second entry holds a description and no title
+
+### Requirement: The title of a file is stored with its note
+
+The store SHALL keep the title of the note of a file or a dataset, cleaned the same as its description, and with no space at its start and its end. Each other note SHALL hold none. A folder that a step calls a dataset, and that no metadata proves, has no item: its note is the note of a group, and its title SHALL be the name of the group.
+
+#### Scenario: A title with a control character
+
+- **WHEN** a note with a title that holds a line break or a bidi format character is written
+- **THEN** the stored title does not hold that character
+
+#### Scenario: A title of spaces and control characters
+
+- **WHEN** a note whose title holds nothing after the cleaning is written
+- **THEN** the note is stored with no title
+
+#### Scenario: A folder that is no known dataset
+
+- **GIVEN** the step outputs `output/model/part_0.bin` and `output/model/part_1.bin`
+- **WHEN** the step submits a note on the dataset `output/model` with the title `Fitted model, all donors`
+- **THEN** the two files have one group note, and its name is `Fitted model, all donors`
+
+#### Scenario: A database of the earlier release
+
+- **GIVEN** a database with notes on files, groups, dimensions, and texts
+- **WHEN** the host starts this release
+- **THEN** each note keeps its words and has no title
