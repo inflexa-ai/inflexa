@@ -49,6 +49,9 @@ import { readAccessOver } from "../../../../workspace/__fixtures__/read-access.j
 import { EMPTY_PROJECT_VIEW, type ProjectView, type ProjectViewFailure } from "../../../../workspace/project-view.js";
 import { completeProfileOfSource, sourceProfileResult, viewOfSources } from "../../../../app/__fixtures__/session-profiles.js";
 
+/** A pause whose reads of the host run with no row. */
+const inPlace = <T>(reads: () => Promise<T>): Promise<T> => reads();
+
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
 }
@@ -150,6 +153,7 @@ const turns = registerRunAgentTurns({
     resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
     pauseOf: () => ({
         afterFailure: async (failure, attempt, signal = new AbortController().signal) => await pause?.(failure, attempt, signal),
+        inPlace,
         waitOut: async () => {
             const waited = suspension !== undefined;
             await suspension?.renewed;

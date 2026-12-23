@@ -53,7 +53,7 @@ Work that waits in place for about 1 minute MUST show in the list of the active 
 
 ### Requirement: A person controls a long wait in place
 
-A resume of work that shows as `retrying` in place MUST start the next attempt at once. A hold MUST stop the attempts and show the work as `paused`, until a resume or a stop. A stop MUST remove the row, and the wait MUST NOT write it again.
+A resume of work that shows as `retrying` in place MUST start the next attempt at once. A hold MUST stop the attempts and show the work as `paused`, until a resume or a stop. Work that a person holds MUST NOT read the service of the host, also after a restart, and also when the database does not answer for a time. A stop MUST remove the row, and the wait MUST NOT write it again.
 
 #### Scenario: Try now
 
@@ -71,7 +71,25 @@ A resume of work that shows as `retrying` in place MUST start the next attempt a
 
 - **GIVEN** a step that a person held in place
 - **WHEN** the host restarts, and its service answers
-- **THEN** the step still shows as `paused`, and it goes on only after a resume
+- **THEN** the step still shows as `paused`, and it reads the service only after a resume
+
+#### Scenario: A hold with no process
+
+- **GIVEN** a step that shows as `retrying` in place, and a host that stopped
+- **WHEN** a person holds the work, and the host starts again
+- **THEN** the step shows as `paused` and makes no attempt
+
+#### Scenario: The database fails for a time
+
+- **GIVEN** a step that a person held in place
+- **WHEN** the host restarts, and the first read of the row fails
+- **THEN** the step makes no attempt, and it stays `paused` until a resume
+
+#### Scenario: A stop during a hold
+
+- **GIVEN** a turn that a person held in place
+- **WHEN** a person stops the turn
+- **THEN** the turn builds no agent, and no row of the turn stays
 
 #### Scenario: Two steps wait in one run
 

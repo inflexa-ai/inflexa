@@ -455,6 +455,7 @@ type FakePool = {
 
 /** The status write of `persist-final-status`. The fake pool answers an unmatched query with no changed row, so a test of the won path answers this prefix with one row. */
 const RUN_STATUS_WRITE = "UPDATE cortex_runs SET status = $1";
+const STEP_LEDGER_READ = "SELECT run_id, step_id, analysis_id, wave";
 const WON_STATUS_WRITE = { [RUN_STATUS_WRITE]: [{}] };
 
 /** The answer to one matching query: rows, or an `Error` that makes the query throw. */
@@ -2511,7 +2512,7 @@ describe("run and step outcome metrics", () => {
             // A completed and wrote its row. B failed and C was cancelled before either child reached its
             // terminal step, so their rows carry no completed_at. D never dispatched.
             const pool = makeFakePool({
-                SELECT: [ledgerRow("A", "2026-09-05T10:05:00.000Z"), ledgerRow("B", null), ledgerRow("C", null), ledgerRow("D", null, "pending")],
+                [STEP_LEDGER_READ]: [ledgerRow("A", "2026-09-05T10:05:00.000Z"), ledgerRow("B", null), ledgerRow("C", null), ledgerRow("D", null, "pending")],
                 [RUN_STATUS_WRITE]: [{}],
             });
             const { deps } = makeDeps({
@@ -2546,7 +2547,7 @@ describe("run and step outcome metrics", () => {
             // default answer of the fake pool is zero rows). B failed without a terminal row, so a recorded
             // residue would show in the step metric.
             const pool = makeFakePool({
-                SELECT: [ledgerRow("A", "2026-09-05T10:05:00.000Z"), ledgerRow("B", null)],
+                [STEP_LEDGER_READ]: [ledgerRow("A", "2026-09-05T10:05:00.000Z"), ledgerRow("B", null)],
             });
             const { deps } = makeDeps({
                 pool,

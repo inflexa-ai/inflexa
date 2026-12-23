@@ -41,6 +41,9 @@ import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../../app/__fixtures__/session-profiles.js";
 import { DATA_PROFILE_ORIENTATION_MAX_CHARS, MAX_PROJECTED_INDEX_ROOTS } from "../../app/data-profile-orientation.js";
 
+/** A pause whose reads of the host run with no row. */
+const inPlace = <T>(reads: () => Promise<T>): Promise<T> => reads();
+
 const ANALYSIS_ID = "an-1";
 const RUN_ID = "run-1";
 
@@ -1184,6 +1187,7 @@ describe("composeStepSeed with the custom templates of the analysis", () => {
             runId: RUN_ID,
             deps: { ...deps(root), catalogs },
             pause: {
+                inPlace,
                 waitOut: (failure) => {
                     waits.push(failure);
                     return Promise.resolve(true);

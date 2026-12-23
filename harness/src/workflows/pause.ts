@@ -14,7 +14,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS, Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
-import type { ResultAsync } from "neverthrow";
+import { ok, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { RunSession } from "../auth/types.js";
@@ -41,6 +41,7 @@ import { modelFailureOf } from "../providers/errors.js";
 import type { Querier } from "../state/db.js";
 import { clearPause, pauseOwnerOf, recordPause, readRunCredentialState, type PauseOwner } from "../state/paused-work.js";
 import type { ProjectView, ProjectViewFailure } from "../workspace/project-view.js";
+import { DEFAULT_SHOW_WAIT_AFTER_MS, IN_PLACE_POLL_MS, joinInPlaceWait, type InPlaceLook, type InPlaceWait } from "./wait-in-place.js";
 
 /** The delays of the timer of an outage: 1, 5, 15, and 30 minutes. After that, the timer keeps the last delay with no end. */
 export const DEFAULT_PAUSE_RETRY_DELAYS_MS: readonly number[] = [60_000, 300_000, 900_000, 1_800_000];
@@ -51,18 +52,15 @@ export const DEFAULT_PAUSE_RETRY_DELAYS_MS: readonly number[] = [60_000, 300_000
  */
 const PAUSED_WAIT_SECONDS = 60 * 60;
 
-/** The interval of the reads of a workflow that waits for the renewal of its run credential. */
-const RENEWAL_POLL_MS = 2_000;
-
 const FIRST_OUTAGE_DELAY_MS = 5_000;
 const LAST_OUTAGE_DELAY_MS = 60_000;
 /** The attempts of the first minute. */
 const SHORT_OUTAGE_ATTEMPTS = 12;
 
 /**
- * The delay before the next attempt of a workflow that waits out an outage where it can record no pause. A person cannot
- * end that wait early, and an attempt is a cheap read, thus the delays are shorter than those of the pause of a model
- * request. After the first minute, the random part keeps the workflows of a restart from one common attempt.
+ * The delay before the next attempt of a workflow that waits out an outage where it can record no pause. An attempt is a
+ * cheap read, thus the delays are shorter than those of the pause of a model request. After the first minute, the random
+ * part keeps the workflows of a restart from one common attempt.
  */
 export function outageDelayMs(attempt: number, random: () => number = Math.random): number {
     if (attempt < SHORT_OUTAGE_ATTEMPTS) return FIRST_OUTAGE_DELAY_MS;
@@ -131,6 +129,8 @@ export type PauseScope = PauseOwner & {
      * no wait, and only the timer of an outage waits. Absent: true.
      */
     readonly resumable?: boolean;
+    /** The time after which the list of the work shows a wait in place. Absent: {@link DEFAULT_SHOW_WAIT_AFTER_MS}. */
+    readonly showWaitAfterMs?: number;
     readonly logger?: Logger;
 };
 
@@ -153,10 +153,19 @@ export type WorkPause = {
      * The wait calls no function of DBOS: each one takes a function id and breaks a replay, and a step cannot call one.
      */
     readonly waitOut: (failure: HostFailure, attempt: number, signal?: AbortSignal) => Promise<boolean>;
+    /**
+     * Run reads of the host that {@link WorkPause.waitOut} waits for. It first continues a wait that an earlier process
+     * left, thus work that a person held reads nothing before the resume, also after a restart. At the end, the list shows
+     * the work with no wait. An abort during the hold throws its reason.
+     */
+    readonly inPlace: <T>(reads: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
 };
 
+/** What a read of the host needs in a place that records no pause. */
+export type InPlacePause = Pick<WorkPause, "waitOut" | "inPlace">;
+
 /** What a build of an agent and a loop need from the pause of their work. */
-export type BuildPause = Pick<WorkPause, "afterFailure" | "waitOut">;
+export type BuildPause = Pick<WorkPause, "afterFailure"> & InPlacePause;
 
 const STOPPED = Symbol("stopped");
 
@@ -299,6 +308,69 @@ export function workPause(scope: PauseScope): WorkPause {
         });
     };
 
+    const waitingWorkflow = (): string => {
+        const workflowId = DBOS.workflowID;
+        if (workflowId === undefined) throw new Error("Only a workflow waits out a failure of the host.");
+        return workflowId;
+    };
+
+    const joinWait = (workflowId: string): InPlaceWait =>
+        joinInPlaceWait(
+            scope.pool,
+            {
+                workflowId,
+                workId: scope.workId,
+                workKind: scope.workKind,
+                waiter: scope.waiter,
+                ...pauseOwnerOf(scope),
+                threadId: scope.threadId,
+                userId: scope.userId,
+            },
+            scope.showWaitAfterMs ?? DEFAULT_SHOW_WAIT_AFTER_MS,
+        );
+
+    const leaveWait = async (wait: InPlaceWait, workflowId: string): Promise<void> => {
+        const cleared = await wait.end();
+        if (cleared.isErr()) log.warn("the row of a wait that ended stays", { workflowId, op: cleared.error.op, ...log.errorFields(cleared.error.cause) });
+    };
+
+    /**
+     * Poll until the wait ends. `look`: the look at the row of a wait for an outage, absent for a wait for the renewal of
+     * the credential. False: nothing waited.
+     */
+    const pollInPlace = async (
+        workflowId: string,
+        look: ReturnType<InPlaceWait["look"]> | undefined,
+        until: number,
+        signal: AbortSignal | undefined,
+    ): Promise<boolean> => {
+        const ids = { workflowId, workId: scope.workId, waiter: scope.waiter };
+        let readFails = false;
+        for (let waited = look !== undefined; ; waited = true) {
+            const row = look === undefined ? ok<InPlaceLook>("wait") : await look();
+            // A stop cancels the workflow before it deletes the row. Thus the state comes after the look: a row that a stop
+            // deleted reads as no hold, and the state then ends the wait.
+            const read = await readRunCredentialState(scope.pool, { workflowId, workId: scope.workId });
+            if (read.isOk() && !read.value.live) throw new DBOSErrors.DBOSWorkflowCancelledError(workflowId);
+            if (signal?.aborted === true) return waited;
+            if (read.isOk() && row.isOk() && row.value === "go") return true;
+            const held = row.isOk() && row.value === "held";
+            const failed = read.isErr() ? read.error : row.isErr() ? row.error : undefined;
+            if (read.isOk() && failed === undefined) {
+                if (!read.value.suspended && !held && Date.now() >= until) return waited;
+                if (!waited && read.value.suspended) log.info("a workflow waits for the renewal of its credential", ids);
+            } else if (failed !== undefined && !readFails) {
+                // The wait can take days, thus a failed read does not end it. One record for each outage, because the wait reads often.
+                log.warn("a read of the wait failed, and the wait goes on", { ...ids, ...log.errorFields(failed.cause), op: failed.op });
+            }
+            readFails = failed !== undefined;
+            const left = until - Date.now();
+            const step = left > 0 ? Math.min(left, IN_PLACE_POLL_MS) : IN_PLACE_POLL_MS;
+            // The abort of the signal is the one rejection of the sleep, and the loop reads the signal.
+            await sleep(step, undefined, { ref: false, signal }).catch(() => undefined);
+        }
+    };
+
     return {
         afterFailure: async (failure, attempt, signal) => {
             const cause = pauseCauseOf(failure);
@@ -309,33 +381,30 @@ export function workPause(scope: PauseScope): WorkPause {
         },
         forCause,
         waitOut: async (failure, attempt, signal) => {
-            const workflowId = DBOS.workflowID;
-            if (workflowId === undefined) throw new Error("Only a workflow waits out a failure of the host.");
-            const ids = { workflowId, workId: scope.workId, waiter: scope.waiter };
-            const outage = failure instanceof HostOutage;
-            if (outage && attempt === 0 && signal?.aborted !== true) reportOutage(failure);
-            const until = outage ? Date.now() + outageDelayMs(attempt) : 0;
-            let readFails = false;
-            for (let waited = outage; ; waited = true) {
-                const read = await readRunCredentialState(scope.pool, { workflowId, workId: scope.workId });
-                if (read.isOk() && !read.value.live) throw new DBOSErrors.DBOSWorkflowCancelledError(workflowId);
-                if (outage && signal?.aborted === true) return waited;
-                if (read.isOk()) {
-                    if (!read.value.suspended && Date.now() >= until) return waited;
-                    if (!waited && read.value.suspended) log.info("a workflow waits for the renewal of its credential", ids);
-                } else if (!readFails) {
-                    // The wait can take days, thus a failed read does not end it. One record for each outage, because the wait reads often.
-                    log.warn("the read of the run credential failed, and the wait goes on", {
-                        ...ids,
-                        ...log.errorFields(read.error.cause),
-                        op: read.error.op,
-                    });
+            const workflowId = waitingWorkflow();
+            if (!(failure instanceof HostOutage)) return await pollInPlace(workflowId, undefined, 0, undefined);
+            if (attempt === 0 && signal?.aborted !== true) reportOutage(failure);
+            const until = Date.now() + outageDelayMs(attempt);
+            const wait = joinWait(workflowId);
+            try {
+                return await pollInPlace(workflowId, wait.look(until), until, signal);
+            } finally {
+                await leaveWait(wait, workflowId);
+            }
+        },
+        inPlace: async (reads, signal) => {
+            const workflowId = waitingWorkflow();
+            const wait = joinWait(workflowId);
+            try {
+                const look = wait.look();
+                const row = await look();
+                if (row.isErr() || row.value === "held") {
+                    await pollInPlace(workflowId, look, 0, signal);
+                    signal?.throwIfAborted();
                 }
-                readFails = read.isErr();
-                const left = until - Date.now();
-                const step = left > 0 ? Math.min(left, RENEWAL_POLL_MS) : RENEWAL_POLL_MS;
-                // The abort of the signal is the one rejection of the sleep, and the caller reads the signal.
-                await sleep(step, undefined, { ref: false, signal: outage ? signal : undefined }).catch(() => undefined);
+                return await reads();
+            } finally {
+                await leaveWait(wait, workflowId);
             }
         },
     };
@@ -367,12 +436,7 @@ async function orHostFailure<T>(attempt: () => Promise<T>): Promise<T | HostFail
  * and read again. A resume or a new pause can come between a refusal and the read of the pauses, thus only two
  * refusals with no pause after each of them fail. With no pause of the work, the first failure fails.
  */
-async function throughHostFailures<T>(
-    pause: Pick<WorkPause, "waitOut"> | undefined,
-    attempt: () => Promise<T>,
-    first: T | HostFailure,
-    signal?: AbortSignal,
-): Promise<T> {
+async function throughHostFailures<T>(pause: InPlacePause | undefined, attempt: () => Promise<T>, first: T | HostFailure, signal?: AbortSignal): Promise<T> {
     let outcome = first;
     let outages = 0;
     for (let waited = true; outcome instanceof HostOutage || outcome instanceof CredentialRefused;) {
@@ -392,15 +456,13 @@ async function throughHostFailures<T>(
  * the run credential suspended, make the read wait. The call is inside a recorded step: a crash runs the step again,
  * and the body gets no operation and no pause of its own.
  */
-export async function readWhenHostAnswers<T>(pause: Pick<WorkPause, "waitOut"> | undefined, read: () => Promise<T>): Promise<T> {
-    return await throughHostFailures(pause, read, await orHostFailure(read));
+export async function readWhenHostAnswers<T>(pause: InPlacePause | undefined, read: () => Promise<T>): Promise<T> {
+    const reads = async (): Promise<T> => await throughHostFailures(pause, read, await orHostFailure(read));
+    return pause === undefined ? await reads() : await pause.inPlace(reads);
 }
 
 /** The project view of work that starts, through {@link readWhenHostAnswers}. */
-export async function viewWhenHostAnswers(
-    pause: Pick<WorkPause, "waitOut"> | undefined,
-    read: () => ResultAsync<ProjectView, ProjectViewFailure>,
-): Promise<ProjectView> {
+export async function viewWhenHostAnswers(pause: InPlacePause | undefined, read: () => ResultAsync<ProjectView, ProjectViewFailure>): Promise<ProjectView> {
     return await readWhenHostAnswers(pause, async () => {
         const view = await read();
         const hostFailure = view.isErr() && view.error.kind === "port_failed" ? hostFailureOf(view.error.cause) : undefined;
@@ -440,13 +502,16 @@ export async function buildPausing<T>(args: {
     const { pause, signal, build } = args;
     if (pause === undefined || !DBOS.isInWorkflow() || DBOS.isInStep()) return agentOrThrow(await build());
     for (let attempt = 0; ;) {
-        const built = await orHostFailure(build);
-        const check = await DBOS.runStep(() => Promise.resolve(checkOf(built)), { name: "agent.credential" });
-        // Only a replay passes the check with a failure: the build passed before the restart, and the host fails it now.
-        if (check === null) return agentOrThrow(await throughHostFailures(pause, build, built, signal));
-        const failure = failureOfCheck(check, built);
-        const end = await pause.afterFailure(failure, attempt, signal);
-        if (end === undefined || end === "abort") throw failure;
+        const outcome = await pause.inPlace(async (): Promise<{ readonly agent: T } | { readonly failure: Error }> => {
+            const built = await orHostFailure(build);
+            const check = await DBOS.runStep(() => Promise.resolve(checkOf(built)), { name: "agent.credential" });
+            // Only a replay passes the check with a failure: the build passed before the restart, and the host fails it now.
+            if (check === null) return { agent: agentOrThrow(await throughHostFailures(pause, build, built, signal)) };
+            return { failure: failureOfCheck(check, built) };
+        }, signal);
+        if ("agent" in outcome) return outcome.agent;
+        const end = await pause.afterFailure(outcome.failure, attempt, signal);
+        if (end === undefined || end === "abort") throw outcome.failure;
         attempt = end === "retry" ? attempt + 1 : 0;
     }
 }
