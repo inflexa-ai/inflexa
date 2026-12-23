@@ -119,6 +119,9 @@ export {
 } from "./analyses-metrics.js";
 export type { DataProfileSummary, EndedRunSummary, LatestRunSummary, RunProgressSummary, RunsInFlightInput } from "./analyses-metrics.js";
 
+export { queryAnalysisTimeline, TIMELINE_KINDS } from "./timeline.js";
+export type { InvalidCursor, TimelineEvent, TimelineKind, TimelinePage } from "./timeline.js";
+
 // Not per-entity: one analysis's whole Postgres footprint, reached from its id
 // alone, with the workflow ledger behind an injected seam.
 export { createAnalysisPurge } from "./purge-analysis.js";

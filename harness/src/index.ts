@@ -806,6 +806,9 @@ export {
 } from "./state/analyses-metrics.js";
 export type { DataProfileSummary, EndedRunSummary, LatestRunSummary, RunProgressSummary, RunsInFlightInput } from "./state/analyses-metrics.js";
 
+export { queryAnalysisTimeline, TIMELINE_KINDS } from "./state/timeline.js";
+export type { InvalidCursor, TimelineEvent, TimelineKind, TimelinePage } from "./state/timeline.js";
+
 // The reads of the files of one analysis: one page with an exact total, the origin of each path of a list, and the step-output count of each run of a list, each list in one statement.
 export { queryArtifactPage, queryArtifactOrigins, countArtifactsByRuns } from "./state/items.js";
 // Which folders of an analysis or of an index root are one dataset. A host asks for the paths that it shows, after its own access check.
