@@ -334,7 +334,7 @@ functions that carry them in three groups, **always in this order**:
 1. **Identity** — `id`, `created_at`, `updated_at`, colocated at the top. These
    three are the full identity of the row. Keep them together, although the
    timestamps are rarely read beside `id`. A table or type with no timestamps has
-   `id` only. A non-entity, for example the `analysis_inputs` reference rows, has
+   `id` only. A non-entity, for example a `run_seen_marks` row, has
    no identity group at all.
 2. **Core data** — the fields that the row is about (`name`, `slug`, `path`,
    `is_dir`, `data`, and the others).
@@ -651,9 +651,8 @@ only, and no barrels, per [Naming conventions](#naming-conventions).
 
 A module whose commands are not all in the release build puts the dev-channel
 ones under `<module>/dev/`. Today that is `modules/harness/dev/`, which holds the
-`chat` REPL and `run --plan`. The dev `profile` command and `run --status` are
-clients of the local server, thus their actions are in `client/commands/runs.ts`.
-The `dev-commands` spec is the contract.
+`chat` REPL and `run --plan`. `run --status` is a client of the local server, thus
+its action is in `client/commands/runs.ts`. The `dev-commands` spec is the contract.
 
 The registration gate in `src/cli/index.ts` decides what a release build carries.
 The directory states the same fact in the tree, where a reader meets it first.

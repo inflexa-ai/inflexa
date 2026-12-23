@@ -92,7 +92,7 @@ member.
 runner here.
 
 ```bash
-bun run build           # Build: emit dist/ from src/, the assets, and the script of the report page
+bun run build           # Build: emit dist/ from src/, the assets, and the script of the HTML file of a report
 bun test                # Database test files start a Postgres container that ryuk removes after the run (see Testing notes)
 ```
 
@@ -373,7 +373,7 @@ is an embedder concern.
 - **Conversation Agent** (`agents/conversation-agent.ts`): the single user-facing
   agent. It has the workspace search, the two file tools
   (`write_file`, `edit_file`), `inspect_run`, `wait`, `watch`,
-  `inspect_data_profile`, `update_working_memory`, `start_agent` and
+  `inspect_data_profile`, `remember`, `recall_memory`, `start_agent` and
   `send_to_agent` (the planner, the analogy, and the run-agent instances),
   `execute_analysis` (plan mode and ad hoc mode), `start_report_session`, and the
   display tools `show_user`, `show_file`, and `show_plan`.
@@ -542,7 +542,7 @@ message and trigger a workflow. It can be archived, and it can resume later. The
 
 ### Memory
 
-The thread history, the working memory, and the absence of semantic recall are in
+The thread history and the memory module are in
 [`CONTEXT.md`](CONTEXT.md), under `Memory`.
 
 **File discovery**: an agent finds a file with `workspace_search`. Each file or
@@ -658,7 +658,7 @@ and the profile record, not files.
 The harness uses Postgres, with `pg` directly and pgvector. The DBOS system DB
 carries the workflow state, the step cache, and the durable streams. The app tables
 (`cortex_runs`, `cortex_step_executions`, `cortex_items`, `messages`,
-`cortex_working_memory`, `cortex_tool_outputs`) are thin ledgers.
+`cortex_memory_entries`, `cortex_tool_outputs`) are thin ledgers.
 `cortex_tool_outputs` holds the kept text of each cut tool result. It is
 conversation data, the same as the rows of `messages`.
 The rich data (the summaries, the findings) is in files and in the

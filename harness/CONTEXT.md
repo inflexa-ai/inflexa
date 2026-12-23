@@ -841,7 +841,7 @@ Other facts:
   reader keeps the latest part for each id
   ([harness-durable-runtime](openspec/specs/harness-durable-runtime/spec.md)).
 
-  A quiet tool (`quiet: true`, for example `update_working_memory`) is plumbing
+  A quiet tool (`quiet: true`, for example `remember`) is plumbing
   of the agent. The adapter writes no event for its call, and the model still
   reads the result. A quiet tool must be inline, and it cannot ask an approval
   or be a script tool. The loop writes the events of a refused call from the
@@ -868,14 +868,18 @@ Other facts:
   is a front of the view as an observation marker is, a drop marker keeps the
   newest turns after it, and an exchange message never joins the view.
   The view never holds an orphan tool result. It is conversation-scoped.
-- **Working memory** — `cortex_working_memory`, one JSONB row for each analysis.
-  It has four sections: `goal`, `constraints`, and `hypotheses` are analysis-flat,
-  and `findings` is run-scoped, keyed by `runId`. The agent maintains it section by
-  section with one `updateWorkingMemory` tool, and it does not rewrite the whole
-  blob. Its Markdown render is a context record after the user message of a turn.
-  A turn stores a new record only when the render changed. A new record comes
-  after each observation marker.
-- **There is no semantic recall.** A conversation operates inside the view of
+- **Memory module** — one port, `MemoryPort` (`memory/port.ts`), with the
+  preferences of a user in an organization and the memory of an analysis
+  ([memory-module](openspec/specs/memory-module/spec.md)). The memory of an
+  analysis is a log of typed entries in `cortex_memory_entries`, for example a
+  goal, a constraint, or a finding. No write changes an entry. A link from a later
+  entry gives an earlier entry its state, for example `superseded`. The
+  conversation agent writes with the tool `remember` and reads with the tool
+  `recall_memory`. The end of a run adds the findings of its synthesis. The first
+  turn of a chat gets a card with the preferences, the goal, the constraints, and
+  the decisions. A later turn gets only the new entries of other chats and a few
+  related entries. After an observation marker, the turn gets the card again.
+- **No search finds an old message.** A conversation operates inside the view of
   its latest marker only. Refer to
   [harness-thread-store](openspec/specs/harness-thread-store/spec.md).
 - **Workflow and sandbox agent loops** — no `messages` table. The durability is

@@ -1,7 +1,7 @@
 # dev-commands Specification
 
 ## Purpose
-The command-channel contract: which CLI commands are dev-only (`chat`, `profile`, `run`), how the channel is determined (the `INFLEXA_BUILD_CHANNEL` baked build constant — values `production` | `development` — with the non-baked `INFLEXA_DEV=1` runtime escape hatch), and what the production command surface is. Lives in `src/lib/env.ts` (`devCommandsEnabled`) and `src/cli/index.ts` (the gated registration block).
+The command-channel contract: which CLI commands are dev-only (`chat`, `run`), how the channel is determined (the `INFLEXA_BUILD_CHANNEL` baked build constant — values `production` | `development` — with the non-baked `INFLEXA_DEV=1` runtime escape hatch), and what the production command surface is. Lives in `src/lib/env.ts` (`devCommandsEnabled`) and `src/cli/index.ts` (the gated registration block).
 
 ## Requirements
 
