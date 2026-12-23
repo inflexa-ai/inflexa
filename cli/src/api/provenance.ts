@@ -28,6 +28,20 @@ export type ExportProvenanceResult = {
     attestationPath?: string;
 };
 
+/**
+ * The body of `GET {A}/provenance/document`: the stored document of the analysis. The signature signs `chainHash`, which
+ * hashes the chain hash before this one and `provJson`. The body does not hold that earlier hash, thus a client checks the
+ * document with `GET {A}/provenance/verify`, not with this body.
+ */
+export type ProvenanceDocument = {
+    /** The exact stored PROV-JSON text. */
+    provJson: string;
+    /** Empty for a document that is not signed. */
+    chainHash: string;
+    /** Empty for a document that is not signed. */
+    signature: string;
+};
+
 /** How `GET {A}/provenance/lineage` renders the walk. */
 export type LineageFormat = "tree" | "json" | "dot" | "mermaid";
 
