@@ -10,6 +10,7 @@ import scipy.sparse as sp
 
 from data_reader import matrix
 from data_reader.cells import Cells, _spread
+from data_reader.cells_hdf5 import opened
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Hdf5
 from data_reader.report import Report
@@ -36,7 +37,7 @@ def files(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def cells(path: Path) -> Cells:
-    return Cells(Hdf5(Held(path.read_bytes())), Report())
+    return Cells(opened(Hdf5(Held(path.read_bytes()))), Report())
 
 
 def bound(monkeypatch: pytest.MonkeyPatch, part: int) -> None:

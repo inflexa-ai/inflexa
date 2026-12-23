@@ -16,6 +16,7 @@ import pytest
 import scipy.sparse as sp
 
 from data_reader.cells import Cells
+from data_reader.cells_hdf5 import opened
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Hdf5
 from data_reader.report import Report
@@ -153,7 +154,7 @@ def test_broken_pointers_give_no_answer(files: Path, name: str, group: str, form
         # The first feature, one inside, and the last one: a read of one feature must see a defect of another one.
         for at in (0, 30, GENES - 1):
             try:
-                read = Cells(Hdf5(Held(held.getvalue())), Report()).answer(Read("feature", CELLS, name=IDS[at]))
+                read = Cells(opened(Hdf5(Held(held.getvalue()))), Report()).answer(Read("feature", CELLS, name=IDS[at]))
                 given: Any = decoded(read)[1]["values"]
             except ReadError as error:
                 given = error.code
@@ -195,7 +196,7 @@ def test_a_square_matrix_by_its_encoding(files: Path, form: Any) -> None:
         with h5py.File(files / "square.h5ad", "r+") as file:
             if encoding is not None:
                 file["X"].attrs["encoding-type"] = encoding
-        return decoded(Cells(Hdf5(Held((files / "square.h5ad").read_bytes())), Report()).answer(read))[1]["values"]
+        return decoded(Cells(opened(Hdf5(Held((files / "square.h5ad").read_bytes()))), Report()).answer(read))[1]["values"]
 
     np.testing.assert_array_equal(given(None), counts[:, 3])
     for wrong in ("other_matrix", "CSC_matrix", "csc_matrix ", ""):

@@ -1,39 +1,39 @@
-"""The viewer of cells: its reads, for each format that holds an annotated matrix of cells."""
+"""The viewer of cells: its reads of a study. `cells_hdf5` and `cells_r` make a study from a file."""
 
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
-import h5py
 import numpy as np
 
-from data_reader import table
 from data_reader.errors import ReadError
-from data_reader.hdf5 import Array, Hdf5, vector, within
+from data_reader.hdf5 import Array
 from data_reader.limits import FEATURE_NAMES
-from data_reader.matrix import Dense, Matrix, SparseByCell, SparseByFeature, part_of, parts_of
+from data_reader.matrix import Matrix, part_of, parts_of
 from data_reader.report import Report
 from data_reader.request import Read, Region
-from data_reader.table import Groups, Names
+from data_reader.table import ColumnKind, Groups, Names
 from data_reader.wire import binary, number
 
 _AXES = {"umap": "UMAP", "tsne": "t-SNE", "pca": "PC"}
-_SYMBOLS = ("gene_symbols", "gene_symbol", "feature_name", "gene_name", "gene_names", "symbol")
-_SPARSE: dict[str, type[SparseByCell | SparseByFeature]] = {"csr_matrix": SparseByCell, "csc_matrix": SparseByFeature}
-_IDS = ("gene_ids", "gene_id", "feature_id", "ensembl_id")
+
+
+class Column(NamedTuple):
+    # None: an entry of the file that is no column.
+    kind: Callable[[], ColumnKind | None]
+    load: Callable[[], Groups | Array]
 
 
 @dataclass
 class Part:
-    """The cells of one annotated matrix. A file of more than one modality has one part for each."""
+    """Cells that have one order: an annotated matrix, or one of the modalities or maps of a file whose cells differ."""
 
     count: int
     prefix: str = ""
-    maps: dict[str, h5py.Dataset] = field(default_factory=dict)
-    columns: h5py.Group | None = None
-    # The names of the columns. A name of a request finds only these, and never a path of the file.
-    column_names: list[str] = field(default_factory=list)
+    # The coordinates of the cells in the first two columns. A name of a request finds only these maps, and never a path of the file.
+    maps: dict[str, Callable[[], Array]] = field(default_factory=dict)
+    columns: dict[str, Column] = field(default_factory=dict)
     features: Callable[[], Names] = lambda: Names([], [])
     feature_count: int = 0
     matrix: Matrix | None = None
@@ -44,11 +44,16 @@ class Part:
         return rows if self.where is None else self.where[rows]
 
 
+class Study(NamedTuple):
+    format: str
+    cells: int
+    parts: list[Part]
+
+
 class Cells:
-    def __init__(self, hdf5: Hdf5, report: Report) -> None:
-        self._hdf5 = hdf5
+    def __init__(self, study: Study, report: Report) -> None:
         self._report = report
-        report.format, self._count, self._parts = self._open(hdf5.file)
+        report.format, self._count, self._parts = study
         report.cells = self._count
         report.layout = next((part.matrix.layout for part in self._parts if part.matrix), "none")
 
@@ -84,8 +89,8 @@ class Cells:
     def _facts(self, rows: Array) -> dict[str, Any]:
         columns: dict[str, str] = {}
         for part in self._parts:
-            for name in part.column_names:
-                if kind := self._kind(part, name):
+            for name, column in part.columns.items():
+                if kind := column.kind():
                     columns.setdefault(part.prefix + name, kind)
         return {
             "features": sum(part.feature_count for part in self._parts),
@@ -96,24 +101,20 @@ class Cells:
 
     def _map(self, name: str) -> tuple[Array, Array]:
         for part in self._parts:
-            if data := part.maps.get(name.removeprefix(part.prefix)) if name.startswith(part.prefix) else None:
-                both = self._hdf5.load(data, (0, part.count), (0, 2)).astype("<f4")
+            if load := part.maps.get(name.removeprefix(part.prefix)) if name.startswith(part.prefix) else None:
+                both = load().astype("<f4")
                 return (both[:, 0], both[:, 1]) if part.where is None else (_take(both[:, 0], part.where), _take(both[:, 1], part.where))
         raise ReadError("not_found", "name")
 
-    def _kind(self, part: Part, name: str) -> table.ColumnKind | None:
-        assert part.columns is not None  # noqa: S101 - a part with names of columns has their group
-        return table.kind(part.columns[name], part.count, _categories(part.columns, name))
-
     def _column(self, name: str, rows: Array) -> Groups | Array:
         for part in self._parts:
-            key = name.removeprefix(part.prefix)
-            if part.columns is None or not name.startswith(part.prefix) or key not in part.column_names or not self._kind(part, key):
+            column = part.columns.get(name.removeprefix(part.prefix)) if name.startswith(part.prefix) else None
+            if column is None or not column.kind():
                 continue
-            column = table.column(self._hdf5, part.columns[key], _categories(part.columns, key))
-            if isinstance(column, Groups):
-                return Groups(_take(column.codes, part.rows(rows), missing=-1), column.names)
-            return _take(column, part.rows(rows))
+            values = column.load()
+            if isinstance(values, Groups):
+                return Groups(_take(values.codes, part.rows(rows), missing=-1), values.names)
+            return _take(values, part.rows(rows))
         raise ReadError("not_found", "name")
 
     def _feature_parts(self, rows: Array) -> int:
@@ -158,136 +159,11 @@ class Cells:
                     found.add((rank, part.prefix + name))
         return [name for _, name in sorted(found)[:FEATURE_NAMES]]
 
-    # The formats
-
-    def _open(self, file: h5py.File) -> tuple[str, int, list[Part]]:
-        if _is_group(file, "mod") and _is_group(file, "obs"):
-            return "h5mu", *self._mudata(file)
-        if _is_group(file, "obs") and _is_group(file, "var"):
-            part = self._anndata(file)
-            return "h5ad", part.count, [part]
-        if _is_group(file, "col_attrs") and _is_group(file, "row_attrs") and isinstance(file.get("matrix"), h5py.Dataset):
-            part = self._loom(file)
-            return "loom", part.count, [part]
-        if _is_group(file, "matrix") and _is_group(file["matrix"], "features"):
-            part = self._tenx(file["matrix"])
-            return "10x", part.count, [part]
-        raise ReadError("unsupported", "layout")
-
-    def _anndata(self, file: h5py.Group) -> Part:
-        cells, features = file["obs"], file["var"]
-        shape = (table.length(cells[_index(cells)]), table.length(features[_index(features)]))
-        matrix: Matrix | None = None
-        stored = file.get("X")
-        if isinstance(stored, h5py.Dataset) and stored.shape:
-            _same(stored.shape, shape)
-            matrix = Dense(self._hdf5, stored, 0)
-        elif isinstance(stored, h5py.Group):
-            _same(stored.attrs["shape"], shape)
-            layout = _SPARSE.get(_word(stored.attrs["encoding-type"]))
-            if layout is None:
-                raise ReadError("unsupported", "layout")
-            matrix = layout(self._hdf5, stored, *shape)
-        return Part(
-            count=shape[0],
-            maps=_maps(file["obsm"], shape[0]) if _is_group(file, "obsm") else {},
-            columns=cells,
-            column_names=[name for name in _in_order(cells, "column-order") if name not in (_index(cells), "__categories")],
-            features=lambda: self._feature_names(features, shape[1], _index(features), _SYMBOLS, _IDS),
-            feature_count=shape[1],
-            matrix=matrix,
-        )
-
-    def _mudata(self, file: h5py.File) -> tuple[int, list[Part]]:
-        count = table.length(file["obs"][_index(file["obs"])])
-        parts = []
-        for name in _in_order(file["mod"], "mod-order"):
-            part = self._anndata(file["mod"][name])
-            part.prefix = f"{name}:"
-            # A row of the modality for each cell of the file, from 1. 0 is a cell that the modality does not have.
-            part.where = within(self._hdf5.load(vector(file["obsmap"][name], count)), 0, part.count) - 1
-            parts.append(part)
-        whole = Part(count=count, columns=file["obs"], maps=_maps(file["obsm"], count) if _is_group(file, "obsm") else {})
-        whole.column_names = [name for name in _in_order(file["obs"], "column-order") if name not in (_index(file["obs"]), "__categories")]
-        return count, [*parts, whole]
-
-    def _loom(self, file: h5py.File) -> Part:
-        features, cells = file["matrix"].shape
-        names = file["row_attrs"]
-        index = next((name for name in ("Accession", "var_names", "Gene") if name in names), None)
-        return Part(
-            count=cells,
-            maps=_maps(file["col_attrs"], cells),
-            columns=file["col_attrs"],
-            column_names=[name for name in file["col_attrs"] if name not in ("CellID", "obs_names")],
-            features=lambda: self._feature_names(names, features, index, ("Gene", *_SYMBOLS), _IDS) if index else Names([], []),
-            feature_count=features,
-            matrix=Dense(self._hdf5, file["matrix"], 1),
-        )
-
-    def _tenx(self, group: h5py.Group) -> Part:
-        features, cells = (int(size) for size in within(self._hdf5.load(vector(group["shape"], 2)), 0, 1 << 62))
-        return Part(
-            count=cells,
-            features=lambda: self._feature_names(group["features"], features, "id", ("name",), ()),
-            feature_count=features,
-            matrix=SparseByCell(self._hdf5, group, cells, features),
-        )
-
-    def _feature_names(self, group: h5py.Group, count: int, index: str, symbols: tuple[str, ...], ids: tuple[str, ...]) -> Names:
-        def read(name: str) -> list[str]:
-            # The place of a name in its list is the place of the feature in the matrix.
-            if table.length(group[name]) != count:
-                raise ReadError("unsupported", "layout")
-            return table.text(self._hdf5, group[name])
-
-        def first(names: tuple[str, ...]) -> list[str] | None:
-            return next((read(name) for name in names if name in group and name != index), None)
-
-        others = first(ids)
-        return table.names(read(index), first(symbols), [others] if others else [])
-
-
-def _is_group(parent: h5py.Group, name: str) -> bool:
-    return isinstance(parent.get(name), h5py.Group)
-
-
-def _word(value: Any) -> str:
-    return value.decode() if isinstance(value, bytes) else str(value)
-
-
-def _index(group: h5py.Group) -> str:
-    return _word(group.attrs["_index"])
-
-
-def _in_order(group: h5py.Group, attribute: str) -> list[str]:
-    """The names in the group, first the ones that the file puts in an order."""
-    names = list(group)
-    order = {_word(name): place for place, name in enumerate(group.attrs.get(attribute, ()))}
-    return sorted(names, key=lambda name: order.get(name, len(order)))
-
-
-def _categories(columns: h5py.Group, name: str) -> h5py.Dataset | None:
-    return columns["__categories"].get(name) if _is_group(columns, "__categories") else None
-
-
-def _maps(group: h5py.Group, count: int) -> dict[str, h5py.Dataset]:
-    return {
-        name: data
-        for name, data in group.items()
-        if isinstance(data, h5py.Dataset) and data.ndim == 2 and data.shape[0] == count and data.shape[1] >= 2 and data.dtype.kind in "iuf"
-    }
-
 
 def _axes(name: str) -> dict[str, str]:
     base = name.removeprefix("X_")
     base = _AXES.get(base.casefold(), base)
     return {"x": f"{base} 1", "y": f"{base} 2"}
-
-
-def _same(shape: Any, expected: tuple[int, ...]) -> None:
-    if tuple(int(size) for size in shape) != expected:
-        raise ReadError("unsupported", "layout")
 
 
 def _spread(count: int, limit: int) -> Array:

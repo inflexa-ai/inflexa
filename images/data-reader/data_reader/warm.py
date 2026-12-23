@@ -10,7 +10,7 @@ from collections.abc import Sequence
 import h5py
 import numpy as np
 
-from data_reader import decoder  # noqa: F401
+from data_reader import cells_hdf5, decoder  # noqa: F401
 from data_reader.cells import Cells
 from data_reader.hdf5 import Hdf5
 from data_reader.remote import Range, Remote
@@ -60,4 +60,4 @@ def _file(layout: str) -> bytes:
 for _layout in ("dense", "csr_matrix", "csc_matrix"):
     for _kind, _name in _READS:
         for _region in (None, Region("X_umap", (0, 1), (0, 0))):
-            Cells(Hdf5(Held(_file(_layout))), Report()).answer(Read(_kind, 1, _region, _name))
+            Cells(cells_hdf5.opened(Hdf5(Held(_file(_layout)))), Report()).answer(Read(_kind, 1, _region, _name))
