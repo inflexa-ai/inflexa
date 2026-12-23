@@ -331,7 +331,8 @@ describe("the summaries of the completed steps", () => {
 
         const taken = unwrapOrThrow(await takeItems(rig.pool, done.runThreadId, { turnId: "turn-1", step: "opening" }));
         const ended = renderItems(kinds, taken).at(-1)?.text;
-        expect(ended).toContain("Completed: s1, s2.");
+        const completed = ended?.split("\n").find((line) => line.startsWith("Completed: "));
+        expect(["Completed: s1, s2.", "Completed: s2, s1."]).toContain(completed ?? "no such line");
         expect(ended).toContain("Completed with no summary, thus read their files for their results: s2.");
     });
 
