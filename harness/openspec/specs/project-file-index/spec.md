@@ -8,23 +8,134 @@ the row, and a search over the view of a session.
 
 ## Requirements
 
-### Requirement: The index of a project holds the rows of its analyses and of its sources
+### Requirement: A file that the conversation writes is indexed when it is written
 
-The harness SHALL keep one file index for the analyses of a project and for the sources that projects attach. Each row SHALL have one owner: an analysis or a source. The harness SHALL hold the project of an analysis in one record of the analysis, not in its rows, and a source SHALL have no project. Each row of an analysis SHALL have the record of its analysis. A row SHALL hold its facts in columns (see design.md, section Schema) and its embedding.
+The write of a file by the conversation agent or by a script SHALL write its item, with the owner of the write and the column names of a table. It SHALL ask for no embedding. A failure SHALL be logged and SHALL NOT fail the write.
 
-#### Scenario: A step output is a row of its analysis
+#### Scenario: A derived table is searchable
+- **WHEN** a script of the conversation of analysis `A` writes the derived table `conversation-sessions/t1/top.csv`
+- **THEN** a search of `A` for a column name of that table gives that path
 
-- **WHEN** step `de` of run `r1` of analysis `A` of project `P` writes `output/de.csv`
-- **THEN** the index holds a row of `A`, and the record of `A` names `P`, with the type `output`, the entry `runs/r1/de/output/de.csv`, the owner kind `run`, the run `r1`, and the step `de`
+### Requirement: The search ranks each row of its reach, within a stated bound
 
-#### Scenario: A source profile row has no project
+The search SHALL rank each note of its reach that has an embedding by the cosine distance, with no approximate index, and SHALL match the query on each item of its reach. Thus its cost grows with the items and the notes of the reach. The harness SHALL state a bound of 50,000 items for the reach of one search. When a search reads more items than the bound, the harness SHALL log a warning with the count and the project.
 
-- **WHEN** the profile of the source `src1` indexes its group `raw-fastq`
-- **THEN** the index holds a row of `src1` with no project, with the type `input-group`
+#### Scenario: A project past the bound is visible
+- **GIVEN** a project whose reach holds more than 50,000 items
+- **WHEN** an agent of the project searches
+- **THEN** the search gives its hits, and a warning names the project and the count of the items
 
-### Requirement: The embedded text is the facts of the row
+### Requirement: An exact match on the path and the column names comes first
 
-The embedded text of a file row SHALL be its path, its kind and format, its bundle title and step title, its description with its warning, and the column names of a table, each present part joined with ` | `. It SHALL hold no byte of the file beyond the header that gives the column names, and no stand-in sentence for a missing description.
+The search SHALL first match the query, with no regard to case, as one of the column names of an item, as one of the column names of a group, or as a part of the path of an item, on the same reach, and SHALL give those hits first, also for an item with no note. The semantic hits SHALL fill the rest up to the limit, with no hit twice. A hit of an item with no note of its own SHALL give the words of its group.
+
+#### Scenario: A column name finds its table
+- **GIVEN** an item of a table with the column `padj`
+- **WHEN** an agent searches for `padj`
+- **THEN** the first hit is that table, with the match kind `column`
+
+#### Scenario: A file of a group whose header nobody read
+- **GIVEN** a profile with a group of 3,000 tables, and a header read of `raw/s1.csv` only, with the column `padj`
+- **WHEN** an agent searches for `padj`
+- **THEN** a hit with the match kind `column` gives the group with its pattern and its count
+- **AND** it says that the columns are those of the group, read from `raw/s1.csv`, and no other table of the group is a hit
+
+#### Scenario: One plot of a described group
+- **GIVEN** a step with 40 plots and one note on their group
+- **WHEN** an agent searches for the name of one plot
+- **THEN** the first hit is that plot, with the words of the note of the group
+
+### Requirement: A hit shows the facts of its row, never the embedded text
+
+A file hit SHALL give the canonical path (`/{analysisId}/...` or `/project/{indexRootId}/...`), the type, the score and the kind of the match, the description cut to 400 characters, the run and the step, the size, the data type and the format, and the marker `fromAnalysis` for an item of another analysis. A pattern hit SHALL give its owner and its facts in place of a path. A hit SHALL NOT give the embedded text.
+
+#### Scenario: An own hit has no marker
+
+- **WHEN** the conversation agent of `A` gets a hit of an item of `A`
+- **THEN** the hit has no `fromAnalysis`, and it has no embedded text
+
+### Requirement: The rows of an analysis follow its project
+
+Where the harness takes a scope from a host, it SHALL set the record of the analysis to the project of the scope when the record names another project. A move SHALL be one update of the record of the analysis, SHALL change no item and no note, and SHALL write nothing when the record names the project. An embedder that moves an analysis to another project outside a turn SHALL call `moveAnalysisToProject({ analysisId, projectId })`, which moves the analysis at once.
+
+#### Scenario: A moved analysis is searched in its new project
+
+- **GIVEN** analysis `A` with items, whose record names project `P`, which the embedder moved to project `Q`
+- **WHEN** a host opens a turn of `A` with a scope of `Q`
+- **THEN** the record of `A` names `Q`, a search of an analysis of `Q` can give the rows of `A`, and no item and no note of `A` changed
+
+#### Scenario: An embedder moves the analysis when it moves it to another project
+
+- **GIVEN** analysis `A` with items, whose record names project `P`
+- **WHEN** the embedder moves `A` to project `Q` and calls `moveAnalysisToProject`
+- **THEN** a search of `Q` can give the rows of `A`, and a search of `P` gives none
+
+### Requirement: A write of the rows of an analysis does not move it
+
+A write of the items or the notes of an analysis SHALL make the record of the analysis only when the analysis has none. A writer whose scope started before a move SHALL NOT move the analysis back.
+
+#### Scenario: A writer of the old project does not move the analysis back
+
+- **GIVEN** analysis `A` that moved from project `P` to project `Q`, and a run of `A` that started under `P`
+- **WHEN** the run writes items of `A`
+- **THEN** the record of `A` names `Q`, and a search of `P` gives no item of `A`
+
+### Requirement: The search by meaning reads the notes
+
+A search by meaning SHALL rank the notes and no file with no note. A group SHALL be one hit, and a file with its own note SHALL be a hit of its own, also when a group holds it. The count of a group of outputs SHALL hold only the files that the step registered, and a group with none SHALL have no note.
+
+#### Scenario: Equal outputs give one hit
+- **GIVEN** a step with 40 plots and one note on their group
+- **WHEN** an agent searches for the text of the note
+- **THEN** the hits hold the group one time, with its pattern and its count, and no plot
+
+#### Scenario: A file with no note is not a hit by meaning
+- **GIVEN** a step that writes `logs/run.log` with no note
+- **WHEN** an agent searches for the errors of the alignment
+- **THEN** no hit names `logs/run.log`, and a search for `run.log` gives it
+
+### Requirement: One file gives one hit
+
+When the view gives the output place of an analysis, a file of that place and the output of the analysis at the same path below it SHALL be one hit: the item of the analysis, with its path and its note. The search SHALL drop the other one before its limit. In a project that does not hold the analysis, the file of the drive SHALL be found by its path and its columns, with no word of the note.
+
+#### Scenario: One drive, two projects, one output
+- **GIVEN** the drive `d1` that the projects `P` and `Q` mount, and analysis `A` of `P` whose output place is the folder `out/A` of `d1`
+- **AND** the output `runs/r1/de/output/de.csv` of `A` with the column `padj` and a note, and its copy in `d1`
+- **WHEN** an agent of `A`, an agent of another analysis of `P`, and an agent of `Q` search for `padj` with a limit of 1
+- **THEN** the first gets `/A/runs/r1/de/output/de.csv` with the note
+- **AND** the second gets the same path with the note and the marker of `A`
+- **AND** the third gets `/project/d1/out/A/runs/r1/de/output/de.csv` with no word of the note
+- **AND** the item of the drive got its columns from a sync, with no read of a byte
+
+#### Scenario: A sibling past the list of the view
+- **GIVEN** an analysis `B` of `P` that the list of the view does not name, and an output of `B` and its copy in `d1`
+- **WHEN** an agent of `A` searches for a column of that output
+- **THEN** the hits hold the path of `B` one time, and no path of `d1` for it
+
+#### Scenario: An output place at the root of a drive
+- **GIVEN** an output place with the folder `""`
+- **THEN** the file `runs/r1/de/output/de.csv` of the drive and the output of the same path are one hit
+
+### Requirement: A note has one target and one owner
+
+The harness SHALL keep the notes of agents apart from the items. A note SHALL have one target: an item, a group with its pattern and its count, or a dimension. It SHALL have one owner: an analysis or an index root. The note of an index root belongs to the drive, and the note of an analysis belongs to the project of that analysis. The harness SHALL hold the project of an analysis in one record, not in its notes. A note SHALL hold its words, and an embedding when one exists.
+
+#### Scenario: A step output has an item and a note
+- **WHEN** step `de` of run `r1` of analysis `A` of project `P` writes `output/de.csv` and describes it
+- **THEN** the item `runs/r1/de/output/de.csv` of `A` has a note of `A`, and the record of `A` names `P`
+
+#### Scenario: A note of a drive has no project
+- **WHEN** the profile of the index root `src1` describes its group `raw-fastq`
+- **THEN** the note belongs to `src1`, and each project that mounts `src1` can find it
+
+#### Scenario: A failed embedding keeps the note
+- **GIVEN** an embedding provider that fails
+- **WHEN** a step describes `output/de.csv`
+- **THEN** the note lands with its words and no embedding, and a search for the path gives the words
+
+### Requirement: The embedded text is the words of a note and the facts of its item
+
+The embedded text of the note of an item SHALL be the path, the kind and the format, the step title, the words with the warning, and the column names of a table, each present part joined with ` | `. It SHALL hold no byte of the file beyond the header that gives the column names, and no stand-in sentence for a missing description.
 
 #### Scenario: A table embeds its column names
 
@@ -32,170 +143,51 @@ The embedded text of a file row SHALL be its path, its kind and format, its bund
 - **WHEN** the pipeline indexes it
 - **THEN** the embedded text names the path, `csv`, the step title, the description, and the three column names
 
-#### Scenario: A file with no description gets no stand-in
+#### Scenario: A file with no note has no embedded text
 
 - **GIVEN** a step output that the step agent did not describe
 - **WHEN** the pipeline indexes it
-- **THEN** the embedded text holds its path, its type, and its step title, and no sentence that says that a description is missing
+- **THEN** the harness asks for no embedding for that file, and its item exists
 
-### Requirement: A raw file is indexed with a deterministic text and stays out of the default search
+### Requirement: The search reads the items and the notes that the view holds
 
-A file whose extension is `.log`, `.h5ad`, `.rds`, `.pkl`, or `.npz` SHALL get the tier `raw` when no note speaks for it, a script or a notebook SHALL get the tier `supporting`, and no rule SHALL give the tier `headline`. A file with its own note SHALL NOT be raw. The note of a group of outputs SHALL be one row of the type `output-group`, and the rows of its files SHALL hold their facts and the key of the row of the group. A file with its own note SHALL be a hit of its own, also when a group holds it. The row of a group and the files that only its note covers SHALL give one hit by similarity: the row of the group, or its nearest file when the search finds no row of the group, for example because the types of the call leave it out. A file of a group SHALL also be a hit when the query equals one of its column names or is a part of its path. The key of a group and the key of a dataset SHALL hold their kind. The count of a group SHALL hold only the files that the step registered, and a group with none SHALL have no row. A search SHALL give a raw row only when the call asks for raw rows.
-
-#### Scenario: A log file is not described by the model
-
-- **GIVEN** a step that writes `logs/run.log` and `output/de.csv`, and a step agent that gives a note on the table only
-- **WHEN** the pipeline indexes the files
-- **THEN** the index holds a raw row for `logs/run.log`, with its facts and no description
-
-#### Scenario: An object with a note is in the default search
-
-- **GIVEN** a step that writes `output/clustered.h5ad` and `output/tmp.rds`, with a note on the first file only
-- **WHEN** an agent searches for the clustered cells with no option
-- **THEN** the hits hold `output/clustered.h5ad` and not `output/tmp.rds`
-
-#### Scenario: Equal outputs give one hit
-
-- **GIVEN** a step with 40 plots and one note on their group
-- **WHEN** an agent searches for the text of the note
-- **THEN** the hits hold one row for the group, with the pattern and the count of its files, and no row for a plot
-- **AND** a search for the name of one plot gives that plot
-
-#### Scenario: A group with no row stays findable
-
-- **GIVEN** a step with 40 plots and one note on their group, and an index that holds the rows of the plots and no row of the group
-- **WHEN** an agent searches for the content of the plots
-- **THEN** the hits hold one plot, the nearest one
-
-#### Scenario: The default search leaves out raw rows
-
-- **GIVEN** a raw row for `logs/run.log`
-- **WHEN** an agent searches for `run log` with no option
-- **THEN** the hits hold no raw row
-- **AND** the same search with raw rows asked gives the row of `logs/run.log`
-
-### Requirement: A file that the conversation writes is indexed when it is written
-
-The harness SHALL index each file that the conversation agent writes and each file that a script derives, after its ledger row, with the owner kind of the ledger row, its deterministic facts, and the column names of a table. A failure SHALL be logged and SHALL NOT fail the write.
-
-#### Scenario: A derived table is searchable
-
-- **WHEN** a script of the conversation of analysis `A` writes the derived table `conversation-sessions/t1/top.csv`
-- **THEN** a search of `A` for a column name of that table gives the row of that path
-
-### Requirement: The search reads the rows that the view holds
-
-`workspace_search` SHALL read, in one statement, the rows of the own analysis, the rows of every other analysis of the project of the scope, and the rows of each index root of the view. It SHALL drop each row of another embedding width. A session of an index root scope SHALL read the rows of its index root only. Before it returns, the search SHALL ask the port for the analyses of its hits that the list does not name, and SHALL drop each hit whose analysis the view does not name.
+`workspace_search` SHALL read, in one statement, the items and the notes of the own analysis, of every other analysis of the project of the scope, and of each index root of the view. It SHALL rank no note of another embedding width. A session of an index root scope SHALL read the rows of its index root only. Before it returns, the search SHALL ask the port for the analyses of its hits that the list does not name, and SHALL drop each hit whose analysis the view does not name.
 
 #### Scenario: A search finds the output of another analysis of the project
 
-- **GIVEN** analyses `A` and `B` of project `P`, a person who can read both, and a row of `B` for `runs/r1/de/output/de.csv`
+- **GIVEN** analyses `A` and `B` of project `P`, a person who can read both, and a note of `B` on `runs/r1/de/output/de.csv`
 - **WHEN** the conversation agent of `A` searches for `differential expression`
 - **THEN** a hit gives the path `/B/runs/r1/de/output/de.csv` with `fromAnalysis` of `B`
 
 #### Scenario: A search does not reach another project
 
-- **GIVEN** a row of analysis `D` of project `Q`
+- **GIVEN** a note of analysis `D` of project `Q`
 - **WHEN** the conversation agent of `A` of project `P` searches
 - **THEN** no hit names `D`
 
-#### Scenario: A search finds the profile rows of the index roots of the view
+#### Scenario: A search finds the notes of the index roots of the view
 
-- **GIVEN** a view that names the index root `src1`, and a group row of `src1`
+- **GIVEN** a view that names the index root `src1`, and a note on a group of `src1`
 - **WHEN** the conversation agent searches for that group
 - **THEN** a hit gives the group of `src1` with its facts
 
-### Requirement: The search ranks each row of its reach, within a stated bound
+### Requirement: A removal deletes the items and the notes
 
-The search SHALL rank each row of its reach by the exact match and the cosine distance, with no approximate index, thus its cost grows with the rows of the reach. The harness SHALL state a bound of 50,000 rows for the reach of one search (design, decision 7). When a search ranks more rows than the bound, the harness SHALL log a warning with the count of the rows and the project.
+The purge of an analysis SHALL delete its items, its notes, and its record. The removal of an index root SHALL delete its items and its notes, and a replace of the notes of an index root with no profile row SHALL write nothing.
 
-#### Scenario: A project past the bound is visible
-
-- **GIVEN** a project whose reach holds more than 50,000 rows
-- **WHEN** an agent of the project searches
-- **THEN** the search gives its hits, and a warning names the project and the count of the rows
-
-### Requirement: An exact match on the path and the column names comes first
-
-The search SHALL first match the query, with no regard to case, as a substring of the path of a row or as one of its column names, on the same filter, and SHALL give those hits first. The semantic hits SHALL fill the rest up to the limit, with no hit twice.
-
-#### Scenario: A column name finds its table
-
-- **GIVEN** a row of a table with the column `padj`
-- **WHEN** an agent searches for `padj`
-- **THEN** the first hit is that table, with the match kind `column`
-
-### Requirement: A hit shows the facts of its row, never the embedded text
-
-A file hit SHALL give the canonical path (`/{analysisId}/...` or `/project/{indexRootId}/...`), the type, the score and the kind of the match, the description cut to 400 characters, the bundle title, the run and the step, the size, the data type and the format, and the marker `fromAnalysis` for a row of another analysis. A pattern hit SHALL give its owner and its facts in place of a path. A hit SHALL NOT give the embedded text.
-
-#### Scenario: An own hit has no marker
-
-- **WHEN** the conversation agent of `A` gets a hit of a row of `A`
-- **THEN** the hit has no `fromAnalysis`, and it has no embedded text
-
-### Requirement: The rows of an analysis follow its project
-
-Where the harness takes a scope from a host, it SHALL set the record of the analysis to the project of the scope when the record names another project. A move SHALL be one update of the record of the analysis, SHALL change no row of the index, and SHALL write nothing when the record names the project. An embedder that moves an analysis to another project outside a turn SHALL call `moveFileIndexToProject({ analysisId, projectId })`, which moves the analysis at once.
-
-#### Scenario: A moved analysis is searched in its new project
-
-- **GIVEN** analysis `A` with rows, whose record names project `P`, which the embedder moved to project `Q`
-- **WHEN** a host opens a turn of `A` with a scope of `Q`
-- **THEN** the record of `A` names `Q`, a search of an analysis of `Q` can give the rows of `A`, and no row of `A` changed
-
-#### Scenario: An embedder moves the analysis when it moves it to another project
-
-- **GIVEN** analysis `A` with rows, whose record names project `P`
-- **WHEN** the embedder moves `A` to project `Q` and calls `moveFileIndexToProject`
-- **THEN** a search of `Q` can give the rows of `A`, and a search of `P` gives none
-
-### Requirement: A write of the rows of an analysis does not move it
-
-A write of the rows of an analysis SHALL make the record of the analysis only when the analysis has none. A writer whose scope started before a move SHALL NOT move the analysis back.
-
-#### Scenario: A writer of the old project does not move the analysis back
-
-- **GIVEN** analysis `A` that moved from project `P` to project `Q`, and a run of `A` that started under `P`
-- **WHEN** the run writes rows of `A`
-- **THEN** the record of `A` names `Q`, and a search of `P` gives no row of `A`
-
-### Requirement: The rows of an old release move into the index of the project
-
-When the harness first takes a scope of an analysis that has a per-analysis table of an old release, a durable workflow keyed by the analysis SHALL move the rows of the files of its runs (the types `output`, `summary`, and `synthesis`) into the index under the analysis, with a new embedding of the composed text, and SHALL drop the table. It SHALL leave out the rows of a data profile, because the next profile of the analysis writes them. A second start SHALL do nothing. A move that ends with no success SHALL get a new attempt at the next open of the analysis, up to three attempts.
-
-#### Scenario: An old output stays findable
-
-- **GIVEN** an analysis `A` with a `search_A` table of an old release that holds the output `runs/r1/de/output/de.csv`
-- **WHEN** a host opens a turn of `A` with a scope of project `P`, and the move ends
-- **THEN** a search of `A` gives `/A/runs/r1/de/output/de.csv`, and the table `search_A` is gone
-
-#### Scenario: A failed move starts again
-
-- **GIVEN** an analysis `A` whose move of `search_A` ended in an error
-- **WHEN** a host opens a turn of `A` again
-- **THEN** a new move of `search_A` starts, and a search of `A` gives its old outputs when it ends
-
-### Requirement: A removal deletes the rows
-
-The purge of an analysis SHALL delete the rows of the analysis and its record, and drop its old table. The removal of a source profile SHALL delete the rows of the source, also the rows that an attempt of the profile writes after the removal: a replace of a source with no profile row SHALL write nothing.
-
-#### Scenario: A removed source leaves no hit
-
+#### Scenario: A removed index root leaves no hit
 - **WHEN** the embedder calls `removeIndexRootProfiles` for `src2`
-- **THEN** the index holds no row of `src2`
+- **THEN** no item and no note of `src2` remains
 
-### Requirement: The writers of the index are harness code paths
+### Requirement: The writers of the notes are harness code paths
 
-The file index SHALL be written only by the post-step pipeline, the run agent, the analysis profile, the source profile, the session ledger, and the move of the rows of an old release. A profile SHALL replace only the profile rows of its owner. No agent SHALL have a tool that writes the index. A failure of the index SHALL NOT fail a step, a write, or a profile.
+The notes SHALL be written only by the post-step pipeline, the run agent, and the profiles. A profile SHALL replace only the notes of its owner, and after two replaces of one owner end, in any order, the owner SHALL hold the notes of the one that started later. No agent SHALL have a tool that writes a note into the index. A failure of a note or of an embedding SHALL NOT fail a step or a profile.
 
 #### Scenario: Sandbox agents have no index tool
-
 - **WHEN** the tools of a sandbox agent are inspected
-- **THEN** no tool writes the index
+- **THEN** no tool writes an item or a note
 
-#### Scenario: A profile replaces only its own rows
-
-- **GIVEN** the rows of the profiles of the sources `src1` and `src2`
-- **WHEN** the profile of `src1` indexes again
-- **THEN** the rows of `src2` stay
+#### Scenario: A profile replaces only its own notes
+- **GIVEN** the notes of the profiles of the index roots `src1` and `src2`
+- **WHEN** the profile of `src1` ends again
+- **THEN** the notes of `src2` stay, and each item of `src1` stays

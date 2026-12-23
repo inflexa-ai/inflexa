@@ -31,8 +31,8 @@
 ## 5. The end
 
 - [x] 5.1 Delete the three accessor modules, the move of the old index, the raw tier, and `includeRaw`, and name the new tables in each spec, comment, and document. Verify with a search for each old name that gives only migrations
-- [ ] 5.2 Run the touched eval cases before and after, and write the examples of a search and of a profile. Verify that no case is worse
-- [ ] 5.3 Run the suites of the harness, the CLI, and the evals
+- [x] 5.2 Run the touched eval cases before and after, and write the examples of a search and of a profile. Verify that no case is worse
+- [x] 5.3 Run the suites of the harness, the CLI, and the evals
 
 ## Workflow follow-up
 

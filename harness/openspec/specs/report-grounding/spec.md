@@ -25,9 +25,9 @@ carry it. A reference MUST carry a `kind` of `artifact-value`, `artifact-table`,
 `artifact-file`, `derivation`, or `citation`. An artifact reference MUST pin `path`
 and `hash`, and it can carry a `run` and a `snapshot`. It can carry a `unit` and a
 `format`. The reference MUST reuse the coordinates that the harness already keys on,
-the run id `cortex_runs.run_id` and the file key `cortex_artifacts(path, hash)`. The
-`path` MUST be analysis-relative, because `cortex_artifacts` keys on `(analysis_id,
-path)` and that path already holds the run segment of a run output.
+the run id `cortex_runs.run_id` and the path and the hash of an item of the analysis. The
+`path` MUST be analysis-relative, because an item of an analysis keys on that path,
+and the path already holds the run segment of a run output.
 
 The `run` MUST be optional. A staged input file under `data/inputs/` has no run that
 produced it. Thus a mandatory `run` prevents a binding to an input file.

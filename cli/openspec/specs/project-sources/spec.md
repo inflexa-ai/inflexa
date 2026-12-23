@@ -134,7 +134,7 @@ The server MUST refuse with 400 `validation_error` an item whose given path has 
 
 ### Requirement: The walk of a folder item stages only regular files that are not hidden
 
-The walk of a folder item MUST open each folder and each file by descriptor with the confinement rule of `ReadAccess` of the harness, and MUST list each folder through its descriptor. It MUST skip each entry whose name starts with a dot, each symbolic link, each entry that is not a regular file or a folder, each folder whose identity `(dev, ino)` is a protected folder of the source rules or a folder above one, and each noise folder: the ignored set of the harness (`node_modules`, `__pycache__`, `.cache`, `.ruff_cache`, `.ipynb_checkpoints`, `.Rproj.user`), `.git`, `.inflexa`, and the scratch trees of the workflow engines and the archive droppings (`work`, `.nextflow`, `.snakemake`, `__MACOSX`). It MUST also skip each file that the harness quarantines by its path (`quarantineReason`): AppleDouble `._*` files, partial downloads, editor temporary files, and the files under `__MACOSX` or `.Trash-*`. It MUST read names as bytes and refuse a name that is not valid UTF-8. It MUST NOT stage a file whose path breaks the path rule of the harness. It MUST skip an entry that it cannot read (`EACCES`, `EIO`, and others), and such an entry MUST keep its staged copy and its record. An entry that vanished during the walk (`ENOENT`) is gone. The report of the pass MUST count each skip and each refusal by its reason, with at most 100 paths of each reason, and the reason of a skipped symbolic link MUST tell the person to add the target of the link as an item. A pass MUST walk the items in the byte order of their sort keys: the entry of a file item, and the entry and then `/` of a folder item. A depth-first walk MUST sort the entries of each folder by the bytes of the name, with the name of a subfolder compared as the name plus `/`, thus the walk gives the record keys `{entry}/{path in folder}` in the order of `COLLATE "C"`. Of two or more names of one folder with one fold (the NFC form and the case fold of the entries), it MUST stage the name that has a record already, else the first in byte order, and skip each other one with the reason `case_clash` in the report.
+The walk of a folder item MUST open each folder and each file by descriptor with the confinement rule of `ReadAccess` of the harness, and MUST list each folder through its descriptor. It MUST skip each entry whose name starts with a dot, except the metadata files of a Zarr store of version 2 (`.zgroup`, `.zarray`, `.zattrs`, `.zmetadata`), because no reader opens the store without them. It MUST also skip each symbolic link, each entry that is not a regular file or a folder, each folder whose identity `(dev, ino)` is a protected folder of the source rules or a folder above one, and each noise folder: the ignored set of the harness (`node_modules`, `__pycache__`, `.cache`, `.ruff_cache`, `.ipynb_checkpoints`, `.Rproj.user`), `.git`, `.inflexa`, and the scratch trees of the workflow engines and the archive droppings (`work`, `.nextflow`, `.snakemake`, `__MACOSX`). It MUST also skip each file that the harness quarantines by its path (`quarantineReason`): AppleDouble `._*` files, partial downloads, editor temporary files, and the files under `__MACOSX` or `.Trash-*`. It MUST read names as bytes and refuse a name that is not valid UTF-8. It MUST NOT stage a file whose path breaks the path rule of the harness. It MUST skip an entry that it cannot read (`EACCES`, `EIO`, and others), and such an entry MUST keep its staged copy and its record. An entry that vanished during the walk (`ENOENT`) is gone. The report of the pass MUST count each skip and each refusal by its reason, with at most 100 paths of each reason, and the reason of a skipped symbolic link MUST tell the person to add the target of the link as an item. A pass MUST walk the items in the byte order of their sort keys: the entry of a file item, and the entry and then `/` of a folder item. A depth-first walk MUST sort the entries of each folder by the bytes of the name, with the name of a subfolder compared as the name plus `/`, thus the walk gives the record keys `{entry}/{path in folder}` in the order of `COLLATE "C"`. Of two or more names of one folder with one fold (the NFC form and the case fold of the entries), it MUST stage the name that has a record already, else the first in byte order, and skip each other one with the reason `case_clash` in the report.
 
 #### Scenario: Dot entries and links stay out
 
@@ -195,6 +195,12 @@ The walk of a folder item MUST open each folder and each file by descriptor with
 - **GIVEN** a folder item `/data/trial` that holds a bind mount `/data/trial/view` of the data root
 - **WHEN** a pass stages the source
 - **THEN** no file of the data root is staged, and the report names `view` as a protected folder
+
+#### Scenario: A Zarr store of version 2 keeps its metadata
+
+- **GIVEN** an item with the folder `cells.zarr`, which holds `.zgroup`, `X/.zarray`, and `X/0.0`
+- **WHEN** a pass runs
+- **THEN** the three files are staged, and a file `.env` of the item is not
 
 ### Requirement: The root of a source is under the sources dir of the build
 
@@ -286,7 +292,7 @@ A pass MUST compare the `fstat` of the descriptor and the `lstat` of the path af
 
 ### Requirement: The record of a staged file names its bytes
 
-For each staged file, the server MUST write a record of `cortex_source_files` with the version tag `{size}:{mtimeNs}:{ctimeNs}` of the baseline, with no device and no inode number, because both change when a disk is connected again, the size, the SHA-256 of the staged bytes, and `staged_at`. It MUST clear the hash in a committed write before it changes or removes the staged entry, and it MUST write the hash after the rename. When the record has an equal version tag and a hash, and the staged file exists, the stage of the file MUST end with no link and no copy. For a linked file, the record names the bytes from its pass until the first edit in place after it (harness `project-staging`, "A linked file can change between two passes").
+For each staged file, the server MUST write a record in the table `staged_files` of its SQLite database with the version tag `{size}:{mtimeNs}:{ctimeNs}` of the baseline, with no device and no inode number, because both change when a disk is connected again, the size, the SHA-256 of the staged bytes, and `staged_at`. It MUST clear the hash in a committed write before it changes or removes the staged entry, and it MUST write the hash after the rename. When the record has an equal version tag and a hash, and the staged file exists, the stage of the file MUST end with no link and no copy. For a linked file, the record names the bytes from its pass until the first edit in place after it. The delete of a source MUST delete its records.
 
 #### Scenario: A staged file that a person deleted is staged again
 
@@ -298,6 +304,11 @@ For each staged file, the server MUST write a record of `cortex_source_files` wi
 
 - **WHEN** the person changes a byte of a file of an item in place
 - **THEN** the next pass writes the new hash into its record
+
+#### Scenario: A deleted source leaves no record
+
+- **WHEN** a person deletes a source with staged files
+- **THEN** the database holds no record of that source
 
 ### Requirement: A pass reads the records in pages and merges them with the walk
 
@@ -407,34 +418,6 @@ A remove of the standing item MUST give 409 `conflict` with a text that says tha
 
 - **WHEN** a client removes the standing item of a project
 - **THEN** the server answers 409 `conflict`, and the item and its staged files stay
-
-### Requirement: The start sweep ends each disagreement of the stores
-
-At each start, the server MUST run the sweep in the background at the ready edge of the runtime, and MUST serve each route during the sweep. The queues of the sources MUST start after the sweep. The sweep MUST remove each real folder of the sources dir whose name is a UUIDv7 and names no source row, after it removes its profile, its records, and its farm; MUST remove the profile of each source id of its Postgres that SQLite does not hold, and the records of those ids with one statement for each chunk of ids; and MUST run the orphan reconcile of the source ledger. It MUST NOT follow a symbolic link in the sources dir. A source row with no root folder MUST stay. A sweep that fails MUST log its error, and the queues of the sources MUST start in each case.
-
-#### Scenario: A setup route serves during the sweep
-
-- **GIVEN** a server whose start sweep runs
-- **WHEN** a client calls a route under `/api/v1/setup`
-- **THEN** the route answers with no wait for the sweep
-
-#### Scenario: The sweep removes a root with no row
-
-- **GIVEN** a folder of the sources dir whose name is a UUIDv7 that names no source
-- **WHEN** the server starts
-- **THEN** the folder, its profile, and its records are gone
-
-#### Scenario: The sweep removes records with no row and no folder
-
-- **GIVEN** records of `cortex_source_files` for a source id that SQLite does not hold, with no folder
-- **WHEN** the server starts
-- **THEN** those records are gone
-
-#### Scenario: A failed sweep starts the queues
-
-- **GIVEN** a start sweep whose read of Postgres fails
-- **WHEN** a client adds an item
-- **THEN** the server logs the error of the sweep, and the pass of the source runs
 
 ### Requirement: A large source raises an alert and is staged
 
@@ -721,7 +704,7 @@ A project MUST have a download folder. With no setting, it MUST be `downloads` i
 
 ### Requirement: A completed download is a project file at once
 
-The server MUST stage each completed file of a download when the harness gives it, with no wait for a pass of the source. It MUST link the file as a pass does, MUST write its record with the hash that the harness gives, and MUST NOT read the file to compute a hash. It MUST apply the rules of the walk to the path of the file, and MUST give the harness the reason of each file that they leave out. A pass that runs at the same time MUST NOT remove a file that arrived after the pass listed its folder. When a file needs a copy and the project has no consent to one, the server MUST stage nothing for it, and the reason MUST name the missing consent. After it staged a file, the server MUST queue a pass of the source, thus the state of the source counts the file with no other chat open, and that pass MUST start no model. The profile of the file waits for the next message or the next open.
+The server MUST stage each completed file of a download when the harness gives it, with no wait for a pass of the source. It MUST link the file as a pass does, MUST write its record with the hash that the harness gives, and MUST NOT read the file to compute a hash. It MUST apply the rules of the walk to the path of the file, and MUST give the harness the reason of each file that they leave out. For each staged file, it MUST give the harness the version that the harness gives for the staged copy (`diskVersionOf`). A pass that runs at the same time MUST NOT remove a file that arrived after the pass listed its folder. When a file needs a copy and the project has no consent to one, the server MUST stage nothing for it, and the reason MUST name the missing consent. After it staged a file, the server MUST queue a pass of the source, thus the state of the source counts the file with no other chat open, and that pass MUST start no model. The profile of the file waits for the next message or the next open.
 
 #### Scenario: A download during a long pass
 
@@ -735,10 +718,22 @@ The server MUST stage each completed file of a download when the harness gives i
 - **WHEN** a pass runs
 - **THEN** the version tag of the record equals the tag of the file, and the pass hashes nothing
 
+#### Scenario: A file that another write replaces during its stage
+
+- **GIVEN** a download whose file the server stages
+- **WHEN** another write replaces the staged file before the server reads its version
+- **THEN** the stage of the file fails, and no version of the other bytes goes to the ledger
+
 #### Scenario: A file in a folder that the walk skips
 
 - **WHEN** a repository copy holds `node_modules/x.js`
 - **THEN** the server gives the harness a reason for that file, and no agent can read it
+
+#### Scenario: The lineage of a result reaches the download
+
+- **GIVEN** a downloaded file that a step read, staged as a link or as a copy
+- **WHEN** a person asks for the lineage of the output of the step
+- **THEN** the walk names the file one time, with its download and its URL
 
 ### Requirement: A project has one answer about a copy
 
@@ -758,7 +753,7 @@ When the sources dir cannot link the files of the project folder or of the downl
 
 ### Requirement: An open of a chat or a message starts a pending profile
 
-A pass MUST mark the profile of its source pending in a committed write before it changes a record or a staged file: at its start when it is the first pass of the source, when the profile of the source is absent or `pending` (an upgrade of the harness can clear it), or when the profile is `failed` and the pass comes from an add, a remove, or a refresh, and else before its first clear of a hash of a file that changed, appeared, or went. Thus a stop during a pass never leaves a changed record with no mark. A pass of a chat open MUST NOT retry a failed profile. After each pass that changed a file, and after each staged download, the server MUST call `refreshIndexRootFacts` of the harness, which starts no model and no sandbox. The server MUST call `triggerIndexRootProfile` of the harness for a pending source only after the pass of a chat open that found a staged file, after a message of a person in an analysis of the project, or after a refresh that a person asks for. Thus the first profile of a project folder starts by itself when its first scan ends, and an empty folder starts nothing. A later change MUST refresh the facts at once, and its profile MUST wait for the next message or the next open, thus a folder that changes all the time does not start a profile for each change. The trigger MUST run in the queue of the source, thus after a pass that runs, when the runtime is ready, the sandbox gate passes, and the model connection works, with the local auth of its background work. The open of the chat and the reply to the message MUST NOT wait for it. It MUST clear the mark when the harness gives `started`, `requested`, or `completed`. A start of the server MUST trigger no profile: the mark waits for the next message or the next open. The profile of the source covers each item; the harness absorbs again only the files that changed (harness decision 9).
+A pass MUST mark the profile of its source pending in a committed write before it changes a record or a staged file: at its start when it is the first pass of the source, when the profile of the source is absent or `pending` (an upgrade of the harness can clear it), or when the profile is `failed` and the pass comes from an add, a remove, or a refresh, and else before its first clear of a hash of a file that changed, appeared, or went. Thus a stop during a pass never leaves a changed record with no mark. A pass of a chat open MUST NOT retry a failed profile. After each pass that changed a file or found equal bytes with a new version tag, and after each staged download, the server MUST call `refreshIndexRootFacts` of the harness, which starts no model and no sandbox. The server MUST also call it after the first pass of each source after its start, and after each later pass until one refresh succeeds, because a stop or a failure can lose the refresh of an earlier pass. The server MUST call `triggerIndexRootProfile` of the harness for a pending source only after the pass of a chat open that found a staged file, after a message of a person in an analysis of the project, or after a refresh that a person asks for. Thus the first profile of a project folder starts by itself when its first scan ends, and an empty folder starts nothing. A later change MUST refresh the facts at once, and its profile MUST wait for the next message or the next open, thus a folder that changes all the time does not start a profile for each change. The trigger MUST run in the queue of the source, thus after a pass that runs, when the runtime is ready, the sandbox gate passes, and the model connection works, with the local auth of its background work. The open of the chat and the reply to the message MUST NOT wait for it. It MUST clear the mark when the harness gives `started`, `requested`, or `completed`. A start of the server MUST trigger no profile: the mark waits for the next message or the next open. The profile of the source covers each item; the harness absorbs again only the files that changed (harness decision 9).
 
 #### Scenario: An open with no change triggers nothing
 
@@ -820,6 +815,18 @@ A pass MUST mark the profile of its source pending in a committed write before i
 - **WHEN** a person opens an analysis chat of the project, two times
 - **THEN** a pass runs each time, and no profile starts
 
+#### Scenario: A file with equal bytes and a new version
+
+- **GIVEN** a source with a completed profile, and a second project that links the same file
+- **WHEN** a chat of the first project opens
+- **THEN** the pass refreshes the facts with no model, thus the item of the file has its version of now, and the profile is not marked pending
+
+#### Scenario: A server that stops before the refresh
+
+- **GIVEN** a source with a completed profile, whose last pass wrote its records before the server stopped
+- **WHEN** the server starts again and a chat of the project opens two times with no change on disk
+- **THEN** the first pass refreshes the facts, the second pass does not, and no profile starts
+
 ### Requirement: The profile of a source waits for the model connection
 
 Before a trigger of a chat open or of a message, and at each fire of the timer, the server MUST make sure that the model connection works. It MUST make no model call for this: it reads the list of the models of the connection, and in `cliproxy` mode also the credential state of the proxy. The connection does not work when the credential is absent or refused, when the endpoint does not answer, or when the login of the proxy is dead, absent, or past its limit. A credential state of the proxy that does not read MUST NOT hold the profile. The check MUST NOT hold a pass of the source. A direct endpoint with no route that lists models MUST count as a connection that works. When the connection does not work, the server MUST start no profile, MUST show no error, MUST keep the mark, and MUST ask again after 30 s. Thus the profile starts when the connection comes, with no restart by a person. One open or one message starts one profile, and that profile covers the files of the source at its start, also the files that came during the wait. A refresh that a person asks for MUST NOT wait for the connection, because the failure of its profile names the cause.
@@ -835,3 +842,31 @@ Before a trigger of a chat open or of a message, and at each fire of the timer, 
 - **GIVEN** a direct endpoint that answers 404 to the list of the models
 - **WHEN** a person opens the chat of a project folder with files
 - **THEN** the profile of the source starts
+
+### Requirement: The start sweep removes what names no source
+
+At each start, the server MUST run the sweep in the background at the ready edge of the runtime, and MUST serve each route during the sweep. The queues of the sources MUST start after the sweep. The sweep MUST remove each real folder of the sources dir whose name is a UUIDv7 and names no source row, after it removes its profile and its farm; MUST remove the profile of each source id of its Postgres that SQLite does not hold; and MUST run the orphan reconcile of the source ledger. It MUST NOT follow a symbolic link in the sources dir. A source row with no root folder MUST stay. A sweep that fails MUST log its error, and the queues of the sources MUST start in each case.
+
+#### Scenario: A setup route serves during the sweep
+
+- **GIVEN** a server whose start sweep runs
+- **WHEN** a client calls a route under `/api/v1/setup`
+- **THEN** the route answers with no wait for the sweep
+
+#### Scenario: The sweep removes a root with no row
+
+- **GIVEN** a folder of the sources dir whose name is a UUIDv7 that names no source
+- **WHEN** the server starts
+- **THEN** the folder and its profile are gone
+
+#### Scenario: The sweep removes a profile with no row and no folder
+
+- **GIVEN** a profile for a source id that SQLite does not hold, with no folder
+- **WHEN** the server starts
+- **THEN** that profile is gone
+
+#### Scenario: A failed sweep starts the queues
+
+- **GIVEN** a start sweep whose read of Postgres fails
+- **WHEN** a client adds an item
+- **THEN** the server logs the error of the sweep, and the pass of the source runs

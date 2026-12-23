@@ -1,0 +1,145 @@
+# project-items Specification
+
+## Purpose
+Define the item: the one record of the facts of a file or a dataset of an analysis or of an index root, its writers, and the record of the stored copy of an output.
+
+## Requirements
+
+### Requirement: Each file and each dataset has one item
+
+The harness SHALL keep one item for each file of an index root, for each file that it wrote for an analysis, and for each input file of an analysis that it profiled. The key SHALL be the owner (an analysis or an index root) and the path below the root of the owner. An item SHALL hold facts of the host only: the size, the format, the columns of a header that the host read, and its shape. No tool of an agent SHALL write an item.
+
+#### Scenario: An item needs no embedding
+- **GIVEN** an embedding provider that fails
+- **WHEN** step `de` of run `r1` writes `output/de.csv` with the header `gene,padj`
+- **THEN** the item `runs/r1/de/output/de.csv` lands with its size, its format, and its columns, and the step completes
+
+#### Scenario: Columns that nobody read are absent
+- **WHEN** the harness lists a drive with 3,000 tables and no profile ran
+- **THEN** each table has an item with no columns
+
+### Requirement: A listed item has a version, and a written item has a hash
+
+An item of a file that the harness did not write SHALL hold the version and the time that the host gave, and no hash. An item of a file that the harness wrote SHALL hold its origin: a step with the run and the role, a run for its synthesis, or a thread. When a person deletes a thread, its items SHALL stay with the analysis as their origin. It SHALL hold the SHA-256 of its bytes, except a synthesis, and no version. The hash SHALL serve only the pin of a report and the provenance.
+
+#### Scenario: A file of a drive has no hash
+- **WHEN** the harness records the file `raw/a.fastq` of the index root `src1`
+- **THEN** its item holds the version of the listing, and no hash
+
+#### Scenario: A row of the wrong kind is refused
+- **WHEN** a writer gives an item of an index root a hash, or an item of a step no run
+- **THEN** the database refuses the row
+
+### Requirement: An embedder records the version of a stored output
+
+`recordStoredFiles` SHALL take the place of the outputs of an analysis (the index root and the folder of the analysis in it), and the paths of files that the harness wrote for the analysis, each with the version and the size of its stored copy. It SHALL write the index root and the version to the item of the path when the size of the item is equal. A write of new bytes SHALL remove them, because the stored copy holds the bytes from before.
+
+#### Scenario: A stored output of a step
+- **GIVEN** the item `runs/r1/de/output/de.csv` with 120 bytes
+- **WHEN** the embedder stores the file in the index root `src1` and records the version `v3` with 120 bytes
+- **THEN** the item holds the index root `src1` and the stored version `v3`
+
+The file of a drive below the folder of an analysis SHALL get the columns of the output only when its index root and its version are those of the stored copy. A version names bytes only for one path of one index root, and a folder that has the name of an analysis proves no bytes. A sync and `recordStoredFiles` SHALL each copy the columns, because an index root can list a file before or after the embedder records its version.
+
+#### Scenario: The listing and the record come in each order
+- **GIVEN** an output of the analysis `A` with columns, stored as `out/A/runs/r1/de/output/de.csv` of the index root `src1`
+- **WHEN** a sync lists the file and the embedder records its version, in one order or in the other
+- **THEN** the file of the drive has the columns of the output, with no later sync
+
+#### Scenario: A drive file that is no stored copy
+- **GIVEN** an output of the analysis `A` with columns, and a drive file at the same path below a folder `A`, with the same size
+- **WHEN** the embedder recorded no version for the output, another version than that of the drive file, or an equal version in another index root, and a sync runs
+- **THEN** the drive file gets no columns
+
+#### Scenario: A file that changed after its copy
+- **WHEN** the embedder records a version with another size than that of the item
+- **THEN** the item holds no stored version
+
+### Requirement: The items of a drive follow its listing
+
+The workflow of a profile and a refresh of the facts SHALL list the index root through the port of the host. A trigger SHALL list nothing, because an embedder can trigger many index roots in one request. The workflow and the refresh SHALL write only the difference between the listing and the items, by path and version: a new item, a changed item, and the delete of an item that the listing does not name. An embedder SHALL record no file. A listing that stopped at its ceiling SHALL delete no item. A listing that the host refuses or fails SHALL change no item, and the profile SHALL fail.
+
+#### Scenario: A listing that takes minutes
+- **GIVEN** a host whose listing of `src1` does not end
+- **WHEN** the embedder triggers the profile of `src1`
+- **THEN** the trigger gives `started`, and a second trigger gives `requested`
+
+#### Scenario: A host that gives no listing
+- **GIVEN** a drive with items, and a host whose listing fails
+- **WHEN** the embedder triggers its profile
+- **THEN** the profile fails with a reason, and each item stays
+
+#### Scenario: A drive that only the host files give
+- **GIVEN** a host that serves the drive `src1` from a storage and stages nothing
+- **WHEN** it triggers the profile of `src1`
+- **THEN** each file of `src1` has an item, and the profile holds items
+
+#### Scenario: No change writes no item
+- **GIVEN** a drive with 2,500 items and no change
+- **WHEN** the embedder triggers its profile again
+- **THEN** no item is written or deleted
+
+#### Scenario: A changed, a new, and a deleted file
+- **GIVEN** the items `a.csv`, `b.csv`, and `c.csv` of a drive
+- **WHEN** `a.csv` gets a new version, `c.csv` goes, and `d.csv` comes, and a trigger runs
+- **THEN** the items are `a.csv` with the new version and no columns, `b.csv` with no change, and `d.csv`
+
+#### Scenario: A cut listing deletes nothing
+- **GIVEN** a drive past the ceiling of the listing
+- **WHEN** a trigger runs
+- **THEN** no item is deleted, and a warning names the drive
+
+### Requirement: An item that changes keeps its note and its group
+
+A new version of an item SHALL replace its facts, and SHALL keep its note and the name of its group. A new file that joins a known group SHALL have an item of its own, and its own note when an agent writes one.
+
+#### Scenario: A new sample joins a group
+- **GIVEN** a described group over `raw/{sample}.fastq`
+- **WHEN** `raw/s9.fastq` comes, and the profile absorbs it with no model
+- **THEN** `raw/s9.fastq` has an item that names the group
+
+### Requirement: A dataset of a drive is one item
+
+The harness SHALL record a Zarr store, a 10x folder, a data file with its index, and a DICOM series of an index root as one item with the count of its members, and SHALL record no item for a member. It SHALL prove each one from its names and from bounded reads of metadata, never from a folder name alone. The metadata of a Zarr store SHALL name `zarr_format` 2 or 3 at its top level, as a whole value. A candidate with no proof SHALL stay files. The version of a dataset SHALL change when a member comes, goes, or changes.
+
+#### Scenario: A Zarr store with no suffix
+- **GIVEN** a folder `cells` with a `zarr.json` of `zarr_format` 3 and 500 chunk files
+- **WHEN** the harness lists the drive
+- **THEN** one item `cells` of the kind `zarr` stands for the 501 files
+
+#### Scenario: A folder that only has the name of a store
+- **GIVEN** a folder `old.zarr` with two CSV files and no metadata
+- **THEN** each CSV file has an item, and no dataset exists
+
+#### Scenario: A 10x folder with another file
+- **GIVEN** a folder with `matrix.mtx.gz`, `barcodes.tsv.gz`, `features.tsv.gz`, and `web_summary.html`
+- **THEN** the folder is one item of the kind `10x` with 3 members, and `web_summary.html` has its own item
+
+#### Scenario: A BAM file with its index
+- **GIVEN** `s1.bam` with `s1.bam.bai`, and `s2.bam` with no index
+- **THEN** `s1.bam` is an item of the kind `indexed` with 2 members, `s2.bam` is a file, and `s1.bam.bai` has no item
+
+#### Scenario: Two series in one DICOM folder
+- **GIVEN** a folder of `.dcm` files whose sampled files name two series
+- **THEN** each file has its own item
+
+#### Scenario: A changed chunk changes the dataset
+- **WHEN** one chunk of a store gets a new version, and a trigger runs
+- **THEN** the item of the store has another version
+
+### Requirement: The files of a store that a step wrote keep one item each
+
+Each registered file of a step SHALL have its own item, also a file of a store, because a host selects the files that it uploads by the items of the step.
+
+#### Scenario: A step writes a store
+- **WHEN** a step writes `output/cells.zarr` with 20 files
+- **THEN** the step has 20 items for it, and the read of the files with no upload gives each one that has an external id
+
+### Requirement: The removal of a drive deletes its items
+
+`removeIndexRootProfiles` SHALL delete the items, the notes, and the download rows of each index root with its profile, in one statement. A writer of a removed index root SHALL write nothing.
+
+#### Scenario: A late sync of a removed drive
+- **GIVEN** a listing of `src2` that started before its removal
+- **WHEN** the listing ends after the removal
+- **THEN** `src2` has no item

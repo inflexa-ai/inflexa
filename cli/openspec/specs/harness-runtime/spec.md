@@ -248,7 +248,7 @@ metadata/summary. Specific to the run engine:
 #### Scenario: Registration feeds the signed document without failing the step
 
 - **WHEN** a step's post-step pipeline registers its artifacts through the bus adapter
-- **THEN** the file and used-input provenance events are emitted, the result reports the registered paths with their PROV QNames as external ids and zero failures, the local `cortex_artifacts` ledger write (owned by the harness around the seam) proceeds normally, and the step completes — its step activity arriving separately from the scheduler settlement
+- **THEN** the file and used-input provenance events are emitted, the result reports the registered paths with their PROV QNames as external ids and zero failures, the write of the items (owned by the harness around the seam) proceeds normally, and the step completes — its step activity arriving separately from the scheduler settlement
 
 ### Requirement: The CLI realizes the workspace-root resolver
 
