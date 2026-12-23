@@ -358,6 +358,7 @@ export type LineageInputDropReason =
     | "workspace-root"
     | "symlink-escape"
     | "missing"
+    | "unread"
     | "directory"
     | "project-version"
     | "project-out-of-view"

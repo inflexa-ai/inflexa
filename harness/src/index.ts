@@ -826,7 +826,7 @@ export type {
 
 // The validated synthesis record of a run as the flat `data-run-synthesis` part of the run stream, or null.
 export { readRunSynthesis } from "./execution/run-synthesis.js";
-export type { ReadSynthesisInput } from "./execution/run-synthesis.js";
+export type { FinishedWorkReader } from "./execution/run-synthesis.js";
 
 // What an agent says about files, and the closed list of its kinds with their meaning. The
 // package owns the list, and a host does not extend it.

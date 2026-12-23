@@ -52,6 +52,8 @@ function renderStepsEnded(payload: ItemPayload): string {
     if (reused.length > 0) {
         lines.push(`Completed in an earlier run and reused, thus no step item came for them. Their summaries: ${reused.join(", ")}.`);
     }
+    const noSummary = listOf(payload.noSummary);
+    if (noSummary.length > 0) lines.push(`Completed with no summary, thus read their files for their results: ${noSummary.join(", ")}.`);
     const undelivered = listOf(payload.undelivered);
     if (undelivered.length > 0) lines.push(`Your messages to steps that did not start reached no step: ${undelivered.join(", ")}.`);
     if (payload.synthesis !== true) {

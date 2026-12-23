@@ -21,6 +21,7 @@ import { createRecordVersionTool } from "../../tools/report-session/record-versi
 import { readAccessOver } from "../../workspace/__fixtures__/read-access.js";
 import { createReportReads, type ReportReads } from "../report-reads.js";
 import { createReportSessionRuntime, type ReportSessionRuntime } from "../report-session-runtime.js";
+import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 
 const SNAPSHOT: ReportSnapshot = { artifacts: { "data/x.csv": { hash: "sha256:aa", rows: [{ n: 42, gene: "TP53" }] } } };
 
@@ -62,7 +63,7 @@ beforeAll(async () => {
     ({ pool, drop } = await withSchema("report_reads"));
     root = await mkdtemp(join(tmpdir(), "report-reads-"));
     (await upsertAnalysis(pool, SESSION_ANALYSIS_ID, null))._unsafeUnwrap();
-    runtime = createReportSessionRuntime({ pool });
+    runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
     reads = createReportReads({
         state: runtime.state,
         versions: createReportVersionStore({ pool }),

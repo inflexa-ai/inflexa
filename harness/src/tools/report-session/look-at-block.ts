@@ -87,7 +87,7 @@ export function createLookAtBlockTool(deps: LookAtBlockToolDeps): Tool<LookAtBlo
                 ? `${String(result.blocks.filter(({ shown }) => shown).length)} of ${String(result.blocks.length)} blocks shown`
                 : result.outcome,
         execute: async ({ blockIds }, ctx): Promise<Result<LookAtBlockResult, ToolError>> => {
-            const opened = await openReportThread(deps.gateway, ctx.session.scope);
+            const opened = await openReportThread(deps.gateway, ctx.session);
             if (opened.isErr()) return ok({ outcome: "refused", refusal: opened.error });
             const { threadId, analysisId, state, derivations } = opened.value;
             const { snapshot } = state;

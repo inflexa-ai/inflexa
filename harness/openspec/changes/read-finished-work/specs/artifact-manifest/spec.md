@@ -4,7 +4,7 @@
 
 ### Requirement: An input that left the disk keeps its edge
 
-When the disk does not hold an input of the own analysis, the reconcile SHALL find it through the port of the host. The hash SHALL be the hash of its item when the item is older than the start of the step and has the size that the host gives. Else the hash SHALL come from the bytes, through the port. A file that the host does not hold SHALL lose its edge. A failure of the host SHALL drop the edge with a warning and the reason `unread`, and SHALL NOT fail the step.
+When the disk does not hold an input of the own analysis, the reconcile SHALL find it through the port of the host. The hash SHALL be the hash of its item when the item is older than the start of the step and has the size that the host gives. Else the hash SHALL come from the bytes, through the port. An input that has a hash from the read of a tool SHALL keep it.
 
 #### Scenario: An output of an earlier run whose folder left the disk
 
@@ -24,23 +24,33 @@ When the disk does not hold an input of the own analysis, the reconcile SHALL fi
 - **WHEN** the reconcile runs
 - **THEN** the input has the hash of its bytes
 
-#### Scenario: A deleted file has no edge
-
-- **GIVEN** an output of an earlier run that a person deleted, whose item is still there
-- **WHEN** a capture layer reports an open of its path, and the reconcile runs
-- **THEN** the input is dropped with the reason `missing`
-
 #### Scenario: A folder that leaves the disk during the reconcile
 
 - **GIVEN** an input whose file is on the disk at its stat, and gone at its hash
 - **WHEN** the reconcile runs
 - **THEN** the input has the hash of the file, and the step does not fail
 
+### Requirement: An input that nothing names loses its edge
+
+A file that the host does not hold SHALL lose its edge. A failure or a refusal of the host SHALL drop the edge with a warning and the reason `unread`, and SHALL NOT fail the step. A file whose version changes before the read of its bytes SHALL lose its edge the same way, because nothing says that the step read the new bytes.
+
+#### Scenario: A deleted file has no edge
+
+- **GIVEN** an output of an earlier run that a person deleted, whose item is still there
+- **WHEN** a capture layer reports an open of its path, and the reconcile runs
+- **THEN** the input is dropped with the reason `missing`
+
 #### Scenario: The host does not answer
 
 - **GIVEN** an input that is not on the disk, and a host whose listing fails
 - **WHEN** the reconcile runs
 - **THEN** the input is dropped with a warning and the reason `unread`, and the step does not fail
+
+#### Scenario: A file that changes before the read of its bytes
+
+- **GIVEN** a stored file that the host lists at one version
+- **WHEN** another version is there at the read of its bytes
+- **THEN** the input is dropped with a warning
 
 ## MODIFIED Requirements
 
@@ -78,7 +88,7 @@ dropped via `collector.dropInput` and SHALL NOT fail the step:
 
 - An input resolving to a **directory** (e.g. `ls` of a mount) → dropped, logged at debug.
 - An input resolving **outside the analysis tree**, at either the container-prefix or the workspace-root bound → dropped, logged at **warn** with the ref and a `boundSite` discriminator; the workspace-root record also carries the resolved host path (the container-prefix bound rejects the path before a host mapping exists).
-- An input naming a path that is **not present** at reconcile, on the disk (`ENOENT`) and through the port of the host → dropped, logged at **warn** with the ref and `dropSite: "input-enoent"`.
+- An input naming a path that is **not present** at reconcile, on the disk (`ENOENT`) and through the port of the host → dropped, logged at **warn** with the ref, its resolved host path, and `dropSite: "input-enoent"`.
 
 Every input drop SHALL increment the `cortex.artifact.reconcile.input_dropped`
 counter, tagged `agent_id` and `reason` (`directory`,
@@ -133,7 +143,7 @@ and no drop SHALL ever register a hashless lineage edge.
 
 - **GIVEN** the collector tracked a non-`artifacts` input read whose file is absent at reconcile time, on the disk and in the storage of the host
 - **WHEN** `fillInputHashesFromDisk` runs
-- **THEN** `collector.dropInput` is called for that ref, a warn record naming the ref and `dropSite: "input-enoent"` is emitted, `cortex.artifact.reconcile.input_dropped` is incremented with `reason: "missing"`, and the step does NOT fail
+- **THEN** `collector.dropInput` is called for that ref, a warn record naming the ref, its resolved `hostPath`, and `dropSite: "input-enoent"` is emitted, `cortex.artifact.reconcile.input_dropped` is incremented with `reason: "missing"`, and the step does NOT fail
 - **AND** the step's real outputs still reconcile and register, and no hashless lineage edge is registered
 
 #### Scenario: A traceback's source-file probe does not fail the step

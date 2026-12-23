@@ -8,20 +8,22 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { errAsync } from "neverthrow";
+import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { createCapturingLogger } from "../../__tests__/setup/logger.js";
+import { createCapturingLogger, type CapturingLogger } from "../../__tests__/setup/logger.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { AgentSession } from "../../auth/types.js";
-import { computeSha256File, fileSystemNowMs } from "../../lib/fs-helpers.js";
+import { computeSha256, computeSha256File, fileSystemNowMs } from "../../lib/fs-helpers.js";
 import { textOf } from "../../lib/unknown-text.js";
 import { ProvenanceCollector } from "../../provenance/collector.js";
 import { feedExecFrame } from "../../provenance/exec-frame.js";
+import type { InputRef } from "../../provenance/types.js";
 import { writeDownloads, type DownloadRow } from "../../state/downloads.js";
 import { ensureIndexRootRow } from "../../state/index-root-profiles.js";
-import { upsertListedItems, type ListedItem } from "../../state/items.js";
+import { replaceStepItems, upsertListedItems, upsertSynthesisItem, type ItemOf, type ListedItem, type StepItemShape } from "../../state/items.js";
+import type { Querier } from "../../state/db.js";
 import { insertStepExecution } from "../../state/step-executions.js";
 import type { ProjectView } from "../../workspace/project-view.js";
 import type { HostFiles } from "../../workspace/host-files.js";
@@ -57,8 +59,13 @@ let portCalls = 0;
 /** The project files that the host holds, by path, each with its version. No byte of them is read. */
 type Held = Readonly<Record<string, string>>;
 
-function accessOver(held: Held, portView: ProjectView, host: Partial<HostFiles> = {}): { readonly access: ReadAccess; readonly calls: HostCalls } {
-    const memory = memoryHost(Object.fromEntries(Object.keys(held).map((path) => [path, ""])), held);
+function accessOver(
+    held: Held,
+    portView: ProjectView,
+    stored: NonNullable<Reads["stored"]>,
+    host: Partial<HostFiles> = {},
+): { readonly access: ReadAccess; readonly calls: HostCalls } {
+    const memory = memoryHost({ ...Object.fromEntries(Object.keys(held).map((path) => [path, ""])), ...stored }, held);
     const resolveProjectView = (): Promise<ProjectView> => {
         portCalls++;
         return Promise.resolve(portView);
@@ -88,6 +95,25 @@ async function listed(indexRootId: string, items: readonly ListedItem[]): Promis
     (await upsertListedItems(pool, { kind: "index_root", indexRootId }, items))._unsafeUnwrap();
 }
 
+const sha = (content: string): string => computeSha256(Buffer.from(content));
+
+/** Register the outputs of a step of an analysis: files with their content, and Zarr stores with their size. */
+async function registered(analysisId: string, stepId: string, files: Readonly<Record<string, string>>, stores: Readonly<Record<string, number>> = {}) {
+    const itemOf = (path: string, sizeBytes: number, hash: string, shape: StepItemShape): ItemOf<"step"> => ({
+        ...shape,
+        path,
+        sizeBytes,
+        format: null,
+        columns: null,
+        origin: { by: "step", runId: "r1", stepId, stepTitle: stepId, role: "output", hash, artifactType: "output", template: null },
+    });
+    const items = [
+        ...Object.entries(files).map(([path, content]) => itemOf(path, content.length, sha(content), { kind: "file" })),
+        ...Object.entries(stores).map(([path, size]) => itemOf(path, size, sha("the digest of the store"), { kind: "dataset", dataset: "zarr", members: 2 })),
+    ];
+    (await replaceStepItems(pool, { kind: "analysis", analysisId, projectId: "P" }, { runId: "r1", stepId }, items))._unsafeUnwrap();
+}
+
 /** Start a step. Its start has the resolution of a millisecond, thus the writes around it wait for the next one. */
 async function startStep(stepId: string): Promise<void> {
     await Bun.sleep(5);
@@ -112,16 +138,29 @@ type Reads = {
     readonly portView?: ProjectView;
     readonly held?: Held;
     readonly host?: Partial<HostFiles>;
+    /** The files of the analyses that only the storage of the host holds, by their path below the analysis. */
+    readonly stored?: Readonly<Record<string, string | Uint8Array>>;
     /** The project files that a read tool read whole, with the hash of their bytes. */
     readonly toolReads?: readonly string[];
+    readonly db?: Querier;
+    readonly logger?: CapturingLogger;
 };
 
 /** Feed one exec that read `reads`, and reconcile the step. */
 async function reconcileReads(
     reads: readonly string[],
-    { startedAtFsMs = Date.now(), stepId = STEP, portView = view, held = {}, host, toolReads = [] }: Reads = {},
+    {
+        startedAtFsMs = Date.now(),
+        stepId = STEP,
+        portView = view,
+        held = {},
+        stored = {},
+        host,
+        toolReads = [],
+        db = pool,
+        logger = createCapturingLogger(),
+    }: Reads = {},
 ) {
-    const logger = createCapturingLogger();
     const collector = new ProvenanceCollector({ stepId, runId: RUN });
     for (const path of toolReads) collector.trackInputAccess("/A", path, { hash: `sha256:${"a".repeat(64)}`, size: 1 });
     feedExecFrame({
@@ -132,7 +171,20 @@ async function reconcileReads(
         durationMs: 1,
         provenance: { disabled: false, reads: reads.map((path) => ({ path, layers: ["python"] })), writes: [], deletes: [] },
     });
-    const { access, calls } = accessOver(held, portView, host);
+    const { access, calls } = accessOver(held, portView, stored, host);
+    await reconcileCollector(collector, access, { startedAtFsMs, stepId, db, logger });
+    const dropped = logger.records
+        .filter((record) => record.fields.dropSite !== undefined)
+        .map((record) => `${textOf(record.fields.dropSite)} ${textOf(record.fields.path)}`);
+    return { inputs: collector.getTrackedInputs(), dropped, calls };
+}
+
+/** Reconcile the inputs of a collector, with no output. */
+async function reconcileCollector(
+    collector: ProvenanceCollector,
+    access: ReadAccess,
+    { startedAtFsMs = Date.now(), stepId = STEP, db = pool, logger }: Pick<Reads, "startedAtFsMs" | "stepId" | "db" | "logger"> = {},
+): Promise<void> {
     const resolved = (await access.view(session))._unsafeUnwrap();
     portCalls = 0;
     await reconcileManifestWithDisk({
@@ -143,14 +195,13 @@ async function reconcileReads(
         agentId: "step-agent",
         manifest: [],
         collector,
-        beyond: { pool, view: resolved, readAccess: access, session, resolveWorkspaceRoot: (id) => Promise.resolve(rootOf(id)), startedAtFsMs },
+        beyond: { pool: db, view: resolved, readAccess: access, session, resolveWorkspaceRoot: (id) => Promise.resolve(rootOf(id)), startedAtFsMs },
         logger,
     });
-    const dropped = logger.records
-        .filter((record) => record.fields.dropSite !== undefined)
-        .map((record) => `${textOf(record.fields.dropSite)} ${textOf(record.fields.path)}`);
-    return { inputs: collector.getTrackedInputs(), dropped, calls };
 }
+
+/** A database whose queries fail. */
+const brokenDb: Querier = { query: () => Promise.reject(new Error("the database is down")) };
 
 describe("the reconcile of a project read", () => {
     it("names the version and the size of the item, and reads no byte of the file", async () => {
@@ -260,6 +311,15 @@ describe("the reconcile of a project read", () => {
         expect(inputs).toEqual([]);
         expect(dropped).toEqual(["project-version /project/s1/raw/down.csv"]);
     });
+
+    it("fails the step with a log record when the query of the items fails", async () => {
+        const logger = createCapturingLogger();
+
+        const reconciled = reconcileReads(["/project/s1/raw/a.fastq"], { db: brokenDb, logger });
+
+        await expect(reconciled).rejects.toThrow("the items of the project inputs could not be read");
+        expect(logger.records.map(({ level, fields }) => [level, fields.throwSite])).toEqual([["error", "project-items"]]);
+    });
 });
 
 describe("the reconcile of a read of a downloaded file", () => {
@@ -349,7 +409,7 @@ describe("the reconcile of a read of another analysis", () => {
 
         expect(inputs).toEqual([]);
         const sites = ["other-analysis-unread", "other-analysis-changed", "other-analysis-changed", "other-analysis-unread"];
-        expect(dropped).toEqual(reads.map((path, index) => `${sites[index] ?? ""} ${path}`));
+        expect([...dropped].sort()).toEqual(reads.map((path, index) => `${sites[index] ?? ""} ${path}`).sort());
     });
 
     it("attests the reads of other analyses and of the project with one call of the view port", async () => {
@@ -387,5 +447,232 @@ describe("the reconcile of a read of another analysis", () => {
 
         expect(inputs).toEqual([]);
         expect(dropped).toEqual(["other-analysis-unread /tmp/scratch.csv", "other-analysis-unread /C/runs/r1/qc/work/output/qc.csv"]);
+    });
+});
+
+describe("the reconcile of an input that only the storage of the host holds", () => {
+    const facts = (inputs: readonly InputRef[]) => inputs.map(({ path, hash, size }) => ({ path, hash, size }));
+
+    it("names the output of an earlier run by its item, and reads no byte of it", async () => {
+        const table = "gene,padj\nTP53,0.01\n";
+        await registered("A", "de1", { "runs/r1/de1/work/output/de.csv": table });
+        await startStep("stored-file");
+
+        const { inputs, dropped, calls } = await reconcileReads(["/A/runs/r1/de1/work/output/de.csv"], {
+            stepId: "stored-file",
+            stored: { "runs/r1/de1/work/output/de.csv": table },
+        });
+
+        expect(dropped).toEqual([]);
+        expect(facts(inputs)).toEqual([{ path: "/A/runs/r1/de1/work/output/de.csv", hash: sha(table), size: table.length }]);
+        expect(calls.ranges).toEqual([]);
+    });
+
+    it("names a chunk of a store by its bytes, as the step that wrote it did, and not by the digest of the store", async () => {
+        const store = "runs/r1/zarr1/work/output/cells.zarr";
+        await registered("A", "zarr1", {}, { [store]: 7 });
+        await startStep("stored-chunk");
+        const stored = { [`${store}/zarr.json`]: "{}", [`${store}/X/c/0`]: "chunk" };
+
+        const { inputs } = await reconcileReads(
+            Object.keys(stored).map((path) => `/A/${path}`),
+            { stepId: "stored-chunk", stored },
+        );
+
+        expect(facts(inputs)).toEqual(Object.entries(stored).map(([path, content]) => ({ path: `/A/${path}`, hash: sha(content), size: content.length })));
+    });
+
+    it("names an old import with no item, and a file larger than one read, by their bytes", async () => {
+        const large = new Uint8Array(9 * 1024 * 1024).fill(7);
+        await startStep("stored-import");
+
+        const { inputs, calls } = await reconcileReads(["/A/imports/a.csv", "/A/imports/large.bin"], {
+            stepId: "stored-import",
+            stored: { "imports/a.csv": "a\n", "imports/large.bin": large },
+        });
+
+        expect(facts(inputs)).toEqual([
+            { path: "/A/imports/a.csv", hash: sha("a\n"), size: 2 },
+            { path: "/A/imports/large.bin", hash: computeSha256(large), size: large.length },
+        ]);
+        expect(Math.max(...calls.ranges.map(({ length }) => length))).toBeLessThanOrEqual(8 * 1024 * 1024);
+    });
+
+    it("drops a file that a person deleted, also when its item is still there", async () => {
+        await registered("A", "gone1", { "runs/r1/gone1/work/output/gone.csv": "x\n" });
+        await startStep("deleted");
+
+        const { inputs, dropped } = await reconcileReads(["/A/runs/r1/gone1/work/output/gone.csv"], { stepId: "deleted" });
+
+        expect(inputs).toEqual([]);
+        expect(dropped).toEqual(["input-enoent /A/runs/r1/gone1/work/output/gone.csv"]);
+    });
+
+    it("names a file whose folder leaves the disk between its stat and its hash", async () => {
+        const relative = "runs/r1/move1/work/output/move.csv";
+        const onDisk = join(rootOf("A"), relative);
+        await mkdir(join(onDisk, ".."), { recursive: true });
+        await writeFile(onDisk, "moved\n");
+        await listed("s1", [file("raw/view.csv", "v1", 3)]);
+        await startStep("move");
+        const { host } = memoryHost({ [relative]: "moved\n", "raw/view.csv": "abc" }, { "raw/view.csv": "v1" });
+        // The listing of the project file comes after the stat of the own file and before its hash.
+        const list: HostFiles["list"] = (...args) => ResultAsync.fromSafePromise(rm(onDisk, { force: true })).andThen(() => host.list(...args));
+
+        const { inputs } = await reconcileReads([`/A/${relative}`, "/project/s1/raw/view.csv"], { stepId: "move", host: { ...host, list } });
+
+        expect(facts(inputs)).toContainEqual({ path: `/A/${relative}`, hash: sha("moved\n"), size: 6 });
+    });
+
+    it("drops the edge with a warning when the host does not answer, and does not fail the step", async () => {
+        await startStep("stored-down");
+        const list: HostFiles["list"] = () => errAsync({ type: "fetch_failed", op: "storage.list", cause: new Error("the storage is down") });
+
+        const { inputs, dropped } = await reconcileReads(["/A/runs/r1/de1/work/output/de.csv"], { stepId: "stored-down", host: { list } });
+
+        expect(inputs).toEqual([]);
+        expect(dropped).toEqual(["input-unread /A/runs/r1/de1/work/output/de.csv"]);
+    });
+
+    it("drops the edge with a warning when the host lists the file and does not give its bytes", async () => {
+        await startStep("stored-unread");
+        const read: HostFiles["read"] = () => errAsync({ type: "fetch_failed", op: "storage.read", cause: new Error("the storage is down") });
+
+        const { inputs, dropped } = await reconcileReads(["/A/imports/unread.csv"], {
+            stepId: "stored-unread",
+            stored: { "imports/unread.csv": "x\n" },
+            host: { read },
+        });
+
+        expect(inputs).toEqual([]);
+        expect(dropped).toEqual(["input-unread /A/imports/unread.csv"]);
+    });
+
+    it("says that the host refused a file, and not that the file is missing", async () => {
+        await startStep("stored-refused");
+        const list: HostFiles["list"] = () => okAsync({ kind: "refused" });
+
+        const { inputs, dropped } = await reconcileReads(["/A/imports/refused.csv"], { stepId: "stored-refused", host: { list } });
+
+        expect(inputs).toEqual([]);
+        expect(dropped).toEqual(["input-unread /A/imports/refused.csv"]);
+    });
+
+    it("drops a file that changed between the listing and the read of its bytes", async () => {
+        const path = "runs/r1/sib3/work/output/cells.zarr/X/c/0";
+        await registered("B", "sib3", {}, { "runs/r1/sib3/work/output/cells.zarr": 5 });
+        await startStep("sibling-switch");
+        const before = memoryHost({ [path]: "chunk" }).host;
+        const after = memoryHost({ [path]: "other" }, { [path]: "2" }).host;
+        let listings = 0;
+        const host: Partial<HostFiles> = {
+            list: (...args) => (++listings === 1 ? before : after).list(...args),
+            read: (_session, _root, ranges) =>
+                ranges.some(({ file }) => file.version === "1")
+                    ? okAsync(ranges.map(() => ({ kind: "changed" }) as const))
+                    : after.read(_session, _root, ranges),
+        };
+
+        const { inputs, dropped } = await reconcileReads([`/B/${path}`], { stepId: "sibling-switch", host });
+
+        expect(inputs).toEqual([]);
+        expect(dropped).toEqual([`other-analysis-unread /B/${path}`]);
+    });
+
+    it("keeps the hash that a read tool gave to a file, and takes its size from the host", async () => {
+        const hash = `sha256:${"b".repeat(64)}`;
+        const { access, calls } = accessOver({}, view, { "imports/tool.csv": "abc" });
+        const collector = new ProvenanceCollector({ stepId: STEP, runId: RUN });
+        const ref = collector.trackInputAccess("/A", "imports/tool.csv", null);
+        if (ref === null) throw new Error("the read is not tracked");
+        ref.hash = hash;
+
+        await reconcileCollector(collector, access);
+
+        expect(facts(collector.getTrackedInputs())).toEqual([{ path: "/A/imports/tool.csv", hash, size: 3 }]);
+        expect(calls.ranges).toEqual([]);
+    });
+
+    it("drops a folder", async () => {
+        await startStep("stored-folder");
+
+        const { inputs } = await reconcileReads(["/A/runs/r1/dir1/work/output"], {
+            stepId: "stored-folder",
+            stored: { "runs/r1/dir1/work/output/a.csv": "a\n" },
+        });
+
+        expect(inputs).toEqual([]);
+    });
+
+    it("reads a file one time for each of its versions", async () => {
+        await startStep("stored-cache");
+        const reconcile = (version: string, content: string) =>
+            reconcileReads(["/A/imports/cached.csv"], {
+                stepId: "stored-cache",
+                stored: { "imports/cached.csv": content },
+                held: { "imports/cached.csv": version },
+            });
+
+        const first = await reconcile("v1", "one\n");
+        const again = await reconcile("v1", "one\n");
+        const changed = await reconcile("v2", "two\n");
+
+        expect([first, again, changed].map(({ inputs }) => inputs.map(({ hash }) => hash))).toEqual([[sha("one\n")], [sha("one\n")], [sha("two\n")]]);
+        expect([first, again, changed].map(({ calls }) => calls.ranges.length)).toEqual([1, 0, 1]);
+    });
+
+    it("fails the step with a log record when the query of the items fails", async () => {
+        const logger = createCapturingLogger();
+
+        const reconciled = reconcileReads(["/A/imports/a.csv"], { stored: { "imports/a.csv": "a\n" }, db: brokenDb, logger });
+
+        await expect(reconciled).rejects.toThrow("the items of the stored inputs could not be read");
+        expect(logger.records.map(({ level, fields }) => [level, fields.throwSite])).toEqual([["error", "written-items"]]);
+    });
+
+    it("names the synthesis of a sibling, whose item has no hash, by its bytes", async () => {
+        const text = '{"findings":[]}';
+        const path = "runs/r1/synthesis.json";
+        const origin = { by: "run", runId: "r1", role: "synthesis" } as const;
+        const item: ItemOf<"run"> = { path, sizeBytes: text.length, format: null, columns: null, origin };
+        (await upsertSynthesisItem(pool, { kind: "analysis", analysisId: "B", projectId: "P" }, item))._unsafeUnwrap();
+        await startStep("sibling-synthesis");
+
+        const { inputs } = await reconcileReads([`/B/${path}`], { stepId: "sibling-synthesis", stored: { [path]: text } });
+
+        expect(facts(inputs)).toEqual([{ path: `/B/${path}`, hash: sha(text), size: text.length }]);
+    });
+
+    it("names the file and the chunk of a sibling that have an item from before the start", async () => {
+        const table = "gene,count\nTP53,42\n";
+        const store = "runs/r1/sib1/work/output/cells.zarr";
+        await registered("B", "sib1", { "runs/r1/sib1/work/output/qc.csv": table }, { [store]: 5 });
+        await startStep("stored-sibling");
+
+        const { inputs } = await reconcileReads(["/B/runs/r1/sib1/work/output/qc.csv", `/B/${store}/X/c/0`], {
+            stepId: "stored-sibling",
+            stored: { "runs/r1/sib1/work/output/qc.csv": table, [`${store}/X/c/0`]: "chunk" },
+        });
+
+        expect(facts(inputs)).toEqual([
+            { path: "/B/runs/r1/sib1/work/output/qc.csv", hash: sha(table), size: table.length },
+            { path: `/B/${store}/X/c/0`, hash: sha("chunk"), size: 5 },
+        ]);
+    });
+
+    it("drops a file of a sibling whose item changed after the start, has another size, or is not there", async () => {
+        const dir = "runs/r1/sib2/work/output";
+        await registered("B", "sib2", { [`${dir}/late.csv`]: "old\n", [`${dir}/size.csv`]: "short\n" });
+        await startStep("sibling-doubt");
+        await registered("B", "sib2", { [`${dir}/late.csv`]: "new\n", [`${dir}/size.csv`]: "short\n" });
+        const names = ["late.csv", "size.csv", "none.csv"];
+
+        const { inputs, dropped } = await reconcileReads(
+            names.map((name) => `/B/${dir}/${name}`),
+            { stepId: "sibling-doubt", stored: { [`${dir}/late.csv`]: "new\n", [`${dir}/size.csv`]: "longer text\n", [`${dir}/none.csv`]: "x\n" } },
+        );
+
+        expect(inputs).toEqual([]);
+        expect(dropped).toEqual(names.map((name) => `other-analysis-unread /B/${dir}/${name}`));
     });
 });

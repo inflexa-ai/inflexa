@@ -27,7 +27,7 @@ import { agentSnapshotOf, pinnedCatalog, RunSetupSnapshotSchema, type RunSetupSn
 import { ownerOf } from "../catalog/owner.js";
 import { agentOrThrow, type AgentBuild } from "../catalog/sign-in.js";
 import { buildPausing } from "../workflows/pause.js";
-import { loadStepSummariesFromDisk, persistSynthesis, formatSynthesisEmbeddingText } from "../execution/run-synthesis.js";
+import { loadStepSummaries, persistSynthesis, formatSynthesisEmbeddingText } from "../execution/run-synthesis.js";
 import { putItem } from "../inbox/items.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
@@ -191,10 +191,11 @@ async function snapshotRoleSetup(services: CatalogServices, owned: OwnedCatalog,
 }
 
 /** The summaries of the completed steps, and the files of the run and of each step that it reused, read at the call. */
-async function synthesisInputsOf(deps: RunAgentDeps, run: RunAgentRun): Promise<SynthesisInputs> {
-    const workspaceRoot = await deps.resolveWorkspaceRoot(run.analysisId);
+async function synthesisInputsOf(deps: RunAgentDeps, run: RunAgentRun, session: AgentSession): Promise<SynthesisInputs> {
     const stepIds = run.steps.map((step) => step.id);
-    const summaries = await loadStepSummariesFromDisk({ workspaceRoot, runId: run.runId, completedSteps: stepIds, reusedStepRunById: run.reusedStepRunById });
+    const { summaries } = unwrapOrThrow(
+        await loadStepSummaries({ readAccess: deps.workspaceFs.readAccess, session, runId: run.runId, stepIds, reusedStepRunById: run.reusedStepRunById }),
+    );
     const reused = Object.entries(run.reusedStepRunById).map(([stepId, runId]) => ({ runId, stepId }));
     const knownFiles = unwrapOrThrow(await pathsOfRuns(deps.pool, run.analysisId, [{ runId: run.runId, stepId: null }, ...reused]));
     return { summaries, knownFiles: new Set(knownFiles) };
@@ -356,13 +357,12 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
                 workspaceFs: deps.workspaceFs,
                 pool: deps.pool,
                 embedding: deps.embedding,
-                resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
                 logger: deps.logger,
             },
             toolOutputStore: deps.toolOutputStore,
             scriptRuntime: deps.scriptRuntime,
         },
-        { deps, turn: { instance, run, turnId: request.turnId }, inputs: () => synthesisInputsOf(deps, run) },
+        { deps, turn: { instance, run, turnId: request.turnId }, inputs: () => synthesisInputsOf(deps, run, session) },
         lookedUp,
     );
     const declared = withRunScript(agent).tools.map((tool) => tool.id);

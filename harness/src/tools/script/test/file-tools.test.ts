@@ -62,7 +62,6 @@ beforeEach(() => {
     });
     const list = createScriptFileTools({
         workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot })),
-        resolveWorkspaceRoot,
         scratch,
     });
     tools = new Map(list.map((t) => [t.id, t]));
@@ -125,7 +124,6 @@ describe("read_pdf", () => {
         const script = createRunScriptTool([
             createReadPdfTool({
                 workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot })),
-                resolveWorkspaceRoot,
                 lineage,
             }),
         ]);
@@ -163,10 +161,8 @@ describe("read_table", () => {
             Promise.resolve({ project: { indexRoots: [{ indexRootId: "s1", name: "Raw", root: { hostPath: "/unused" } }] }, output: null, siblings: [] });
         const table = "gene,n\nTP53,4\n";
         const { host } = memoryHost({ "raw/counts.csv": table }, { "raw/counts.csv": "v7" });
-        const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
         const [readTable] = createScriptFileTools({
             workspaceFs: createWorkspaceFilesystem({ files: host, resolveProjectView }),
-            resolveWorkspaceRoot,
             scratch,
         }).filter(({ id }) => id === "read_table");
 

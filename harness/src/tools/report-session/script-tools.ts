@@ -81,7 +81,7 @@ function createReadTableTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeof r
         describeCall: ({ path }) => path,
         describeResult: (_input, result) => `${String(result.rowCount)} rows`,
         execute: async ({ path, columns, offset, limit }, ctx): Promise<Result<ReadTableOutput, ToolError>> => {
-            const opened = await openReportThread(deps.gateway, ctx.session.scope);
+            const opened = await openReportThread(deps.gateway, ctx.session);
             if (opened.isErr()) return refused(opened.error.detail);
             const entry = snapshotEntry(opened.value.state.snapshot, path);
             if (entry === undefined) return refused(`the pinned evidence of this session holds no artifact at ${path}; list_pinned_artifacts gives the paths`);
@@ -165,7 +165,7 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
         execute: async ({ name: givenName, rows, inputs }, ctx): Promise<Result<DerivedOutput, ToolError>> => {
             const name = tableFileName(givenName);
             if (ctx.script === undefined) return refused("write_derived runs inside a script only");
-            const opened = await openReportThread(deps.gateway, ctx.session.scope);
+            const opened = await openReportThread(deps.gateway, ctx.session);
             if (opened.isErr()) return refused(opened.error.detail);
             const { threadId, analysisId, state, derivations } = opened.value;
 

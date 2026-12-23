@@ -303,7 +303,7 @@ describe("generatePlan loop-driving tool", () => {
                     conversation: { provider, model: "claude-test" },
                     pool,
                     services: TEST_SERVICES,
-                    workspace: { workspaceFs: makeFakeWorkspaceFs(), pool, resolveWorkspaceRoot: () => Promise.resolve("/workspace") },
+                    workspace: { workspaceFs: makeFakeWorkspaceFs(), pool },
                     ...extra,
                 },
                 registrar,
@@ -1179,7 +1179,6 @@ describe("generatePlan loop-driving tool", () => {
             return {
                 workspaceFs: { ...makeFakeWorkspaceFs(), readAccess: { ...refusingReadAccess, view: viewOf } },
                 pool,
-                resolveWorkspaceRoot: () => Promise.resolve("/workspace"),
             };
         }
 
@@ -1698,7 +1697,7 @@ describe("buildPlannerSearchTools", () => {
             conversation: { provider: makeFakeChatProvider(), model: "claude-test" },
             pool,
             services: TEST_SERVICES,
-            workspace: { workspaceFs: makeFakeWorkspaceFs(), pool, resolveWorkspaceRoot: () => Promise.resolve("/workspace") },
+            workspace: { workspaceFs: makeFakeWorkspaceFs(), pool },
             knowledge: client,
             // No farm lock is bound, and the store holds DESeq2: the launch links it.
             readPoolInventory: () =>
@@ -1728,7 +1727,7 @@ describe("plannerAgentOf", () => {
             conversation: { provider: makeFakeChatProvider(), model: "claude-test" },
             pool,
             services: TEST_SERVICES,
-            workspace: { workspaceFs: makeFakeWorkspaceFs(), pool, resolveWorkspaceRoot: () => Promise.resolve("/workspace") },
+            workspace: { workspaceFs: makeFakeWorkspaceFs(), pool },
         };
         const setup = await plannerSetupOf(deps.services, catalogOf(deps.services, { kind: "analysis", analysisId: "analysis-1" }, testCatalogSession()));
         const agent = plannerAgentOf(deps, setup, buildPlannerSearchTools(deps, setup.equipment), plannerTerminalTools(createNoopLogger(), setup));

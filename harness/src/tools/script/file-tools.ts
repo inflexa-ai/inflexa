@@ -29,7 +29,6 @@ import { parseUnknownRecord, UnknownArraySchema } from "../../lib/unknown-contai
 import { projectFileHash } from "../../provenance/types.js";
 import type { WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
-import type { ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { normalizeEchartSpec } from "../display/normalize-echart-spec.js";
 import type { ArchiveEntryRef, HostTask, HostTaskAnswer } from "../../workspace/decode-tasks.js";
@@ -54,12 +53,11 @@ export const ScriptFileEffectSchema = z.object({
 
 export type ScriptFileToolsDeps = {
     readonly workspaceFs: WorkspaceFilesystem;
-    readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
     readonly scratch: ScriptScratch;
 };
 
 /** `lineage` records each read in the lineage of a step. */
-type ReadScriptToolsDeps = Pick<ScriptFileToolsDeps, "workspaceFs" | "resolveWorkspaceRoot"> & { readonly lineage?: WorkspaceReadLineage };
+type ReadScriptToolsDeps = Pick<ScriptFileToolsDeps, "workspaceFs"> & { readonly lineage?: WorkspaceReadLineage };
 
 function refused(error: string): Result<never, ToolError> {
     return err({ error, retryable: false });

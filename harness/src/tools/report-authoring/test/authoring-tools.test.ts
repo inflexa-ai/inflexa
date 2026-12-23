@@ -95,7 +95,7 @@ function makeFakeGateway(): FakeGateway {
         setPersistFault(value): void {
             persistFault = value;
         },
-        load(threadId, callKey): Promise<SessionStateLoad> {
+        load(threadId, _session, callKey): Promise<SessionStateLoad> {
             if (fault) {
                 return Promise.resolve({ outcome: "failed", detail: "the store is down" });
             }

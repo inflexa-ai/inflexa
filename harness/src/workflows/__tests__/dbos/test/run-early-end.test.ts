@@ -39,6 +39,7 @@ import {
     type ExecuteAnalysisResult,
 } from "../../../execute-analysis.js";
 import type { SandboxStepInput, SandboxStepResult } from "../../../sandbox-step.js";
+import { readAccessOver } from "../../../../workspace/__fixtures__/read-access.js";
 
 // An engine that an earlier test file launched refuses a registration. A plain shutdown keeps the workflows that are
 // registered, and `beforeAll` launches the engine again.
@@ -136,7 +137,8 @@ function bodyDeps(over: Partial<ExecuteAnalysisDeps> = {}): ExecuteAnalysisDeps 
         sandboxStepCallable: besideStep,
         resolveWorkspaceRoot,
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-        memory: createPostgresMemory({ pool: rig.pool, resolveWorkspaceRoot }),
+        readAccess: readAccessOver(workspaceRoot),
+        memory: createPostgresMemory({ pool: rig.pool }),
         synthesisModel: "test-model",
         runCharge,
         runAuthorizer,

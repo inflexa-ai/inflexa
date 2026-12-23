@@ -71,9 +71,9 @@ One function reads the text of the records of a list of runs with `firstBytes`, 
 
 The pin needs a session, because the host reads for a session. `ensureSessionState` and the gateway `load` take it from their callers. The runtime and the pin always take a read access: each composition has one, and a pin with no citation evidence helps nobody.
 
-A read that fails fails the pin with the kind `synthesis-read-failed`. The pin runs one time for each session. An empty citation list from a short outage would stay forever. The next tool call pins again.
+A read that fails fails the pin with the kind `synthesis-read-failed`. The pin runs one time for each session. An empty citation list from a short outage would stay forever. The next tool call pins again. A session of another analysis than the thread fails before the pin.
 
-`run-ended` has one producer, the run workflow. It just read and checked the record, and the memory read the same file again when that failed. The draft now holds the synthesis, and a record that does not read is a warning of the workflow and no fold.
+`run-ended` has one producer, the run workflow. It just read and checked the record, and the memory read the same file again when that failed. The draft now holds the synthesis, and a record that does not read, after the retries of its step, is a warning of the workflow and no fold. The steps are complete then, thus it does not fail the run.
 
 ## Risks / Trade-offs
 

@@ -11,19 +11,15 @@ import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
-import { readSynthesisText } from "../execution/run-synthesis.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Connectable } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
-import { safeParseJsonAs } from "../lib/parse-json.js";
 import type { ObserverModel } from "../loop/compaction.js";
 import type { EmbeddingProvider } from "../providers/types.js";
-import { StoredRunSynthesisSchema } from "../schemas/run-synthesis.js";
 import type { Querier } from "../state/db.js";
-import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import { buildCatchingUpView, buildEvidenceView, deriveEntries, isDuplicateEntry, lexicalRelevanceScore } from "./derive.js";
 import { foldRunSynthesis } from "./fold.js";
-import { recordMemoryEntryWritten, recordMemoryFold, recordMemoryRecall, recordMemoryTurnInjectedChars } from "./metrics.js";
+import { recordMemoryEntryWritten, recordMemoryRecall, recordMemoryTurnInjectedChars } from "./metrics.js";
 import {
     appendAnalysisEntries,
     appendUserPreferences,
@@ -67,7 +63,6 @@ export type PostgresMemoryDeps = {
     readonly pool: Querier & Connectable;
     readonly embedding?: EmbeddingProvider;
     readonly observer?: ObserverModel;
-    readonly resolveWorkspaceRoot?: ResolveWorkspaceRoot;
     readonly usageRecorder?: UsageRecorder;
     readonly logger?: Logger;
     readonly newId?: () => string;
@@ -347,41 +342,11 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
         }
 
         // `run-ended`: short-circuit already-folded runs before calling the fold LLM, then fold synthesis and persist idempotently.
-        const foldStartMs = performance.now();
         const foldKey = callKey ?? `run-fold:${draft.runId}`;
         const replay = await readMemoryWriteReplay(deps.pool, { analysisId: scope.analysisId, callKey: foldKey });
         if (replay.isErr()) return err(replay.error);
         if (replay.value !== null) {
             return ok({ accepted: true, entryIds: replay.value });
-        }
-
-        let synthesis = draft.synthesis;
-        if (synthesis === undefined) {
-            if (deps.resolveWorkspaceRoot === undefined) {
-                logger.warn("run-ended fold skipped: no resolveWorkspaceRoot configured", { analysisId: scope.analysisId, runId: draft.runId });
-                recordMemoryFold("skipped", performance.now() - foldStartMs);
-                return ok({ accepted: true, entryIds: [] });
-            }
-            const workspaceRoot = await deps.resolveWorkspaceRoot(scope.analysisId);
-            const rawSynthesis = await readSynthesisText({ workspaceRoot, runId: draft.runId });
-            if (rawSynthesis === undefined) {
-                recordMemoryFold("skipped", performance.now() - foldStartMs);
-                return ok({ accepted: true, entryIds: [] });
-            }
-            let parsed: ReturnType<typeof safeParseJsonAs<import("../schemas/run-synthesis.js").RunSynthesis>>;
-            try {
-                parsed = safeParseJsonAs(rawSynthesis, StoredRunSynthesisSchema);
-            } catch {
-                logger.warn("run-ended fold skipped: synthesis.json is not valid JSON", { analysisId: scope.analysisId, runId: draft.runId });
-                recordMemoryFold("skipped", performance.now() - foldStartMs);
-                return ok({ accepted: true, entryIds: [] });
-            }
-            if (!parsed.success) {
-                logger.warn("run-ended fold skipped: synthesis.json failed schema validation", { analysisId: scope.analysisId, runId: draft.runId });
-                recordMemoryFold("skipped", performance.now() - foldStartMs);
-                return ok({ accepted: true, entryIds: [] });
-            }
-            synthesis = parsed.data;
         }
 
         const existing = await loadAnalysisEntries(deps.pool, scope.analysisId);
@@ -391,7 +356,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
             { observer: deps.observer, usageRecorder: deps.usageRecorder, logger: deps.logger, newId: mintId },
             {
                 runId: draft.runId,
-                synthesis,
+                synthesis: draft.synthesis,
                 activeEntries,
                 author,
                 session,

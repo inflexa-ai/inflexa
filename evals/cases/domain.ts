@@ -640,8 +640,7 @@ function modelHandoff(stepId: string, table: string, summary: string): UpstreamH
     return {
         stepId,
         agentId: "analyst",
-        summaryMarkdown: summary,
-        summaryPath: `${dir}/summary.md`,
+        summary: { markdown: summary, path: `${dir}/summary.md` },
         workDir: `${dir}/work`,
         artifacts: [`${dir}/work/${table}`],
     };
@@ -1009,8 +1008,7 @@ function dmpHandoff(stepId: string, assay: string): UpstreamHandoff {
     return {
         stepId,
         agentId: "analyst",
-        summaryMarkdown: `# Differential methylation\n\nDSS on the CpG sites of the ${assay} data, after a coverage filter of 10 reads. The sites at FDR < 0.05 are in \`dmp_results.csv\`, with site_id, gene, delta_methylation, pvalue, and adjusted_pvalue. \`tested_cpgs_per_gene.csv\` gives the number of CpGs tested in each of the ${GENE_SYMBOLS.length} genes with coverage.\n`,
-        summaryPath: `${dir}/summary.md`,
+        summary: { markdown: `# Differential methylation\n\nDSS on the CpG sites of the ${assay} data, after a coverage filter of 10 reads. The sites at FDR < 0.05 are in \`dmp_results.csv\`, with site_id, gene, delta_methylation, pvalue, and adjusted_pvalue. \`tested_cpgs_per_gene.csv\` gives the number of CpGs tested in each of the ${GENE_SYMBOLS.length} genes with coverage.\n`, path: `${dir}/summary.md` },
         workDir: `${dir}/work`,
         artifacts: [`${dir}/work/dmp_results.csv`, `${dir}/work/tested_cpgs_per_gene.csv`],
     };

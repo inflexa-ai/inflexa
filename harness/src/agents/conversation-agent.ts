@@ -172,7 +172,7 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      * of `start_report_session` runs it after the seed of the child lands, thus
      * the transcript anchor and the data snapshot pin at one moment.
      */
-    readonly anchorReportSession: (threadId: string) => Promise<EnsureSessionStateResult>;
+    readonly anchorReportSession: (threadId: string, session: AgentSession) => Promise<EnsureSessionStateResult>;
     /** Workspace-root resolution seam (see workspace/paths.ts). */
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
     /**
@@ -295,7 +295,6 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         createPostgresMemory({
             pool,
             embedding,
-            resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
             usageRecorder,
             logger: deps.logger,
         });
@@ -330,7 +329,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             usageRecorder,
             toolOutputStore,
             services,
-            workspace: { workspaceFs, pool, embedding, resolveWorkspaceRoot: deps.resolveWorkspaceRoot, logger: deps.logger },
+            workspace: { workspaceFs, pool, embedding, logger: deps.logger },
             scriptRuntime: deps.scriptRuntime,
             knowledge: deps.knowledge,
             instances: deps.instances,
@@ -408,7 +407,6 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             // Tables of the workspace in, derived files and chart files out.
             ...createScriptFileTools({
                 workspaceFs,
-                resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
                 scratch: scriptScratch,
             }),
             writeFileTool,

@@ -135,8 +135,7 @@ export type UserPreferencesBatchDraft = {
 export type RunEndedDraft = {
     readonly kind: "run-ended";
     readonly runId: string;
-    /** Already-validated synthesis submission from the run step; avoids re-reading mutable workspace files when supplied. */
-    readonly synthesis?: RunSynthesis;
+    readonly synthesis: RunSynthesis;
 };
 
 export type MemoryDraft = AnalysisEntryDraft | AnalysisEntriesBatchDraft | UserPreferenceDraft | UserPreferencesBatchDraft | RunEndedDraft;

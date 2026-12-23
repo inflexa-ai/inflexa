@@ -34,6 +34,8 @@ import type { SandboxStepInput, SandboxStepResult } from "../../../sandbox-step.
 import { singleCatalog } from "../../../../catalog/owner.js";
 import { testRunSetup, createInMemoryCatalog } from "../../../../catalog/memory.js";
 import { EMPTY_PROJECT_VIEW } from "../../../../workspace/project-view.js";
+import { readAccessOver } from "../../../../workspace/__fixtures__/read-access.js";
+import type { ReadAccess } from "../../../../workspace/read-access.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -52,6 +54,9 @@ type RunCase = {
     readonly dependsOn: Readonly<Record<string, readonly string[]>>;
     /** The steps that a retry reused, each mapped to the run that ran it. */
     readonly reused: Readonly<Record<string, string>>;
+    readonly readAccess: ReadAccess;
+    /** The seed that each step got at its dispatch. */
+    readonly seeds: Map<string, string>;
 };
 
 /** A watch of a test: the thread name, the step, and the event. The thread `run-agent` is the run agent of the run. */
@@ -76,7 +81,9 @@ function caseOf(runId: string): RunCase {
 
 const sandboxStep = DBOS.registerWorkflow(
     async (input: SandboxStepInput): Promise<SandboxStepResult> => {
-        const status = caseOf(input.runId).outcomes[input.stepId] ?? "complete";
+        const current = caseOf(input.runId);
+        current.seeds.set(input.stepId, input.prompt);
+        const status = current.outcomes[input.stepId] ?? "complete";
         return Promise.resolve(
             status === "complete"
                 ? { status, durationMs: 1, finishReason: null, error: null }
@@ -95,7 +102,8 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         sandboxStepCallable: sandboxStep,
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-        memory: createPostgresMemory({ pool: rig.pool, resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot) }),
+        readAccess: current.readAccess,
+        memory: createPostgresMemory({ pool: rig.pool }),
         synthesisModel: "test-model",
         runCharge: { open: () => okAsync(undefined), close: () => okAsync(undefined) },
         runAuthorizer: {
@@ -193,6 +201,9 @@ async function run(
         readonly messages?: Readonly<Record<string, string>>;
         /** The steps that a retry reused, each mapped to the run that ran it. */
         readonly reused?: Readonly<Record<string, string>>;
+        /** The steps that complete with no summary, in a run with a synthesis. */
+        readonly noSummary?: readonly string[];
+        readonly readAccess?: ReadAccess;
         /** The run agent failed before the end of the steps: its outcome mark exists when the steps end. */
         readonly agentFailedEarly?: boolean;
         /**
@@ -246,11 +257,13 @@ async function run(
         synthesisEnabled: agent.synthesisEnabled ?? false,
         dependsOn: before.dependsOn ?? {},
         reused: before.reused ?? {},
+        readAccess: before.readAccess ?? readAccessOver(workspaceRoot),
+        seeds: new Map(),
     };
     cases.set(runId, current);
     // A run with a synthesis needs the summary of a step on disk.
     if (current.synthesisEnabled)
-        for (const stepId of Object.keys(outcomes)) {
+        for (const stepId of Object.keys(outcomes).filter((id) => before.noSummary?.includes(id) !== true)) {
             const [path] = stepSummaryPaths(current.reused[stepId] ?? runId, stepId);
             await mkdir(join(workspaceRoot, path, ".."), { recursive: true });
             await writeFile(join(workspaceRoot, path), `# ${stepId}\nThe step found 412 genes.\n`);
@@ -298,6 +311,40 @@ describe("the items of the run agent of a retry", () => {
             `Completed in an earlier run and reused, thus no step item came for them. Their summaries: s1 at runs/run-source/s1/`,
         );
     });
+});
+
+/** A read access that fails each second read, from the first one, as over a network that is down for a moment. */
+function readsOnTheSecondTry(access: ReadAccess): ReadAccess {
+    let down = false;
+    const firstBytes: ReadAccess["firstBytes"] = (session, files, ...rest) => {
+        down = !down;
+        if (!down) return access.firstBytes(session, files, ...rest);
+        const error = { type: "fetch_failed", op: "storage.read", cause: new Error("the storage is down") } as const;
+        return Promise.resolve(files.map(() => ({ kind: "failed", error }) as const));
+    };
+    return { ...access, firstBytes };
+}
+
+describe("the summaries of the completed steps", () => {
+    it("names each completed step with no summary in the end of the steps", async () => {
+        const done = await run("no-summary", { s1: "complete", s2: "complete" }, {}, { outcome: REPORTED, synthesisEnabled: true }, [], { noSummary: ["s2"] });
+
+        const taken = unwrapOrThrow(await takeItems(rig.pool, done.runThreadId, { turnId: "turn-1", step: "opening" }));
+        const ended = renderItems(kinds, taken).at(-1)?.text;
+        expect(ended).toContain("Completed: s1, s2.");
+        expect(ended).toContain("Completed with no summary, thus read their files for their results: s2.");
+    });
+
+    it("reads them again after a failed read, for the seed of a step and for the end of the steps", async () => {
+        const done = await run("flaky-host", { s1: "complete", s2: "complete" }, {}, { outcome: REPORTED, synthesisEnabled: true }, [], {
+            dependsOn: { s2: ["s1"] },
+            readAccess: readsOnTheSecondTry(readAccessOver(workspaceRoot)),
+        });
+
+        expect(done.seeds.get("s2")).toContain("The step found 412 genes.");
+        const ended = (await itemsOf(done.runThreadId)).find((item) => item.kind === "run.steps.ended");
+        expect(ended?.payload).toMatchObject({ completed: ["s1", "s2"], summaries: true, noSummary: [] });
+    }, 20_000);
 });
 
 describe("the items of the run agent", () => {

@@ -8,6 +8,8 @@
  * A step folder of the own tree has one place: the disk while its folder is there, and the storage after that. A folder
  * above the step folders, for example `runs/{runId}`, can thus have entries in two places. The host merges them, and for
  * a step folder that the disk has, only the entries of the disk count. A folder that is in the two places is one entry.
+ * A file of the run folder itself, for example `synthesis.json`, and a file below `imports/` each have a place of their
+ * own: the disk while it holds the file, and the storage after that.
  */
 
 import type { ResultAsync } from "neverthrow";

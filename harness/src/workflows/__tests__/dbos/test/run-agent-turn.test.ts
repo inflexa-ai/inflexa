@@ -44,7 +44,7 @@ import { stepWatchersOf, subscribeThread } from "../../../../state/run-subscript
 import { chatHandleOf } from "../../../../inbox/agent-kinds.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { stepSummaryPaths } from "../../../../workspace/paths.js";
-import { refusingReadAccess } from "../../../../workspace/__fixtures__/read-access.js";
+import { readAccessOver } from "../../../../workspace/__fixtures__/read-access.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../../workspace/project-view.js";
 import { completeProfileOfSource, sourceProfileResult, viewOfSources } from "../../../../app/__fixtures__/session-profiles.js";
 
@@ -121,7 +121,9 @@ const turns = registerRunAgentTurns({
     embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
     model: "claude-test",
     services: testCatalogServices(createInMemoryCatalog()),
-    workspaceFs: { ...makeFakeWorkspaceFs(), readAccess: { ...refusingReadAccess, view: () => okAsync(view) } },
+    get workspaceFs() {
+        return { ...makeFakeWorkspaceFs(), readAccess: { ...readAccessOver(workspaceRoot), view: () => okAsync(view) } };
+    },
     resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
     pauseOf: () => pause,
 });
@@ -786,11 +788,11 @@ describe("the outcome of a run agent", () => {
         expect(promptTextOf(current.calls[0])).toContain("short synthesis");
         expect(await outcomeOf(run)).toMatchObject({ status: "produced", synthesisPath: `runs/${run.runId}/synthesis.json` });
 
-        const memory = createPostgresMemory({ pool: rig.pool, resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot) });
+        const memory = createPostgresMemory({ pool: rig.pool });
         const folded = unwrapOrThrow(
             await memory.write({
                 scope: { kind: "analysis", analysisId: run.analysisId },
-                draft: { kind: "run-ended", runId: run.runId },
+                draft: { kind: "run-ended", runId: run.runId, synthesis: { runId: run.runId, ...synthesis } },
                 author: { kind: "agent", id: "run-agent", runId: run.runId },
                 callKey: `run-fold:${run.runId}`,
             }),

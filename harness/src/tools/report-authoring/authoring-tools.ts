@@ -26,7 +26,7 @@ import { err, ok, type Result } from "neverthrow";
 import { basename } from "node:path";
 import { z } from "zod";
 
-import type { Scope } from "../../auth/types.js";
+import type { AgentSession } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import type { Logger } from "../../lib/logger.js";
 import { capCodePoints, DETAIL_NEEDLE_MAX_LENGTH } from "../../loop/tool-detail.js";
@@ -285,7 +285,7 @@ export type SessionStateToken = DraftDocument | null;
 
 /**
  * The outcome of a gateway load. `found` carries the state, the analysis that owns the thread, the
- * concurrency token, the charts that the looks showed, and the derivations of the session. `absent` and `wrong-type` are permanent conditions, and `failed` is a transient fault that names
+ * concurrency token, the charts that the looks showed, and the derivations of the session. `absent`, `wrong-type`, and `other-analysis` are permanent conditions, and `failed` is a transient fault that names
  * its cause.
  *
  * `seenCharts` holds the hash of the chart that the last look at each block showed. The record compares it with the
@@ -309,6 +309,7 @@ export type SessionStateLoad =
       }
     | { outcome: "absent" }
     | { outcome: "wrong-type"; detail: string }
+    | { outcome: "other-analysis"; detail: string }
     | { outcome: "failed"; detail: string };
 
 /**
@@ -346,8 +347,8 @@ export type StampResult = { outcome: "stamped" } | { outcome: "absent" } | { out
  * persist gives success, or a typed failure.
  */
 export type ReportSessionStateGateway = {
-    /** `callKey` names the durable step of a mutation, and the found load then carries the stored result of an earlier run. */
-    load(threadId: string, callKey?: string): Promise<SessionStateLoad>;
+    /** `session` reads the files of the analysis when the load pins the snapshot. `callKey` names the durable step of a mutation, and the found load then carries the stored result of an earlier run. */
+    load(threadId: string, session: AgentSession, callKey?: string): Promise<SessionStateLoad>;
     /** A persist with a `call` stores the result of the call in the transaction of the document. */
     persist(threadId: string, document: DraftDocument, expected: SessionStateToken, call?: LandingCall): Promise<SessionStatePersist>;
     /** Save the view of a finished draft with the hash of that draft. A draft that changed after `expected` gives `conflict`. */
@@ -390,17 +391,25 @@ export type OpenedThread = {
  * The authoring tools and the preview tool share this one resolution, thus the two surfaces accept the
  * same thread id and map a load outcome onto a refusal the same way.
  */
-export async function openReportThread(gateway: ReportSessionStateGateway, scope: Scope, callKey?: string): Promise<Result<OpenedThread, SessionRefusal>> {
+export async function openReportThread(
+    gateway: ReportSessionStateGateway,
+    session: AgentSession,
+    callKey?: string,
+): Promise<Result<OpenedThread, SessionRefusal>> {
+    const { scope } = session;
     if (scope.kind !== "analysis" || scope.threadId === undefined || !isSafeId(scope.threadId)) {
         return err({ reason: "no-thread-scope", detail: "the scope of the call names no usable report thread id" });
     }
     const { threadId, analysisId } = scope;
-    const loaded = await gateway.load(threadId, callKey);
+    const loaded = await gateway.load(threadId, session, callKey);
     if (loaded.outcome === "absent") {
         return err({ reason: "absent-state", detail: `no report session exists for the thread ${threadId}, and this condition is permanent` });
     }
     if (loaded.outcome === "wrong-type") {
         return err({ reason: "wrong-thread-type", detail: `${loaded.detail}, and this condition is permanent` });
+    }
+    if (loaded.outcome === "other-analysis") {
+        return err({ reason: "scope-analysis-mismatch", detail: loaded.detail });
     }
     if (loaded.outcome === "failed") {
         return err({ reason: "state-unavailable", detail: loaded.detail });
@@ -711,7 +720,7 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
      * absent thread id, an absent row, and a gateway fault each refuse before the call reaches a core
      * operation.
      */
-    const openThread = (ctx: ToolContext): Promise<Result<OpenedThread, SessionRefusal>> => openReportThread(gateway, ctx.session.scope);
+    const openThread = (ctx: ToolContext): Promise<Result<OpenedThread, SessionRefusal>> => openReportThread(gateway, ctx.session);
 
     const refuse = (refusal: DraftRefusal | SessionRefusal): MutationResult => ({ applied: false, refusal });
 
@@ -743,7 +752,7 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         // The calls of one script share the step of `run_script`, thus the key names the call inside its step.
         const step = stepKey();
         const callKey = step === undefined ? undefined : `${step}:${ctx.invocationId}`;
-        const opened = await openReportThread(gateway, ctx.session.scope, callKey);
+        const opened = await openReportThread(gateway, ctx.session, callKey);
         if (opened.isErr()) return { done: refuse(opened.error) };
         if (opened.value.landed !== undefined) return { done: replayed(opened.value.landed) };
         return { opened: { ...opened.value, callKey } };

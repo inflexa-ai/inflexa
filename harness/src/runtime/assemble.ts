@@ -116,7 +116,7 @@ export type CoreWorkflowDeps = {
     > & {
         readonly agentDeps: Omit<SandboxStepDeps["agentDeps"], "downloads">;
     };
-    readonly buildExecuteAnalysis: (sandboxStep: SandboxStepCallable) => Omit<ExecuteAnalysisDeps, "memory" | "runItems" | "catalogs">;
+    readonly buildExecuteAnalysis: (sandboxStep: SandboxStepCallable) => Omit<ExecuteAnalysisDeps, "memory" | "runItems" | "catalogs" | "readAccess">;
     readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "profileItems">;
 };
 
@@ -585,7 +585,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             pool: conversation.pool,
             embedding: conversation.embedding,
             observer: conversation.observer,
-            resolveWorkspaceRoot: conversation.resolveWorkspaceRoot,
             usageRecorder,
             logger: conversation.logger,
         });
@@ -593,6 +592,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         runItems: { kinds: inboxKinds, wake },
         ...executeAnalysisDeps,
         catalogs: deps.catalogs,
+        readAccess: conversation.workspaceFs.readAccess,
         memory,
         pauseRetryDelaysMs,
     });
@@ -653,11 +653,11 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     // tool boundary, thus one instance serves every report thread. It comes before
     // the conversation agent, because `start_report_session` takes its anchor
     // operation and pins the snapshot of a new session at the spawn.
-    // The runtime takes the same root resolver as the session tools, because the pin reads the citation
+    // The runtime takes the read access of the session tools, because the pin reads the citation
     // evidence out of the run tree of the analysis.
     const reportSession = createReportSessionRuntime({
         pool: conversation.pool,
-        resolveWorkspaceRoot: conversation.resolveWorkspaceRoot,
+        readAccess: conversation.workspaceFs.readAccess,
         logger: conversation.logger,
     });
 

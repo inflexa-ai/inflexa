@@ -40,7 +40,6 @@ import { createSkillTools } from "../tools/sandbox/skills.js";
 import { createReadToolOutputTool } from "../tools/read-tool-output.js";
 import { createReadScriptTools } from "../tools/script/file-tools.js";
 import { createReadSurfaceTools, type ReadSurfaceDeps } from "../tools/workspace/read-surface.js";
-import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import { createReportBlockerToolFor, REPORT_TOOL_ID } from "../tools/sandbox/report-blocker.js";
 import { defineTool, type Tool, type ToolError } from "../tools/define-tool.js";
 import { terminalTextSchema } from "../tools/terminal-text.js";
@@ -656,7 +655,7 @@ export function acceptedRunSynthesisOf(steps: readonly LoopStep[]): SynthesisDra
 export type RunAgentBuild = {
     readonly model: string;
     readonly setup: RoleSetup;
-    readonly workspace: ReadSurfaceDeps & { readonly resolveWorkspaceRoot: ResolveWorkspaceRoot };
+    readonly workspace: ReadSurfaceDeps;
     readonly toolOutputStore?: ToolOutputStore;
     readonly scriptRuntime?: ScriptRuntime;
 };

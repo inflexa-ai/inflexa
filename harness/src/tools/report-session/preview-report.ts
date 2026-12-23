@@ -83,7 +83,7 @@ export function createPreviewReportTool(deps: PreviewReportToolDeps): Tool<Previ
         describeCall: "none",
         describeResult: (_input, result): string => (result.outcome === "rendered" ? "report rendered" : result.outcome),
         execute: async (_input, ctx): Promise<Result<PreviewReportResult, ToolError>> => {
-            const opened = await openReportThread(deps.gateway, ctx.session.scope);
+            const opened = await openReportThread(deps.gateway, ctx.session);
             if (opened.isErr()) return ok({ outcome: "refused", refusal: opened.error });
             const { threadId, analysisId, state, token, derivations, seenCharts } = opened.value;
             const { document: draft, snapshot } = state;

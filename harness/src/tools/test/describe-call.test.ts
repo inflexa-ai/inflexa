@@ -254,7 +254,7 @@ describe("describeCall — conversation roster", () => {
                 conversation: { provider: makeFakeChatProvider(), model: "test-model" },
                 pool: new Pool(),
                 services: notDrivenServices,
-                workspace: { workspaceFs: makeFakeWorkspaceFs(), pool: new Pool(), resolveWorkspaceRoot: () => Promise.resolve("/workspace") },
+                workspace: { workspaceFs: makeFakeWorkspaceFs(), pool: new Pool() },
             },
             inProcessSubAgent,
         );

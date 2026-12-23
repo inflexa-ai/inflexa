@@ -203,7 +203,7 @@ export function createListPinnedArtifactsTool(deps: ListPinnedArtifactsToolDeps)
             return result.truncated ? `${listed} of ${result.total}` : listed;
         },
         execute: async (input, ctx): Promise<Result<ListPinnedArtifactsResult, ToolError>> => {
-            const opened = await openReportThread(deps.gateway, ctx.session.scope);
+            const opened = await openReportThread(deps.gateway, ctx.session);
             if (opened.isErr()) {
                 return ok({ outcome: "refused", refusal: opened.error });
             }
