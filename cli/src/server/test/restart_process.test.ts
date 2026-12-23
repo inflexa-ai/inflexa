@@ -92,7 +92,7 @@ test.skipIf(process.platform === "win32")(
             const nonce = z.object({ nonce: z.string() }).parse(await (await fetch(`${base}/session/nonce`, { method: "POST", headers: bearer })).json()).nonce;
             const signIn = await fetch(`${base}/session?nonce=${nonce}&next=/gui/`, { redirect: "manual" });
             const cookie = (signIn.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
-            const browser = { Cookie: cookie, "Sec-Fetch-Site": "same-origin" };
+            const browser = { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" };
             expect(await statusOf(`${base}/server`, { headers: browser })).toBe(200);
 
             const now = { method: "POST", headers: { ...bearer, "Content-Type": "application/json" }, body: JSON.stringify({ mode: "now" }) };

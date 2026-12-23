@@ -215,7 +215,7 @@ describe("the read route", () => {
 
     test("a browser with the session cookie of `signIn` gets the figure, and the bearer token gets it too", async () => {
         const cookie = await signIn(app, TOKEN);
-        const response = await app.request(readUrl(), { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" } });
+        const response = await app.request(readUrl(), { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" } });
         expect(response.status).toBe(200);
         expect(response.headers.get("Content-Type")).toBe("image/png");
         expect(await response.text()).toBe("png-bytes");
@@ -269,19 +269,21 @@ describe("the session cookie", () => {
 
     test("a signed-in browser reaches an API route with the cookie and no Authorization header", async () => {
         const cookie = await signIn(app, TOKEN);
-        const response = await app.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" } });
+        const response = await app.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" } });
         expect(response.status).toBe(200);
     });
 
     test("the bearer token still passes beside a cookie", async () => {
         const cookie = await signIn(app, TOKEN);
-        expect((await app.request("/api/v1/server", { headers: { ...AUTH, Cookie: cookie, "Sec-Fetch-Site": "same-origin" } })).status).toBe(200);
+        expect(
+            (await app.request("/api/v1/server", { headers: { ...AUTH, Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" } })).status,
+        ).toBe(200);
     });
 
     test("a cookie of an unknown session gives 401 with the message that names `inflexa gui`", async () => {
         const name = (await signIn(app, TOKEN)).split("=")[0];
         const response = await app.request("/api/v1/server", {
-            headers: { Cookie: `${present(name, "the cookie name")}=${"f".repeat(64)}`, "Sec-Fetch-Site": "same-origin" },
+            headers: { Cookie: `${present(name, "the cookie name")}=${"f".repeat(64)}`, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" },
         });
         await expectUnauthorized(response, SIGN_IN_AGAIN);
     });
@@ -289,13 +291,16 @@ describe("the session cookie", () => {
     test("a cookie of a restarted server gives 401 with the message that names `inflexa gui`", async () => {
         const cookie = await signIn(app, TOKEN);
         const restarted = buildApp(idleAppDeps(TOKEN, { boot }));
-        await expectUnauthorized(await restarted.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" } }), SIGN_IN_AGAIN);
+        await expectUnauthorized(
+            await restarted.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" } }),
+            SIGN_IN_AGAIN,
+        );
     });
 
     test("a cookie with a wrong name is no credential, and the message is the default one", async () => {
         const cookie = await signIn(app, TOKEN);
         const response = await app.request("/api/v1/server", {
-            headers: { Cookie: cookie.replace("inflexa_session", "other_session"), "Sec-Fetch-Site": "same-origin" },
+            headers: { Cookie: cookie.replace("inflexa_session", "other_session"), "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" },
         });
         await expectUnauthorized(response, "Send the token");
     });
@@ -304,12 +309,16 @@ describe("the session cookie", () => {
         const listener = { port: 8436 };
         const cookie = await signIn(app, TOKEN, listener);
         expect(cookie).toStartWith("inflexa_session_8436=");
-        const headers = { Cookie: cookie, Host: "127.0.0.1:8436", "Sec-Fetch-Site": "same-origin" };
+        const headers = { Cookie: cookie, Host: "127.0.0.1:8436", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" };
         expect((await app.request("/api/v1/server", { headers }, listener)).status).toBe(200);
         // The production server on 8431 reads a cookie named for 8436 as no cookie.
         const other = { port: 8431 };
         await expectUnauthorized(
-            await app.request("/api/v1/server", { headers: { Cookie: cookie, Host: "127.0.0.1:8431", "Sec-Fetch-Site": "same-origin" } }, other),
+            await app.request(
+                "/api/v1/server",
+                { headers: { Cookie: cookie, Host: "127.0.0.1:8431", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" } },
+                other,
+            ),
             "Send the token",
         );
     });
@@ -317,7 +326,7 @@ describe("the session cookie", () => {
     test("Sec-Fetch-Site same-origin and none accept the cookie", async () => {
         const cookie = await signIn(app, TOKEN);
         for (const site of ["same-origin", "none"]) {
-            expect((await app.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": site } })).status).toBe(200);
+            expect((await app.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": site, "Sec-Fetch-Dest": "empty" } })).status).toBe(200);
         }
     });
 
@@ -331,7 +340,44 @@ describe("the session cookie", () => {
     test("Sec-Fetch-Site same-site and cross-site ignore the cookie, with the message for a missing token", async () => {
         const cookie = await signIn(app, TOKEN);
         for (const site of ["same-site", "cross-site"]) {
-            await expectUnauthorized(await app.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": site } }), "Send the token");
+            await expectUnauthorized(
+                await app.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": site, "Sec-Fetch-Dest": "empty" } }),
+                "Send the token",
+            );
+        }
+    });
+
+    test("the cookie opens an API route for the destinations that the page reads or shows, and for no other one (scenario: The page asks for an API route as code)", async () => {
+        const cookie = await signIn(app, TOKEN);
+        const ask = (site: string, dest: string | null, credential: Record<string, string> = { Cookie: cookie }) => {
+            const headers: Record<string, string> = { ...credential, "Sec-Fetch-Site": site };
+            if (dest !== null) headers["Sec-Fetch-Dest"] = dest;
+            return app.request("/api/v1/server", { headers });
+        };
+        const code = ["script", "style", "worker", "sharedworker", "serviceworker", "audioworklet", "paintworklet", "sharedstorageworklet", "xslt", "json"];
+        for (const site of ["same-origin", "none"]) {
+            for (const dest of [...code, "object", "embed", "frame", "fencedframe", "manifest", "a-later-destination", null]) {
+                await expectUnauthorized(await ask(site, dest), "Send the token");
+            }
+            for (const dest of ["empty", "document", "iframe", "image", "audio", "video"]) expect((await ask(site, dest)).status).toBe(200);
+        }
+        expect((await ask("same-origin", "script", AUTH)).status).toBe(200);
+        const unknown = { Cookie: `${present(cookie.split("=")[0], "the cookie name")}=${"f".repeat(64)}` };
+        await expectUnauthorized(await ask("same-origin", "script", unknown), "Send the token");
+    });
+
+    test("a navigation opens a route with the cookie for GET only, and a request of the page opens one for each method (scenario: A form sends a request to an API route)", async () => {
+        const cookie = await signIn(app, TOKEN);
+        const send = (method: string, site: string, dest: string) =>
+            app.request("/api/v1/session/nonce", { method, headers: { Cookie: cookie, "Sec-Fetch-Site": site, "Sec-Fetch-Dest": dest } });
+        for (const site of ["same-origin", "none"]) {
+            for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+                for (const dest of ["document", "iframe", "image", "audio", "video"])
+                    await expectUnauthorized(await send(method, site, dest), "Send the token");
+            }
+            const passed = await send("POST", site, "empty");
+            expect(passed.status).toBe(403);
+            expect((await errorBody(passed)).error).toBe("forbidden");
         }
     });
 
@@ -574,18 +620,22 @@ describe("the browser sessions after a restart", () => {
         successorSessions.adopt(predecessorSessions.digests());
         const successor = appOf(successorSessions);
 
-        const accepted = await successor.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" } });
+        const accepted = await successor.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" } });
         expect(accepted.status).toBe(200);
 
         const name = present(cookie.split("=")[0]);
-        const other = await successor.request("/api/v1/server", { headers: { Cookie: `${name}=${"f".repeat(64)}`, "Sec-Fetch-Site": "same-origin" } });
+        const other = await successor.request("/api/v1/server", {
+            headers: { Cookie: `${name}=${"f".repeat(64)}`, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" },
+        });
         expect(other.status).toBe(401);
         expect(await errorBody(other)).toMatchObject({ error: "unauthorized" });
     });
 
     test("a store that adopts nothing refuses the cookie of the predecessor", async () => {
         const cookie = await signIn(appOf(createBrowserSessionStore()), TOKEN);
-        const response = await appOf(createBrowserSessionStore()).request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" } });
+        const response = await appOf(createBrowserSessionStore()).request("/api/v1/server", {
+            headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" },
+        });
         expect(response.status).toBe(401);
     });
 });

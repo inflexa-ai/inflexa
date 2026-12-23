@@ -109,7 +109,7 @@ describe("the credential of the license routes", () => {
     test("a signed-in browser reads the state with its session cookie", async () => {
         const app = appWith({ http: bundleNexus(archive) });
         const cookie = await signInBrowser(app, TOKEN);
-        expect(await stateOf(app, { Cookie: cookie, "Sec-Fetch-Site": "same-origin" })).toEqual({ state: "checking" });
+        expect(await stateOf(app, { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" })).toEqual({ state: "checking" });
     });
 });
 
@@ -263,7 +263,7 @@ describe("POST /api/v1/license/check", () => {
         const signIn = fakeSignIn();
         const app = appWith({ http: bundleNexus(archive), signIn });
         const cookie = await signInBrowser(app, TOKEN);
-        expect((await postCheck(app, { Cookie: cookie, "Sec-Fetch-Site": "same-origin" })).status).toBe(202);
+        expect((await postCheck(app, { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" })).status).toBe(202);
         await settleActivation();
         expect(signIn.tokenCalls()).toBe(1);
     });
@@ -428,7 +428,7 @@ describe("POST /api/v1/license/sign-out", () => {
         expect(await stateOf(app)).toEqual({ state: "ready", version: "v1.2.3" });
         writeAuthFile(env.authPath, { accessToken: "at", refreshToken: "rt", idToken: "it", expiresAt: new Date(START + DAY).toISOString() });
         const cookie = await signInBrowser(app, TOKEN);
-        const browser = { Cookie: cookie, "Sec-Fetch-Site": "same-origin" };
+        const browser = { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" };
         expect(await stateOf(app, browser)).toEqual({ state: "ready", version: "v1.2.3" });
 
         const response = await postSignOut(app);
@@ -456,7 +456,7 @@ describe("POST /api/v1/license/sign-out", () => {
         expect(await errorBody(stale)).toMatchObject({ error: "unauthorized", message: SIGN_IN_AGAIN_MESSAGE });
         expect(stale.headers.get("Set-Cookie")).toBeNull();
         const cookie = await signInBrowser(app, TOKEN);
-        expect(await stateOf(app, { Cookie: cookie, "Sec-Fetch-Site": "same-origin" })).toMatchObject({ state: "signed_out" });
+        expect(await stateOf(app, { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" })).toMatchObject({ state: "signed_out" });
     });
 
     test("a sign-out with no sign-in and no license key answers 200 `signed_out`", async () => {
@@ -603,7 +603,7 @@ describe("POST /api/v1/license/switch-account", () => {
 
     async function browserOf(app: ReturnType<typeof buildApp>): Promise<Record<string, string>> {
         writeAuthFile(env.authPath, { accessToken: "at", refreshToken: "rt", idToken: "it", expiresAt: new Date(START + DAY).toISOString() });
-        return { Cookie: await signInBrowser(app, TOKEN), "Sec-Fetch-Site": "same-origin" };
+        return { Cookie: await signInBrowser(app, TOKEN), "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" };
     }
 
     test("scenario: another account: 202 signing_in, the sign-in file is gone, the browser session stays, and /gui/ serves no GUI", async () => {
@@ -705,7 +705,7 @@ describe("the daily question ends the browser sessions", () => {
             every: timer.every,
         });
         const cookie = await signInBrowser(app, TOKEN);
-        const browser = { Cookie: cookie, "Sec-Fetch-Site": "same-origin" };
+        const browser = { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" };
         await stateOf(app, browser);
         await settleActivation();
         expect(await stateOf(app, browser)).toEqual({ state: "ready", version: "v1.2.3" });
