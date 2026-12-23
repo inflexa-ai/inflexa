@@ -84,7 +84,7 @@ The seed of a step is its sole initial user message. `composeStepBriefing` (`har
 - a Workspace section from `renderWorkspace`, which names the two in-sandbox paths as they are.
 - a Sandbox section from `renderSandbox`, which says that the step holds no sandbox at its start. The profiler holds its lease before its loop, thus its seed has no such section.
 - a Template contract section from `renderTemplateContract(brief)`, when the step is a template step and the parent retrieved the contract of its template.
-- a read-only copy of the goal and the constraints of the working memory of the analysis, under its own heading (see the harness-working-memory capability).
+- a read-only copy of the goal and the constraints of the memory of the analysis, under its own heading (see the memory-module capability).
 - the request that the plan answers, under `## The request of the analysis`, when the stored plan carries one. The planner stores the `request` that `start_agent` gave it as the `request` of the plan, and the run input snapshots it. The seed bounds it to 8000 characters.
 
 Each value for one step MUST be in the seed and MUST NOT be in the system prompt. These values are the paths, the data orientation, the slots and the bound settings of the template, the copy of the analysis memory, and the result of each completed dependency. Thus the composed `systemPrompt` stays a pure function of the agent type and the kind of the step. The prompt cache of the provider can then use its prefix again for each step of each run.
@@ -97,7 +97,7 @@ Each value for one step MUST be in the seed and MUST NOT be in the system prompt
 
 #### Scenario: The seed carries the analysis memory
 
-- **GIVEN** an analysis whose working memory holds a goal or a constraint
+- **GIVEN** an analysis whose memory holds a goal or a constraint
 - **WHEN** `composeStepBriefing` composes the seed of a dispatched step
 - **THEN** the seed holds the section `## Analysis memory (read only)`
 - **AND** the system prompt holds no text of that memory

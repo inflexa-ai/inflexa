@@ -93,7 +93,7 @@ The continuation MUST use a cap of 12 requests, and its request MUST state the c
 
 Its request MUST be the summary instructions and the list of the output files. It runs with a no-op `emit`, inside the `DBOS.runStep` wrapper of the stage. Thus each of its calls runs directly, with no step of its own. The summary text MUST be the text of the last accepted `submit` of the continuation.
 
-The transcript is the in-memory `runLoop` `messages` array of the workflow body, as the no-workflow-message-store rule states (refer to the harness-working-memory spec). The loop answers each unanswered call of the task at its exit. Thus the continuation gets a valid transcript, and it removes no message from it.
+The transcript is the in-memory `runLoop` `messages` array of the workflow body. The loop answers each unanswered call of the task at its exit. Thus the continuation gets a valid transcript, and it removes no message from it.
 
 #### Scenario: The summary continuation lets only submit and the read tools run
 
