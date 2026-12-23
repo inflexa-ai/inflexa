@@ -54,6 +54,7 @@ export function createShowFileTool(workspaceFs: WorkspaceFilesystem): Tool<z.inf
             "inline, or paste the bytes. Pick this tool by what you are referencing, not by how the output looks: " +
             "Not for content you composed (a chart, a table, a snippet — use `show_user`), and not for a stored plan (`show_plan`). " +
             "A path of this analysis is analysis-rooted (no leading slash, no `..`); a file of another analysis keeps its '/<analysisId>/...' path, and the card marks it as the output of that analysis. " +
+            "Show a dataset of many files (a Zarr store, a 10x folder, a DICOM series) by the path of its folder, as one card. " +
             "Discover paths with `workspace_search` or `list_files`. " +
             "The tool checks each path, not that the file exists, so a wrong path fails only when the user views the card; " +
             "`shown: false` with `invalid_path` means a path has a `..` segment, or names a place outside this analysis and the other analyses that you can read. " +

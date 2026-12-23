@@ -156,7 +156,7 @@ describe("the settle notice of the data profile", () => {
         (await upsertListedItems(pool, owner, [input]))._unsafeUnwrap();
         const origin = { by: "step", runId: "r1", stepId: "de", stepTitle: "DE", role: "output", hash: "h", artifactType: "output", template: null } as const;
         const output = "runs/r1/de/output/de.csv";
-        (await upsertStepItems(pool, owner, [{ path: output, sizeBytes: 1, format: "csv", columns: null, origin }]))._unsafeUnwrap();
+        (await upsertStepItems(pool, owner, [{ path: output, sizeBytes: 1, format: "csv", columns: null, kind: "file", origin }]))._unsafeUnwrap();
         const note = { description: "d", kind: "result-table" } as const;
         const group = { target: "group", key: "group/reads", name: "reads", pattern: "{}", files: 2, note, header: null } as const;
         (await replaceProfileNotes(pool, owner, [[{ note: group, embedding: null }]]))._unsafeUnwrap();

@@ -136,7 +136,7 @@ async function output(analysisId: string, projectId: string, path: string, more:
     const { note = NOTE, stepTitle = "DE", embedding: vector = [1, 0, 0], sizeBytes = 10, format = null, columns = null } = more;
     const owner = { kind: "analysis", analysisId, projectId } as const;
     const origin = { by: "step", runId: "r1", stepId: "de", stepTitle, role: "output", hash: "sha256:h", artifactType: "output", template: null } as const;
-    (await upsertStepItems(pool, owner, [{ path, sizeBytes, format, columns, origin }]))._unsafeUnwrap();
+    (await upsertStepItems(pool, owner, [{ path, sizeBytes, format, columns, kind: "file", origin }]))._unsafeUnwrap();
     if (note !== null) (await upsertNotes(pool, owner, [{ note: { target: "item", path, note }, embedding: vector }]))._unsafeUnwrap();
 }
 

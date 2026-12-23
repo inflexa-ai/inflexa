@@ -14,6 +14,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
+import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
@@ -37,7 +38,10 @@ const HASH = `sha256:${"a".repeat(64)}`;
 const STEP_FACTS = { title: "Differential expression", dir: "/absent" };
 
 /** Every write this module makes is fire-and-forget SQL, and none of it is read back. */
-const stubDb = (): Querier => ({ query: () => Promise.resolve({ rows: [], rowCount: 0 }) });
+const stubDb = (): Querier & Connectable => {
+    const answersNothing: Querier = { query: () => Promise.resolve({ rows: [], rowCount: 0 }) };
+    return { ...answersNothing, connect: () => Promise.resolve({ ...answersNothing, release: () => undefined }) };
+};
 
 const manifest = (): ArtifactManifestEntry[] => [{ stepId: STEP, runId: RUN, path: "output/out.csv", size: 40, type: "output", hash: HASH }];
 
@@ -128,6 +132,7 @@ describe("registerStepArtifacts — the items", () => {
         const { pool, drop } = await withSchema("artifact-registration-pages");
         try {
             const { querier, calls } = countingQuerier(pool);
+            const db = { ...querier, connect: () => pool.connect() };
             const artifacts = Array.from({ length: 2500 }, (_, i): ArtifactManifestEntry => ({
                 stepId: STEP,
                 runId: RUN,
@@ -151,7 +156,7 @@ describe("registerStepArtifacts — the items", () => {
 
             const registration = (
                 await registerStepArtifacts(
-                    querier,
+                    db,
                     registry,
                     { resourceId: RID, runId: RUN, stepId: STEP, artifacts, collector: new ProvenanceCollector({ stepId: STEP, runId: RUN }) },
                     STEP_FACTS,
@@ -163,6 +168,78 @@ describe("registerStepArtifacts — the items", () => {
             expect(registration.externalRegistered).toBe(2500);
             expect((await itemsOf(pool)).map(({ artifact_id }) => artifact_id)).toEqual(["a-last", ...ids.slice(1).map(({ externalId }) => externalId)]);
         } finally {
+            await drop();
+        }
+    });
+
+    it("writes one item for a store, gives the registry each file, and counts the files", async () => {
+        const { pool, drop } = await withSchema("artifact-registration-store");
+        const dir = await mkdtemp(join(tmpdir(), "artifact-registration-"));
+        try {
+            const chunks = Array.from({ length: 20 }, (_, i) => `work/output/cells.zarr/c/${i}`);
+            const paths = ["work/output/de.csv", "work/output/cells.zarr/zarr.json", ...chunks];
+            await mkdir(join(dir, "work/output/cells.zarr"), { recursive: true });
+            await writeFile(join(dir, "work/output/cells.zarr/zarr.json"), '{"zarr_format":3}');
+            const asked: string[] = [];
+            const registry: ArtifactRegistry = {
+                ...registryReturning(accepted),
+                register: ({ artifacts }) => {
+                    asked.push(...artifacts.map(({ path }) => path));
+                    const registered = artifacts.map(({ path }) => ({ path: `runs/${RUN}/${STEP}/${path}`, externalId: `id:${path}` }));
+                    return okAsync({ registered, failed: [], failedCount: 0 });
+                },
+            };
+            const artifacts = paths.map((path): ArtifactManifestEntry => ({ stepId: STEP, runId: RUN, path, size: 10, type: "output", hash: HASH }));
+
+            const registration = (
+                await registerStepArtifacts(
+                    pool,
+                    registry,
+                    { resourceId: RID, runId: RUN, stepId: STEP, artifacts, collector: new ProvenanceCollector({ stepId: STEP, runId: RUN }) },
+                    { title: "Clusters", dir },
+                    session,
+                )
+            )._unsafeUnwrap();
+
+            expect(asked).toEqual(paths);
+            expect(registration).toMatchObject({ localCount: 22, externalRegistered: 22 });
+            expect((await itemsOf(pool)).map(({ path, size, format, artifact_id }) => ({ path, size, format, artifact_id }))).toEqual([
+                { path: `runs/${RUN}/${STEP}/work/output/cells.zarr`, size: 210, format: "zarr", artifact_id: null },
+                { path: `runs/${RUN}/${STEP}/work/output/de.csv`, size: 10, format: "csv", artifact_id: "id:work/output/de.csv" },
+            ]);
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+            await drop();
+        }
+    });
+
+    it("a second registration that finds the store leaves no item of a chunk, and gives the entries that it wrote", async () => {
+        const { pool, drop } = await withSchema("artifact-registration-retry");
+        const dir = await mkdtemp(join(tmpdir(), "artifact-registration-"));
+        try {
+            const store = "work/output/cells.zarr";
+            const chunk = { stepId: STEP, runId: RUN, size: 10, type: "figure", hash: HASH } as const;
+            const artifacts: ArtifactManifestEntry[] = [`${store}/a.png`, `${store}/zarr.json`].map((path) => ({ ...chunk, path }));
+            const register = async () =>
+                (
+                    await registerStepArtifacts(
+                        pool,
+                        registryReturning(accepted),
+                        { resourceId: RID, runId: RUN, stepId: STEP, artifacts, collector: new ProvenanceCollector({ stepId: STEP, runId: RUN }) },
+                        { title: "Clusters", dir },
+                        session,
+                    )
+                )._unsafeUnwrap();
+
+            expect((await register()).entries.map((entry) => entry.path)).toEqual([`${store}/a.png`, `${store}/zarr.json`]);
+            await mkdir(join(dir, store), { recursive: true });
+            await writeFile(join(dir, store, "zarr.json"), '{"zarr_format":3}');
+            expect((await register()).entries.map((entry) => entry.path)).toEqual([store]);
+
+            const { rows } = await pool.query("SELECT path, artifact_type FROM cortex_items");
+            expect(rows).toEqual([{ path: `runs/${RUN}/${STEP}/${store}`, artifact_type: "output" }]);
+        } finally {
+            await rm(dir, { recursive: true, force: true });
             await drop();
         }
     });
@@ -224,9 +301,56 @@ describe("registerStepArtifacts — the items", () => {
     });
 });
 
+/** The pool, but each DELETE fails, on the pool and on a connection of it. */
+function refusingDelete(pool: Pool): Querier & Connectable {
+    const guarded =
+        (on: Querier): Querier["query"] =>
+        (textOrConfig, values) => {
+            const text = typeof textOrConfig === "string" ? textOrConfig : textOrConfig.text;
+            return text.startsWith("DELETE") ? Promise.reject(new Error("the delete is refused")) : on.query(textOrConfig, values);
+        };
+    return {
+        query: guarded(pool),
+        connect: async () => {
+            const client = await pool.connect();
+            return { query: guarded(client), release: () => client.release() };
+        },
+    };
+}
+
 describe("registerStepArtifacts — a failed write of the items", () => {
+    it("leaves the items of the first registration when the delete of the second one fails", async () => {
+        const { pool, drop } = await withSchema("artifact-registration-atomic");
+        try {
+            const register = (db: Querier & Connectable, names: string[], hash: string) => {
+                const artifacts = names.map((name): ArtifactManifestEntry => ({ stepId: STEP, runId: RUN, path: name, size: 10, type: "output", hash }));
+                return registerStepArtifacts(
+                    db,
+                    registryReturning({ registered: [], failed: [], failedCount: 0 }),
+                    { resourceId: RID, runId: RUN, stepId: STEP, artifacts, collector: new ProvenanceCollector({ stepId: STEP, runId: RUN }) },
+                    STEP_FACTS,
+                    session,
+                );
+            };
+            (await register(pool, ["output/gone.csv", "output/kept.csv"], HASH))._unsafeUnwrap();
+            const before = await itemsOf(pool);
+            // More than one page of the upsert.
+            const second = ["output/kept.csv", ...Array.from({ length: 1000 }, (_, i) => `output/new${i}.csv`)];
+
+            const registration = await register(refusingDelete(pool), second, `sha256:${"b".repeat(64)}`);
+
+            expect(registration._unsafeUnwrapErr()).toMatchObject({ kind: "ledger_failed", error: { op: "items.deleteOtherStep" } });
+            expect(await itemsOf(pool)).toEqual(before);
+        } finally {
+            await drop();
+        }
+    });
+
     it("gives the write failure as its err", async () => {
-        const failing: Querier = { query: async () => Promise.reject(new Error("connection terminated")) };
+        const failing: Querier & Connectable = {
+            query: () => Promise.reject(new Error("connection terminated")),
+            connect: () => Promise.reject(new Error("connection terminated")),
+        };
 
         const registration = await registerStepArtifacts(
             failing,
@@ -238,7 +362,7 @@ describe("registerStepArtifacts — a failed write of the items", () => {
 
         const failure = registration._unsafeUnwrapErr();
         expect(failure.kind).toBe("ledger_failed");
-        expect(failure.kind === "ledger_failed" && failure.error.op).toBe("items.upsertStep");
+        expect(failure.kind === "ledger_failed" && failure.error.op).toBe("items.replaceStep");
     });
 });
 

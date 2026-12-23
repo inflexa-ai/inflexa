@@ -11,6 +11,7 @@ export async function seedStepItem(q: Querier, analysisId: string, path: string,
         sizeBytes: 128,
         format: null,
         columns: null,
+        kind: "file",
         origin: { by: "step", runId, stepId, stepTitle: stepId, role: "output", hash: "sha256:aaa", artifactType: "output", template: null, ...origin },
     };
     (await upsertStepItems(q, { kind: "analysis", analysisId, projectId: PROJECT_ID }, [item]))._unsafeUnwrap();

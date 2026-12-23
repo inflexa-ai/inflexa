@@ -808,6 +808,9 @@ export type { DataProfileSummary, EndedRunSummary, LatestRunSummary, RunProgress
 
 // The reads of the files of one analysis: one page with an exact total, the origin of each path of a list, and the step-output count of each run of a list, each list in one statement.
 export { queryArtifactPage, queryArtifactOrigins, countArtifactsByRuns } from "./state/items.js";
+// Which folders of an analysis or of an index root are one dataset. A host asks for the paths that it shows, after its own access check.
+export { queryDatasets } from "./state/items.js";
+export type { Dataset } from "./state/items.js";
 // A host calls `recordStoredFiles` after it stored outputs of an analysis, with the version that its storage gave.
 export { recordStoredFiles } from "./state/items.js";
 export type { StoredFile } from "./state/items.js";

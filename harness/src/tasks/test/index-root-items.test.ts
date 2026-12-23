@@ -249,7 +249,7 @@ describe("the outputs of a known analysis in a drive", () => {
             artifactType: "output",
             template: null,
         } as const;
-        const item = { path: OUTPUT, sizeBytes: 9, format: "csv", columns: ["gene", "padj"], origin };
+        const item = { path: OUTPUT, sizeBytes: 9, format: "csv", columns: ["gene", "padj"], kind: "file" as const, origin };
         (await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "p1" }, [item]))._unsafeUnwrap();
         (
             await recordStoredFiles(pool, { analysisId, indexRootId, folder }, [{ path: item.path, sizeBytes: item.sizeBytes, version: "stored" }])

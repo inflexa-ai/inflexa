@@ -8,13 +8,15 @@
  *
  * Each write and read of a set goes in pages of at most {@link ITEM_PAGE_ROWS} rows. A write skips each path that
  * breaks the rule of the table ({@link isItemPath}), thus one file with an unusual name costs only its own row. Each
- * accessor takes the querier of the caller and opens no transaction.
+ * accessor takes the querier of the caller and opens no transaction, except {@link replaceStepItems}, which takes a
+ * pool.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
 import type { QueryConfig } from "pg";
 
-import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import { isMemberOf, type FolderDatasetKind } from "../input-scan/datasets.js";
+import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { cleanFreeText } from "../lib/text.js";
 import type { Querier } from "./db.js";
 import { ArtifactRowSchema, ArtifactTemplateSchema, type ArtifactOwnerKind, type ArtifactRole, type ArtifactRow, type ArtifactTemplate } from "./schema.js";
@@ -29,6 +31,9 @@ export type WriteOwner = AnalysisOwner | { readonly kind: "index_root"; readonly
 export type DatasetKind = "zarr" | "10x" | "indexed" | "dicom";
 
 export type ItemShape = { readonly kind: "file" } | { readonly kind: "dataset"; readonly dataset: DatasetKind; readonly members: number };
+
+/** The shape of the item of a step: a file, or a folder that is one dataset. The path of the folder is the path of the item. */
+export type StepItemShape = { readonly kind: "file" } | { readonly kind: "dataset"; readonly dataset: FolderDatasetKind; readonly members: number };
 
 /** `null` columns: nobody read the header. */
 export type ItemFacts = {
@@ -62,7 +67,9 @@ export type WrittenItem = ItemFacts & { readonly origin: ItemOrigin };
 export type StoredFile = { readonly path: string; readonly version: string; readonly sizeBytes: number };
 
 /** A written item of one kind of writer. */
-export type ItemOf<By extends ItemOrigin["by"]> = ItemFacts & { readonly origin: Extract<ItemOrigin, { readonly by: By }> };
+export type ItemOf<By extends ItemOrigin["by"]> = ItemFacts & { readonly origin: Extract<ItemOrigin, { readonly by: By }> } & (By extends "step"
+        ? StepItemShape
+        : unknown);
 
 /** The rows that a write wrote, and the rows that it skipped. */
 export type Written = { readonly written: number; readonly refused: number };
@@ -148,30 +155,37 @@ function factsRecord(item: ItemFacts): Record<string, unknown> {
     };
 }
 
+function shapeRecord(item: ItemShape): { readonly shape: "file" | DatasetKind; readonly members: number | null } {
+    return item.kind === "file" ? { shape: "file", members: null } : { shape: item.dataset, members: item.members };
+}
+
 const UPSERT_STEP_ITEMS = `WITH ${RECORD_OF_ANALYSIS}
-    INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, format, columns, hash, run_id, step_id, step_title, role, artifact_type, template)
-    SELECT 'analysis', $1, r.path, 'step', 'file', r.size_bytes, r.format, r.columns, r.hash, r.run_id, r.step_id, r.step_title, r.role, r.artifact_type, r.template
+    INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, size_bytes, format, columns, hash, run_id, step_id, step_title, role, artifact_type, template)
+    SELECT 'analysis', $1, r.path, 'step', r.shape, r.members, r.size_bytes, r.format, r.columns, r.hash, r.run_id, r.step_id, r.step_title, r.role, r.artifact_type, r.template
     FROM json_to_recordset($3::json)
-        AS r(${PAGE_FIELDS}, hash text, run_id text, step_id text, step_title text, role text, artifact_type text, template jsonb)
+        AS r(${PAGE_FIELDS}, shape text, members int, hash text, run_id text, step_id text, step_title text, role text, artifact_type text, template jsonb)
     ORDER BY r.path COLLATE "C"
     ON CONFLICT (owner_id, owner_kind, path) DO UPDATE SET
-        origin = 'step', shape = 'file', members = NULL, version = NULL, modified_at = NULL, thread_id = NULL,
+        origin = 'step', shape = EXCLUDED.shape, members = EXCLUDED.members, version = NULL, modified_at = NULL, thread_id = NULL,
         stored_version = CASE WHEN cortex_items.hash = EXCLUDED.hash THEN cortex_items.stored_version END,
         stored_index_root_id = CASE WHEN cortex_items.hash = EXCLUDED.hash THEN cortex_items.stored_index_root_id END,
         size_bytes = EXCLUDED.size_bytes, format = EXCLUDED.format, columns = EXCLUDED.columns, hash = EXCLUDED.hash,
         run_id = EXCLUDED.run_id, step_id = EXCLUDED.step_id, step_title = EXCLUDED.step_title, role = EXCLUDED.role,
-        artifact_type = EXCLUDED.artifact_type, template = EXCLUDED.template`;
+        artifact_type = EXCLUDED.artifact_type, template = EXCLUDED.template,
+        artifact_id = CASE WHEN EXCLUDED.shape = 'file' THEN cortex_items.artifact_id END,
+        file_id = CASE WHEN EXCLUDED.shape = 'file' THEN cortex_items.file_id END`;
 
 /**
- * Write the items of the files of a step. An item of a session at the same path becomes the item of the step, and an
- * item keeps its external ids and the time of its first write.
+ * Write the items of the files and the folder datasets of a step. An item of a session at the same path becomes the item of the step, and an
+ * item keeps the time of its first write. A file keeps its external ids, and a dataset has none.
  */
-export function upsertStepItems(q: Querier, owner: AnalysisOwner, items: readonly ItemOf<"step">[]): ResultAsync<Written, DbError> {
+export function upsertStepItems(q: TransactionQuerier, owner: AnalysisOwner, items: readonly ItemOf<"step">[]): ResultAsync<Written, DbError> {
     const { kept, refused } = writablePaths(items);
     return eachPage(kept, (page) =>
         tryMutation("items.upsertStep", async () => {
             const rows = page.map((item) => ({
                 ...factsRecord(item),
+                ...shapeRecord(item),
                 hash: item.origin.hash,
                 run_id: item.origin.runId,
                 step_id: item.origin.stepId,
@@ -184,6 +198,42 @@ export function upsertStepItems(q: Querier, owner: AnalysisOwner, items: readonl
             return rowCount ?? 0;
         }),
     ).map((counts) => ({ written: sumOf(counts), refused }));
+}
+
+/** Delete the items of a step whose path is not in `paths`. Their notes go by cascade. */
+function deleteOtherStepItems(
+    q: TransactionQuerier,
+    owner: AnalysisOwner,
+    step: { readonly runId: string; readonly stepId: string },
+    paths: readonly string[],
+): ResultAsync<void, DbError> {
+    return tryMutation("items.deleteOtherStep", async () => {
+        await q.query({
+            // The list is not in pages, because each page alone would delete the rows of the other pages.
+            text: `DELETE FROM cortex_items AS i
+                   WHERE i.owner_id = $1 AND i.owner_kind = 'analysis' AND i.run_id = $2 AND i.step_id = $3 AND i.origin = 'step'
+                     AND NOT EXISTS (SELECT FROM unnest($4::text[]) AS k(path) WHERE k.path = i.path)`,
+            // A path that breaks the rule has no item, and a NUL or a lone surrogate fails the statement.
+            values: [owner.analysisId, step.runId, step.stepId, paths.filter(isItemPath)],
+        });
+    });
+}
+
+/**
+ * Make `items` the items of a step, in one transaction: write them with {@link upsertStepItems}, and delete each other
+ * item of the step. A second registration of a step can give a folder another shape, thus the rows of the first one
+ * stay without the delete. The caller must not register one step two times at once.
+ */
+export function replaceStepItems(
+    pool: Connectable,
+    owner: AnalysisOwner,
+    step: { readonly runId: string; readonly stepId: string },
+    items: readonly ItemOf<"step">[],
+): ResultAsync<Written, DbError> {
+    const paths = items.map((item) => item.path);
+    return withTransaction(pool, "items.replaceStep", (client) =>
+        upsertStepItems(client, owner, items).andThen((written) => deleteOtherStepItems(client, owner, step, paths).map(() => written)),
+    );
 }
 
 /** Write the item of the synthesis of a run. A path that breaks the rule writes nothing. */
@@ -336,8 +386,7 @@ export function upsertListedItems(q: Querier, owner: WriteOwner, items: readonly
         tryMutation("items.upsertListed", async () => {
             const rows = page.map((item) => ({
                 ...factsRecord(item),
-                shape: item.kind === "file" ? "file" : item.dataset,
-                members: item.kind === "file" ? null : item.members,
+                ...shapeRecord(item),
                 version: item.version,
                 modified_at: item.modifiedAt,
             }));
@@ -469,6 +518,43 @@ export function readItemsBefore(
             }));
         }),
     ).map((pages) => pages.flat());
+}
+
+/** An item that is a folder dataset. `otherFiles`: the owner has another item below the folder. */
+export type Dataset = {
+    readonly kind: FolderDatasetKind;
+    readonly files: number;
+    readonly sizeBytes: number;
+    readonly otherFiles: boolean;
+};
+
+/**
+ * Whether the owner of the item `d` has another item below the path of `d`. The paths below a folder are the key range
+ * from `folder/` to `folder0`: `0` follows `/` in the collation `C`.
+ */
+const OTHER_FILES_SQL = `EXISTS (SELECT FROM cortex_items i
+                                 WHERE i.owner_id = d.owner_id AND i.owner_kind = d.owner_kind AND i.path >= d.path || '/' AND i.path < d.path || '0')`;
+
+/** The columns of a folder dataset in a row of a read. `pg` delivers the bigint of the size as a string. */
+type DatasetRow = { shape: FolderDatasetKind; members: number; size: string; other_files: boolean };
+
+function datasetOf(row: DatasetRow): Dataset {
+    return { kind: row.shape, files: row.members, sizeBytes: Number(row.size), otherFiles: row.other_files };
+}
+
+/** The folder datasets of an owner among a list of paths, by path. A path that is no folder dataset has no entry. */
+export function queryDatasets(q: Querier, owner: ItemOwner, paths: readonly string[]): ResultAsync<ReadonlyMap<string, Dataset>, DbError> {
+    return eachPage(paths, (page) =>
+        tryQuery("items.queryDatasets", async () => {
+            const { rows } = await q.query<DatasetRow & { path: string }>({
+                text: `SELECT d.path, d.shape, d.members, d.size_bytes AS size, ${OTHER_FILES_SQL} AS other_files
+                       FROM cortex_items d
+                       WHERE d.owner_id = $1 AND d.owner_kind = $2 AND d.path = ANY($3::text[]) AND d.shape IN ('zarr', '10x', 'dicom')`,
+                values: [ownerIdOf(owner), owner.kind, page],
+            });
+            return rows.map((row): [string, Dataset] => [row.path, datasetOf(row)]);
+        }),
+    ).map((pages) => new Map(pages.flat()));
 }
 
 /** The paths of the items of each run of a list, or of one step of it. */
@@ -608,12 +694,15 @@ export type AnalysisArtifactRef = {
     fileType: string | null;
 };
 
-/** The files of the steps of one analysis, ordered by path so the same call gives the same rows. */
+/**
+ * The files of the steps of one analysis, ordered by path so the same call gives the same rows. A dataset of a step is
+ * not in the set, because a report binds a block to a file only.
+ */
 export function queryAnalysisArtifacts(pool: Querier, analysisId: string): ResultAsync<AnalysisArtifactRef[], DbError> {
     return tryQuery("items.queryAnalysisArtifacts", async () => {
         const result = await pool.query<{ path: string; hash: string; artifact_type: string }>({
             text: `SELECT path, hash, artifact_type FROM cortex_items
-                   WHERE owner_id = $1 AND owner_kind = 'analysis' AND origin = 'step'
+                   WHERE owner_id = $1 AND owner_kind = 'analysis' AND origin = 'step' AND shape = 'file'
                    ORDER BY ${BY_PATH}`,
             values: [analysisId],
         });
@@ -668,6 +757,8 @@ export type ArtifactPageEntry = {
     createdAt: string;
     /** The template that rendered the file: a script that `run_template` wrote. `null` for every other file. */
     template: ArtifactTemplate | null;
+    /** The folder dataset that the entry is. `null` for a file, and for an `indexed` item. */
+    readonly dataset: Dataset | null;
 };
 
 /** The count of the selected rows that have one extension. */
@@ -718,21 +809,23 @@ export function queryArtifactPage(pool: Querier, analysisId: string, query: Arti
         const extensionCounts = countResult.rows.map((r) => ({ extension: r.extension ?? null, count: r.n }));
         // `path` is unique in one analysis, thus it breaks each tie and two pages never overlap.
         const order = query.sort === "recent" ? `created_at DESC, ${BY_PATH}` : BY_PATH;
-        const rowsResult = await pool.query<{
-            path: string;
-            size: string;
-            artifact_type: string | null;
-            role: ArtifactRole;
-            run_id: string | null;
-            step_id: string | null;
-            owner_kind: ArtifactOwnerKind;
-            thread_id: string | null;
-            created_at: Date;
-            template: unknown;
-        }>({
+        const rowsResult = await pool.query<
+            {
+                path: string;
+                artifact_type: string | null;
+                role: ArtifactRole;
+                run_id: string | null;
+                step_id: string | null;
+                owner_kind: ArtifactOwnerKind;
+                thread_id: string | null;
+                created_at: Date;
+                template: unknown;
+            } & (DatasetRow | { shape: "file" | "indexed"; size: string; other_files: null })
+        >({
             text: `SELECT path, size_bytes AS size, artifact_type, ${ROLE_SQL} AS role, ${OWNER_KIND_SQL} AS owner_kind, run_id, step_id,
-                          thread_id, created_at, template
-                   FROM cortex_items WHERE ${where}
+                          thread_id, created_at, template, shape, members,
+                          CASE WHEN shape IN ('zarr', '10x', 'dicom') THEN ${OTHER_FILES_SQL} END AS other_files
+                   FROM cortex_items AS d WHERE ${where}
                    ORDER BY ${order}
                    LIMIT ${bind(query.limit)} OFFSET ${bind(query.offset)}`,
             values,
@@ -750,6 +843,7 @@ export function queryArtifactPage(pool: Querier, analysisId: string, query: Arti
                 createdAt: r.created_at.toISOString(),
                 // A row that no schema of a template admits is a file with no template, as `queryStepTemplateArtifacts` reads it.
                 template: ArtifactTemplateSchema.safeParse(r.template).data ?? null,
+                dataset: r.other_files === null ? null : datasetOf(r),
             })),
             total: extensionCounts.reduce((sum, e) => sum + e.count, 0),
             extensionCounts,
@@ -766,17 +860,36 @@ export type ArtifactOrigin = {
 };
 
 /**
- * The run and the step of each path of a list that has a file of the analysis. A path with none has no entry, and the
- * order of the entries is not defined. An empty list gives `[]` and sends no statement.
+ * The run and the step of each path of a list that has a file of the analysis. A path below a folder dataset of a step
+ * gives those of the dataset, but in a `10x` or a `dicom` folder only for a member by its name. A path with none has no
+ * entry, and the order of the entries is not defined. An empty list gives `[]` and sends no statement.
  */
 export function queryArtifactOrigins(pool: Querier, analysisId: string, paths: readonly string[]): ResultAsync<ArtifactOrigin[], DbError> {
-    return eachPage(paths, (page) =>
+    return eachPage([...new Set(paths)], (page) =>
         tryQuery("items.queryArtifactOrigins", async () => {
-            const result = await pool.query<{ path: string; run_id: string | null; step_id: string | null }>({
-                text: `SELECT path, run_id, step_id FROM cortex_items WHERE ${ARTIFACTS} AND path = ANY($2::text[])`,
+            const result = await pool.query<{
+                path: string;
+                item: string;
+                shape: "file" | DatasetKind;
+                run_id: string | null;
+                step_id: string | null;
+            }>({
+                // The folders of a dataset are the prefixes of the path. The array of them is the key of the index scan.
+                text: `SELECT k.path, i.path AS item, i.shape, i.run_id, i.step_id
+                       FROM unnest($2::text[]) AS k(path)
+                       CROSS JOIN LATERAL (SELECT string_to_array(k.path, '/') AS parts) AS s
+                       CROSS JOIN LATERAL (
+                           SELECT path, shape, run_id, step_id FROM cortex_items
+                           WHERE ${ARTIFACTS}
+                             AND path = ANY(ARRAY(SELECT array_to_string(s.parts[1:n], '/') FROM generate_series(1, cardinality(s.parts)) AS n))
+                             AND (path = k.path OR (origin = 'step' AND shape IN ('zarr', '10x', 'dicom')))
+                           ORDER BY length(path) DESC LIMIT 1
+                       ) AS i`,
                 values: [analysisId, page],
             });
-            return result.rows.map((r) => ({ path: r.path, runId: r.run_id, stepId: r.step_id }));
+            return result.rows
+                .filter((r) => r.item === r.path || (r.shape !== "file" && r.shape !== "indexed" && isMemberOf(r.shape, r.path.slice(r.item.length + 1))))
+                .map((r) => ({ path: r.path, runId: r.run_id, stepId: r.step_id }));
         }),
     ).map((pages) => pages.flat());
 }
@@ -805,7 +918,7 @@ export function countArtifactsByRuns(pool: Querier, analysisId: string, runIds: 
     ).map((pages) => pages.flat());
 }
 
-/** Write the external id of each file of a list that has an item. The last entry of a path wins. */
+/** Write the external id of each file of a list that has an item of a file. The last entry of a path wins. */
 export function setArtifactIds(
     pool: Querier,
     analysisId: string,
@@ -818,7 +931,8 @@ export function setArtifactIds(
             await pool.query({
                 text: `UPDATE cortex_items AS i SET artifact_id = c.artifact_id
                        FROM unnest($2::text[], $3::text[]) AS c(path, artifact_id)
-                       WHERE i.owner_id = $1 AND i.owner_kind = 'analysis' AND i.path = c.path AND i.origin IN ('step', 'thread', 'analysis')`,
+                       WHERE i.owner_id = $1 AND i.owner_kind = 'analysis' AND i.path = c.path AND i.origin IN ('step', 'thread', 'analysis')
+                         AND i.shape = 'file'`,
                 values: [analysisId, page.map((id) => id.path), page.map((id) => id.artifactId)],
             });
         }),

@@ -30,6 +30,7 @@ import { createNoopArtifactRegistry } from "../noop-artifact-registry.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
 import type { OutputNote } from "../artifact-metadata.js";
 import { collectStepOutputs, generateStepFileMetadata, writeStepNotes, type PostStepPipelineDeps } from "../post-step-pipeline.js";
+import { stepEntries, type StepEntry } from "../step-datasets.js";
 import type { PostStepArtifacts, PostStepContext, SandboxStepInput } from "../../workflows/sandbox-step.js";
 import { presentAt } from "../../lib/present.js";
 import { testStepSetup } from "../../catalog/memory.js";
@@ -128,7 +129,7 @@ function recordingEmbedding(poison: (text: string) => boolean = () => false): Em
 
 /** A note on one file, by its path in the working directory of the agent. */
 function fileNote(path: string, description: string): OutputNote {
-    return { target: { kind: "file" }, paths: [path], note: { description, kind: "result-table" } };
+    return { target: { kind: "item" }, paths: [path], note: { description, kind: "result-table" } };
 }
 
 function manifestEntry(rel: string, type: ArtifactManifestEntry["type"] = "output"): ArtifactManifestEntry {
@@ -169,6 +170,10 @@ async function readNotes(pool: Pool, analysisId: string): Promise<NoteRow[]> {
 }
 
 /** Register the files of a step, then write its notes, as the step does. */
+const fileEntry = (file: ArtifactManifestEntry): StepEntry => ({ kind: "file", path: file.path, file });
+
+const filesOf = (entry: StepEntry): readonly ArtifactManifestEntry[] => (entry.kind === "file" ? [entry.file] : entry.members);
+
 async function registerAndNote(deps: PostStepPipelineDeps & { readonly pool: Pool }, postCtx: PostStepContext, artifacts: PostStepArtifacts): Promise<void> {
     const { input, session, stepDir, lineageCollector } = postCtx;
     (
@@ -179,7 +184,7 @@ async function registerAndNote(deps: PostStepPipelineDeps & { readonly pool: Poo
                 resourceId: input.analysisId,
                 runId: input.runId,
                 stepId: input.stepId,
-                artifacts: artifacts.reconciledManifest.map((file) => ({ ...file, hash: `sha256:${"a".repeat(64)}` })),
+                artifacts: artifacts.entries.flatMap(filesOf).map((file) => ({ ...file, hash: `sha256:${"a".repeat(64)}` })),
                 collector: lineageCollector,
             },
             { title: input.title, dir: stepDir },
@@ -225,7 +230,7 @@ describe("writeStepNotes", () => {
 
         await registerAndNote(makeDeps(pool, embedding, createCapturingLogger()), makePostCtx(analysisId, { stepDir }), {
             notes: [fileNote("output/de.csv", "Treated against control")],
-            reconciledManifest: [manifestEntry("work/output/de.csv")],
+            entries: [manifestEntry("work/output/de.csv")].map(fileEntry),
             summary: undefined,
         });
 
@@ -244,7 +249,7 @@ describe("writeStepNotes", () => {
 
         await registerAndNote(makeDeps(pool, embedding, createCapturingLogger()), makePostCtx(analysisId), {
             notes: [],
-            reconciledManifest: [manifestEntry("work/logs/run.log", "log")],
+            entries: [manifestEntry("work/logs/run.log", "log")].map(fileEntry),
             summary: undefined,
         });
 
@@ -266,12 +271,12 @@ describe("writeStepNotes", () => {
                     note: { description: "The UMAP colored by one gene.", kind: "figure" },
                 },
                 {
-                    target: { kind: "file" },
+                    target: { kind: "item" },
                     paths: ["output/clustered.h5ad"],
                     note: { description: "The clustered cells.", kind: "single-cell", watchOut: "X is log-normalized." },
                 },
             ],
-            reconciledManifest: [...plots, "output/clustered.h5ad", "output/tmp.rds"].map((path) => manifestEntry(`work/${path}`)),
+            entries: [...plots, "output/clustered.h5ad", "output/tmp.rds"].map((path) => manifestEntry(`work/${path}`)).map(fileEntry),
             summary: undefined,
         });
 
@@ -307,7 +312,7 @@ describe("writeStepNotes", () => {
                     note: { description: "One contrast.", kind: "result-table" },
                 },
             ],
-            reconciledManifest: ["work/output/de_1.csv", "work/output/de_2.csv"].map((path) => manifestEntry(path)),
+            entries: ["work/output/de_1.csv", "work/output/de_2.csv"].map((path) => manifestEntry(path)).map(fileEntry),
             summary: undefined,
         });
 
@@ -325,7 +330,7 @@ describe("writeStepNotes", () => {
                 { target: { kind: "dataset", id: "dataset/parts", path: "parts" }, paths: ["parts/x.bin"], note },
                 { target: { kind: "group", id: "group/gone", name: "Gone", pattern: "tmp/<digits>.csv" }, paths: ["tmp/1.csv"], note },
             ],
-            reconciledManifest: ["a/part_1.csv", "parts/x.bin"].map((path) => manifestEntry(`work/${path}`)),
+            entries: ["a/part_1.csv", "parts/x.bin"].map((path) => manifestEntry(`work/${path}`)).map(fileEntry),
             summary: undefined,
         });
 
@@ -342,7 +347,7 @@ describe("writeStepNotes", () => {
 
         await registerAndNote(makeDeps(pool, embedding, createCapturingLogger()), makePostCtx(analysisId), {
             notes: [],
-            reconciledManifest: [manifestEntry("summary.md")],
+            entries: [manifestEntry("summary.md")].map(fileEntry),
             summary: summaryOf("## step summary"),
         });
 
@@ -350,6 +355,61 @@ describe("writeStepNotes", () => {
         expect(await search(pool, analysisId, { vector: [0.1, 0.2, 0.3], text: "" })).toMatchObject([
             { type: "summary", entry: entryOf("summary.md"), origin: { runId: RUN_ID, stepId: STEP_ID } },
         ]);
+    });
+});
+
+describe("a store of a step", () => {
+    const NOTE = { description: "The cells after the clustering.", kind: "other" as const };
+
+    it("has one item with its note, and one entry in the outputs of the step", async () => {
+        const analysisId = uniqueAnalysisId();
+        const pool = await schema("step-store");
+        const chunks = Array.from({ length: 20 }, (_, i) => `work/output/cells.zarr/c/${i}`);
+        const paths = ["work/output/de.csv", "work/output/cells.zarr/zarr.json", ...chunks];
+        const stepDir = await stepDirWith({
+            "work/output/de.csv": "gene,padj\n",
+            "work/output/cells.zarr/zarr.json": '{"zarr_format":3}',
+            ...Object.fromEntries(chunks.map((path) => [path, "x"])),
+        });
+        const artifacts: PostStepArtifacts = {
+            notes: [{ target: { kind: "item" }, paths: ["output/cells.zarr"], note: NOTE }],
+            entries: await stepEntries(
+                stepDir,
+                paths.map((path) => manifestEntry(path)),
+            ),
+            summary: undefined,
+        };
+
+        await registerAndNote(makeDeps(pool, recordingEmbedding(), createCapturingLogger()), makePostCtx(analysisId, { stepDir }), artifacts);
+
+        const { rows } = await pool.query("SELECT path, shape, members FROM cortex_items WHERE owner_id = $1 ORDER BY path", [analysisId]);
+        expect(rows).toEqual([
+            { path: entryOf("work/output/cells.zarr"), shape: "zarr", members: 21 },
+            { path: entryOf("work/output/de.csv"), shape: "file", members: null },
+        ]);
+        expect((await search(pool, analysisId, { vector: null, text: "cells.zarr" }))[0]).toMatchObject({
+            entry: entryOf("work/output/cells.zarr"),
+            words: NOTE.description,
+            shape: { kind: "dataset", dataset: "zarr", members: 21 },
+        });
+        expect(collectStepOutputs(artifacts)?.files.map((file) => [file.path, file.description])).toEqual([
+            ["work/output/de.csv", ""],
+            ["work/output/cells.zarr", NOTE.description],
+        ]);
+    });
+});
+
+describe("the file tree of a step", () => {
+    it("holds each file of a 10x folder that also holds another file", async () => {
+        const folder = "work/output/s1";
+        const files = { "matrix.mtx": "%%MatrixMarket matrix\n", "barcodes.tsv": "A\n", "features.tsv": "G\n", "README.md": "# s1\n" };
+        const stepDir = await stepDirWith(Object.fromEntries(Object.entries(files).map(([name, text]) => [`${folder}/${name}`, text])));
+        const manifest = Object.keys(files).map((name) => manifestEntry(`${folder}/${name}`));
+
+        const outputs = collectStepOutputs({ notes: [], entries: await stepEntries(stepDir, manifest), summary: undefined });
+
+        expect(outputs?.files.map(({ path }) => path)).toEqual([`${folder}/README.md`, folder]);
+        expect(new Set(outputs?.tree.map(({ path }) => path))).toEqual(new Set(manifest.map(({ path }) => path)));
     });
 });
 
@@ -361,7 +421,7 @@ describe("writeStepNotes — a failure", () => {
 
         await registerAndNote(makeDeps(pool, embedding, createCapturingLogger()), makePostCtx(analysisId), {
             notes: [fileNote("output/a.csv", "alpha description"), fileNote("output/poison.csv", "poison description")],
-            reconciledManifest: [manifestEntry("output/a.csv"), manifestEntry("output/poison.csv"), manifestEntry("summary.md")],
+            entries: [manifestEntry("output/a.csv"), manifestEntry("output/poison.csv"), manifestEntry("summary.md")].map(fileEntry),
             summary: summaryOf("## step summary"),
         });
 
@@ -386,7 +446,7 @@ describe("writeStepNotes — a failure", () => {
             makePostCtx(analysisId),
             {
                 notes: [fileNote("output/a.csv", "alpha description")],
-                reconciledManifest: [manifestEntry("output/a.csv"), manifestEntry("summary.md")],
+                entries: [manifestEntry("output/a.csv"), manifestEntry("summary.md")].map(fileEntry),
                 summary: summaryOf("## step summary"),
             },
         );
@@ -401,7 +461,7 @@ describe("writeStepNotes — a failure", () => {
 
         await writeStepNotes(makeDeps(down, recordingEmbedding(), logger), makePostCtx(uniqueAnalysisId()), {
             notes: [fileNote("output/a.csv", "alpha description")],
-            reconciledManifest: [manifestEntry("output/a.csv")],
+            entries: [manifestEntry("output/a.csv")].map(fileEntry),
             summary: undefined,
         });
 
@@ -438,7 +498,7 @@ describe("collectStepOutputs", () => {
                 },
                 fileNote("p_2.png", "The gene of interest."),
             ],
-            reconciledManifest: ["p_1.png", "p_2.png", "x.log"].map((path) => manifestEntry(`work/${path}`)),
+            entries: ["p_1.png", "p_2.png", "x.log"].map((path) => manifestEntry(`work/${path}`)).map(fileEntry),
             summary: undefined,
         });
         expect(outputs?.files.map((file) => file.description)).toEqual(["One gene.", "The gene of interest.", ""]);

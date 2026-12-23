@@ -24,7 +24,7 @@ import { STEP_SUMMARY_FILE, STEP_WORK_DIR, stepSummaryPaths, type ResolveWorkspa
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import { createNoopLogger } from "../lib/console-logger.js";
-import { describeDbError, type DbError } from "../lib/db-result.js";
+import { describeDbError, type Connectable, type DbError } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { writeFileWithinRoot } from "../lib/fs-helpers.js";
@@ -32,7 +32,8 @@ import { writeFileWithinRoot } from "../lib/fs-helpers.js";
 import type { ArtifactRegistry } from "./artifact-registry.js";
 import { registerStepArtifacts, type ArtifactRegistrationFailure } from "./artifact-registration.js";
 import { reconcileManifestWithDisk } from "./reconcile-manifest.js";
-import { generateFileMetadata as coreGenerateFileMetadata, type FileMetadataResult, type OutputNote } from "./artifact-metadata.js";
+import { generateFileMetadata as coreGenerateFileMetadata, type FileMetadataResult, type OutputFile, type OutputNote } from "./artifact-metadata.js";
+import { sizeOf, stepEntries, type StepEntry } from "./step-datasets.js";
 import { generateStepSummary as coreGenerateStepSummary } from "./step-summary.js";
 import { embeddedText, embedNotes, noteText, type NoteToEmbed } from "../notes/embed-notes.js";
 import { setItemGroups, upsertNotes } from "../state/file-notes.js";
@@ -46,7 +47,7 @@ import type { PostStepArtifacts, PostStepContext, StepFileEntry, StepOutputs } f
  * body passes its own `deps` straight through (it is a structural superset).
  */
 export type PostStepPipelineDeps = {
-    readonly pool: Querier;
+    readonly pool: Querier & Connectable;
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;
     /** LLM usage-accounting seam for the metadata + summary continuations; omitted falls back to the no-op recorder. */
@@ -72,13 +73,24 @@ function workingPath(stepPath: string): string {
 /** The product of the file-metadata stage, as its `DBOS.runStep` checkpoints it. The messages let a replay give the summary the same prefix. */
 export type StepFileMetadata = FileMetadataResult;
 
+/** The outputs as the step agent names them: relative to its working directory, with a dataset as one output. */
+async function outputsOf(stepDir: string, manifest: readonly ArtifactManifestEntry[]): Promise<OutputFile[]> {
+    const entries = await stepEntries(stepDir, manifest);
+    return entries.map((entry) => {
+        const path = workingPath(entry.path);
+        return entry.kind === "file"
+            ? { path, size: entry.file.size }
+            : { path, size: sizeOf(entry.members), dataset: { kind: entry.dataset, members: entry.members.length } };
+    });
+}
+
 /** Asks the step agent for its notes on the output files. The paths of a note are relative to the working directory of the agent. */
 export async function generateStepFileMetadata(
     deps: PostStepPipelineDeps,
     postCtx: PostStepContext,
     manifest: readonly ArtifactManifestEntry[],
 ): Promise<StepFileMetadata> {
-    const { input, session, transcript, agent, fileMetadata } = postCtx;
+    const { input, session, transcript, agent, fileMetadata, stepDir } = postCtx;
     return coreGenerateFileMetadata({
         logger: deps.logger,
         provider: deps.provider,
@@ -88,7 +100,7 @@ export async function generateStepFileMetadata(
         agent,
         cell: fileMetadata,
         transcript,
-        files: manifest.map((file) => ({ path: workingPath(file.path), size: file.size })),
+        files: await outputsOf(stepDir, manifest),
         resourceId: input.analysisId,
     });
 }
@@ -113,7 +125,7 @@ export async function generateStepSummaryAndWrite(
         session,
         agent,
         conversation: [...transcript, ...metadataMessages],
-        artifactPaths: manifest.map((a) => workingPath(a.path)),
+        artifactPaths: (await outputsOf(stepDir, manifest)).map(({ path }) => path),
         stepId: input.stepId,
         agentId: input.agentId,
         runId: input.runId,
@@ -159,13 +171,13 @@ export function describeStepRegistrationFailure(failure: StepRegistrationFailure
  * real outputs went unregistered, and the `err` carries the per-file detail (the
  * OSS filesystem registry returns `externalFailed: 0`, so it never trips). A
  * refusal of the `register` gate and a failed ledger write are the other `err`s.
- * Returns the reconciled manifest.
+ * Returns the entries that the registration wrote.
  */
 export async function reconcileAndRegisterStepArtifacts(
     deps: PostStepPipelineDeps,
     postCtx: PostStepContext,
     manifest: readonly ArtifactManifestEntry[],
-): Promise<Result<readonly ArtifactManifestEntry[], StepRegistrationFailure>> {
+): Promise<Result<readonly StepEntry[], StepRegistrationFailure>> {
     const { input, session, lineageCollector, stepDir } = postCtx;
 
     const reconciled = await reconcileManifestWithDisk({
@@ -187,7 +199,7 @@ export async function reconcileAndRegisterStepArtifacts(
         logger: deps.logger,
     });
 
-    if (reconciled.manifest.length === 0) return ok(reconciled.manifest);
+    if (reconciled.manifest.length === 0) return ok([]);
 
     const registered = await registerStepArtifacts(
         deps.pool,
@@ -236,7 +248,7 @@ export async function reconcileAndRegisterStepArtifacts(
         return err({ kind: "rejected", message: msg });
     }
 
-    return ok(reconciled.manifest);
+    return ok(reg.entries);
 }
 
 /** The note of each file by its working path: its own note first, then the note of its dataset or its group. */
@@ -244,7 +256,7 @@ function notesByPath(notes: readonly OutputNote[]): Map<string, OutputNote> {
     const byPath = new Map<string, OutputNote>();
     for (const own of [false, true]) {
         for (const entry of notes) {
-            if ((entry.target.kind === "file") !== own) continue;
+            if ((entry.target.kind === "item") !== own) continue;
             for (const path of entry.paths) byPath.set(path, entry);
         }
     }
@@ -261,11 +273,11 @@ async function stepNotes(
     logger: Logger,
 ): Promise<{ readonly notes: NoteToEmbed[]; readonly groups: { readonly path: string; readonly key: string }[] }> {
     const { input, stepDir } = postCtx;
-    const { summary, reconciledManifest } = artifacts;
+    const { summary, entries } = artifacts;
     const { runId, stepId, title: stepTitle } = input;
     const below = (stepPath: string): string => `runs/${runId}/${stepId}/${stepPath}`;
     // The notes come before the reconcile, which drops a file that is gone from the disk.
-    const registered = new Map(reconciledManifest.map((file) => [workingPath(file.path), file.path] as const));
+    const registered = new Map(entries.map((entry) => [workingPath(entry.path), entry] as const));
     const columnsOf = (stepPath: string): Promise<string[] | null> =>
         readTableColumns(stepDir, stepPath).match(
             (names) => names,
@@ -278,16 +290,17 @@ async function stepNotes(
     const notes: NoteToEmbed[] = [];
     const groups: { path: string; key: string }[] = [];
     for (const { target, paths, note } of artifacts.notes) {
-        const files = paths.flatMap((path) => registered.get(path) ?? []);
-        const [first] = files;
+        const held = paths.flatMap((path) => registered.get(path) ?? []);
+        const [first] = held;
         if (first === undefined) continue;
-        if (target.kind === "file") {
-            // The other paths of the target are its companions, for example the index of an alignment.
-            const path = below(first);
-            const columns = await columnsOf(first);
+        const files = held.map((entry) => entry.path);
+        if (target.kind === "item") {
+            const path = below(first.path);
+            const columns = first.kind === "file" ? await columnsOf(first.path) : null;
+            const format = first.kind === "file" ? fileFormatOf(first.path) : first.dataset;
             notes.push({
                 note: { target: "item", path, note },
-                text: embeddedText([path, note.kind, fileFormatOf(first), stepTitle, noteText(note), columns?.join(", ")]),
+                text: embeddedText([path, note.kind, format, stepTitle, noteText(note), columns?.join(", ")]),
             });
             continue;
         }
@@ -340,23 +353,23 @@ export async function writeStepNotes(deps: PostStepPipelineDeps, postCtx: PostSt
  * `undefined` when nothing was produced.
  */
 export function collectStepOutputs(artifacts: PostStepArtifacts): StepOutputs | undefined {
-    const { notes, summary, reconciledManifest } = artifacts;
+    const { notes, summary, entries } = artifacts;
 
     const byPath = notesByPath(notes);
 
     // The summary rides beside the files as its own part, thus the file list holds the files of the agent.
-    const files: StepFileEntry[] = reconciledManifest
-        .filter((a) => a.path !== STEP_SUMMARY_FILE)
-        .map((a) => ({
-            path: a.path,
-            size: a.size,
-            fileType: a.type,
-            description: byPath.get(workingPath(a.path))?.note.description ?? "",
-        }));
+    const ofAgent = entries.filter((entry) => entry.path !== STEP_SUMMARY_FILE);
+    const files = ofAgent.map((entry): StepFileEntry => ({
+        path: entry.path,
+        size: entry.kind === "file" ? entry.file.size : sizeOf(entry.members),
+        fileType: entry.kind === "file" ? entry.file.type : "output",
+        description: byPath.get(workingPath(entry.path))?.note.description ?? "",
+    }));
+    const tree = ofAgent.flatMap((entry) => (entry.kind === "file" ? [entry.file] : entry.members)).map(({ path, size }) => ({ path, size }));
 
     const summaryMarkdown = summary?.markdown ?? "";
     if (files.length === 0 && summaryMarkdown.trim().length === 0) {
         return undefined;
     }
-    return { files, summaryMarkdown };
+    return { files, tree, summaryMarkdown };
 }

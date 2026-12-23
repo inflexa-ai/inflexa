@@ -33,7 +33,7 @@ function outputItem(path: string): ItemOf<"step"> {
         artifactType: "output",
         template: null,
     } as const;
-    return { path, sizeBytes: 1, format: null, columns: null, origin };
+    return { path, sizeBytes: 1, format: null, columns: null, kind: "file", origin };
 }
 
 describe("Postgres analysis entries", () => {

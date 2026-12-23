@@ -119,7 +119,7 @@ describe("the notes of a step on its output files", () => {
         expect(notes[0]).toMatchObject({ target: { kind: "group", name: "UMAP of a gene", pattern: plots.pathTemplate }, note: { kind: "figure" } });
         expect(notes[0]?.paths).toEqual(PLOTS);
         expect(notes[2]).toEqual({
-            target: { kind: "file" },
+            target: { kind: "item" },
             paths: ["output/clustered.h5ad"],
             note: { description: "The cells with their clusters.", kind: "single-cell", watchOut: "X is log-normalized." },
         });
@@ -128,6 +128,21 @@ describe("the notes of a step on its output files", () => {
         expect(asked).toContain(`set ${plots.id}: 40 files`);
         expect(asked).not.toContain(PLOTS[20] ?? "");
         expect(asked).toContain("output/clustered.h5ad");
+    });
+
+    it.each(["file", "dataset"] as const)("a store is one line of the request, and a target of the kind %s gives its item one note", async (kind) => {
+        const store: OutputFile = { path: "output/cells.zarr", size: 5000, dataset: { kind: "zarr", members: 501 } };
+        const { provider, calls } = scriptedModel([
+            submitCall("t1", [{ ...desc("", "The cells with their clusters."), target: { kind, path: "output/cells.zarr" }, kind: "single-cell" }]),
+            stopTurn(),
+        ]);
+
+        const { notes } = await generateFileMetadata(options(provider, [store, ...files("output/de.csv")]));
+
+        expect(notes).toEqual([
+            { target: { kind: "item" }, paths: ["output/cells.zarr"], note: { description: "The cells with their clusters.", kind: "single-cell" } },
+        ]);
+        expect(JSON.stringify(presentAt(calls, 0).prompt.at(-1))).toContain("`output/cells.zarr`: one zarr dataset of 501 files");
     });
 
     it("continues the conversation of the step agent and returns only the messages of the exchange", async () => {

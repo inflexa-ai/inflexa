@@ -18,6 +18,8 @@
 
 - [x] 3.1 `show_file` names a dataset by its folder. Verify the card
 - [x] 3.2 The local server gives the dataset of a folder in the folder list and in the list of the artifacts
+- [x] 3.3 The pin of a report holds no dataset. Verify with a step that wrote a file and a store
+- [x] 3.4 Two eval cases for the notes of a step that wrote a dataset
 
 ## Workflow follow-up
 
