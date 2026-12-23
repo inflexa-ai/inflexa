@@ -309,7 +309,11 @@ function submission(indexRootId: string, readsSetId: string): ScriptStep {
                     description: "Raw reads of one sample.",
                     kind: "reads",
                 },
-                { target: { kind: "file", path: `/project/${indexRootId}/meta/samples.csv` }, description: "The samples.", kind: "sample-sheet" },
+                {
+                    target: { kind: "file", path: `/project/${indexRootId}/meta/samples.csv`, title: "Samples" },
+                    description: "The samples.",
+                    kind: "sample-sheet",
+                },
             ],
             summary: "Raw reads of the samples.",
             varies: [{ name: "condition", seenIn: [{ kind: "column", path: `/project/${indexRootId}/meta/samples.csv`, column: "condition" }] }],
@@ -428,7 +432,7 @@ describe("the profile of a drive that only the host files give", () => {
         const run = caseOf(indexRootId, [
             callTools(
                 toolCall("s1", "submit_profile", {
-                    notes: [{ target: { kind: "file", path: table }, description: "The samples.", kind: "sample-sheet" }],
+                    notes: [{ target: { kind: "file", path: table, title: "Samples" }, description: "The samples.", kind: "sample-sheet" }],
                     summary: "One sample sheet.",
                     varies: [],
                     organism: null,

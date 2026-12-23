@@ -15,7 +15,7 @@ import type { GroupMembers, NoteTarget } from "../contracts/file-notes.js";
 import type { SetMenu } from "../input-scan/menu.js";
 import { readoutTargets, type ReadoutTarget } from "../input-scan/readout-budget.js";
 import type { DetectedSet, DetectedSets } from "../input-scan/set-types.js";
-import { scanMembers, type NotedTarget } from "../notes/note-targets.js";
+import { noteFormOf, scanMembers, type NotedTarget } from "../notes/note-targets.js";
 import type { SubmittedOverview } from "../schemas/data-profile-schemas.js";
 import { resolveProfile, type ProfileEntries, type ProfileResolution } from "./data-profile-resolve.js";
 import type { ColumnReads } from "./profile-columns.js";
@@ -196,7 +196,7 @@ export function absorbDescribed(prior: DataProfileResult | null, detected: Detec
 
 /** The part of the seed for a partial replay: the stored submission in the terms of the fresh menu, and the new files. */
 export function renderAbsorbDelta({ replayed, delta }: Extract<AbsorbOutcome, { kind: "partial" }>): string {
-    const notes = replayed.entries.map(({ target, note }) => JSON.stringify({ target, ...note }));
+    const notes = replayed.entries.map((entry) => JSON.stringify(noteFormOf(entry)));
     return [
         "These files were profiled before. The earlier submission still resolves, and here it is in the ids of the menu above:",
         "",
@@ -209,6 +209,6 @@ export function renderAbsorbDelta({ replayed, delta }: Extract<AbsorbOutcome, { 
         ...(delta.length > MAX_DELTA_PATHS ? [`- and ${delta.length - MAX_DELTA_PATHS} more`] : []),
         "",
         "Look only at the new files. Submit the earlier notes and the overview as they are, with your notes on the new files.",
-        "Change an earlier part only when the new files make it wrong.",
+        "Change an earlier part only when the new files make it wrong. Add a title to an earlier note on a file or a dataset that has none.",
     ].join("\n");
 }

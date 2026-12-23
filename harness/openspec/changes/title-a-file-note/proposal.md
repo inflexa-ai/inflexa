@@ -24,7 +24,7 @@ None.
 
 ## Impact
 
-- Harness: `schemas/file-notes.ts`, `notes/note-targets.ts`, `notes/embed-notes.ts` and its callers, `state/file-notes.ts`, the words for the profiler and for the step, and one migration (`20261224140000`).
+- Harness: `schemas/file-notes.ts`, `notes/note-targets.ts`, `notes/embed-notes.ts` and its callers, `state/file-notes.ts`, `tasks/data-profile-absorb.ts`, and one migration (`20261224140000`).
 - CLI: no change. The artifact list shows the title, else the description.
 - Hosts: no change of a type, because `FileNote.title` is there. The value is present now.
 - The search of the readable files gets its own title in another change, which reads this column. This migration must land before that one.

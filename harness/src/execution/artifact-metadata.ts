@@ -65,8 +65,7 @@ export type OutputNote = {
     readonly target:
         /** The item at the one path of `paths`: a file, or a folder that the harness knows as one dataset. */
         | { readonly kind: "item" }
-        /** A folder that the agent calls a dataset, and that no metadata proves. */
-        | { readonly kind: "dataset"; readonly id: string; readonly path: string }
+        /** Files with one note. A folder that the agent calls a dataset, and that no metadata proves, is one too. */
         | { readonly kind: "group"; readonly id: string; readonly name: string; readonly pattern: string };
     readonly paths: readonly string[];
     readonly note: FileNote;
@@ -156,10 +155,12 @@ function submittedNotes(steps: readonly LoopStep[], { detected, menu }: OutputSc
         switch (target.kind) {
             case "file":
                 return [{ target: { kind: "item" }, paths: [target.path], note }];
-            case "dataset":
-                return members.some(({ file }) => file.dataset !== undefined && file.path === target.path)
-                    ? [{ target: { kind: "item" }, paths: [target.path], note }]
-                    : [{ target: { kind: "dataset", id, path: target.path }, paths, note }];
+            case "dataset": {
+                if (members.some(({ file }) => file.dataset !== undefined && file.path === target.path))
+                    return [{ target: { kind: "item" }, paths: [target.path], note }];
+                const { title, ...words } = note;
+                return [{ target: { kind: "group", id, name: title ?? target.path, pattern }, paths, note: words }];
+            }
             case "group":
                 return [{ target: { kind: "group", id, name: target.name, pattern }, paths, note }];
             default: {
