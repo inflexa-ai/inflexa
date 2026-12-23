@@ -158,6 +158,19 @@ export function claimIndexRootProfile(client: TransactionQuerier, indexRootId: s
     );
 }
 
+/**
+ * Keep the time when the last complete listing of an index root began, from the clock of the database. A writer of a
+ * listing calls it after the items. A listing that ends after a newer one moves nothing back.
+ */
+export function recordIndexRootListing(q: Querier, indexRootId: string, listedAt: string): ResultAsync<void, DbError> {
+    return tryMutation("indexRootProfiles.recordListing", async () => {
+        await q.query("UPDATE cortex_index_root_profiles SET listed_at = GREATEST(listed_at, $2::timestamptz) WHERE index_root_id = $1", [
+            indexRootId,
+            listedAt,
+        ]);
+    });
+}
+
 /** Write the start time of the attempt `workflowId`, one time. A row that the attempt does not hold stays as it is. */
 export function beginIndexRootProfile(pool: Querier, indexRootId: string, workflowId: string): ResultAsync<void, DbError> {
     return tryMutation("indexRootProfiles.begin", async () => {
@@ -279,18 +292,24 @@ export function completeEmptyIndexRootProfile(client: TransactionQuerier, indexR
  * A `failed` row keeps its status and its error, because the next profile starts from that status. A `running` row here
  * is dead: it keeps its status and its workflow, thus it reads as `failed` and the next claim gets the id. Each other row
  * becomes `completed`.
+ *
+ * `completeListing`: the listing that gave the facts reached its end.
  */
 export function updateIndexRootFacts(
     pool: Querier & Connectable,
     indexRootId: string,
     seen: IndexRootProfile | undefined,
     result: DataProfileResult,
+    completeListing: boolean,
 ): ResultAsync<boolean, DbError> {
     // `seen` holds the revision of the row with milliseconds, and the column holds microseconds.
+    // A dead attempt can have no start. After a complete listing, `listed_at` is then the start, because a later start
+    // reads as an attempt that saved no listing. After a truncated listing, `listed_at` is of an earlier listing, thus the
+    // start is the time of the write, and the index root stays `failed`.
     const text = `UPDATE cortex_index_root_profiles AS p SET
                       result = $2::jsonb,
                       status = CASE WHEN p.status IN ('failed', 'running') THEN p.status ELSE 'completed' END,
-                      started_at = COALESCE(p.started_at, clock_timestamp()),
+                      started_at = COALESCE(p.started_at, CASE WHEN $4::boolean THEN p.listed_at END, clock_timestamp()),
                       completed_at = clock_timestamp()
                   WHERE p.index_root_id = $1 AND ${NOT_HELD}
                     AND date_trunc('milliseconds', p.completed_at) IS NOT DISTINCT FROM $3::timestamptz`;
@@ -300,7 +319,7 @@ export function updateIndexRootFacts(
             seen === undefined ? lockOrInsertRow(client, indexRootId).map(() => undefined) : lockIndexRootProfiles(client, [indexRootId]).map(() => undefined);
         return locked.andThen(() =>
             tryMutation("indexRootProfiles.updateFacts.write", async () => {
-                const { rowCount } = await client.query(text, [indexRootId, storedJson(result), seen?.completedAt ?? null]);
+                const { rowCount } = await client.query(text, [indexRootId, storedJson(result), seen?.completedAt ?? null, completeListing]);
                 return (rowCount ?? 0) > 0;
             }),
         );
@@ -317,6 +336,34 @@ export function readIndexRootProfiles(pool: Querier, indexRootIds: readonly stri
             values: [[...indexRootIds]],
         });
         return rows.map(profileOf);
+    });
+}
+
+/** Why a search does not have the files of an index root. */
+export type UnreadIndexRootReason = "not_indexed" | "indexing" | "failed";
+
+/**
+ * The index roots of `indexRootIds` whose files a search does not have, each with its reason, in one statement. An index
+ * root that is not in the map was read. A `failed` index root can still have the items of an earlier listing.
+ */
+export function queryUnreadIndexRoots(q: Querier, indexRootIds: readonly string[]): ResultAsync<ReadonlyMap<string, UnreadIndexRootReason>, DbError> {
+    if (indexRootIds.length === 0) return okAsync(new Map<string, UnreadIndexRootReason>());
+    return tryQuery("indexRootProfiles.queryUnread", async () => {
+        const { rows } = await q.query<{ index_root_id: string; reason: UnreadIndexRootReason }>({
+            text: `SELECT asked.index_root_id,
+                          CASE r.status WHEN 'running' THEN 'indexing' WHEN 'failed' THEN 'failed' ELSE 'not_indexed' END AS reason
+                   FROM unnest($1::text[]) AS asked(index_root_id)
+                   LEFT JOIN (
+                       SELECT p.index_root_id, ${STATUS_READ}, p.started_at, p.listed_at
+                       FROM cortex_index_root_profiles p ${JOIN_WORKFLOW}
+                   ) AS r ON r.index_root_id = asked.index_root_id
+                   WHERE r.status IS NULL
+                      OR (r.status IN ('pending', 'running') AND r.listed_at IS NULL
+                          AND NOT EXISTS (SELECT FROM cortex_items i WHERE i.owner_id = asked.index_root_id AND i.owner_kind = 'index_root'))
+                      OR (r.status = 'failed' AND (r.listed_at IS NULL OR r.started_at IS NULL OR r.listed_at < r.started_at))`,
+            values: [[...indexRootIds]],
+        });
+        return new Map(rows.map((row) => [row.index_root_id, row.reason]));
     });
 }
 

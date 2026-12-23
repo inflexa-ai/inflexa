@@ -1,7 +1,7 @@
 /** The project-items spec, "The items of a drive follow its listing" and "A dataset of a drive is one item". */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { okAsync } from "neverthrow";
+import { okAsync, ResultAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
@@ -69,6 +69,15 @@ async function rowVersions(indexRootId: string): Promise<unknown[]> {
 
 const pathsOf = async (indexRootId: string): Promise<string[]> => (await itemsOf(indexRootId)).map((row) => row.path);
 
+/** A host that gives the first page of `tree` and refuses the next one, thus a listing of a large tree is truncated. */
+function truncating(tree: Tree): HostFiles {
+    const { host } = memoryHost(tree);
+    return { ...host, list: (session, query) => (query.cursor === null ? host.list(session, query) : okAsync({ kind: "refused" })) };
+}
+
+/** More files than one page of a listing holds. */
+const LARGE_TREE: Tree = { ...Object.fromEntries(Array.from({ length: MAX_LIST_PAGE }, (_, i) => [`b${i}.csv`, "x"])), "c.csv": "x" };
+
 describe("the items of a drive follow its listing", () => {
     it("writes no row when nothing changed", async () => {
         const tree = Object.fromEntries(Array.from({ length: 2500 }, (_, i) => [`raw/f${String(i).padStart(4, "0")}.csv`, "x"]));
@@ -106,11 +115,7 @@ describe("the items of a drive follow its listing", () => {
 
     it("deletes nothing when the listing stops before its end, and a warning names the drive", async () => {
         await sync("cut", { "a.csv": "x", "z.csv": "x" });
-        const page = Object.fromEntries(Array.from({ length: MAX_LIST_PAGE }, (_, i) => [`b${i}.csv`, "x"]));
-        const { host } = memoryHost({ ...page, "c.csv": "x" });
-        const cut: HostFiles = { ...host, list: (session, query) => (query.cursor === null ? host.list(session, query) : okAsync({ kind: "refused" })) };
-
-        const { result, records } = syncOver("cut", cut);
+        const { result, records } = syncOver("cut", truncating(LARGE_TREE));
 
         expect((await result).isOk()).toBe(true);
         const paths = await pathsOf("cut");
@@ -146,6 +151,69 @@ describe("the items of a drive follow its listing", () => {
 
         expect(failure.kind).toBe("store_failed");
         expect(await pathsOf("removed")).toEqual([]);
+    });
+});
+
+describe("the time of the last listing of a drive", () => {
+    /** As text, because a JS `Date` drops the microseconds of the column. */
+    async function listedAt(indexRootId: string): Promise<string | null | undefined> {
+        const { rows } = await pool.query<{ listed_at: string | null }>(
+            "SELECT listed_at::text AS listed_at FROM cortex_index_root_profiles WHERE index_root_id = $1",
+            [indexRootId],
+        );
+        return rows[0]?.listed_at;
+    }
+
+    it("is set by a listing, moves with the next one, and stays when the host refuses a listing", async () => {
+        (await ensureIndexRootRow(pool, "timed"))._unsafeUnwrap();
+        expect(await listedAt("timed")).toBeNull();
+
+        await sync("timed", { "a.csv": "x" });
+        const first = await listedAt("timed");
+        await sync("timed", { "a.csv": "x" });
+        const second = await listedAt("timed");
+
+        expect(first).not.toBeNull();
+        const { rows } = await pool.query<{ moved: boolean }>("SELECT $2::timestamptz > $1::timestamptz AS moved", [first, second]);
+        expect(rows).toEqual([{ moved: true }]);
+
+        const refusing: HostFiles = { ...memoryHost({}).host, list: () => okAsync({ kind: "refused" }) };
+        expect((await syncOver("timed", refusing).result).isErr()).toBe(true);
+        expect(await listedAt("timed")).toBe(second);
+    });
+
+    it("is the time when the listing began", async () => {
+        (await ensureIndexRootRow(pool, "began"))._unsafeUnwrap();
+        const { host } = memoryHost({ "a.csv": "x" });
+        let during: string | undefined;
+        const timing: HostFiles = {
+            ...host,
+            list: (session, query) =>
+                host.list(session, query).andThen((page) =>
+                    ResultAsync.fromSafePromise(
+                        pool.query<{ now: string }>("SELECT clock_timestamp()::text AS now").then(({ rows }) => {
+                            during = rows[0]?.now;
+                            return page;
+                        }),
+                    ),
+                ),
+        };
+
+        expect((await syncOver("began", timing).result).isOk()).toBe(true);
+
+        const { rows } = await pool.query<{ before: boolean }>("SELECT $1::timestamptz < $2::timestamptz AS before", [await listedAt("began"), during]);
+        expect(rows).toEqual([{ before: true }]);
+    });
+
+    it("is not changed by a truncated listing", async () => {
+        await sync("truncated", { "a.csv": "x" });
+        const before = await listedAt("truncated");
+
+        expect((await syncOver("truncated", truncating(LARGE_TREE)).result).isOk()).toBe(true);
+
+        expect(await pathsOf("truncated")).toHaveLength(MAX_LIST_PAGE + 1);
+        expect(before).not.toBeNull();
+        expect(await listedAt("truncated")).toBe(before);
     });
 });
 
