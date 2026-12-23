@@ -60,6 +60,12 @@ export function parseLeafRecord(record: string): Result<LeafRecord & { kindKnown
     return ok({ kind, subjectKey, subjectSeq, prevLeafIndex, prevLeafHash, commitment, kindKnown: KNOWN_KINDS.has(kind) });
 }
 
+/** Reads a record from its bytes. */
+export function readLeafRecord(record: Uint8Array): ReturnType<typeof parseLeafRecord> {
+    // `ignoreBOM` keeps the byte order mark in the text. The decoder replaces a byte that is not UTF-8 with U+FFFD, and no line of a record can hold one.
+    return parseLeafRecord(new TextDecoder("utf-8", { ignoreBOM: true }).decode(record));
+}
+
 /** Writes a record that {@link parseLeafRecord} accepts, with a known kind. */
 export function formatLeafRecord(leaf: LeafRecord): Result<string, LeafRecordError> {
     const record = `${[HEADER, leaf.kind, leaf.subjectKey, leaf.subjectSeq, leaf.prevLeafIndex, leaf.prevLeafHash, leaf.commitment].join("\n")}\n`;

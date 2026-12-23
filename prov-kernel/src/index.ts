@@ -96,6 +96,7 @@ export {
     leafRecordHash,
     nextLeafRecord,
     parseLeafRecord,
+    readLeafRecord,
 } from "./leaf_record.js";
 export type { LeafKind, LeafRecord, LeafRecordError, SubjectHead } from "./leaf_record.js";
 

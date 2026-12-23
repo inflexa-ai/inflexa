@@ -1,5 +1,5 @@
 import { changes, FIELDS, FORMS } from "./fields.mjs";
-import { ANALYSIS_1, canonical, DIALECT, FOLD, hex, key2, ORIGIN, predicateType, statement, uniqueNames, utf8, withFields } from "./lib.mjs";
+import { ANALYSIS_1, ANALYSIS_2, canonical, DIALECT, FOLD, hex, key2, ORIGIN, predicateType, statement, uniqueNames, utf8, withFields } from "./lib.mjs";
 
 const HASH_1 = "ab".repeat(32);
 const HASH_2 = "cd".repeat(32);
@@ -28,9 +28,10 @@ const GOOD = {
     rotation: { origin: ORIGIN, type: "rotation", publicKey },
     close: { origin: ORIGIN, type: "close" },
     successor: { origin: ORIGIN, type: "successor", retired: { origin: "inflexa.ai/prov/org/old", size: 5, root: HASH_1 } },
+    replay: { origin: ORIGIN, type: "replay", time: "2026-12-22T10:00:00Z", first: 3, last: 9 },
 };
 
-const OPERATOR_TYPES = ["recovery", "incident", "rotation", "close", "successor"];
+const OPERATOR_TYPES = ["recovery", "incident", "rotation", "close", "successor", "replay"];
 
 function kindOf(name) {
     if (name === "bind" || name === "revoke") return "key";
@@ -362,6 +363,21 @@ export function predicates() {
     ];
     for (const [name, what, first, second, result] of pairs) pair(name, [what, first], [what, second], result);
     pair("one eventId in two kinds", ["entry"], ["gap"], "new");
+
+    // The vectors after the first release. Each one goes to the end of its list, thus a published vector keeps its place.
+    yes("a replay", "replay");
+    yes("a replay of one leaf", "replay", { first: 3, last: 3 });
+    fieldVectors("replay", "operator replay", "replay", { ...GOOD.replay, first: 0, last: 2 ** 53 - 1 });
+    no("a replay with the last leaf before the first one", "replay", { first: 4, last: 3 }, "last");
+    no("a gap with no lost event, no scope, and no orders", "gap", { eventIds: [] }, "eventIds");
+    no("a gap with a null scope and no orders", "gap", { scope: null }, "scope");
+    no("a gap with eventIds and a null count", "gap", { count: null }, "count");
+    no("a gap with a count and a null eventIds", "gap", { eventIds: null, count: 3 }, "eventIds");
+    yes("a gap with the count 1 and an eventId of 64 characters of 4 bytes", "gap", { eventId: "🧬".repeat(64), eventIds: undefined, count: 1 });
+    no("a bind with an owner that is an empty string", "bind", { owner: "" }, "owner");
+    const headClaim = { origin: ORIGIN, treeSize: 8, rootHash: HASH_1, subjectKey: HASH_2, subjectSeq: 3, leafIndex: 6, leafHash: HASH_1 };
+    wrongText("a head claim is not an entry", "The head claim", () => canonical(statement("head", headClaim)), "kind");
+    pair("the same eventId in another analysis", ["entry"], ["entry", { analysisId: ANALYSIS_2 }], "new");
 
     return { accept, refuse, retries };
 }

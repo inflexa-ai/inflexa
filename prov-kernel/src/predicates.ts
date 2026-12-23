@@ -92,6 +92,9 @@ const predicates = {
                 .optional(),
         }),
         z.strictObject({ ...operator, type: z.literal("successor"), retired: z.strictObject({ origin: originSchema, size: count, root: hash }) }),
+        z
+            .strictObject({ ...operator, type: z.literal("replay"), time: utcTime, first: count, last: count })
+            .refine(({ first, last }) => first <= last, { path: ["last"] }),
     ]),
 } satisfies Record<LeafKind, z.ZodType>;
 

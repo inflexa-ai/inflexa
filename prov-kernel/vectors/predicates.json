@@ -1351,6 +1351,126 @@
       "kind": "entry",
       "typeKnown": true,
       "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55"
+    },
+    {
+      "name": "a replay",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":3,\"last\":9,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"51db37a844c891b3b55a2d9bd88d1fe186d4341f46b464bf646292fa0c462f6a\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11"
+    },
+    {
+      "name": "a replay of one leaf",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":3,\"last\":3,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"c9db93a138b60f004ed4db6d9d631f01385a71e52e1629764ee1c14875a22932\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11"
+    },
+    {
+      "name": "operator replay, origin: 255 characters",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"a808d1bbda8896401acf2a2127add16638456c0e03ff714f3de9b2ff8689b44d\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo"
+    },
+    {
+      "name": "operator replay, origin: 1 character",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"a\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"913cd5023877d113b41887e01c6fb88a4e6b4b3e6c5cac66581e2c4111d27d56\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:a"
+    },
+    {
+      "name": "operator replay, origin: another domain",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"logs.customer.example/prov/1\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"8ed8fb0fae8be396d96ce356085d5b5cf90aa287b268710dc789a4e97561ac54\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:logs.customer.example/prov/1"
+    },
+    {
+      "name": "operator replay, origin: each other printable character",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"!\\\"#$%&'()*,-./:;<=>?@[\\\\]^_`{|}~\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"27b50d03f48c3d45e7674bc3a21973f2f24ae1bcbd5cf264782dd27ac40a371c\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:!\"#$%&'()*,-./:;<=>?@[\\]^_`{|}~"
+    },
+    {
+      "name": "operator replay, time: 9 digits for the part of a second",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00.123456789Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"62caa46480792ecc6fbd2a284fd42f8714313737de82490c7b349f386429618b\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11"
+    },
+    {
+      "name": "operator replay, time: 12 digits for the part of a second",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00.123456789012Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"91a070cb95bf19806c10990cebcf5d57005b3294ea7f256df4361a0fb26e27ed\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11"
+    },
+    {
+      "name": "operator replay, time: a leap day",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2028-02-29T00:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"bf63e5ff23ff25a4b913f664472942ce0acd0ff144a1f07f76da0ec32bb6d8ec\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11"
+    },
+    {
+      "name": "operator replay, time: the last second of a day",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T23:59:59Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"359c9ed80bd70f7c65fc9d427682ffef087053461722a68130429f9aca83695b\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11"
+    },
+    {
+      "name": "operator replay, first: 0",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"081c055d8036bf92e4667d3b0429c02ac77336206395d4a3185d7d0326dfcd7a\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11"
+    },
+    {
+      "name": "operator replay, first: 2^53 - 1",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":9007199254740991,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"e255584c18bf731016e31e45868299ac3017e296315f0a491be977659b2ea22d\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11"
+    },
+    {
+      "name": "operator replay, last: 0",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":0,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"0ae945fff634cedc8e0224689bce273fd94eef401c77c08fb06f62ba11148232\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11"
+    },
+    {
+      "name": "operator replay, last: 2^53 - 1",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"081c055d8036bf92e4667d3b0429c02ac77336206395d4a3185d7d0326dfcd7a\"},\"name\":\"operator\"}]}",
+      "kind": "operator",
+      "typeKnown": true,
+      "subjectId": "log:inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11"
+    },
+    {
+      "name": "a gap with the count 1 and an eventId of 64 characters of 4 bytes",
+      "rule": "The predicates, gap",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"analysisId\":\"018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55\",\"count\":1,\"eventId\":\"🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬🧬\",\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"reason\":\"replay-differs\"},\"predicateType\":\"https://inflexa.ai/prov/gap/v1\",\"subject\":[{\"digest\":{\"sha256\":\"7e00fe890ca6885c8fefa760f1193e2b8591af151aba81217e4530b40f58c786\"},\"name\":\"gap\"}]}",
+      "kind": "gap",
+      "typeKnown": true,
+      "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55"
     }
   ],
   "refuse": [
@@ -6971,6 +7091,390 @@
       "rule": "The Statement, kind",
       "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"analysisId\":\"018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55\",\"delta\":{\"activity\":{\"a\":{}}},\"eventId\":\"run-1/started\",\"order\":0,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"scope\":\"run:run-1\"},\"predicateType\":\"https://inflexa.ai/prov/witness-note/v1\",\"subject\":[{\"digest\":{\"sha256\":\"2db956834836d6cacf71bb31e7d79bf001a16937d95d5c7109812fe9c2e427e2\"},\"name\":\"entry\"}]}",
       "reason": "kind"
+    },
+    {
+      "name": "operator replay, origin: absent",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "origin"
+    },
+    {
+      "name": "operator replay, origin: null",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":null,\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "origin"
+    },
+    {
+      "name": "operator replay, origin: no character",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "origin"
+    },
+    {
+      "name": "operator replay, origin: 256 characters",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "origin"
+    },
+    {
+      "name": "operator replay, origin: a space",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/a b\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "origin"
+    },
+    {
+      "name": "operator replay, origin: a plus",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/a+b\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "origin"
+    },
+    {
+      "name": "operator replay, origin: a line feed at the end",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/a\\n\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "origin"
+    },
+    {
+      "name": "operator replay, origin: U+007F",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/a\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "origin"
+    },
+    {
+      "name": "operator replay, origin: U+200B",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/a​\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "origin"
+    },
+    {
+      "name": "operator replay, origin: a letter outside ASCII",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/é\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "origin"
+    },
+    {
+      "name": "operator replay, origin: a number",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":7,\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "origin"
+    },
+    {
+      "name": "operator replay, time: absent",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: null",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":null,\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: the second 60",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2016-12-31T23:59:60Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: the minute 60",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:60:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: the hour 24",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T24:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: the month 13",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-13-01T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: the month 00",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-00-01T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: the day 00",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-00T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: a day that does not exist",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-02-30T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: a leap day of another year",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-02-29T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: no seconds",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: an offset",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00+00:00\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: no time zone",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: a lowercase t",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22t10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: a lowercase z",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: a space for the T",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22 10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: a comma before the part of a second",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00,5Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: an empty part of a second",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00.Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: one digit for the hour",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T1:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: a line feed at the end",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\\n\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, time: a number",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":7,\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "time"
+    },
+    {
+      "name": "operator replay, first: absent",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "first"
+    },
+    {
+      "name": "operator replay, first: null",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":null,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "first"
+    },
+    {
+      "name": "operator replay, first: a negative number",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":-1,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "first"
+    },
+    {
+      "name": "operator replay, first: a fraction",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":1.5,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "first"
+    },
+    {
+      "name": "operator replay, first: 2^53",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":9007199254740992,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "first"
+    },
+    {
+      "name": "operator replay, first: a string",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":\"1\",\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "first"
+    },
+    {
+      "name": "operator replay, first: an array",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":[1],\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "first"
+    },
+    {
+      "name": "operator replay, last: absent",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "last"
+    },
+    {
+      "name": "operator replay, last: null",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":null,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "last"
+    },
+    {
+      "name": "operator replay, last: a negative number",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":-1,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "last"
+    },
+    {
+      "name": "operator replay, last: a fraction",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":1.5,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "last"
+    },
+    {
+      "name": "operator replay, last: 2^53",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740992,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "last"
+    },
+    {
+      "name": "operator replay, last: a string",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":\"1\",\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "last"
+    },
+    {
+      "name": "operator replay, last: an array",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":[1],\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "last"
+    },
+    {
+      "name": "operator replay, other: a field that the kind does not have",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"other\":1,\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "other"
+    },
+    {
+      "name": "operator replay, __proto__: a field that the kind does not have",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"__proto__\":1,\"first\":0,\"last\":9007199254740991,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"abababababababababababababababababababababababababababababababab\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "__proto__"
+    },
+    {
+      "name": "a replay with the last leaf before the first one",
+      "rule": "The predicates, operator",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"first\":4,\"last\":3,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"time\":\"2026-12-22T10:00:00Z\",\"type\":\"replay\"},\"predicateType\":\"https://inflexa.ai/prov/operator/v1\",\"subject\":[{\"digest\":{\"sha256\":\"9697348901329b9899f572ac09d0d7f2a381141ba7e9841e6f861578d94f310a\"},\"name\":\"operator\"}]}",
+      "reason": "predicate",
+      "field": "last"
+    },
+    {
+      "name": "a gap with no lost event, no scope, and no orders",
+      "rule": "The predicates, gap",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"analysisId\":\"018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55\",\"eventId\":\"run-1/started\",\"eventIds\":[],\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"reason\":\"replay-differs\"},\"predicateType\":\"https://inflexa.ai/prov/gap/v1\",\"subject\":[{\"digest\":{\"sha256\":\"e8724b34086c590816d0cd0d7956bbb53f9b3a0943379b8de7fcaf5ce7c4044f\"},\"name\":\"gap\"}]}",
+      "reason": "predicate",
+      "field": "eventIds"
+    },
+    {
+      "name": "a gap with a null scope and no orders",
+      "rule": "The predicates, gap",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"analysisId\":\"018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55\",\"eventId\":\"run-1/started\",\"eventIds\":[\"run-1/started\"],\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"reason\":\"replay-differs\",\"scope\":null},\"predicateType\":\"https://inflexa.ai/prov/gap/v1\",\"subject\":[{\"digest\":{\"sha256\":\"2af7b01d1fdd12385569e3dd8f589902354362c5a1d1e91e77b9879928f032fd\"},\"name\":\"gap\"}]}",
+      "reason": "predicate",
+      "field": "scope"
+    },
+    {
+      "name": "a gap with eventIds and a null count",
+      "rule": "The predicates, gap",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"analysisId\":\"018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55\",\"count\":null,\"eventId\":\"run-1/started\",\"eventIds\":[\"run-1/started\"],\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"reason\":\"replay-differs\"},\"predicateType\":\"https://inflexa.ai/prov/gap/v1\",\"subject\":[{\"digest\":{\"sha256\":\"440af834eb793a29956b3547d78bf83ad6a0f19b332fff5105c82725f5052618\"},\"name\":\"gap\"}]}",
+      "reason": "predicate",
+      "field": "count"
+    },
+    {
+      "name": "a gap with a count and a null eventIds",
+      "rule": "The predicates, gap",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"analysisId\":\"018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55\",\"count\":3,\"eventId\":\"run-1/started\",\"eventIds\":null,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"reason\":\"replay-differs\"},\"predicateType\":\"https://inflexa.ai/prov/gap/v1\",\"subject\":[{\"digest\":{\"sha256\":\"3b0c7eb725291ebecd4f10b8fa2f09ca299827b145a1ad7663dfed1ccb75ae59\"},\"name\":\"gap\"}]}",
+      "reason": "predicate",
+      "field": "eventIds"
+    },
+    {
+      "name": "a bind with an owner that is an empty string",
+      "rule": "The predicates, key",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"action\":\"bind\",\"owner\":\"\",\"publicKey\":{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\"},\"role\":\"cortex\"},\"predicateType\":\"https://inflexa.ai/prov/key/v1\",\"subject\":[{\"digest\":{\"sha256\":\"745cc0ac674761eafbff91649f204c457062884e38dedc1e6f4dc6f239bcd097\"},\"name\":\"key\"}]}",
+      "reason": "predicate",
+      "field": "owner"
+    },
+    {
+      "name": "a head claim is not an entry",
+      "rule": "The head claim",
+      "payload": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"leafHash\":\"abababababababababababababababababababababababababababababababab\",\"leafIndex\":6,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"rootHash\":\"abababababababababababababababababababababababababababababababab\",\"subjectKey\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"subjectSeq\":3,\"treeSize\":8},\"predicateType\":\"https://inflexa.ai/prov/head/v1\",\"subject\":[{\"digest\":{\"sha256\":\"00c32a084e99223233153bca36d67274a5e052e30e2425a56b4dee535c97d57c\"},\"name\":\"head\"}]}",
+      "reason": "kind"
     }
   ],
   "retries": [
@@ -7091,6 +7595,13 @@
       "rule": "One record for each event",
       "first": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"analysisId\":\"018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55\",\"delta\":{\"activity\":{\"a\":{}}},\"eventId\":\"run-1/started\",\"order\":0,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"scope\":\"run:run-1\"},\"predicateType\":\"https://inflexa.ai/prov/entry/v1\",\"subject\":[{\"digest\":{\"sha256\":\"2db956834836d6cacf71bb31e7d79bf001a16937d95d5c7109812fe9c2e427e2\"},\"name\":\"entry\"}]}",
       "second": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"analysisId\":\"018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55\",\"eventId\":\"run-1/started\",\"eventIds\":[\"run-1/started\"],\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"reason\":\"replay-differs\"},\"predicateType\":\"https://inflexa.ai/prov/gap/v1\",\"subject\":[{\"digest\":{\"sha256\":\"e6641af2b537baf137eb7d3ad42db35b30949638a09e66fd6b5f7d327903f6c0\"},\"name\":\"gap\"}]}",
+      "result": "new"
+    },
+    {
+      "name": "the same eventId in another analysis",
+      "rule": "One record for each event",
+      "first": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"analysisId\":\"018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55\",\"delta\":{\"activity\":{\"a\":{}}},\"eventId\":\"run-1/started\",\"order\":0,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"scope\":\"run:run-1\"},\"predicateType\":\"https://inflexa.ai/prov/entry/v1\",\"subject\":[{\"digest\":{\"sha256\":\"2db956834836d6cacf71bb31e7d79bf001a16937d95d5c7109812fe9c2e427e2\"},\"name\":\"entry\"}]}",
+      "second": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"analysisId\":\"7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e\",\"delta\":{\"activity\":{\"a\":{}}},\"eventId\":\"run-1/started\",\"order\":0,\"origin\":\"inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11\",\"scope\":\"run:run-1\"},\"predicateType\":\"https://inflexa.ai/prov/entry/v1\",\"subject\":[{\"digest\":{\"sha256\":\"5d957c87c99decd887a9dd87bcc4f4ede653bb5cb00b640ee705f8ffc335bafa\"},\"name\":\"entry\"}]}",
       "result": "new"
     }
   ]

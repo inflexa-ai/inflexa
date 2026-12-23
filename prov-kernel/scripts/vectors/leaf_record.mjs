@@ -196,6 +196,7 @@ function chains() {
         wrong("an entry after a redact", afterRedact, REDACT),
         wrong("a second redact", secondRedact, REDACT),
         wrong("a redact as the first leaf", [recordOf({ ...onlyRedact, subjectSeq: 0, prevLeafIndex: -1, prevLeafHash: ZEROS })], REDACT),
+        wrong("the index of another leaf beside the hash of the previous leaf", wrongIndex()),
     ];
     return { accept, refuse };
 }
@@ -211,6 +212,11 @@ const PREVIOUS = "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c927
 const first = (subjectKey, commitment) => recordOf({ kind: "entry", subjectKey, subjectSeq: 0, prevLeafIndex: -1, prevLeafHash: ZEROS, commitment });
 const next = (subjectSeq, prevLeafIndex, previous, commitment) =>
     recordOf({ kind: "entry", subjectKey: SUBJECT_1, subjectSeq, prevLeafIndex, prevLeafHash: leafHashOf(previous), commitment });
+
+function wrongIndex() {
+    const mine = first(SUBJECT_1, COMMITMENT_1);
+    return [mine, first(SUBJECT_2, COMMITMENT_2), next(1, 1, mine, COMMITMENT_3)];
+}
 
 /** Logs whose last leaf does not continue the chain of its subject. */
 function brokenLinks() {
@@ -325,6 +331,7 @@ function records() {
             ["prevLeafHash", 5],
             ["commitment", 6],
         ].flatMap(([field, line]) => wrongHashes.map(([form, edit]) => wrong(`${field}: ${form}`, "hashes", "hash", withLine(line, edit(good[field]))))),
+        { name: "a byte that is not UTF-8 after a correct last line", rule: rule("bytes"), reason: "hash", recordHex: hex(utf8(goodRecord)).replace(/0a$/, "ff0a") },
     ];
     return { accept, refuse };
 }
