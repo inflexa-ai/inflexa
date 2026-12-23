@@ -81,6 +81,21 @@ A tool can return an error value, throw, or receive input that fails its schema.
 - **WHEN** a cancel of the workflow occurs during a tool call
 - **THEN** the loop throws the cancel error, and no tool result records it
 
+### Requirement: A cancel of the workflow during a model request ends the loop
+
+The workflow of the loop can be canceled while a model request runs. The loop MUST then throw the cancel error to its caller. It MUST NOT give the cancel as the end of a series or as a different failure, and it MUST NOT send another model request.
+
+#### Scenario: A cancel during the first request
+
+- **WHEN** a cancel of the workflow occurs during the first model request of the loop
+- **THEN** the loop throws the cancel error
+
+#### Scenario: A cancel during a later request
+
+- **GIVEN** a loop that completed a request
+- **WHEN** a cancel of the workflow occurs during the next request
+- **THEN** the loop throws the cancel error, and no salvage and no other model request runs
+
 ### Requirement: A denial of the user ends the turn
 
 When the user rejects the approval of a tool call, the call MUST get an `execution-denied` result that carries the feedback of the user. The other calls of the same reply complete. Then the loop MUST stop the turn, and it MUST NOT make a model request after the denial. An approval MUST NOT stop the turn.

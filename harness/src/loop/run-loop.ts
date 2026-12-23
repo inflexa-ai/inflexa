@@ -1352,6 +1352,8 @@ async function runSeries(
         answerUnansweredToolCalls(messages, startIndex);
         return { kind: "aborted" };
     }
+    // DBOS refuses the record of a request that ran during the cancel, and the SDK gives that refusal as a failed request.
+    if (isWorkflowCancellation(failure)) throw toThrowable(failure);
     if (failure !== undefined && !isFatalToolError(failure)) {
         const refusal = spec.endsOnRequestRefusal === true ? requestRefusalOf(failure) : undefined;
         answerUnansweredToolCalls(messages, startIndex);
