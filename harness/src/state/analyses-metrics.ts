@@ -89,6 +89,41 @@ export function queryThreadCountsByAnalyses(pool: Querier, analysisIds: string[]
     });
 }
 
+/** The folder datasets (a Zarr store, a 10x folder, a DICOM series) that the steps of one analysis wrote. */
+export type DatasetTotals = {
+    readonly analysisId: string;
+    readonly datasets: number;
+    /** The sum of the files of those datasets. */
+    readonly files: number;
+};
+
+/** An analysis with no such dataset has no entry. A dataset counts also when the host did not store its files. */
+export function queryDatasetTotalsByAnalyses(pool: Querier, analysisIds: string[]): ResultAsync<DatasetTotals[], DbError> {
+    if (analysisIds.length === 0) return okAsync([]);
+    return tryQuery("analysesMetrics.queryDatasetTotalsByAnalyses", async () => {
+        const result = await pool.query<{
+            analysis_id: string;
+            datasets: number;
+            files: number;
+        }>({
+            // The sum passes the range of `int`, and `pg` gives a `float8` as a number.
+            text: `SELECT owner_id AS analysis_id, COUNT(*)::int AS datasets, SUM(members)::float8 AS files
+             FROM cortex_items
+             WHERE owner_id = ANY($1::text[])
+               AND owner_kind = 'analysis'
+               AND origin = 'step'
+               AND shape IN ('zarr', '10x', 'dicom')
+             GROUP BY owner_id`,
+            values: [analysisIds],
+        });
+        return result.rows.map((r) => ({
+            analysisId: r.analysis_id,
+            datasets: r.datasets,
+            files: r.files,
+        }));
+    });
+}
+
 /** A plan title as text: trimmed with `trim()`, and `null` when it is blank. The SQL gives the title only when it is a string. */
 function titleOf(title: string | null): string | null {
     const trimmed = title?.trim() ?? "";
