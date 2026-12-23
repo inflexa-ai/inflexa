@@ -2,7 +2,7 @@
 
 ### Requirement: One plan has one active run
 
-The transaction of a launch MUST first lock the row of the analysis, thus a purge of the analysis does not run beside it. Then it MUST lock the row of the plan before it reads the newest run, thus the launches of one plan are serial. The unique index on the active run of a plan MUST refuse a second active run. A launch that loses MUST give the active run, and it MUST revoke its own authorization.
+The transaction of a launch MUST first lock the row of the analysis, thus a purge of the analysis does not run beside it. Then it MUST lock the row of the plan before it reads the newest run, thus the launches of one plan are serial. The unique index on the active run of a plan MUST refuse a second active run. A launch that loses MUST give the active run, and it MUST revoke its own authorization. A launch that gives an active run MUST subscribe its thread under the lock of the analysis, and only while the row of the run exists.
 
 #### Scenario: Concurrent launches of one plan
 
