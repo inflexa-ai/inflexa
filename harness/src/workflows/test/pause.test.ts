@@ -5,6 +5,7 @@
 
 import { afterEach, describe, expect, it, mock } from "bun:test";
 import { DBOS } from "@dbos-inc/dbos-sdk";
+import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 
 import { CredentialRefused, CredentialSignInNeeded } from "../../catalog/sign-in.js";
 
@@ -15,7 +16,8 @@ import { toProviderError } from "../../providers/errors.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { Querier } from "../../state/db.js";
 import { reply, scriptedModel, text } from "../../testing.js";
-import { buildPausing, pauseCauseOf, pauseTopic, workPause } from "../pause.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView, type ProjectViewFailure } from "../../workspace/project-view.js";
+import { buildPausing, pauseCauseOf, pauseTopic, viewThroughSuspension, workPause } from "../pause.js";
 
 /** A model call that failed after its retries, as the retry envelope throws it. */
 function failedCall(statusCode: number, message = `HTTP ${statusCode}`): ResultError {
@@ -76,6 +78,33 @@ describe("the pause outside a workflow", () => {
         );
         await expect(run).rejects.toMatchObject({ value: { type: "suspend", reason: "payment_required" } });
         expect(model.calls).toHaveLength(1);
+    });
+});
+
+describe("the first read of the project view of work that starts", () => {
+    const refused = (): ResultAsync<ProjectView, ProjectViewFailure> => errAsync({ kind: "port_failed", cause: new CredentialRefused() });
+
+    it("reads again after the renewal", async () => {
+        let renewed = false;
+        const view = await viewThroughSuspension(
+            () => {
+                renewed = true;
+                return Promise.resolve(true);
+            },
+            () => (renewed ? okAsync(EMPTY_PROJECT_VIEW) : refused()),
+        );
+        expect(view).toEqual(EMPTY_PROJECT_VIEW);
+    });
+
+    it("fails with the refusal when no pause holds the credential suspended", async () => {
+        await expect(viewThroughSuspension(() => Promise.resolve(false), refused)).rejects.toBeInstanceOf(CredentialRefused);
+    });
+
+    it("does not wait for a failure that is no refused credential", async () => {
+        const noWait = (): Promise<never> => Promise.reject(new Error("the read waited"));
+        await expect(viewThroughSuspension(noWait, () => errAsync({ kind: "port_failed", cause: new Error("HTTP 500") }))).rejects.toMatchObject({
+            value: { kind: "port_failed", cause: { message: "HTTP 500" } },
+        });
     });
 });
 

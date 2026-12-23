@@ -105,7 +105,7 @@ import { createFileMetadataCell, SUBMIT_FILE_METADATA_TOOL_ID, type FileMetadata
 import { hasSuccessfulTemplateRun, RUN_TEMPLATE_TOOL_ID, type StepTemplate } from "../tools/knowledge/run-template.js";
 import type { AskGateway } from "../tools/approval/gateway.js";
 import { workflowApproval } from "../tools/approval/workflow-approval.js";
-import { buildPausing, pauseAtGate, workPause } from "./pause.js";
+import { buildPausing, pauseAtGate, viewThroughSuspension, workPause } from "./pause.js";
 
 /** The catalog of the analysis of a step, read under the session of its run. */
 function stepCatalogOf(deps: Pick<SandboxStepDeps, "services">, input: Pick<SandboxStepInput, "runSession">): OwnedCatalog {
@@ -452,15 +452,6 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         },
         { name: "mark-running" },
     );
-    const startView = await DBOS.runStep(async () => unwrapOrThrow(await deps.workspaceFs.readAccess.view(input.runSession)), { name: "read-view" });
-
-    // The workflow is the one turn of the step instance: it claims the thread of the step, and it releases it at its end.
-    const stepInstance = await beginStepInstance(deps, input, childWorkflowId);
-    const releaseInstance = async (): Promise<void> => {
-        const instances = deps.instances;
-        if (stepInstance === undefined || instances === undefined) return;
-        await DBOS.runStep(() => instances.releaseTurn(stepInstance.threadId, childWorkflowId), { name: "step-instance.release" });
-    };
 
     // Each step part goes to the CHILD's own `"events"` stream. `DBOS.writeStream`
     // writes only to the stream of its own workflow, so the SSE route reads the
@@ -488,6 +479,18 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         run: { session: input.runSession, authorizer: deps.runAuthorizer },
         logger,
     });
+
+    const startView = await DBOS.runStep(() => viewThroughSuspension(pause.untilRenewed, () => deps.workspaceFs.readAccess.view(input.runSession)), {
+        name: "read-view",
+    });
+
+    // The workflow is the one turn of the step instance: it claims the thread of the step, and it releases it at its end.
+    const stepInstance = await beginStepInstance(deps, input, childWorkflowId);
+    const releaseInstance = async (): Promise<void> => {
+        const instances = deps.instances;
+        if (stepInstance === undefined || instances === undefined) return;
+        await DBOS.runStep(() => instances.releaseTurn(stepInstance.threadId, childWorkflowId), { name: "step-instance.release" });
+    };
 
     // Stamp the sandbox agent's id into provenance so loop events carry
     // `source.agentId === input.agentId` (the parent's RunSession still reads

@@ -62,8 +62,9 @@ import { queryPausesOfWork, type PauseRecord } from "../../../../state/paused-wo
 import { reply, scriptedModel, text, type ScriptedFailure, type ScriptStep } from "../../../../testing.js";
 import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
 import { runSandboxStepBody, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../../../sandbox-step.js";
-import { EMPTY_PROJECT_VIEW } from "../../../../workspace/project-view.js";
-import { readAccessOver } from "../../../../workspace/__fixtures__/read-access.js";
+import { createReadAccess } from "../../../../workspace/read-access.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../../workspace/project-view.js";
+import { diskReads, readAccessOver } from "../../../../workspace/__fixtures__/read-access.js";
 
 /** The deps of a work surface in this file: a local run authorizer, and the stops that a test does not reach. */
 const WORK_DEPS = {
@@ -110,10 +111,16 @@ type RunCase = {
     readonly instances?: AgentInstances;
     /** The mandate of the run, for a host that refuses each catalog of the run while it is suspended, and counts the refusals. Absent: the host refuses none. */
     readonly mandate?: { suspended: boolean; refusals: number };
+    /** Which body gets a refusal of its project view while the mandate is suspended. Absent: none. */
+    readonly refusedView?: "run" | "step";
+    /** The steps that a step waits for. Absent: none. */
+    readonly dependsOn?: Readonly<Record<string, readonly string[]>>;
     /** The ids of the steps whose child workflow started, in start order. */
     readonly childStarts: string[];
     /** The ids of the steps whose body ended, one for each execution. */
     readonly childEnds: string[];
+    /** The body of the run ended. */
+    bodyEnded: boolean;
     /** The charge closes and the revokes, in order. */
     readonly ends: string[];
 };
@@ -137,6 +144,14 @@ function mandateAuthorizer({ mandate }: RunCase): RunAuthorizer {
     return { ...createLocalRunAuthorizer(), suspend: set(true), renew: set(false) };
 }
 
+/** The project view of the host for one body of the run. */
+function viewOf(current: RunCase, body: "run" | "step"): Promise<ProjectView> {
+    const { mandate } = current;
+    if (mandate?.suspended !== true || current.refusedView !== body) return Promise.resolve(EMPTY_PROJECT_VIEW);
+    mandate.refusals += 1;
+    return Promise.reject(new CredentialRefused("the mandate is suspended"));
+}
+
 function stepDeps(current: RunCase, stepId: string): SandboxStepDeps {
     const script = current.scripts.get(stepId);
     if (script === undefined) throw new Error(`no script for the step ${stepId}`);
@@ -149,7 +164,12 @@ function stepDeps(current: RunCase, stepId: string): SandboxStepDeps {
         leases: fakeLeases(leaseOverClient(current.sandboxClient, SANDBOX_REF)),
         artifactRegistry: current.artifactRegistry,
         instances: current.instances,
-        workspaceFs: makeFakeWorkspaceFs(),
+        workspaceFs: {
+            ...makeFakeWorkspaceFs(),
+            readAccess: createReadAccess(
+                diskReads({ resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot), resolveProjectView: () => viewOf(current, "step") }),
+            ),
+        },
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
         model: "test-step-model",
         services: {
@@ -205,7 +225,7 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
         sandboxStepCallable: sandboxStep,
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
-        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+        resolveProjectView: () => viewOf(current, "run"),
         readAccess: readAccessOver(workspaceRoot),
         memory: createPostgresMemory({ pool: rig.pool }),
         synthesisModel: "test-model",
@@ -225,7 +245,7 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
     };
 }
 
-function planStep(id: string): AnalysisStep {
+function planStep(id: string, dependsOn: readonly string[] = []): AnalysisStep {
     return {
         id,
         name: id,
@@ -233,7 +253,7 @@ function planStep(id: string): AnalysisStep {
         step_type: "analysis",
         question: "noop",
         acceptance_criteria: ["noop"],
-        depends_on: [],
+        depends_on: [...dependsOn],
         status: "pending",
         agent: AGENT_ID,
         maxSteps: 10,
@@ -245,27 +265,31 @@ const parent = DBOS.registerWorkflow(
         const runId = DBOS.workflowID;
         if (runId === undefined) throw new Error("the run has no workflow id");
         const current = caseOf(runId);
-        return runExecuteAnalysisBody(
-            {
-                setup: testRunSetup([AGENT_ID]),
-                analysisId: input.analysisId,
-                planId: input.planId,
-                planSummary: "test plan",
-                threadId: null,
-                steps: current.stepIds.map((id) => ({ id, depends_on: [] })),
-                planStepById: Object.fromEntries(current.stepIds.map((id) => [id, planStep(id)])),
-                agentByStepId: Object.fromEntries(current.stepIds.map((id) => [id, AGENT_ID])),
-                synthesisEnabled: false,
-                runSession: {
-                    identity: { user: "u-1", org: "org-1" },
-                    scope: { kind: "analysis", analysisId: input.analysisId, projectId: "p1" },
-                    provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
-                    runFrame: { runId },
-                    auth: makeLocalAuth(),
+        try {
+            return await runExecuteAnalysisBody(
+                {
+                    setup: testRunSetup([AGENT_ID]),
+                    analysisId: input.analysisId,
+                    planId: input.planId,
+                    planSummary: "test plan",
+                    threadId: null,
+                    steps: current.stepIds.map((id) => ({ id, depends_on: [...(current.dependsOn?.[id] ?? [])] })),
+                    planStepById: Object.fromEntries(current.stepIds.map((id) => [id, planStep(id, current.dependsOn?.[id])])),
+                    agentByStepId: Object.fromEntries(current.stepIds.map((id) => [id, AGENT_ID])),
+                    synthesisEnabled: false,
+                    runSession: {
+                        identity: { user: "u-1", org: "org-1" },
+                        scope: { kind: "analysis", analysisId: input.analysisId, projectId: "p1" },
+                        provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
+                        runFrame: { runId },
+                        auth: makeLocalAuth(),
+                    },
                 },
-            },
-            parentDeps(current),
-        );
+                parentDeps(current),
+            );
+        } finally {
+            current.bodyEnded = true;
+        }
     },
     { name: "run-pause-execute-analysis" },
 );
@@ -306,7 +330,7 @@ const acceptingRegistry: ArtifactRegistry = {
 /** Make the analysis, the plan, and the run row, and the case of the run. The run id is the id of the parent workflow. */
 async function prepareRun(
     prefix: string,
-    values: Partial<Pick<RunCase, "sandboxClient" | "artifactRegistry" | "runCharge" | "instances" | "mandate">> & {
+    values: Partial<Pick<RunCase, "sandboxClient" | "artifactRegistry" | "runCharge" | "instances" | "mandate" | "refusedView" | "dependsOn">> & {
         readonly scripts: Readonly<Record<string, readonly ScriptStep[]>>;
     },
 ): Promise<{ runId: string; planId: string; current: RunCase }> {
@@ -322,7 +346,7 @@ async function prepareRun(
             plan: {
                 title: "Test plan",
                 analytical_narrative: "Run the unfinished steps",
-                steps: stepIds.map(planStep),
+                steps: stepIds.map((id) => planStep(id, values.dependsOn?.[id])),
                 created_at: "2026-01-01T00:00:00Z",
             },
         })
@@ -345,8 +369,11 @@ async function prepareRun(
         },
         instances: values.instances,
         mandate: values.mandate,
+        refusedView: values.refusedView,
+        dependsOn: values.dependsOn,
         childStarts: [],
         childEnds: [],
+        bodyEnded: false,
         ends,
     };
     cases.set(runId, current);
@@ -614,6 +641,68 @@ describe("the pause of a run", () => {
         expect(current.mandate?.refusals).toBe(2);
         const ends = await Promise.all([runId, row.workflowId, sibling].map((workflowId) => DBOS.getWorkflowStatus(workflowId)));
         expect(ends.map((end) => end?.status)).toEqual(["CANCELLED", "CANCELLED", "CANCELLED"]);
+        expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
+    }, 60_000);
+
+    /**
+     * Start a run whose step S3 starts while S1 waits in `paused`, under a host that refuses the view of one body. At the
+     * end, the retries of the dispatch of S3 are over: the last one comes 3 s after the first refusal.
+     */
+    async function startDuringPause(refusedView: "run" | "step"): Promise<{ runId: string; current: RunCase; row: PauseRecord }> {
+        const asked = Promise.withResolvers<undefined>();
+        const suspended = Promise.withResolvers<undefined>();
+        const mandate = { suspended: false, refusals: 0 };
+        const { runId, planId, current } = await prepareRun(`run-pause-start-${refusedView}`, {
+            mandate,
+            refusedView,
+            dependsOn: { S3: ["S2"] },
+            scripts: {
+                S1: [() => asked.promise.then(() => PAYMENT_REQUIRED), ...completesStep()],
+                // S2 starts before the pause of S1 and ends after it, thus S3 starts under the suspended mandate.
+                S2: [
+                    () => {
+                        asked.resolve(undefined);
+                        return suspended.promise.then(() => reply([text("done")]));
+                    },
+                    ...completesStep(),
+                ],
+                S3: completesStep(),
+            },
+        });
+        await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+        const row = await waitForPause(current, runId);
+        await waitFor("the suspension of the mandate", () => Promise.resolve(mandate.suspended || undefined));
+        suspended.resolve(undefined);
+        await waitFor("the refused view", () => Promise.resolve(mandate.refusals > 0 || undefined));
+        await sleep(4_000);
+        return { runId, current, row };
+    }
+
+    for (const refusedView of ["run", "step"] as const) {
+        it(`a step that starts during a pause waits when the host refuses the view of the ${refusedView}, and the resume completes the run`, async () => {
+            const { runId, current, row } = await startDuringPause(refusedView);
+
+            expect(await waitForPause(current, runId)).toEqual(row);
+            expect(
+                await createWork({ pool: rig.pool, ...WORK_DEPS, runAuthorizer: mandateAuthorizer(current) }).resume(sessionOf(current.analysisId), runId),
+            ).toEqual({ kind: "resumed", workflows: 1 });
+            const result = await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(runId).getResult();
+
+            expect(result).toMatchObject({ status: "completed", failedSteps: [] });
+            expect([...result.completedSteps].sort()).toEqual(["S1", "S2", "S3"]);
+        }, 60_000);
+    }
+
+    it("a cancel ends a run whose dispatch of a step waits for the renewal", async () => {
+        const { runId, current } = await startDuringPause("run");
+
+        const runCanceler = createRunCanceler({ pool: rig.pool, runCharge: current.runCharge, runAuthorizer: mandateAuthorizer(current) });
+        expect((await runCanceler.cancel(runId, { ...sessionOf(current.analysisId), provenance: { agentId: "t", callPath: ["t"] } })).outcome).toBe("canceled");
+        await waitFor("the end of the body of the run", () => Promise.resolve(current.bodyEnded || undefined));
+
+        expect((await DBOS.getWorkflowStatus(runId))?.status).toBe("CANCELLED");
+        expect((await queryRun(rig.pool, runId))._unsafeUnwrap()?.status).toBe("canceled");
+        expect(current.childStarts).not.toContain("S3");
         expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
     }, 60_000);
 

@@ -146,13 +146,13 @@ import {
     toSandboxPath,
     type ResolveWorkspaceRoot,
 } from "../workspace/paths.js";
-import { readProjectMap } from "../workspace/project-map.js";
+import { renderProjectMap } from "../workspace/project-map.js";
 import { resolveProjectViewOf, type ResolveProjectView } from "../workspace/project-view.js";
 import type { ReadAccess } from "../workspace/read-access.js";
 import { MAX_PROJECTED_INDEX_ROOTS } from "../app/data-profile-orientation.js";
 import { readSessionProfiles } from "../app/session-profiles.js";
 import { type PlanStep, computeTopologicalLevels, scheduleReady, validatePlanDag } from "./execute-analysis-scheduler.js";
-import { pauseAtGate, workPause, type WorkPause } from "./pause.js";
+import { pauseAtGate, viewThroughSuspension, workPause, type WorkPause } from "./pause.js";
 import type { SandboxStepInput, SandboxStepResult } from "./sandbox-step.js";
 import { presentGet } from "../lib/present.js";
 
@@ -706,10 +706,19 @@ export function buildChildInput(args: {
  * knowledge service are not read again and cannot drift the seed under a
  * recovered run. Never call it unwrapped from the workflow body.
  */
-export async function composeStepSeed(args: { input: ExecuteAnalysisInput; stepId: string; runId: string; deps: ExecuteAnalysisDeps }): Promise<StepSeed> {
+export async function composeStepSeed(args: StepPackageArgs): Promise<StepSeed> {
     const { briefing, template } = await gatherStepPackage(args);
     return { prompt: composeStepBriefing(briefing), template };
 }
+
+export type StepPackageArgs = {
+    readonly input: ExecuteAnalysisInput;
+    readonly stepId: string;
+    readonly runId: string;
+    readonly deps: ExecuteAnalysisDeps;
+    /** The wait of the run for the renewal of its credential. Absent outside a run: a refused view fails the read. */
+    readonly untilRenewed?: WorkPause["untilRenewed"];
+};
 
 /** What `gatherStepPackage` gives: the data of the seed, and the template of a template step with the binding of its plan settings. */
 export type StepPackage = {
@@ -741,8 +750,8 @@ function stepSetupOf(input: Pick<ExecuteAnalysisInput, "setup">, agentId: string
  * A read failure throws (house rules): a swallowed error would be frozen into
  * the checkpointed seed and served to every replay of this step.
  */
-export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; stepId: string; runId: string; deps: ExecuteAnalysisDeps }): Promise<StepPackage> {
-    const { input, stepId, runId, deps } = args;
+export async function gatherStepPackage(args: StepPackageArgs): Promise<StepPackage> {
+    const { input, stepId, runId, deps, untilRenewed } = args;
 
     const step = input.planStepById[stepId];
     if (!step) {
@@ -761,12 +770,9 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
     };
 
     const logger = deps.logger ?? createNoopLogger();
+    const view = await viewThroughSuspension(untilRenewed, () => resolveProjectViewOf(deps.resolveProjectView, input.runSession, undefined, logger));
     const profiles = unwrapOrThrow(
-        await readSessionProfiles(
-            { pool: deps.pool, viewOf: (session) => resolveProjectViewOf(deps.resolveProjectView, session, undefined, logger) },
-            input.runSession,
-            { fullResults: MAX_PROJECTED_INDEX_ROOTS },
-        ),
+        await readSessionProfiles({ pool: deps.pool, viewOf: () => okAsync(view) }, input.runSession, { fullResults: MAX_PROJECTED_INDEX_ROOTS }),
     );
     // A failed memory read leaves the section out: the step runs without the copy of the memory, not without a seed.
     // Query goals (`includeInactive: true` for refined ancestors) separately from active constraints so newer constraints cannot crowd out active goals.
@@ -811,13 +817,12 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
         custom: pinnedTemplatesOf(deps.catalogs.for(ownerOf("executor", input.runSession), input.runSession).templates, input.setup.templates),
     });
     const contract = isTemplateStep(step) ? await resolveTemplateContract(step, templateSource) : { briefing: {} };
-    const projectMap = await readProjectMap(deps.resolveProjectView, input.runSession, logger);
 
     return {
         briefing: {
             step,
             workspace,
-            projectMap,
+            projectMap: renderProjectMap(view),
             profiles,
             upstream,
             memory: { goal: memory.goal, constraints: memory.constraints },
@@ -1353,6 +1358,7 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
         synthesisEnabled,
         runAgent: { threadId: runThreadId, latitude },
         stepRuntime: progress.stepStates,
+        untilRenewed: pauseAs({ kind: "run" }).untilRenewed,
     });
     const emitSynthesisSnapshot = (synthesis: SynthesisDagState): Promise<void> =>
         emitStreamPart(buildDagStatePart({ input, runId, levels, stepStates: final.stepStates, synthesis }));
@@ -1570,6 +1576,7 @@ type SchedulerLoopArgs = {
     readonly synthesisEnabled: boolean;
     /** The state of each step, which the loop fills. The end of a failed body reads it. */
     readonly stepRuntime: StepRuntimeMap;
+    readonly untilRenewed: WorkPause["untilRenewed"];
 };
 
 type SchedulerLoopOutcome = {
@@ -1689,7 +1696,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
             const checkpointed: StepSeed | string = await DBOS.runStep(
                 () => {
                     stableSpan(seedStepName, "compose-step-seed", { [ATTR_INFLEXA_STEP_ID]: stepId });
-                    return composeStepSeed({ input, stepId, runId, deps });
+                    return composeStepSeed({ input, stepId, runId, deps, untilRenewed: args.untilRenewed });
                 },
                 { name: seedStepName, ...FINISHED_WORK_RETRIES },
             );
