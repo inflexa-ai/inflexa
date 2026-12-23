@@ -39,6 +39,7 @@ import { validatePlan } from "../schemas/validate-plan.js";
 import {
     insertRun,
     loadPlan,
+    lockAnalysis,
     lockForLaunch,
     queryActiveRun,
     queryNewestPlanRun,
@@ -690,9 +691,12 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
     const committed = await deps.runLauncher.launchWith(deps.executeAnalysisWorkflow, { workflowId: runId }, (client) =>
         // Without the lock, a run that starts and ends between the read and the insert is in neither the read nor the index.
         lockForLaunch(client, { analysisId, planId, thread: retryThread })
-            .andThen(({ threadIsLive }): Result<undefined, ThreadGone> => (threadIsLive ? ok(undefined) : err({ type: "thread_not_found" })))
+            .andThen(({ threadIsLive, planExists }): Result<undefined, ThreadGone | PlanGone> => {
+                if (!threadIsLive) return err({ type: "thread_not_found" });
+                return planExists ? ok(undefined) : err({ type: "plan_not_found", planId });
+            })
             .andThen(() => queryNewestPlanRun(client, { analysisId, planId }))
-            .andThen((newest): ResultAsync<ExecuteAnalysisInput, DbError | StaleView | ThreadGone> => {
+            .andThen((newest): ResultAsync<ExecuteAnalysisInput, DbError | StaleView | ThreadGone | PlanGone> => {
                 const stale = args.newestRunId === undefined ? null : staleViewOf(newest?.runId ?? null, args.newestRunId);
                 if (stale) return errAsync(stale);
                 return insertRun(client, {
@@ -734,9 +738,9 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
     if (own.isErr()) return err(own.error);
     if (own.value !== null) return ok({ runId, started: true });
 
-    if (failure.type === "thread_not_found") return err(failure);
+    if (failure.type === "thread_not_found" || failure.type === "plan_not_found") return err(failure);
     if (failure.type === "newer" || failure.type === "missing") {
-        if (failure.type === "newer") await subscribeLauncher(deps, session, planId, failure.runId);
+        if (failure.type === "newer") await subscribeLauncher(deps, session, failure.runId);
         return refuseStaleView(failure);
     }
     if (failure.type !== "constraint_violation" || failure.constraint !== "idx_cortex_runs_active_plan") return err({ type: "launch_failed", cause: failure });
@@ -744,22 +748,20 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
     if (active.isErr()) return err({ type: "store_failed", cause: active.error });
     // The run that held the slot ended before this read, thus the collision stays the cause.
     if (active.value === null) return err({ type: "store_failed", cause: failure });
-    if (args.retriedFromRunId === undefined) await subscribeLauncher(deps, session, planId, active.value.runId);
+    if (args.retriedFromRunId === undefined) await subscribeLauncher(deps, session, active.value.runId);
     return ok({ runId: active.value.runId, started: false });
 }
 
 /**
  * Subscribe the thread of the launch to a run of the plan with the mode `wake`, thus the run puts its events into the
- * inbox of the thread. The lock and the read of the run exclude a purge, which deletes the subscriptions before the run.
- * A failed write costs the items of the run, never the launch.
+ * inbox of the thread. The lock excludes a purge, which deletes the subscriptions before the run. A failed write costs
+ * the items of the run, never the launch.
  */
-async function subscribeLauncher(deps: LaunchPlanRunDeps, session: AgentSession, planId: string, runId: string): Promise<void> {
+async function subscribeLauncher(deps: LaunchPlanRunDeps, session: AgentSession, runId: string): Promise<void> {
     const { analysisId, threadId } = analysisScopeOf(session.scope);
     if (threadId === undefined) return;
     const subscribed = await withTransaction(deps.pool, "execute-analysis.subscribeLauncher", (client) =>
-        lockForLaunch(client, { analysisId, planId })
-            .andThen(() => queryRun(client, runId))
-            .andThen((run) => (run === null ? okAsync(undefined) : subscribeThread(client, { runId, threadId, mode: "wake" }))),
+        lockAnalysis(client, analysisId).andThen(() => subscribeThread(client, { runId, threadId, mode: "wake" })),
     );
     if (subscribed.isErr()) {
         const logger = (deps.logger ?? createNoopLogger()).named("execute-analysis-tool");
@@ -768,6 +770,7 @@ async function subscribeLauncher(deps: LaunchPlanRunDeps, session: AgentSession,
 }
 
 type ThreadGone = { readonly type: "thread_not_found" };
+type PlanGone = { type: "plan_not_found"; planId: string };
 
 /** A caller whose view of the plan does not match the newest run: `runId` is the newest run, or the run that a plan without a run was said to have. */
 type StaleView = { type: "newer"; runId: string } | { type: "missing"; runId: string };
@@ -836,7 +839,7 @@ async function launchStoredPlan(deps: LaunchPlanRunDeps, input: LaunchPlanRunInp
         if (newest.isErr()) return err({ type: "store_failed", cause: newest.error });
         const stale = staleViewOf(newest.value?.runId ?? null, newestRunId);
         if (stale) {
-            if (stale.type === "newer") await subscribeLauncher(deps, session, planId, stale.runId);
+            if (stale.type === "newer") await subscribeLauncher(deps, session, stale.runId);
             return refuseStaleView(stale);
         }
     }
@@ -847,7 +850,7 @@ async function launchStoredPlan(deps: LaunchPlanRunDeps, input: LaunchPlanRunInp
         // An equal launch committed the run of this id after the read of the run above.
         if (active.value.runId === runId) return isRunOfLaunch(active.value, identity) ? ok({ runId, started: true }) : err({ type: "run_not_found", runId });
         if (!(await deps.endDeadRun(active.value.runId))) {
-            if (retry === undefined) await subscribeLauncher(deps, session, planId, active.value.runId);
+            if (retry === undefined) await subscribeLauncher(deps, session, active.value.runId);
             return ok({ runId: active.value.runId, started: false });
         }
     }

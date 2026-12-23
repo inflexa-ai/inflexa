@@ -11,7 +11,7 @@ import type { ResultAsync } from "neverthrow";
 import type { QueryConfig } from "pg";
 import { z } from "zod";
 
-import { tryMutation, tryQuery, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { ensureAnalysisState } from "./analyses.js";
 import type { Querier } from "./db.js";
 
@@ -66,6 +66,28 @@ function checkParentScope(pool: Querier, parentPlanId: string, analysisId: strin
 }
 
 /**
+ * Run `write` in one transaction with the row of the analysis, which the plan needs for its foreign key. A purge of an
+ * analysis with no plan makes that row and holds it, thus the write waits for the purge, and each lock wait of the
+ * transaction fails after 10 s. The transaction is `READ COMMITTED`, thus a plan that a different writer committed after
+ * the first statement is no serialization failure on a host with a stricter default.
+ */
+function withAnalysisRow<T>(
+    pool: Connectable,
+    op: string,
+    analysisId: string,
+    write: (client: TransactionQuerier) => ResultAsync<T, DbError>,
+): ResultAsync<T, DbError> {
+    return withTransaction(pool, op, (client) =>
+        tryQuery(op, async () => {
+            await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+            await client.query("SET LOCAL lock_timeout = '10s'");
+        })
+            .andThen(() => ensureAnalysisState(client, analysisId))
+            .andThen(() => write(client)),
+    );
+}
+
+/**
  * Insert a plan and return the generated planId.
  * Validates that parentPlanId (if set) belongs to the same analysis —
  * the FK alone only enforces existence, not tenant scope.
@@ -75,12 +97,12 @@ function checkParentScope(pool: Querier, parentPlanId: string, analysisId: strin
  * chain by throwing before any driver call, so `tryQuery` never captures them
  * as a query failure and they surface verbatim to the caller.
  */
-export function insertPlan(pool: Querier, input: InsertPlanInput): ResultAsync<string, DbError> {
-    const insert = (): ResultAsync<string, DbError> => {
+export function insertPlan(pool: Querier & Connectable, input: InsertPlanInput): ResultAsync<string, DbError> {
+    const insert = (client: TransactionQuerier): ResultAsync<string, DbError> => {
         const planId = `pln-${randomUUID().slice(0, 8)}`;
         const now = new Date().toISOString();
         return tryMutation("plans.insertPlan", async () => {
-            await pool.query({
+            await client.query({
                 text: `INSERT INTO cortex_plans
               (plan_id, analysis_id, plan, parent_plan_id, created_at)
               VALUES ($1, $2, $3, $4, $5)`,
@@ -90,7 +112,7 @@ export function insertPlan(pool: Querier, input: InsertPlanInput): ResultAsync<s
         });
     };
 
-    const run = (): ResultAsync<string, DbError> => ensureAnalysisState(pool, input.analysisId).andThen(insert);
+    const run = (): ResultAsync<string, DbError> => withAnalysisRow(pool, "plans.insertPlan", input.analysisId, insert);
 
     if (!input.parentPlanId) return run();
     return checkParentScope(pool, input.parentPlanId, input.analysisId, "plans.insertPlan.parentScope").andThen(run);
@@ -120,15 +142,15 @@ export type UpsertPlanInput = {
  * above the Result boundary rather than riding the err channel as a `DbError`
  * (mirroring the parent-scope violations, which throw before the INSERT).
  */
-export function upsertPlan(pool: Querier, input: UpsertPlanInput): ResultAsync<void, DbError> {
+export function upsertPlan(pool: Querier & Connectable, input: UpsertPlanInput): ResultAsync<void, DbError> {
     if (!PLAN_ID_RE.test(input.planId)) {
         throw new Error(`upsertPlan: invalid plan id "${input.planId}" — expected the pln-<8hex> shape`);
     }
 
-    const upsert = (): ResultAsync<void, DbError> => {
+    const upsert = (client: TransactionQuerier): ResultAsync<void, DbError> => {
         const now = new Date().toISOString();
         return tryMutation("plans.upsertPlan", async () => {
-            await pool.query({
+            await client.query({
                 text: `INSERT INTO cortex_plans
               (plan_id, analysis_id, plan, parent_plan_id, created_at)
               VALUES ($1, $2, $3, $4, $5)
@@ -138,7 +160,7 @@ export function upsertPlan(pool: Querier, input: UpsertPlanInput): ResultAsync<v
         });
     };
 
-    const run = (): ResultAsync<void, DbError> => ensureAnalysisState(pool, input.analysisId).andThen(upsert);
+    const run = (): ResultAsync<void, DbError> => withAnalysisRow(pool, "plans.upsertPlan", input.analysisId, upsert);
 
     if (!input.parentPlanId) return run();
     return checkParentScope(pool, input.parentPlanId, input.analysisId, "plans.upsertPlan.parentScope").andThen(run);
@@ -162,40 +184,53 @@ export function loadPlan(pool: Querier, planId: string, opts: { analysisId: stri
 }
 
 /**
- * Take the locks of a launch of the plan, as the first statement of the transaction of `client`. The locks last until
- * that transaction ends: `FOR SHARE` on the row of the analysis, thus a purge of the analysis does not run beside it,
- * `FOR SHARE` on the thread, thus an archive of the thread waits, and `FOR NO KEY UPDATE` on the plan, thus the
- * launches of one plan are serial. `threadIsLive: false` says that the analysis has no live thread of the person under
- * that id, and then the thread and the plan are not locked.
+ * Lock the row of the analysis with `FOR SHARE`, as the first statement of the transaction of `client`, thus a purge of
+ * the analysis does not run beside that transaction. An analysis with no row gets no lock.
+ *
+ * The transaction is `READ COMMITTED`, thus a later statement reads the run that the holder before it committed, also on
+ * a host with a stricter default. A transaction of a dead connection can hold a lock, thus each lock wait of the rest of
+ * the transaction fails after 10 s.
+ */
+export function lockAnalysis(client: TransactionQuerier, analysisId: string): ResultAsync<void, DbError> {
+    return tryQuery("plans.lockAnalysis", async () => {
+        await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+        await client.query("SET LOCAL lock_timeout = '10s'");
+        await client.query({ text: "SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1 FOR SHARE", values: [analysisId] });
+    });
+}
+
+/**
+ * Take the locks of a launch of the plan, as the first statements of the transaction of `client`. The locks last until
+ * that transaction ends: the lock of {@link lockAnalysis}, `FOR SHARE` on the thread, thus an archive of the thread
+ * waits, and `FOR NO KEY UPDATE` on the plan, thus the launches of one plan are serial. `threadIsLive: false` says that
+ * the analysis has no live thread of the person under that id, and then the thread and the plan are not locked.
+ * `planExists: false` says that the lock of the plan found no row. It is also false when the thread is not live, because
+ * the plan is not read then.
  *
  * The row of the analysis is the first data access, the same as in the purge, thus a launch holds no row that a purge
- * deletes while it waits for that purge. The transaction is `READ COMMITTED`, thus a later statement reads the run that
- * the launch before it committed, also on a host with a stricter default. `FOR NO KEY UPDATE` does not block an insert
- * with a foreign key to the plan. A transaction of a dead connection can hold a lock, thus each lock wait of the rest of
- * this transaction fails after 10 s.
+ * deletes while it waits for that purge. `FOR NO KEY UPDATE` does not block an insert with a foreign key to the plan.
  */
 export function lockForLaunch(
     client: TransactionQuerier,
     opts: { analysisId: string; planId: string; thread?: { threadId: string; userId: string } },
-): ResultAsync<{ readonly threadIsLive: boolean }, DbError> {
-    return tryQuery("plans.lockForLaunch", async () => {
-        await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-        await client.query("SET LOCAL lock_timeout = '10s'");
-        await client.query({ text: "SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1 FOR SHARE", values: [opts.analysisId] });
-        if (opts.thread !== undefined) {
-            const { rows } = await client.query({
-                text: `SELECT 1 FROM cortex_analysis_threads
-                        WHERE thread_id = $1 AND analysis_id = $2 AND user_id = $3 AND deleted_at IS NULL FOR SHARE`,
-                values: [opts.thread.threadId, opts.analysisId, opts.thread.userId],
+): ResultAsync<{ readonly threadIsLive: boolean; readonly planExists: boolean }, DbError> {
+    return lockAnalysis(client, opts.analysisId).andThen(() =>
+        tryQuery("plans.lockForLaunch", async () => {
+            if (opts.thread !== undefined) {
+                const { rows } = await client.query({
+                    text: `SELECT 1 FROM cortex_analysis_threads
+                            WHERE thread_id = $1 AND analysis_id = $2 AND user_id = $3 AND deleted_at IS NULL FOR SHARE`,
+                    values: [opts.thread.threadId, opts.analysisId, opts.thread.userId],
+                });
+                if (rows.length === 0) return { threadIsLive: false, planExists: false };
+            }
+            const plan = await client.query({
+                text: "SELECT 1 FROM cortex_plans WHERE plan_id = $1 AND analysis_id = $2 FOR NO KEY UPDATE",
+                values: [opts.planId, opts.analysisId],
             });
-            if (rows.length === 0) return { threadIsLive: false };
-        }
-        await client.query({
-            text: "SELECT 1 FROM cortex_plans WHERE plan_id = $1 AND analysis_id = $2 FOR NO KEY UPDATE",
-            values: [opts.planId, opts.analysisId],
-        });
-        return { threadIsLive: true };
-    });
+            return { threadIsLive: true, planExists: plan.rows.length > 0 };
+        }),
+    );
 }
 
 /** A stored plan with its lineage, as {@link loadPlanRecord} reads it. */

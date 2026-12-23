@@ -18,9 +18,9 @@
  * purge finds that run.
  *
  * The purge finds no other work that starts after the collection, for example a chat
- * turn or a data profile. A workflow of such work can stay with no row that names
- * it. Thus the host stops the work of the analysis before it purges it. This module
- * cannot see the work of a host, thus it does not enforce that.
+ * turn. A workflow of such work can stay with no row that names it. Thus the host
+ * stops the work of the analysis before it purges it. This module cannot see the work
+ * of a host, thus it does not enforce that.
  *
  * What it does not reach, so that absent coverage is never read as delivered:
  * scheduled operational workflows (they belong to no analysis and accumulate

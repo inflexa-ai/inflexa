@@ -7,6 +7,7 @@ import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
+import { createThreadStore } from "../../memory/thread-store.js";
 import { createCallLock } from "../../loop/call-lock.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { putStepWatched } from "../../inbox/run-items.js";
@@ -25,6 +26,7 @@ const RUN_ID = "3f9a1c2e-0000-4000-8000-000000000001";
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("watch-tool"));
     (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
+    (await createThreadStore(pool).createThread({ threadId: "t2", analysisId: "a1", userId: "user-001" }))._unsafeUnwrap();
     (await insertRun(pool, { runId: RUN_ID, analysisId: "a1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
     (
         await seedStepExecutions(pool, [
