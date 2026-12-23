@@ -777,7 +777,8 @@ export { queryLatestRunsByAnalyses, queryRunProgressByRuns, queryRunsEndedSince,
 export type { EndedRunSummary, LatestRunSummary, RunProgressSummary, RunsInFlightInput } from "./state/analyses-metrics.js";
 
 export { queryAnalysisTimeline, TIMELINE_KINDS } from "./state/timeline.js";
-export type { InvalidCursor, TimelineEvent, TimelineKind, TimelinePage } from "./state/timeline.js";
+export type { InvalidCursor } from "./lib/cursor.js";
+export type { TimelineEvent, TimelineKind, TimelinePage } from "./state/timeline.js";
 
 // The reads of the files of one analysis: one page with an exact total, the origin of each path of a list, and the step-output count of each run of a list, each list in one statement.
 export { queryArtifactPage, queryArtifactOrigins, countArtifactsByRuns } from "./state/items.js";

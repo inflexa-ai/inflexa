@@ -1,6 +1,7 @@
 import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
+import { decodeCursor, encodeCursor, isBigintText, type InvalidCursor } from "../lib/cursor.js";
 import { tryQuery, type DbError } from "../lib/db-result.js";
 import { MEMORY_FINDING_VERDICTS, type MemoryFindingVerdict } from "../memory/port.js";
 import type { Querier } from "./db.js";
@@ -58,8 +59,6 @@ export type TimelinePage = {
     /** The cursor after the last event, or null when the page exhausts the results. */
     nextCursor: string | null;
 };
-
-export type InvalidCursor = { type: "invalid_cursor" };
 
 type TimelineRow = TimelineEvent & { readonly atUs: string };
 type TimelineCursor = { readonly atUs: string; readonly id: string };
@@ -284,37 +283,15 @@ function branchOf(kind: TimelineKind, cursor: boolean): string {
     }
 }
 
-const MIN_BIGINT = -(2n ** 63n);
-const MAX_BIGINT = 2n ** 63n - 1n;
-
-function isBigintText(text: string): boolean {
-    try {
-        const n = BigInt(text);
-        return String(n) === text && n >= MIN_BIGINT && n <= MAX_BIGINT;
-    } catch {
-        return false;
-    }
-}
-
-const MAX_CURSOR_LENGTH = 2048;
-
-/**
- * The cursor is base64url of `<at_us>:<id>`. The time has no colon, thus the first colon ends it. A cursor that does
- * not encode back to itself is malformed base64url or invalid UTF-8, and a NUL cannot go into a Postgres `text`.
- */
-function decodeCursor(raw: string): TimelineCursor | null {
-    if (raw.length > MAX_CURSOR_LENGTH) return null;
-    const text = Buffer.from(raw, "base64url").toString("utf8");
-    if (Buffer.from(text).toString("base64url") !== raw || text.includes("\u0000")) return null;
+/** The position is `<at_us>:<id>`. The time has no colon, thus the first colon ends it. */
+function positionOf(cursor: string): TimelineCursor | null {
+    const text = decodeCursor(cursor);
+    if (text === null) return null;
     const colon = text.indexOf(":");
     if (colon < 0) return null;
     const atUs = text.slice(0, colon);
     const id = text.slice(colon + 1);
     return id !== "" && isBigintText(atUs) ? { atUs, id } : null;
-}
-
-function encodeCursor(key: TimelineCursor): string {
-    return Buffer.from(`${key.atUs}:${key.id}`).toString("base64url");
 }
 
 function eventOf(row: TimelineRow): TimelineEvent {
@@ -327,7 +304,7 @@ export function queryAnalysisTimeline(
     analysisId: string,
     opts: { limit: number; kinds: ReadonlySet<TimelineKind>; cursor?: string },
 ): ResultAsync<TimelinePage, DbError | InvalidCursor> {
-    const after = opts.cursor === undefined ? undefined : decodeCursor(opts.cursor);
+    const after = opts.cursor === undefined ? undefined : positionOf(opts.cursor);
     if (after === null) return errAsync({ type: "invalid_cursor" });
 
     const branches = TIMELINE_KINDS.filter((kind) => opts.kinds.has(kind)).map((kind) => branchOf(kind, after !== undefined));
@@ -346,7 +323,7 @@ export function queryAnalysisTimeline(
         const last = page.at(-1);
         return {
             events: page.map(eventOf),
-            nextCursor: timelineRows.length > opts.limit && last !== undefined ? encodeCursor({ atUs: last.atUs, id: last.id }) : null,
+            nextCursor: timelineRows.length > opts.limit && last !== undefined ? encodeCursor(`${last.atUs}:${last.id}`) : null,
         };
     });
 }
