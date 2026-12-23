@@ -1,0 +1,19 @@
+MTD	mzTab-version	1.0.0
+MTD	mzTab-mode	Summary
+MTD	mzTab-type	Identification
+MTD	description	An invented run
+MTD	ms_run[1]-location	file://run_a.mzML
+MTD	psm_search_engine_score[1]	[MS, MS:1001171, Mascot:score, ]
+MTD	fixed_mod[1]	[MS, MS:1002453, No fixed modifications searched, ]
+MTD	variable_mod[1]	[MS, MS:1002454, No variable modifications searched, ]
+
+PSH	sequence	PSM_ID	accession	unique	database	database_version	search_engine	search_engine_score[1]	modifications	retention_time	charge	exp_mass_to_charge	calc_mass_to_charge	spectra_ref	pre	post	start	end
+PSM	MAEELVK	1	SMG011	1	null	null	[MS, MS:1001207, Mascot, ]	60.0	null	31.0	2	410.2177	410.2177	ms_run[1]:scan=4	-	D	1	7
+PSM	DTGSLAQR	2	SMG011	1	null	null	[MS, MS:1001207, Mascot, ]	59.0	null	51.0	2	424.2170	424.2170	ms_run[1]:scan=7	K	W	8	15
+PSM	WEELFNK	3	SMG011	1	null	null	[MS, MS:1001207, Mascot, ]	58.0	null	71.0	2	483.2400	483.2400	ms_run[1]:scan=10	R	A	16	22
+PSM	AGVPLTEDYAR	4	SMG011	1	null	null	[MS, MS:1001207, Mascot, ]	57.0	null	91.0	2	596.3039	596.3039	ms_run[1]:scan=13	K	H	23	33
+PSM	HNVSELLK	5	SMG011	1	null	null	[MS, MS:1001207, Mascot, ]	56.0	null	111.0	2	470.2665	470.2665	ms_run[1]:scan=16	R	Q	34	41
+PSM	QGTFDPAEVIR	6	SMG011	1	null	null	[MS, MS:1001207, Mascot, ]	55.0	null	131.0	2	616.8171	616.8171	ms_run[1]:scan=19	K	Y	42	52
+PSM	YLNSEWGK	7	SMG011	1	null	null	[MS, MS:1001207, Mascot, ]	54.0	null	151.0	2	498.7429	498.7429	ms_run[1]:scan=22	R	T	53	60
+PSM	TAIDLMQER	8	SMG011	1	null	null	[MS, MS:1001207, Mascot, ]	53.0	null	171.0	2	538.7739	538.7739	ms_run[1]:scan=25	K	S	61	69
+PSM	SPLVGHEAK	9	SMG011	1	null	null	[MS, MS:1001207, Mascot, ]	52.0	null	191.0	2	469.2587	469.2587	ms_run[1]:scan=28	R	W	70	78

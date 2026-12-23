@@ -1,0 +1,3 @@
+samples: 6
+treated: [S04, S05, S06]
+threshold: 0.05

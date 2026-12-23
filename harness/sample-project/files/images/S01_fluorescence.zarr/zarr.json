@@ -1,0 +1,106 @@
+{
+  "attributes": {
+    "ome": {
+      "version": "0.5",
+      "multiscales": [
+        {
+          "datasets": [
+            {
+              "path": "s0",
+              "coordinateTransformations": [
+                {
+                  "type": "scale",
+                  "scale": [
+                    1.0,
+                    0.5,
+                    0.5
+                  ]
+                }
+              ]
+            },
+            {
+              "path": "s1",
+              "coordinateTransformations": [
+                {
+                  "type": "scale",
+                  "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                  ]
+                }
+              ]
+            },
+            {
+              "path": "s2",
+              "coordinateTransformations": [
+                {
+                  "type": "scale",
+                  "scale": [
+                    1.0,
+                    2.0,
+                    2.0
+                  ]
+                }
+              ]
+            }
+          ],
+          "name": "S01",
+          "axes": [
+            {
+              "name": "c",
+              "type": "channel"
+            },
+            {
+              "name": "y",
+              "type": "space"
+            },
+            {
+              "name": "x",
+              "type": "space"
+            }
+          ]
+        }
+      ],
+      "omero": {
+        "channels": [
+          {
+            "label": "DAPI",
+            "color": "0000FF",
+            "active": true,
+            "window": {
+              "min": 0,
+              "max": 65535,
+              "start": 0,
+              "end": 30000
+            }
+          },
+          {
+            "label": "PanCK",
+            "color": "00FF00",
+            "active": true,
+            "window": {
+              "min": 0,
+              "max": 65535,
+              "start": 0,
+              "end": 30000
+            }
+          },
+          {
+            "label": "CD45",
+            "color": "FF0000",
+            "active": true,
+            "window": {
+              "min": 0,
+              "max": 65535,
+              "start": 0,
+              "end": 30000
+            }
+          }
+        ]
+      }
+    }
+  },
+  "zarr_format": 3,
+  "node_type": "group"
+}

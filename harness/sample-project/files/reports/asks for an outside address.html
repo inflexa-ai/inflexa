@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>A page that asks for an outside address</title>
+<style>body { font: 14px sans-serif; margin: 2em } td { padding: 0 1em }</style></head>
+<body><h1>A page that asks for an outside address</h1>
+<p id="state">No answer.</p>
+<img src="https://example.invalid/pixel.png" alt="A picture from outside">
+<script>
+const show = (text) => { document.getElementById("state").textContent = text; };
+let refused = false;
+document.addEventListener("securitypolicyviolation", ({ disposition, effectiveDirective }) => {
+  if (disposition !== "enforce" || effectiveDirective !== "connect-src") return;
+  refused = true;
+  show("The policy of the frame refused the request.");
+});
+fetch("https://example.invalid/data.json").catch(() => { if (!refused) show("The request left the frame."); });
+</script>
+</body></html>

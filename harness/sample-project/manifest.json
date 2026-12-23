@@ -1,0 +1,5086 @@
+{
+  "study": {
+    "title": "An invented study of six samples",
+    "samples": {
+      "S01": "control",
+      "S02": "control",
+      "S03": "control",
+      "S04": "treated",
+      "S05": "treated",
+      "S06": "treated"
+    },
+    "contigs": {
+      "chrS1": 40000,
+      "chrS2": 20000
+    },
+    "locus": "chrS1:4001-8000"
+  },
+  "entries": [
+    {
+      "path": "README.md",
+      "type": "markdown",
+      "viewer": "code",
+      "state": "whole",
+      "see": "The formatted text, with one title and one bold line.",
+      "members": [
+        {
+          "path": "README.md",
+          "role": "data",
+          "size": 193,
+          "sha256": "49633e824ef27a28416c108110f6a9df7e52b96a056b4de31408bc9966c4f8c9"
+        }
+      ]
+    },
+    {
+      "path": "alignments/S01.bam",
+      "type": "bam",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The reads of the sample S01 below the genes, in pairs.",
+      "group": "alignments",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "reads": 800,
+        "readsInLocus": 46
+      },
+      "members": [
+        {
+          "path": "alignments/S01.bam",
+          "role": "data",
+          "size": 25302,
+          "sha256": "a6f2cd0ebdcadd2758b687bfe1c2a0dfb2f251916f4bf95cf3b2424ecc9bafde"
+        },
+        {
+          "path": "alignments/S01.bam.bai",
+          "role": "index",
+          "size": 224,
+          "sha256": "edc0ff3b9e3f25da2f7eb3dcf5629562a26b265e2a6d250198c8e9f611f0ec1f"
+        }
+      ]
+    },
+    {
+      "path": "alignments/S02.bam",
+      "type": "bam",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The reads of the sample S02 below the genes, in pairs.",
+      "group": "alignments",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "reads": 800,
+        "readsInLocus": 50
+      },
+      "members": [
+        {
+          "path": "alignments/S02.bam",
+          "role": "data",
+          "size": 25470,
+          "sha256": "668f622c2fcc14d78ba30b433cc965fae4eb3e5c5fc61751734a0bf4112339ee"
+        },
+        {
+          "path": "alignments/S02.bam.bai",
+          "role": "index",
+          "size": 224,
+          "sha256": "0cf8a9d0afa6aab06cda711b2ff40a6c7f3b7cf6903343b399bba4531c33ce98"
+        }
+      ]
+    },
+    {
+      "path": "alignments/S03.bam",
+      "type": "bam",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The reads of the sample S03 below the genes, in pairs.",
+      "group": "alignments",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "reads": 800,
+        "readsInLocus": 56
+      },
+      "members": [
+        {
+          "path": "alignments/S03.bam",
+          "role": "data",
+          "size": 25146,
+          "sha256": "c984a3623dbe669b46232842ca91ce23a107cc2ba331a5f3e3ffb6343c155857"
+        },
+        {
+          "path": "alignments/S03.bam.bai",
+          "role": "index",
+          "size": 200,
+          "sha256": "1447943bc0ce2624c103ca9b1a19c8cd817c5faba13110863e8246ed1e16146a"
+        }
+      ]
+    },
+    {
+      "path": "alignments/S04.bam",
+      "type": "bam",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The reads of the sample S04 below the genes, in pairs.",
+      "group": "alignments",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "reads": 800,
+        "readsInLocus": 64
+      },
+      "members": [
+        {
+          "path": "alignments/S04.bam",
+          "role": "data",
+          "size": 25561,
+          "sha256": "e02aee84332ecb4a0269fe4ef13020f16851c3538bcb371f72a6594e4f0932f2"
+        },
+        {
+          "path": "alignments/S04.bam.bai",
+          "role": "index",
+          "size": 200,
+          "sha256": "73170ab6f7485dbdc84c0ffaaac5fc6454b0dc2306bb546e38008acb1058cfb3"
+        }
+      ]
+    },
+    {
+      "path": "alignments/S05.bam",
+      "type": "bam",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The viewer says that the index file is missing.",
+      "group": "alignments",
+      "missing": [
+        ".bai"
+      ],
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "reads": 800
+      },
+      "members": [
+        {
+          "path": "alignments/S05.bam",
+          "role": "data",
+          "size": 25453,
+          "sha256": "09f04718679304f66d5fb077189adf72af3d75ee4915e36543813ddd1437bd65"
+        }
+      ]
+    },
+    {
+      "path": "alignments/S06.bam",
+      "type": "bam",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The reads of the sample S06 below the genes, in pairs.",
+      "group": "alignments",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "reads": 800,
+        "readsInLocus": 76
+      },
+      "members": [
+        {
+          "path": "alignments/S06.bam",
+          "role": "data",
+          "size": 25134,
+          "sha256": "d354b42467a2e672b1a8dc25832804d40cfc657cebed79fa3ccd7f471ab4443e"
+        },
+        {
+          "path": "alignments/S06.bam.bai",
+          "role": "index",
+          "size": 224,
+          "sha256": "8b44be95e2fce0f96c6833469b24cd8adadb4c7617f7b582b9c9d16066815664"
+        }
+      ]
+    },
+    {
+      "path": "alignments/broken/cut.bam",
+      "type": "bam",
+      "viewer": "genome-tracks",
+      "state": "cut",
+      "see": "The viewer says that it cannot read the file.",
+      "members": [
+        {
+          "path": "alignments/broken/cut.bam",
+          "role": "data",
+          "size": 12651,
+          "sha256": "f1d932ac67e62af7ab0017398d37d22ac8a47db6b80d92dcdf7b4918700551cc"
+        }
+      ]
+    },
+    {
+      "path": "alignments/cram/S01.cram",
+      "type": "cram",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The same reads as alignments/S01.bam.",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "reads": 800,
+        "readsInLocus": 46
+      },
+      "members": [
+        {
+          "path": "alignments/cram/S01.cram",
+          "role": "data",
+          "size": 5532,
+          "sha256": "78403ffbba2521f3f0e4b4cd5520aff231f2bb4f6c42bdca662fe4af7347c461"
+        },
+        {
+          "path": "alignments/cram/S01.cram.crai",
+          "role": "index",
+          "size": 63,
+          "sha256": "8f6099735252c5d31ebe4fd774eb0ff47756d80f5ee1d97a08c9b3fbb6d3c5b1"
+        }
+      ]
+    },
+    {
+      "path": "archives/delivery.zip",
+      "type": "zip",
+      "viewer": "summary",
+      "state": "whole",
+      "see": "Two files, samples.csv and README.md.",
+      "expect": {
+        "files": [
+          "README.md",
+          "samples.csv"
+        ]
+      },
+      "members": [
+        {
+          "path": "archives/delivery.zip",
+          "role": "data",
+          "size": 478,
+          "sha256": "70a37ff2cd02f66b3f88e96b27c8a81561269b2839d223a2e7ed2fb890afb430"
+        }
+      ]
+    },
+    {
+      "path": "archives/genes.sqlite",
+      "type": "sqlite",
+      "viewer": "summary",
+      "state": "whole",
+      "see": "One table, genes, with 120 rows.",
+      "expect": {
+        "tables": {
+          "genes": 120
+        }
+      },
+      "members": [
+        {
+          "path": "archives/genes.sqlite",
+          "role": "data",
+          "size": 20480,
+          "sha256": "5797208a9785216af66e6d0f03d60d5cf2236f37dcbf9b5410993e8dd64b5a20"
+        }
+      ]
+    },
+    {
+      "path": "archives/raw delivery.tar.gz",
+      "type": "tar.gz",
+      "viewer": "summary",
+      "state": "whole",
+      "see": "Two files, samples.csv and README.md.",
+      "expect": {
+        "files": [
+          "README.md",
+          "samples.csv"
+        ]
+      },
+      "members": [
+        {
+          "path": "archives/raw delivery.tar.gz",
+          "role": "data",
+          "size": 374,
+          "sha256": "36c622219451ba595adee7f8ae9c52769146bdcf84aeaf7e6f402f19e2738b03"
+        }
+      ]
+    },
+    {
+      "path": "cells/10x/S01",
+      "type": "10x-mtx",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "The 100 cells of the sample S01 and no map: the viewer says that the dataset has no map.",
+      "dataset": "10x",
+      "group": "matrices",
+      "expect": {
+        "cells": 100,
+        "features": 120,
+        "maps": {},
+        "total": 12805
+      },
+      "members": [
+        {
+          "path": "cells/10x/S01/barcodes.tsv.gz",
+          "role": "barcodes",
+          "size": 687,
+          "sha256": "6faf2dc20592cc6b26b458a43634f08da69dc95017dcd5fe5967136d40d22626"
+        },
+        {
+          "path": "cells/10x/S01/features.tsv.gz",
+          "role": "features",
+          "size": 569,
+          "sha256": "9adb180f699b3ac78afd44f85697cef1318788e41249147c3ad1b42ded60323c"
+        },
+        {
+          "path": "cells/10x/S01/matrix.mtx.gz",
+          "role": "data",
+          "size": 12448,
+          "sha256": "1bbd31883a31fee13f1c04a694ffc05f2e9f8f082caecf9c6f4a7e2aa86e84fc"
+        }
+      ]
+    },
+    {
+      "path": "cells/10x/S02",
+      "type": "10x-mtx",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "The 100 cells of the sample S02 and no map: the viewer says that the dataset has no map.",
+      "dataset": "10x",
+      "group": "matrices",
+      "expect": {
+        "cells": 100,
+        "features": 120,
+        "maps": {},
+        "total": 12727
+      },
+      "members": [
+        {
+          "path": "cells/10x/S02/barcodes.tsv.gz",
+          "role": "barcodes",
+          "size": 683,
+          "sha256": "1fe1a1c69cf2dd4f7407efc9ed570eda14d1a7d18215aa1da2357630736fa753"
+        },
+        {
+          "path": "cells/10x/S02/features.tsv.gz",
+          "role": "features",
+          "size": 569,
+          "sha256": "9adb180f699b3ac78afd44f85697cef1318788e41249147c3ad1b42ded60323c"
+        },
+        {
+          "path": "cells/10x/S02/matrix.mtx.gz",
+          "role": "data",
+          "size": 12447,
+          "sha256": "a4aefd26bd65ea47f838e14dc4bde5b4ccf88ee70362e759b3acdad1ab3221a7"
+        }
+      ]
+    },
+    {
+      "path": "cells/10x/S03",
+      "type": "10x-mtx",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "The 100 cells of the sample S03 and no map: the viewer says that the dataset has no map.",
+      "dataset": "10x",
+      "group": "matrices",
+      "expect": {
+        "cells": 100,
+        "features": 120,
+        "maps": {},
+        "total": 12898
+      },
+      "members": [
+        {
+          "path": "cells/10x/S03/barcodes.tsv.gz",
+          "role": "barcodes",
+          "size": 683,
+          "sha256": "be731f566787254531c70b6ffa22b1ac9607e8f5b117dddb9f0ff164a9f21557"
+        },
+        {
+          "path": "cells/10x/S03/features.tsv.gz",
+          "role": "features",
+          "size": 569,
+          "sha256": "9adb180f699b3ac78afd44f85697cef1318788e41249147c3ad1b42ded60323c"
+        },
+        {
+          "path": "cells/10x/S03/matrix.mtx.gz",
+          "role": "data",
+          "size": 12648,
+          "sha256": "9faab54cc5a39049b8894ca978c1cd1c0c24839f77933d856dc569818a8ae6fb"
+        }
+      ]
+    },
+    {
+      "path": "cells/10x/S04",
+      "type": "10x-mtx",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "The 100 cells of the sample S04 and no map: the viewer says that the dataset has no map.",
+      "dataset": "10x",
+      "group": "matrices",
+      "expect": {
+        "cells": 100,
+        "features": 120,
+        "maps": {},
+        "total": 14183
+      },
+      "members": [
+        {
+          "path": "cells/10x/S04/barcodes.tsv.gz",
+          "role": "barcodes",
+          "size": 687,
+          "sha256": "8aea51cad323e10620615f0be8cc40125350ac9b0a86b77c00d5ab88d8fd40b0"
+        },
+        {
+          "path": "cells/10x/S04/features.tsv.gz",
+          "role": "features",
+          "size": 569,
+          "sha256": "9adb180f699b3ac78afd44f85697cef1318788e41249147c3ad1b42ded60323c"
+        },
+        {
+          "path": "cells/10x/S04/matrix.mtx.gz",
+          "role": "data",
+          "size": 13428,
+          "sha256": "4dd26ce024d3539331486c09c48b0b94e0160abeb13e1446a02be058023733a0"
+        }
+      ]
+    },
+    {
+      "path": "cells/10x/S05",
+      "type": "10x-mtx",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "The 100 cells of the sample S05 and no map: the viewer says that the dataset has no map.",
+      "dataset": "10x",
+      "group": "matrices",
+      "expect": {
+        "cells": 100,
+        "features": 120,
+        "maps": {},
+        "total": 13867
+      },
+      "members": [
+        {
+          "path": "cells/10x/S05/barcodes.tsv.gz",
+          "role": "barcodes",
+          "size": 676,
+          "sha256": "ff5dcbcce877ed42467dd375f7c05584a1176005cc9521a103bee2b7eb8ef1f1"
+        },
+        {
+          "path": "cells/10x/S05/features.tsv.gz",
+          "role": "features",
+          "size": 569,
+          "sha256": "9adb180f699b3ac78afd44f85697cef1318788e41249147c3ad1b42ded60323c"
+        },
+        {
+          "path": "cells/10x/S05/matrix.mtx.gz",
+          "role": "data",
+          "size": 13287,
+          "sha256": "8133e738665116d4cc32235de53e699903a17c3391a9a2a96b4f40dd5c80eb7f"
+        }
+      ]
+    },
+    {
+      "path": "cells/10x/S06",
+      "type": "10x-mtx",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "The 100 cells of the sample S06 and no map: the viewer says that the dataset has no map.",
+      "dataset": "10x",
+      "group": "matrices",
+      "expect": {
+        "cells": 100,
+        "features": 120,
+        "maps": {},
+        "total": 14218
+      },
+      "members": [
+        {
+          "path": "cells/10x/S06/barcodes.tsv.gz",
+          "role": "barcodes",
+          "size": 681,
+          "sha256": "983be93f0bac099b695923e71bb509b699864ad56ccc8f2a855bd5dcbd0df2dc"
+        },
+        {
+          "path": "cells/10x/S06/features.tsv.gz",
+          "role": "features",
+          "size": 569,
+          "sha256": "9adb180f699b3ac78afd44f85697cef1318788e41249147c3ad1b42ded60323c"
+        },
+        {
+          "path": "cells/10x/S06/matrix.mtx.gz",
+          "role": "data",
+          "size": 13467,
+          "sha256": "2cf86ede42403fde8d3ea65efb8af97ee79752a7c6fae89855893bde38bddc20"
+        }
+      ]
+    },
+    {
+      "path": "cells/S01_spatial.zarr",
+      "type": "spatialdata-zarr",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "The 100 cells of the sample S01 at their place in the tissue. The image of the store opens as image tiles.",
+      "dataset": "zarr",
+      "expect": {
+        "cells": 100,
+        "features": 120,
+        "zarrFormat": 3,
+        "image": [
+          3,
+          1024,
+          1024
+        ]
+      },
+      "members": [
+        {
+          "path": "cells/S01_spatial.zarr/images/tissue/s0/c/0/0/0",
+          "role": "data",
+          "size": 2782,
+          "sha256": "a79c628b929669ab36074db06adb11c60957a1e73eac04d8c49223960c147e57"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/images/tissue/s0/c/0/0/1",
+          "role": "data",
+          "size": 3167,
+          "sha256": "2cf78b465561f4d0f01f5e00f62d9125131c66db46c4d8e72028c7c28a07da46"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/images/tissue/s0/c/0/1/0",
+          "role": "data",
+          "size": 3963,
+          "sha256": "fe8c736b9feb831c8ac4cfa8b4f37ed7d7f9bfb5595209806f50bbfdbc88c995"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/images/tissue/s0/c/0/1/1",
+          "role": "data",
+          "size": 2210,
+          "sha256": "09aa3d75d448e64f66ca02fadd21e4c5e6afb423fa895cc7a3f1ef0521080ca3"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/images/tissue/s0/zarr.json",
+          "role": "data",
+          "size": 714,
+          "sha256": "50ba7be5bbb637330bb1ff9acadf9baaa1cffe375efdcf6dfa642d80e6ba7be8"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/images/tissue/zarr.json",
+          "role": "data",
+          "size": 2485,
+          "sha256": "2977c798761b2914a8669802070d7526950c20fa43e93d1a4e119ecb1e3e27eb"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/images/zarr.json",
+          "role": "data",
+          "size": 66,
+          "sha256": "36615682d5be9646729635067a75185212eb0c48d708ef06ad34c1f58dd587d2"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/shapes/cells/shapes.parquet",
+          "role": "data",
+          "size": 4213,
+          "sha256": "fa0d426b1d5c7ee79f22a0582e3019b1838336d8af44d6026e5973d2d735e318"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/shapes/cells/zarr.json",
+          "role": "data",
+          "size": 927,
+          "sha256": "d430c2b09d4d7c7d136b1d7d5b7503850e77a9a7f3119f5ff275af5c16cb600b"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/shapes/zarr.json",
+          "role": "data",
+          "size": 66,
+          "sha256": "36615682d5be9646729635067a75185212eb0c48d708ef06ad34c1f58dd587d2"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/X/data/c/0",
+          "role": "data",
+          "size": 3286,
+          "sha256": "d1b8782d120c2f3bf3f6b5d8eb59c2cdae1646f675a4e808ba3352ab317de985"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/X/data/zarr.json",
+          "role": "data",
+          "size": 1116,
+          "sha256": "e5200631c2d4003a8a4f2b608639cedab39e8c3bac344237b504f747a4466ccc"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/X/indices/c/0",
+          "role": "data",
+          "size": 3739,
+          "sha256": "3a75432acb9dbf58ef48cd4fb1127dc00fc0649a88600917f071b7b2ee4c7f98"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/X/indices/zarr.json",
+          "role": "data",
+          "size": 1112,
+          "sha256": "02a19c8cc434bf580b8f3a27bbf9ae1f77f00583fa9bf2b89e59bda681638064"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/X/indptr/c/0",
+          "role": "data",
+          "size": 301,
+          "sha256": "dcf467143e6ada12e9137c1fc9271a2f833f180f9a54f9aa1b9071fd1396eadb"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/X/indptr/zarr.json",
+          "role": "data",
+          "size": 1109,
+          "sha256": "5655630282832867468badfedb45b8cf47032ebbcb66aaeb6b0df086b8cd7503"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/X/zarr.json",
+          "role": "data",
+          "size": 179,
+          "sha256": "b4fafda98c3bc0fd3d0ae9e9adc995fc2ad1937b3864ec7792ffdefc593123be"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/layers/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/_index/c/0",
+          "role": "data",
+          "size": 796,
+          "sha256": "47e39b46ae514a9e30a34d91b9710edd6f01392ecb007bbfa4461d2a4a42a319"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/_index/zarr.json",
+          "role": "data",
+          "size": 1141,
+          "sha256": "fed21b39cb5fbab88260eaf6811eb192034b02d5b65d3a5d732786b357929d15"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/cell/c/0",
+          "role": "data",
+          "size": 167,
+          "sha256": "92450237fb0058585e2f99e0eb8c8480d10607422f71a6cbd8d79c382a8e518d"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/cell/zarr.json",
+          "role": "data",
+          "size": 1174,
+          "sha256": "abca48537949da3d73ad5b7322dd4ea0c0cfe0211caf0653b5d15826f1ae90ee"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/cell_type/categories/c/0",
+          "role": "data",
+          "size": 105,
+          "sha256": "cffc74d823b50da88b99cb9028e948ff8652d16f3740f86420eb1a0924f8da7c"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/cell_type/categories/zarr.json",
+          "role": "data",
+          "size": 1135,
+          "sha256": "bb38ecc94cbf8ab141e563b23836c50b144f3ab5848f04812b708fe3140409ca"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/cell_type/codes/c/0",
+          "role": "data",
+          "size": 89,
+          "sha256": "628657c1a342cc006511335447993935b1466609d7fe131371606a0780b3511f"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/cell_type/codes/zarr.json",
+          "role": "data",
+          "size": 1094,
+          "sha256": "bbfe0ac75ded7c9a2f166b23c863d5bb15745d3421616b964396cfe974723a12"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/cell_type/zarr.json",
+          "role": "data",
+          "size": 159,
+          "sha256": "750095a0ae1b24a156fd9b575430ddf30e716a361bd7e444d7cae92c9a175510"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/leiden/categories/c/0",
+          "role": "data",
+          "size": 59,
+          "sha256": "17f10cb3043f47eab93dc54051d16f1c5c1137021ec4663039dc6072f5653989"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/leiden/categories/zarr.json",
+          "role": "data",
+          "size": 1135,
+          "sha256": "bb38ecc94cbf8ab141e563b23836c50b144f3ab5848f04812b708fe3140409ca"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/leiden/codes/c/0",
+          "role": "data",
+          "size": 76,
+          "sha256": "a0235c57522e996003781af8a10c198690b01764053ce309e45d1837eb2ebad4"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/leiden/codes/zarr.json",
+          "role": "data",
+          "size": 1094,
+          "sha256": "bbfe0ac75ded7c9a2f166b23c863d5bb15745d3421616b964396cfe974723a12"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/leiden/zarr.json",
+          "role": "data",
+          "size": 159,
+          "sha256": "750095a0ae1b24a156fd9b575430ddf30e716a361bd7e444d7cae92c9a175510"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/n_counts/c/0",
+          "role": "data",
+          "size": 223,
+          "sha256": "cb33724e06a46cb3554646f816fadf12e28dfa856546cf9d0e59b1afebba4b59"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/n_counts/zarr.json",
+          "role": "data",
+          "size": 1174,
+          "sha256": "d3b31a3dc71b079518bdbb66c1d9f81f31541ebd2567f5d04618e5d34a2a10d2"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/quality/c/0",
+          "role": "data",
+          "size": 597,
+          "sha256": "36b97acf44798e5155883e96557ca4a27367dc1a56b42de465fdf4be8734bdad"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/quality/zarr.json",
+          "role": "data",
+          "size": 1178,
+          "sha256": "a036c5538182de9488ee8ffad20d7b8db56679ba10c40b61052a040983ee415a"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/region/categories/c/0",
+          "role": "data",
+          "size": 42,
+          "sha256": "4a5d0ff5d1a0ca2e7ce42dc61ddb4a308a565bcef0bd42bb32efbc3b777f2555"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/region/categories/zarr.json",
+          "role": "data",
+          "size": 1135,
+          "sha256": "3a03f8026b8e2fad29f8aaa5388783963b200b21189ef058ae2ae67e9316641f"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/region/codes/zarr.json",
+          "role": "data",
+          "size": 1094,
+          "sha256": "bbfe0ac75ded7c9a2f166b23c863d5bb15745d3421616b964396cfe974723a12"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/region/zarr.json",
+          "role": "data",
+          "size": 159,
+          "sha256": "750095a0ae1b24a156fd9b575430ddf30e716a361bd7e444d7cae92c9a175510"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/sample/categories/c/0",
+          "role": "data",
+          "size": 40,
+          "sha256": "ecc4fb0ebfae9029c510b82db39f4e2ab891c9673e91bea51b3edb3ac729136c"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/sample/categories/zarr.json",
+          "role": "data",
+          "size": 1135,
+          "sha256": "3a03f8026b8e2fad29f8aaa5388783963b200b21189ef058ae2ae67e9316641f"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/sample/codes/zarr.json",
+          "role": "data",
+          "size": 1094,
+          "sha256": "bbfe0ac75ded7c9a2f166b23c863d5bb15745d3421616b964396cfe974723a12"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/sample/zarr.json",
+          "role": "data",
+          "size": 159,
+          "sha256": "750095a0ae1b24a156fd9b575430ddf30e716a361bd7e444d7cae92c9a175510"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obs/zarr.json",
+          "role": "data",
+          "size": 303,
+          "sha256": "7aa1d45e55ea0781d6485d537df39591dd03c9d77a02b6fca3b3d674e7b0c16a"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obsm/X_umap/c/0/0",
+          "role": "data",
+          "size": 813,
+          "sha256": "a448e7814ed4d90bfb4a44bc89f48eb0fa4d395232bc3328521f38eb8b92f447"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obsm/X_umap/zarr.json",
+          "role": "data",
+          "size": 1209,
+          "sha256": "c1e90f3b07610088917f9f0910430ae0fdda888a58175c0226a50a08f50e3608"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obsm/spatial/c/0/0",
+          "role": "data",
+          "size": 666,
+          "sha256": "46a92c6d06b1b41bf6d0fa1ada6c5ccad1f977a4a560b95f3a6bfc379756c238"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obsm/spatial/zarr.json",
+          "role": "data",
+          "size": 1209,
+          "sha256": "b130051804aa0586f0d7bea2ab4d340d0f158ee2e4ad7119794e98d15c59cd25"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obsm/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/obsp/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/raw/zarr.json",
+          "role": "data",
+          "size": 593,
+          "sha256": "1ce12a87e18cbe8376ad7c758d9a36847b748c702205ea60b9249c729e871fad"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/uns/spatialdata_attrs/instance_key/c",
+          "role": "data",
+          "size": 21,
+          "sha256": "dacfde7aaf2e672bf640a662dc04077513481ca2a14fcfd2d70864cf87d2cf5b"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/uns/spatialdata_attrs/instance_key/zarr.json",
+          "role": "data",
+          "size": 625,
+          "sha256": "132705339800947940d59f8c7f2561eeeb2f02b844e429f34fa12d7810d74207"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/uns/spatialdata_attrs/region/c",
+          "role": "data",
+          "size": 22,
+          "sha256": "872d1894c7d8d47a0bee6191aedd954baddad3ce9af65246660fdf4feb1142ca"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/uns/spatialdata_attrs/region/zarr.json",
+          "role": "data",
+          "size": 625,
+          "sha256": "132705339800947940d59f8c7f2561eeeb2f02b844e429f34fa12d7810d74207"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/uns/spatialdata_attrs/region_key/c",
+          "role": "data",
+          "size": 23,
+          "sha256": "2dc1ab9dcaceca15c6082b7f303a980b5b8c6d664ca8998bbcedd87bb356625d"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/uns/spatialdata_attrs/region_key/zarr.json",
+          "role": "data",
+          "size": 625,
+          "sha256": "132705339800947940d59f8c7f2561eeeb2f02b844e429f34fa12d7810d74207"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/uns/spatialdata_attrs/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/uns/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/var/_index/c/0",
+          "role": "data",
+          "size": 156,
+          "sha256": "1b36320bd6d2df8c7ae21fe1ae3d6f3d5f1f4bb8591b52a42fe29c45ee229e68"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/var/_index/zarr.json",
+          "role": "data",
+          "size": 1141,
+          "sha256": "aa9ec418edc182d2cd9bc9dfd893f9fa5d1689f9d7d8338b048a4b6923e16d23"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/var/gene_id/c/0",
+          "role": "data",
+          "size": 161,
+          "sha256": "77ffb96e909b8e03f6089433815edf88cf6f30d43661588237ab3825379b8887"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/var/gene_id/zarr.json",
+          "role": "data",
+          "size": 1141,
+          "sha256": "aa9ec418edc182d2cd9bc9dfd893f9fa5d1689f9d7d8338b048a4b6923e16d23"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/var/zarr.json",
+          "role": "data",
+          "size": 204,
+          "sha256": "f0ed640866c0296472e026892b06ee516ec6071d1c40ff612b825770c0af7687"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/varm/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/varp/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/table/zarr.json",
+          "role": "data",
+          "size": 289,
+          "sha256": "5ff37b507c637f57ae9ab0e00e00ccfd3d97414a7361b07f772b3bd0d99fd5f3"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/tables/zarr.json",
+          "role": "data",
+          "size": 66,
+          "sha256": "36615682d5be9646729635067a75185212eb0c48d708ef06ad34c1f58dd587d2"
+        },
+        {
+          "path": "cells/S01_spatial.zarr/zarr.json",
+          "role": "data",
+          "size": 45523,
+          "sha256": "bc87ce036e8e7c58d89ff08106924b03dde4a79db2169ea12dbb2f1d67a0e145"
+        }
+      ]
+    },
+    {
+      "path": "cells/broken/cut.h5ad",
+      "type": "h5ad",
+      "viewer": "cell-map",
+      "state": "cut",
+      "see": "The viewer says that it cannot read the file, and it offers the download.",
+      "members": [
+        {
+          "path": "cells/broken/cut.h5ad",
+          "role": "data",
+          "size": 87768,
+          "sha256": "bc87fffa8957df0c9f9adff9b48f9056f3817db3ec62c7cacd710e060d3bde55"
+        }
+      ]
+    },
+    {
+      "path": "cells/broken/other_layout.h5ad",
+      "type": "h5ad",
+      "viewer": "cell-map",
+      "state": "refused",
+      "see": "The viewer says that it does not know the layout: the file is HDF5 and holds no annotated matrix.",
+      "members": [
+        {
+          "path": "cells/broken/other_layout.h5ad",
+          "role": "data",
+          "size": 4752,
+          "sha256": "ccea4607e6f579af0f8843e1d9323899469400abb7fb3f91b8a8d5a85b2f5a6f"
+        }
+      ]
+    },
+    {
+      "path": "cells/no_cells.h5ad",
+      "type": "h5ad",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "The viewer says that the file holds no cells.",
+      "expect": {
+        "cells": 0,
+        "features": 120,
+        "maps": {
+          "X_pca": [
+            0,
+            10
+          ],
+          "X_umap": [
+            0,
+            2
+          ],
+          "spatial": [
+            0,
+            2
+          ]
+        },
+        "matrix": "csr",
+        "cellsWithNoType": 0
+      },
+      "members": [
+        {
+          "path": "cells/no_cells.h5ad",
+          "role": "data",
+          "size": 42128,
+          "sha256": "013b71e7a6661a363f77a2a37d2cf472751ff0f46b80c0187cc4722cfbaf9d65"
+        }
+      ]
+    },
+    {
+      "path": "cells/study.h5ad",
+      "type": "h5ad",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "Seven separate clouds of cells on the UMAP. Color by cell_type: seven groups, and a few cells with no type.",
+      "group": "study",
+      "expect": {
+        "cells": 600,
+        "features": 120,
+        "maps": {
+          "X_pca": [
+            600,
+            10
+          ],
+          "X_umap": [
+            600,
+            2
+          ],
+          "spatial": [
+            600,
+            2
+          ]
+        },
+        "matrix": "csr",
+        "value": {
+          "cell": "S01_CGCCTCCCGTGTATGC-1",
+          "feature": "SMG020",
+          "is": 13.0
+        },
+        "cellsWithNoType": 33
+      },
+      "members": [
+        {
+          "path": "cells/study.h5ad",
+          "role": "data",
+          "size": 175537,
+          "sha256": "6fd416a4847fa21b2e9344603fe934537ea6e380ce9fea08443d9c0286595334"
+        }
+      ]
+    },
+    {
+      "path": "cells/study.loom",
+      "type": "loom",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "One map of 600 cells. Color by cell_type: seven groups, and a few cells with no type.",
+      "group": "study",
+      "expect": {
+        "cells": 600,
+        "features": 120,
+        "maps": {
+          "X_umap": [
+            600,
+            2
+          ]
+        },
+        "total": 80698
+      },
+      "members": [
+        {
+          "path": "cells/study.loom",
+          "role": "data",
+          "size": 155532,
+          "sha256": "d4f71ba3c0ee0723860f0e994b6384b71725cee0f28dd5653a2c332c2136b56c"
+        }
+      ]
+    },
+    {
+      "path": "cells/study.zarr",
+      "type": "anndata-zarr",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "The same map as cells/study.h5ad, from a Zarr store of the format 3.",
+      "group": "study",
+      "dataset": "zarr",
+      "expect": {
+        "cells": 600,
+        "features": 120,
+        "maps": {
+          "X_pca": [
+            600,
+            10
+          ],
+          "X_umap": [
+            600,
+            2
+          ],
+          "spatial": [
+            600,
+            2
+          ]
+        },
+        "matrix": "csr",
+        "value": {
+          "cell": "S01_CGCCTCCCGTGTATGC-1",
+          "feature": "SMG020",
+          "is": 13.0
+        },
+        "cellsWithNoType": 33,
+        "zarrFormat": 3
+      },
+      "members": [
+        {
+          "path": "cells/study.zarr/X/data/c/0",
+          "role": "data",
+          "size": 19913,
+          "sha256": "2118b52d4d2c61ba49626a5c71673f5aa7c926163d2d769b2187cf3cb4a73b31"
+        },
+        {
+          "path": "cells/study.zarr/X/data/zarr.json",
+          "role": "data",
+          "size": 625,
+          "sha256": "e144c31938434b1c9c2610f49775e6aa0e08d44c245a56ccb9f65e844dcbafff"
+        },
+        {
+          "path": "cells/study.zarr/X/indices/c/0",
+          "role": "data",
+          "size": 21518,
+          "sha256": "34d67e8a4a2071800a092e3e884cefca5772a99ddbf3d191d79a89a386428de5"
+        },
+        {
+          "path": "cells/study.zarr/X/indices/zarr.json",
+          "role": "data",
+          "size": 621,
+          "sha256": "5c22db8abeb8a118d961d80872844f1d89546ec80160ba9bd1185d36b869778b"
+        },
+        {
+          "path": "cells/study.zarr/X/indptr/c/0",
+          "role": "data",
+          "size": 1542,
+          "sha256": "7305a67146086d60a18a15ce47bd183546fcaf98c705ee2dfd9608df20e8f2cf"
+        },
+        {
+          "path": "cells/study.zarr/X/indptr/zarr.json",
+          "role": "data",
+          "size": 617,
+          "sha256": "000fcd10d9385807c130ae4fa686088f24fbe0114e23246e40416e5f5239983c"
+        },
+        {
+          "path": "cells/study.zarr/X/zarr.json",
+          "role": "data",
+          "size": 179,
+          "sha256": "212fbc4f1ca4986d72cdf70c9623f216a48ae001d7d77cb99a6b043ec21b2c36"
+        },
+        {
+          "path": "cells/study.zarr/layers/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/study.zarr/obs/_index/c/0",
+          "role": "data",
+          "size": 4570,
+          "sha256": "cca20c6492c6cba30a214f7b02367d5ad0850b97397388470a9cfb24eec9a3d3"
+        },
+        {
+          "path": "cells/study.zarr/obs/_index/zarr.json",
+          "role": "data",
+          "size": 661,
+          "sha256": "43e1dd38887c837198f411a08eea80d690a916821c226e4ccfe179ad70bcfa33"
+        },
+        {
+          "path": "cells/study.zarr/obs/cell_type/categories/c/0",
+          "role": "data",
+          "size": 85,
+          "sha256": "d3d942348877906697acc76ad5262ed35eef46b536c20f45fb723b22fb48b9d1"
+        },
+        {
+          "path": "cells/study.zarr/obs/cell_type/categories/zarr.json",
+          "role": "data",
+          "size": 657,
+          "sha256": "370d71c394f251a6bb06f16140e7a976d111bfc55824f30152a35ee752dfb447"
+        },
+        {
+          "path": "cells/study.zarr/obs/cell_type/codes/c/0",
+          "role": "data",
+          "size": 292,
+          "sha256": "12e0c5566c633b6d0e07710c2ef4f2ee1e0232b87467b921e6efaf6b68d165bb"
+        },
+        {
+          "path": "cells/study.zarr/obs/cell_type/codes/zarr.json",
+          "role": "data",
+          "size": 620,
+          "sha256": "bf90a379e2f13a972d5e2680b67972825b5c410c6d8c51f0e37fca0ed64c5613"
+        },
+        {
+          "path": "cells/study.zarr/obs/cell_type/zarr.json",
+          "role": "data",
+          "size": 159,
+          "sha256": "750095a0ae1b24a156fd9b575430ddf30e716a361bd7e444d7cae92c9a175510"
+        },
+        {
+          "path": "cells/study.zarr/obs/leiden/categories/c/0",
+          "role": "data",
+          "size": 39,
+          "sha256": "895266b204b3cd4ca575af499b5b55e981638a6669b3687ad783c3252266ea9a"
+        },
+        {
+          "path": "cells/study.zarr/obs/leiden/categories/zarr.json",
+          "role": "data",
+          "size": 657,
+          "sha256": "370d71c394f251a6bb06f16140e7a976d111bfc55824f30152a35ee752dfb447"
+        },
+        {
+          "path": "cells/study.zarr/obs/leiden/codes/c/0",
+          "role": "data",
+          "size": 285,
+          "sha256": "32a5ba9c28d7cd7ace5d18d2d6a5f54a755977a93584a49f37db7df742fe2051"
+        },
+        {
+          "path": "cells/study.zarr/obs/leiden/codes/zarr.json",
+          "role": "data",
+          "size": 620,
+          "sha256": "bf90a379e2f13a972d5e2680b67972825b5c410c6d8c51f0e37fca0ed64c5613"
+        },
+        {
+          "path": "cells/study.zarr/obs/leiden/zarr.json",
+          "role": "data",
+          "size": 159,
+          "sha256": "750095a0ae1b24a156fd9b575430ddf30e716a361bd7e444d7cae92c9a175510"
+        },
+        {
+          "path": "cells/study.zarr/obs/n_counts/c/0",
+          "role": "data",
+          "size": 813,
+          "sha256": "11d5511d46293c53641b0a53ffd30384e5f0ff3552a86d4f1697f3079b2d79a9"
+        },
+        {
+          "path": "cells/study.zarr/obs/n_counts/zarr.json",
+          "role": "data",
+          "size": 682,
+          "sha256": "992aefb0276dd05520c695924b058cd94cfad96f1441f1c4cdb15d0fe87f03f6"
+        },
+        {
+          "path": "cells/study.zarr/obs/quality/c/0",
+          "role": "data",
+          "size": 1925,
+          "sha256": "e3538aa3847e81550e71a890ea521aa7da7680e4a30c3bb4236ad0f974b09a23"
+        },
+        {
+          "path": "cells/study.zarr/obs/quality/zarr.json",
+          "role": "data",
+          "size": 686,
+          "sha256": "f4b2a47a48ac2cced7c98d5195ea4d109cc8c4e88b320123e27836ecfcb34c39"
+        },
+        {
+          "path": "cells/study.zarr/obs/sample/categories/c/0",
+          "role": "data",
+          "size": 41,
+          "sha256": "4005a4e597ce2143e09b7cd7d01e6e887852d3020cb125024bee07af567db26d"
+        },
+        {
+          "path": "cells/study.zarr/obs/sample/categories/zarr.json",
+          "role": "data",
+          "size": 657,
+          "sha256": "bcf3ddc4e390b037484feb00d2d8c0684e8679542ba831b3edd692d885cd7120"
+        },
+        {
+          "path": "cells/study.zarr/obs/sample/codes/c/0",
+          "role": "data",
+          "size": 33,
+          "sha256": "75dc621b4d63f5f04e86c1e4e0ee7f54e46ad499369a8c598d6b229e2d8f7656"
+        },
+        {
+          "path": "cells/study.zarr/obs/sample/codes/zarr.json",
+          "role": "data",
+          "size": 620,
+          "sha256": "bf90a379e2f13a972d5e2680b67972825b5c410c6d8c51f0e37fca0ed64c5613"
+        },
+        {
+          "path": "cells/study.zarr/obs/sample/zarr.json",
+          "role": "data",
+          "size": 159,
+          "sha256": "750095a0ae1b24a156fd9b575430ddf30e716a361bd7e444d7cae92c9a175510"
+        },
+        {
+          "path": "cells/study.zarr/obs/zarr.json",
+          "role": "data",
+          "size": 273,
+          "sha256": "d2d1aa0836eb52af52e9b3cace89252e7092804b272bae4d31f4354ce6f5e8e4"
+        },
+        {
+          "path": "cells/study.zarr/obsm/X_pca/c/0/0",
+          "role": "data",
+          "size": 21975,
+          "sha256": "a405d913022f6d3e7eef05ad3368a40eb11f67cdb3bf5d6f75271d8563b9a5b4"
+        },
+        {
+          "path": "cells/study.zarr/obsm/X_pca/zarr.json",
+          "role": "data",
+          "size": 706,
+          "sha256": "2448952dd4b2f086b464238434c8e8a94f8b7337e343a86b60aeb6b75c0927bc"
+        },
+        {
+          "path": "cells/study.zarr/obsm/X_umap/c/0/0",
+          "role": "data",
+          "size": 4331,
+          "sha256": "5e01199303bcfb4ec2d54d713ec766d1c1dac3b57c847964a5d75bc53d2aa700"
+        },
+        {
+          "path": "cells/study.zarr/obsm/X_umap/zarr.json",
+          "role": "data",
+          "size": 704,
+          "sha256": "84bc9dfb42d236b0a996c877ffb594a422e67544473913696784bf5691d2c6f3"
+        },
+        {
+          "path": "cells/study.zarr/obsm/spatial/c/0/0",
+          "role": "data",
+          "size": 3566,
+          "sha256": "d56c5bc637d4061db7ea3c87f587e696f5adad159e7697ae961124f69ab813bf"
+        },
+        {
+          "path": "cells/study.zarr/obsm/spatial/zarr.json",
+          "role": "data",
+          "size": 704,
+          "sha256": "55d15a3d6e337bd93825f20aad207c36c158d0e46bd884fb2e98a8d10f3b15cd"
+        },
+        {
+          "path": "cells/study.zarr/obsm/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/study.zarr/obsp/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/study.zarr/raw/zarr.json",
+          "role": "data",
+          "size": 593,
+          "sha256": "1ce12a87e18cbe8376ad7c758d9a36847b748c702205ea60b9249c729e871fad"
+        },
+        {
+          "path": "cells/study.zarr/uns/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/study.zarr/var/_index/c/0",
+          "role": "data",
+          "size": 136,
+          "sha256": "b831b3f9cca647d3ff6113025031e0127405d8edb521f49aea9e64a53801989d"
+        },
+        {
+          "path": "cells/study.zarr/var/_index/zarr.json",
+          "role": "data",
+          "size": 661,
+          "sha256": "e9b3d891c966dbb8886f2d552eee50a2242b9248ef0473f9841dbd198b12ed2f"
+        },
+        {
+          "path": "cells/study.zarr/var/gene_id/c/0",
+          "role": "data",
+          "size": 141,
+          "sha256": "755835be988f7722146584c262c1716a9741c6ab76d1dc28f9b4a2de2b6cd6c3"
+        },
+        {
+          "path": "cells/study.zarr/var/gene_id/zarr.json",
+          "role": "data",
+          "size": 661,
+          "sha256": "e9b3d891c966dbb8886f2d552eee50a2242b9248ef0473f9841dbd198b12ed2f"
+        },
+        {
+          "path": "cells/study.zarr/var/zarr.json",
+          "role": "data",
+          "size": 204,
+          "sha256": "f0ed640866c0296472e026892b06ee516ec6071d1c40ff612b825770c0af7687"
+        },
+        {
+          "path": "cells/study.zarr/varm/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/study.zarr/varp/zarr.json",
+          "role": "data",
+          "size": 130,
+          "sha256": "3b71cd7ac82afda3be8659859cdc067d6ecb68365cb55796632ccb0fcdb15fa3"
+        },
+        {
+          "path": "cells/study.zarr/zarr.json",
+          "role": "data",
+          "size": 21150,
+          "sha256": "103bcc6888db0f6918135479b8ab6b494453ab26a262625babeb9c2fee5b3dd6"
+        }
+      ]
+    },
+    {
+      "path": "cells/study_by_gene_id.h5ad",
+      "type": "h5ad",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "The same cells. The names of the genes are IDs, and a search finds a gene by its symbol too.",
+      "expect": {
+        "cells": 600,
+        "features": 120,
+        "maps": {
+          "X_pca": [
+            600,
+            10
+          ],
+          "X_umap": [
+            600,
+            2
+          ],
+          "spatial": [
+            600,
+            2
+          ]
+        },
+        "matrix": "csc",
+        "value": {
+          "cell": "S01_CGCCTCCCGTGTATGC-1",
+          "feature": "SYNG00000000020",
+          "is": 13.0
+        },
+        "cellsWithNoType": 33
+      },
+      "members": [
+        {
+          "path": "cells/study_by_gene_id.h5ad",
+          "role": "data",
+          "size": 201302,
+          "sha256": "cfa2100046a5484f2ee811005968b59348c5785b7d514bff93fa578f3372da72"
+        }
+      ]
+    },
+    {
+      "path": "cells/study_filtered_feature_bc_matrix.h5",
+      "type": "10x-h5",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "The counts of the 600 cells and no map: the viewer says that the file has no map.",
+      "expect": {
+        "cells": 600,
+        "features": 120,
+        "maps": {},
+        "total": 80698
+      },
+      "members": [
+        {
+          "path": "cells/study_filtered_feature_bc_matrix.h5",
+          "role": "data",
+          "size": 83853,
+          "sha256": "ad0883daee70d64a79829e93a22059ee0385f2b2d00439022c89befb557dd374"
+        }
+      ]
+    },
+    {
+      "path": "cells/study_v2.zarr",
+      "type": "anndata-zarr",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "The same map as cells/study.h5ad, from a Zarr store of the format 2.",
+      "dataset": "zarr",
+      "expect": {
+        "cells": 600,
+        "features": 120,
+        "maps": {
+          "X_pca": [
+            600,
+            10
+          ],
+          "X_umap": [
+            600,
+            2
+          ],
+          "spatial": [
+            600,
+            2
+          ]
+        },
+        "matrix": "csr",
+        "value": {
+          "cell": "S01_CGCCTCCCGTGTATGC-1",
+          "feature": "SMG020",
+          "is": 13.0
+        },
+        "cellsWithNoType": 33,
+        "zarrFormat": 2
+      },
+      "members": [
+        {
+          "path": "cells/study_v2.zarr/.zattrs",
+          "role": "data",
+          "size": 63,
+          "sha256": "e28034e4b5943a87781c59c4bd68d8631de6ca37e13fd12141330deddcd9a230"
+        },
+        {
+          "path": "cells/study_v2.zarr/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        },
+        {
+          "path": "cells/study_v2.zarr/.zmetadata",
+          "role": "data",
+          "size": 8931,
+          "sha256": "0d21fda86bf0038f2c4d9f9ab493079dc5f4bced8e8204b906d38650753dfb87"
+        },
+        {
+          "path": "cells/study_v2.zarr/X/.zattrs",
+          "role": "data",
+          "size": 101,
+          "sha256": "453a2e5dc9048a6e1b5cb5cdd481a5fb8aba7372c974401916dc687a7a82558e"
+        },
+        {
+          "path": "cells/study_v2.zarr/X/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        },
+        {
+          "path": "cells/study_v2.zarr/X/data/.zarray",
+          "role": "data",
+          "size": 299,
+          "sha256": "4c014af85cb49e6bc5caab054c4c0c6a05924f533b0b99e078770b9885b5d0b0"
+        },
+        {
+          "path": "cells/study_v2.zarr/X/data/.zattrs",
+          "role": "data",
+          "size": 2,
+          "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        },
+        {
+          "path": "cells/study_v2.zarr/X/data/0",
+          "role": "data",
+          "size": 39854,
+          "sha256": "91374ae51a89992ed86af076799b48d60625152b9a0af3c2f8e03cf76aade812"
+        },
+        {
+          "path": "cells/study_v2.zarr/X/indices/.zarray",
+          "role": "data",
+          "size": 297,
+          "sha256": "57f196a0a9cb83209d13e51ec7bf3b649faf10df82e89e5e28fd67cccbb9d812"
+        },
+        {
+          "path": "cells/study_v2.zarr/X/indices/.zattrs",
+          "role": "data",
+          "size": 2,
+          "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        },
+        {
+          "path": "cells/study_v2.zarr/X/indices/0",
+          "role": "data",
+          "size": 21356,
+          "sha256": "37020736252952648939a6a15f690aaf2e571ec4885464c6f9097829d752fe44"
+        },
+        {
+          "path": "cells/study_v2.zarr/X/indptr/.zarray",
+          "role": "data",
+          "size": 293,
+          "sha256": "c3d00d867a74a124b9579526b27c04fc6fdd6397809870f85caef7db5997b83c"
+        },
+        {
+          "path": "cells/study_v2.zarr/X/indptr/.zattrs",
+          "role": "data",
+          "size": 2,
+          "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        },
+        {
+          "path": "cells/study_v2.zarr/X/indptr/0",
+          "role": "data",
+          "size": 1229,
+          "sha256": "b0bc79c498b4e7871f1271923333da506d152854cef51e8689de5645cc368d39"
+        },
+        {
+          "path": "cells/study_v2.zarr/layers/.zattrs",
+          "role": "data",
+          "size": 60,
+          "sha256": "1e28b3d0c19a6906bcf987c4a0d0f639ac8240acf0b96f01f46e114df2782d45"
+        },
+        {
+          "path": "cells/study_v2.zarr/layers/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/.zattrs",
+          "role": "data",
+          "size": 187,
+          "sha256": "44b13e314f493e53ce26d79b090c2341195bf95f8bfe583ff4e3bc1a59864409"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/_index/.zarray",
+          "role": "data",
+          "size": 330,
+          "sha256": "17e44c17e4d6d24b682bd4e3276a948c2b018b2995186a79775e587b4d6c9fc3"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/_index/.zattrs",
+          "role": "data",
+          "size": 68,
+          "sha256": "ee8ca18e98a68876d87ddd7d0d1e0f7caac51747fc0e4bb3d39f7ab41aa6f565"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/_index/0",
+          "role": "data",
+          "size": 8250,
+          "sha256": "830f523a197f10c1fb13718862acfd9a181742c05c2970cd2aabfb6f5bfdd72c"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/cell_type/.zattrs",
+          "role": "data",
+          "size": 87,
+          "sha256": "e9aa6ed30ddf24c5f805ec9be9282b1d22a9749d48c754dd77a8118667792eac"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/cell_type/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/cell_type/categories/.zarray",
+          "role": "data",
+          "size": 326,
+          "sha256": "1cdb1fe1a18e301cb3cd3c36b6961aa1b538666c841558455dc0f38e905e6a72"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/cell_type/categories/.zattrs",
+          "role": "data",
+          "size": 68,
+          "sha256": "ee8ca18e98a68876d87ddd7d0d1e0f7caac51747fc0e4bb3d39f7ab41aa6f565"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/cell_type/categories/0",
+          "role": "data",
+          "size": 106,
+          "sha256": "ec1b8030163befbec188976520d54e22437101b30185405c58950544dba56b46"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/cell_type/codes/.zarray",
+          "role": "data",
+          "size": 293,
+          "sha256": "eb669a6cf511c615a6cc2bec9ed871f55f82f56fb551d7068b78e5a1a9817e37"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/cell_type/codes/.zattrs",
+          "role": "data",
+          "size": 61,
+          "sha256": "d9384d3b91514fb2502e2e9d1aa0aba41f59f983c04aae31dada61f0a028fa44"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/cell_type/codes/0",
+          "role": "data",
+          "size": 616,
+          "sha256": "7717dbfdfcf8ff78c2b25f47bcca5b804b05cf2012ad5dd0c62c92e987fd3269"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/leiden/.zattrs",
+          "role": "data",
+          "size": 87,
+          "sha256": "e9aa6ed30ddf24c5f805ec9be9282b1d22a9749d48c754dd77a8118667792eac"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/leiden/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/leiden/categories/.zarray",
+          "role": "data",
+          "size": 326,
+          "sha256": "1cdb1fe1a18e301cb3cd3c36b6961aa1b538666c841558455dc0f38e905e6a72"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/leiden/categories/.zattrs",
+          "role": "data",
+          "size": 68,
+          "sha256": "ee8ca18e98a68876d87ddd7d0d1e0f7caac51747fc0e4bb3d39f7ab41aa6f565"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/leiden/categories/0",
+          "role": "data",
+          "size": 55,
+          "sha256": "a0fe158521de3127520d316fa802bda1e0f15c13f0ac82456198aa1bf74b8727"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/leiden/codes/.zarray",
+          "role": "data",
+          "size": 293,
+          "sha256": "eb669a6cf511c615a6cc2bec9ed871f55f82f56fb551d7068b78e5a1a9817e37"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/leiden/codes/.zattrs",
+          "role": "data",
+          "size": 61,
+          "sha256": "d9384d3b91514fb2502e2e9d1aa0aba41f59f983c04aae31dada61f0a028fa44"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/leiden/codes/0",
+          "role": "data",
+          "size": 616,
+          "sha256": "667f8b796fc70efc5b434249daba0cc4f011c8e72fa98f4707b3c3257f75cc4f"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/n_counts/.zarray",
+          "role": "data",
+          "size": 293,
+          "sha256": "8d4ad8a650ffb53fc75896133e4b132c499fb2961b4e042760102ef5bf5600c8"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/n_counts/.zattrs",
+          "role": "data",
+          "size": 61,
+          "sha256": "d9384d3b91514fb2502e2e9d1aa0aba41f59f983c04aae31dada61f0a028fa44"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/n_counts/0",
+          "role": "data",
+          "size": 675,
+          "sha256": "c2b84c0bea364a4515c23c23f086f2451f09f5ee043d64fe5506f634c6e3d1a2"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/quality/.zarray",
+          "role": "data",
+          "size": 295,
+          "sha256": "d288bce050dcdeb78703a3514b70e51d089deb91eca958f10cca24231eef4ebc"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/quality/.zattrs",
+          "role": "data",
+          "size": 61,
+          "sha256": "d9384d3b91514fb2502e2e9d1aa0aba41f59f983c04aae31dada61f0a028fa44"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/quality/0",
+          "role": "data",
+          "size": 4318,
+          "sha256": "d18e851789813ddf0c8beb7326af09ac1c275104a863123c3c9d23817350ecbe"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/sample/.zattrs",
+          "role": "data",
+          "size": 87,
+          "sha256": "e9aa6ed30ddf24c5f805ec9be9282b1d22a9749d48c754dd77a8118667792eac"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/sample/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/sample/categories/.zarray",
+          "role": "data",
+          "size": 326,
+          "sha256": "8eabb40179a03cf32bc5207a88aecc83baed71f20d9cfc686c94fde9cfa2f54d"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/sample/categories/.zattrs",
+          "role": "data",
+          "size": 68,
+          "sha256": "ee8ca18e98a68876d87ddd7d0d1e0f7caac51747fc0e4bb3d39f7ab41aa6f565"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/sample/categories/0",
+          "role": "data",
+          "size": 62,
+          "sha256": "de69aa5110d6765738d786a537fa635ef1b2a9725873f70d6db1becffb17b6df"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/sample/codes/.zarray",
+          "role": "data",
+          "size": 293,
+          "sha256": "eb669a6cf511c615a6cc2bec9ed871f55f82f56fb551d7068b78e5a1a9817e37"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/sample/codes/.zattrs",
+          "role": "data",
+          "size": 61,
+          "sha256": "d9384d3b91514fb2502e2e9d1aa0aba41f59f983c04aae31dada61f0a028fa44"
+        },
+        {
+          "path": "cells/study_v2.zarr/obs/sample/codes/0",
+          "role": "data",
+          "size": 60,
+          "sha256": "0353e0100daf92aed72600a01322b482e3a59244bd89c948c5a0525495b38c71"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsm/.zattrs",
+          "role": "data",
+          "size": 60,
+          "sha256": "1e28b3d0c19a6906bcf987c4a0d0f639ac8240acf0b96f01f46e114df2782d45"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsm/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsm/X_pca/.zarray",
+          "role": "data",
+          "size": 311,
+          "sha256": "b78d0b9e46aed04b95c03e9a5af5c0302fec56395ef020bca48542f9d448fac2"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsm/X_pca/.zattrs",
+          "role": "data",
+          "size": 61,
+          "sha256": "d9384d3b91514fb2502e2e9d1aa0aba41f59f983c04aae31dada61f0a028fa44"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsm/X_pca/0.0",
+          "role": "data",
+          "size": 23024,
+          "sha256": "d89904ce706a783ad3c4461065d1177541a547641e207773866023d79713824b"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsm/X_umap/.zarray",
+          "role": "data",
+          "size": 309,
+          "sha256": "977bbf5d5d50dc0f89e9d799a9c3de56e2a6a93e709a77be1e807c6df5b82d67"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsm/X_umap/.zattrs",
+          "role": "data",
+          "size": 61,
+          "sha256": "d9384d3b91514fb2502e2e9d1aa0aba41f59f983c04aae31dada61f0a028fa44"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsm/X_umap/0.0",
+          "role": "data",
+          "size": 4632,
+          "sha256": "6ffc302c50c8d87ab4ed86f51443732b0f9a8c63f5ca28194bdf26595e71d6e6"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsm/spatial/.zarray",
+          "role": "data",
+          "size": 309,
+          "sha256": "f22dba62c90ebf160458feb43abb88ed8e0ddfb989d12618553bb76ee4fc3e02"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsm/spatial/.zattrs",
+          "role": "data",
+          "size": 61,
+          "sha256": "d9384d3b91514fb2502e2e9d1aa0aba41f59f983c04aae31dada61f0a028fa44"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsm/spatial/0.0",
+          "role": "data",
+          "size": 8151,
+          "sha256": "cf6517d1b8bbb8e81993e61b6697fb0fd40725181f160b3e725d80b41e9a572c"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsp/.zattrs",
+          "role": "data",
+          "size": 60,
+          "sha256": "1e28b3d0c19a6906bcf987c4a0d0f639ac8240acf0b96f01f46e114df2782d45"
+        },
+        {
+          "path": "cells/study_v2.zarr/obsp/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        },
+        {
+          "path": "cells/study_v2.zarr/raw/.zarray",
+          "role": "data",
+          "size": 275,
+          "sha256": "bafb2734a154d2dfdcfd1d21bfef0dae5fe3c0485cbf6da479527b3137a38df1"
+        },
+        {
+          "path": "cells/study_v2.zarr/raw/.zattrs",
+          "role": "data",
+          "size": 60,
+          "sha256": "de3642b65705a9a2676376d71de9460752384afc434ae7a6f7d5db151e980d85"
+        },
+        {
+          "path": "cells/study_v2.zarr/uns/.zattrs",
+          "role": "data",
+          "size": 60,
+          "sha256": "1e28b3d0c19a6906bcf987c4a0d0f639ac8240acf0b96f01f46e114df2782d45"
+        },
+        {
+          "path": "cells/study_v2.zarr/uns/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        },
+        {
+          "path": "cells/study_v2.zarr/var/.zattrs",
+          "role": "data",
+          "size": 126,
+          "sha256": "5e66b3347deed5a8e88f89d31992ed95706f5ec00d9ca20d34f7b9e8de99859a"
+        },
+        {
+          "path": "cells/study_v2.zarr/var/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        },
+        {
+          "path": "cells/study_v2.zarr/var/_index/.zarray",
+          "role": "data",
+          "size": 330,
+          "sha256": "20c53641497edab3f8245a461887947eab35fca83ae2f4713dfaf31880e6c403"
+        },
+        {
+          "path": "cells/study_v2.zarr/var/_index/.zattrs",
+          "role": "data",
+          "size": 68,
+          "sha256": "ee8ca18e98a68876d87ddd7d0d1e0f7caac51747fc0e4bb3d39f7ab41aa6f565"
+        },
+        {
+          "path": "cells/study_v2.zarr/var/_index/0",
+          "role": "data",
+          "size": 534,
+          "sha256": "8716b3a440ff7ce6d3ab1d8c53db86f1bbf1c407b33e30adf703623736066a4e"
+        },
+        {
+          "path": "cells/study_v2.zarr/var/gene_id/.zarray",
+          "role": "data",
+          "size": 330,
+          "sha256": "20c53641497edab3f8245a461887947eab35fca83ae2f4713dfaf31880e6c403"
+        },
+        {
+          "path": "cells/study_v2.zarr/var/gene_id/.zattrs",
+          "role": "data",
+          "size": 68,
+          "sha256": "ee8ca18e98a68876d87ddd7d0d1e0f7caac51747fc0e4bb3d39f7ab41aa6f565"
+        },
+        {
+          "path": "cells/study_v2.zarr/var/gene_id/0",
+          "role": "data",
+          "size": 556,
+          "sha256": "dfd0861258f3becb3dc0a6482e94d2e2275517cfd2ebc7ace8a6ecff07cf2e86"
+        },
+        {
+          "path": "cells/study_v2.zarr/varm/.zattrs",
+          "role": "data",
+          "size": 60,
+          "sha256": "1e28b3d0c19a6906bcf987c4a0d0f639ac8240acf0b96f01f46e114df2782d45"
+        },
+        {
+          "path": "cells/study_v2.zarr/varm/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        },
+        {
+          "path": "cells/study_v2.zarr/varp/.zattrs",
+          "role": "data",
+          "size": 60,
+          "sha256": "1e28b3d0c19a6906bcf987c4a0d0f639ac8240acf0b96f01f46e114df2782d45"
+        },
+        {
+          "path": "cells/study_v2.zarr/varp/.zgroup",
+          "role": "data",
+          "size": 22,
+          "sha256": "7c578b275a7ccb234a2427d173bed71c9e7dc5d413052265b68ab5f9b2812ff3"
+        }
+      ]
+    },
+    {
+      "path": "cells/two modalities.h5mu",
+      "type": "h5mu",
+      "viewer": "cell-map",
+      "state": "whole",
+      "see": "Two modalities, rna and prot, each with a map of its own.",
+      "expect": {
+        "cells": 600,
+        "modalities": {
+          "rna": 120,
+          "prot": 5
+        }
+      },
+      "members": [
+        {
+          "path": "cells/two modalities.h5mu",
+          "role": "data",
+          "size": 496901,
+          "sha256": "fb8b2c2f29e1947afc094b325a30f2495ba848b458bcba001539901dfbf92c44"
+        }
+      ]
+    },
+    {
+      "path": "code/analysis.py",
+      "type": "python",
+      "viewer": "code",
+      "state": "whole",
+      "see": "Four lines of Python with colors.",
+      "members": [
+        {
+          "path": "code/analysis.py",
+          "role": "data",
+          "size": 98,
+          "sha256": "f1164a205fd7d7074306fec5fc2998af758f538eefd1592b0857d00346a1157c"
+        }
+      ]
+    },
+    {
+      "path": "code/first look.ipynb",
+      "type": "notebook",
+      "viewer": "drawn",
+      "state": "whole",
+      "see": "A title, one cell with code, and its output 600.",
+      "expect": {
+        "cells": 2
+      },
+      "members": [
+        {
+          "path": "code/first look.ipynb",
+          "role": "data",
+          "size": 597,
+          "sha256": "dd94cbfbef107cd88e9899ebc16ccee9b737d01045cb9e87ec13e1b2fc4c8682"
+        }
+      ]
+    },
+    {
+      "path": "code/parameters.yaml",
+      "type": "yaml",
+      "viewer": "code",
+      "state": "whole",
+      "see": "Three keys.",
+      "expect": {
+        "keys": [
+          "samples",
+          "treated",
+          "threshold"
+        ]
+      },
+      "members": [
+        {
+          "path": "code/parameters.yaml",
+          "role": "data",
+          "size": 52,
+          "sha256": "6a9531a84bffe4c3ac9452c4bc4e1ff441253b16c0b89ebabd3812a1bc4c0841"
+        }
+      ]
+    },
+    {
+      "path": "code/plot of the counts.R",
+      "type": "r",
+      "viewer": "code",
+      "state": "whole",
+      "see": "Two lines of R with colors.",
+      "members": [
+        {
+          "path": "code/plot of the counts.R",
+          "role": "data",
+          "size": 90,
+          "sha256": "0868b354c768abc4dd50cc23ef668ac01aafd82d1dbc2826b931a8a16fd20d71"
+        }
+      ]
+    },
+    {
+      "path": "code/run.info.json",
+      "type": "json",
+      "viewer": "code",
+      "state": "whole",
+      "see": "Two keys.",
+      "expect": {
+        "keys": [
+          "samples",
+          "seed"
+        ]
+      },
+      "members": [
+        {
+          "path": "code/run.info.json",
+          "role": "data",
+          "size": 108,
+          "sha256": "cf4388bc4899ae62dc8beab83e9201be5eb02e13d9a5dc464f9f9b2b026810d9"
+        }
+      ]
+    },
+    {
+      "path": "contacts/S01.mcool",
+      "type": "mcool",
+      "viewer": "contact-map",
+      "state": "whole",
+      "see": "A bright diagonal with two blocks on chrS1.",
+      "expect": {
+        "resolutions": [
+          1000,
+          2000,
+          5000
+        ],
+        "contacts": 17072
+      },
+      "members": [
+        {
+          "path": "contacts/S01.mcool",
+          "role": "data",
+          "size": 97504,
+          "sha256": "45f1f07f531fe10e0d3846f0f34e85d1e66bc64c0ea75e4297c9414b50086ded"
+        }
+      ]
+    },
+    {
+      "path": "documents/protocol.pdf",
+      "type": "pdf",
+      "viewer": "pdf",
+      "state": "whole",
+      "see": "Two pages with one line of text each.",
+      "expect": {
+        "pages": 2,
+        "text": "Protocol of the invented study"
+      },
+      "members": [
+        {
+          "path": "documents/protocol.pdf",
+          "role": "data",
+          "size": 1831,
+          "sha256": "d2c5ac28d72e236c0213be4294c6d318eba12325a2bcf8e038e092a668968264"
+        }
+      ]
+    },
+    {
+      "path": "figures/old volcano plot.gif",
+      "type": "gif",
+      "viewer": "figure",
+      "state": "whole",
+      "see": "A volcano plot. Ten red points lie on the right.",
+      "expect": {
+        "width": 200,
+        "height": 150
+      },
+      "members": [
+        {
+          "path": "figures/old volcano plot.gif",
+          "role": "data",
+          "size": 5085,
+          "sha256": "207adb708aca751a7c5930b0bd6dbebd13a7b1f896f9335da51dacea64e233ca"
+        }
+      ]
+    },
+    {
+      "path": "figures/preview.small.webp",
+      "type": "webp",
+      "viewer": "figure",
+      "state": "whole",
+      "see": "A volcano plot. Ten red points lie on the right.",
+      "expect": {
+        "width": 200,
+        "height": 150
+      },
+      "members": [
+        {
+          "path": "figures/preview.small.webp",
+          "role": "data",
+          "size": 2668,
+          "sha256": "7058bec2a488993def9eeb1dfccbb7c6a208f684d4742de17e2dd808f5569d5c"
+        }
+      ]
+    },
+    {
+      "path": "figures/small volcano.jpg",
+      "type": "jpeg",
+      "viewer": "figure",
+      "state": "whole",
+      "see": "A volcano plot. Ten red points lie on the right.",
+      "expect": {
+        "width": 200,
+        "height": 150
+      },
+      "members": [
+        {
+          "path": "figures/small volcano.jpg",
+          "role": "data",
+          "size": 4468,
+          "sha256": "d10588758a2c2f1f09d0b9a13564decdbdc8ac76681aa4845a56569e87784159"
+        }
+      ]
+    },
+    {
+      "path": "figures/treated against control.svg",
+      "type": "svg",
+      "viewer": "figure",
+      "state": "whole",
+      "see": "A volcano plot. Ten red points lie on the right.",
+      "members": [
+        {
+          "path": "figures/treated against control.svg",
+          "role": "data",
+          "size": 40739,
+          "sha256": "d44a174b63287fc2fa61961b7f387d9dd532a3354e511aa94adf26767ef1fc95"
+        }
+      ]
+    },
+    {
+      "path": "figures/volcano.png",
+      "type": "png",
+      "viewer": "figure",
+      "state": "whole",
+      "see": "A volcano plot. Ten red points lie on the right.",
+      "expect": {
+        "width": 400,
+        "height": 300
+      },
+      "members": [
+        {
+          "path": "figures/volcano.png",
+          "role": "data",
+          "size": 15948,
+          "sha256": "3ffa063e4cd57025abf851db544cc484193f410c063cd5dc1843b29488c9947c"
+        }
+      ]
+    },
+    {
+      "path": "genome/synthetic.fa",
+      "type": "fasta",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "Two invented contigs, chrS1 and chrS2.",
+      "expect": {
+        "sequences": {
+          "chrS1": 40000,
+          "chrS2": 20000
+        }
+      },
+      "members": [
+        {
+          "path": "genome/synthetic.fa",
+          "role": "data",
+          "size": 61033,
+          "sha256": "e5617b8f1fea031905e49f2b9f714a155d367b02d7216d7a2b06d7cfb9220728"
+        },
+        {
+          "path": "genome/synthetic.fa.fai",
+          "role": "index",
+          "size": 45,
+          "sha256": "c5566407901f2687cd206d04bc94c8e24c757b0d5f6686f1d0e72157a19a4f62"
+        }
+      ]
+    },
+    {
+      "path": "hard cases/a_name_that_does_not_end_a_name_that_does_not_end_a_name_that_does_not_end_a_name_that_does_not_end_a_name_that_does_not_end_and_then_it_ends_here.txt",
+      "type": "text",
+      "viewer": "code",
+      "state": "whole",
+      "see": "A list cuts the name and keeps its extension. The full name is in reach.",
+      "members": [
+        {
+          "path": "hard cases/a_name_that_does_not_end_a_name_that_does_not_end_a_name_that_does_not_end_a_name_that_does_not_end_a_name_that_does_not_end_and_then_it_ends_here.txt",
+          "role": "data",
+          "size": 31,
+          "sha256": "0364f08dd8da39322c3b4a6aff51c6258968a165146dbf397810dfb70ee6f752"
+        }
+      ]
+    },
+    {
+      "path": "hard cases/empty.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "empty",
+      "see": "The viewer says that the file is empty.",
+      "members": [
+        {
+          "path": "hard cases/empty.csv",
+          "role": "data",
+          "size": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ]
+    },
+    {
+      "path": "hard cases/really_a_picture.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "refused",
+      "see": "The viewer says that the content is no table. The file is a picture with a wrong extension.",
+      "members": [
+        {
+          "path": "hard cases/really_a_picture.csv",
+          "role": "data",
+          "size": 15948,
+          "sha256": "3ffa063e4cd57025abf851db544cc484193f410c063cd5dc1843b29488c9947c"
+        }
+      ]
+    },
+    {
+      "path": "hard cases/Übersicht der Größen – naïve Zellen, 結果 (Kopie 2).csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The name shows each letter, and the table has the column größe.",
+      "expect": {
+        "rows": 1,
+        "columns": [
+          "größe",
+          "wert"
+        ]
+      },
+      "members": [
+        {
+          "path": "hard cases/Übersicht der Größen – naïve Zellen, 結果 (Kopie 2).csv",
+          "role": "data",
+          "size": 19,
+          "sha256": "e4fd591c00977cc09b2d1188a036105c20276be28adcd4ed5650a588394d10fe"
+        }
+      ]
+    },
+    {
+      "path": "images/S01_fluorescence.ome.tiff",
+      "type": "ome-tiff",
+      "viewer": "image-tiles",
+      "state": "whole",
+      "see": "Bright nuclei on black in DAPI, a band of cells in PanCK, and single cells in CD45.",
+      "expect": {
+        "shapes": [
+          [
+            3,
+            1024,
+            1024
+          ],
+          [
+            3,
+            512,
+            512
+          ],
+          [
+            3,
+            256,
+            256
+          ]
+        ],
+        "channels": [
+          "DAPI",
+          "PanCK",
+          "CD45"
+        ],
+        "micronsPerPixel": 0.5,
+        "max": [
+          30000,
+          18000,
+          12000
+        ]
+      },
+      "members": [
+        {
+          "path": "images/S01_fluorescence.ome.tiff",
+          "role": "data",
+          "size": 43510,
+          "sha256": "c08329cbdf19e1ec79b2b31941a4e898c134defe16fbdb430913226e8129a226"
+        }
+      ]
+    },
+    {
+      "path": "images/S01_fluorescence.zarr",
+      "type": "ome-zarr",
+      "viewer": "image-tiles",
+      "state": "whole",
+      "see": "The same picture as images/S01_fluorescence.ome.tiff.",
+      "dataset": "zarr",
+      "expect": {
+        "shapes": [
+          [
+            3,
+            1024,
+            1024
+          ],
+          [
+            3,
+            512,
+            512
+          ],
+          [
+            3,
+            256,
+            256
+          ]
+        ],
+        "channels": [
+          "DAPI",
+          "PanCK",
+          "CD45"
+        ],
+        "micronsPerPixel": 0.5,
+        "max": [
+          30000,
+          18000,
+          12000
+        ],
+        "omeVersion": "0.5",
+        "zarrFormat": 3
+      },
+      "members": [
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/0/0",
+          "role": "data",
+          "size": 209,
+          "sha256": "7097575d24136dc6eeb3b878dfe292a70f15adaf17092503f34589d3f341c925"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/0/1",
+          "role": "data",
+          "size": 301,
+          "sha256": "4c095dc16fc7ee39f8fa455e0024483549cf1eb5798e2f5eb81a44886a549172"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/0/2",
+          "role": "data",
+          "size": 180,
+          "sha256": "1e0c752bfb81bef4a1adc906b27c171209bb89271d4290d5b0c6b53766911429"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/0/3",
+          "role": "data",
+          "size": 196,
+          "sha256": "09c6973e37d4b271c8d9595960790f0f8d17738ea9ba5d980eed0ab05dffa9ae"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/1/0",
+          "role": "data",
+          "size": 265,
+          "sha256": "e35b6581f43eb2f08717d108da6ef57da2246efd14ce264ccfa1dc5207d33611"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/1/1",
+          "role": "data",
+          "size": 352,
+          "sha256": "d7373f4f739c543d4bae4c922fd4e63accd55fc4af22b037bd9ac7c74576ee32"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/1/2",
+          "role": "data",
+          "size": 628,
+          "sha256": "622fc201cb9a94263a564606c9519ba1c63aad8217eea1fa01a89552ffe3ff51"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/1/3",
+          "role": "data",
+          "size": 489,
+          "sha256": "6d7d1248dce48f4e9844134eec0d8947903a4407ea6bed0a19d05fe5d02105b1"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/2/0",
+          "role": "data",
+          "size": 498,
+          "sha256": "a42cc2e7fa8a7d6621f80dbab10385e7a0bedbd0de9c22956f801b0dfceab83e"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/2/1",
+          "role": "data",
+          "size": 536,
+          "sha256": "b5997c2a360bc9f468c43d4f3f2599967241654d10904c566deb77387e9a7531"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/2/2",
+          "role": "data",
+          "size": 255,
+          "sha256": "7f616433171b492ce00730bdea1052da0968eaf994321fd1b4c00f0f2299b45c"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/2/3",
+          "role": "data",
+          "size": 299,
+          "sha256": "855f28a9a04d5c41c44f1f1174234a73a6404666e0475ff1bdb1cb03f4a726d8"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/3/0",
+          "role": "data",
+          "size": 237,
+          "sha256": "3522b414b441259e9ae2804712883fa3b5702d6292347ca8ce6c3a55d8272bdb"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/3/1",
+          "role": "data",
+          "size": 190,
+          "sha256": "27e6c59afa3e65052179ad9b393fe39b455c1bb47766e148b91f5dfc08873f14"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/3/2",
+          "role": "data",
+          "size": 392,
+          "sha256": "29a09b801b1c4b76c34ebfa46d93e7ca348fa0f8124b9d243476d7254de1c16c"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/0/3/3",
+          "role": "data",
+          "size": 261,
+          "sha256": "afb35c25d4c0649720df005ae8c73f142d70af14dd802fca3f7ec067af9a8e49"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/1/1/1",
+          "role": "data",
+          "size": 740,
+          "sha256": "d10f5825a1a105884c90f1e07bf6e624d695e3a7494f3163b4dcbf55e7fe02ae"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/1/1/2",
+          "role": "data",
+          "size": 1125,
+          "sha256": "65f496e973c453ef82bc78a096c379662f049c677bbefbffc131fdc564472256"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/1/1/3",
+          "role": "data",
+          "size": 504,
+          "sha256": "75dae05e2c4e8cb691549013b303a4096fb7ec7fbdff3a95efdb0621780699d3"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/1/2/0",
+          "role": "data",
+          "size": 652,
+          "sha256": "2422db514a894339e801a0b1cdf9f2b7ea59dba57645a7136ee964db13908172"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/1/2/1",
+          "role": "data",
+          "size": 640,
+          "sha256": "99e8a1b16628e44486b60e3a97e6752350ae5c6282f72470138af0023b17109d"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/1/2/2",
+          "role": "data",
+          "size": 70,
+          "sha256": "d22b80abe5d873377fada566459e0047fab8893285b1854dc5b80c458c95af83"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/1/2/3",
+          "role": "data",
+          "size": 351,
+          "sha256": "1957c7a6494621808c4ee7fe2e7b7c6b98824b67ec3dd8eadddb0623d64106ef"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/0/0",
+          "role": "data",
+          "size": 311,
+          "sha256": "1cba6bd0f234fd344593025254231a0048d5ce98e8e0a883a92d0d66526ce1a0"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/0/1",
+          "role": "data",
+          "size": 460,
+          "sha256": "38760ae91f5fd7ab96dc05dcd22d05d02fba6cf7c2c7425fbc8dff708eb66ee0"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/0/3",
+          "role": "data",
+          "size": 316,
+          "sha256": "fb3f275154de7899e157f885f73fb5d2223f43d1140d4b6e1e632876d5359138"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/1/0",
+          "role": "data",
+          "size": 317,
+          "sha256": "4ebf5e8f5a9e051d879dd74f1a7e68f8a3f1256a61ff43d080eba1380599c85d"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/1/1",
+          "role": "data",
+          "size": 475,
+          "sha256": "295eed47e792b1ee42583deb41473ad4fd1676cb4e75bb9f8a95759a3460448f"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/1/2",
+          "role": "data",
+          "size": 440,
+          "sha256": "c73cb0bdaefdb442fdc11673ca7e0ef658ba01398198cd89545cd0b171460e09"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/1/3",
+          "role": "data",
+          "size": 379,
+          "sha256": "884835a3cd6aa18f3d25bb9154beffd2c899d45850a5f31fa4ddd35708a60802"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/2/0",
+          "role": "data",
+          "size": 499,
+          "sha256": "749a9a08b1763fce8c2895d4b163b259a2f9c1c4c59605d8dd89cf3f10e44ea8"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/2/1",
+          "role": "data",
+          "size": 514,
+          "sha256": "c8eb626c0ff8bc0316b4a45db25ff954aebaf08e46f7cb1d43ae522383582bd6"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/2/2",
+          "role": "data",
+          "size": 531,
+          "sha256": "a8ae99e269480b3e85fe056b58c052ead367ab3d24faca0e14f8db0243ea3f34"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/2/3",
+          "role": "data",
+          "size": 363,
+          "sha256": "f2be79b575e805c63976af7566322d4706e14e5bedf2fb7953fe854b59093a38"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/3/0",
+          "role": "data",
+          "size": 343,
+          "sha256": "3c8854efd77dffdf6888fbc970bd9370da0fcf064e3d021df8359584ad94e6f6"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/3/1",
+          "role": "data",
+          "size": 300,
+          "sha256": "dda0bd7085fcf98b1d71eb097f37f30b9e04e01f8681b0e6b77f6049793f3f02"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/3/2",
+          "role": "data",
+          "size": 455,
+          "sha256": "8d001d4f04b1fe81bf81c041d71f76617f4c26210c1da2a2af95cccf7de8cdd4"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/c/2/3/3",
+          "role": "data",
+          "size": 170,
+          "sha256": "99fc1bf589312361a2f3619d354a28ab1b1ad5faa9a5e4859f75dac747b21284"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s0/zarr.json",
+          "role": "data",
+          "size": 714,
+          "sha256": "54fea0e5ef2af3df752d76d80f44cf27eebb5df51c831019f6bdf7eed4bd9064"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/c/0/0/0",
+          "role": "data",
+          "size": 649,
+          "sha256": "ecf0373d8336cacf8fb2d91fe73307e773fc1881a0aa9c13b90893451056dc47"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/c/0/0/1",
+          "role": "data",
+          "size": 715,
+          "sha256": "98dc81b1f9a3c2f539ef282dcc7202a8c41309a8a21cf1ac33077ff89fea153d"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/c/0/1/0",
+          "role": "data",
+          "size": 847,
+          "sha256": "4dc9feac76fa9fce711a9ab14f4f1ee56797af075741de379805301fb85bfc19"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/c/0/1/1",
+          "role": "data",
+          "size": 649,
+          "sha256": "4b6e77607a9e67663eeab013e070e6cc4105cd3243e2cbfbc24aef91070cc6a0"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/c/1/0/0",
+          "role": "data",
+          "size": 310,
+          "sha256": "1d9de11626993c6857cc6b95477cb0b468f173920b217e95dd5d5c62086c1d11"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/c/1/0/1",
+          "role": "data",
+          "size": 681,
+          "sha256": "f2369d52f97e53d0e5440cc49c5abcf4ed7098240dca996320c3d0196ff4174c"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/c/1/1/0",
+          "role": "data",
+          "size": 704,
+          "sha256": "76ef6c3196a07a359d095d9e4724445118ed90f6cad8146c4177782b1dca75bb"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/c/1/1/1",
+          "role": "data",
+          "size": 141,
+          "sha256": "2dc2bc2f365faeed2bb1373d78c34af1d91a5ab3b0d02d9baccff0ff36cffeee"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/c/2/0/0",
+          "role": "data",
+          "size": 652,
+          "sha256": "ebbecd8838b9eb62fdf703b65bebcdedfe16ef4a65def808952d952e458a65e3"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/c/2/0/1",
+          "role": "data",
+          "size": 502,
+          "sha256": "f1aa03d99efaf439070f3ae15ca8942bfa5382f5ac939da2532c751591b32ba8"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/c/2/1/0",
+          "role": "data",
+          "size": 833,
+          "sha256": "f9c0ba474185b5e5325a90c6b864cb4bddd7be42b1c92f90c5994120ece0afd1"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/c/2/1/1",
+          "role": "data",
+          "size": 670,
+          "sha256": "1d0c94453053c11944eaec3b183f961f70b05257d3638a90db203a2d99280695"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s1/zarr.json",
+          "role": "data",
+          "size": 712,
+          "sha256": "726a20126e51bc75500a10652fedfbd70818c745b671c04e3099c79a00452461"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s2/c/0/0/0",
+          "role": "data",
+          "size": 1387,
+          "sha256": "841d3d0691f82e339d4e35a40afd76425cd02f690a0f0feb84a56ec4c1da45c3"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s2/c/1/0/0",
+          "role": "data",
+          "size": 773,
+          "sha256": "fa7f8c908ea3aa4681a2d628c408000e628b2597d0cb7634275b8406539906c6"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s2/c/2/0/0",
+          "role": "data",
+          "size": 1314,
+          "sha256": "38c1f1f8d65d308ac91f036cd53bda5361c1086efc019590e0475f1d2af67fae"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/s2/zarr.json",
+          "role": "data",
+          "size": 712,
+          "sha256": "c3328241f0cc2c3fc77ec2c7da69c01e9c1f9d71b304853887b540402c08273f"
+        },
+        {
+          "path": "images/S01_fluorescence.zarr/zarr.json",
+          "role": "data",
+          "size": 2277,
+          "sha256": "4c0ec3507de39a54d69b97bc5a3fbfe6a993279ea560df14a9894b63ca4a70f2"
+        }
+      ]
+    },
+    {
+      "path": "images/S01_stain.svs",
+      "type": "svs",
+      "viewer": "image-tiles",
+      "state": "whole",
+      "see": "Purple nuclei in pink cells on a light ground, sharp at each zoom.",
+      "expect": {
+        "levels": [
+          [
+            1024,
+            1024
+          ],
+          [
+            512,
+            512
+          ],
+          [
+            256,
+            256
+          ]
+        ],
+        "micronsPerPixel": 0.5
+      },
+      "members": [
+        {
+          "path": "images/S01_stain.svs",
+          "role": "data",
+          "size": 91597,
+          "sha256": "b5ba49c287709e6b48f57a8c2fba5d0bf20858f972e4a6ee9039277044b00bd4"
+        }
+      ]
+    },
+    {
+      "path": "images/S01_stain.tif",
+      "type": "tiled-tiff",
+      "viewer": "image-tiles",
+      "state": "whole",
+      "see": "Purple nuclei in pink cells on a light ground, sharp at each zoom.",
+      "expect": {
+        "levels": [
+          [
+            1024,
+            1024
+          ],
+          [
+            512,
+            512
+          ],
+          [
+            256,
+            256
+          ]
+        ]
+      },
+      "members": [
+        {
+          "path": "images/S01_stain.tif",
+          "role": "data",
+          "size": 76189,
+          "sha256": "c3ec115546cb88c9a8b22c77a1280c69cf47b39a2f1a6a2a993c124094d643e5"
+        }
+      ]
+    },
+    {
+      "path": "images/S01_stain_dicom",
+      "type": "dicom-wsi",
+      "viewer": "image-tiles",
+      "state": "whole",
+      "see": "Purple nuclei in pink cells on a light ground, sharp at each zoom.",
+      "dataset": "dicom",
+      "expect": {
+        "levels": [
+          [
+            1024,
+            1024
+          ],
+          [
+            512,
+            512
+          ],
+          [
+            256,
+            256
+          ]
+        ]
+      },
+      "members": [
+        {
+          "path": "images/S01_stain_dicom/level_0.dcm",
+          "role": "data",
+          "size": 58744,
+          "sha256": "ff5659dc7e62681db0ca1a825170aebfdc782e6090734942c8e5eff0351f71d5"
+        },
+        {
+          "path": "images/S01_stain_dicom/level_1.dcm",
+          "role": "data",
+          "size": 23236,
+          "sha256": "aba94bba79007593b1fb85019710e41b980f572379b4383698fafaa0a828a338"
+        },
+        {
+          "path": "images/S01_stain_dicom/level_2.dcm",
+          "role": "data",
+          "size": 11216,
+          "sha256": "2a95f2db3cb018f21739704355150c857df3136c3626e513d8cf5d6e34834277"
+        }
+      ]
+    },
+    {
+      "path": "images/broken/cut.ome.tiff",
+      "type": "ome-tiff",
+      "viewer": "image-tiles",
+      "state": "cut",
+      "see": "The viewer says that it cannot read the file.",
+      "members": [
+        {
+          "path": "images/broken/cut.ome.tiff",
+          "role": "data",
+          "size": 21755,
+          "sha256": "8da18a4993225026c5feb5b29acb1da7a2a802db4a90eea0911b06803bb7c0a9"
+        }
+      ]
+    },
+    {
+      "path": "images/broken/float_volume.tif",
+      "type": "tiled-tiff",
+      "viewer": "image-tiles",
+      "state": "refused",
+      "see": "The viewer says that it does not know the layout: the file has no tiles and holds numbers of 64 bits.",
+      "members": [
+        {
+          "path": "images/broken/float_volume.tif",
+          "role": "data",
+          "size": 2304,
+          "sha256": "33cc1df552a46ddc03d97f38c5f1a959a30f72b942cb12b329b34aab24d82f17"
+        }
+      ]
+    },
+    {
+      "path": "images/overview.czi",
+      "type": "czi",
+      "viewer": "summary",
+      "state": "whole",
+      "see": "The facts of the file and the download. No viewer reads the format.",
+      "expect": {
+        "width": 512,
+        "height": 512
+      },
+      "members": [
+        {
+          "path": "images/overview.czi",
+          "role": "data",
+          "size": 9024,
+          "sha256": "4086c4c1dfcc00b3f00a303bda8d8d296bb41ea06db53e76c50c26bb193705ab"
+        }
+      ]
+    },
+    {
+      "path": "intervals/S01_peaks.narrowPeak",
+      "type": "narrowpeak",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "Boxes where the signal of signal/S01.bw is high.",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "records": 105,
+        "recordsInLocus": 4
+      },
+      "members": [
+        {
+          "path": "intervals/S01_peaks.narrowPeak",
+          "role": "data",
+          "size": 4309,
+          "sha256": "2834a0ffef9ffb15338b0884882519774e4984a00407e2340939dd5fbd7feb40"
+        }
+      ]
+    },
+    {
+      "path": "intervals/genes.bb",
+      "type": "bigbed",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The same boxes as intervals/genes.bed.",
+      "group": "genes",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "records": 120,
+        "recordsInLocus": 8
+      },
+      "members": [
+        {
+          "path": "intervals/genes.bb",
+          "role": "data",
+          "size": 2840,
+          "sha256": "14f61a9b48b92870aa0e5cdaef91b055dcdd96a149056fe945df7b06a840d4cb"
+        }
+      ]
+    },
+    {
+      "path": "intervals/genes.bed",
+      "type": "bed",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "One box for each gene, with its symbol and its direction.",
+      "group": "genes",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "records": 120,
+        "recordsInLocus": 8
+      },
+      "members": [
+        {
+          "path": "intervals/genes.bed",
+          "role": "data",
+          "size": 3632,
+          "sha256": "87ed99991fc177036a6636804c8a87e3d17d4b0daef501b33ea262eb3e8667ed"
+        }
+      ]
+    },
+    {
+      "path": "intervals/genes.gff3",
+      "type": "gff3",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The 120 genes, each with one transcript.",
+      "group": "genes",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "genes": 120,
+        "genesInLocus": 8
+      },
+      "members": [
+        {
+          "path": "intervals/genes.gff3",
+          "role": "data",
+          "size": 18024,
+          "sha256": "e2d9836825cf7db2377aea9e1662f21bee43671147bd524ae1fa708be9ca11cd"
+        }
+      ]
+    },
+    {
+      "path": "intervals/genes.gtf",
+      "type": "gtf",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The 120 genes, each with one transcript.",
+      "group": "genes",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "genes": 120,
+        "genesInLocus": 8
+      },
+      "members": [
+        {
+          "path": "intervals/genes.gtf",
+          "role": "data",
+          "size": 39456,
+          "sha256": "b0129a0b23da8ebfbbedb2a40f44a5031fbf37cab6ebff2a4a2957fe1ce60e91"
+        }
+      ]
+    },
+    {
+      "path": "microbiome/abundance.biom",
+      "type": "biom",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "Eight taxa in six samples. The taxa are the tips of microbiome/taxa.nwk.",
+      "expect": {
+        "taxa": 8,
+        "samples": 6,
+        "total": 1130
+      },
+      "members": [
+        {
+          "path": "microbiome/abundance.biom",
+          "role": "data",
+          "size": 1533,
+          "sha256": "8cd65f72ae41a8cfaf45128d94150423952a2fd3308d3b1480806f6a391ccbf2"
+        }
+      ]
+    },
+    {
+      "path": "microbiome/taxa.nwk",
+      "type": "newick",
+      "viewer": "tree",
+      "state": "whole",
+      "see": "A tree with eight tips. The branch of Taxon_G is the longest.",
+      "expect": {
+        "tips": [
+          "Taxon_A",
+          "Taxon_B",
+          "Taxon_C",
+          "Taxon_D",
+          "Taxon_E",
+          "Taxon_F",
+          "Taxon_G",
+          "Taxon_H"
+        ],
+        "length": 1.59
+      },
+      "members": [
+        {
+          "path": "microbiome/taxa.nwk",
+          "role": "data",
+          "size": 149,
+          "sha256": "1bd53cfbd4546044fa0930b19fb1dcebe175d58021c9ba8c67bcf1ad2b8ff4b3"
+        }
+      ]
+    },
+    {
+      "path": "microbiome/tree of taxa.nex",
+      "type": "nexus",
+      "viewer": "tree",
+      "state": "whole",
+      "see": "The same tree as microbiome/taxa.nwk.",
+      "expect": {
+        "tips": [
+          "Taxon_A",
+          "Taxon_B",
+          "Taxon_C",
+          "Taxon_D",
+          "Taxon_E",
+          "Taxon_F",
+          "Taxon_G",
+          "Taxon_H"
+        ],
+        "length": 1.59
+      },
+      "members": [
+        {
+          "path": "microbiome/tree of taxa.nex",
+          "role": "data",
+          "size": 309,
+          "sha256": "bdfec2e909b538c6bddbee51fb5938809ebdc8f62664bcbbc5a5fee502d6c15e"
+        }
+      ]
+    },
+    {
+      "path": "plates/layout of the wells.txt",
+      "type": "text",
+      "viewer": "code",
+      "state": "whole",
+      "see": "One line of text.",
+      "members": [
+        {
+          "path": "plates/layout of the wells.txt",
+          "role": "data",
+          "size": 54,
+          "sha256": "65e4302d8981429563bf8208e271b50ffaebf75b976ea1c70b5695effaa3567b"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_001.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 1.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_001.csv",
+          "role": "data",
+          "size": 359,
+          "sha256": "67d4d984e9bce92d4590ed200b37bbdb9c64d7de4404168be46aa5fe420f6de1"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_002.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 2.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_002.csv",
+          "role": "data",
+          "size": 358,
+          "sha256": "4e8895d8a26cf98935c907af22182cdee4a50a5cf844ca52fe9a013e60055fe9"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_003.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 3.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_003.csv",
+          "role": "data",
+          "size": 359,
+          "sha256": "fd4c116bd06096020e85d0b383ec9c9069ef2da8a9d3879e42e1e93d24ae4b0e"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_004.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 4.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_004.csv",
+          "role": "data",
+          "size": 358,
+          "sha256": "26635f5d0f772717e3a3f4271031590f98282a59935f40dac23323a9c35a9a04"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_005.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 5.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_005.csv",
+          "role": "data",
+          "size": 357,
+          "sha256": "b22c988d55c10ebf3401993235f45f57ca5f5832c46c8e02e184426fdfb309ed"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_006.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 6.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_006.csv",
+          "role": "data",
+          "size": 359,
+          "sha256": "16a071145b4690e22156ccbba0e3d3a84be3f538c9f578faf7c1a7a0e74021ce"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_007.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 7.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_007.csv",
+          "role": "data",
+          "size": 360,
+          "sha256": "f3335419a3257247e5292d15018d7c517df8b593dca7ffc72c5fb693ef032b70"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_008.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 8.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_008.csv",
+          "role": "data",
+          "size": 360,
+          "sha256": "928cbb3e8afd8553d1362a47dcdfcfdb8f8d0d06a7934eb34cea0736f434f47c"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_009.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 9.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_009.csv",
+          "role": "data",
+          "size": 360,
+          "sha256": "a7a5ec91a945dd58ae0dc734d9d2818c27973a7838e9dc65d8cfc072c10fb209"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_010.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 10.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_010.csv",
+          "role": "data",
+          "size": 360,
+          "sha256": "8cca9d4c7054a6fa3d796119b6970d4b0a704e48f4b96d477afe435726d56578"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_011.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 11.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_011.csv",
+          "role": "data",
+          "size": 360,
+          "sha256": "319e3c30f9e0b08a8fa257b7179b9b61fff958d28fa7631d50831c878a121680"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_012.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 12.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_012.csv",
+          "role": "data",
+          "size": 363,
+          "sha256": "006fab24ef1ef9e4400ac910c9a3e5ec84b0fe07dbec840aa5eac6b85723d0f6"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_013.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 13.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_013.csv",
+          "role": "data",
+          "size": 364,
+          "sha256": "ef45b60739b159e9f9833e0b3db78072507c083aed12af1e1633cee0ae253368"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_014.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 14.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_014.csv",
+          "role": "data",
+          "size": 362,
+          "sha256": "525c496b60e936d2a3b49605f66aa7d43274705fa79dfbcef178e011ab952530"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_015.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 15.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_015.csv",
+          "role": "data",
+          "size": 363,
+          "sha256": "42f3b8323aac1ad8b90d15d1bbf89f4896c7621539187cf424acbe90e00c3117"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_016.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 16.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_016.csv",
+          "role": "data",
+          "size": 361,
+          "sha256": "ea5e33b935368f56363fb88aaaf39e22e12a70d81ca904f08002a3b87969cc65"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_017.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 17.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_017.csv",
+          "role": "data",
+          "size": 362,
+          "sha256": "206cc73a720789e5acc532cf428ab12c36616cc5360388067606ec559584b7de"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_018.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 18.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_018.csv",
+          "role": "data",
+          "size": 362,
+          "sha256": "5dc982c587a2c7ebcd5ec880a7bea624752e045c0d1638811019b1847a157ac9"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_019.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 19.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_019.csv",
+          "role": "data",
+          "size": 363,
+          "sha256": "e8b110f59775b52bdc562153b05ba09a239985fe6bf2d9759ebd22f60738dc53"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_020.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 20.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_020.csv",
+          "role": "data",
+          "size": 362,
+          "sha256": "fb10469e48d1a9b2ec3130295f40fcecec368feeef55c006c7877e9e3a90b89b"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_021.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 21.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_021.csv",
+          "role": "data",
+          "size": 362,
+          "sha256": "788d870c4eb106cc8d7840cdfdc9067b629fa72db594f6731b0be3d71031ae0a"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_022.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 22.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_022.csv",
+          "role": "data",
+          "size": 363,
+          "sha256": "636f3fae61ced76a9e6f38b56ff0a3afb786d401ab7fa1af8f35f04f43f0bf42"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_023.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 23.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_023.csv",
+          "role": "data",
+          "size": 361,
+          "sha256": "e29b2643009b66cee540225bed2e8d7b8a164aad60e6ecb356a76be1f86c3e4e"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_024.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The 24 wells of the plate 24.",
+      "group": "plates",
+      "expect": {
+        "rows": 24,
+        "columns": [
+          "well",
+          "dose_um",
+          "signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_024.csv",
+          "role": "data",
+          "size": 362,
+          "sha256": "349952b50dcd1f569b642b7c5054c3f02859a56c407fc0c710af64bd36a8d499"
+        }
+      ]
+    },
+    {
+      "path": "plates/plate_025.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "One row: a summary of the plates.",
+      "group": "plates",
+      "misfit": "It is a summary that an analysis wrote. Only its name fits the plates.",
+      "expect": {
+        "rows": 1,
+        "columns": [
+          "plates",
+          "wells",
+          "mean_signal"
+        ]
+      },
+      "members": [
+        {
+          "path": "plates/plate_025.csv",
+          "role": "data",
+          "size": 38,
+          "sha256": "f71ea5e57798d62962ad691eac5865038d79c791e10d34f2f916959dca0634eb"
+        }
+      ]
+    },
+    {
+      "path": "radiology/broken/cut.nii.gz",
+      "type": "nifti",
+      "viewer": "slices",
+      "state": "cut",
+      "see": "The viewer says that it cannot read the file.",
+      "members": [
+        {
+          "path": "radiology/broken/cut.nii.gz",
+          "role": "data",
+          "size": 628,
+          "sha256": "4ea5dec6f41c8cf72329d5c5edd788bd1801e5f8ceea20d1cbf1c1eaf2f4037e"
+        }
+      ]
+    },
+    {
+      "path": "radiology/ct",
+      "type": "dicom-series",
+      "viewer": "slices",
+      "state": "whole",
+      "see": "A gray body with a white spine. A round lesion on one side is largest at slice 15.",
+      "dataset": "dicom",
+      "group": "series",
+      "expect": {
+        "slices": 24,
+        "rows": 64,
+        "columns": 64,
+        "spacing": [
+          2.5,
+          1.5,
+          1.5
+        ],
+        "min": -1000,
+        "max": 700,
+        "window": [
+          40,
+          400
+        ]
+      },
+      "members": [
+        {
+          "path": "radiology/ct/IM0001.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "d498e8a73fa81f666ab9a03225d0f6e09d66b434b016b0f46e8906715c4fef7d"
+        },
+        {
+          "path": "radiology/ct/IM0002.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "5a9309583d12191fe6f2f15154298110ac675e0442a27d920c11c4f94d849601"
+        },
+        {
+          "path": "radiology/ct/IM0003.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "23aa2ac4c45814022694cce6e844f1aabb5156dbfba3a124e1d6b7b1a8f3a79f"
+        },
+        {
+          "path": "radiology/ct/IM0004.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "92f88494568cbd5a0154ce4f8c66637a2171447dc4e69dbae2d6caf73d4fdc2d"
+        },
+        {
+          "path": "radiology/ct/IM0005.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "d1dc85e799158f681e11969e20ec2706d8f0f7a40bcea952e316f0ea0473894a"
+        },
+        {
+          "path": "radiology/ct/IM0006.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "0a314933c66dd2caaf0dea6f265e6ce413384ed8b50198ef785ca968949cbf0f"
+        },
+        {
+          "path": "radiology/ct/IM0007.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "236ec566d01d68c825a3c68396adc2804e126c45666bcdf71b083c0bb31553d7"
+        },
+        {
+          "path": "radiology/ct/IM0008.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "0c82ab4d2a2174330ed9c33eae78baa56dc9bab91f2c1fe24830973680178b1c"
+        },
+        {
+          "path": "radiology/ct/IM0009.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "a26d9098f1cce9e1785d3bd77a89e78690832d0bcd9cb88b756db31fdbb20be8"
+        },
+        {
+          "path": "radiology/ct/IM0010.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "24aa64e77c5a15494b6d7221974c82b538f3ed6daeff996edd3cf85a47235ad4"
+        },
+        {
+          "path": "radiology/ct/IM0011.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "b54bb6216f61c63e28ce0c42963a09861e6d9bbcad5dd386e6b364af7b325cef"
+        },
+        {
+          "path": "radiology/ct/IM0012.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "e35cef7956e6f766252f8c3030ec12b5c72bdea4608d9b84a1a3d6204c578776"
+        },
+        {
+          "path": "radiology/ct/IM0013.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "46dbf42a3ab112b47ce566e9ec65659e22b5652677a1b71ca3cad0a49f557556"
+        },
+        {
+          "path": "radiology/ct/IM0014.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "399415fbcdc27a5aec49b5a2cf25f6421936a9276dfefbb9fcb78a31413d2c9e"
+        },
+        {
+          "path": "radiology/ct/IM0015.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "4a750f1fa412f9228e648b2ce04250c3f8d625c2902dd63a37ad1da6c4b6f2f3"
+        },
+        {
+          "path": "radiology/ct/IM0016.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "31854005f0e555caa64d77c4e1344999c643a220b696fec084a90de19a9f0d5b"
+        },
+        {
+          "path": "radiology/ct/IM0017.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "b6626194f66c8525acaefe07b41d1aaa60b4463055457f04415e75a3b6da87e0"
+        },
+        {
+          "path": "radiology/ct/IM0018.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "d9a2d160cc0b90e65f447a74b2e94cf7406674fff188259eaea585ae3d0c2572"
+        },
+        {
+          "path": "radiology/ct/IM0019.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "3426034cb9b88ef91d2198211cdb7d09882a071b3e648535f101c4fd986469c5"
+        },
+        {
+          "path": "radiology/ct/IM0020.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "ae905e0f41632e870fa2201d8d7edf22f8c2f534b3f303614763b271d5cc6bd5"
+        },
+        {
+          "path": "radiology/ct/IM0021.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "b78bcc27c248700d455847ac31881fbfbb34e32122a789d7d771e01f9feb1697"
+        },
+        {
+          "path": "radiology/ct/IM0022.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "c13e5f98c3a39afcf3124550d0e734fe08979e69465c33a5b1b3e4fe4ad30251"
+        },
+        {
+          "path": "radiology/ct/IM0023.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "97d51917e6fa69a1ffa710d2ebadb5608e35513097721a060510b3bd0b5da439"
+        },
+        {
+          "path": "radiology/ct/IM0024.dcm",
+          "role": "data",
+          "size": 9518,
+          "sha256": "306aebbec3312c214a65cd25ab8fb8808d133e293f5e8d3dcd6fd58342adcaa8"
+        }
+      ]
+    },
+    {
+      "path": "radiology/ct.nii.gz",
+      "type": "nifti",
+      "viewer": "slices",
+      "state": "whole",
+      "see": "A gray body with a white spine. A round lesion on one side is largest at slice 15.",
+      "expect": {
+        "slices": 24,
+        "rows": 64,
+        "columns": 64,
+        "spacing": [
+          2.5,
+          1.5,
+          1.5
+        ],
+        "min": -1000,
+        "max": 700
+      },
+      "members": [
+        {
+          "path": "radiology/ct.nii.gz",
+          "role": "data",
+          "size": 1257,
+          "sha256": "336de1881377d68f543042305f3f1cd98f5f32a6f78fc0d836487a2d209b075a"
+        }
+      ]
+    },
+    {
+      "path": "radiology/ct.nrrd",
+      "type": "nrrd",
+      "viewer": "slices",
+      "state": "whole",
+      "see": "A gray body with a white spine. A round lesion on one side is largest at slice 15.",
+      "expect": {
+        "slices": 24,
+        "rows": 64,
+        "columns": 64,
+        "spacing": [
+          2.5,
+          1.5,
+          1.5
+        ],
+        "min": -1000,
+        "max": 700
+      },
+      "members": [
+        {
+          "path": "radiology/ct.nrrd",
+          "role": "data",
+          "size": 1458,
+          "sha256": "8aa5ea9809478eb42fca74341734b921192a98e42d0ea37effb447c7a7c21c59"
+        }
+      ]
+    },
+    {
+      "path": "radiology/mr",
+      "type": "dicom-series",
+      "viewer": "slices",
+      "state": "whole",
+      "see": "The same body with a dark spine and a bright lesion.",
+      "dataset": "dicom",
+      "group": "series",
+      "expect": {
+        "slices": 12,
+        "rows": 64,
+        "columns": 64,
+        "spacing": [
+          5.0,
+          1.5,
+          1.5
+        ],
+        "min": 0,
+        "max": 600
+      },
+      "members": [
+        {
+          "path": "radiology/mr/IM0001.dcm",
+          "role": "data",
+          "size": 9544,
+          "sha256": "74f29a6e3c1e9448e94cd87690fff34d402d37765e6ebc4baccf4150ebd113bc"
+        },
+        {
+          "path": "radiology/mr/IM0002.dcm",
+          "role": "data",
+          "size": 9544,
+          "sha256": "2235f22bf2f6b6d9c71fbc37a69c34887b02457ccbc18263af1d764257646286"
+        },
+        {
+          "path": "radiology/mr/IM0003.dcm",
+          "role": "data",
+          "size": 9544,
+          "sha256": "efbbd4329cd6b3220b2644db9cf5bdf951ea119dfd4038115ad4a831382a0142"
+        },
+        {
+          "path": "radiology/mr/IM0004.dcm",
+          "role": "data",
+          "size": 9544,
+          "sha256": "e6dd82c90f5939c54bfe7be6bcd3881b8be67c4d7018335e9bf04260c1abb6cf"
+        },
+        {
+          "path": "radiology/mr/IM0005.dcm",
+          "role": "data",
+          "size": 9544,
+          "sha256": "c3b6515dec74282ffa1cb28b0977c5cf21ea937e4540032ba85a2b67c69d8ded"
+        },
+        {
+          "path": "radiology/mr/IM0006.dcm",
+          "role": "data",
+          "size": 9544,
+          "sha256": "f02dc8999b78ab155c969bab9e77de2bc8c08f79f1854297dc633534d42469ab"
+        },
+        {
+          "path": "radiology/mr/IM0007.dcm",
+          "role": "data",
+          "size": 9544,
+          "sha256": "4e221a5afb1d80c1c08b2f800439c80da46824089786b443f04cf724e0a3178a"
+        },
+        {
+          "path": "radiology/mr/IM0008.dcm",
+          "role": "data",
+          "size": 9544,
+          "sha256": "be5efe8b07705ebe49be736b01fa9f692ba451827f6e49946607cd5d55006c09"
+        },
+        {
+          "path": "radiology/mr/IM0009.dcm",
+          "role": "data",
+          "size": 9544,
+          "sha256": "914b70477f56fffd2aac77069a39c6aa0a1a18e43768a8117fda5eadeebb23aa"
+        },
+        {
+          "path": "radiology/mr/IM0010.dcm",
+          "role": "data",
+          "size": 9544,
+          "sha256": "d602876c8937e3374d8471276ed212752df5a5a462b4e79c930cb2c2f6765113"
+        },
+        {
+          "path": "radiology/mr/IM0011.dcm",
+          "role": "data",
+          "size": 9544,
+          "sha256": "960a6fa01abdf7f9e8a767a8f4994efd339a990d80f6ef04e0748ee25e7beb78"
+        },
+        {
+          "path": "radiology/mr/IM0012.dcm",
+          "role": "data",
+          "size": 9544,
+          "sha256": "c1b49b003e46c04cc6eafbf39cff8723d96818f7694e4321375237aebc6b1877"
+        }
+      ]
+    },
+    {
+      "path": "reads/README.md",
+      "type": "markdown",
+      "viewer": "code",
+      "state": "whole",
+      "see": "The formatted text, with one title.",
+      "members": [
+        {
+          "path": "reads/README.md",
+          "role": "data",
+          "size": 88,
+          "sha256": "0b2a78dee51db17dcbccc56d48e0e26ca97d2fc492f2ee15ce0fa17a09b9a68b"
+        }
+      ]
+    },
+    {
+      "path": "reads/S01_R1.fastq.gz",
+      "type": "fastq",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "The reads 1 of the sample S01, with a quality that falls to the end.",
+      "group": "reads",
+      "expect": {
+        "reads": 400,
+        "length": 75
+      },
+      "members": [
+        {
+          "path": "reads/S01_R1.fastq.gz",
+          "role": "data",
+          "size": 9113,
+          "sha256": "acdc96fc46e99a5a13116d7d492c5d79ab9811a5a6fc81620a907084d08fbd6e"
+        }
+      ]
+    },
+    {
+      "path": "reads/S01_R2.fastq.gz",
+      "type": "fastq",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "The reads 2 of the sample S01, with a quality that falls to the end.",
+      "group": "reads",
+      "expect": {
+        "reads": 400,
+        "length": 75
+      },
+      "members": [
+        {
+          "path": "reads/S01_R2.fastq.gz",
+          "role": "data",
+          "size": 9181,
+          "sha256": "4e8cce866ecb86800145aa063f3dcecd9cb0b7d69ca532db50a3488c934981da"
+        }
+      ]
+    },
+    {
+      "path": "reads/S02_R1.fastq.gz",
+      "type": "fastq",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "The reads 1 of the sample S02, with a quality that falls to the end.",
+      "group": "reads",
+      "expect": {
+        "reads": 400,
+        "length": 75
+      },
+      "members": [
+        {
+          "path": "reads/S02_R1.fastq.gz",
+          "role": "data",
+          "size": 9290,
+          "sha256": "7e7d820111955e489ac07a6ab0376d6a83b9372985ad32d3941124c6d4ead610"
+        }
+      ]
+    },
+    {
+      "path": "reads/S02_R2.fastq.gz",
+      "type": "fastq",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "The reads 2 of the sample S02, with a quality that falls to the end.",
+      "group": "reads",
+      "expect": {
+        "reads": 400,
+        "length": 75
+      },
+      "members": [
+        {
+          "path": "reads/S02_R2.fastq.gz",
+          "role": "data",
+          "size": 9265,
+          "sha256": "0ddc011ef9a6199c7b76da542d255ac69fe2d41c3764d140bcb08d6802a5cf60"
+        }
+      ]
+    },
+    {
+      "path": "reads/S03_R1.fastq.gz",
+      "type": "fastq",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "The reads 1 of the sample S03, with a quality that falls to the end.",
+      "group": "reads",
+      "expect": {
+        "reads": 400,
+        "length": 75
+      },
+      "members": [
+        {
+          "path": "reads/S03_R1.fastq.gz",
+          "role": "data",
+          "size": 9442,
+          "sha256": "0d906c3e6bf7fa8a3b3428688437066632f43c02bcd207f7e6e931cb212f4d23"
+        }
+      ]
+    },
+    {
+      "path": "reads/S03_R2.fastq.gz",
+      "type": "fastq",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "The reads 2 of the sample S03, with a quality that falls to the end.",
+      "group": "reads",
+      "expect": {
+        "reads": 400,
+        "length": 75
+      },
+      "members": [
+        {
+          "path": "reads/S03_R2.fastq.gz",
+          "role": "data",
+          "size": 9464,
+          "sha256": "6610f44ee15da8de69fbee650628be289471f1c0ea1e912505ce92ac8011ca17"
+        }
+      ]
+    },
+    {
+      "path": "reads/S04_R1.fastq.gz",
+      "type": "fastq",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "The reads 1 of the sample S04, with a quality that falls to the end.",
+      "group": "reads",
+      "expect": {
+        "reads": 400,
+        "length": 75
+      },
+      "members": [
+        {
+          "path": "reads/S04_R1.fastq.gz",
+          "role": "data",
+          "size": 9739,
+          "sha256": "16b07ec5c88d2fabb9588fe22cf2493938d237aaed6dbb33eef20543435d333a"
+        }
+      ]
+    },
+    {
+      "path": "reads/S04_R2.fastq.gz",
+      "type": "fastq",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "The reads 2 of the sample S04, with a quality that falls to the end.",
+      "group": "reads",
+      "expect": {
+        "reads": 400,
+        "length": 75
+      },
+      "members": [
+        {
+          "path": "reads/S04_R2.fastq.gz",
+          "role": "data",
+          "size": 9700,
+          "sha256": "d0692cf4f4ecf99cda3226ecdc49cf6f460638b622fd4a5770b2299b5d8e1fbd"
+        }
+      ]
+    },
+    {
+      "path": "reads/S05_R1.fastq.gz",
+      "type": "fastq",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "The reads 1 of the sample S05, with a quality that falls to the end.",
+      "group": "reads",
+      "expect": {
+        "reads": 400,
+        "length": 75
+      },
+      "members": [
+        {
+          "path": "reads/S05_R1.fastq.gz",
+          "role": "data",
+          "size": 9441,
+          "sha256": "7940062092b29d9f4d699e3e09b618e5c7b988b05fa8f0ed48def85f3880bfec"
+        }
+      ]
+    },
+    {
+      "path": "reads/S05_R2.fastq.gz",
+      "type": "fastq",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "The reads 2 of the sample S05, with a quality that falls to the end.",
+      "group": "reads",
+      "expect": {
+        "reads": 400,
+        "length": 75
+      },
+      "members": [
+        {
+          "path": "reads/S05_R2.fastq.gz",
+          "role": "data",
+          "size": 9446,
+          "sha256": "d7e62191519111b8b2ab88a0e85e43992738ea6de1e582482d6ea841b7669200"
+        }
+      ]
+    },
+    {
+      "path": "reads/S06_R1.fastq.gz",
+      "type": "fastq",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "The reads 1 of the sample S06, with a quality that falls to the end.",
+      "group": "reads",
+      "expect": {
+        "reads": 400,
+        "length": 75
+      },
+      "members": [
+        {
+          "path": "reads/S06_R1.fastq.gz",
+          "role": "data",
+          "size": 9392,
+          "sha256": "0a7ca83a9e7621dd7ebafb4813ac6769045a25555d8b1bb8842da9ac96127691"
+        }
+      ]
+    },
+    {
+      "path": "reads/S06_R2.fastq.gz",
+      "type": "fastq",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "The reads 2 of the sample S06, with a quality that falls to the end.",
+      "group": "reads",
+      "expect": {
+        "reads": 400,
+        "length": 75
+      },
+      "members": [
+        {
+          "path": "reads/S06_R2.fastq.gz",
+          "role": "data",
+          "size": 9374,
+          "sha256": "ebbe6aa7cf7eae18d91dde65c35c7cbbf413379570e215f1bdf54f7e372afd06"
+        }
+      ]
+    },
+    {
+      "path": "reports/asks for an outside address.html",
+      "type": "html",
+      "viewer": "frame",
+      "state": "whole",
+      "see": "The line: The policy of the frame refused the request. The picture is absent.",
+      "members": [
+        {
+          "path": "reports/asks for an outside address.html",
+          "role": "data",
+          "size": 866,
+          "sha256": "f1d753a20907c99d720ffa8df1ff0a8fa56ec9dbe6958b8afaf9dbdd74481ff0"
+        }
+      ]
+    },
+    {
+      "path": "reports/quality.html",
+      "type": "html",
+      "viewer": "frame",
+      "state": "whole",
+      "see": "A table of six samples, and the line: The script ran: 6 samples.",
+      "members": [
+        {
+          "path": "reports/quality.html",
+          "role": "data",
+          "size": 631,
+          "sha256": "ce2904576ea6a273e3510d56b074c8269a6215979440510981006a9dd0f05489"
+        }
+      ]
+    },
+    {
+      "path": "reports/summary",
+      "type": "html-folder",
+      "viewer": "frame",
+      "state": "whole",
+      "see": "A green page with a volcano plot, and the line: The script ran.",
+      "members": [
+        {
+          "path": "reports/summary/assets/main.js",
+          "role": "asset",
+          "size": 66,
+          "sha256": "4016b0101b8348740fca95629e39372b17a71d6e10a5403887d8d74ea5d04022"
+        },
+        {
+          "path": "reports/summary/assets/style.css",
+          "role": "asset",
+          "size": 53,
+          "sha256": "3dffbba5af98ec875c365eac14b3b981b83ea1a4c2c6c1c4d7b6ba32275a750b"
+        },
+        {
+          "path": "reports/summary/assets/volcano.png",
+          "role": "asset",
+          "size": 15948,
+          "sha256": "3ffa063e4cd57025abf851db544cc484193f410c063cd5dc1843b29488c9947c"
+        },
+        {
+          "path": "reports/summary/index.html",
+          "role": "entry",
+          "size": 303,
+          "sha256": "650b76c8550ad3dda2d8bd08062d6191d5e86615746b84fd92efb52617b9dcde"
+        }
+      ]
+    },
+    {
+      "path": "samples.csv",
+      "type": "csv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "Six samples. Two notes hold a comma or quotes and stay in one cell.",
+      "expect": {
+        "rows": 6,
+        "columns": [
+          "sample",
+          "condition",
+          "collected",
+          "cells",
+          "note"
+        ]
+      },
+      "members": [
+        {
+          "path": "samples.csv",
+          "role": "data",
+          "size": 239,
+          "sha256": "5e37422a9dc1d003a76bd2a5bcc12a79ae2078162f74799d5bad58899324ac44"
+        }
+      ]
+    },
+    {
+      "path": "sequences/locus.gb",
+      "type": "genbank",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "A sequence of 4,000 bases with its genes. SMG011 has a protein.",
+      "expect": {
+        "length": 4000,
+        "features": 9,
+        "protein": "MAEELVKDTGSLAQRWEELFNKAGVPLTEDYARHNVSELLKQGTFDPAEVIRYLNSEWGKTAIDLMQERSPLVGHEAKWTNYEDLIRQFGASEVLHK"
+      },
+      "members": [
+        {
+          "path": "sequences/locus.gb",
+          "role": "data",
+          "size": 6194,
+          "sha256": "252c6aeeff827d2829f72e493c7a405ba3d48fc848016b59f741029e977c5d24"
+        }
+      ]
+    },
+    {
+      "path": "sequences/proteins.faa",
+      "type": "fasta",
+      "viewer": "sequence",
+      "state": "whole",
+      "see": "One protein of 97 residues.",
+      "expect": {
+        "sequences": {
+          "SMG011": 97
+        }
+      },
+      "members": [
+        {
+          "path": "sequences/proteins.faa",
+          "role": "data",
+          "size": 124,
+          "sha256": "31635cf006f56dd9a2ca83f02cb3f27162221ccb155a0223dfc0e4bbdeec5c79"
+        }
+      ]
+    },
+    {
+      "path": "signal/S01.bw",
+      "type": "bigwig",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The depth of the reads of alignments/S01.bam.",
+      "group": "signal",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "contigs": {
+          "chrS1": 40000,
+          "chrS2": 20000
+        },
+        "maxInLocus": 7.0
+      },
+      "members": [
+        {
+          "path": "signal/S01.bw",
+          "role": "data",
+          "size": 7485,
+          "sha256": "d06f2b19c59eedbf299e5e4b81b37cc062e2f15817bd82362b789b5bdbac0332"
+        }
+      ]
+    },
+    {
+      "path": "signal/S02.bw",
+      "type": "bigwig",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The depth of the reads of alignments/S02.bam.",
+      "group": "signal",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "contigs": {
+          "chrS1": 40000,
+          "chrS2": 20000
+        },
+        "maxInLocus": 6.0
+      },
+      "members": [
+        {
+          "path": "signal/S02.bw",
+          "role": "data",
+          "size": 7413,
+          "sha256": "cbc293ea3caecf634948b0394a025637551ab81ce2e315902b15dd19aaac5c38"
+        }
+      ]
+    },
+    {
+      "path": "signal/S03.bw",
+      "type": "bigwig",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The depth of the reads of alignments/S03.bam.",
+      "group": "signal",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "contigs": {
+          "chrS1": 40000,
+          "chrS2": 20000
+        },
+        "maxInLocus": 6.0
+      },
+      "members": [
+        {
+          "path": "signal/S03.bw",
+          "role": "data",
+          "size": 7481,
+          "sha256": "b7ffc3b3cf2d1797df3abc126a87592b31e599449305104772a8d08d23e039a2"
+        }
+      ]
+    },
+    {
+      "path": "signal/S04.bw",
+      "type": "bigwig",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The depth of the reads of alignments/S04.bam.",
+      "group": "signal",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "contigs": {
+          "chrS1": 40000,
+          "chrS2": 20000
+        },
+        "maxInLocus": 10.0
+      },
+      "members": [
+        {
+          "path": "signal/S04.bw",
+          "role": "data",
+          "size": 7363,
+          "sha256": "f7ab806e7efd30a1a03df6b524793321e75bed474ca3c7348425a85248b857e5"
+        }
+      ]
+    },
+    {
+      "path": "signal/S05.bw",
+      "type": "bigwig",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The depth of the reads of alignments/S05.bam.",
+      "group": "signal",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "contigs": {
+          "chrS1": 40000,
+          "chrS2": 20000
+        },
+        "maxInLocus": 4.0
+      },
+      "members": [
+        {
+          "path": "signal/S05.bw",
+          "role": "data",
+          "size": 7483,
+          "sha256": "6d1913b66815890e7ecd79e43a52e5ca557b723c7be88a6f878a74bf7b1643db"
+        }
+      ]
+    },
+    {
+      "path": "signal/S06.bw",
+      "type": "bigwig",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The depth of the reads of alignments/S06.bam.",
+      "group": "signal",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "contigs": {
+          "chrS1": 40000,
+          "chrS2": 20000
+        },
+        "maxInLocus": 6.0
+      },
+      "members": [
+        {
+          "path": "signal/S06.bw",
+          "role": "data",
+          "size": 7399,
+          "sha256": "fbccecf66ff7a19da7a4e3d4ed5940f13c79c32954b0e648db60d51ab13c2cee"
+        }
+      ]
+    },
+    {
+      "path": "spectra/broken/cut.mzML",
+      "type": "mzml",
+      "viewer": "spectra",
+      "state": "cut",
+      "see": "The viewer says that it cannot read the file.",
+      "members": [
+        {
+          "path": "spectra/broken/cut.mzML",
+          "role": "data",
+          "size": 77319,
+          "sha256": "40ef7dfa42fbc162eebf23efc9784d9a7609456332672b77b47d98856830bdfe"
+        }
+      ]
+    },
+    {
+      "path": "spectra/fragments.mgf",
+      "type": "mgf",
+      "viewer": "spectra",
+      "state": "whole",
+      "see": "9 fragment scans as sticks.",
+      "expect": {
+        "scans": 9,
+        "firstPrecursor": 410.2177
+      },
+      "members": [
+        {
+          "path": "spectra/fragments.mgf",
+          "role": "data",
+          "size": 2929,
+          "sha256": "b0141f016ee5948d35c62b5850b82eea53cdff9779b9dabe5750fdfe8d683cac"
+        }
+      ]
+    },
+    {
+      "path": "spectra/older run.mzXML",
+      "type": "mzxml",
+      "viewer": "spectra",
+      "state": "whole",
+      "see": "20 survey scans, and 9 fragment scans as sticks.",
+      "expect": {
+        "scans": 29,
+        "ms1": 20,
+        "ms2": 9,
+        "firstPrecursor": 410.2177
+      },
+      "members": [
+        {
+          "path": "spectra/older run.mzXML",
+          "role": "data",
+          "size": 74262,
+          "sha256": "91490723e0aafb08dee398536a1835a0db8b906883621939d64c667f276af589"
+        }
+      ]
+    },
+    {
+      "path": "spectra/peptides.mzTab",
+      "type": "mztab",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "One row for each peptide of the protein SMG011.",
+      "expect": {
+        "psms": 9
+      },
+      "members": [
+        {
+          "path": "spectra/peptides.mzTab",
+          "role": "data",
+          "size": 1687,
+          "sha256": "c82fef051bbc14905abcb6b4d0721db5adacc0907de8b57b89a2d80e9fb51d3a"
+        }
+      ]
+    },
+    {
+      "path": "spectra/run_a.mzML",
+      "type": "mzml",
+      "viewer": "spectra",
+      "state": "whole",
+      "see": "20 survey scans, and 9 fragment scans as sticks.",
+      "expect": {
+        "scans": 29,
+        "ms1": 20,
+        "ms2": 9,
+        "firstPrecursor": 410.2177
+      },
+      "members": [
+        {
+          "path": "spectra/run_a.mzML",
+          "role": "data",
+          "size": 154638,
+          "sha256": "4a9716381a68e26b51f2780d484d5d9016f4502f9338846935e1db8a8016457f"
+        }
+      ]
+    },
+    {
+      "path": "spectra/tissue.imzML",
+      "type": "imzml",
+      "viewer": "spectra",
+      "state": "whole",
+      "see": "A picture of 12 by 12 pixels. The mass 760.5851 shows a disc in the center.",
+      "expect": {
+        "pixels": [
+          12,
+          12
+        ],
+        "spectra": 144,
+        "center": 1000.0,
+        "corner": 50.0
+      },
+      "members": [
+        {
+          "path": "spectra/tissue.ibd",
+          "role": "ibd",
+          "size": 8656,
+          "sha256": "d907ff99847bb8d301e6a324337fd8c602928dd06de5e1bd8504a1766a8a1082"
+        },
+        {
+          "path": "spectra/tissue.imzML",
+          "role": "data",
+          "size": 343659,
+          "sha256": "75b541157f86db9342fb81614b29d3d8b0d49c39c6ef7a8503ea747898325464"
+        }
+      ]
+    },
+    {
+      "path": "structures/SMG011 model.cif",
+      "type": "mmcif",
+      "viewer": "structure",
+      "state": "whole",
+      "see": "One helix of 30 residues.",
+      "expect": {
+        "atoms": 120,
+        "residues": 30,
+        "chains": [
+          "A"
+        ],
+        "sequence": "MAEELVKDTGSLAQRWEELFNKAGVPLTED"
+      },
+      "members": [
+        {
+          "path": "structures/SMG011 model.cif",
+          "role": "data",
+          "size": 9160,
+          "sha256": "7e024289e9922cacdcbe24f19e79ea2c514aa1889adabdedfc511229603a2492"
+        }
+      ]
+    },
+    {
+      "path": "structures/SMG011_helix.pdb",
+      "type": "pdb",
+      "viewer": "structure",
+      "state": "whole",
+      "see": "One helix of 30 residues.",
+      "expect": {
+        "atoms": 120,
+        "residues": 30,
+        "chains": [
+          "A"
+        ],
+        "sequence": "MAEELVKDTGSLAQRWEELFNKAGVPLTED"
+      },
+      "members": [
+        {
+          "path": "structures/SMG011_helix.pdb",
+          "role": "data",
+          "size": 9719,
+          "sha256": "56df970cd38ef32d2c240c4255e802f381dd86040e4336227fc7abdfb6668473"
+        }
+      ]
+    },
+    {
+      "path": "structures/helix.binary.bcif",
+      "type": "bcif",
+      "viewer": "structure",
+      "state": "whole",
+      "see": "One helix of 30 residues.",
+      "expect": {
+        "atoms": 120,
+        "residues": 30,
+        "chains": [
+          "A"
+        ],
+        "sequence": "MAEELVKDTGSLAQRWEELFNKAGVPLTED"
+      },
+      "members": [
+        {
+          "path": "structures/helix.binary.bcif",
+          "role": "data",
+          "size": 14384,
+          "sha256": "fd481ccdcb64165126d18d842afe85856f731a09d730130c48a4bd81e1495d08"
+        }
+      ]
+    },
+    {
+      "path": "tables/bulk_counts.tsv.gz",
+      "type": "tsv",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "One row for each gene and one column for each sample.",
+      "expect": {
+        "rows": 120,
+        "columns": [
+          "gene",
+          "S01",
+          "S02",
+          "S03",
+          "S04",
+          "S05",
+          "S06"
+        ],
+        "total": 80698
+      },
+      "members": [
+        {
+          "path": "tables/bulk_counts.tsv.gz",
+          "role": "data",
+          "size": 1411,
+          "sha256": "3e7ccd3b8804f0d988774f2579bf4b4ac40c3e056d629e484ab96fcddbdc957d"
+        }
+      ]
+    },
+    {
+      "path": "tables/differential.parquet",
+      "type": "parquet",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The genes with the smallest p value first. The ten genes SMG101 to SMG110 rise.",
+      "expect": {
+        "rows": 120,
+        "columns": [
+          "gene_id",
+          "symbol",
+          "log2_fold_change",
+          "p_value",
+          "p_adjusted"
+        ],
+        "first": "SMG108"
+      },
+      "members": [
+        {
+          "path": "tables/differential.parquet",
+          "role": "data",
+          "size": 7263,
+          "sha256": "b06a7572c37d15d5fa2a82e095c9cdcaa088f97fa8b5d76b1719513704126f6d"
+        }
+      ]
+    },
+    {
+      "path": "tables/for R.rds",
+      "type": "rds",
+      "viewer": "summary",
+      "state": "whole",
+      "see": "The facts of the file and the download. No viewer reads the format.",
+      "expect": {
+        "rows": 120,
+        "columns": [
+          "gene_id",
+          "symbol",
+          "log2_fold_change",
+          "p_value",
+          "p_adjusted"
+        ]
+      },
+      "members": [
+        {
+          "path": "tables/for R.rds",
+          "role": "data",
+          "size": 2765,
+          "sha256": "fff5885574a828beb04073db2b947d6a7db117211a0cff64a16bfff3b76d971c"
+        }
+      ]
+    },
+    {
+      "path": "tables/gene_sets.gmt",
+      "type": "gmt",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "Three gene sets of different sizes.",
+      "expect": {
+        "sets": {
+          "TREATED_UP": 10,
+          "TYPE_MARKERS": 14,
+          "SMALL": 3
+        }
+      },
+      "members": [
+        {
+          "path": "tables/gene_sets.gmt",
+          "role": "data",
+          "size": 246,
+          "sha256": "887c802b98611d12fd7ceb7a12a6cf9564bc97cc7302199fa08cdbdb2ae24666"
+        }
+      ]
+    },
+    {
+      "path": "tables/ranked genes.arrow",
+      "type": "arrow",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The genes with the smallest p value first. The ten genes SMG101 to SMG110 rise.",
+      "expect": {
+        "rows": 120,
+        "columns": [
+          "gene_id",
+          "symbol",
+          "log2_fold_change",
+          "p_value",
+          "p_adjusted"
+        ],
+        "first": "SMG108"
+      },
+      "members": [
+        {
+          "path": "tables/ranked genes.arrow",
+          "role": "data",
+          "size": 10018,
+          "sha256": "66a13da8f4b1f3be4e72a023acb1926c81a0ed0e0a14c54331cc0fae3e93f1cd"
+        }
+      ]
+    },
+    {
+      "path": "tables/results.feather",
+      "type": "feather",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "The genes with the smallest p value first. The ten genes SMG101 to SMG110 rise.",
+      "expect": {
+        "rows": 120,
+        "columns": [
+          "gene_id",
+          "symbol",
+          "log2_fold_change",
+          "p_value",
+          "p_adjusted"
+        ],
+        "first": "SMG108"
+      },
+      "members": [
+        {
+          "path": "tables/results.feather",
+          "role": "data",
+          "size": 7090,
+          "sha256": "dd97403b1ad32c8aeeee70e9c0f8785db8bdb87cb6640d0eba75ee9c87e1ab30"
+        }
+      ]
+    },
+    {
+      "path": "tables/study.xlsx",
+      "type": "xlsx",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "Two sheets, samples and genes. The dates are dates, and the last row holds a formula with no stored value.",
+      "expect": {
+        "sheets": {
+          "samples": 8,
+          "genes": 121
+        }
+      },
+      "members": [
+        {
+          "path": "tables/study.xlsx",
+          "role": "data",
+          "size": 7281,
+          "sha256": "49cc844e4c208e87a303fe70a79989591437e2c78fea3c039616e37e2f8597e5"
+        }
+      ]
+    },
+    {
+      "path": "tables/workspace.of.R.RData",
+      "type": "rdata",
+      "viewer": "summary",
+      "state": "whole",
+      "see": "The facts of the file and the download. No viewer reads the format.",
+      "expect": {
+        "rows": 120,
+        "columns": [
+          "gene_id",
+          "symbol",
+          "log2_fold_change",
+          "p_value",
+          "p_adjusted"
+        ]
+      },
+      "members": [
+        {
+          "path": "tables/workspace.of.R.RData",
+          "role": "data",
+          "size": 2785,
+          "sha256": "2481a9886e304d74ca5afcc54c8150ea2d52a36119c0bd93cb7e7961c5713e29"
+        }
+      ]
+    },
+    {
+      "path": "variants/calls.bcf",
+      "type": "bcf",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The variants as marks over the genes, and the genotypes of the six samples.",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "variants": 16,
+        "samples": 6,
+        "variantsInLocus": 8
+      },
+      "members": [
+        {
+          "path": "variants/calls.bcf",
+          "role": "data",
+          "size": 630,
+          "sha256": "8d4f1d8ed09b803e07c42740c833b49f27999dd7491237fb681692a81596d9b5"
+        },
+        {
+          "path": "variants/calls.bcf.csi",
+          "role": "index",
+          "size": 114,
+          "sha256": "88d76e11c34dd135f9342c9a44632b4992c9276e62d7c8b8ea9ddec342fe528c"
+        }
+      ]
+    },
+    {
+      "path": "variants/study.maf",
+      "type": "maf",
+      "viewer": "file-grid",
+      "state": "whole",
+      "see": "One row for each variant of a sample. The two lines with # are no rows.",
+      "expect": {
+        "rows": 72,
+        "columns": [
+          "Hugo_Symbol",
+          "Chromosome",
+          "Start_Position",
+          "End_Position",
+          "Reference_Allele",
+          "Tumor_Seq_Allele2",
+          "Variant_Classification",
+          "Variant_Type",
+          "Tumor_Sample_Barcode"
+        ]
+      },
+      "members": [
+        {
+          "path": "variants/study.maf",
+          "role": "data",
+          "size": 4063,
+          "sha256": "8e8589ce55ea0c66b69ff2515cf64065376cd5482f5349c66ad6d57328db09df"
+        }
+      ]
+    },
+    {
+      "path": "variants/study.vcf.gz",
+      "type": "vcf",
+      "viewer": "genome-tracks",
+      "state": "whole",
+      "see": "The variants as marks over the genes, and the genotypes of the six samples.",
+      "reference": "genome/synthetic.fa",
+      "expect": {
+        "variants": 16,
+        "samples": 6,
+        "variantsInLocus": 8
+      },
+      "members": [
+        {
+          "path": "variants/study.vcf.gz",
+          "role": "data",
+          "size": 538,
+          "sha256": "b5355ba5b455fc5b9924e86c6c41f62a444b7037cc1a18bad4ded6b050382695"
+        },
+        {
+          "path": "variants/study.vcf.gz.tbi",
+          "role": "index",
+          "size": 132,
+          "sha256": "2fc25d987e617241370af12f854373631c24192267fa572430e5e6d2704ff2b0"
+        }
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "type": "h5seurat",
+      "viewer": "summary",
+      "reason": "Only the R package SeuratDisk writes it, and the generator of this project uses Python only."
+    },
+    {
+      "type": "ndpi",
+      "viewer": "summary",
+      "reason": "Only the software of the scanner writes it."
+    },
+    {
+      "type": "mrxs",
+      "viewer": "summary",
+      "reason": "Only the software of the scanner writes it."
+    },
+    {
+      "type": "isyntax",
+      "viewer": "summary",
+      "reason": "Only the software of the scanner writes it."
+    },
+    {
+      "type": "nd2",
+      "viewer": "summary",
+      "reason": "Only the software of the microscope writes it."
+    },
+    {
+      "type": "lif",
+      "viewer": "summary",
+      "reason": "Only the software of the microscope writes it."
+    },
+    {
+      "type": "thermo-raw",
+      "viewer": "summary",
+      "reason": "Only the software of the instrument writes it."
+    },
+    {
+      "type": "vendor-ms",
+      "viewer": "summary",
+      "reason": "Only the software of the instrument writes it."
+    },
+    {
+      "type": "tool-reports",
+      "viewer": "frame",
+      "reason": "The pages of MultiQC, FastQC, Krona, Quarto, and Cell Ranger are too large for git, or need a license. The folder reports/ holds pages of the same shapes."
+    }
+  ]
+}

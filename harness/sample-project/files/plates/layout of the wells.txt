@@ -1,0 +1,1 @@
+Rows A to D are replicates. Columns 1 to 6 are doses.

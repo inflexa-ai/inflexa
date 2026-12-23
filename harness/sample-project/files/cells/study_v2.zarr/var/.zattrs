@@ -1,0 +1,8 @@
+{
+  "column-order": [
+    "gene_id"
+  ],
+  "_index": "_index",
+  "encoding-type": "dataframe",
+  "encoding-version": "0.2.0"
+}

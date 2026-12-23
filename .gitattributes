@@ -1,0 +1,2 @@
+# The manifest holds the hash of each file, thus git must not change a line end.
+harness/sample-project/files/** -text

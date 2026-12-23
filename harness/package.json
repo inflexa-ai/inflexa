@@ -47,6 +47,8 @@
         "lint:python": "ruff check src/input-scan/decoder && ruff format --check src/input-scan/decoder",
         "prepare": "bun run build",
         "prepublishOnly": "bun run build && bun run smoke",
+        "sample:check": "uv run --script sample-project/check.py",
+        "sample:generate": "uv run --script sample-project/generate.py",
         "smoke": "node scripts/smoke.mjs",
         "test:full": "bash scripts/test-full.sh",
         "test:python": "python3 -m pytest src/input-scan/decoder -q",
