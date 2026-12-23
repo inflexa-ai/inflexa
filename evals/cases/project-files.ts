@@ -85,7 +85,7 @@ const ICU_TREE: FileTree = {
 
 /** The search hit of an input file of an index root. */
 function inputHit(path: string, description: string): Record<string, unknown> {
-    return { path, type: "project-file" satisfies FileHitType, match: "semantic", score: 0.8, description };
+    return { path, type: "project-file" satisfies FileHitType, score: 0.8, description };
 }
 
 /** No read, list, or search of the index root of the cases when the user names another index root. */
@@ -198,7 +198,6 @@ function siblingCase(
                     results: readPaths.map((path) => ({
                         path,
                         type: "output",
-                        match: "semantic",
                         score: 0.7,
                         description: `Output of the analysis ${sibling.name}`,
                         fromAnalysis: { analysisId: sibling.analysisId, name: sibling.name },

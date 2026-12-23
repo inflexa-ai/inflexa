@@ -64,7 +64,6 @@ export function searchDownloads(store: ProjectFiles): ToolScript {
                 {
                     path: `${DOWNLOADS}/${path}`,
                     type: "project-file" satisfies FileHitType,
-                    match: "semantic",
                     score: matched / words.length,
                     description: `Reference file ${posix.basename(path)}`,
                 },

@@ -6,8 +6,8 @@ import type { Pool } from "pg";
 
 import { searchReadableFiles, type ReadableFileHit, type ReadableFilePage, type ReadableFileQuery } from "@inflexa-ai/harness";
 
+import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { silentLogger } from "../../__tests__/setup/logger.js";
-import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { Logger } from "../../lib/logger.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
@@ -29,7 +29,9 @@ let pool: Pool;
 let drop: () => Promise<void>;
 
 beforeEach(async () => {
-    ({ pool, drop } = await withSchema("readable-files"));
+    const rig = await setupDbosForTests("readable-files");
+    pool = rig.pool;
+    drop = () => rig.drop();
     await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('d1', 'pending')");
 });
 
@@ -134,7 +136,7 @@ describe("an agent and a person search through one function", () => {
         const ofTool = (await createWorkspaceSearchTool(pool, down, readAccess).execute({ query: "padj", limit: 8 }, context))._unsafeUnwrap().results;
         const ofHost = await read({ analyses: ["A", "B"], drive: true }, { text: "padj", limit: 8 }, IN_ANALYSIS);
 
-        expect(pathsOf(ofHost.hits)).toEqual([`/A/${DE}`, `/B/${DE}`, "/project/d1/meta/padj.csv"]);
+        expect(pathsOf(ofHost.hits)).toEqual(["/project/d1/meta/padj.csv", `/A/${DE}`, `/B/${DE}`]);
         expect(ofTool.map((hit) => hit.path)).toEqual(pathsOf(ofHost.hits));
     });
 
@@ -187,7 +189,7 @@ describe("an agent and a person search through one function", () => {
 
         const page = await read({ analyses: [] }, { text: "padj", limit: 1 }, IN_DRIVE);
 
-        expect(page).toEqual({ hits: [], nextCursor: null });
+        expect(page).toEqual({ hits: [], unread: [], nextCursor: null });
     });
 
     describe("a project with many analyses", () => {
@@ -250,7 +252,7 @@ describe("an agent and a person search through one function", () => {
         const page = (await searchReadableFiles({ pool, readAccess }, sessionOf(IN_PROJECT), { text: "padj", limit: 1 }))._unsafeUnwrap();
 
         expect(pathsOf(page.hits)).toEqual(["/B/runs/r1/de/output/padj_1.csv"]);
-        expect(page.nextCursor).toBe(Buffer.from("1:analysis:item:B:runs/r1/de/output/padj_1.csv").toString("base64url"));
+        expect(page.nextCursor).toBe(Buffer.from("0:analysis:item:B:runs/r1/de/output/padj_1.csv").toString("base64url"));
         expect(asks).toBe(1);
     });
 
@@ -270,7 +272,7 @@ describe("an agent and a person search through one function", () => {
 
     it.each([
         [IN_PROJECT, "fileSearch.queryProjectAnalysisIds"],
-        [IN_DRIVE, "fileSearch.search"],
+        [IN_DRIVE, "indexRootProfiles.queryUnread"],
     ])("gives a failure of the database as a DbError: %j", async (scope, op) => {
         const down: Querier = { query: () => Promise.reject(new Error("down")) };
         const readAccess = accessOf({ analyses: [], drive: true });
@@ -295,7 +297,7 @@ describe("a search gives no hit that the session cannot read", () => {
     it.each(["padj", "de.csv", "out/E"])("The copy of an unreadable output in a drive that the view does not hold: %s", async (text) => {
         await storedOutput("E");
 
-        expect(await read({ analyses: [] }, { text, limit: 8 })).toEqual({ hits: [], nextCursor: null });
+        expect(await read({ analyses: [] }, { text, limit: 8 })).toEqual({ hits: [], unread: [], nextCursor: null });
     });
 
     it.each(["padj", "de.csv"])("The copy of an unreadable output in a drive that the view holds: %s", async (text) => {
@@ -369,7 +371,7 @@ describe("a search by name has pages", () => {
 
         expect(pages.map((page) => pathsOf(page.hits))).toEqual([["/A/runs/r1/de/output/padj_3.csv"], ["/B/runs/r1/de/output/padj_6.csv"]]);
         const cursors = pages.flatMap(({ nextCursor }) => (nextCursor === null ? [] : [Buffer.from(nextCursor, "base64url").toString()]));
-        expect(cursors).toEqual(["1:analysis:item:A:runs/r1/de/output/padj_3.csv"]);
+        expect(cursors).toEqual(["0:analysis:item:A:runs/r1/de/output/padj_3.csv"]);
     });
 
     it("no cursor names a file below the hidden directory", async () => {
@@ -400,6 +402,35 @@ describe("a search by name has pages", () => {
         expect(pathsOf(hits)).toEqual(["/project/d1/zz/de.csv"]);
     });
 
+    it("The pages go through each place of the words", async () => {
+        for (const path of ["raw_counts.csv", "counts_raw.csv", "raw/counts.csv", "noted.csv"]) await output("A", path, null);
+        await output("A", "table.csv", ["raw_counts"]);
+        const note = { target: "item", path: "noted.csv", note: { description: "raw counts", kind: "count-matrix" } } as const;
+        (await upsertNotes(pool, { kind: "analysis", analysisId: "A", projectId: "P" }, [{ note, embedding: null }]))._unsafeUnwrap();
+
+        const pages = await pagesOf({ analyses: ["A"] }, { text: "raw_counts", limit: 1 });
+
+        expect(pages.flatMap((page) => pathsOf(page.hits))).toEqual([
+            "/A/raw_counts.csv",
+            "/A/counts_raw.csv",
+            "/A/raw/counts.csv",
+            "/A/table.csv",
+            "/A/noted.csv",
+        ]);
+    });
+
+    it("sends no statement for only separators, and none for 17 words", async () => {
+        const none: Querier = { query: () => Promise.reject(new Error("the search reached the database")) };
+        const deps = { pool: none, readAccess: accessOf({ analyses: [], drive: true }) };
+        const seventeen = Array.from({ length: 17 }, (_, index) => `w${index}`).join(" ");
+
+        const separators = await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "---", limit: 8 });
+        const refused = await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: seventeen, limit: 8 });
+
+        expect(separators._unsafeUnwrap()).toEqual({ hits: [], unread: [], nextCursor: null });
+        expect(refused._unsafeUnwrapErr()).toEqual({ type: "too_many_words", limit: 16 });
+    });
+
     it("An empty text gives no hit, and still refuses a bad cursor", async () => {
         const deps = { pool, readAccess: accessOf({ analyses: ["A"] }) };
         await output("A");
@@ -407,7 +438,7 @@ describe("a search by name has pages", () => {
         const empty = await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "", limit: 1 });
         const bad = await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "", limit: 1, cursor: "!!" });
 
-        expect(empty._unsafeUnwrap()).toEqual({ hits: [], nextCursor: null });
+        expect(empty._unsafeUnwrap()).toEqual({ hits: [], unread: [], nextCursor: null });
         expect(bad._unsafeUnwrapErr()).toEqual({ type: "invalid_cursor" });
     });
 
@@ -423,7 +454,9 @@ describe("a search by name has pages", () => {
     const position = (text: string): string => Buffer.from(text).toString("base64url");
     it.each([
         ["not base64url", "!!"],
-        ["an unknown rank", position("2:analysis:item:A:x")],
+        ["an unknown rank", position("5:analysis:item:A:x")],
+        ["an empty rank", position(":analysis:item:A:x")],
+        ["a rank in another form", position("0x1:analysis:item:A:x")],
         ["an unknown owner", position("0:person:item:A:x")],
         ["no key", position("0:analysis:item:A:")],
         ["an empty text", ""],
@@ -470,6 +503,17 @@ describe("a search by name has pages", () => {
 });
 
 describe("a search by meaning is the choice of the caller", () => {
+    it("takes an empty vector as no vector", async () => {
+        for (const name of ["padj_1", "padj_2"]) await output("A", `runs/r1/de/output/${name}.csv`, null);
+        const rights = { analyses: ["A"], drive: true };
+
+        const empty = await read(rights, { text: "padj", vector: [], limit: 1 });
+
+        expect(empty).toEqual(await read(rights, { text: "padj", limit: 1 }));
+        expect(empty.nextCursor).not.toBeNull();
+        expect(await read(rights, { text: "---", vector: [], limit: 1 })).toEqual({ hits: [], unread: [], nextCursor: null });
+    });
+
     it("A search with an embedding", async () => {
         await output("A", "runs/r1/de/output/a.csv", null);
         await output("A");
@@ -478,11 +522,85 @@ describe("a search by meaning is the choice of the caller", () => {
         const byMeaning = await read(rights, { text: "padj", vector: [1, 0, 0], limit: 2 });
         const byName = await read(rights, { text: "padj", limit: 2 });
 
-        expect(byMeaning.hits.map(({ hit }) => [hit.entry, hit.match])).toEqual([
-            [DE, "column"],
-            ["runs/r1/de/output/a.csv", "semantic"],
+        expect(byMeaning.hits.map(({ hit }) => [hit.entry, hit.why.map(({ place }) => place)])).toEqual([
+            [DE, ["column"]],
+            ["runs/r1/de/output/a.csv", []],
         ]);
         expect(byMeaning.nextCursor).toBeNull();
-        expect(byName.hits.map(({ hit }) => hit.match)).toEqual(["column"]);
+        expect(byName.hits.map(({ hit }) => hit.why.map(({ place }) => place))).toEqual([["column"]]);
+    });
+});
+
+describe("a page names the index roots that the search did not read", () => {
+    /** The view of a person that holds the given index roots, each with its name. */
+    const accessTo = (names: Readonly<Record<string, string>>): ReadAccess =>
+        accessOver(() =>
+            Promise.resolve({
+                project: {
+                    indexRoots: Object.entries(names).map(([indexRootId, name]) => ({ indexRootId, name, root: { hostPath: `/index-roots/${indexRootId}` } })),
+                },
+                output: null,
+                siblings: [],
+            }),
+        );
+
+    /** The row of an index root whose last index failed with an error before its listing. */
+    async function failedIndex(indexRootId: string): Promise<void> {
+        await pool.query(
+            "INSERT INTO cortex_index_root_profiles (index_root_id, status, started_at, completed_at, error) VALUES ($1, 'failed', now(), now(), 'secret cause')",
+            [indexRootId],
+        );
+    }
+
+    it("A failed index root with files of an earlier index", async () => {
+        await failedIndex("d2");
+        const file = {
+            kind: "file",
+            path: "padj.csv",
+            sizeBytes: 1,
+            format: null,
+            columns: null,
+            version: "v1",
+            modifiedAt: "2026-12-01T00:00:00.000Z",
+        } as const;
+        (await upsertListedItems(pool, { kind: "index_root", indexRootId: "d2" }, [file]))._unsafeUnwrap();
+        const deps = { pool, readAccess: accessTo({ d2: "Coh\u202eort\n" }) };
+
+        const page = (await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "padj", limit: 8 }))._unsafeUnwrap();
+
+        expect(pathsOf(page.hits)).toEqual(["/project/d2/padj.csv"]);
+        expect(page.unread).toEqual([{ indexRootId: "d2", name: "Cohort", reason: "failed" }]);
+    });
+
+    it("An index root that the person cannot read", async () => {
+        await failedIndex("d2");
+        const deps = { pool, readAccess: accessTo({ d1: "Drive", d3: "New" }) };
+
+        const page = (await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "padj", limit: 8 }))._unsafeUnwrap();
+
+        expect(page).toEqual({
+            hits: [],
+            unread: [
+                { indexRootId: "d1", name: "Drive", reason: "not_indexed" },
+                { indexRootId: "d3", name: "New", reason: "not_indexed" },
+            ],
+            nextCursor: null,
+        });
+    });
+
+    it("gives the list on each page", async () => {
+        await driveFile("padj_1.csv");
+        await driveFile("padj_2.csv");
+        const deps = { pool, readAccess: accessTo({ d1: "Drive", d3: "New" }) };
+        const pageAfter = async (cursor?: string) =>
+            (await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "padj", limit: 1, cursor }))._unsafeUnwrap();
+
+        const first = await pageAfter();
+        const second = await pageAfter(first.nextCursor ?? undefined);
+
+        expect([first, second].map((page) => [pathsOf(page.hits), page.unread.map(({ indexRootId }) => indexRootId)])).toEqual([
+            [["/project/d1/padj_1.csv"], ["d3"]],
+            [["/project/d1/padj_2.csv"], ["d3"]],
+        ]);
     });
 });

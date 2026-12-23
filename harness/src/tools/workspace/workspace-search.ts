@@ -17,9 +17,16 @@ import type { EmbeddingProvider } from "../../providers/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { Querier } from "../../state/db.js";
-import { FILE_HIT_TYPES, type FileHit, type FileHitMatch, type FileHitType } from "../../state/file-search.js";
+import { FILE_HIT_TYPES, type FileHit, type FileHitType, type FilePlace } from "../../state/file-search.js";
 import type { DatasetKind } from "../../state/items.js";
-import { isPattern, rootOf, searchReadableFiles, type ReadableFileHit, type ReadableFileSearchDeps } from "../../workspace/file-search.js";
+import {
+    isPattern,
+    rootOf,
+    searchReadableFiles,
+    type ReadableFileHit,
+    type ReadableFileSearchDeps,
+    type UnreadIndexRoot,
+} from "../../workspace/file-search.js";
 import type { FromAnalysis, ReadAccess } from "../../workspace/read-access.js";
 import { defineTool, type Tool } from "../define-tool.js";
 import { downloadSourcesOf, projectFileOf } from "./download-sources.js";
@@ -39,13 +46,16 @@ export type WorkspaceSearchHit = {
     readonly analysisId?: string;
     readonly indexRootId?: string;
     readonly type: FileHitType;
-    readonly match: FileHitMatch;
+    /** Where each word of the query is. Absent on a hit by meaning. */
+    readonly why?: readonly { readonly word: string; readonly place: FilePlace; readonly text: string }[];
+    /** ISO 8601. Absent on a pattern. */
+    readonly fileTime?: string;
     /** Absent on a hit with no embedding to compare. */
     readonly score?: number;
     readonly description: string;
     /** Present when the description speaks for the group of the file, not for the file alone. */
     readonly descriptionOf?: "group";
-    /** On a column match of a group: the one file whose header was read. */
+    /** On a group with a word in a column: the one file whose header was read. */
     readonly columnsReadFrom?: string;
     readonly runId?: string;
     readonly stepId?: string;
@@ -60,13 +70,26 @@ export type WorkspaceSearchHit = {
     readonly facts?: WorkspaceSearchFacts;
 };
 
-/** `note` tells an agent that a part of the search did not run. */
-type WorkspaceSearchOutput = { results: WorkspaceSearchHit[]; note?: string };
+/** `notes` tell an agent which part of the search did not run. */
+type WorkspaceSearchOutput = { results: WorkspaceSearchHit[]; unread?: readonly UnreadIndexRoot[]; notes?: string[] };
 
-const NO_MEANING = "The search by meaning failed. These are only the files whose path or column name matches the query.";
+const NO_MEANING = "The search by meaning failed. These are only the files that hold each word of the query.";
+
+const UNREAD =
+    "The search does not have the current files of the index roots in `unread`. A file that no result shows can be in one of them: never say that it does not exist.";
+
+/** The search splits the whole query before it counts the words. */
+const MAX_QUERY_CHARS = 1_000;
 
 const WorkspaceSearchInputSchema = z.object({
-    query: z.string().trim().min(1).describe("What to search for: what the data is, in natural language, or a part of a path, or a column name"),
+    query: z
+        .string()
+        .trim()
+        .min(1)
+        .max(MAX_QUERY_CHARS)
+        .describe(
+            "What to search for: what the data is, in natural language, or words of a path, a column name, or a description. Words in double quotes must be next to each other",
+        ),
     type: z
         .enum(FILE_HIT_TYPES)
         .optional()
@@ -92,7 +115,8 @@ function hitView({ hit, target }: ReadableFileHit, source: string | undefined): 
     return {
         ...place,
         type: hit.type,
-        match: hit.match,
+        why: hit.why.length === 0 ? undefined : hit.why.map(({ word, place, text }) => ({ word, place, text })),
+        fileTime: hit.fileTime ?? undefined,
         score: hit.score ?? undefined,
         description: hit.words,
         descriptionOf: hit.descriptionOf === "group" && !isPattern(hit) ? "group" : undefined,
@@ -130,14 +154,14 @@ export function createWorkspaceSearchTool(
         concurrent: true,
         description:
             "Search the files that you can read: the files of this analysis, the outputs of the other analyses of the project, and the project files. " +
-            "A column name of a table (`match`: `column`) or a query that is a part of a path (`match`: `path`) comes first, then the nearest notes by meaning (`match`: `semantic`), up to `limit`. " +
+            "First come the files that hold each word of the query in the name, the path, a column name, or the description, and `why` says where each word is. Then come the nearest descriptions by meaning, with no `why`. When there are more of both than `limit`, each kind gets half of the places. " +
             "Each hit gives the facts of a file: its description, type, size, and the run and step that made it; read the file separately to see its contents. " +
-            "`score` is the cosine similarity, and a low score on a semantic hit is a weak match, not a hit. " +
+            "`score` is the cosine similarity, and a low score on a hit with no `why` is a weak match, not a hit. " +
             "A hit with `fromAnalysis` is an output of another analysis, and `source` names where a downloaded file came from. " +
             "A hit with a `path` is a file, or a dataset of many files when `facts` names a `dataset`. A hit without one is a pattern over many files (a group, a dimension): use its facts, then list the tree for its members. " +
             "`descriptionOf`: `group` means that the description speaks for all files of the group of this file. " +
             "`columnsReadFrom` names the one file of a group whose header was read: open another file of the group before you rely on its columns. " +
-            "Most files have no description of their own: find them by a part of the path, by a column name, or through their group.",
+            "Most files have no description of their own: find them by words of the path, by a column name, or through their group.",
         inputSchema: WorkspaceSearchInputSchema,
         view: {
             input: (input) => input,
@@ -147,9 +171,10 @@ export function createWorkspaceSearchTool(
         describeCall: ({ query, type }) => (type === undefined ? query : `${query} (${type})`),
         execute: async ({ query, type, limit }, ctx) => {
             const embedded = await embedding.embed([query], ctx.session);
-            const vector = embedded.isOk() ? (embedded.value[0] ?? null) : null;
+            const first = embedded.isOk() ? (embedded.value[0] ?? []) : [];
+            const vector = first.length === 0 ? null : first;
             if (vector === null) logger.warn("the query has no embedding", { reason: embedded.isErr() ? embedded.error.message : "no vector" });
-            const { hits } = unwrapOrThrow(
+            const { hits, unread } = unwrapOrThrow(
                 await searchReadableFiles({ pool, readAccess, logger, itemBound: opts.itemBound }, ctx.session, {
                     text: query,
                     types: type === undefined ? undefined : [type],
@@ -158,7 +183,8 @@ export function createWorkspaceSearchTool(
                 }),
             );
             const results = await viewsOf(hits);
-            return ok(vector === null ? { results, note: NO_MEANING } : { results });
+            const notes = [...(vector === null ? [NO_MEANING] : []), ...(unread.length > 0 ? [UNREAD] : [])];
+            return ok({ results, unread: unread.length > 0 ? unread : undefined, notes: notes.length > 0 ? notes : undefined });
         },
     });
 }
