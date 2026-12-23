@@ -84,6 +84,17 @@ export function writeMarker(dir: string, anchorId: AnchorId): ResultAsync<Anchor
     });
 }
 
+/** Write the marker of a folder whose `.inflexa` the caller just made. It fails when a marker, or a link, is there already. */
+export function writeNewMarker(dir: string, anchorId: AnchorId): ResultAsync<void, MarkerError> {
+    const path = markerPath(dir);
+    const marker: AnchorMarker = { schemaVersion: 1, anchorId };
+    return writeFileResultAsync(path, `${JSON.stringify(marker, null, 2)}\n`, "writeNewMarker:write", "wx").mapErr((e): MarkerError => ({
+        type: "marker_write_failed",
+        path,
+        cause: e.cause,
+    }));
+}
+
 /**
  * Give the folder a new identity: write `anchorId` over the marker that is there. The write goes to a
  * temporary file first, with a flush to the disk, and then a rename, thus a crash leaves the old marker or the

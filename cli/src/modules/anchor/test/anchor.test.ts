@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { errAsync } from "neverthrow";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { freshDb } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
-import { classifyMarkerSighting, getOrCreateAnchorForCwd, giveCopyNewIdentity, resolveAnchor } from "../anchor.ts";
-import { canonicalPathAsync } from "../../../lib/paths.ts";
+import { anchorNewFolder, classifyMarkerSighting, getOrCreateAnchorForCwd, giveCopyNewIdentity, resolveAnchor } from "../anchor.ts";
+import { canonicalPathAsync, markerPath } from "../../../lib/paths.ts";
 import { readMarker, writeMarker } from "../marker.ts";
 import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { getAnchor, listAnchors } from "../../../db/primary_query.ts";
@@ -313,5 +313,50 @@ describe("the search misses of a pruned anchor", () => {
         insertAnchorRow("A1", gone);
         (await writeMarker(known, "A1"))._unsafeUnwrap();
         expect((await resolveAnchor("A1", { searchRoots: roots }))._unsafeUnwrap()?.path).toBe(known);
+    });
+});
+
+describe("anchorNewFolder", () => {
+    /** Anchor a new folder, and run `meanwhile` after the `mkdir` of its `.inflexa` and before the next step. */
+    async function anchorWith(dir: string, meanwhile: () => void): ReturnType<typeof anchorNewFolder> {
+        const anchored = anchorNewFolder(dir, "new");
+        // The `mkdir` runs on another thread, and its answer waits for this thread, thus nothing runs between the loop and `meanwhile`.
+        const limit = Date.now() + 2_000;
+        while (!existsSync(join(dir, ".inflexa")) && Date.now() < limit);
+        meanwhile();
+        return await anchored;
+    }
+
+    test("gives the folder the id of the caller", async () => {
+        const dir = tmp();
+        expect((await anchorNewFolder(dir, "new"))._unsafeUnwrap()).toMatchObject({ id: "new", markerWritten: true });
+        expect((await readMarker(dir))._unsafeUnwrap()).toEqual(marker("new"));
+        expect(getAnchor("new")._unsafeUnwrap()?.cachedPath).toBe(await canonicalPathAsync(dir));
+    });
+
+    test("a marker that appears after the mkdir is refused, and it stays as it is", async () => {
+        const dir = tmp();
+        const text = JSON.stringify(marker("foreign"));
+
+        const anchored = await anchorWith(dir, () => {
+            writeFileSync(markerPath(dir), text);
+        });
+
+        expect(anchored._unsafeUnwrapErr()).toMatchObject({ type: "folder_unusable", cause: { type: "marker_write_failed", cause: { code: "EEXIST" } } });
+        expect(readFileSync(markerPath(dir), "utf8")).toBe(text);
+        expect(listAnchors()._unsafeUnwrap()).toEqual([]);
+    });
+
+    test("a link that appears after the mkdir is refused, and nothing is written through it", async () => {
+        const dir = tmp();
+        const target = join(tmp(), "target");
+
+        const anchored = await anchorWith(dir, () => {
+            symlinkSync(target, markerPath(dir));
+        });
+
+        expect(anchored._unsafeUnwrapErr()).toMatchObject({ type: "folder_unusable", cause: { type: "marker_write_failed", cause: { code: "EEXIST" } } });
+        expect(existsSync(target)).toBe(false);
+        expect(listAnchors()._unsafeUnwrap()).toEqual([]);
     });
 });

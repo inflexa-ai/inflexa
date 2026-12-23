@@ -45,7 +45,7 @@ import { releaseInstanceLock } from "../../lib/lock.ts";
 import { getLogger } from "../../lib/log.ts";
 import { pathsExistAsync } from "../../lib/fs.ts";
 import { str256, type Str256 } from "../../lib/types.ts";
-import { createAnalysis, type CreateAnalysisError } from "../../modules/analysis/analysis.ts";
+import { createAnalysis, DEFAULT_PROJECTS_DIR, type CreateAnalysisError } from "../../modules/analysis/analysis.ts";
 import { describeContext, resolveContext, type ResolvedContext } from "../../modules/analysis/context.ts";
 import { disposeWorkspace, locateExistingOutputDir, locateOrEnsureOutputDir, resolveOutputDir } from "../../modules/analysis/output.ts";
 import { recoverAnchors, resolveAnchor } from "../../modules/anchor/anchor.ts";
@@ -163,6 +163,8 @@ export type AnalysisListOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly joinCheck: JoinCheckOpts;
     /** The reads of the copy warning of the sources of a creation. */
     readonly copyProbe: CopyProbeOpts;
+    /** The folder where a creation makes the folder of a project that has none. */
+    readonly projectsDir: string;
     /** The queues of the sources: a creation with sources queues the pass of each one. */
     readonly work: Pick<SourceWork, "pass">;
 };
@@ -176,6 +178,7 @@ export const DEFAULT_ANALYSIS_LIST_OPTS: AnalysisListOpts = {
     hasRunningTurn,
     joinCheck: DEFAULT_JOIN_CHECK_OPTS,
     copyProbe: DEFAULT_COPY_PROBE_OPTS,
+    projectsDir: DEFAULT_PROJECTS_DIR,
     work: sourceWork,
 };
 
@@ -309,6 +312,7 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
             { cwd: body.value.folder, name: name.value, sourcePaths: body.value.sources, projectId, copyPaths: body.value.copy },
             opts.joinCheck,
             opts.copyProbe,
+            opts.projectsDir,
         );
         if (created.isErr()) return createRefusal(c, created.error, body.value.project);
         if (created.value.sourceId !== null && created.value.items.length > 0) void opts.work.pass(created.value.sourceId, "add");
@@ -672,6 +676,8 @@ function createRefusal(c: Context, e: CreateAnalysisError, projectRef: string | 
             return sourceRefused(c, e.path, e.rule);
         case "project_gone":
             return apiError(c, "not_found", `No project found matching "${projectRef ?? ""}".`);
+        case "project_has_folder":
+            return apiError(c, "conflict", "The folder of the project changed during the creation. Create the analysis again.");
         case "other_file_system":
             return otherFileSystem(c, e.folder);
         case "copy_unconsented":

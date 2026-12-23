@@ -12,7 +12,7 @@ import {
     writeFileSync,
     type Stats,
 } from "node:fs";
-import { access, mkdir, open, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, open, readlink, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { type Result, ResultAsync, ok, err } from "neverthrow";
 import PQueue from "p-queue";
 
@@ -53,9 +53,12 @@ export function writeFileResult(path: string, data: string, op: string, opts?: P
     }
 }
 
-/** {@link writeFileResult} off the event loop, for a caller that must not stop on a hung mount. */
-export function writeFileResultAsync(path: string, data: string | Uint8Array, op: string): ResultAsync<void, FsError> {
-    return ResultAsync.fromPromise(writeFile(path, data), (cause): FsError => ({ type: "io_failed", op, cause }));
+/**
+ * {@link writeFileResult} off the event loop, for a caller that must not stop on a hung mount. With the flag `wx`, one
+ * system call makes the file, and it fails when something is at `path` already, also a link.
+ */
+export function writeFileResultAsync(path: string, data: string | Uint8Array, op: string, flag: "w" | "wx" = "w"): ResultAsync<void, FsError> {
+    return ResultAsync.fromPromise(writeFile(path, data, { flag }), (cause): FsError => ({ type: "io_failed", op, cause }));
 }
 
 /**
@@ -105,6 +108,25 @@ export function mkdirResultAsync(path: string, op: string): ResultAsync<void, Fs
     return ResultAsync.fromPromise(mkdir(path, { recursive: true }), (cause): FsError => ({ type: "io_failed", op, cause })).map(() => undefined);
 }
 
+/**
+ * Make the folder `path` in a parent that exists. `false` when something is at `path` already: a folder, a file, or a
+ * link. One system call decides, thus two callers never get `true` for one path.
+ */
+export function mkdirNewAsync(path: string, op: string): ResultAsync<boolean, FsError> {
+    return ResultAsync.fromPromise(mkdir(path), (cause) => cause)
+        .map(() => true)
+        .orElse((cause) => (errnoCode(cause) === "EEXIST" ? ok(false) : err<never, FsError>({ type: "io_failed", op, cause })));
+}
+
+/** Remove the folder `path` only when it is empty. An absent folder, and one that holds something, is a success. */
+export function rmdirIfEmptyAsync(path: string, op: string): ResultAsync<void, FsError> {
+    return ResultAsync.fromPromise(rmdir(path), (cause) => cause).orElse((cause) => {
+        const code = errnoCode(cause);
+        // POSIX lets a system give EEXIST for a folder that is not empty.
+        return code === "ENOENT" || code === "ENOTEMPTY" || code === "EEXIST" ? ok(undefined) : err<never, FsError>({ type: "io_failed", op, cause });
+    });
+}
+
 /** Move/rename a path, wrapping `renameSync` throws into `Result`. */
 export function renameResult(from: string, to: string, op: string): Result<void, FsError> {
     try {
@@ -138,6 +160,13 @@ export function unlinkResult(path: string, op: string): Result<void, FsError> {
     } catch (cause) {
         return errnoCode(cause) === "ENOENT" ? ok(undefined) : err({ type: "io_failed", op, cause });
     }
+}
+
+/** {@link unlinkResult} off the event loop, for a caller that must not stop on a hung mount. */
+export function unlinkResultAsync(path: string, op: string): ResultAsync<void, FsError> {
+    return ResultAsync.fromPromise(unlink(path), (cause) => cause).orElse((cause) =>
+        errnoCode(cause) === "ENOENT" ? ok(undefined) : err<never, FsError>({ type: "io_failed", op, cause }),
+    );
 }
 
 /**

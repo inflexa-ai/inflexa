@@ -137,7 +137,7 @@ function analysis(id: string, createdAt: number, overrides: Partial<Analysis> = 
 
 /** Inserts an analysis into the project that it names. */
 function seedAnalysis(a: Analysis): ReturnType<typeof insertAnalysis> {
-    return insertAnalysis(a, { type: "named", projectId: a.projectId });
+    return insertAnalysis(a, { type: "named", projectId: a.projectId, becomesHome: false });
 }
 
 /** The activity time of one analysis, read through the list page: the column stays off the entity. */
@@ -227,7 +227,8 @@ describe("the neutral name of an analysis", () => {
     /** Inserts an analysis with the given name, or with no name, and gives the name of the outcome. */
     function insert(id: string, name: string | null, projectId = project): string | undefined {
         const entity = { ...analysis(id, 1_000), name: name === null ? null : asStr256(name) };
-        return insertAnalysis(entity, { type: "named", projectId })._unsafeUnwrap()?.analysis.name;
+        const outcome = insertAnalysis(entity, { type: "named", projectId, becomesHome: false })._unsafeUnwrap();
+        return outcome?.type === "inserted" ? outcome.analysis.name : undefined;
     }
 
     test("the first analysis with no name gets the neutral name, and waits for its goal", () => {

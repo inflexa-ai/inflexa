@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 
 import { migrations, runMigrations } from "../../db/primary_migrations.ts";
-import { projectNameFromFolder, uniqueProjectName } from "../project_name.ts";
+import { folderNameOfProject, projectNameFromFolder, uniqueProjectName } from "../project_name.ts";
 
 describe("projectNameFromFolder", () => {
     test("a plain folder name stays as it is, and a name outside ASCII keeps each character", () => {
@@ -93,5 +93,44 @@ describe("uniqueProjectName", () => {
             .map((row) => row.detail);
         expect(plan.some((detail) => detail.includes("sqlite_autoindex_projects_2"))).toBe(true);
         expect(plan.some((detail) => detail.startsWith("SCAN projects"))).toBe(false);
+    });
+});
+
+describe("folderNameOfProject", () => {
+    test.each([
+        ["Melanoma cohort", "Melanoma cohort"],
+        ["données 2024 · 東京", "données 2024 · 東京"],
+        ['IL6/IL8: a "pilot"', "IL6-IL8- a -pilot-"],
+        ["a\\b*c?d<e>f|g", "a-b-c-d-e-f-g"],
+        ["../../etc", "-..-etc"],
+        ["..", "Project"],
+        [" . ", "Project"],
+        [".hidden", "hidden"],
+        ["v1. ", "v1"],
+        ["a\u001b\u202eb", "ab"],
+        ["CON", "Project CON"],
+        ["con.txt", "Project con.txt"],
+        ["Lpt9.tar.gz", "Project Lpt9.tar.gz"],
+        ["CON .txt", "Project CON .txt"],
+        ["", "Project"],
+        [".CON.", "Project CON"],
+        ["COM\u00b9", "Project COM\u00b9"],
+        ["CONIN$", "Project CONIN$"],
+        ["conout$.log", "Project conout$.log"],
+        ["Clock$", "Project Clock$"],
+        ["a\ufeffb", "ab"],
+        ["COM10", "COM10"],
+        ["Conrad", "Conrad"],
+    ])("scenario: A name that is no folder name: %j gives %j", (name, folder) => {
+        expect(folderNameOfProject(name)).toBe(folder);
+    });
+
+    test("a name of 200 bytes stays, one more byte goes, and no character is cut", () => {
+        expect(folderNameOfProject("a".repeat(200))).toBe("a".repeat(200));
+        expect(folderNameOfProject("a".repeat(201))).toBe("a".repeat(200));
+        expect(folderNameOfProject("a".repeat(198) + "😀")).toBe("a".repeat(198));
+        expect(folderNameOfProject("a".repeat(199) + "\u00e9")).toBe("a".repeat(199));
+        expect(folderNameOfProject("CON." + "a".repeat(196))).toBe("Project CON." + "a".repeat(188));
+        expect(folderNameOfProject("a".repeat(199) + " b")).toBe("a".repeat(199));
     });
 });
