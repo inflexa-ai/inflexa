@@ -1,10 +1,10 @@
-# Spec Delta
+# data-reader-cells Specification
 
 ## Purpose
 
 The data reader gives a viewer the parts of a large file of cells that it draws, as bounded typed arrays, from a place near the data.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: The facts of a file
 
@@ -111,8 +111,16 @@ The reader SHALL answer `unsupported` for a file that is cut, is not HDF5, has a
 - **THEN** the answer is `unsupported`
 
 #### Scenario: Places, codes, or a mask of another form
-- **WHEN** an array of the file that holds places, codes, or a mask has another kind of numbers, another shape, or a number outside of its bounds
+- **WHEN** an array of the file that holds places, codes, or a mask has another kind of numbers, another shape, a number outside of its bounds, or an order that its format does not permit, or a list of feature names has another count than the matrix
 - **THEN** no read that uses this array gives an answer with values
+
+#### Scenario: A sparse matrix of an encoding that the reader does not know
+- **WHEN** the encoding of a sparse matrix is not `csr_matrix` and not `csc_matrix`
+- **THEN** the answer is `unsupported`
+
+#### Scenario: Numbers after the last pointer
+- **WHEN** a sparse matrix stores more numbers than its pointers name
+- **THEN** a read of a gene gives the same numbers as without them
 
 #### Scenario: The storage fails one time
 - **WHEN** the storage answers one range with 503 and then answers it

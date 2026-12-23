@@ -1,10 +1,10 @@
-# Spec Delta
+# data-reader-access Specification
 
 ## Purpose
 
 The data reader reads files that anyone can make. This capability says who can ask it for a file, what a hostile file can reach, and what the reader records.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Only a grant opens a file
 
@@ -61,6 +61,22 @@ The reader SHALL answer a read only with a grant that a host signed for the data
 #### Scenario: A request that is too large
 - **WHEN** the body of a request is larger than 1 MB
 - **THEN** the answer is 413 `bad_request`, and the reader does not read the rest
+
+### Requirement: A read ends before its grant
+
+The reader SHALL stop a read 1 second before the end of its grant. When the reader enforces the deadline, it SHALL cancel pending storage work. File data leaves the reader when the operating system accepts it into the socket.
+
+#### Scenario: A grant that ends during a read
+- **WHEN** the deadline interrupts an authorized read before the reader prepares the success response
+- **THEN** the reader sends no request to the storage after the end of the grant, and the answer is 401 `grant_expired`
+
+#### Scenario: A grant that ends while the answer leaves
+- **WHEN** the deadline interrupts a prepared success response
+- **THEN** the reader aborts the connection and discards bytes still buffered in its transport
+
+#### Scenario: The service stops for a moment
+- **WHEN** event-loop delays and forward clock corrections exceed the one-second margin
+- **THEN** the reader can enforce the deadline after grant expiry
 
 ### Requirement: The version of the file stays the same
 
