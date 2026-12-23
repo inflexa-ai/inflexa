@@ -27,6 +27,10 @@ Inflexa PROV dialect, and nothing else:
   the predicates (`src/predicates.ts`), the public keys (`src/public_key.ts`),
   and the trust file (`src/trust_file.ts`).
   `@inflexa-ai/tlog` owns the tree hashes, the note, and the checkpoint
+- the fold of the log (`src/fold.ts`): the document of an analysis from its
+  entries, and the division of a large delta. Its bytes are frozen under the
+  name `inflexa.ai/prov/fold/v1`. A change of the bytes is a new version in a
+  new file, and `src/fold.ts` must not import `tsprov`
 - the in-memory log for tests (`src/memory_log.ts`), which the front door does
   not export
 
@@ -62,7 +66,7 @@ tsc -p tsconfig.build.json    # Build: emit dist/ from src/ (also `bun run build
 bun test                # Unit tests (in src/test/)
 bun run typecheck       # the type check command over tsconfig.json (covers the test files)
 bun run lint            # oxlint (oxlint.config.ts)
-bun run smoke           # load dist/ under Node, one QName, one sign/verify roundtrip, one log entry
+bun run smoke           # load dist/ under Node, one QName, one sign/verify roundtrip, one log entry, one fold
 ```
 
 **Runtime**: browser and server. A module in `src/` must not import a
@@ -138,7 +142,7 @@ fixture and record the change in `SPEC.md`.
 - **Wire format**: [`SPEC.md`](SPEC.md) — the contract for an independent
   implementation.
 - **Log formats**: [`vectors/README.md`](vectors/README.md) — the rules of the leaf
-  record, the DSSE profile, the predicates, the keys, and the trust file, and the
+  record, the DSSE profile, the predicates, the fold, the keys, and the trust file, and the
   vectors that the Go implementation shares. A published vector does not change.
 - **Specs**: [`openspec/specs/`](openspec/specs/) — the feature
   specifications, and the source of truth for the design decisions.

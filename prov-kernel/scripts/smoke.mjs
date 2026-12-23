@@ -68,7 +68,15 @@ try {
     throw new Error(`the log entry roundtrip failed: ${JSON.stringify(appended)}`);
   }
 
-  console.log(`smoke: OK — barrel loads under node, and the QName derivation, the sign/verify roundtrip, and the log entry roundtrip pass.`);
+  // One event through its delta and the fold.
+  const event = { type: "run_started", analysisId, actor: { kind: "anonymous" }, run: { runId: "r1", startedAtMs: 0 } };
+  const fold = mod.createFoldV1();
+  fold.add({ eventId: "e1", scope: "run:r1", order: 0, delta: mod.applyProvEventDelta(model, event)._unsafeUnwrap() });
+  if (!fold.result()._unsafeUnwrap().document.includes(`"inflexa:run-r1"`)) {
+    throw new Error("the fold lost the run");
+  }
+
+  console.log(`smoke: OK — barrel loads under node, and the QName derivation, the sign/verify roundtrip, the log entry roundtrip, and the fold pass.`);
 } catch (err) {
   console.error("smoke: FAILED —", err?.stack ?? err);
   process.exit(1);

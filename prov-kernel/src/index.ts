@@ -40,12 +40,15 @@ export type {
     VerifyResult,
 } from "./types.js";
 
-// Extension mechanism: `appendLifecycleAction`, the QName derivations, and tsprov interop. The per-core-event builders are internal — `applyProvEvent` is the sole supported producer of core statements.
+// Extension mechanism: `appendLifecycleAction`, the QName derivations, and tsprov interop. The per-core-event builders are internal — `applyProvEvent` and `applyProvEventDelta` are the sole supported producers of core statements.
 export { createProvDocumentModel, defaultProvDigest, PROV_UNIFY_OPTIONS } from "./document.js";
 export type { ProvDigest, ProvDocumentModel, ProvDocumentModelOptions } from "./document.js";
 
-export { applyProvEvent } from "./events.js";
-export type { ProvEvent } from "./events.js";
+export { applyProvEvent, applyProvEventDelta } from "./events.js";
+export type { ProvEvent, ProvEventError } from "./events.js";
+
+export { createFoldV1, divideDelta, FOLD_V1 } from "./fold.js";
+export type { AmendedAttribute, DivideDeltaError, Fold, Folded, FoldEntry, FoldError } from "./fold.js";
 
 export { computeLineage, computeReachable, deriveLineageModel, findFileEntity } from "./lineage.js";
 export type {

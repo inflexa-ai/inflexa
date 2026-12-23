@@ -33,7 +33,7 @@ const publicKey = z.strictObject(publicKeySchema.shape);
 export type JsonObject = Record<string, unknown>;
 const anyObject = z.looseObject({});
 /** A JSON object that passes as it is. `z.looseObject` gives a copy, and the copy loses a field `__proto__`. */
-const jsonObject = z.custom<JsonObject>((value) => anyObject.safeParse(value).success);
+export const jsonObject = z.custom<JsonObject>((value) => anyObject.safeParse(value).success);
 
 const part = z
     .string()

@@ -244,7 +244,24 @@ relations that are equal in each attribute as a JSON array of records below one
 blank-node id. A reader of stored documents must accept a number and text as the
 same value, and a record and an array of records below one id.
 
-The formal PROV attributes of a record come before its other attributes.
+The formal PROV attributes of a record come before its other attributes. They
+have this order:
+
+| Record | Formal attributes, each with the prefix `prov` |
+|-|-|
+| `activity` | `startTime`, `endTime` |
+| `wasGeneratedBy`, `wasInvalidatedBy` | `entity`, `activity`, `time` |
+| `used` | `activity`, `entity`, `time` |
+| `wasInformedBy` | `informed`, `informant` |
+| `wasAssociatedWith` | `activity`, `agent`, `plan` |
+| `wasAttributedTo` | `entity`, `agent` |
+| `actedOnBehalfOf` | `delegate`, `responsible`, `activity` |
+| `wasDerivedFrom` | `generatedEntity`, `usedEntity`, `activity`, `generation`, `usage` |
+| `specializationOf` | `specificEntity`, `generalEntity` |
+
+A fold of the log does not have this order: its
+document is RFC 8785 text. Refer to
+[the fold](https://github.com/inflexa-ai/inflexa/tree/main/prov-kernel/vectors#the-fold).
 
 ## Relation identifiers
 
@@ -641,6 +658,10 @@ entity. It appends the generation edge, the attribution, and the specialization
 only when the count is zero. Each of the three relations is anonymous, and the
 generation edge lands on a fresh action id. Thus a second generation edge is not
 equal to the first, `unified()` keeps the two, and the guard is the only dedupe.
+
+The delta of one event has no earlier document. There, a
+`report_version_recorded` with `replaced` true is not the first declaration of
+its version, because `replaced` says that an earlier entry made the version.
 
 ## The chain rule
 

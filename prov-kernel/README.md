@@ -81,6 +81,34 @@ has the bounds and the identity rule of the service, and the refusal codes for
 an entry and for a request. It has no code for the state of a log or of a key,
 for example a revoked key.
 
+### The document of a log
+
+`applyProvEventDelta(model, event)` gives the `delta` of one event.
+`divideDelta(delta)` refuses a delta that no reader can fold, and it divides a
+large one. Call it for each delta before you sign it, and put each `part` into
+the entry with its `delta`.
+
+A reader makes the document from the entries of one analysis. It can add them in
+each order and one page at a time:
+
+```ts
+import { createFoldV1 } from "@inflexa-ai/prov-kernel";
+
+const fold = createFoldV1();
+for (const { kind, predicate } of statements)
+    if (kind === "entry" && predicate.analysisId === analysisId) fold.add(predicate);
+const result = fold.result(); // { document, amended }, or the reason of a refusal
+```
+
+Here `statements` holds the results of `openStatement` with the keys that you
+trust, thus each entry has a valid signature. To do the check of a snapshot, add
+the entries through its `throughSeq`.
+
+`createFoldV1(snapshot)` starts from the document of a snapshot. If a later
+entry changes a value of the snapshot, the result is the error `history`: fold
+the entries from the first leaf. The rules are in "The fold" of the
+[log vectors](https://github.com/inflexa-ai/inflexa/tree/main/prov-kernel/vectors).
+
 ## License
 
 Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).

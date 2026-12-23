@@ -1,5 +1,8 @@
 import type { ProvDocument } from "@inflexa-ai/tsprov";
-import type { ProvDocumentModel, ProvDocumentModelInternal } from "./document.js";
+import { err, ok, type Result } from "neverthrow";
+
+import { PROV_UNIFY_OPTIONS, type ProvDocumentModel, type ProvDocumentModelInternal } from "./document.js";
+import { type JsonObject, jsonObject } from "./predicates.js";
 import type {
     ProvActor,
     ProvCallRef,
@@ -20,6 +23,7 @@ import type {
     ProvSessionRef,
     ProvStepOutcome,
     ProvStepRef,
+    ProvSubject,
     ProvUsedInputRef,
 } from "./types.js";
 
@@ -182,5 +186,31 @@ export function applyProvEvent(model: ProvDocumentModel, doc: ProvDocument, even
             const never: never = event;
             throw new Error(`unhandled prov event type: ${String(never)}`);
         }
+    }
+}
+
+/** The kernel cannot write the statements of the event. */
+export type ProvEventError = { type: "prov_apply_failed"; cause: unknown };
+
+/**
+ * The delta of one event, for the `delta` of a log entry. It depends on the options of the model, the event, and `names` only.
+ * A log refuses a retry with another delta, thus the recorder gives a model whose `mintActionId` and `now` come from the event,
+ * and it gives `names` only for an event whose stored state holds them.
+ */
+export function applyProvEventDelta(
+    model: ProvDocumentModel,
+    event: ProvEvent,
+    names: Pick<ProvSubject, "name" | "slug"> = {},
+): Result<JsonObject, ProvEventError> {
+    try {
+        const doc = model.freshDocument({ ...names, analysisId: event.analysisId });
+        // The builder gives a version its generation when the document does not hold the version. This document is new, and
+        // `replaced` says that an earlier entry holds the version.
+        if (hasCoreBuilders(model) && event.type === "report_version_recorded" && event.version.replaced)
+            doc.entity(model.reportVersionQName(event.version.versionId));
+        applyProvEvent(model, doc, event);
+        return ok(jsonObject.parse(JSON.parse(doc.unified(PROV_UNIFY_OPTIONS).serialize("json"))));
+    } catch (cause) {
+        return err({ type: "prov_apply_failed", cause });
     }
 }

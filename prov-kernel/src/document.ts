@@ -99,6 +99,7 @@ export type ProvDocumentModelInternal = {
     fileQName(file: ProvFileKey): string;
     commandQName(step: ProvStepRef, outputs: ProvFileKey[]): string;
     modelAgentQName(model: ProvModelId): string;
+    reportVersionQName(versionId: string): string;
     freshDocument(subject: ProvSubject): ProvDocument;
     loadDocument(subject: ProvSubject, storedJson: string | null): Result<ProvDocument, { type: "prov_corrupt"; cause: unknown }>;
     appendLifecycleAction(
@@ -1070,6 +1071,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         fileQName,
         commandQName,
         modelAgentQName,
+        reportVersionQName,
         freshDocument,
         loadDocument,
         appendLifecycleAction,
