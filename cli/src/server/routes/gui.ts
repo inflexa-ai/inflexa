@@ -472,9 +472,10 @@ const ACTIVATION_HEADERS: Readonly<Record<string, string>> = {
  * Each other source is one that the app uses: each inline script of the file by its hash, `'wasm-unsafe-eval'` for
  * the WebAssembly module of its code highlighter, the inline styles of its components, the images in the page (`data:`)
  * and in its memory (`blob:`), and a font in its style sheet (`data:`). `base-uri`, `form-action`, and `frame-ancestors`
- * do not fall back to `default-src`.
+ * do not fall back to `default-src`. `complete` is false when the file did not read, thus the policy holds no hash.
  */
-async function pageCsp(indexPath: string): Promise<string> {
+async function pageCsp(indexPath: string): Promise<{ readonly csp: string; readonly complete: boolean }> {
+    let complete = true;
     const hashes: string[] = [];
     let text: string | null = null;
     const rewriter = new HTMLRewriter().on("script", {
@@ -496,9 +497,11 @@ async function pageCsp(indexPath: string): Promise<string> {
         .text()
         .catch((cause: unknown) => {
             getLogger("server").warn({ err: cause, path: indexPath }, "could not read the inline scripts of index.html for its CSP");
+            complete = false;
+            hashes.length = 0;
             return "";
         });
-    return [
+    const csp = [
         "default-src 'self'",
         `script-src 'self' 'wasm-unsafe-eval'${hashes.map((hash) => ` ${hash}`).join("")}`,
         "style-src 'self' 'unsafe-inline'",
@@ -509,6 +512,7 @@ async function pageCsp(indexPath: string): Promise<string> {
         "form-action 'none'",
         "frame-ancestors 'none'",
     ].join("; ");
+    return { csp, complete };
 }
 
 /**
@@ -534,12 +538,10 @@ function noFile(c: Context<ServerEnv>): Response {
  */
 export function guiRoutes(gate: Pick<LicenseGate, "state" | "activate">, opts: FileRouteOpts = DEFAULT_FILE_ROUTE_OPTS): Hono<ServerEnv> {
     const routes = new Hono<ServerEnv>();
-    let page: { readonly root: string; readonly readRoot: ReadRoot; readonly csp: string } | null = null;
+    let page: { readonly root: string; readonly readRoot: ReadRoot; csp: string | null } | null = null;
 
-    async function pageOf(root: string): Promise<{ readonly readRoot: ReadRoot; readonly csp: string }> {
-        if (page?.root !== root) {
-            page = { root, readRoot: { text: root, canonical: await canonicalPathAsync(root) }, csp: await pageCsp(join(root, "index.html")) };
-        }
+    async function pageOf(root: string): Promise<NonNullable<typeof page>> {
+        if (page?.root !== root) page = { root, readRoot: { text: root, canonical: await canonicalPathAsync(root) }, csp: null };
         return page;
     }
 
@@ -553,13 +555,18 @@ export function guiRoutes(gate: Pick<LicenseGate, "state" | "activate">, opts: F
 
         const segments = guiSegments(c);
         if (segments === null) return noFile(c);
-        const { readRoot, csp } = await pageOf(state.root);
-        const serveIndex = (): Promise<Response> =>
-            serveFile(c, opts, [readRoot], join(state.root, "index.html"), "index.html", {
+        const current = await pageOf(state.root);
+        const { readRoot } = current;
+        const serveIndex = async (): Promise<Response> => {
+            const indexPath = join(state.root, "index.html");
+            const { csp, complete } = current.csp === null ? await pageCsp(indexPath) : { csp: current.csp, complete: true };
+            if (complete) current.csp = csp;
+            return serveFile(c, opts, [readRoot], indexPath, "index.html", {
                 download: false,
                 headers: { "Content-Security-Policy": csp },
                 notAFile: noFile,
             });
+        };
         const hashed = segments[0] === HASHED_DIR;
         if (segments.length === 0 || (segments.length === 1 && segments[0] === "index.html")) return serveIndex();
 

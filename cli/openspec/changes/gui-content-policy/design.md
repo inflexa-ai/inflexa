@@ -15,6 +15,8 @@
 
 **`GET /api/v1/me` keeps `picture`.** Other clients can read it.
 
+**The cookie rule is in the credential check.** `'self'` in the policy covers the origin, which also has the API. One test of `Sec-Fetch-Dest` in the credential check covers each route, thus no file route needs its own list of types. The check lists what it accepts, thus a later destination of a browser gets no answer.
+
 ## Risks
 
 - A later version of the app that needs a new source breaks at that place. The policy must then change in the same release.
