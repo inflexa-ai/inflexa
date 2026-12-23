@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
  * credential, the claim of a thread, the stop, the approval, and the sub-agents as child workflows.
  */
 
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { fixedTurnAgent } from "../../agents/turn-agent.js";
 import { HostOutage } from "../../catalog/sign-in.js";
 import { APICallError, type LanguageModelV4CallOptions, type LanguageModelV4StreamPart } from "@ai-sdk/provider";
@@ -100,6 +100,8 @@ let parkedWrite = false;
 let credentialAfterRestart: AuthContext | undefined = makeLocalAuth();
 let credentialThrows = false;
 let credentialAsync = false;
+/** Gives the answer of one read of the credential in place of the other variables. */
+let credentialReads: (() => AuthContext | undefined)[] = [];
 let refuseTurnStart = false;
 let turnStarted: (() => Promise<void>) | undefined;
 let dropCredentialBeforeChild = false;
@@ -562,6 +564,8 @@ const turns = registerChatTurns({
     usageRecorder: recordingUsage,
     signals: () => (signalListener ??= createSignalListener(rig.pool)),
     credentialFor: () => {
+        const read = credentialReads.shift();
+        if (read !== undefined) return read();
         if (credentialThrows) throw new Error("the host lost its keys");
         const credential = credentialAfterRestart;
         return credentialAsync ? Bun.sleep(credentialDelayMs).then(() => credential) : credential;
@@ -613,6 +617,15 @@ async function turnRecords(threadId: string): Promise<{ status: string; reason: 
         [threadId],
     );
     return rows;
+}
+
+/** Whether the thread is free and its items wait for the next turn of a person. */
+async function waitsForPerson(threadId: string): Promise<boolean> {
+    const { rows } = await rig.pool.query(
+        "SELECT FROM cortex_analysis_threads WHERE thread_id = $1 AND active_turn_id IS NULL AND waits_for_person_since IS NOT NULL",
+        [threadId],
+    );
+    return rows.length === 1;
 }
 
 /** The last turn that a wake or a person started on the thread. */
@@ -2624,7 +2637,7 @@ describe("the wake turns of a chat turn workflow", () => {
         expect((await work.threadsWaitingForPerson(ANALYSIS)).map((thread) => thread.threadId)).not.toContain(threadId);
     });
 
-    it("gives a promoted sub-agent the credential of its thread after its turn ended, and wakes the thread with it", async () => {
+    it("gives a promoted sub-agent the credential of its thread after its turn ended, and wakes no thread that the host gives no credential for", async () => {
         credentialAfterRestart = undefined;
         let childWaiting = false;
         let releaseChild: () => void = () => undefined;
@@ -2636,11 +2649,7 @@ describe("the wake turns of a chat turn workflow", () => {
             },
             reply([text("the late report")]),
         ]).provider;
-        provider = scriptedModel([
-            callTools(toolCall("t1", "research", { brief: "late" })),
-            reply([text("It runs in the background.")]),
-            reply([text("The late report is here.")]),
-        ]).provider;
+        provider = scriptedModel([callTools(toolCall("t1", "research", { brief: "late" })), reply([text("It runs in the background.")])]).provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
 
         const turnId = await startTurn(threadId, "start the research");
@@ -2650,10 +2659,9 @@ describe("the wake turns of a chat turn workflow", () => {
         releaseChild();
         await DBOS.retrieveWorkflow(`${turnId}-t1`).getResult();
 
-        // The end of the child put its item, and the item woke the thread with the credential of the thread.
-        const wake = wakeTurnIdOf(`call.done:${turnId}:t1`);
-        await waitUntilAsync(async () => (await DBOS.getWorkflowStatus(wake)) !== null);
-        expect(await DBOS.retrieveWorkflow(wake).getResult()).toMatchObject({ status: "done" });
+        // The end of the child put its item. The cache still holds the credential of the open, but only the host can let a wake start.
+        await waitUntilAsync(async () => await waitsForPerson(threadId));
+        expect(await DBOS.getWorkflowStatus(wakeTurnIdOf(`call.done:${turnId}:t1`))).toBeNull();
         credentialAfterRestart = makeLocalAuth();
     }, 30_000);
 
@@ -3929,6 +3937,10 @@ describe("the stream of a thread", () => {
 });
 
 describe("the hooks of the host at the start of a turn", () => {
+    afterEach(() => {
+        credentialReads = [];
+    });
+
     it("starts a wake turn with a credential that an async function of the host gives after 10 ms, and calls the start hook", async () => {
         credentialAfterRestart = makeLocalAuth();
         credentialAsync = true;
@@ -3979,15 +3991,95 @@ describe("the hooks of the host at the start of a turn", () => {
             (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-none`)))._unsafeUnwrap();
             await turns.background.wake(threadId);
 
-            const { rows } = await rig.pool.query<{ active_turn_id: string | null; waits: boolean }>(
-                "SELECT active_turn_id, waits_for_person_since IS NOT NULL AS waits FROM cortex_analysis_threads WHERE thread_id = $1",
-                [threadId],
-            );
-            expect(rows).toEqual([{ active_turn_id: null, waits: true }]);
+            expect(await waitsForPerson(threadId)).toBe(true);
         } finally {
             credentialAsync = false;
             credentialAfterRestart = makeLocalAuth();
         }
+    });
+
+    it("keeps a thread waiting for a person when the host gives no credential, also when the cache holds the one of the last open", async () => {
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const ofTheLastOpen = makeLocalAuth();
+        turnCredentials.put(threadId, ofTheLastOpen);
+        (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-late`)))._unsafeUnwrap();
+        credentialReads = [() => undefined];
+        await turns.background.wake(threadId);
+
+        expect(await waitsForPerson(threadId)).toBe(true);
+        // A wake also reads while the turn of a person runs in the thread, and that turn needs the credential of its open.
+        expect(turnCredentials.of({ threadId })).toBe(ofTheLastOpen);
+    });
+
+    it("starts a wake turn with the credential that a person puts while the host gives none", async () => {
+        const scripted = scriptedModel([reply([text("Seen.")])], { resolveRequestHeaders: tokenHeaders });
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const opened = Object.assign(makeLocalAuth(), { token: "token-of-the-open" });
+        turnCredentials.put(threadId, Object.assign(makeLocalAuth(), { token: "token-of-an-earlier-open" }));
+        const callId = `${threadId}-opened`;
+        (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+        credentialReads = [
+            () => {
+                turnCredentials.put(threadId, opened);
+                return undefined;
+            },
+            () => opened,
+        ];
+        await turns.background.wake(threadId);
+
+        expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(wakeTurnIdOf(`call.done:${callId}`)).getResult()).toMatchObject({ status: "done" });
+        expect(scripted.calls[0]?.headers?.[TOKEN_HEADER]).toBe("token-of-the-open");
+    });
+
+    it.each([
+        ["is gone", () => undefined],
+        [
+            "does not read",
+            () => {
+                throw new Error("the host lost its keys");
+            },
+        ],
+    ])("refuses a wake turn whose credential %s after the claim, and holds its item", async (_name, secondRead) => {
+        const scripted = scriptedModel([reply([text("Never sent.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const callId = `${threadId}-ended`;
+        (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+        credentialReads = [() => makeLocalAuth(), secondRead];
+        await turns.background.wake(threadId);
+        const turnId = wakeTurnIdOf(`call.done:${callId}`);
+
+        expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(turnId).getResult()).toMatchObject({ status: "failed", code: TURN_START_REFUSED, opened: false });
+        expect(scripted.calls).toEqual([]);
+        expect(startedTurns.filter((turn) => turn.turnId === turnId)).toEqual([]);
+        // The cache still holds the credential of the claim, thus no step that gives a session to the host may run.
+        expect(((await DBOS.listWorkflowSteps(turnId)) ?? []).map((step) => step.name)).not.toContain("chat-turn.prepare");
+        expect(await turnRecords(threadId)).toEqual([]);
+        expect(await waitsForPerson(threadId)).toBe(true);
+        const { rows } = await rig.pool.query<{ wake: boolean; state: string }>("SELECT wake, state FROM cortex_inbox_items WHERE thread_id = $1", [threadId]);
+        expect(rows).toEqual([{ wake: false, state: "new" }]);
+    });
+
+    it("does not refuse a wake turn that started when the host gives no credential to its recovery", async () => {
+        parkedWrite = false;
+        credentialAfterRestart = makeLocalAuth();
+        provider = scriptedModel([callTools(toolCall("wr1", "crash_after", {})), reply([text("Done after the crash.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const callId = `${threadId}-recovered`;
+        (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+        await turns.background.wake(threadId);
+        const turnId = wakeTurnIdOf(`call.done:${callId}`);
+        await waitUntil(() => parkedWrite);
+
+        credentialReads = [() => undefined];
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
+        expect(await handle.getResult()).toMatchObject({ status: "done" });
+        expect(credentialReads).toEqual([]);
     });
 
     it("holds each wake item of a thread whose wake turn the start hook refuses", async () => {

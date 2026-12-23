@@ -87,11 +87,11 @@ import {
     type RunChatTurnDeps,
     type TurnTransport,
 } from "./chat-turn.js";
-import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn, type TurnFrame, type TurnStreamWriter } from "../loop/chat-stream.js";
+import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn, type TurnFrame } from "../loop/chat-stream.js";
 import { credentialGuard, liveAuth, liveIdentity, turnCredentials, withRootTurn, type CredentialFor } from "../loop/turn-credentials.js";
 import { assembleMessages, loadHistoryView, memoryOrgGuard, reauthorizeMemoryCards, sanitizedUserMessage } from "./message-assembly.js";
 import { canonicalTurnReferences, parseStoredTurnReferences, sanitizeTurnReferences } from "./turn-references.js";
-import { analysisScopeOf, type Identity, type RequestSession } from "../auth/types.js";
+import { analysisScopeOf, type AuthContext, type Identity, type RequestSession } from "../auth/types.js";
 import { followScopeProject } from "./analysis-project.js";
 
 /** The name of the turn workflow. */
@@ -851,8 +851,9 @@ type TurnWorkflowDeps = ChatTurnWorkflowDeps & {
 async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, signal: AbortSignal): Promise<ChatTurnEnd> {
     // The sync reads of the turn, its tools, and its background calls take the credential from the cache of the process.
     // A host whose function is async fills that cache here. The read is not durable, thus a recovery reads it again.
+    let credential: AuthContext | undefined;
     try {
-        await turnCredentials.resolve({ threadId: input.threadId, turnId: input.turnId }, { hostFirst: isWakeTurn(input) });
+        credential = await turnCredentials.resolve({ threadId: input.threadId, turnId: input.turnId }, { hostFirst: isWakeTurn(input) });
     } catch (error) {
         const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
         logger.warn("the credential of a turn could not be read", { threadId: input.threadId, turnId: input.turnId, ...logger.errorFields(error) });
@@ -871,6 +872,16 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         auth: liveAuth(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
     };
     const rootSource: EventSource = { agentId: turnAgent.value.id, callPath: [turnAgent.value.id] };
+    const woken = isWakeTurn(input);
+    // The hook runs in the body, thus each process that runs the turn calls it. The step records the answer of the
+    // first call, thus a recovery takes the branch of the first run, whatever the hook gives then. A refused turn does no
+    // work before this point, because the cache can still hold a credential that the host took away.
+    if (await DBOS.patch(TURN_STARTED_PATCH)) {
+        // The host can take the credential away after the claim of a wake. The turn of a person can start with none.
+        const answer = woken && credential === undefined ? "The thread has no credential." : await turnStartRefusal(deps, input);
+        const refusal = await DBOS.runStep(() => Promise.resolve(answer), { name: "chat-turn.started" });
+        if (refusal !== undefined) return refuseTurn(deps, input, rootSource, refusal);
+    }
     const history = createThreadHistory(deps.pool, deps.logger);
 
     const opening = await DBOS.runStep(
@@ -934,14 +945,6 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         messageIds: { user: input.openingItemId ?? stepUuid(`${input.turnId}:user`), assistant: (index) => stepUuid(`${input.turnId}:assistant:${index}`) },
     });
     const writer = createTurnStreamWriter(rootSource, (frame) => recorder.observe(frame));
-    const woken = isWakeTurn(input);
-    // The hook runs in the body, thus each process that runs the turn calls it. The step records the answer of the
-    // first call, thus a recovery takes the branch of the first run, whatever the hook gives then.
-    if (await DBOS.patch(TURN_STARTED_PATCH)) {
-        const answer = await turnStartRefusal(deps, input);
-        const refusal = await DBOS.runStep(() => Promise.resolve(answer), { name: "chat-turn.started" });
-        if (refusal !== undefined) return refuseTurn(deps, input, writer, rootSource, refusal);
-    }
     // A wake turn writes no user message: its first frame is the assistant message, and it carries the origin.
     if (!woken) {
         await writer.write({
@@ -1137,13 +1140,8 @@ async function turnStartRefusal(deps: TurnWorkflowDeps, input: ChatTurnInput): P
  * End a turn that the host refused before its open: the turn wrote no row. The message of a person goes out of the
  * inbox, and the items of a wake turn wait for the next turn of a person, thus no wake starts the refused turn again.
  */
-async function refuseTurn(
-    deps: TurnWorkflowDeps,
-    input: ChatTurnInput,
-    writer: TurnStreamWriter,
-    rootSource: EventSource,
-    reason: string,
-): Promise<ChatTurnEnd> {
+async function refuseTurn(deps: TurnWorkflowDeps, input: ChatTurnInput, rootSource: EventSource, reason: string): Promise<ChatTurnEnd> {
+    const writer = createTurnStreamWriter(rootSource, () => undefined);
     await DBOS.runStep(
         async () => {
             if (isWakeTurn(input)) unwrapOrThrow(await holdWakeItems(deps.pool, input.threadId));

@@ -86,16 +86,18 @@ export const turnCredentials = {
     /**
      * The credential of a thread, with the wait for an async function of the host. A credential that it gives goes into
      * the cache. `hostFirst` asks the host before the cache, for a turn that no person opened: the cache holds the
-     * credential of the last open of a person, and that credential can be expired.
+     * credential of the last open of a person, and that credential can be expired. No credential of the host is then the
+     * answer. The cache keeps its entry, because the turn of a person can run in the thread and need it.
      */
     async resolve(key: CredentialKey, options: { readonly hostFirst?: boolean } = {}): Promise<AuthContext | undefined> {
         const live = credentials.get(key.threadId);
         if (live !== undefined && options.hostFirst !== true) return live;
-        const given = await hostCredential?.(key);
-        if (given === undefined) return credentials.get(key.threadId) ?? live;
-        // An open of a person can put a credential during the wait, and that credential wins, unless the host must win.
-        const opened = credentials.get(key.threadId);
-        if (opened !== undefined && options.hostFirst !== true) return opened;
+        const readHost = hostCredential;
+        const given = await readHost?.(key);
+        // An open of a person can put a credential during the wait. That credential is newer than the answer of the host.
+        const now = credentials.get(key.threadId);
+        if (now !== undefined && now !== live) return now;
+        if (given === undefined) return readHost === undefined ? now : undefined;
         turnCredentials.put(key.threadId, given);
         return given;
     },
