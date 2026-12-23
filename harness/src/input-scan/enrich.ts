@@ -31,7 +31,7 @@ import { DOCUMENT_READOUT_BYTES, isHostContainerFormat, type HostContainerFormat
 import { joinKeys } from "./readout.js";
 
 import { CONTAINER_READOUT_DEADLINE_MS, READOUT_CANCELLED, readoutFailure, readoutTooLarge } from "./host-readout.js";
-import { readParquetHeader } from "./parquet-header.js";
+import { footerThrough, readParquetHeader } from "./parquet-header.js";
 import { READOUT_PREFIX_BYTES, readPrefix } from "./readout.js";
 import { safeParseJsonAs } from "../lib/parse-json.js";
 import { presentAt } from "../lib/present.js";
@@ -212,10 +212,10 @@ async function readFromPrefixes(args: ReadHeadersArgs, targets: readonly Readout
  */
 async function readFromContainer(args: ReadHeadersArgs, path: string, format: HostFormat, signal: AbortSignal): Promise<HeaderReadout> {
     if (format === "parquet") {
-        const header = await readParquetHeader(args.fs.readAccess, args.session, path, signal);
+        const header = await readParquetHeader(footerThrough(args.fs.readAccess, args.session), path, signal);
         if (header.isErr()) return { path, fields: {}, unavailable: header.error };
-        const { columns, rowCount } = header.value;
-        return { path, fields: { columnCount: columns.length, columns: joinKeys(columns), rowCount } };
+        const { columns, columnCount, rowCount } = header.value;
+        return { path, fields: { columnCount, columns: joinKeys(columns), rowCount } };
     }
     const held = await withDecodeSlot(signal, async (run): Promise<HeaderReadout> => {
         const bytes = await documentBytes(args, path);

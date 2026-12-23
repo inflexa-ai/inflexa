@@ -1,8 +1,8 @@
 /**
- * The decodes of untrusted file content that run in a decode worker (`lib/host-workers.ts`): a table, the files of a
- * compressed file, the text of a PDF, the start of a gzip file, the header readout of a container, and the PNG of an SVG. The host reads
- * the bytes through the read of the workspace, which confines the path, and sends a copy. The decode worker opens a named
- * entry of a compressed file, decodes it, and sends the answer.
+ * The decodes of untrusted file content that run in a decode worker (`lib/host-workers.ts`): a table, the columns of a
+ * Parquet file, the files of a compressed file, the text of a PDF, the start of a gzip file, the header readout of a
+ * container, and the PNG of an SVG. The host reads the bytes through the read of the workspace, which confines the path,
+ * and sends a copy. The decode worker opens a named entry of a compressed file, decodes it, and sends the answer.
  *
  * An expected outcome (a missing entry, a table over the budget, a damaged file) is a variant of the answer. Only a
  * fault of the worker itself fails the task.
@@ -15,6 +15,7 @@ import type { PrefixReadout } from "../input-scan/readout.js";
 import { readPdfText, type PdfText } from "../lib/pdf-text.js";
 import { svgPng, type SvgPng } from "../lib/svg-png.js";
 import { errorMessageOf } from "../lib/thrown.js";
+import { parquetColumns, type ParquetColumns } from "../report-model/parquet-footer.js";
 import { decodeTable, type TableDecode, type TableDecodeOptions, type TabularFormat } from "../report-model/production-resolver.js";
 import { listArchive, readArchiveEntry, type ArchiveEntry, type ArchiveKind, type EntryRefusal } from "../tools/script/archive.js";
 
@@ -61,7 +62,10 @@ export type SvgPngTask = {
     readonly fonts: readonly string[];
 };
 
-export type HostTask = TableTask | ArchiveListTask | PdfTextTask | GzipStartsTask | ContainerReadoutTask | SvgPngTask;
+/** The columns and the count of the rows of a Parquet file, from the bytes of its footer. */
+export type ParquetColumnsTask = { readonly kind: "parquet-columns"; readonly bytes: ArrayBuffer };
+
+export type HostTask = TableTask | ParquetColumnsTask | ArchiveListTask | PdfTextTask | GzipStartsTask | ContainerReadoutTask | SvgPngTask;
 
 /** A named entry that did not open. */
 export type EntryAnswer = { readonly kind: "entry"; readonly refusal: EntryRefusal };
@@ -74,21 +78,25 @@ export type PdfTextAnswer = { readonly kind: "text"; readonly text: PdfText } | 
 /** The decompressed start of each gzip start, in the order of the task. A start that gives no byte is `undefined`. */
 export type GzipStartsAnswer = { readonly kind: "starts"; readonly starts: readonly (Uint8Array | undefined)[] };
 
+export type ParquetColumnsAnswer = ({ readonly kind: "columns" } & ParquetColumns) | { readonly kind: "unparsable" };
+
 export type ContainerReadoutAnswer = { readonly kind: "readout"; readonly readout: PrefixReadout };
 
 export type HostTaskAnswer<T extends HostTask> = T extends TableTask
     ? TableAnswer
-    : T extends ArchiveListTask
-      ? ArchiveListAnswer
-      : T extends PdfTextTask
-        ? PdfTextAnswer
-        : T extends GzipStartsTask
-          ? GzipStartsAnswer
-          : T extends ContainerReadoutTask
-            ? ContainerReadoutAnswer
-            : T extends SvgPngTask
-              ? SvgPng
-              : never;
+    : T extends ParquetColumnsTask
+      ? ParquetColumnsAnswer
+      : T extends ArchiveListTask
+        ? ArchiveListAnswer
+        : T extends PdfTextTask
+          ? PdfTextAnswer
+          : T extends GzipStartsTask
+            ? GzipStartsAnswer
+            : T extends ContainerReadoutTask
+              ? ContainerReadoutAnswer
+              : T extends SvgPngTask
+                ? SvgPng
+                : never;
 
 /** The bytes that a read names: the file itself, or its named entry. */
 function namedBytes(bytes: ArrayBuffer, path: string, archive: ArchiveEntryRef | undefined): Buffer | EntryAnswer {
@@ -128,6 +136,10 @@ export async function runDecodeTask(task: HostTask): Promise<HostTaskAnswer<Host
             const named = namedBytes(task.bytes, task.path, task.archive);
             if ("kind" in named) return named;
             return decodeTable(task.format, named, task.options);
+        }
+        case "parquet-columns": {
+            const read = parquetColumns(new Uint8Array(task.bytes));
+            return read === undefined ? { kind: "unparsable" } : { kind: "columns", ...read };
         }
         case "archive-list": {
             const listed = listArchive(task.archive, task.path, Buffer.from(task.bytes));

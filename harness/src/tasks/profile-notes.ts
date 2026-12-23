@@ -147,7 +147,7 @@ export async function writeProfileNotes(args: {
         if (root === "") return path;
         return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : undefined;
     };
-    const columns: Columns = profile === "empty" ? new Map() : await readColumnsOf(readAccess, session, tablesOf(profile));
+    const columns: Columns = profile === "empty" ? new Map() : await readColumnsOf(readAccess, session, tablesOf(profile), logger);
     const { notes, groups } = profileNotes(profile, below, columns);
 
     const ignore = (): void => undefined;

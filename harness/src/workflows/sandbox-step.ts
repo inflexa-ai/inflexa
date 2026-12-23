@@ -74,7 +74,7 @@ import { providerOfModel, type ChatProvider, type EmbeddingProvider } from "../p
 import { forSubAgent, type RunSession, type SpawnSession } from "../auth/types.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { OutputNote } from "../execution/artifact-metadata.js";
-import type { StepEntry } from "../execution/step-datasets.js";
+import type { RegisteredFiles } from "../execution/artifact-registration.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import type { SandboxLeases } from "../sandbox/leases.js";
@@ -241,7 +241,7 @@ export type StepOutputs = {
 /**
  * The typed post-step products threaded through the workflow body: file
  * descriptions, the interpretive summary, and the entries of the reconciled
- * (phantom-dropped) artifact manifest. Each value is produced by one post-step dep and consumed
+ * (phantom-dropped) artifact manifest with the columns of their tables. Each value is produced by one post-step dep and consumed
  * by `collectStepOutputs` and the writer of the notes — the body is the explicit
  * composition, so the producer→consumer ordering is a type constraint rather
  * than an implicit contract over shared mutable state.
@@ -249,8 +249,7 @@ export type StepOutputs = {
 export type PostStepArtifacts = {
     readonly notes: readonly OutputNote[];
     readonly summary: StepSummary | undefined;
-    readonly entries: readonly StepEntry[];
-};
+} & RegisteredFiles;
 
 // ── Dep injection ─────────────────────────────────────────────────────
 
@@ -972,7 +971,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     const postArtifacts: PostStepArtifacts = {
         notes,
         summary,
-        entries: registered.value,
+        ...registered.value,
     };
 
     const stepOutputs = collectStepOutputs(postArtifacts);

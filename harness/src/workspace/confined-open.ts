@@ -58,6 +58,18 @@ export type ConfinedKind = "file" | "directory" | "any";
 /** An open descriptor below a root, with its real path and its `fstat`. */
 export type OpenedBelow = { readonly handle: FileHandle; readonly realPath: string; readonly stats: Stats };
 
+/** The bytes of a range of an open file, fewer when the file ends before the range. */
+export async function readRange(handle: Pick<FileHandle, "read">, start: number, length: number): Promise<Buffer> {
+    const bytes = Buffer.alloc(length);
+    let filled = 0;
+    while (filled < length) {
+        const { bytesRead } = await handle.read(bytes, filled, length - filled, start + filled);
+        if (bytesRead === 0) break;
+        filled += bytesRead;
+    }
+    return bytes.subarray(0, filled);
+}
+
 export type ConfinedOutcome<T> = { readonly kind: "ok"; readonly value: T } | { readonly kind: "out_of_scope" } | { readonly kind: "not_found" };
 
 /** An entry of a directory. A symlink is a file with its own size, and a pipe, a socket, or a device is no entry. */

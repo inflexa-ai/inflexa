@@ -30,7 +30,7 @@ import { createNoopLogger } from "../../lib/console-logger.js";
 import { splitLines } from "../../lib/text.js";
 import { presentAt } from "../../lib/present.js";
 import type { Logger } from "../../lib/logger.js";
-import { readParquetHeader } from "../../input-scan/parquet-header.js";
+import { footerThrough, readParquetHeaders } from "../../input-scan/parquet-header.js";
 import { detectFormat } from "../../report-model/production-resolver.js";
 import { citationRecordOf, fileTypeHoldsNoCell, snapshotEntry } from "../../report-model/reference-resolver.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
@@ -111,9 +111,6 @@ const HEADER_CAP_BYTES = 16 * 1024;
  * work of the call.
  */
 const LISTING_CAP = 200;
-
-/** The time of all the Parquet headers of one call. A crafted footer can take each read to its deadline, and a listing reads many. */
-const PARQUET_HEADERS_BUDGET_MS = 30_000;
 
 /**
  * The two extensions that carry a header line, each with its delimiter.
@@ -209,8 +206,6 @@ export function createListPinnedArtifactsTool(deps: ListPinnedArtifactsToolDeps)
             }
             const { threadId, analysisId, state } = opened.value;
 
-            const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(PARQUET_HEADERS_BUDGET_MS)]);
-
             // A read fault costs the columns of its entry alone and never the whole call: the listing still serves the
             // path and the file type of each entry.
             const describe = async (paths: readonly string[]): Promise<{ artifact: PinnedArtifact; columns?: readonly string[] }[]> => {
@@ -225,23 +220,21 @@ export function createListPinnedArtifactsTool(deps: ListPinnedArtifactsToolDeps)
                     HEADER_CAP_BYTES,
                     (head, { size }, index) => headerColumns(head.toString("utf8"), size > head.length, presentAt(tables, index, "a pinned table").delimiter),
                 );
-                const columnsOf = new Map<string, readonly string[]>();
-                for (const { path, fileType } of artifacts) {
-                    if (fileTypeHoldsNoCell(fileType) || detectFormat(path) !== "parquet") continue;
-                    // One header at a time, thus one listing holds at most one decode slot of the process.
-                    if (signal.aborted) break;
-                    const header = await readParquetHeader(deps.readAccess, ctx.session, path, signal);
-                    if (header.isOk()) columnsOf.set(path, header.value.columns);
-                    else logger.warn("the header of a pinned artifact did not read", { threadId, analysisId, reason: header.error });
-                }
+                const headers = await readParquetHeaders(
+                    footerThrough(deps.readAccess, ctx.session),
+                    artifacts.flatMap(({ path, fileType }) => (!fileTypeHoldsNoCell(fileType) && detectFormat(path) === "parquet" ? [path] : [])),
+                    { logger: logger.with({ threadId, analysisId }), signal: ctx.signal },
+                );
+                const columnsOf = new Map<string, { readonly columns: readonly string[]; readonly columnCount: number }>(headers);
                 for (const [index, { path }] of tables.entries()) {
                     const outcome = presentAt(read, index, "the header of a pinned table");
                     if (outcome.kind === "failed") logger.warn("the header of a pinned artifact did not read", { threadId, analysisId, op: outcome.error.op });
-                    if (outcome.kind === "ok" && outcome.value !== undefined) columnsOf.set(path, outcome.value);
+                    if (outcome.kind === "ok" && outcome.value !== undefined)
+                        columnsOf.set(path, { columns: outcome.value, columnCount: outcome.value.length });
                 }
                 return artifacts.map((artifact) => {
-                    const columns = columnsOf.get(artifact.path);
-                    return columns === undefined ? { artifact } : { artifact: { ...artifact, columnCount: columns.length }, columns };
+                    const header = columnsOf.get(artifact.path);
+                    return header === undefined ? { artifact } : { artifact: { ...artifact, columnCount: header.columnCount }, columns: header.columns };
                 });
             };
 

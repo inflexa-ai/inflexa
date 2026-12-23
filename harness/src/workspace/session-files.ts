@@ -16,7 +16,7 @@ import type { Logger } from "../lib/logger.js";
 import type { Querier } from "../state/db.js";
 import { upsertSessionItem, type ItemOf } from "../state/items.js";
 import { analysisOwnerOf } from "./item-owner.js";
-import { fileFormatOf, tableColumnsOf } from "./table-columns.js";
+import { fileFormatOf, delimitedColumnsOf } from "./table-columns.js";
 
 /** The thread that wrote a file outside a run. The file can be anywhere in the tree of its analysis. */
 export type SessionFileOwner = { readonly kind: "thread"; readonly threadId: string };
@@ -43,7 +43,7 @@ function sessionItem({ path, size, hash, owner, content }: SessionFileWrite): It
         path,
         sizeBytes: size,
         format: fileFormatOf(path),
-        columns: tableColumnsOf(path, content, false),
+        columns: delimitedColumnsOf(path, content, false),
         origin: { by: "thread", threadId: owner.threadId, hash },
     };
 }

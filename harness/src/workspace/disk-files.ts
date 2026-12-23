@@ -10,7 +10,16 @@ import PQueue from "p-queue";
 
 import type { FsError } from "../lib/fs-result.js";
 import type { Logger } from "../lib/logger.js";
-import { CONFINEMENT_RULE, diskVersionOf, listBelow, openBelow, provesDescriptorsOnWin32, type ListedEntry, type ListedPart } from "./confined-open.js";
+import {
+    CONFINEMENT_RULE,
+    diskVersionOf,
+    listBelow,
+    openBelow,
+    provesDescriptorsOnWin32,
+    readRange,
+    type ListedEntry,
+    type ListedPart,
+} from "./confined-open.js";
 import {
     queryFault,
     rangesFault,
@@ -111,15 +120,9 @@ async function recursive(directory: string, folder: string, cursor: string | nul
 /** The bytes of a range of an open file, or `changed` when the file is not at the version of the range before and after the read. */
 export async function rangeOf(handle: Pick<FileHandle, "stat" | "read">, { file, start, length }: FileRange): Promise<RangeOutcome> {
     if (diskVersionOf(await handle.stat({ bigint: true })) !== file.version) return { kind: "changed" };
-    const bytes = Buffer.alloc(length);
-    let filled = 0;
-    while (filled < length) {
-        const { bytesRead } = await handle.read(bytes, filled, length - filled, start + filled);
-        if (bytesRead === 0) break;
-        filled += bytesRead;
-    }
+    const bytes = await readRange(handle, start, length);
     // A write during the read can leave the bytes of two versions in the buffer.
-    if (filled < length || diskVersionOf(await handle.stat({ bigint: true })) !== file.version) return { kind: "changed" };
+    if (bytes.length < length || diskVersionOf(await handle.stat({ bigint: true })) !== file.version) return { kind: "changed" };
     return { kind: "ok", bytes };
 }
 

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { findDatasets, type FolderDatasetKind } from "../input-scan/datasets.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
-import { openBelow } from "../workspace/confined-open.js";
+import { openBelow, readRange } from "../workspace/confined-open.js";
 import { STEP_WORK_DIR } from "../workspace/paths.js";
 
 /** `path` is relative to the step directory, as the path of a manifest entry is. */
@@ -20,11 +20,7 @@ const PROBE_READS = 16;
 
 /** The first bytes of a file of the step, or `undefined` for a file that did not read. */
 async function firstBytes(stepDir: string, path: string, length: number): Promise<Buffer | undefined> {
-    const read = await openBelow(stepDir, path, "file", async ({ handle, stats }) => {
-        const buffer = Buffer.alloc(Math.min(length, stats.size));
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-        return buffer.subarray(0, bytesRead);
-    });
+    const read = await openBelow(stepDir, path, "file", ({ handle, stats }) => readRange(handle, 0, Math.min(length, stats.size)));
     return read.match(
         (outcome) => (outcome.kind === "ok" ? outcome.value : undefined),
         () => undefined,
