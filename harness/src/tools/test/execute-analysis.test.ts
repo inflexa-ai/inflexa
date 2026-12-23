@@ -1796,6 +1796,53 @@ describe("the launch of a stored plan, over a real database", () => {
             }
         });
 
+        /** A purge that holds the lock of the analysis, with its deletes not yet committed. */
+        async function besidePurge<T>(launch: () => Promise<T>): Promise<T> {
+            const purge = await pool.connect();
+            try {
+                await purge.query("BEGIN");
+                await purge.query("SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1 FOR NO KEY UPDATE", [ANALYSIS_ID]);
+                await purge.query("DELETE FROM cortex_run_subscriptions");
+                for (const table of ["cortex_runs", "cortex_plans", "cortex_analysis_state"]) {
+                    await purge.query(`DELETE FROM ${table} WHERE analysis_id = $1`, [ANALYSIS_ID]);
+                }
+                const launched = launch();
+                await Promise.race([launched, untilALockWaits(pool)]);
+                await purge.query("COMMIT");
+                return await launched;
+            } finally {
+                purge.release(true);
+            }
+        }
+
+        it("subscribes no thread to an active run that a purge deletes during the launch", async () => {
+            await seedPlan(validPlan);
+            (await insertRun(pool, { runId: "r-active", analysisId: ANALYSIS_ID, workflowName: "executeAnalysis", planId: PLAN_ID }))._unsafeUnwrap();
+
+            const launch = await besidePurge(async () => launchPlanRun(deps(), { session: session(), planId: PLAN_ID }));
+
+            expect(launch._unsafeUnwrap()).toEqual({ runId: "r-active", started: false });
+            expect((await pool.query("SELECT 1 FROM cortex_run_subscriptions")).rowCount).toBe(0);
+        });
+
+        it("fails a launch that waited for a purge, revokes its authorization, and leaves no row", async () => {
+            await seedPlan(validPlan);
+            const { authorizer, revokes, inputs } = recordingAuthorizer();
+            const { launcher, launches } = fakeLauncher(pool);
+
+            const launch = await besidePurge(async () =>
+                launchPlanRun(deps({ runAuthorizer: authorizer, runLauncher: launcher }), { session: session(), planId: PLAN_ID }),
+            );
+
+            expect(launch._unsafeUnwrapErr()).toMatchObject({ type: "launch_failed", cause: { type: "constraint_violation" } });
+            expect(inputs).toHaveLength(1);
+            expect(revokes).toHaveLength(1);
+            expect(launches).toEqual([]);
+            for (const table of ["cortex_runs", "cortex_run_subscriptions", "cortex_plans"])
+                expect((await pool.query(`SELECT 1 FROM ${table}`)).rowCount).toBe(0);
+            expect((await pool.query("SELECT 1 FROM cortex_analysis_threads WHERE thread_type = 'run'")).rowCount).toBe(0);
+        });
+
         it("gives one run to two equal launches at the same time, and revokes the authorization that the run does not hold", async () => {
             await seedPlan(validPlan);
             const { authorizer, revokes, inputs } = recordingAuthorizer();
