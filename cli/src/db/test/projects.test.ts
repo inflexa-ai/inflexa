@@ -85,9 +85,9 @@ function statementOf(call: () => unknown): string {
     }
 }
 
-function planOf(sql: string, ...params: (string | number)[]): string[] {
+function planOf(sql: string, ...params: (string | number | null)[]): string[] {
     return conn
-        .query<{ detail: string }, (string | number)[]>(`EXPLAIN QUERY PLAN ${sql}`)
+        .query<{ detail: string }, (string | number | null)[]>(`EXPLAIN QUERY PLAN ${sql}`)
         .all(...params)
         .map((row) => row.detail);
 }
@@ -540,6 +540,11 @@ describe("the siblings of an analysis", () => {
         expect(ids(10)).toEqual(["c", "b", "old"]);
         expect(ids(2)).toEqual(["c", "b"]);
         expect(ids(0)).toEqual([]);
+        expect(
+            listProjectSiblings(p1.id, null, 10)
+                ._unsafeUnwrap()
+                .map((s) => s.id),
+        ).toEqual(["own", "c", "b", "old"]);
     });
 
     test("an asked id gives a sibling only when the list could give it, the newest activity first, and a repeated id once", () => {
@@ -562,13 +567,18 @@ describe("the siblings of an analysis", () => {
             { id: "old", name: asStr256("old"), slug: "old", lastActivityAt: 2_000, anchorPath: "/data/trial" },
         ]);
         expect(listAskedSiblings(p1.id, "own", [])._unsafeUnwrap()).toEqual([]);
+        expect(
+            listAskedSiblings(p1.id, null, ["old", "own", "other", "marked", "orphan", "unknown", "new"])
+                ._unsafeUnwrap()
+                .map((s) => s.id),
+        ).toEqual(["new", "old", "own"]);
     });
 
-    test("the list reads idx_analyses_project_activity with no USE TEMP B-TREE", () => {
+    test.each(["a", null])("the list reads idx_analyses_project_activity with no USE TEMP B-TREE: own analysis %p", (own) => {
         const plan = planOf(
-            statementOf(() => listProjectSiblings("p", "a", 50)._unsafeUnwrap()),
+            statementOf(() => listProjectSiblings("p", own, 50)._unsafeUnwrap()),
             "p",
-            "a",
+            own,
             50,
         );
 
@@ -576,11 +586,11 @@ describe("the siblings of an analysis", () => {
         expect(plan.some((detail) => detail.includes("TEMP B-TREE"))).toBe(false);
     });
 
-    test("the asked siblings probe the primary key of analyses for each id, and read no range of the project", () => {
+    test.each(["a", null])("the asked siblings probe the primary key of analyses for each id, and read no range of the project: own analysis %p", (own) => {
         const plan = planOf(
-            statementOf(() => listAskedSiblings("p", "a", ["x"])._unsafeUnwrap()),
+            statementOf(() => listAskedSiblings("p", own, ["x"])._unsafeUnwrap()),
             "p",
-            "a",
+            own,
             '["x"]',
         );
 
