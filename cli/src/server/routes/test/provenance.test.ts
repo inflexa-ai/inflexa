@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyProvEvent, auditProvPhi, PROV_UNIFY_OPTIONS } from "@inflexa-ai/prov-kernel";
+import { applyProvEvent, auditProvPhi, deriveLineageModel, PROV_UNIFY_OPTIONS, signHexDigest } from "@inflexa-ai/prov-kernel";
 import { Hono } from "hono";
 import { z } from "zod";
 
@@ -183,6 +183,29 @@ describe("POST {A}/provenance/export", () => {
         expect(auditProvPhi(exported)._unsafeUnwrap().passed).toBe(true);
         expect(await verifyExportFile(output)).toEqual({ status: "valid" });
     });
+
+    test.each([{}, { deidentify: true }])(
+        "a value that PROV-N cannot hold refuses that export by name, writes nothing, and leaves PROV-JSON (%p)",
+        async (mode) => {
+            // A plan summary that a length limit cut inside a surrogate pair.
+            const activity = { "inflexa:run-r1": { "prov:type": "inflexa:Run", "inflexa:planSummary": "plan \ud83d" } };
+            const document = JSON.stringify({ prefix: { inflexa: "https://inflexa.ai/prov#" }, activity });
+            updateAnalysisProvenance(ANALYSIS.id, document, "chain", "signature")._unsafeUnwrap();
+            const provn = join(home, "refused.provn");
+            const json = join(home, "written.json");
+
+            const refused = await post("export", { format: "prov-n", output: provn, ...mode });
+
+            expect(refused.status).toBe(500);
+            const { message } = z.object({ message: z.string() }).parse(await refused.json());
+            expect(message).toStartWith("PROV-N cannot hold a value of this provenance document, thus nothing was written.");
+            expect(message).toContain("inflexa:planSummary");
+            expect(message).toEndWith("Export PROV-JSON instead: it holds each value.");
+            expect(existsSync(provn)).toBe(false);
+            expect((await post("export", { format: "prov-json", output: json, ...mode })).status).toBe(200);
+            expect(await verifyExportFile(json)).toEqual({ status: "valid" });
+        },
+    );
 
     test("a damaged signing key refuses the export, writes nothing, and names the file and the remedy", async () => {
         const key = join(home, "prov_key.json");
@@ -391,6 +414,90 @@ describe("GET {A}/provenance/runs", () => {
             const corrupt = await get(path);
             expect(corrupt.status).toBe(500);
             expect(await jsonBody(corrupt)).toMatchObject({ error: "internal_error" });
+        }
+    });
+});
+
+describe("a stored document of tsprov 0.6.0", () => {
+    // Frozen output of the kernel with tsprov 0.6.0: its text, its chain hash, and the lineage model that it derived.
+    const fixturePath = join(import.meta.dir, "..", "..", "..", "..", "..", "prov-kernel", "src", "__fixtures__", "stored-document-0.6.0.json");
+    const stored = parsedJson(
+        readFileSync(fixturePath, "utf8"),
+        z.object({ document: z.string(), chainHash: z.string(), lineage: z.object({ nodes: z.array(z.json()), edges: z.array(z.json()) }) }),
+    );
+
+    async function storeSigned(): Promise<void> {
+        const { privateKey } = (await loadOrGenerateKeypair())._unsafeUnwrap();
+        // The private key of the fixture does not exist, thus the key of this test signs the chain hash that the fixture stores.
+        const signature = (await signHexDigest(privateKey, stored.chainHash))._unsafeUnwrap();
+        updateAnalysisProvenance(ANALYSIS.id, stored.document, stored.chainHash, signature)._unsafeUnwrap();
+    }
+
+    test("verifies, and gives the same lineage with each size, duration, and exit code", async () => {
+        await storeSigned();
+
+        expect(await jsonBody(get("verify"))).toEqual({ status: "valid" });
+        expect<object>(deriveLineageModel(stored.document)._unsafeUnwrap()).toEqual(stored.lineage);
+        expect(await jsonBody(get("lineage?ref=runs/r1/s1/output/result.csv&format=json"))).toMatchObject({
+            lineage: {
+                nodes: {
+                    "inflexa:file-18bvqsvo19q9p": { path: "runs/r1/s1/output/result.csv", hash: "sha256:bbb" },
+                    "inflexa:cmd-r1-s1-302d2bs8ad5ko": { command: "python run.py", exitCode: 0 },
+                    "inflexa:file-2cl35k0tb4udj": { path: "data/inputs/counts.csv", source: "input" },
+                },
+                edges: [
+                    { from: "inflexa:file-18bvqsvo19q9p", to: "inflexa:cmd-r1-s1-302d2bs8ad5ko", kind: "wasGeneratedBy" },
+                    { from: "inflexa:file-monvuc8rxoat", to: "inflexa:cmd-r1-s1-302d2bs8ad5ko", kind: "wasGeneratedBy" },
+                    { from: "inflexa:cmd-r1-s1-302d2bs8ad5ko", to: "inflexa:file-2cl35k0tb4udj", kind: "used" },
+                    { from: "inflexa:cmd-r1-s1-302d2bs8ad5ko", to: "inflexa:file-monvuc8rxoat", kind: "used" },
+                ],
+            },
+        });
+        expect(await jsonBody(get("runs/r1?format=json"))).toMatchObject({
+            summary: {
+                run: { runId: "r1", durationMs: 200_000 },
+                steps: [
+                    {
+                        stepId: "s1",
+                        durationMs: 100_000,
+                        commands: [
+                            { command: "python run.py", exitCode: 0, durationMs: 1200 },
+                            { command: "Rscript analyze.R", exitCode: 1 },
+                        ],
+                        fileTools: [{ tool: "write_file", outputs: [{ size: 7 }] }],
+                        leafOutputs: [{ path: "runs/r1/s1/logs/run.log", size: 3 }],
+                    },
+                ],
+            },
+        });
+    });
+
+    test("exports as PROV-N with each digit of its sizes", async () => {
+        await storeSigned();
+        const output = join(home, "stored.provn");
+
+        expect((await post("export", { format: "prov-n", output })).status).toBe(200);
+
+        const provn = readFileSync(output, "utf8");
+        expect(provn).toContain("inflexa:size=10,");
+        expect(provn).toContain('inflexa:size="3000000000" %% xsd:long');
+    });
+
+    test("a write after it continues the chain, and keeps the numbers of the run", async () => {
+        await storeSigned();
+        const before = await jsonBody(get("runs/r1?format=json"));
+        initProvenanceRecording();
+        try {
+            Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: ANALYSIS.id, actor: { kind: "anonymous" } });
+            await flushProvenanceAsync();
+
+            const integrity = getAnalysisIntegrity(ANALYSIS.id)._unsafeUnwrap();
+            expect(integrity).toMatchObject({ prevChainHash: stored.chainHash });
+            expect(integrity?.provenance).toContain('"inflexa:durationMs":{"$":"200000","type":"xsd:int"}');
+            expect(await jsonBody(get("verify"))).toEqual({ status: "valid" });
+            expect(await jsonBody(get("runs/r1?format=json"))).toEqual(before);
+        } finally {
+            resetProvenanceRecorderForTests();
         }
     });
 });

@@ -83,6 +83,11 @@ function normalizeBlankIds(json: string): Record<string, Record<string, unknown>
     );
 }
 
+/** The document with each typed number as text. tsprov 0.7.0 writes this form, and the fixture holds the earlier one. */
+function numbersAsText(json: string): string {
+    return JSON.stringify(parsedJson(json, sectionsSchema), (key, value: unknown) => (key === "$" && typeof value === "number" ? String(value) : value));
+}
+
 describe("kernel adoption — continuity against the pre-kernel fixture", () => {
     test("digest pin: the injected digest reproduces the historical Bun.hash form and its QNames", () => {
         // The literal pins the exact expression `Bun.hash(s).toString(36)` — a digest change breaks
@@ -116,13 +121,13 @@ describe("kernel adoption — continuity against the pre-kernel fixture", () => 
         const doc = provModel.loadDocument(subject, fixture.document)._unsafeUnwrap();
         for (const event of executionEvents) applyProvEvent(provModel, doc, event);
         const reserialized = doc.unified(PROV_UNIFY_OPTIONS).serialize("json");
-        // Structural equality with the stored bytes proves everything at once: no duplicate
+        // Structural equality with the stored values proves everything at once: no duplicate
         // entities/agents/activities, no NEW blank-node relations from re-emission (the count
         // assertion inside the normalization), stable QNames, and the old empty-args
         // `inflexa:args: ""` surviving the merge (convergence, not corruption). Blank-node ids
         // (`_:idN`) are serializer-assigned sequence numbers, so they are compared by record
         // content, not by number.
-        expect(normalizeBlankIds(reserialized)).toEqual(normalizeBlankIds(fixture.document));
+        expect(normalizeBlankIds(reserialized)).toEqual(normalizeBlankIds(numbersAsText(fixture.document)));
     });
 
     test("accepted forward delta: a fresh kernel document omits inflexa:args when args is empty", () => {

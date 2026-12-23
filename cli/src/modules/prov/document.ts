@@ -1,5 +1,5 @@
 import { randomUUIDv7 } from "bun";
-import { ok, type Result } from "neverthrow";
+import { ok, Result } from "neverthrow";
 import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
 import { createProvDocumentModel, PROV_UNIFY_OPTIONS, type ProvSubject } from "@inflexa-ai/prov-kernel";
 import type { Analysis } from "../../types/analysis.ts";
@@ -33,6 +33,29 @@ export function provSubject(analysis: Analysis): ProvSubject {
     return { analysisId: analysis.id, name: analysis.name, slug: analysis.slug };
 }
 
+/** Why a stored document did not become the text of a format. */
+export type SerializeProvenanceError =
+    | DbError
+    /** The document holds a value that the format has no text for. PROV-JSON holds each value, PROV-N does not. */
+    | { type: "unwritable_value"; cause: unknown };
+
+/**
+ * Load the PROV-JSON text `json` and write it in `format`. A `null` text gives a document that holds only the
+ * analysis. It uses the last-write-wins merge of the flush ({@link PROV_UNIFY_OPTIONS}), so the export and the
+ * signed column resolve any re-emitted record to the same survivor.
+ */
+export function convertProvenance(analysis: Analysis, json: string | null, format: BuiltinProvFormat): Result<string, SerializeProvenanceError> {
+    return provModel
+        .loadDocument(provSubject(analysis), json)
+        .mapErr((e): SerializeProvenanceError => ({ type: "query_failed", op: "convertProvenance:deserialize", cause: e.cause }))
+        .andThen((doc) =>
+            Result.fromThrowable(
+                () => doc.unified(PROV_UNIFY_OPTIONS).serialize(format),
+                (cause): SerializeProvenanceError => ({ type: "unwritable_value", cause }),
+            )(),
+        );
+}
+
 /**
  * Serialize an analysis's provenance for export. For JSON format, returns the **exact stored bytes**
  * from the DB column — the same bytes the chain hash was computed over, so the export is verifiable
@@ -40,17 +63,9 @@ export function provSubject(analysis: Analysis): ProvSubject {
  * format; this is a lossy conversion that cannot be verified against the chain hash (which is
  * always over the JSON form).
  */
-export function serializeProvenance(analysis: Analysis, format: BuiltinProvFormat): Result<string, DbError> {
-    return getAnalysisProvenance(analysis.id).andThen((json): Result<string, DbError> => {
+export function serializeProvenance(analysis: Analysis, format: BuiltinProvFormat): Result<string, SerializeProvenanceError> {
+    return getAnalysisProvenance(analysis.id).andThen((json): Result<string, SerializeProvenanceError> => {
         if (format === "json" && json !== null) return ok(json);
-        return (
-            provModel
-                .loadDocument(provSubject(analysis), json)
-                // Same last-write-wins merge as the flush ({@link PROV_UNIFY_OPTIONS}), so the export and
-                // the signed column resolve any re-emitted record to the same survivor. A conflict never
-                // throws, so a writer defect can never make an analysis permanently un-exportable.
-                .map((doc) => doc.unified(PROV_UNIFY_OPTIONS).serialize(format))
-                .mapErr((e): DbError => ({ type: "query_failed", op: "serializeProvenance:deserialize", cause: e.cause }))
-        );
+        return convertProvenance(analysis, json, format);
     });
 }

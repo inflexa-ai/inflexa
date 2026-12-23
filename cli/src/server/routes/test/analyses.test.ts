@@ -25,7 +25,7 @@ import { z } from "zod";
 
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { ServerBootState } from "../../../api/server.ts";
-import { createProject, insertAnchor, recordAnalysisActivity, upsertLlmUsage } from "../../../db/primary_mutation.ts";
+import { createProject, insertAnchor, recordAnalysisActivity, updateAnalysisProvenance, upsertLlmUsage } from "../../../db/primary_mutation.ts";
 import { findProjectByRef, getAnalysis, getAnchor, listAnalyses, listAnchors, listItemsOfSource } from "../../../db/primary_query.ts";
 import { env } from "../../../lib/env.ts";
 import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
@@ -1331,6 +1331,22 @@ describe("DELETE {A} — the ordered delete", () => {
         const body = await jsonBody(appWith(readyBoot, noFolder.opts).request(`/api/v1/analyses/${b.id}?export=prov-json`, { method: "DELETE" }));
         expect(body).toHaveProperty("export", "none");
         expect(noFolder.steps[0]).toBe("dispose:archive");
+    });
+
+    test("a PROV-N export that cannot hold a value is stepped over, and the delete continues", async () => {
+        const a = await seedAnalysis(tmp());
+        const activity = { "inflexa:run-r1": { "prov:type": "inflexa:Run", "inflexa:planSummary": "plan \ud83d" } };
+        const document = JSON.stringify({ prefix: { inflexa: "https://inflexa.ai/prov#" }, activity });
+        updateAnalysisProvenance(a.id, document, "chain", "signature")._unsafeUnwrap();
+        const l = ladder();
+        const opts = { ...l.opts, exportProvenance: DEFAULT_ANALYSIS_ROUTE_OPTS.exportProvenance };
+
+        const response = await appWith(readyBoot, opts).request(`/api/v1/analyses/${a.id}?workspace=keep&export=prov-n`, { method: "DELETE" });
+
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual({ deleted: true, workspace: { kind: "archived", path: ARCHIVE }, export: "failed" });
+        expect(l.steps).toEqual(["flush", "dispose:archive", "purge", "delete-row", "remove-farm"]);
+        expect(getAnalysis(a.id)._unsafeUnwrap()).toBeNull();
     });
 
     describe("with a damaged signing key", () => {

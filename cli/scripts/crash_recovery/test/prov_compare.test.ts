@@ -44,8 +44,8 @@ function sampleProv(overrides?: {
         "prov:type": "inflexa:Command",
         "inflexa:command": "python3",
         "inflexa:args": "scripts/step_a.py",
-        "inflexa:exitCode": { $: 0, type: "xsd:int" },
-        "inflexa:durationMs": { $: cmdDurationMs, type: "xsd:int" },
+        "inflexa:exitCode": { $: "0", type: "xsd:int" },
+        "inflexa:durationMs": { $: String(cmdDurationMs), type: "xsd:int" },
     };
     if (overrides?.cmdStartTime !== undefined) cmdRecord["prov:startTime"] = overrides.cmdStartTime;
 
@@ -65,7 +65,7 @@ function sampleProv(overrides?: {
                 "prov:endTime": runEnd,
                 "prov:type": "inflexa:Run",
                 "inflexa:status": "completed",
-                "inflexa:durationMs": { $: runDurationMs, type: "xsd:int" },
+                "inflexa:durationMs": { $: String(runDurationMs), type: "xsd:int" },
             },
         ],
         ["inflexa:cmd-r1-step-a-1", cmdRecord],
@@ -76,7 +76,7 @@ function sampleProv(overrides?: {
                 "prov:endTime": stepEnd,
                 "prov:type": "inflexa:Step",
                 "inflexa:status": "completed",
-                "inflexa:durationMs": { $: stepDurationMs, type: "xsd:int" },
+                "inflexa:durationMs": { $: String(stepDurationMs), type: "xsd:int" },
             },
         ],
     ];
@@ -88,8 +88,8 @@ function sampleProv(overrides?: {
                     "prov:type": "inflexa:Command",
                     "inflexa:command": "python3",
                     "inflexa:args": "scripts/step_b.py",
-                    "inflexa:exitCode": { $: 0, type: "xsd:int" },
-                    "inflexa:durationMs": { $: 42, type: "xsd:int" },
+                    "inflexa:exitCode": { $: "0", type: "xsd:int" },
+                    "inflexa:durationMs": { $: "42", type: "xsd:int" },
                 },
             ],
             [
@@ -98,7 +98,7 @@ function sampleProv(overrides?: {
                     "prov:endTime": stepEnd,
                     "prov:type": "inflexa:Step",
                     "inflexa:status": "completed",
-                    "inflexa:durationMs": { $: 1500, type: "xsd:int" },
+                    "inflexa:durationMs": { $: "1500", type: "xsd:int" },
                 },
             ],
         );
@@ -269,7 +269,7 @@ describe("compareProvDocuments (rules R4, R5, R6)", () => {
                 "inflexa:step-r1-step-a": {
                     "prov:startTime": "2026-12-17T16:00:01+00:00",
                     "prov:endTime": ["2026-12-17T16:00:02+00:00"],
-                    "inflexa:durationMs": { $: -5, type: "xsd:int" },
+                    "inflexa:durationMs": { $: "-5", type: "xsd:int" },
                 },
                 "inflexa:cmd-r1-step-a-1": {
                     "prov:startTime": { $: "2026-12-17T16:00:01+00:00", type: "xsd:dateTime" },
@@ -315,7 +315,7 @@ describe("compareProvDocuments (rules R4, R5, R6)", () => {
         ]);
     });
 
-    test("accepts a run duration as a number and as canonical text, and refuses other text", () => {
+    test("accepts a run duration as canonical text only", () => {
         const violationsOf = ($: number | string): readonly string[] =>
             normalizeProvDocument(
                 JSON.stringify({
@@ -323,8 +323,8 @@ describe("compareProvDocuments (rules R4, R5, R6)", () => {
                     activity: { "inflexa:run-r1": { "inflexa:durationMs": { $, type: "xsd:int" } } },
                 }),
             )._unsafeUnwrap().specViolations;
-        for (const value of [0, 1500, "0", "1500"]) expect(violationsOf(value)).toEqual([]);
-        for (const value of [-1, 1.5, "", "-1", "1.5", "1e3", " 42", "42\n", "007", "0x10"]) {
+        for (const value of ["0", "1500"]) expect(violationsOf(value)).toEqual([]);
+        for (const value of [0, 1500, "", "-1", "1.5", "1e3", " 42", "42\n", "007", "0x10"]) {
             expect(violationsOf(value)).toEqual(["invalid durationMs typed integer on activity:inflexa:run-r1"]);
         }
     });
@@ -348,7 +348,7 @@ describe("compareProvDocuments (rules R4, R5, R6)", () => {
             prefix: { inflexa: "https://inflexa.ai/prov#" },
             activity: {
                 "inflexa:cmd-r1-step-a-1": {
-                    "inflexa:durationMs": { $: 42, type: "xsd:int", extra: "tampered" },
+                    "inflexa:durationMs": { $: "42", type: "xsd:int", extra: "tampered" },
                 },
             },
         });
