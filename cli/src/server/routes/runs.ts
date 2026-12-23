@@ -32,12 +32,16 @@ import {
     type CortexRunRow,
     type DataProfileStatus,
     type DbError,
+    type LaunchPlanRunRefusal,
     type PlanApproval,
     type PlanPage,
     type PlanRecord,
     type RunArtifactCount,
     type RunStepCounts,
     type RunEventSubscribeOptions,
+    type RetryRunInput,
+    type RetryRunRefusal,
+    type RunRetry,
     type StepExecutionRow,
 } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
@@ -47,6 +51,7 @@ import { queryRunsByThread } from "@inflexa-ai/harness/state/runs.js";
 import type { RunAskAnswerOutcome } from "@inflexa-ai/harness/agents/run-asks.js";
 import { readRunMethods } from "@inflexa-ai/harness/execution/run-methods.js";
 import { createDiskFiles } from "@inflexa-ai/harness/workspace/disk-files.js";
+import { isSafeId } from "@inflexa-ai/harness/workspace/paths.js";
 import { createReadAccess } from "@inflexa-ai/harness/workspace/read-access.js";
 
 import { describeBusyReason, type BusyReason } from "../../api/analyses.ts";
@@ -60,15 +65,19 @@ import type {
     FarmHealResult,
     PlanApprovalConflict,
     PlanApprovalResult,
+    PlanLaunchConflict,
     PlanList,
     PlanSummary,
     PlanView,
     AnswerRunAskBody,
     AnswerRunAskResponse,
     RunAskView,
+    RetryRunBody,
+    RetryRunResult,
     RunDecisionList,
     RunDetail,
     RunPlan,
+    RunRetryConflict,
     RunSeenResponse,
     RunStatus,
     RunStepSummary,
@@ -190,6 +199,8 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly passSources: (projectId: string) => Promise<void>;
     /** Approve a stored plan and start its run with no model call. Each outcome rides the `Result`. */
     readonly approvePlan: (runtime: R, input: ApprovePlanInput) => ResultAsync<PlanApproval, ApprovePlanRefusal>;
+    /** Retry a run with its stored plan and no model call. Each outcome rides the `Result`. */
+    readonly retryRun: (runtime: R, input: RetryRunInput) => ResultAsync<RunRetry, RetryRunRefusal>;
     /** The image, the store, and the farm verdict for a sandbox of the analysis. */
     readonly readiness: (analysisId: string) => Promise<SandboxReadiness>;
     /** Compose the farm of the analysis from the catalog closure, when the farm is missing. */
@@ -236,6 +247,7 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     readiness: readSandboxReadiness,
     healFarm: healAnalysisFarm,
     approvePlan: (runtime: Pick<HarnessRuntime, "approvePlan">, input) => runtime.approvePlan(input),
+    retryRun: (runtime: Pick<HarnessRuntime, "retryRun">, input) => runtime.retryRun(input),
     moveLegacySiblings: (projectId) => void moveLegacySiblings(projectId),
     passSources: async (projectId) => {
         const held = await holdProjectFolder(projectId);
@@ -255,6 +267,8 @@ export async function runAsksOf(runs: Pick<HarnessRuntime["runs"], "openAsksOf">
     return new Map((await runs.openAsksOf(analysisId)).map(({ runId, ...ask }) => [runId, ask] as const));
 }
 
+const threadIdOfBody = z.string().refine(isSafeId, "The thread id is not valid.");
+
 const answerRunAskBody: z.ZodType<AnswerRunAskBody> = z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("answer"), text: z.string().min(1) }),
     z.object({ kind: z.literal("option"), id: z.string().min(1) }),
@@ -262,7 +276,7 @@ const answerRunAskBody: z.ZodType<AnswerRunAskBody> = z.discriminatedUnion("kind
 ]);
 
 /**
- * The routes of draft 2.4 under `/api/v1/analyses/:analysisId`: the runs, the run stream and the cancel, the
+ * The routes of draft 2.4 under `/api/v1/analyses/:analysisId`: the runs, the run stream, the cancel, and the retry, the
  * data profile, the sandbox readiness, and the farm heal. Each run route gives 404 `not_found` for a run of a
  * different analysis. The sandbox readiness and the farm heal need no runtime.
  */
@@ -376,7 +390,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
             return apiError(c, "draining", "The Inflexa server is stopping and approves no plan. Approve the plan again after the server starts again.");
         const analysisId = analysisParam(c);
         const planId = c.req.param("planId");
-        const body = await readBody<ApprovePlanBody>(c, z.object({ threadId: z.string().min(1), newestRunId: z.string().min(1).nullable() }));
+        const body = await readBody<ApprovePlanBody>(c, z.object({ threadId: threadIdOfBody, newestRunId: z.string().min(1).nullable() }));
         if (body.isErr()) return body.error;
         const { threadId, newestRunId } = body.value;
         // The record of the approval lands in the thread between two rounds of a running turn, at the earliest. The
@@ -392,10 +406,14 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         const held = await lockProjectOfAnalysis(analysisId);
         if (held.isErr()) return internalError(c, held.error, "lock the project of the analysis");
         if (held.value === null) return apiError(c, "not_found", "Analysis not found.");
-        const { projectId } = held.value;
-        const { identity, auth } = buildChatSession(analysisId, projectId, threadId);
-        const approval = await opts.approvePlan(c.get("runtime"), { analysisId, projectId, threadId, planId, newestRunId, identity, auth });
-        held.value.release();
+        const { projectId, release } = held.value;
+        let approval: Result<PlanApproval, ApprovePlanRefusal>;
+        try {
+            const { identity, auth } = buildChatSession(analysisId, projectId, threadId);
+            approval = await opts.approvePlan(c.get("runtime"), { analysisId, projectId, threadId, planId, newestRunId, identity, auth });
+        } finally {
+            release();
+        }
         return approval.match(
             (result) => {
                 // An approval that found the run active, or a stale view, changed nothing, thus it is no activity.
@@ -522,6 +540,36 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         );
     });
 
+    routes.post("/run/:runId/retry", runtimeGate, async (c) => {
+        if (newTurnsRefused())
+            return apiError(c, "draining", "The Inflexa server is stopping and starts no run. Retry the run again after the server starts again.");
+        const analysisId = analysisParam(c);
+        const runId = c.req.param("runId");
+        const body = await readBody<RetryRunBody>(c, z.object({ attemptId: z.uuid(), threadId: threadIdOfBody.optional() }));
+        if (body.isErr()) return body.error;
+        const { attemptId, threadId } = body.value;
+
+        // The lock of the project holds while the retry starts the run, as for the approval of a plan.
+        const held = await lockProjectOfAnalysis(analysisId);
+        if (held.isErr()) return internalError(c, held.error, "lock the project of the analysis");
+        if (held.value === null) return apiError(c, "not_found", "Analysis not found.");
+        const { projectId, release } = held.value;
+        let retried: Result<RunRetry, RetryRunRefusal>;
+        try {
+            const { identity, auth } = buildChatSession(analysisId, projectId, threadId);
+            retried = await opts.retryRun(c.get("runtime"), { attemptId, analysisId, projectId, runId, threadId, identity, auth });
+        } finally {
+            release();
+        }
+        return retried.match(
+            (result) => {
+                noteAnalysisActivity(analysisId, Date.now());
+                return c.json<RetryRunResult>(result, 201);
+            },
+            (refusal) => retryRefusal(c, refusal),
+        );
+    });
+
     routes.post("/run/:runId/seen", runtimeGate, async (c) => {
         const analysisId = analysisParam(c);
         const runId = c.req.param("runId");
@@ -597,29 +645,64 @@ function analysisParam(c: Context): string {
     return c.req.param("analysisId") ?? "";
 }
 
-/** The response for a refusal of the approval of a plan. The refusals of the plan and of the launch are 409; the failures of the store and of the start are 500. */
+/** The response for a refusal of the approval of a plan. */
 function approvalRefusal(c: Context, planId: string, refusal: ApprovePlanRefusal): Response {
-    const conflict = (message: string, details: PlanApprovalConflict): Response => apiError(c, "conflict", message, details);
+    switch (refusal.type) {
+        case "run_not_found":
+            return apiError(c, "not_found", `Plan ${planId} has no run ${refusal.runId}.`);
+        case "superseded":
+            return apiError(c, "conflict", `Plan ${planId} was replaced by plan ${refusal.supersededBy}.`, {
+                reason: "superseded",
+                supersededBy: refusal.supersededBy,
+            } satisfies PlanApprovalConflict);
+        default:
+            return launchRefusal(c, refusal);
+    }
+}
+
+/** The response for a refusal of the retry of a run. */
+function retryRefusal(c: Context, refusal: RetryRunRefusal): Response {
+    const conflict = (message: string, details: RunRetryConflict): Response => apiError(c, "conflict", message, details);
+    switch (refusal.type) {
+        case "run_not_found":
+            return runNotFound(c, refusal.runId);
+        case "not_thread_owner":
+            return apiError(c, "forbidden", "Only the owner of the thread can use it for a retry.");
+        case "run_not_failed":
+            return conflict(`Run ${refusal.runId} is ${refusal.status}. Only a failed, partial, or canceled run is retried.`, {
+                reason: "run_not_failed",
+                status: refusal.status,
+            });
+        case "run_has_no_plan":
+            return conflict(`Run ${refusal.runId} has no plan to retry.`, { reason: "run_has_no_plan" });
+        case "plan_already_running":
+            return conflict(`A run of plan ${refusal.planId} is active.`, { reason: "plan_already_running", activeRunId: refusal.activeRunId });
+        case "retry_attempt_conflict":
+            return conflict("The attempt id belongs to a different request.", { reason: "retry_attempt_conflict" });
+        default:
+            return launchRefusal(c, refusal);
+    }
+}
+
+/** The response for a refusal of the launch of a plan. The refusals of the plan are 409; the failures of the store and of the start are 500. */
+function launchRefusal(c: Context, refusal: Exclude<LaunchPlanRunRefusal, { type: "run_not_found" }>): Response {
+    const conflict = (message: string, details: PlanLaunchConflict): Response => apiError(c, "conflict", message, details);
     switch (refusal.type) {
         case "thread_not_found":
             return apiError(c, "not_found", "Thread not found.");
         case "plan_not_found":
-            return apiError(c, "not_found", `This analysis has no plan ${planId}.`);
-        case "run_not_found":
-            return apiError(c, "not_found", `Plan ${planId} has no run ${refusal.runId}.`);
-        case "superseded":
-            return conflict(`Plan ${planId} was replaced by plan ${refusal.supersededBy}.`, { reason: "superseded", supersededBy: refusal.supersededBy });
+            return apiError(c, "not_found", `This analysis has no plan ${refusal.planId}.`);
         case "plan_invalid":
-            return conflict(`Plan ${planId} is not valid.`, { reason: "plan_invalid", errors: refusal.errors });
+            return conflict(`Plan ${refusal.planId} is not valid.`, { reason: "plan_invalid", errors: refusal.errors });
         case "packages_missing":
-            return conflict(`The packages of plan ${planId} cannot link.`, {
+            return conflict("The packages of the plan cannot link.", {
                 reason: "packages_missing",
                 missing: refusal.missing,
                 collisions: refusal.collisions,
                 unavailable: refusal.unavailable,
             });
         case "agent_unavailable":
-            return conflict(`Plan ${planId} names an agent that is not available.`, { reason: "agent_unavailable", steps: refusal.steps });
+            return conflict(`Plan ${refusal.planId} names an agent that is not available.`, { reason: "agent_unavailable", steps: refusal.steps });
         case "template_not_shared":
             return conflict(templateNotSharedMessage({ kind: "not_shared", name: refusal.name, owner: refusal.owner }), {
                 reason: "template_not_shared",
@@ -636,15 +719,15 @@ function approvalRefusal(c: Context, planId: string, refusal: ApprovePlanRefusal
         case "suspended":
             return conflict(`The analysis is suspended: ${refusal.reason}`, { reason: "suspended" });
         case "store_failed":
-            return internalError(c, refusal.cause, "approve the plan");
+            return internalError(c, refusal.cause, "read the plan and its runs");
         case "launch_failed":
             return internalError(c, refusal.cause, "start the run of the plan");
         case "scope_refused":
-            // The ids of a local scope are UUIDs, thus a refusal is a defect of the server.
+            // The route checks each id of the client, thus a refusal is a defect of the server.
             return internalError(c, new Error(refusal.reason), "start the run of the plan");
         default: {
             const exhaustive: never = refusal;
-            throw new Error(`unhandled approval refusal: ${JSON.stringify(exhaustive)}`);
+            throw new Error(`unhandled launch refusal: ${JSON.stringify(exhaustive)}`);
         }
     }
 }

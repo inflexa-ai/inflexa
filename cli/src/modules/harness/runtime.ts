@@ -183,6 +183,10 @@ export type HarnessRuntime = {
      * approval launches a plan through the same run launcher as the `execute_analysis` tool.
      */
     readonly approvePlan: CoreRuntime["approvePlan"];
+    /** Retry a failed, partial, or canceled run with its stored plan and no model call. */
+    readonly retryRun: CoreRuntime["retryRun"];
+    /** The views of the memory: the evidence of an analysis and its digest. */
+    readonly memory: Pick<CoreRuntime["memory"], "readView">;
     /**
      * The chat turns of the runtime, as `assembleCoreRuntime` registered them: `open` starts the workflow
      * of a turn, `read` gives its frames, `stop` ends it, `answer` answers one of its asks, and `outcome`
@@ -1550,6 +1554,8 @@ async function bootHarnessRuntimeOnce(
             launchPlanRun: core.launchPlanRun,
             agents: core.agents,
             approvePlan: core.approvePlan,
+            retryRun: core.retryRun,
+            memory: core.memory,
             chatTurns: core.chatTurns,
             work: core.work,
             runs: core.runs,

@@ -24,6 +24,7 @@ import { attentionRoutes, DEFAULT_ATTENTION_ROUTE_OPTS } from "./routes/attentio
 import { browserSessionRoutes } from "./routes/browser_session.ts";
 import { conversationRoutes, DEFAULT_CONVERSATION_ROUTE_OPTS } from "./routes/conversation.ts";
 import { customizationRoutes } from "./routes/customization.ts";
+import { evidenceRoutes } from "./routes/evidence.ts";
 import { fsRoutes } from "./routes/fs.ts";
 import { FAVICON_PNG, guiRoutes } from "./routes/gui.ts";
 import { DEFAULT_LICENSE_GATE_OPTS, licenseRoutes } from "./routes/license.ts";
@@ -131,6 +132,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1/analyses/:analysisId/report-sessions", reportRoutes(deps.boot));
     app.route("/api/v1/analyses/:analysisId/paused-work", pausedWorkRoutes(deps.boot));
     app.route("/api/v1/analyses/:analysisId/work", workRoutes(deps.boot));
+    app.route("/api/v1/analyses/:analysisId", evidenceRoutes(deps.boot));
     app.route("/api/v1/analyses/:analysisId", runRoutes(deps.boot, DEFAULT_RUN_ROUTES_OPTS));
     app.route("/api/v1/analyses/:analysisId", farmLinkRoutes());
     app.get("/gui", (c) => c.redirect("/gui/", 301));

@@ -18,7 +18,10 @@ import {
     type PlanPage,
     type PlanPageEntry,
     type PlanRecord,
+    type RetryRunInput,
+    type RetryRunRefusal,
     type RunArtifactCount,
+    type RunRetry,
     type RunStepCounts,
     type StepExecutionRow,
 } from "@inflexa-ai/harness";
@@ -138,6 +141,7 @@ const UNEXPECTED: RunRoutesOpts<Runtime> = {
     readiness: failing("readiness"),
     healFarm: failing("healFarm"),
     approvePlan: failing("approvePlan"),
+    retryRun: failing("retryRun"),
     // The legacy move reads the disk; a test that asks for it replaces this.
     moveLegacySiblings: () => undefined,
     passSources: () => Promise.resolve(),
@@ -1761,6 +1765,17 @@ describe("POST {A}/plans/:planId/approve", () => {
         expect(await jsonBody(run)).toEqual({ error: "not_found", message: `Plan ${planId} has no run r9.` });
     });
 
+    test("an approval that throws gives 500 and releases the lock of the project", async () => {
+        const analysisId = seedAnalysis();
+        const { app } = approvalApp(() => {
+            throw new Error("the engine is gone");
+        });
+        const response = await approve(app, analysisId);
+        expect(response.status).toBe(500);
+        expect(await response.text()).not.toContain("the engine is gone");
+        (await lockProjects(["p1"]))();
+    });
+
     test("each refusal of the plan and of the launch gives 409 `conflict` with its reason and data", async () => {
         const analysisId = seedAnalysis();
         const cases: Array<[ApprovePlanRefusal, string, unknown]> = [
@@ -1776,12 +1791,12 @@ describe("POST {A}/plans/:planId/approve", () => {
             ],
             [
                 { type: "packages_missing", missing: ["scanpy"], collisions: ["xgboost"] },
-                `The packages of plan ${planId} cannot link.`,
+                "The packages of the plan cannot link.",
                 { reason: "packages_missing", missing: ["scanpy"], collisions: ["xgboost"] },
             ],
             [
                 { type: "packages_missing", missing: [], collisions: [], unavailable: "the farm is locked" },
-                `The packages of plan ${planId} cannot link.`,
+                "The packages of the plan cannot link.",
                 { reason: "packages_missing", missing: [], collisions: [], unavailable: "the farm is locked" },
             ],
             [
@@ -1839,6 +1854,8 @@ describe("POST {A}/plans/:planId/approve", () => {
         for (const body of [
             {},
             { threadId: "" },
+            { threadId: "../t1", newestRunId: null },
+            { threadId: "t\u0000", newestRunId: null },
             { threadId: 7 },
             { threadId: "t1" },
             { threadId: "t1", newestRunId: "" },
@@ -1899,6 +1916,167 @@ describe("POST {A}/plans/:planId/approve", () => {
 
         expect(result._unsafeUnwrap()).toEqual(startedApproval);
         expect(calls).toHaveLength(1);
+    });
+});
+
+describe("POST {A}/run/:runId/retry", () => {
+    const attemptId = "0192f0c1-2222-7000-8000-00000000000a";
+    const retried: RunRetry = { runId: attemptId, retriedFromRunId: "r1", planId: "pln-0000000a" };
+
+    beforeEach(() => {
+        __resetTurnsForTest();
+    });
+    afterEach(() => {
+        __resetTurnsForTest();
+    });
+
+    /** The route over a fake retry that records its inputs and gives `outcome`. */
+    function retryApp(outcome: () => ResultAsync<RunRetry, RetryRunRefusal>): { app: Hono<ServerEnv<Runtime>>; inputs: RetryRunInput[] } {
+        const inputs: RetryRunInput[] = [];
+        const app = appWith({
+            retryRun: (_runtime, input) => {
+                inputs.push(input);
+                return outcome();
+            },
+        });
+        return { app, inputs };
+    }
+
+    function retry(app: Hono<ServerEnv<Runtime>>, analysisId: string, body: unknown = { attemptId }): Response | Promise<Response> {
+        return app.request(`/api/v1/analyses/${analysisId}/run/r1/retry`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+        });
+    }
+
+    function activityOf(analysisId: string): number | undefined {
+        const page = listAnalysisPage({ projectId: null, sort: "created", limit: 100, offset: 0 })._unsafeUnwrap();
+        return page.items.find((item) => item.analysis.id === analysisId)?.lastActivityAt;
+    }
+
+    test("a failed run starts again: 201 with the new run, under the local identity and the project of the analysis", async () => {
+        const analysisId = seedAnalysis();
+        const before = present(activityOf(analysisId));
+        await Bun.sleep(5);
+        const { app, inputs } = retryApp(() => okAsync(retried));
+
+        const response = await retry(app, analysisId);
+
+        expect(response.status).toBe(201);
+        expect(await jsonBody(response)).toEqual(retried);
+        expect(inputs).toMatchObject([{ attemptId, analysisId, projectId: "p1", runId: "r1", identity: { user: "local", org: "local" } }]);
+        expect(inputs[0]?.threadId).toBeUndefined();
+        expect(present(activityOf(analysisId))).toBeGreaterThan(before);
+    });
+
+    test("the thread of the body gets to the retry, also while a turn runs on it", async () => {
+        const analysisId = seedAnalysis();
+        startTurn({ turnId: "turn-1", threadId: "t1", analysisId }, new Date(), new AbortController());
+        const { app, inputs } = retryApp(() => okAsync(retried));
+
+        expect((await retry(app, analysisId, { attemptId, threadId: "t1" })).status).toBe(201);
+        expect(inputs[0]?.threadId).toBe("t1");
+    });
+
+    test("the retry starts the run under the lock of the project, and releases it after a refusal", async () => {
+        const analysisId = seedAnalysis();
+        const { app, inputs } = retryApp(() => errAsync({ type: "run_not_found", runId: "r1" }));
+        const release = await lockProjects(["p1"]);
+        const response = Promise.resolve(retry(app, analysisId));
+        for (let turn = 0; turn < 20; turn += 1) await Bun.sleep(1);
+        expect(inputs).toEqual([]);
+        release();
+        expect((await response).status).toBe(404);
+        (await lockProjects(["p1"]))();
+    });
+
+    test("a retry that throws gives 500 and releases the lock of the project", async () => {
+        const analysisId = seedAnalysis();
+        const { app } = retryApp(() => {
+            throw new Error("the engine is gone");
+        });
+        const response = await retry(app, analysisId);
+        expect(response.status).toBe(500);
+        expect(await response.text()).not.toContain("the engine is gone");
+        (await lockProjects(["p1"]))();
+    });
+
+    test("the same request again gives the same 201 body, and it notes the activity again", async () => {
+        const analysisId = seedAnalysis();
+        const { app, inputs } = retryApp(() => okAsync(retried));
+        const first = await retry(app, analysisId);
+        const noted = present(activityOf(analysisId));
+        await Bun.sleep(5);
+        const answers = [first, await retry(app, analysisId)];
+        expect(present(activityOf(analysisId))).toBeGreaterThan(noted);
+        expect(answers.map(({ status }) => status)).toEqual([201, 201]);
+        expect(await Promise.all(answers.map(jsonBody))).toEqual([retried, retried]);
+        expect(inputs.map((input) => input.attemptId)).toEqual([attemptId, attemptId]);
+    });
+
+    test("an analysis with no row gives 404, and no retry", async () => {
+        const { app, inputs } = retryApp(() => okAsync(retried));
+        const response = await retry(app, "a-gone");
+        expect(response.status).toBe(404);
+        expect(await jsonBody(response)).toEqual({ error: "not_found", message: "Analysis not found." });
+        expect(inputs).toEqual([]);
+    });
+
+    test("each refusal gives its status, code, and details", async () => {
+        const analysisId = seedAnalysis();
+        const planId = "pln-0000000a";
+        const cases: Array<[RetryRunRefusal, number, object]> = [
+            [{ type: "run_not_found", runId: "r1" }, 404, { error: "not_found", message: "This analysis has no run r1." }],
+            [{ type: "thread_not_found" }, 404, { error: "not_found", message: "Thread not found." }],
+            [{ type: "plan_not_found", planId }, 404, { error: "not_found", message: `This analysis has no plan ${planId}.` }],
+            [{ type: "not_thread_owner" }, 403, { error: "forbidden" }],
+            [{ type: "scope_refused", reason: "projectId is not a safe id" }, 500, { error: "internal_error" }],
+            [
+                { type: "run_not_failed", runId: "r1", status: "completed" },
+                409,
+                { error: "conflict", details: { reason: "run_not_failed", status: "completed" } },
+            ],
+            [{ type: "run_has_no_plan", runId: "r1" }, 409, { error: "conflict", details: { reason: "run_has_no_plan" } }],
+            [
+                { type: "plan_already_running", planId, activeRunId: "r2" },
+                409,
+                { error: "conflict", details: { reason: "plan_already_running", activeRunId: "r2" } },
+            ],
+            [{ type: "retry_attempt_conflict" }, 409, { error: "conflict", details: { reason: "retry_attempt_conflict" } }],
+            [
+                { type: "packages_missing", missing: ["scanpy"], collisions: [] },
+                409,
+                { error: "conflict", details: { reason: "packages_missing", missing: ["scanpy"], collisions: [] } },
+            ],
+            [{ type: "store_failed", cause: new Error("secret") }, 500, { error: "internal_error" }],
+        ];
+        for (const [refusal, status, body] of cases) {
+            const response = await retry(retryApp(() => errAsync(refusal)).app, analysisId);
+            expect(response.status).toBe(status);
+            expect(await jsonBody(response)).toMatchObject(body);
+        }
+    });
+
+    test("400 for a body with no attempt id, an attempt id that is not a UUID, or a thread id that is empty or not safe, and no retry", async () => {
+        const analysisId = seedAnalysis();
+        const { app, inputs } = retryApp(() => okAsync(retried));
+        for (const body of [{}, { attemptId: "r2" }, { attemptId, threadId: "" }, { attemptId, threadId: "../t1" }]) {
+            const response = await retry(app, analysisId, body);
+            expect(response.status).toBe(400);
+            expect(await jsonBody(response)).toMatchObject({ error: "validation_error" });
+        }
+        expect(inputs).toEqual([]);
+    });
+
+    test("a stop refuses a retry with 503 `draining`, and no run starts", async () => {
+        const analysisId = seedAnalysis();
+        const { app, inputs } = retryApp(() => okAsync(retried));
+        refuseNewTurns();
+        const response = await retry(app, analysisId);
+        expect(response.status).toBe(503);
+        expect(await jsonBody(response)).toMatchObject({ error: "draining" });
+        expect(inputs).toEqual([]);
     });
 });
 

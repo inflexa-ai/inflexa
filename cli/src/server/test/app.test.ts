@@ -234,6 +234,20 @@ describe("the read route", () => {
         expect(await response.json()).toMatchObject({ error: "not_found", message: stringContaining("nope") });
     });
 
+    test("the evidence and the timeline are behind the credential check and the analysis guard, and they need the runtime", async () => {
+        for (const path of ["evidence", "evidence/catching-up", "timeline"]) {
+            const anonymous = await app.request(`/api/v1/analyses/a1/${path}`);
+            expect(anonymous.status).toBe(401);
+            expect(await anonymous.json()).toMatchObject({ error: "unauthorized" });
+            const unknown = await app.request(`/api/v1/analyses/nope/${path}`, { headers: AUTH });
+            expect(unknown.status).toBe(404);
+            expect(await unknown.json()).toMatchObject({ error: "not_found", message: "No analysis has the id nope." });
+            const known = await app.request(`/api/v1/analyses/a1/${path}`, { headers: AUTH });
+            expect(known.status).toBe(503);
+            expect(await known.json()).toMatchObject({ error: "unavailable", details: { phase: "starting" } });
+        }
+    });
+
     test("the route `GET {A}/files` does not exist: a known analysis gets the not-found message of the app, not the guard", async () => {
         const response = await app.request("/api/v1/analyses/a1/files?path=runs/R/A/figures/volcano.png", { headers: AUTH });
         expect(response.status).toBe(404);

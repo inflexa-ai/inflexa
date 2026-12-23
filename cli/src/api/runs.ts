@@ -171,8 +171,10 @@ export type PlanApprovalResult = {
 };
 
 /** The `details` of a 409 `conflict` of `POST {A}/plans/:planId/approve`. The `reason` tells the cases apart. */
-export type PlanApprovalConflict =
-    | { reason: "superseded"; supersededBy: string }
+export type PlanApprovalConflict = { reason: "superseded"; supersededBy: string } | PlanLaunchConflict;
+
+/** The `details` of a 409 `conflict` for a plan whose run cannot start. */
+export type PlanLaunchConflict =
     | { reason: "plan_invalid"; errors: string[] }
     | { reason: "packages_missing"; missing: string[]; collisions: string[]; unavailable?: string }
     | { reason: "agent_unavailable"; steps: { stepId: string; agentId: string }[] }
@@ -180,6 +182,29 @@ export type PlanApprovalConflict =
     | { reason: "not_authorized"; kind: "failed"; transient: boolean }
     | { reason: "not_authorized"; kind: "credential" }
     | { reason: "suspended" };
+
+/** The body of `POST {A}/run/:runId/retry`. */
+export type RetryRunBody = {
+    /** A UUID that the client makes for the request. It becomes the id of the new run, thus the same request again gives the same run. */
+    attemptId: string;
+    /** The conversation thread that gets the end of the new run. Absent: the thread of the source run, when it is live. */
+    threadId?: string;
+};
+
+/** The 201 body of `POST {A}/run/:runId/retry`. */
+export type RetryRunResult = {
+    runId: string;
+    retriedFromRunId: string;
+    planId: string;
+};
+
+/** The `details` of a 409 `conflict` of `POST {A}/run/:runId/retry`: a refusal of the retry, or of the launch as for an approval. */
+export type RunRetryConflict =
+    | { reason: "run_not_failed"; status: RunStatus }
+    | { reason: "run_has_no_plan" }
+    | { reason: "plan_already_running"; activeRunId: string }
+    | { reason: "retry_attempt_conflict" }
+    | PlanLaunchConflict;
 
 /** One plan of `GET {A}/plans`: its identity, its title, and its references. Timestamps are ISO 8601. */
 export type PlanSummary = {
