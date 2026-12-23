@@ -837,7 +837,7 @@ Thus a stop between two batches loses no committed batch, and a later call conti
 
 Each batch MUST lock the stored state of the backfill. Thus two concurrent calls never read the same batch. The backfill MUST only read `messages`, and it MUST NOT lock a row of `messages`.
 
-Until the backfill is complete, each delete of `messages` rows MUST first wait for a batch that runs. This includes the tail retraction, `purgeThread`, and `purgeAnalysis`. A batch MUST NOT start while such a delete runs. Thus a batch never records a row that a delete removed. After the completion, a delete waits for no batch.
+Until the backfill is complete, each delete of `messages` rows MUST first wait for a batch that runs. This includes the tail retraction and `purgeAnalysis`. A batch MUST NOT start while such a delete runs. Thus a batch never records a row that a delete removed. After the completion, a delete waits for no batch.
 
 The success value MUST give the count of the `messages` rows that the call read, and the count of the ids that it recorded. A failed query MUST ride the error channel as a `DbError`. The stored cursor then stays at the last committed batch.
 

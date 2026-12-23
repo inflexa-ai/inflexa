@@ -57,7 +57,7 @@ The helper MUST assert the thread id, exactly as each sibling path builder asser
 
 Each surface that reads or writes the page MUST call the helper, and no surface MUST compose the layout of its own. A path that two modules spell by hand is a layout that a later change breaks in one place alone.
 
-The helper MUST be on the front door of the package. A host that removes the files of a purged session then names each directory through the harness, and it restates no layout.
+The helper MUST be on the front door of the package. A host that reads or removes the files of a session then names each directory through the harness, and it restates no layout.
 
 #### Scenario: The preview writes through the helper
 
@@ -72,7 +72,7 @@ The helper MUST be on the front door of the package. A host that removes the fil
 
 #### Scenario: An embedder reaches the layout through the package
 
-- **WHEN** an embedder removes the page files of a thread that a purge erased
+- **WHEN** an embedder reads or removes the page files of a report session
 - **THEN** it composes each path with the exported helper, and it spells no directory name
 
 ### Requirement: A step id is a valid label value
@@ -132,25 +132,17 @@ The scripts of a conversation and the files that they derive MUST live at `{work
 - **WHEN** a script of thread `t-1` writes `top.csv`
 - **THEN** the file is at `conversation-sessions/t-1/derived/top.csv`
 
-### Requirement: Each analysis has a workspace tree
+### Requirement: Each analysis has one workspace tree for its own files
 
-Each analysis SHALL have a workspace tree rooted at the embedder-resolved workspace root (`resolveWorkspaceRoot(resourceId)` — see the workspace-root-resolution capability) containing `data/` for immutable input files (per-file directories under `data/inputs/`, staged by the embedder before any run), `runs/` for workflow-run artifacts, and `report-sessions/` for the page of a report session. Host paths carry no `{resourceId}` segment — the resolved root already identifies the resource. The `data/` tree SHALL be treated as read-only by every surface; only the work directory of a step, or one declared session write tail, is writable.
+Each analysis SHALL have a workspace tree rooted at the embedder-resolved workspace root (`resolveWorkspaceRoot(resourceId)` — see the workspace-root-resolution capability) containing `runs/` for workflow-run artifacts, `conversation-sessions/` for the files of a chat, and `report-sessions/` for the page of a report session. The tree of a new analysis holds no copy of a project file. An analysis from an earlier version can still hold its old inputs under `data/inputs/`, and no write of a chat or of a step lands there. Host paths carry no `{resourceId}` segment — the resolved root already identifies the resource. In a sandbox, only the work directory of a step, or one declared write tail, is writable.
 
 A sandbox write tail is a workspace-relative path that a sandbox creation declares in place of the work directory of a step. Each segment passes the safe-id discipline of the step builder. The session derivation declares `report-sessions/{threadId}/derived`, and the run path declares none, thus the run mounts stay as they are.
-
-#### Scenario: New analysis workspace structure
-
-- **WHEN** an analysis workspace is initialized
-- **THEN** the `data/` directory holds the immutable inputs and `runs/` is
-  created on demand when the first workflow run starts
-
-#### Scenario: Input files are immutable
-
-- **WHEN** any mutate surface resolves a write whose path falls under
-  the workspace root's `data/`
-- **THEN** the write SHALL be rejected (it is outside the step's writable
-  working directory) and the input bytes SHALL remain unchanged
 
 #### Scenario: A declared write tail is the one writable mount
 - **WHEN** a sandbox creation declares a write tail
 - **THEN** the container holds the tree read-only and that tail read-write, and no work directory of a step mounts
+
+#### Scenario: The old inputs of a stored analysis stay as they are
+- **GIVEN** an analysis from an earlier version with files under `data/inputs/`
+- **WHEN** a chat or a step resolves a write below `data/inputs/`
+- **THEN** the write is refused, and the old inputs stay unchanged

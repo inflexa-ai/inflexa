@@ -67,7 +67,7 @@ The operation MUST give the report sessions of one analysis. It narrows the thre
 
 The spawn MUST compose one context message and append it to the child transcript. The message MUST hold the seed text of the brief, as the brief contract formats it, and then a copy of the working-memory render at the moment of the spawn. A later change to the working memory MUST NOT change the seed, because the transcript is append-only.
 
-When the seed write fails after the thread insert, the spawn MUST purge the child. The fault MUST return as typed data, and no context-less report thread survives.
+The thread row and its seed MUST land in one transaction. When the seed write fails, no thread row stays, and the fault MUST return as typed data.
 
 #### Scenario: The seed lands with the thread
 
@@ -84,7 +84,7 @@ When the seed write fails after the thread insert, the spawn MUST purge the chil
 #### Scenario: A failed seed removes the child
 
 - **WHEN** the seed write fails after the thread insert
-- **THEN** the spawn purges the child, and the result is typed data that names the fault
+- **THEN** no row of the child exists, and the result is typed data that names the fault
 
 ### Requirement: The roster of the conversation agent holds one report path
 
