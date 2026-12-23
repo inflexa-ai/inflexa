@@ -37,7 +37,7 @@ export function createShowPlanTool(pool: PlanRowQuerier): Tool<z.infer<typeof Sh
             "so the UI renders it directly. Use it to show the plan of a planner report, and when the user asks to see an earlier plan again. " +
             "Pick this tool by what you are referencing, not by how the output looks: " +
             "Not for a plan you are drafting in conversation (that is the work of a planner), not for other composed content " +
-            "(`show_user`), and not for analysis files (`show_file`). A plan's steps re-typed into a `show_user` markdown " +
+            "(`show_user`), and not for files (`show_file`). A plan's steps re-typed into a `show_user` markdown " +
             "card render a second, divergent copy of the same plan. " +
             "`shown: false` with `plan_not_found` means that the planId is no longer valid: generate a new plan, because a retry of the same planId fails the same way.",
         inputSchema: ShowPlanInputSchema,
