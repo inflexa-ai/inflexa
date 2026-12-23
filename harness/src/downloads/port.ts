@@ -5,7 +5,11 @@ import type { GateFailure } from "../lib/hooks.js";
 
 /** The download folder of the project of a session. */
 export type DownloadFolder = {
-    /** The host path of a folder that exists. The harness writes the files of a download into it. */
+    /**
+     * The host path of a folder that exists. The harness writes the files of a download into it. It must not be below a
+     * writable mount of a sandbox: the landing relies on it, because a script could swap a folder for a link between the
+     * check and the move of a file.
+     */
     readonly hostPath: string;
     readonly maxFileBytes?: number;
     /** The most bytes that one call can add. */

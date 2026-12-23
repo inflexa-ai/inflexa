@@ -17,8 +17,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { queryFileNotes, type ArtifactPage, type ArtifactPageQuery } from "@inflexa-ai/harness";
+import { queryFileNotes, type ArtifactPage, type ArtifactPageQuery, type ToolContext } from "@inflexa-ai/harness";
+import { checkChatPart, isKnownPartFrame, toChatFrame } from "@inflexa-ai/harness/contracts/chat-frame.js";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
+import { createShowFileTool } from "@inflexa-ai/harness/tools/workspace/show-file.js";
 import { Hono } from "hono";
 import { errAsync, okAsync } from "neverthrow";
 import { z } from "zod";
@@ -35,7 +37,9 @@ import { jsonBody } from "../../../test_support/response_body.ts";
 import type { ServerBoot } from "../../boot.ts";
 import type { OpenTarget } from "../../../types/session.ts";
 import type { PoolRuntime, ServerEnv } from "../../http.ts";
-import { DEFAULT_AGENT_PATH_OPTS, prunePreviews } from "../../../modules/harness/artifact_open.ts";
+import { DEFAULT_AGENT_PATH_OPTS, prunePreviews, readSessionOf } from "../../../modules/harness/artifact_open.ts";
+import { readFileReference } from "../../../modules/harness/chat_printer.ts";
+import { buildToolContext } from "../../../test_support/builders.ts";
 import { artifactRoutes, DEFAULT_ARTIFACT_ROUTES_OPTS, type ArtifactRoutesOpts } from "../artifacts.ts";
 import { DEFAULT_FS_ROUTE_OPTS, fsRoutes } from "../fs.ts";
 import { anyOf } from "../../../test_support/matchers.ts";
@@ -52,6 +56,18 @@ const resolvedBody = z.looseObject({
         }),
     ),
 });
+/** The targets of the card that `show_file` shows for `path`, read from its frame as a client reads it. */
+async function shownTargets(analysisId: string, path: string): Promise<OpenTarget[]> {
+    const session = readSessionOf(analysisId);
+    if (session === null) throw new Error("the analysis has no session");
+    const frames: unknown[] = [];
+    const ctx: ToolContext = { ...buildToolContext(session), emit: (event) => void frames.push(toChatFrame(event, session.provenance)) };
+    (await createShowFileTool(DEFAULT_AGENT_PATH_OPTS).execute({ files: [{ path }] }, ctx))._unsafeUnwrap();
+    const checked = checkChatPart(frames[0]);
+    if (!checked.ok || !isKnownPartFrame(checked.frame) || checked.frame.type !== "data-file-reference") throw new Error("the tool showed no file card");
+    return readFileReference(checked.frame).entries.map((entry) => entry.target);
+}
+
 const listBody = z.looseObject({
     artifacts: z.array(
         z.looseObject({ path: z.string(), role: z.string(), kind: z.string().nullable(), language: z.string(), absolutePath: z.string().nullable() }),
@@ -337,7 +353,7 @@ describe("POST {A}/artifacts/resolve", () => {
         writeFileSync(join(staged, "notes.md"), "# notes");
 
         const display = resolvedBody.parse(
-            await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: `/project/${sourceId}/trial-data/counts.csv` }], false)),
+            await jsonBody(resolve("ana-1", await shownTargets("ana-1", `/project/${sourceId}/trial-data/counts.csv`), false)),
         ).entries;
         expect(display).toEqual([{ kind: "workspace-file", path: join(realpathSync(data), "counts.csv"), degraded: false }]);
 

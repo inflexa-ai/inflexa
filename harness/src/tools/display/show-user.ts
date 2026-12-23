@@ -64,7 +64,7 @@ export function createShowUserTool({
             "proposing, a markdown synthesis, an SVG diagram, a table you built, or a 3-D protein structure from AlphaFold DB " +
             "(kind=structure, by the URL `alphafold_prediction` returned). The content is inlined on the wire. " +
             "Pick this tool by what you are referencing, not by how the output looks: " +
-            "Not for an existing analysis file: reference it with `show_file` (images, CSVs, PDFs, notebooks) instead of pasting its bytes. " +
+            "Not for an existing file: reference it with `show_file` (images, CSVs, PDFs, notebooks) instead of pasting its bytes. " +
             "Your own prose about the results is content you compose, so it belongs here. " +
             "Not for a stored plan: use `show_plan`. " +
             "Markdown image syntax that points at a workspace file (`![](runs/.../volcano.png)`) renders as a broken image, " +
