@@ -458,6 +458,20 @@ export function visibleText(text: string): string {
     return text.replace(INVISIBLE_CHARS, "");
 }
 
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- The Unicode category Cc and the property Bidi_Control have no string API: a property escape is the only test of them.
+const TERMINAL_CONTROLS = /(?![\n\t])[\p{Cc}\p{Bidi_Control}]/gu;
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- One pass over the text: an answer of the server can hold megabytes, and four `replaceAll` calls read it four times.
+const OTHER_LINE_BREAKS = /\r\n?|[\u2028\u2029]/g;
+
+/**
+ * `text` of more than one line, with no character that a terminal acts on or that changes the order of the text: the
+ * set of `isRemovedCodePoint`, without the line break and the tab. Each other break becomes a line break, so that the
+ * words stay apart. A zero-width joiner stays, unlike in {@link visibleText}: it is a part of an emoji and of a Persian word.
+ */
+export function terminalText(text: string): string {
+    return text.replace(OTHER_LINE_BREAKS, "\n").replace(TERMINAL_CONTROLS, "");
+}
+
 /** `text` as one row of a terminal: {@link visibleText}, with a space for each line break and each tab, so that the words stay apart. */
 export function visibleRow(text: string): string {
     return visibleText(["\n", "\r", "\u2028", "\u2029", "\t"].reduce((row, char) => row.replaceAll(char, " "), text));

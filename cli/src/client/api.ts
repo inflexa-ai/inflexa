@@ -4,7 +4,7 @@ import { z } from "zod";
 import { apiErrorSchema, type ApiError } from "../api/common.ts";
 import { INSTALL_CHANNELS, type ServerDiscovery } from "../api/server.ts";
 import type { JsonParseError } from "../extensions/json.ext.ts";
-import { env, visibleRow, visibleText } from "../lib/env.ts";
+import { env, terminalText, visibleRow, visibleText } from "../lib/env.ts";
 import { errnoCode, readFileResult, type FsError } from "../lib/fs.ts";
 import { withoutPrefix, withoutSuffix } from "../lib/text.ts";
 
@@ -288,9 +288,38 @@ function connectionError(baseUrl: string, signal: AbortSignal | undefined, cause
     return signal?.aborted ? { type: "aborted" } : { type: "unreachable", reason: "connection_failed", baseUrl, cause };
 }
 
-/** `unknown`: the body is external input until a caller gives it a type. */
+/**
+ * `unknown`: the body is external input until a caller gives it a type. Each text of it can come from a model, a file
+ * name, or a log, and the terminal library draws a control character as it is, thus none passes here.
+ */
 function parseJson(text: string): Result<unknown, JsonParseError> {
-    return JSON.parseResult(text, z.unknown());
+    return JSON.parseResult(text, z.unknown()).andThen(cleanJson);
+}
+
+/**
+ * `value` with {@link terminalText} on each text and each property name: a name can be the id that another text holds.
+ * Two names that become equal are an error, because one of the two values would go with no sign of it. The walk has its
+ * own stack: `JSON.parse` reads a depth at which a recursion overflows. It changes `value` in place, which only `parseJson` holds.
+ */
+function cleanJson(value: unknown): Result<unknown, JsonParseError> {
+    const root = { value };
+    const open: object[] = [root];
+    for (let node = open.pop(); node !== undefined; node = open.pop()) {
+        const entries: [string, unknown][] = Object.entries(node);
+        for (const [key, item] of entries) {
+            const name = Array.isArray(node) ? key : terminalText(key);
+            const clean = typeof item === "string" ? terminalText(item) : item;
+            if (clean instanceof Object) open.push(clean);
+            if (name === key && clean === item) continue;
+            if (name !== key) {
+                if (Object.hasOwn(node, name)) return err({ type: "malformed", cause: new Error("two property names differ only in a control character") });
+                Reflect.deleteProperty(node, key);
+            }
+            // Not an assignment: an assignment to the name `__proto__` sets the prototype.
+            Object.defineProperty(node, name, { value: clean, writable: true, enumerable: true, configurable: true });
+        }
+    }
+    return ok(root.value);
 }
 
 /**

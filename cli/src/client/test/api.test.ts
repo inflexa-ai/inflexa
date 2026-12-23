@@ -96,6 +96,58 @@ describe("request", () => {
         expect(e).toEqual({ type: "http", status: 409, body: { error: "busy", message: "a turn runs", details: { reasons: ["turn"] } } });
     });
 
+    test("scenario: The title of a plan holds an escape sequence", async () => {
+        const run = { planTitle: "Mel\u001b]0;x\u0007anoma", steps: [{ name: "QC\u009b31m", attempts: 1, error: null }], byStep: { "s\u001b1": true } };
+        const { opts } = withFetch(() => json(run));
+        expect((await request("GET", "/x", {}, opts))._unsafeUnwrap()).toEqual({
+            planTitle: "Mel]0;xanoma",
+            steps: [{ name: "QC31m", attempts: 1, error: null }],
+            byStep: { s1: true },
+        });
+    });
+
+    test("scenario: Text with more than one line and with joiners", async () => {
+        const body = { text: "a\n\tb \u2014 \u{1f468}\u200d\u{1f469} \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645" };
+        const { opts } = withFetch(() => json(body));
+        expect((await request("GET", "/x", {}, opts))._unsafeUnwrap()).toEqual(body);
+    });
+
+    test("scenario: A bidi override and a line separator", async () => {
+        const { opts } = withFetch(() => json({ path: "report\u202Efdp.exe", text: "a\u2028b" }));
+        expect((await request("GET", "/x", {}, opts))._unsafeUnwrap()).toEqual({ path: "reportfdp.exe", text: "a\nb" });
+    });
+
+    test("the details of an error are clean, for a request and for a stream that the server refuses", async () => {
+        const body = { error: "conflict", message: "Busy.", details: { "run\u001b": "r\u001b[2J1" } };
+        const expected: ClientError = { type: "http", status: 409, body: { error: "conflict", message: "Busy.", details: { run: "r[2J1" } } };
+        const { opts } = withFetch(() => json(body, 409));
+        expect((await request("GET", "/x", {}, opts))._unsafeUnwrapErr()).toEqual(expected);
+        expect((await streamRequest("GET", "/x", {}, opts))._unsafeUnwrapErr()).toEqual(expected);
+    });
+
+    test("an answer of any depth that JSON.parse reads is clean", async () => {
+        const depth = 100_000;
+        const { opts } = withFetch(() => Promise.resolve(new Response(`${"[".repeat(depth)}"\\u001bx"${"]".repeat(depth)}`)));
+        let value: unknown = (await request("GET", "/x", {}, opts))._unsafeUnwrap();
+        while (Array.isArray(value)) value = value[0];
+        expect(value).toBe("x");
+    });
+
+    test.each([['{"a\\u0007":1,"a":2}'], ['{"a":1,"a\\u0007":2}'], ['{"a\\u0007":1,"a\\u0008":2}']])(
+        "scenario: Two property names that differ only in a control character: %s",
+        async (text) => {
+            const { opts } = withFetch(() => Promise.resolve(new Response(text)));
+            expect((await request("GET", "/x", {}, opts))._unsafeUnwrapErr()).toMatchObject({ type: "bad_json", status: 200 });
+        },
+    );
+
+    test("a property name that becomes __proto__ is a plain property", async () => {
+        const { opts } = withFetch(() => Promise.resolve(new Response('{"__pr\\u0000oto__":{"polluted":true}}')));
+        const body = (await request<{ polluted?: boolean }>("GET", "/x", {}, opts))._unsafeUnwrap();
+        expect(Object.keys(body)).toEqual(["__proto__"]);
+        expect(body.polluted).toBeUndefined();
+    });
+
     test("the text of an error is one line with no control character", async () => {
         const refused = withFetch(() => json({ error: "conflict", message: "The \u001b[31mname\nis taken." }, 409));
         expect((await request("GET", "/x", {}, refused.opts))._unsafeUnwrapErr()).toMatchObject({ type: "http", body: { message: "The [31mname is taken." } });
@@ -207,6 +259,12 @@ describe("readSseFrames", () => {
         const body = chunked([': open\n\n: ping\n\ndata: {"type":"a"', "}\n\n: ping\n\n", 'data: {"type":"b"}\r\n\r\n']);
         const frames = await collect(readSseFrames<{ type: string }>(body, BASE));
         expect(frames.map((f) => f._unsafeUnwrap())).toEqual([{ type: "a" }, { type: "b" }]);
+    });
+
+    test("scenario: A stream frame holds an escape sequence", async () => {
+        const body = chunked([`data: ${JSON.stringify({ type: "log", line: "\u001b[31mred\u009b0m\r\n10%\r20%" })}\n\n`]);
+        const frames = await collect(readSseFrames(body, BASE));
+        expect(frames.map((f) => f._unsafeUnwrap())).toEqual([{ type: "log", line: "[31mred0m\n10%\n20%" }]);
     });
 
     test("a frame that is not JSON is a `bad_json` item, and the reader continues", async () => {
