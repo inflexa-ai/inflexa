@@ -11,15 +11,16 @@ import { err, ok, type Result } from "neverthrow";
 import { ViewSchema, type ViewChart, type ViewChartType } from "../contracts/view.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { roundExtent, type DerivedChart, type EchartOption, type SeriesRows } from "./chart.js";
+import { barSlot, boxSlot, roundExtent, slotAxis, type DerivedChart, type EchartOption, type SeriesRows } from "./chart.js";
 import { SIZED_SERIES_MEMBER } from "./chart-renderers.js";
 import { CHART_PAGE_TEXT_PX, SIZE_CHANNEL_RANGE_PX } from "./design.js";
 import { categoryName, itemPlace, toNumber } from "./figures/common.js";
 import { countText, guideBoxes, POINT_NAMES, pointNameSeries, seriesOf, sizedSeries } from "./figures/dense.js";
 import { placeLeaderNames, type NamedPoint, type NameFrame, type PlotRange } from "./figures/label-room.js";
 import { VOLCANO_NAME_SIDES } from "./figures/volcano.js";
+import { bracketSeries, P_BRACKETS, placeBrackets, type GroupTest, type MarkSlot } from "./p-brackets.js";
 import { LEFT_OUT, shortText, type ViewFacts } from "./view-facts.js";
-import { cellOf, chartScale, checkedRows, type ChartView, type ViewTable } from "./view-rows.js";
+import { cellOf, chartParts, chartScale, checkedRows, type ChartView, type ViewTable } from "./view-rows.js";
 
 /** The charts of points on one pair of axes. */
 const POINT_CHARTS: ReadonlySet<ViewChartType> = new Set(["volcano", "ma", "scatter"]);
@@ -46,14 +47,21 @@ export type LookedChart = Pick<DerivedChart, "option" | "seriesRows"> & {
     readonly leftOut: ViewFacts["leftOut"];
 };
 
-type LookInput = { readonly view: ChartView; readonly table: ViewTable; readonly shown: readonly number[]; readonly size: ChartSize | undefined };
+type LookInput = {
+    readonly view: ChartView;
+    readonly table: ViewTable;
+    readonly shown: readonly number[];
+    readonly tests: readonly GroupTest[];
+    readonly size: ChartSize | undefined;
+};
 
 /** A view that sets nothing, thus each member holds its default. */
 const PLAIN = ViewSchema.parse({ kind: "table", source: { path: "-" } });
 
 function setMembers(view: ChartView): ReadonlySet<string> {
     const plain: Record<string, unknown> = { ...PLAIN };
-    return new Set(LEFT_OUT.filter((member) => JSON.stringify(view[member]) !== JSON.stringify(plain[member])));
+    const { tests } = chartParts(view.chart);
+    return new Set(LEFT_OUT.filter((member) => (member === "tests" ? tests !== undefined : JSON.stringify(view[member]) !== JSON.stringify(plain[member]))));
 }
 
 /**
@@ -89,7 +97,7 @@ export function drawSettings(derived: DerivedChart, input: LookInput): Result<Lo
     const leftOut = new Set(set);
     const listed = (): ViewFacts["leftOut"] => LEFT_OUT.filter((member) => leftOut.has(member));
     const marks = markChartOf(view.chart);
-    if (marks !== undefined) return drawMarkSettings(derived, marks, seriesGroups, input).map((looked) => ({ ...looked, seriesGroups }));
+    if (marks !== undefined) return drawMarkSettings(derived, marks, seriesGroups, input);
     if (!POINT_CHARTS.has(view.chart.type)) return ok({ option: derived.option, seriesRows: derived.seriesRows, seriesGroups, leftOut: listed() });
 
     const chosen = checkedRows(view.labels.points, view, table);
@@ -110,13 +118,8 @@ export function drawSettings(derived: DerivedChart, input: LookInput): Result<Lo
     return ok({ ...(named ?? { option, names: [] }), seriesRows: hidden.seriesRows, seriesGroups, leftOut: listed() });
 }
 
-/** Draw the axes, the hidden groups, and the look on a chart of marks. */
-function drawMarkSettings(
-    derived: DerivedChart,
-    chart: MarkChart,
-    seriesGroups: LookedChart["seriesGroups"],
-    input: LookInput,
-): Result<Omit<LookedChart, "seriesGroups">, string> {
+/** Draw the axes, the hidden groups, the look, and the p values on a chart of marks. */
+function drawMarkSettings(derived: DerivedChart, chart: MarkChart, seriesGroups: LookedChart["seriesGroups"], input: LookInput): Result<LookedChart, string> {
     const { view } = input;
     const set = setMembers(view);
     const leftOut = new Set(set);
@@ -128,7 +131,12 @@ function drawMarkSettings(
     const hidden = withoutGroups({ option: scaled?._unsafeUnwrap() ?? derived.option, seriesRows: derived.seriesRows, seriesGroups }, view.look.hiddenGroups);
     const hasPoints = seriesOf(derived.option).some(({ type }, index) => type === "scatter" && derived.seriesRows[index] !== undefined);
     if (hasPoints || (view.look.pointSize === null && view.look.samples !== true)) leftOut.delete("look");
-    return ok({ option: withStyle(hidden.option, view), seriesRows: hidden.seriesRows, names: [], leftOut: LEFT_OUT.filter((member) => leftOut.has(member)) });
+    const styled = { option: withStyle(hidden.option, view), seriesRows: hidden.seriesRows, seriesGroups };
+    // A test of two categories read the rows of each group, thus it is not true while the plot hides one.
+    const tests = hidden.seriesRows === derived.seriesRows ? input.tests : input.tests.filter(({ category }) => category !== undefined);
+    const tested = withBrackets(styled, chart, { ...input, tests });
+    if (tested !== undefined) leftOut.delete("tests");
+    return ok({ ...(tested ?? styled), names: [], leftOut: LEFT_OUT.filter((member) => leftOut.has(member)) });
 }
 
 const hasSizes = ({ chart }: ChartView): boolean => "size" in chart && chart.size !== undefined;
@@ -375,6 +383,94 @@ function guidesWithText(markLine: unknown, text: EchartOption): EchartOption | u
     return { ...fields, data };
 }
 
+// ── The p values ────────────────────────────────────────────────────────────
+
+type Styled = Pick<LookedChart, "option" | "seriesRows" | "seriesGroups">;
+
+/** The chart with a bracket for each test, or `undefined` when none draws. */
+function withBrackets({ option, seriesRows, seriesGroups }: Styled, chart: MarkChart, { view, table, shown, tests, size }: LookInput): Styled | undefined {
+    const categories = axisIn(option, "x").data;
+    if (tests.length === 0 || (chart.type !== "bar" && chart.type !== "box") || !isUnknownArray(categories)) return undefined;
+    const up = axisIn(option, "y");
+    const units = unitsOf(up);
+    const marks = markSlots({ option, seriesRows, seriesGroups }, chart, categories.map(String), { table, shown });
+    if (marks === undefined) return undefined;
+    const slots = marks.slots.map((slot) => ({ ...slot, top: units.drawn(slot.top) }));
+    // A straight axis of marks starts at 0 or under it.
+    const low = units.isLog ? units.drawn(marks.low) : Math.min(0, marks.low);
+    const { textSize } = view.look;
+    const build = (page: NameFrame): EchartOption[] => {
+        const frame = { ...page, textPx: page.textPx * textShareOf(view) };
+        const placed = placeBrackets(tests, slots, (top) => rangeOf(up, [low, top], units), frame, categories.length);
+        return bracketSeries(placed, units.value, textSize === null ? undefined : frame.textPx);
+    };
+    const drawn = size === undefined ? sizedSeries([P_BRACKETS], build) : { page: build(frameOf(size)), member: {} };
+    if (drawn.page.length === 0) return undefined;
+    const across = isUnknownArray(option.xAxis) ? option.xAxis : [option.xAxis, slotAxis(categories.length)];
+    return {
+        option: { ...option, ...drawn.member, xAxis: across, series: [...seriesOf(option), ...drawn.page] },
+        seriesRows: [...seriesRows, ...drawn.page.map(() => undefined)],
+        seriesGroups: [...seriesGroups, ...drawn.page.map(() => undefined)],
+    };
+}
+
+/** The place and the highest value of each bar or box, and the lowest value of all. `undefined` when each bar is one cell, which no test compares. */
+function markSlots(
+    { option, seriesRows, seriesGroups }: Styled,
+    chart: Extract<MarkChart, { type: "bar" | "box" }>,
+    categories: readonly string[],
+    { table, shown }: Pick<LookInput, "table" | "shown">,
+): { readonly slots: readonly MarkSlot[]; readonly low: number } | undefined {
+    const series = seriesOf(option);
+    const isBar = chart.type === "bar";
+    const lanes = series.flatMap(({ type }, index) => (type === (isBar ? "bar" : "boxplot") ? [index] : []));
+    const places = new Map<unknown, number>(categories.map((category, index) => [category, index]));
+    const column = table.columns.get(chart.y);
+    const hasSamples = series.some(({ type }, index) => type === "scatter" && (seriesRows[index]?.length ?? 0) > 0);
+    const slots: MarkSlot[] = [];
+    let low = Number.POSITIVE_INFINITY;
+    let isMean = !isBar;
+    for (const [lane, index] of lanes.entries()) {
+        const held = seriesRows[index];
+        if (held === undefined || held instanceof Uint32Array) continue;
+        const { center, width } = isBar ? barSlot(lane, lanes.length) : boxSlot(lane, lanes.length);
+        const extents = isBar ? barExtents(series[index], series[index + 1], places) : [];
+        for (const [mark, rows] of held.entries()) {
+            if (rows.length === 0) continue;
+            isMean ||= rows.length > 1;
+            const place = isBar ? extents[mark]?.place : mark;
+            const category = place === undefined ? undefined : categories[place];
+            if (place === undefined || category === undefined) continue;
+            let [bottom, top] = extents[mark]?.extent ?? [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+            // A bar shows its values only as samples.
+            for (const row of isBar && !hasSamples ? [] : rows) {
+                const value = column === undefined ? null : toNumber(cellOf(column, shown[row] ?? -1));
+                if (value === null) continue;
+                bottom = Math.min(bottom, value);
+                top = Math.max(top, value);
+            }
+            low = Math.min(low, bottom);
+            slots.push({ category, place, group: seriesGroups[index], x: place + center, width, top });
+        }
+    }
+    return isMean ? { slots, low } : undefined;
+}
+
+/** The category of each bar of a series, and its extent with its whisker, which the series after the bars holds. */
+function barExtents(
+    bars: EchartOption | undefined,
+    whiskers: EchartOption | undefined,
+    places: ReadonlyMap<unknown, number>,
+): { readonly place: number | undefined; readonly extent: Extent }[] {
+    const itemsOf = (entry: EchartOption | undefined): (readonly unknown[])[] => (isUnknownArray(entry?.data) ? entry.data.filter(isUnknownArray) : []);
+    const ends = new Map(whiskers?.type === "custom" ? itemsOf(whiskers).map(([place, _mean, ...reach]) => [place, reach.slice(0, 2)]) : []);
+    return itemsOf(bars).map(([category, mean]) => {
+        const place = places.get(category);
+        const reach = [0, mean, ...(ends.get(place) ?? [])].filter((value) => typeof value === "number");
+        return { place, extent: [Math.min(...reach), Math.max(...reach)] };
+    });
+}
+
 // ── The names ───────────────────────────────────────────────────────────────
 
 /** The chart with the names of the chosen points, then of the top points. `undefined` for a chart with no numbers on an axis. */
@@ -437,9 +533,8 @@ function withNames(
     // The runtime can end an open linear axis at the largest point. It ends a log axis at a whole decade.
     const top = typeof up.max === "number" || toY.isLog ? plot.y.max : ys.reduce((most, y) => Math.max(most, y), plot.y.min);
     const { textSize } = view.look;
-    const textShare = VIEW_TEXT_PX[textSize ?? "medium"] / CHART_PAGE_TEXT_PX;
     const build = (page: NameFrame): EchartOption[] => {
-        const frame = { ...page, textPx: page.textPx * textShare };
+        const frame = { ...page, textPx: page.textPx * textShareOf(view) };
         const anchors = placeLeaderNames(points, { xs, ys, pointPx }, plot, VOLCANO_NAME_SIDES, top, frame, guideBoxes(guided, plot, frame)).map(
             (name) => name && { ...name, x: toX.value(name.x), y: toY.value(name.y) },
         );
@@ -456,6 +551,8 @@ function withNames(
         });
     return { option: { ...option, ...text.member, series: [...others, ...text.page] }, names: drawn };
 }
+
+const textShareOf = ({ look }: ChartView): number => VIEW_TEXT_PX[look.textSize ?? "medium"] / CHART_PAGE_TEXT_PX;
 
 function frameOf({ widthPx, heightPx }: ChartSize): NameFrame {
     return {

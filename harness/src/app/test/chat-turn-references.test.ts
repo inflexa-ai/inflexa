@@ -392,10 +392,13 @@ describe("the view of the app in a chat turn", () => {
     const lostPath = `/project/${INDEX_ROOT_ID}/de.csv`;
     const lostTree = { dataPath: lostPath, parent: "parent", child: "child", height: "height" };
     const heatmap = { type: "heatmap", x: "sample", y: "gene", value: "z", trees: { y: lostTree } };
+    const tested = { x: "arm", y: "value", tests: { dataPath: lostPath, first: "group1", second: "group2", p: "p" } };
 
     it.each([
         ["the second side", { tab: "tab-1", view: ownTable, compare: { view: { kind: "table", source: { path: lostPath } }, linked: true } }],
         ["a tree of a heatmap", { tab: "tab-1", view: { ...ownTable, chart: heatmap } }],
+        ["the tests of a box plot", { tab: "tab-1", view: { ...ownTable, chart: { type: "box", ...tested } } }],
+        ["the tests of a bar chart", { tab: "tab-1", view: { ...ownTable, chart: { type: "bar", ...tested } } }],
     ])("is withheld when the person lost only the file of %s", async (_name, active) => {
         const { send, viewsOf } = turnsOver(["Yes."], { held: [] });
 

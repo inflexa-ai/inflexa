@@ -8,7 +8,7 @@ import { z } from "zod";
 import { pairSafeIndex } from "../lib/text.js";
 
 /** The members of a view that the picture does not show yet. */
-export const LEFT_OUT = ["axes", "labels", "look", "selection"] as const;
+export const LEFT_OUT = ["axes", "labels", "look", "selection", "tests"] as const;
 
 export const MAX_FACT_GROUPS = 50;
 

@@ -36,6 +36,29 @@ const chartTree = z.strictObject({
     height: column("The height of the parent."),
 });
 
+const testTable = z
+    .strictObject({
+        dataPath: column("The table of the tests: a file of a step of a run, with one row for each test."),
+        first: column("The first group: a value of `x`, or a value of `group` when the test has a `category`."),
+        second: column("The second group."),
+        p: column("The p value itself, adjusted when the run adjusted it."),
+        category: column("The value of `x` in which the test compares two values of `group`.").optional(),
+    })
+    .optional()
+    .describe("The tests of a run whose p values show over the groups. A filter of the view also picks the tests, by the column of the same name.");
+
+const LONE_CATEGORY = { message: "A `category` of a test needs the `group` of the chart.", path: ["tests", "category"] };
+
+function categoryHasGroup({
+    group,
+    tests,
+}: {
+    readonly group?: string | undefined;
+    readonly tests?: { readonly category?: string | undefined } | undefined;
+}): boolean {
+    return tests?.category === undefined || group !== undefined;
+}
+
 const LONE_LIMIT = { message: "Give `low` and `high` together.", path: ["low"] };
 
 function bothLimits({ low, high }: { readonly low?: string | undefined; readonly high?: string | undefined }): boolean {
@@ -198,8 +221,10 @@ export const VIEW_CHARTS = {
             group: column("A split of each category.").optional(),
             low: column("The lower end of the error bar, with `high`.").optional(),
             high: column().optional(),
+            tests: testTable,
         })
-        .refine(bothLimits, LONE_LIMIT),
+        .refine(bothLimits, LONE_LIMIT)
+        .refine(categoryHasGroup, LONE_CATEGORY),
     line: z.strictObject({
         type: z.literal("line").describe("One row for each point of each line."),
         x: column(),
@@ -215,12 +240,15 @@ export const VIEW_CHARTS = {
             .optional()
             .describe("The groups in a bin. Use `overlaid` to compare the shapes, and `stacked`, the default, to show the total."),
     }),
-    box: z.strictObject({
-        type: z.literal("box").describe("One row for each observation."),
-        x: column("The category."),
-        y: column("The value."),
-        group: column("A split of each category.").optional(),
-    }),
+    box: z
+        .strictObject({
+            type: z.literal("box").describe("One row for each observation."),
+            x: column("The category."),
+            y: column("The value."),
+            group: column("A split of each category.").optional(),
+            tests: testTable,
+        })
+        .refine(categoryHasGroup, LONE_CATEGORY),
 };
 
 export const ViewChartSchema = z.discriminatedUnion("type", [

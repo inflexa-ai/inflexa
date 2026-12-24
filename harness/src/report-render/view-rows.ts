@@ -75,16 +75,18 @@ type ChartParts = {
     readonly trees: Extract<ViewChart, { type: "heatmap" }>["trees"];
     readonly thresholds: { readonly significance: number; readonly effect?: number } | undefined;
     readonly arrangement: Extract<ViewChart, { type: "histogram" }>["arrangement"];
+    readonly tests: Extract<ViewChart, { type: "bar" | "box" }>["tests"];
     /** The members that name a column of the table. */
     readonly encoding: Readonly<Record<string, string | string[] | undefined>>;
 };
 
 export function chartParts(chart: ViewChart): ChartParts {
-    const { type, trees, thresholds, arrangement, ...encoding } = { trees: undefined, thresholds: undefined, arrangement: undefined, ...chart };
-    return { type, trees, thresholds, arrangement, encoding };
+    const absent = { trees: undefined, thresholds: undefined, arrangement: undefined, tests: undefined };
+    const { type, trees, thresholds, arrangement, tests, ...encoding } = { ...absent, ...chart };
+    return { type, trees, thresholds, arrangement, tests, encoding };
 }
 
-/** The columns that a chart reads from its table, without the ones of its trees. */
+/** The columns that a chart reads from its table, without the ones of its trees and of its tests. */
 export function chartColumns(chart: ViewChart): string[] {
     return [...new Set(Object.values(chartParts(chart).encoding).flatMap((member) => member ?? []))];
 }
@@ -94,7 +96,7 @@ export function viewColumns({ chart, filters }: ChartView): string[] {
     return [...new Set([...chartColumns(chart), ...filters.flatMap(filterColumns)])];
 }
 
-function filterColumns(filter: ViewFilter): string[] {
+export function filterColumns(filter: ViewFilter): string[] {
     switch (filter.kind) {
         case "number":
         case "range":
