@@ -29,11 +29,11 @@ type NoticeFailure = { readonly reason: string }
 
 If a gate gives an `err`, the operation MUST fail with the reason of the host. If `suspend` is also true, and the gate runs inside a workflow, the work MUST pause in place of the failure. The `work-pause` capability describes the pause.
 
-If `credential` is true and `suspend` is false, the host refuses the credential of the caller: it is expired, revoked, or absent. The gate helper MUST give a refusal of the kind `credential`. The request headers hook gives it as an `auth` error. Each other gate MUST treat it as a failure.
+If `credential` is true and `suspend` is false, the host refuses the credential of the caller: it is expired, revoked, or absent. The gate helper MUST give a refusal of the kind `credential`. The request headers hook gives it as an `auth` error. The gate `confirmAccess` pauses the work with the cause `credential`. Each other gate MUST treat it as a failure.
 
 If `transient` is true, the host reports a failure that time can repair. Examples are an outage of a service and a failed write of the host. The flags `suspend` and `credential` win over it. Thus, when `suspend` and `credential` are false, the gate helper MUST give a refusal of the kind `failed` with `transient: true`.
 
-Each refusal of the kind `failed` MUST carry `transient`. It is false when the host did not set the flag. The launch of a stored plan gives the flag to the host, as the `plan-approval` capability describes. The request headers hook gives a retryable error, thus the work pauses with the cause `outage`. The gates `resolveSandboxLabels` and `resolveReadVolume` make the start of the machine wait with the cause `outage`, as the `sandbox-leases` capability describes. Each other gate MUST treat a transient failure as a failure, with no other change.
+Each refusal of the kind `failed` MUST carry `transient`. It is false when the host did not set the flag. The launch of a stored plan gives the flag to the host, as the `plan-approval` capability describes. The request headers hook gives a retryable error, thus the work pauses with the cause `outage`. The gates `resolveSandboxLabels` and `resolveReadVolume` make the start of the machine wait with the cause `outage`, as the `sandbox-leases` capability describes. The gate `confirmAccess` waits for the end of the outage, as the same capability describes. Each other gate MUST treat a transient failure as a failure, with no other change.
 
 If a notice gives an `err`, the harness MUST log the reason at the error level. The outcome of the operation MUST NOT change, because the work is complete.
 
@@ -98,6 +98,7 @@ the table gives no value, the `ok` of the hook MUST carry `void`.
 | `resolveRequestHeaders` | gate | `RequestHeaders` |
 | `resolveSandboxLabels` | gate | `SandboxLabels` |
 | `resolveReadVolume` | gate | `SandboxReadVolume` |
+| `confirmAccess` | gate | none |
 | `RunCharge.open` | gate | none |
 | `RunCharge.close` | notice | none |
 | `ArtifactRegistry.register` | gate | `ExternalRegistrationResult` |
@@ -144,6 +145,11 @@ give a `ProviderError`. Its message MUST name the workload and carry the reason 
 the reason and with no status. If `suspend` is false and `credential` is true, the error MUST have the kind `auth`.
 Each other refusal MUST give the kind `provider`, with
 `retryable: true` when `transient` is true, and `retryable: false` when it is not. Each other kind has `retryable: false`.
+
+Each refusal of the kind `provider` MUST set `refusedByHost: true` on the error. When the refusal is not transient, a
+turn that fails with it MUST give the text `The model request was not permitted.`, and a step MUST give
+`the host refused the model request`. A data profile MUST give the text of a step for each refusal that fails it.
+No text MUST carry the reason of the host.
 
 #### Scenario: The headers reach the request as the hook gives them
 
@@ -196,6 +202,14 @@ Each other refusal MUST give the kind `provider`, with
 - **THEN** the provider sends no request, and the envelope does not retry
 - **AND** the call gives an `err` of the kind `provider` with `retryable: true`, and its message carries `r`
 - **AND** a loop in the body of a workflow that makes the call pauses with the cause `outage`
+
+#### Scenario: A request that the host refuses with no flag has its own text
+
+- **GIVEN** a hook that gives `errAsync({ reason: "r", suspend: false })`
+- **WHEN** a chat turn and a sandbox step each make a model request
+- **THEN** the turn fails with the text `The model request was not permitted.` and the code `provider`
+- **AND** the step fails with the text `Step failed: the host refused the model request.`
+- **AND** no text holds `r`
 
 ### Requirement: The harness carries hook values and host reasons unread
 
