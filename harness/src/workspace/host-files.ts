@@ -61,6 +61,10 @@ export type FolderQuery = {
  * One page of a folder. An absent folder and an empty folder give the same answer, because a storage has no folders: no
  * entry and no cursor. A page can have no entry and still have a cursor.
  *
+ * The recursive listing of a whole index root is the exception: the harness reads a file that no page names as gone. A
+ * host that can tell gives `refused` when the root is not there, for example because it is not mounted, or when the entry
+ * that the page starts at is not there any more.
+ *
  * The pages of a folder that does not change give each entry exactly one time, also when a step folder goes from the disk
  * to the storage between two pages. Thus a cursor of a merged folder must hold which folders the disk gave, and where the
  * storage continues in a folder that left the disk before its end. The entries have no promised order: the caller sorts

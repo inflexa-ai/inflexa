@@ -46,6 +46,8 @@ export type ItemFacts = {
 /** A file that the harness did not write: the host gives its version. */
 export type ListedItem = ItemFacts & ItemShape & { readonly version: string; readonly modifiedAt: string };
 
+export type StoredListedItem = Pick<ItemFacts, "path" | "sizeBytes"> & ItemShape & { readonly version: string };
+
 export type ItemOrigin =
     | {
           readonly by: "step";
@@ -157,6 +159,13 @@ function factsRecord(item: ItemFacts): Record<string, unknown> {
 
 function shapeRecord(item: ItemShape): { readonly shape: "file" | DatasetKind; readonly members: number | null } {
     return item.kind === "file" ? { shape: "file", members: null } : { shape: item.dataset, members: item.members };
+}
+
+/** A check of the table gives `members` to each shape but a file. */
+type ShapeColumns = { shape: "file"; members: null } | { shape: DatasetKind; members: number };
+
+function shapeOf(row: ShapeColumns): ItemShape {
+    return row.shape === "file" ? { kind: "file" } : { kind: "dataset", dataset: row.shape, members: row.members };
 }
 
 /** A written item gets a new time of change only with other content. The hash of the row can be null. */
@@ -351,15 +360,15 @@ export function deleteSessionItems(q: Querier, analysisId: string, paths: readon
 }
 
 /** The next page of the listed items of an owner after the path `after`, in the byte order of the paths. */
-export function readListedPage(q: Querier, owner: ItemOwner, after: string | null): ResultAsync<{ path: string; version: string }[], DbError> {
+export function readListedPage(q: Querier, owner: ItemOwner, after: string | null): ResultAsync<StoredListedItem[], DbError> {
     return tryQuery("items.readListedPage", async () => {
-        const { rows } = await q.query<{ path: string; version: string }>({
-            text: `SELECT path, version FROM cortex_items
+        const { rows } = await q.query<ShapeColumns & { path: string; version: string; size: string }>({
+            text: `SELECT path, version, size_bytes AS size, shape, members FROM cortex_items
                    WHERE owner_id = $1 AND owner_kind = $2 AND origin = 'listed' AND path > $3 ORDER BY path LIMIT $4`,
             // The check of the table refuses an empty path, and `''` sorts before each other text.
             values: [ownerIdOf(owner), owner.kind, after ?? "", ITEM_PAGE_ROWS],
         });
-        return rows;
+        return rows.map((row) => ({ path: row.path, version: row.version, sizeBytes: Number(row.size), ...shapeOf(row) }));
     });
 }
 

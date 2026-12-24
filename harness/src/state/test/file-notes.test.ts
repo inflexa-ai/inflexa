@@ -252,6 +252,20 @@ describe("replaceProfileNotes", () => {
         expect(await keysOf("src1")).toEqual(["first"]);
     });
 
+    it("keeps each older note when the caller says so, and the next replace with no such word deletes them", async () => {
+        (await replaceProfileNotes(pool, ROOT, [[groupNote("old")]]))._unsafeUnwrap();
+
+        const kept = await replaceProfileNotes(pool, ROOT, [[groupNote("first")]], { keepsOlder: true });
+        expect(kept._unsafeUnwrap()).toMatchObject({ written: 1, refused: 0, deleted: 0 });
+        expect(await keysOf("src1")).toEqual(["first", "old"]);
+
+        expect((await replaceProfileNotes(pool, ROOT, [], { keepsOlder: true }))._unsafeUnwrap()).toMatchObject({ written: 0, deleted: 0 });
+        expect(await keysOf("src1")).toEqual(["first", "old"]);
+
+        expect((await replaceProfileNotes(pool, ROOT, [[groupNote("last")]]))._unsafeUnwrap()).toMatchObject({ written: 1, deleted: 2 });
+        expect(await keysOf("src1")).toEqual(["last"]);
+    });
+
     it("keeps earlier pages and old notes when a database constraint rejects a page", async () => {
         (await replaceProfileNotes(pool, ROOT, [[groupNote("old")]]))._unsafeUnwrap();
 

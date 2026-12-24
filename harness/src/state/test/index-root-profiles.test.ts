@@ -375,6 +375,23 @@ describe("the ledger of the index root profiles", () => {
             expect(rows).toEqual([{ index_root_id: "s2" }]);
         });
 
+        it("keeps the notes and the result when the caller says so, and an older replace that ends later writes nothing", async () => {
+            const root = { kind: "index_root", indexRootId: "s1" } as const;
+            await claim("s1", "wf-1");
+            (await replaceProfileNotes(pool, root, [[groupNote("group/g")]]))._unsafeUnwrap();
+            await complete("s1", "wf-1", RESULT);
+            async function* late(): AsyncGenerator<NoteWrite[]> {
+                expect((await completeEmpty(pool, "s1", true))._unsafeUnwrap()).toEqual({ kind: "completed", deadWorkflowId: null });
+                yield [groupNote("group/late")];
+            }
+
+            (await replaceProfileNotes(pool, root, late()))._unsafeUnwrap();
+
+            expect(await read("s1")).toMatchObject({ status: "completed", error: null, workflowId: null, result: RESULT });
+            const { rows } = await pool.query("SELECT key FROM cortex_file_notes WHERE owner_id = 's1'");
+            expect(rows).toEqual([{ key: "group/g" }]);
+        });
+
         it("keeps the notes of a running attempt, because it completes nothing", async () => {
             await claim("s1", "wf-1");
             const row = groupNote("group/g");

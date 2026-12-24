@@ -137,9 +137,11 @@ export async function writeProfileNotes(args: {
     readonly root: string;
     readonly session: AgentSession;
     readonly profile: NotedProfile;
+    /** The listing behind the profile does not prove that the files of the other notes are gone. */
+    readonly keepsOlder: boolean;
     readonly logger: Logger;
 }): Promise<void> {
-    const { pool, embedding, readAccess, owner, root, session, profile, logger } = args;
+    const { pool, embedding, readAccess, owner, root, session, profile, keepsOlder, logger } = args;
     const failed = (part: string) => (error: DbError) => {
         logger.warn("a part of the notes of the profile did not land", { part, reason: describeDbError(error), ...logger.errorFields(error.cause) });
     };
@@ -152,7 +154,7 @@ export async function writeProfileNotes(args: {
 
     const ignore = (): void => undefined;
     (await writeItemColumns(pool, owner, [...columns.values()])).match(ignore, failed("columns"));
-    const generation = (await replaceProfileNotes(pool, owner, embedNotes({ embedding, logger }, session, notes))).match(
+    const generation = (await replaceProfileNotes(pool, owner, embedNotes({ embedding, logger }, session, notes), { keepsOlder })).match(
         ({ written, refused, deleted, generation }) => {
             logger.info("the notes of the profile landed", { written, refused, deleted });
             return generation;

@@ -244,6 +244,44 @@ describe("the files of a disk", () => {
         expect(failed._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "diskFiles.list" });
     });
 
+    it("refuses the whole listing of a drive whose folder is not there, and gives no entry for an absent tree of an analysis", async () => {
+        expect(await walk(disk, { kind: "index_root", indexRootId: "unmounted" }, "", true)).toBe("refused");
+        expect(await walk(disk, { kind: "sibling", analysisId: "absent" }, "", true)).toEqual({ pages: 1, files: [], folders: [] });
+    });
+
+    it.each([
+        ["a folder", ["a"]],
+        ["a folder in a folder", ["a/2"]],
+        ["the root", [""]],
+    ])("refuses the next page of a drive when %s goes during the listing", async (_what, [gone = ""]) => {
+        for (const path of ["a/1", "a/2/x", "a/2/y", "b"]) await putOnDisk(DRIVE, path, "1");
+
+        const listed = await walk(disk, DRIVE, "", true, 2, (page) =>
+            page === 1 ? rm(join(base, nameOf(DRIVE), gone), { recursive: true }) : Promise.resolve(),
+        );
+
+        expect(listed).toBe("refused");
+    });
+
+    it("refuses the next page of a drive when its root shows no file any more, or when a file is in the place of the folder", async () => {
+        const root = join(base, nameOf(DRIVE));
+        for (const path of ["a", "b", "c"]) await putOnDisk(DRIVE, path, "1");
+        const unmounted = await walk(disk, DRIVE, "", true, 1, async (page) => {
+            if (page !== 1) return;
+            await rm(root, { recursive: true });
+            await mkdir(root);
+        });
+        expect(unmounted).toBe("refused");
+
+        for (const path of ["d/1", "d/2", "e"]) await putOnDisk(DRIVE, path, "1");
+        const replaced = await walk(disk, DRIVE, "", true, 1, async (page) => {
+            if (page !== 1) return;
+            await rm(join(root, "d"), { recursive: true });
+            await writeFile(join(root, "d"), "1");
+        });
+        expect(replaced).toBe("refused");
+    });
+
     it("fails ranges outside the bounds of the port, and reads none of them", async () => {
         await putOnDisk(DRIVE, "a.txt", "0123456789");
         const file = await find(disk, DRIVE, "a.txt");

@@ -14,7 +14,16 @@ import { basenameOf } from "../input-scan/tokens.js";
 import type { DbError } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import type { Querier } from "../state/db.js";
-import { deleteListedItems, ITEM_PAGE_ROWS, readListedPage, upsertListedItems, type DatasetKind, type ListedItem, type WriteOwner } from "../state/items.js";
+import {
+    deleteListedItems,
+    ITEM_PAGE_ROWS,
+    readListedPage,
+    upsertListedItems,
+    type DatasetKind,
+    type ListedItem,
+    type StoredListedItem,
+    type WriteOwner,
+} from "../state/items.js";
 
 /** The path of a listed file below the root of its owner. The root of an analysis is `""`, because its paths are relative. */
 export function belowRoot(root: string, path: string): string {
@@ -73,8 +82,17 @@ function itemsOf(root: string, { files, datasets }: Pick<TreeListing, "files" | 
 }
 
 /**
- * Make the listed items of an owner the same as a listing. `root` is the root that each listed path starts with. A cut
- * listing deletes nothing. The caller gives no refused listing, because an empty listing deletes each item.
+ * Whether a file that a listing does not name is gone. A listing that stopped does not say it. An empty listing does not
+ * say it either: a drive that is not mounted looks the same. Each delete of an item, a note, or a download row that
+ * follows a listing asks this.
+ */
+export function provesGone({ truncated, refused, files, datasets }: TreeListing): boolean {
+    return !truncated && !refused && files.length + datasets.length > 0;
+}
+
+/**
+ * Make the listed items of an owner the same as a listing. `root` is the root that each listed path starts with. A listing
+ * that does not prove a file gone ({@link provesGone}) deletes nothing.
  */
 export async function writeListedItems(
     { pool, logger }: { readonly pool: Querier; readonly logger: Logger },
@@ -87,10 +105,10 @@ export async function writeListedItems(
     let deleted = 0;
     let after: string | null = null;
     do {
-        const page: Result<{ path: string; version: string }[], DbError> = await readListedPage(pool, owner, after);
+        const page: Result<StoredListedItem[], DbError> = await readListedPage(pool, owner, after);
         if (page.isErr()) return err(page.error);
         for (const { path, version } of page.value) if (listed.get(path)?.version === version) changed.delete(path);
-        const gone = listing.truncated ? [] : page.value.filter(({ path }) => !listed.has(path)).map(({ path }) => path);
+        const gone = !provesGone(listing) ? [] : page.value.filter(({ path }) => !listed.has(path)).map(({ path }) => path);
         const removed = await deleteListedItems(pool, owner, gone);
         if (removed.isErr()) return err(removed.error);
         deleted += removed.value;
