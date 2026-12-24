@@ -48,9 +48,6 @@ describe("QName derivation", () => {
     test("the same input derives the same QName", () => {
         const model = createProvDocumentModel();
         expect(model.fileQName(outputKey)).toBe(model.fileQName({ ...outputKey }));
-        expect(model.inputQName({ path: "a.csv", isDir: false, anchorId: "anchor" })).toBe(
-            model.inputQName({ path: "a.csv", isDir: false, anchorId: "anchor" }),
-        );
         expect(model.commandQName(step, [outputKey])).toBe(model.commandQName({ ...step }, [{ ...outputKey }]));
         expect(model.modelAgentQName("anthropic/test-model")).toBe(model.modelAgentQName("anthropic/test-model"));
     });
@@ -60,9 +57,6 @@ describe("QName derivation", () => {
         const fallback = createProvDocumentModel();
         expect(custom.fileQName(outputKey)).not.toBe(fallback.fileQName(outputKey));
         expect(custom.fileQName(outputKey)).toBe(custom.fileQName({ ...outputKey }));
-        expect(custom.inputQName({ path: "a.csv", isDir: false, anchorId: null })).not.toBe(
-            fallback.inputQName({ path: "a.csv", isDir: false, anchorId: null }),
-        );
         expect(custom.commandQName(step, [outputKey])).not.toBe(fallback.commandQName(step, [outputKey]));
         expect(custom.modelAgentQName("anthropic/test-model")).not.toBe(fallback.modelAgentQName("anthropic/test-model"));
         // Digest-independent QNames are untouched by the injection.
@@ -139,6 +133,17 @@ describe("document builders", () => {
         // Exactly one generation edge for the file, under its deterministic relation id.
         const genIds = Object.keys(json.wasGeneratedBy ?? {});
         expect(genIds.filter((k) => k.includes(defaultProvDigest(`${outputKey.path}|${outputKey.hash}`))).length).toBe(1);
+    });
+
+    test("equal anonymous relations of a host are one relation, and a different one stays", () => {
+        const doc = buildDocumentModel().freshDocument({ analysisId: "a1" });
+        for (const agent of ["inflexa:agent-user-u1", "inflexa:agent-user-u1", "inflexa:agent-user-u2"]) doc.wasAttributedTo("inflexa:analysis-a1", agent);
+        const attributions = serializeUnified(doc).wasAttributedTo ?? {};
+        expect(Object.values(attributions)).toEqual([
+            { "prov:entity": "inflexa:analysis-a1", "prov:agent": "inflexa:agent-user-u1" },
+            { "prov:entity": "inflexa:analysis-a1", "prov:agent": "inflexa:agent-user-u2" },
+        ]);
+        expect(Object.keys(attributions).every((id) => id.startsWith("_:"))).toBe(true);
     });
 
     test("no anonymous blank-node relations across the identified relation kinds", () => {

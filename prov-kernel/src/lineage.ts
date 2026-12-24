@@ -404,8 +404,11 @@ function modelOf(doc: ProvDocument): LineageModel {
         if (from === undefined || to === undefined) continue;
         const fromQn = String(from);
         const toQn = String(to);
-        const id = record.identifier ? String(record.identifier) : `${spec.kind}:${fromQn}->${toQn}`;
-        edges.set(id, { id, kind: spec.kind, from: fromQn, to: toQn });
+        const ends = `${spec.kind}:${fromQn}->${toQn}`;
+        const id = record.identifier ? String(record.identifier) : ends;
+        // The kernel 0.12.0 gave the derivation of a downloaded file an id without the source, thus a document that a later
+        // kernel continues can say one derivation under two ids.
+        edges.set(spec.kind === "derived" ? ends : id, { id, kind: spec.kind, from: fromQn, to: toQn });
         endpointRoles.set(fromQn, spec.fromRole);
         endpointRoles.set(toQn, spec.toRole);
     }

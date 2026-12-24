@@ -5,16 +5,16 @@ import { createProvDocumentModel, defaultProvDigest, PROV_UNIFY_OPTIONS, type Pr
 import { applyProvEvent, type ProvEvent } from "../events.js";
 import { computeLineage, computeReachable, deriveLineageModel, findFileEntity, type LineageEdge, type LineageEdgeKind, type LineageModel } from "../lineage.js";
 import type { ProvActor, ProvCallRef, ProvCommandRef, ProvDownloadSource, ProvFileRef, ProvModelId, ProvStepRef } from "../types.js";
-import { parseProvJson } from "./prov-json.js";
+import { parseProvJson, storedDocument } from "./prov-json.js";
 
-// The read model is tested against two sources: the committed golden fixture (the exact stored
-// bytes every consumer reads) and documents built with the real event switch — the record shapes
+// The read model is tested against two sources: the golden history as the kernel 0.12.0 stored it
+// (with an input and an email, which no later kernel writes) and documents built with the real event switch — the record shapes
 // production writes — round-tripped through PROV-JSON like a stored column.
 
-const goldenJson = readFileSync(new URL("../__fixtures__/golden-document.json", import.meta.url), "utf8");
+const goldenJson = storedDocument("0.12.0");
 const provModel = createProvDocumentModel();
 
-// The two entities the golden fixture's report family declares: the thread `t-report` and its version `v-1`.
+// The two entities that the report family of the golden history declares: the thread `t-report` and its version `v-1`.
 const reportQn = "inflexa:report-m4vsy1xm0cwf";
 const reportVersionQn = "inflexa:report-version-1ebkcvsv7flfc";
 
@@ -35,7 +35,38 @@ function hasEdge(edges: readonly LineageEdge[], kind: LineageEdgeKind, from: str
     return edges.some((e) => e.kind === kind && e.from === from && e.to === to);
 }
 
-describe("deriveLineageModel — golden fixture", () => {
+describe("deriveLineageModel — the golden document of this kernel", () => {
+    const golden = readFileSync(new URL("../__fixtures__/golden-document.json", import.meta.url), "utf8");
+    // The lineage model has no edge for a delegation and for a specialization.
+    const { prefix: _, specializationOf: __, actedOnBehalfOf: ___, entity, activity, agent, ...relations } = parseProvJson(golden);
+    const model = deriveLineageModel(golden)._unsafeUnwrap();
+
+    test("each element is a node, and each relation is an edge with its own id", () => {
+        const elements = [entity, activity, agent].flatMap((section) => Object.keys(section ?? {}));
+        const nodeIds = new Set(qns(model));
+        expect(elements.filter((id) => !nodeIds.has(id))).toEqual([]);
+
+        const ids = Object.values(relations).flatMap((section) => Object.keys(section ?? {}));
+        const edgeIds = new Set(model.edges.map((edge) => edge.id));
+        expect(ids.filter((id) => !id.startsWith("_:") && !edgeIds.has(id))).toEqual([]);
+        expect(model.edges).toHaveLength(ids.length);
+    });
+
+    test("two relations of one kind with the same ends stay two edges when their ids differ", () => {
+        const ends = { "prov:entity": "inflexa:file-1", "prov:agent": "inflexa:agent-system" };
+        const json = JSON.stringify({
+            prefix: { inflexa: "https://inflexa.ai/prov#" },
+            wasAttributedTo: { "inflexa:attr-1": ends, "inflexa:attr-2": ends },
+        });
+        expect(
+            deriveLineageModel(json)
+                ._unsafeUnwrap()
+                .edges.map((edge) => edge.id),
+        ).toEqual(["inflexa:attr-1", "inflexa:attr-2"]);
+    });
+});
+
+describe("deriveLineageModel — the stored document of the kernel 0.12.0", () => {
     const model = deriveLineageModel(goldenJson)._unsafeUnwrap();
 
     test("derives every PROV element into a node, plus the undeclared endpoints", () => {

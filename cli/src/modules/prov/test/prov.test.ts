@@ -19,7 +19,6 @@ import { asStr256 } from "../../../lib/types.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import type {
     ProvActor,
-    ProvInputRef,
     ProvModelId,
     ProvRunRef,
     ProvRunOutcome,
@@ -55,8 +54,6 @@ import {
     appendCommandExecuted,
     appendCreation,
     appendFileWritten,
-    appendInputAdded,
-    appendInputRemoved,
     appendInputUsed,
     appendRunCompleted,
     appendRunStarted,
@@ -87,17 +84,13 @@ const analysis: Analysis = {
     projectId: "p1",
 };
 
-// A user as an earlier version recorded one: the email is the key and an attribute.
-const user: ProvActor = { kind: "user", id: "alice@example.org", email: "alice@example.org" };
+// A user as an earlier version recorded one: the email, with `_` for each character that a QName cannot have, is the key.
+const user: ProvActor = { kind: "user", id: "alice_example_org" };
 const system: ProvActor = { kind: "system", label: "inflexa cli", version: "0.0.1", commit: "abc1234" };
 const anon: ProvActor = { kind: "anonymous" };
 // The model that drove every model-driven fixture below — the vendor-qualified {provider}/{model}
 // name the emitters compose from the boot-resolved id.
 const model: ProvModelId = "anthropic/claude-sonnet-4-5";
-
-function inputRef(path: string): ProvInputRef {
-    return { path, isDir: false, anchorId: "anchor1" };
-}
 
 // Execution-level fixtures: one run, one step within it, one file written by that step. The step
 // QName is `inflexa:step-run-001-step-de`; the file QName is a `(path, hash)` content hash. The ms
@@ -146,41 +139,27 @@ const scriptFileRef: ProvFileRef = { ...scriptKey, size: 512, producer: "file_to
 // A leaf file: no producer record upstream, so its `prov.file_written` carries generation "step".
 const leafFileRef: ProvFileRef = { path: "runs/run-001/step-de/output/leaf.txt", hash: "hashLeaf01", size: 24, producer: "command" };
 
-describe("PROV document building (appendCreation / appendInputAdded / appendInputRemoved)", () => {
+describe("PROV document building", () => {
     test("appends each action's PROV records", () => {
         const doc = freshDocument(analysis);
         appendCreation(doc, "a1", system);
-        appendInputAdded(doc, "a1", user, inputRef("data.csv"), null);
-        appendInputRemoved(doc, "a1", anon, inputRef("data.csv"));
+        appendInputUsed(doc, "a1", user, stepRef, priorInput);
+        appendInputUsed(doc, "a1", anon, stepRef, priorInput);
         const provn = doc.unified().serialize("provn");
 
         expect(provn).toContain("entity(inflexa:analysis-a1");
         expect(provn).toContain("agent(inflexa:agent-system");
-        // qnameSafe replaces every non-[A-Za-z0-9_-] char — so both `@` and `.` become `_`.
         expect(provn).toContain("agent(inflexa:agent-user-alice_example_org");
         expect(provn).toContain("agent(inflexa:agent-anonymous");
         expect(provn).toContain("0.0.1"); // system agent's version
         expect(provn).toContain("abc1234"); // system agent's source commit (inflexa:commit)
-        expect(provn).toContain("used(inflexa:action-"); // add → used
-        expect(provn).toContain("wasInvalidatedBy(inflexa:input-"); // remove → wasInvalidatedBy
-    });
-
-    test("the same input is one entity across add and remove", () => {
-        const doc = freshDocument(analysis);
-        appendInputAdded(doc, "a1", user, inputRef("data.csv"), null);
-        appendInputRemoved(doc, "a1", user, inputRef("data.csv"));
-        const ids = doc
-            .unified()
-            .getRecords()
-            .map((r) => r.identifier?.toString() ?? "")
-            .filter((id) => id.startsWith("inflexa:input-"));
-        expect(new Set(ids).size).toBe(1);
+        expect(provn).toContain("wasGeneratedBy(inflexa:analysis-a1, inflexa:action-");
     });
 
     test("unified() collapses an agent re-declared across actions (the B decision)", () => {
         const doc = freshDocument(analysis);
-        appendInputAdded(doc, "a1", user, inputRef("a.csv"), null);
-        appendInputAdded(doc, "a1", user, inputRef("b.csv"), null);
+        appendCreation(doc, "a1", user);
+        appendInputUsed(doc, "a1", user, stepRef, priorInput);
         const agents = doc
             .unified()
             .getRecords()

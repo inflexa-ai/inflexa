@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { z } from "zod";
 
 /**
@@ -14,6 +15,12 @@ const provJsonDocument = z.record(z.string(), z.record(z.string(), jsonValue).op
 
 export function parseProvJson(raw: string): ParsedProvJson {
     return provJsonDocument.parse(JSON.parse(raw));
+}
+
+/** The golden history as text, frozen as an earlier writer stored it: the kernel 0.12.0, or tsprov 0.6.0. */
+export function storedDocument(writer: "0.6.0" | "0.12.0"): string {
+    const text = readFileSync(new URL(`../__fixtures__/stored-document-${writer}.json`, import.meta.url), "utf8");
+    return z.object({ document: z.string() }).parse(JSON.parse(text)).document;
 }
 
 /** One section of a parsed document, typed as the id-to-flat-record map a relation section is. */
