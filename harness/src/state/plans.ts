@@ -125,8 +125,10 @@ export type UpsertPlanInput = {
     analysisId: string;
     plan: unknown;
     parentPlanId?: string | null;
-    /** The thread in which a person can approve the plan. Absent for a plan that waits for no approval. */
+    /** The chat of the plan. A plan with no chat is visible to each person of the analysis. */
     threadId?: string | null;
+    /** A plan of an ad hoc call. No person approves it, thus it never waits. */
+    adHoc?: boolean;
 };
 
 /**
@@ -155,10 +157,18 @@ export function upsertPlan(pool: Querier & Connectable, input: UpsertPlanInput):
         return tryMutation("plans.upsertPlan", async () => {
             await client.query({
                 text: `INSERT INTO cortex_plans
-              (plan_id, analysis_id, plan, parent_plan_id, created_at, thread_id)
-              VALUES ($1, $2, $3, $4, $5, $6)
+              (plan_id, analysis_id, plan, parent_plan_id, created_at, thread_id, ad_hoc)
+              VALUES ($1, $2, $3, $4, $5, $6, $7)
               ON CONFLICT (plan_id) DO NOTHING`,
-                values: [input.planId, input.analysisId, JSON.stringify(input.plan), input.parentPlanId ?? null, now, input.threadId ?? null],
+                values: [
+                    input.planId,
+                    input.analysisId,
+                    JSON.stringify(input.plan),
+                    input.parentPlanId ?? null,
+                    now,
+                    input.threadId ?? null,
+                    input.adHoc ?? false,
+                ],
             });
         });
     };
@@ -169,18 +179,34 @@ export function upsertPlan(pool: Querier & Connectable, input: UpsertPlanInput):
     return checkParentScope(pool, input.parentPlanId, input.analysisId, "plans.upsertPlan.parentScope").andThen(run);
 }
 
+/** Who reads a plan: a person, or the system, which sees each plan. The system reads the plan of a run. */
+export type PlanViewer = { readonly userId: string } | "system";
+
+type PlanReadOpts = { analysisId: string; viewer: PlanViewer };
+
 /**
- * Analysis-scoped plan lookup. Returns `ok(null)` for unknown planIds OR
- * for planIds that belong to a different analysis — indistinguishable
- * to the caller, which is the multi-tenancy invariant. Absence is NOT an
- * error.
+ * The condition "the person sees the plan of the row `row`", where `viewer` is the parameter of the user id. An archived
+ * chat still belongs to its person, thus the thread has no `deleted_at` filter.
  */
-export function loadPlan(pool: Querier, planId: string, opts: { analysisId: string }): ResultAsync<unknown, DbError> {
+function seenBySql(row: string, viewer: string): string {
+    return `(${row}.thread_id IS NULL
+             OR EXISTS (SELECT FROM cortex_analysis_threads t WHERE t.thread_id = ${row}.thread_id AND t.analysis_id = ${row}.analysis_id AND t.user_id = ${viewer})
+             OR EXISTS (SELECT FROM cortex_runs r WHERE r.analysis_id = ${row}.analysis_id AND r.plan_id = ${row}.plan_id))`;
+}
+
+/**
+ * Analysis-scoped plan lookup. Returns `ok(null)` for unknown planIds, for
+ * planIds that belong to a different analysis, and for a plan that `viewer`
+ * does not see — indistinguishable to the caller, which is the multi-tenancy
+ * invariant. Absence is NOT an error.
+ */
+export function loadPlan(pool: Querier, planId: string, opts: PlanReadOpts): ResultAsync<unknown, DbError> {
     return tryQuery("plans.loadPlan", async () => {
         const result = await pool.query<{ plan: unknown }>({
-            text: `SELECT plan FROM cortex_plans
-             WHERE plan_id = $1 AND analysis_id = $2`,
-            values: [planId, opts.analysisId],
+            text: `SELECT p.plan FROM cortex_plans p
+             WHERE p.plan_id = $1 AND p.analysis_id = $2
+               ${opts.viewer === "system" ? "" : `AND ${seenBySql("p", "$3")}`}`,
+            values: [planId, opts.analysisId, ...(opts.viewer === "system" ? [] : [opts.viewer.userId])],
         });
         return result.rows[0]?.plan ?? null;
     });
@@ -241,6 +267,7 @@ export type PlanRecord = {
     planId: string;
     /** The stored document, as the store holds it. A reader parses it. */
     plan: unknown;
+    /** `null` also for a parent plan that a person as viewer does not see. */
     parentPlanId: string | null;
     /** The newest plan of the same analysis that names this plan as its parent. */
     supersededBy: string | null;
@@ -256,29 +283,43 @@ const PlanRecordRowSchema = z.object({
 });
 
 /**
- * The `superseded_by` column of a plan read: the newest plan of the same analysis that names the plan as its parent.
- * The text refers to the plan row of the outer query as `p`.
+ * The `superseded_by` column of a plan read: the newest plan of the same analysis that names the plan as its parent. With
+ * `viewer`, only a plan that the person sees counts. The text refers to the plan row of the outer query as `p`.
  */
-const SUPERSEDED_BY_SQL = `(SELECT c.plan_id FROM cortex_plans c
+function supersededBySql(viewer?: string): string {
+    return `(SELECT c.plan_id FROM cortex_plans c
                        WHERE c.parent_plan_id = p.plan_id AND c.analysis_id = p.analysis_id
+                         ${viewer === undefined ? "" : `AND ${seenBySql("c", viewer)}`}
                        ORDER BY c.created_at DESC, c.plan_id DESC LIMIT 1) AS superseded_by`;
+}
+
+/** The `parent_plan_id` column of a plan read, for the plan row `p`. With `viewer`, only a parent that the person sees. */
+function parentPlanIdSql(viewer?: string): string {
+    if (viewer === undefined) return "p.parent_plan_id";
+    return `(SELECT a.plan_id FROM cortex_plans a
+              WHERE a.plan_id = p.parent_plan_id AND a.analysis_id = p.analysis_id AND ${seenBySql("a", viewer)}) AS parent_plan_id`;
+}
 
 /**
  * Analysis-scoped read of one plan with its parent and the newest plan that
- * replaced it, in one statement. Returns `ok(null)` for an unknown planId OR a
- * planId of a different analysis, as {@link loadPlan} does.
+ * replaced it, in one statement. Returns `ok(null)` for an unknown planId, a
+ * planId of a different analysis, or a plan that `viewer` does not see, as
+ * {@link loadPlan} does.
  *
  * `created_at` is ISO 8601 text, thus the text order is the time order; the plan
  * id breaks a tie so that the answer is stable.
  */
-export function loadPlanRecord(pool: PlanRowQuerier, planId: string, opts: { analysisId: string }): ResultAsync<PlanRecord | null, DbError> {
+export function loadPlanRecord(pool: PlanRowQuerier, planId: string, opts: PlanReadOpts): ResultAsync<PlanRecord | null, DbError> {
     return tryQuery("plans.loadPlanRecord", async () => {
+        const viewer = opts.viewer === "system" ? undefined : "$3";
         const result = await pool.query({
-            text: `SELECT p.plan, p.parent_plan_id, p.created_at,
-                     ${SUPERSEDED_BY_SQL}
+            text: `SELECT p.plan, p.created_at,
+                     ${parentPlanIdSql(viewer)},
+                     ${supersededBySql(viewer)}
                 FROM cortex_plans p
-               WHERE p.plan_id = $1 AND p.analysis_id = $2`,
-            values: [planId, opts.analysisId],
+               WHERE p.plan_id = $1 AND p.analysis_id = $2
+                 ${viewer === undefined ? "" : `AND ${seenBySql("p", viewer)}`}`,
+            values: [planId, opts.analysisId, ...(opts.viewer === "system" ? [] : [opts.viewer.userId])],
         });
         const raw = result.rows[0];
         if (!raw) return null;
@@ -333,7 +374,7 @@ export function queryPlanPage(pool: Querier, analysisId: string, opts: { limit: 
         const rowsResult = await pool.query({
             text: `SELECT p.plan_id, p.created_at, p.parent_plan_id,
                      ${TITLE_SQL} AS title,
-                     ${SUPERSEDED_BY_SQL},
+                     ${supersededBySql()},
                      (SELECT r.run_id FROM cortex_runs r
                        WHERE r.analysis_id = p.analysis_id AND r.plan_id = p.plan_id
                        ORDER BY r.started_at DESC, r.run_id DESC LIMIT 1) AS newest_run_id
@@ -404,8 +445,9 @@ function waitingPositionOf(cursor: string): { createdAt: string; planId: string 
 /**
  * One page of the plans of the chats of a person that wait for an approval, in the analyses of the list, newest first,
  * in one statement. A plan waits while its thread is live, no run names it, and no plan of the same analysis names it as
- * its parent. It does not show while its chat is silent: the newest message of the thread, or the plan in a thread with
- * no message, is {@link SILENT_CHAT_DAYS} days old or older. The caller checks the access to the analyses.
+ * its parent. An ad hoc plan never waits. A plan does not show while its chat is silent: the newest message of the
+ * thread, or the plan in a thread with no message, is {@link SILENT_CHAT_DAYS} days old or older. The caller checks the
+ * access to the analyses.
  */
 export function queryWaitingPlans(
     pool: Querier,
@@ -424,7 +466,7 @@ export function queryWaitingPlans(
             text: `WITH open AS MATERIALIZED (
                        SELECT p.plan_id, p.analysis_id, p.thread_id, p.created_at
                          FROM cortex_plans p
-                        WHERE p.analysis_id = ANY($1::text[]) AND p.thread_id IS NOT NULL
+                        WHERE p.analysis_id = ANY($1::text[]) AND p.thread_id IS NOT NULL AND NOT p.ad_hoc
                           AND NOT EXISTS (SELECT FROM cortex_runs r WHERE r.analysis_id = p.analysis_id AND r.plan_id = p.plan_id)
                           AND NOT EXISTS (SELECT FROM cortex_plans n WHERE n.parent_plan_id = p.plan_id AND n.analysis_id = p.analysis_id)
                           ${after === undefined ? "" : "AND (p.created_at, p.plan_id) < ($4, $5)"}),

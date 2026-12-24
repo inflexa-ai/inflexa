@@ -436,7 +436,7 @@ describe("generatePlan loop-driving tool", () => {
         // The stored plan holds the whole plan, and the outline of the result holds the question of the step.
         const stored = z
             .object({ steps: z.array(z.object({ question: z.string() })) })
-            .parse((await loadPlan(pool, planIdOf(result), { analysisId }))._unsafeUnwrap());
+            .parse((await loadPlan(pool, planIdOf(result), { analysisId, viewer: "system" }))._unsafeUnwrap());
         expect(presentFirst(stored.steps).question).toBe(question);
         expect(presentFirst(PlanOutlineSchema.parse(result.plan).steps).question).toBe(question);
         expect(model.calls).toHaveLength(1);
@@ -550,7 +550,7 @@ describe("generatePlan loop-driving tool", () => {
 
         const result = planResultOf((await toolFor(model.provider).execute(INPUT, toolContext(analysisId)))._unsafeUnwrap());
 
-        const stored = z.object({ request: z.string() }).parse((await loadPlan(pool, planIdOf(result), { analysisId }))._unsafeUnwrap());
+        const stored = z.object({ request: z.string() }).parse((await loadPlan(pool, planIdOf(result), { analysisId, viewer: "system" }))._unsafeUnwrap());
         expect(stored.request).toBe(INPUT.request);
         const plannerFields = Object.keys(z.object({ properties: z.record(z.string(), z.json()) }).parse(z.toJSONSchema(PlannerPlanSchema)).properties);
         expect(plannerFields).not.toContain("request");
@@ -691,7 +691,7 @@ describe("generatePlan loop-driving tool", () => {
 
         async function storedStepsOf(analysisId: string, result: GeneratePlanOutput) {
             expect(result.event).toBe("plan_complete");
-            return storedPlan((await loadPlan(pool, planIdOf(result), { analysisId }))._unsafeUnwrap()).steps;
+            return storedPlan((await loadPlan(pool, planIdOf(result), { analysisId, viewer: "system" }))._unsafeUnwrap()).steps;
         }
 
         /** The steps of the accepted plan, as the planner gives them to its caller. */
@@ -924,7 +924,9 @@ describe("generatePlan loop-driving tool", () => {
             const result = await plannedWithAnswer(analysisId, [plan]);
 
             expect(result.claims).toEqual([{ id: "R-0001@e7d0", title: "The title of R-0001", strength: "consensus" }]);
-            const stored = z.object({ claims: z.array(ClaimViewSchema) }).parse((await loadPlan(pool, planIdOf(result), { analysisId }))._unsafeUnwrap());
+            const stored = z
+                .object({ claims: z.array(ClaimViewSchema) })
+                .parse((await loadPlan(pool, planIdOf(result), { analysisId, viewer: "system" }))._unsafeUnwrap());
             expect(stored.claims).toEqual([
                 {
                     id: "R-0001@e7d0",
@@ -959,7 +961,7 @@ describe("generatePlan loop-driving tool", () => {
             // The model gets the titles in `claims`, and no `claimViews` key.
             expect(parseUnknownRecord(raw)).not.toHaveProperty("claimViews");
             const result = planResultOf(raw);
-            const record = (await loadPlanRecord(pool, planIdOf(result), { analysisId }))._unsafeUnwrap();
+            const record = (await loadPlanRecord(pool, planIdOf(result), { analysisId, viewer: "system" }))._unsafeUnwrap();
             if (record === null) throw new Error("the stored plan is absent");
             // A strict parse refuses each key that the part schema does not name.
             const claims = z.array(PlanClaimViewSchema.strict()).parse(planPartOf(record)?.claims);
@@ -989,7 +991,7 @@ describe("generatePlan loop-driving tool", () => {
             expect(result.claims).toBeUndefined();
             const stored = z
                 .object({ claims: z.array(ClaimViewSchema).optional() })
-                .parse((await loadPlan(pool, planIdOf(result), { analysisId }))._unsafeUnwrap());
+                .parse((await loadPlan(pool, planIdOf(result), { analysisId, viewer: "system" }))._unsafeUnwrap());
             expect(stored.claims).toBeUndefined();
         });
 

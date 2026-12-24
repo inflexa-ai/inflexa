@@ -49,7 +49,7 @@ export async function readRunMethods(args: {
     if (!isSafeId(args.runId)) return ok([]);
     let plan: z.infer<typeof StoredPlanMethodsSchema> = { steps: [] };
     if (args.planId !== null) {
-        const loaded = await loadPlan(args.pool, args.planId, { analysisId: args.analysisId });
+        const loaded = await loadPlan(args.pool, args.planId, { analysisId: args.analysisId, viewer: "system" });
         if (loaded.isErr()) return err(loaded.error);
         const parsed = StoredPlanMethodsSchema.safeParse(loaded.value);
         if (parsed.success) plan = parsed.data;

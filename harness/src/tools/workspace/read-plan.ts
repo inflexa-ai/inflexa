@@ -48,7 +48,7 @@ export function createReadPlanTool(pool: PlanRowQuerier): Tool<z.infer<typeof Re
         describeCall: ({ planId, stepId }) => (stepId === undefined ? planId : `${planId}: ${stepId}`),
         execute: async ({ planId, stepId }, ctx): Promise<Result<ReadPlanOutput, ToolError>> => {
             const analysisId = scopeResource(ctx.session.scope).resourceId;
-            const record = unwrapOrThrow(await loadPlanRecord(pool, planId, { analysisId }));
+            const record = unwrapOrThrow(await loadPlanRecord(pool, planId, { analysisId, viewer: { userId: ctx.session.identity.user } }));
             // An absent plan and a stored plan that does not parse are expected outcomes, thus they are data and no error.
             const parsed = record === null ? undefined : AnalysisPlanSchema.safeParse(record.plan);
             if (record === null || parsed === undefined || !parsed.success) return ok({ found: false as const, reason: "plan_not_found" as const });

@@ -246,7 +246,7 @@ async function collectStepNames(pool: Querier, analysisId: string, runs: readonl
     const names = nullProtoRecord<Record<string, string>>();
     for (const { runId, planId } of runs) {
         if (planId === null) continue;
-        const plan = await loadPlan(pool, planId, { analysisId });
+        const plan = await loadPlan(pool, planId, { analysisId, viewer: "system" });
         if (plan.isErr()) return err({ kind: "plan-read-failed", cause: plan.error.cause });
         const parsed = PlanStepNamesSchema.safeParse(plan.value);
         const steps = (parsed.data?.steps ?? []).filter((step) => step !== null);
