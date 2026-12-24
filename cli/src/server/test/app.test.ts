@@ -113,6 +113,7 @@ describe("a newer CLI migrates the database under the server (scenario: A reques
         ["GET", "/api/v1/fs/pins"],
         ["GET", "/api/v1/projects"],
         ["GET", "/api/v1/projects/p1/sources"],
+        ["GET", "/api/v1/projects/p1/files/search?q=de&by=words"],
         ["POST", "/api/v1/open-directory"],
         ["GET", "/api/v1/connectors"],
         ["GET", "/api/v1/store"],

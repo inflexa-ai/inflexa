@@ -33,10 +33,11 @@ import {
     getSourceState,
     GET_VIEW_SOURCE_SQL,
     getViewSource,
-    ITEM_OF_RECORD_PATH_SQL,
+    LIST_ITEMS_OF_RECORD_PATHS_SQL,
     ITEM_OVER_PATH_SQL,
     ITEM_PAGE_MAX,
     listItems,
+    listItemsOfRecordPaths,
     listItemsOfSource,
     listLiveItemIds,
     listLiveItemPaths,
@@ -1220,10 +1221,79 @@ describe("the live item of a record path", () => {
         }
     });
 
+    test("a list of paths gives the item of each, also for paths that share an item, and no key for a path with no item", () => {
+        const p1 = newProjectId("P1");
+        const added = addItems(p1, [ref("/a/counts.csv"), ref("/a/run1", true), ref("/a/gone", true)], randomUUIDv7(), new Set())._unsafeUnwrap();
+        const [counts, run1, gone] = added.items;
+        const s1 = added.sourceId ?? "";
+        removeItem(p1, gone?.id ?? "", 5)._unsafeUnwrap();
+        const paths = ["a/counts.csv", "run1/x.csv", "run1/sub/y.csv", "run1", "gone/z.csv", "a/counts.csv/child", "Run1/x.csv", "unknown", ""];
+        const query = spyOn(conn, "query");
+        try {
+            const items = listItemsOfRecordPaths(s1, paths)._unsafeUnwrap();
+
+            expect(query.mock.calls.length).toBe(1);
+            expect([...items].map(([path, item]) => [path, item.id]).toSorted(([a = ""], [b = ""]) => a.localeCompare(b))).toEqual([
+                ["a/counts.csv", counts?.id ?? ""],
+                ["run1", run1?.id ?? ""],
+                ["run1/sub/y.csv", run1?.id ?? ""],
+                ["run1/x.csv", run1?.id ?? ""],
+            ]);
+            expect(items.get("run1/x.csv")).toEqual({ id: run1?.id ?? "", path: "/a/run1", entry: "run1", isDir: true, standing: false });
+        } finally {
+            query.mockRestore();
+        }
+    });
+
+    test("a repeated path gives one key", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x", "/a/y");
+
+        const items = listItemsOfRecordPaths(added.sourceId ?? "", ["a/x", "a/y", "a/x"])._unsafeUnwrap();
+
+        expect([...items.keys()].toSorted()).toEqual(["a/x", "a/y"]);
+        expect(items.get("a/x")?.id).toBe(added.items[0]?.id ?? "");
+        expect(items.get("a/y")?.id).toBe(added.items[1]?.id ?? "");
+    });
+
+    test("an empty list, and a list of paths with no candidate, give an empty map and send no query", () => {
+        const p1 = newProjectId("P1");
+        const s1 = add(p1, "/a/x").sourceId ?? "";
+        const query = spyOn(conn, "query");
+        try {
+            expect(listItemsOfRecordPaths(s1, [])._unsafeUnwrap().size).toBe(0);
+            expect(listItemsOfRecordPaths(s1, [""])._unsafeUnwrap().size).toBe(0);
+            expect(query.mock.calls.length).toBe(0);
+        } finally {
+            query.mockRestore();
+        }
+    });
+
+    test("paths of 200 segments read one statement, and each finds its item", () => {
+        const p1 = newProjectId("P1");
+        const added = addItems(
+            p1,
+            Array.from({ length: 50 }, (_, i) => ref(`/a/run${i}`, true)),
+            randomUUIDv7(),
+            new Set(),
+        )._unsafeUnwrap();
+        const below = Array.from({ length: 199 }, (_, i) => `s${i}`).join("/");
+        const paths = Array.from({ length: 50 }, (_, i) => `run${i}/${below}`);
+        const query = spyOn(conn, "query");
+        try {
+            const items = listItemsOfRecordPaths(added.sourceId ?? "", paths)._unsafeUnwrap();
+
+            expect(query.mock.calls.length).toBe(1);
+            expect(paths.map((path) => items.get(path)?.id)).toEqual(added.items.map((item) => item.id));
+        } finally {
+            query.mockRestore();
+        }
+    });
+
     test("the plan probes the entry index for each candidate, with no scan of the table", () => {
         const p1 = newProjectId("P1");
         add(p1, "/a/x", "/a/y");
-        const plan = planOf(ITEM_OF_RECORD_PATH_SQL, "s1", "[]");
+        const plan = planOf(LIST_ITEMS_OF_RECORD_PATHS_SQL, "s1", "[]");
 
         expect(plan.some(searchesEntryKey)).toBe(true);
         expect(plan.some((detail) => detail.startsWith("SCAN i") || detail.startsWith("SCAN source_items"))).toBe(false);

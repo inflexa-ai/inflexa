@@ -8,7 +8,8 @@ import { createWorkspaceDiskFiles, hostDirectoryOf } from "@inflexa-ai/harness/w
 import { createReadAccess, type ReadAccess, type ReadTarget } from "@inflexa-ai/harness/workspace/read-access.js";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 
-import { getAnalysis, getItemOfRecordPath } from "../../db/primary_query.ts";
+import type { DbError } from "../../db/errors.ts";
+import { getAnalysis, getItemOfRecordPath, listItemsOfRecordPaths, type LiveItem } from "../../db/primary_query.ts";
 import { env } from "../../lib/env.ts";
 import { mkdirResultAsync, pathExistsAsync, writeFileResultAsync } from "../../lib/fs.ts";
 import { getLogger, harnessLogger } from "../../lib/log.ts";
@@ -252,16 +253,33 @@ function displayOf(target: ReadTarget, directory: string): string | null {
     return original === null ? null : join(original.base, original.relative);
 }
 
+type Original = { sourcePath: string; base: string; relative: string };
+
 /**
  * The original of a staged path: the stored path of the item whose entry starts the path, the folder that holds the
  * file, and the path below that folder, or `null` when there is none. The entry maps to its item before the open, thus
  * a path `/project/{sourceId}/{entry}/...` opens the file of the person, never a staged entry.
  */
-function originalOf(sourceId: string, relative: string): { sourcePath: string; base: string; relative: string } | null {
+function originalOf(sourceId: string, relative: string): Original | null {
+    const item = getItemOfRecordPath(sourceId, relative).unwrapOr(null);
+    return item === null ? null : originalIn(item, relative);
+}
+
+/** The original of each of `relatives`, some staged paths of one source, by the rule of {@link originalOf}. A path with no original has no key. */
+export function originalPathsOf(sourceId: string, relatives: readonly string[]): Result<Map<string, string>, DbError> {
+    return listItemsOfRecordPaths(sourceId, relatives).map((items) => {
+        const paths = new Map<string, string>();
+        for (const [relative, item] of items) {
+            const original = originalIn(item, relative);
+            if (original !== null) paths.set(relative, join(original.base, original.relative));
+        }
+        return paths;
+    });
+}
+
+function originalIn(item: LiveItem, relative: string): Original | null {
     // The walk stages no dot entry, thus a dot segment names no original.
     if (relative.split("/").some((segment) => segment.startsWith("."))) return null;
-    const item = getItemOfRecordPath(sourceId, relative).unwrapOr(null);
-    if (item === null) return null;
     if (!item.isDir) return relative === item.entry ? { sourcePath: item.path, base: dirname(item.path), relative: basename(item.path) } : null;
     const below = relative === item.entry ? "" : relative.slice(item.entry.length + 1);
     return { sourcePath: item.path, base: item.path, relative: below };
