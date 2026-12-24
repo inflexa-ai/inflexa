@@ -29,5 +29,11 @@ export type ReaderUnavailableReason = "no_engine" | "engine_stopped" | "no_image
 /** The `details` of a `reader_unavailable`. */
 export type ReaderUnavailableDetails = { reason: ReaderUnavailableReason };
 
+/**
+ * The step of a start that goes on: the `details` of a `reader_starting`. `bytes` is the size of the whole download, and it is
+ * absent while the size is not known.
+ */
+export type ReaderStartingDetails = { reason: "start" } | { reason: "download"; bytes?: number };
+
 /** The path of the read route, the `readerUrl` of each grant. */
 export const READER_READ_PATH = "/api/v1/reader/read";

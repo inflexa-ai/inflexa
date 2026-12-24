@@ -801,7 +801,7 @@ export function splitImageRef(image: string): { repo: string; reference: string 
 
 /** One registry manifest, leniently: an image manifest carries `layers`, and an index carries `manifests`. */
 const manifestSchema = z.looseObject({
-    layers: z.array(z.looseObject({ size: z.number() })).optional(),
+    layers: z.array(z.looseObject({ size: z.int().nonnegative() })).optional(),
     manifests: z.array(z.looseObject({ digest: z.string(), platform: z.looseObject({ architecture: z.string() }).optional() })).optional(),
 });
 
@@ -824,7 +824,8 @@ export async function resolveImageTotalBytes(rt: ContainerRuntime, image: string
     const sumLayers = (raw: string): number | null => {
         const parsed = JSON.parseWith(raw, manifestSchema);
         if (parsed?.layers === undefined || parsed.layers.length === 0) return null;
-        return parsed.layers.reduce((n, layer) => n + layer.size, 0);
+        const total = parsed.layers.reduce((n, layer) => n + layer.size, 0);
+        return Number.isSafeInteger(total) ? total : null;
     };
     const { repo, reference } = splitImageRef(image);
     // A tag cannot hold a colon, thus a reference with one is a digest.

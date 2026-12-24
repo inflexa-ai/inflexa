@@ -9,6 +9,7 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import type { ApiError } from "../../api/common.ts";
+import type { ReaderStartingDetails } from "../../api/reader.ts";
 import { insertAnchor } from "../../db/primary_mutation.ts";
 import { env } from "../../lib/env.ts";
 import { present } from "../../lib/present.ts";
@@ -420,7 +421,7 @@ describe("the life of the container", () => {
     test("a slow start goes on after the first answer (scenarios: A slow start, A read while the reader starts)", async () => {
         const slow = standIn();
         const release = Promise.withResolvers<null>();
-        const app = client({ ...slow.opts, startWaitMs: 20, start: (port, signal) => release.promise.then(() => slow.opts.start(port, signal)) });
+        const app = client({ ...slow.opts, startWaitMs: 20, start: (...args) => release.promise.then(() => slow.opts.start(...args)) });
         expect((await errorBody(await app.grant({ path: file }))).error).toBe("reader_starting");
         const read = await app.read("grant");
         expect([read.status, await read.json()]).toEqual([503, { error: "busy" }]);
@@ -430,14 +431,58 @@ describe("the life of the container", () => {
     });
 });
 
+test("the answer during a start tells the step and the size of the download (scenarios: A download of the image, A download with no known size)", async () => {
+    const container = standIn();
+    const steps = Promise.withResolvers<(step: ReaderStartingDetails) => void>();
+    const release = Promise.withResolvers<null>();
+    let fail = true;
+    let begun = 0;
+    const app = client({
+        ...container.opts,
+        startWaitMs: 0,
+        start: async (_port, signal, onStep) => {
+            begun += 1;
+            if (fail) {
+                steps.resolve(onStep);
+                await release.promise;
+            } else await new Promise((resolve) => signal.addEventListener("abort", resolve));
+            return err({ reason: "start_failed", message: "No." });
+        },
+    });
+    const details = async (): Promise<unknown> => {
+        const response = await app.grant({ path: file });
+        const body = await errorBody(response);
+        expect([response.status, response.headers.get("Retry-After"), body.error]).toEqual([503, "1", "reader_starting"]);
+        return body.details;
+    };
+
+    expect(await details()).toEqual({ reason: "start" });
+    const onStep = await steps.promise;
+    onStep({ reason: "download" });
+    expect(await details()).toEqual({ reason: "download" });
+    onStep({ reason: "download", bytes: 412_000_000 });
+    expect(await details()).toEqual({ reason: "download", bytes: 412_000_000 });
+    onStep({ reason: "start" });
+    expect(await details()).toEqual({ reason: "start" });
+
+    // The failed start ends, and the next one has a step of its own, also when the old one reports late.
+    fail = false;
+    release.resolve(null);
+    await until(async () => {
+        const response = await app.grant({ path: file });
+        return response.status === 503 && begun === 2;
+    });
+    onStep({ reason: "download", bytes: 1 });
+    expect(await details()).toEqual({ reason: "start" });
+});
+
 describe("a reader that cannot run", () => {
     test("the answer has the reason, and the next grant tries again (scenarios: A stopped engine, A read when the reader cannot run)", async () => {
         const container = standIn();
         let engineRuns = false;
         const app = client({
             ...container.opts,
-            start: (port, signal) =>
-                engineRuns ? container.opts.start(port, signal) : Promise.resolve(err({ reason: "engine_stopped", message: "Start Docker." })),
+            start: (...args) => (engineRuns ? container.opts.start(...args) : Promise.resolve(err({ reason: "engine_stopped", message: "Start Docker." }))),
         });
         const unavailable: ApiError = { error: "reader_unavailable", message: "Start Docker.", details: { reason: "engine_stopped" } };
         for (const response of [await app.grant({ path: file }), await app.read("grant")]) {
@@ -450,7 +495,7 @@ describe("a reader that cannot run", () => {
     });
 
     test.skipIf(env.dataReaderImage !== undefined)("a build with no image (scenario: A build with no image)", async () => {
-        expect((await startReaderContainer(1, new AbortController().signal))._unsafeUnwrapErr().reason).toBe("no_image");
+        expect((await startReaderContainer(1, new AbortController().signal, () => undefined))._unsafeUnwrapErr().reason).toBe("no_image");
     });
 });
 
@@ -462,6 +507,13 @@ case "$FAKE_CASE:$1" in
     stopped:info) echo "no daemon" >&2; exit 1 ;;
     denied:info) echo "permission denied" >&2; exit 1 ;;
     *:info) echo "Docker Desktop" ;;
+    download:image | unsized:image | late:image | broken:image) exit 1 ;;
+    # The size and the download each wait for the other one, thus a start that does one after the other never ends.
+    download:manifest) while [ ! -e "$FAKE_CALLS.pulls" ]; do sleep 0.05; done; echo '{"layers":[{"size":300},{"size":112}]}' ;;
+    download:pull) touch "$FAKE_CALLS.pulls"; while [ ! -e "$FAKE_CALLS.sized" ]; do sleep 0.05; done ;;
+    unsized:manifest) echo '{"layers":[{"size":-1}]}' ;;
+    late:manifest | broken:manifest) while [ ! -e "$FAKE_CALLS.ended" ]; do sleep 0.05; done; echo '{"layers":[{"size":412}]}' ;;
+    broken:pull) echo "no network" >&2; exit 1 ;;
     refused:run) echo "no such option" >&2; exit 1 ;;
     unpublished:port) echo "0.0.0.0:1" ;;
     *:port) echo "127.0.0.1:$FAKE_PORT" ;;
@@ -478,8 +530,15 @@ esac
         const script = `
             await import(${JSON.stringify(srcPath("extensions/index.ts"))});
             const { READER_CONTAINER_NAME, startReaderContainer } = await import(${JSON.stringify(srcPath("modules/infra/reader_container.ts"))});
-            const started = await startReaderContainer(1, new AbortController().signal);
-            console.log(JSON.stringify({ reason: started.isErr() ? started.error.reason : "started", name: READER_CONTAINER_NAME }));
+            const steps = [];
+            const started = await startReaderContainer(1, new AbortController().signal, (step) => {
+                steps.push(step);
+                // The pull of the fake ends only after this file is there, thus the size comes before its end.
+                if (step.bytes !== undefined) require("node:fs").writeFileSync(process.env.FAKE_CALLS + ".sized", "");
+            });
+            require("node:fs").writeFileSync(process.env.FAKE_CALLS + ".ended", "");
+            await Bun.sleep(Number(process.env.FAKE_LATE_MS ?? 0));
+            console.log(JSON.stringify({ reason: started.isErr() ? started.error.reason : "started", name: READER_CONTAINER_NAME, steps }));
             process.exit(0);
         `;
         const child = await runStackChild(script, {
@@ -487,8 +546,9 @@ esac
             configText,
             killAfterMs: 20_000,
         });
-        const { reason, name: container } = present(JSON.parseWith(child.stdout, z.object({ reason: z.string(), name: z.string() })), child.stderr);
-        return { reason, container, calls: readFileSync(calls, "utf8").trim().split("\n") };
+        const printed = z.object({ reason: z.string(), name: z.string(), steps: z.array(z.json()) });
+        const { reason, name: container, steps } = present(JSON.parseWith(child.stdout, printed), child.stderr);
+        return { reason, container, steps, calls: readFileSync(calls, "utf8").trim().split("\n") };
     }
 
     test("each reason (scenarios: No container engine, A stopped engine, A build with no image)", async () => {
@@ -500,6 +560,21 @@ esac
         ]);
         expect([unselected.reason, stopped.reason, denied.reason, production.reason]).toEqual(["no_engine", "engine_stopped", "start_failed", "no_image"]);
         expect([unselected.calls, production.calls]).toEqual([[""], [""]]);
+    }, 30_000);
+
+    test("a start tells its download with the size, and then the start of the container (scenarios: A download of the image, A download with no known size)", async () => {
+        const [download, unsized, held] = await Promise.all([startWith("download"), startWith("unsized"), startWith("held")]);
+        expect(download.steps).toEqual([{ reason: "download" }, { reason: "download", bytes: 412 }, { reason: "start" }]);
+        expect(unsized.steps).toEqual([{ reason: "download" }, { reason: "start" }]);
+        expect(held.steps).toEqual([]);
+        expect(download.calls).toContain("pull image");
+    }, 30_000);
+
+    test("a size that comes after the end of the download changes nothing, and a failed download starts nothing", async () => {
+        const [late, broken] = await Promise.all([startWith("late", { FAKE_LATE_MS: "500" }), startWith("broken", { FAKE_LATE_MS: "500" })]);
+        expect(late.steps).toEqual([{ reason: "download" }, { reason: "start" }]);
+        expect([broken.reason, broken.steps]).toEqual(["start_failed", [{ reason: "download" }]]);
+        expect(broken.calls.some((call) => call.startsWith("run "))).toBe(false);
     }, 30_000);
 
     test("a start that fails leaves no container, also when another process answers on the port", async () => {
@@ -562,8 +637,8 @@ test.skipIf(env.dataReaderImage === undefined)(
             const exists = async () => (await capture(runtimes.docker, ["container", "inspect", container.READER_CONTAINER_NAME])).code === 0;
 
             let baseUrl = "";
-            const reader = createDataReader({ ...DEFAULT_DATA_READER_OPTS, startWaitMs: 40_000, start: async (port, signal) => {
-                const started = await container.startReaderContainer(port, signal);
+            const reader = createDataReader({ ...DEFAULT_DATA_READER_OPTS, startWaitMs: 40_000, start: async (port, signal, onStep) => {
+                const started = await container.startReaderContainer(port, signal, onStep);
                 baseUrl = started._unsafeUnwrap().baseUrl;
                 return started;
             } });

@@ -7,12 +7,12 @@ import { randomUUIDv7 } from "bun";
 import { Hono } from "hono";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 
-import { READER_READ_PATH, type ReaderGrant } from "../api/reader.ts";
+import { READER_READ_PATH, type ReaderGrant, type ReaderStartingDetails } from "../api/reader.ts";
 import { messageOf } from "../lib/cause.ts";
 import { getLogger } from "../lib/log.ts";
 import { present } from "../lib/present.ts";
 import { runAfter, withinDeadline } from "../lib/timer.ts";
-import { removeReaderContainer, startReaderContainer, type ReaderFault, type RunningReader } from "../modules/infra/reader_container.ts";
+import { removeReaderContainer, startReaderContainer, type OnReaderStep, type ReaderFault, type RunningReader } from "../modules/infra/reader_container.ts";
 import type { ServerEnv } from "./http.ts";
 import { closeHandle, DEFAULT_FILE_ROUTE_OPTS, serveHandle, versionTagOf, type OpenFile } from "./routes/files.ts";
 
@@ -29,7 +29,7 @@ const SERVER_STOPS: ReaderFault = { reason: "start_failed", message: "The server
 
 /** The container, the clock of a grant, and the wait of the first use. Tests replace each one. */
 export type DataReaderOpts = {
-    readonly start: (storagePort: number, signal: AbortSignal) => Promise<Result<RunningReader, ReaderFault>>;
+    readonly start: (storagePort: number, signal: AbortSignal, onStep: OnReaderStep) => Promise<Result<RunningReader, ReaderFault>>;
     readonly remove: () => Promise<void>;
     /** How long a use waits for a start. A longer start goes on, and the use gets `starting`. */
     readonly startWaitMs: number;
@@ -47,7 +47,8 @@ export const DEFAULT_DATA_READER_OPTS: DataReaderOpts = {
 };
 
 /** Why a use of the reader gets no reader now. */
-export type ReaderUseError = { readonly type: "starting" } | { readonly type: "unavailable"; readonly fault: ReaderFault };
+export type ReaderUseError =
+    { readonly type: "starting"; readonly step: ReaderStartingDetails } | { readonly type: "unavailable"; readonly fault: ReaderFault };
 
 /** The data reader of one server process: its container, and the files that it can read. */
 export type DataReader = {
@@ -145,8 +146,10 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
     let leftover: Promise<void> = Promise.resolve();
     let listener: Promise<FileListener> | null = null;
     let running: Promise<Result<RunningReader, ReaderFault>> | null = null;
+    /** The start in `running`. Each start has its own object, thus a late step of an old one changes nothing. */
+    let begun: { step: ReaderStartingDetails } = { step: { reason: "start" } };
 
-    async function launch(): Promise<Result<RunningReader, ReaderFault>> {
+    async function launch(own: { step: ReaderStartingDetails }): Promise<Result<RunningReader, ReaderFault>> {
         await leftover;
         const opening = (listener ??= openFileListener());
         // The next use opens a new listener after a failure.
@@ -155,14 +158,17 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
         });
         const { port } = await opening;
         if (stopping.signal.aborted) return err(SERVER_STOPS);
-        return opts.start(port, stopping.signal);
+        return opts.start(port, stopping.signal, (next) => {
+            own.step = next;
+        });
     }
 
     /** The reader that runs, or the shared start of one. */
     async function use(): Promise<Result<RunningReader, ReaderUseError>> {
         if (stopping.signal.aborted) return err({ type: "unavailable", fault: SERVER_STOPS });
         if (running === null) {
-            const launched = launch()
+            begun = { step: { reason: "start" } };
+            const launched = launch(begun)
                 .catch((cause: unknown): Result<RunningReader, ReaderFault> => {
                     getLogger("reader").error({ err: cause }, "the start of the data reader failed");
                     return err({ reason: "start_failed", message: messageOf(cause) });
@@ -174,7 +180,7 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
             running = launched;
         }
         const outcome = await withinDeadline(running, opts.startWaitMs);
-        if (outcome.kind === "timeout") return err({ type: "starting" });
+        if (outcome.kind === "timeout") return err({ type: "starting", step: begun.step });
         return outcome.value.mapErr((fault) => ({ type: "unavailable", fault }));
     }
 
@@ -183,7 +189,7 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
             const reader = await use();
             if (reader.isErr() || listener === null) {
                 await closeHandle(handle);
-                return reader.isErr() ? err(reader.error) : err({ type: "starting" });
+                return reader.isErr() ? err(reader.error) : err({ type: "starting", step: begun.step });
             }
             const { files, key, keyId } = await listener;
             // The stop closes the files of the listener one time, thus no file may come after it.
