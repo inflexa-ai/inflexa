@@ -4,6 +4,7 @@ import type { ChatMessage, PlanGraphStep, PlanPart, RunSynthesisPart } from "@in
 import type { CancelRunResult as HarnessCancelRunResult } from "@inflexa-ai/harness/execution/run-canceler.js";
 import type { StepMethods } from "@inflexa-ai/harness/execution/step-methods.js";
 import type { RunDecision } from "@inflexa-ai/harness/state/run-decisions.js";
+import type { RunPersonMessage } from "@inflexa-ai/harness/state/run-person-messages.js";
 import type {
     RunStatus as HarnessRunStatus,
     StepExecutionStatus as HarnessStepExecutionStatus,
@@ -136,6 +137,8 @@ export type RunDetail = RunSummary & {
      * step shows them.
      */
     unattributedUsage: UsageTotals | null;
+    /** The mark of each message of a person that reached the run agent, in the order of time, at most the newest 500. It holds no text. */
+    personMessages: RunPersonMessage[];
 };
 
 /** The body of `POST {A}/plans/:planId/approve`. */

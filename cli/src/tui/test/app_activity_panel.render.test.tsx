@@ -84,6 +84,7 @@ function optsFor(runs: RunSummary[]): RefreshOpts {
                 ],
                 plan: null,
                 unattributedUsage: null,
+                personMessages: [],
             };
             return okAsync(detail);
         },

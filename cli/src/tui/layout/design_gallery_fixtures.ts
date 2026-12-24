@@ -772,6 +772,7 @@ export const mockRunDetail: RunDetail = {
     ],
     plan: null,
     unattributedUsage: { calls: 15, inputTokens: 284_900, outputTokens: 15_500 },
+    personMessages: [],
 };
 
 /** MOCK: {@link mockRunDetail} after its step failed, a run that a person can retry. */
