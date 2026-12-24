@@ -26,7 +26,7 @@ import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import type { ChartRow, EchartOption } from "../chart.js";
 import { CHART_PALETTE, MUTED_CHART_COLOR } from "../design.js";
 import type { RenderProblem } from "../types.js";
-import { pValueFault, transformColumn } from "./common.js";
+import { pValueFault, transformColumn, withFigureGroups, type ChartGroup } from "./common.js";
 import {
     axisOf,
     BELOW_RESOLUTION_SYMBOL,
@@ -72,7 +72,11 @@ const READS: ReadonlySet<FigureMember> = new Set(["x", "y", "label"]);
  * The counts read the plotted pair of each row through the preset rule, which is the rule that splits the
  * series. Thus each name counts the points of its own series.
  */
-function countedClassification(base: PresetClassification, xs: readonly (number | null)[], ys: readonly (number | null)[]): PresetClassification {
+function countedClassification(
+    base: PresetClassification,
+    xs: readonly (number | null)[],
+    ys: readonly (number | null)[],
+): PresetClassification & { readonly groups: readonly ChartGroup[] } {
     const counts = new Map<string, number>(base.categories.map((category) => [category.name, 0]));
     for (let index = 0; index < xs.length; index += 1) {
         const category = base.categoryOf(xs[index] ?? null, ys[index] ?? null, index);
@@ -80,6 +84,7 @@ function countedClassification(base: PresetClassification, xs: readonly (number 
     }
     const names = new Map(base.categories.map((category) => [category.name, `${category.name} (${countText(counts.get(category.name) ?? 0)})`]));
     return {
+        groups: [...counts].map(([name, rows]) => ({ name, rows })),
         categories: base.categories.map((category) => ({ ...category, name: names.get(category.name) ?? category.name })),
         categoryOf: (x, y, index) => {
             const category = base.categoryOf(x, y, index);
@@ -159,7 +164,7 @@ function deriveVolcano(block: ChartBlock, rows: readonly ChartRow[], context: Fi
         pointNameSeries(names, placeLeaderNames(names, { xs, ys, pointPx: DENSE_SIGNAL_SYMBOL_PX }, plot, VOLCANO_NAME_SIDES, top, frame)),
     );
     const legend = parseUnknownRecord(option.legend) ?? {};
-    return ok({
+    const drawn = {
         ...option,
         ...text.member,
         // The legend names the three sides alone, and never the series of the point names.
@@ -171,7 +176,8 @@ function deriveVolcano(block: ChartBlock, rows: readonly ChartRow[], context: Fi
             ...zeroSeries(counted, zeroRows, xs, zeroY, labelColumn === undefined ? undefined : (index) => String(rows[index]?.[labelColumn])),
             ...text.page,
         ],
-    });
+    };
+    return ok(withFigureGroups(drawn, counted.groups));
 }
 
 /** The style of the points of one side, by the place of the side: the two signal sides, then the null side. */

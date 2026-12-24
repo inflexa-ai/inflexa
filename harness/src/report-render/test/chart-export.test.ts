@@ -27,10 +27,11 @@ import * as echarts from "echarts";
 
 import type { ChartBlock } from "../../contracts/report-blocks.js";
 import { deriveChart, type ChartRow, type EchartOption } from "../chart.js";
-import { plottedPoints, renderChartSvg } from "../chart-export.js";
+import { onePathLayers, plottedPoints, renderChartSvg, thinPointLayers } from "../chart-export.js";
 import { exportOption, SIZED_SERIES_MEMBER } from "../chart-renderers.js";
 import {
     CHART_EXPORT_SIZES,
+    chartPageSize,
     CHART_INK,
     CHART_PAGE_TEXT_PX,
     CHART_PALETTE,
@@ -211,6 +212,50 @@ describe("the seeded sequence of one export", () => {
         const original = Math.random;
         expect(renderChartSvg(echarts, GRADIENT_OPTION, CHART_EXPORT_SIZES.single).isOk()).toBe(true);
         expect(Math.random).toBe(original);
+    });
+});
+
+describe("a crowded point layer", () => {
+    const cells: ChartRow[] = Array.from({ length: 12_000 }, (_, i) => ({
+        x: Math.sin(i * 12.9898) * 40,
+        y: Math.cos(i * 78.233) * 7 + 3,
+        score: i % 100,
+        arm: `arm ${String(i % 3)}`,
+    }));
+    const size = chartPageSize(320);
+    const optionWith = (channel: { group: string } | { color: string }): EchartOption => {
+        const block: ChartBlock = {
+            kind: "chart",
+            id: "cloud",
+            binding: { kind: "artifact-table", path: "cells.csv", hash: "sha256:ab" },
+            chartType: "scatter",
+            encoding: { x: "x", y: "y", ...channel },
+        };
+        return deriveChart(block, cells, ["x", "y", "score", "arm"])._unsafeUnwrap().option;
+    };
+    const svgOf = (option: EchartOption): string => renderChartSvg(echarts, option, size)._unsafeUnwrap();
+    const textsOf = (svg: string): string[] =>
+        svg
+            .split("</text>")
+            .slice(0, -1)
+            .map((before) => before.slice(before.lastIndexOf(">") + 1));
+
+    it("keeps the axes when it keeps one point for each pixel", () => {
+        const option = optionWith({ group: "arm" });
+
+        const thinned = thinPointLayers(echarts, option, size)._unsafeUnwrap();
+
+        expect(plottedPoints(option)).toBe(12_000);
+        expect(plottedPoints(thinned)).toBeLessThan(12_000);
+        expect(textsOf(svgOf(onePathLayers(thinned)))).toEqual(textsOf(svgOf(option)));
+    });
+
+    it("draws each group as one path, and keeps the color of each point on a scale", () => {
+        const pathsOf = (option: EchartOption): number => svgOf(option).split("<path").length;
+
+        expect(pathsOf(onePathLayers(optionWith({ group: "arm" })))).toBeLessThan(100);
+        const scaled = optionWith({ color: "score" });
+        expect(onePathLayers(scaled)).toBe(scaled);
     });
 });
 

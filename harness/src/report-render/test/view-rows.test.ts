@@ -1,0 +1,139 @@
+import { describe, expect, it } from "bun:test";
+
+import { ViewSchema, type ViewInput } from "../../contracts/view.js";
+import type { ChartRow } from "../chart.js";
+import { cellOf, chartRows, shownRows, viewTable, type ChartView } from "../view-rows.js";
+
+type TableInput = Extract<ViewInput, { kind: "table" }>;
+
+const SCATTER = { type: "scatter", x: "x", y: "y", label: "name" } as const;
+
+function viewWith(filters: TableInput["filters"], more: Partial<TableInput> = {}): ChartView {
+    const view = ViewSchema.parse({ kind: "table", source: { path: "a.csv" }, chart: SCATTER, filters, ...more });
+    if (view.kind !== "table" || view.chart === null) throw new Error("the test needs a chart");
+    return { ...view, chart: view.chart };
+}
+
+const ROWS: readonly ChartRow[] = [
+    { name: "a", x: "1", y: "1", group: "NK", note: "First hit" },
+    { name: "b", x: "2", y: "-3", group: "NK", note: "second" },
+    { name: "c", x: "3", y: "NA", group: "T", note: "" },
+    { name: "d", x: "4", y: "4", group: "", note: "first again" },
+    { name: "e", x: "5", y: "5", group: "B", note: "NA" },
+];
+const TABLE = viewTable(["name", "x", "y", "group", "note"], ROWS, false);
+
+const namesOf = (view: ChartView, table = TABLE): string[] =>
+    shownRows(view, table)
+        ._unsafeUnwrap()
+        .map((row) => String(ROWS[row]?.name));
+
+describe("the filters of a view", () => {
+    it("scenario: A filter that leaves rows out", () => {
+        expect(namesOf(viewWith([{ kind: "set", column: "group", values: ["NK"], exclude: true }]))).toEqual(["c", "d", "e"]);
+        expect(namesOf(viewWith([{ kind: "set", column: "group", values: ["NK"] }]))).toEqual(["a", "b"]);
+    });
+
+    it.each([
+        ["equals", 4, "d"],
+        ["notEqual", 4, "abe"],
+        ["lessThan", 1, "b"],
+        ["lessThanOrEqual", 1, "ab"],
+        ["greaterThan", 4, "e"],
+        ["greaterThanOrEqual", 4, "de"],
+        ["absGreaterThan", 2, "bde"],
+        ["absLessThan", 4, "ab"],
+    ] as const)("the number test %s %d keeps %s, and never the missing cell", (test, value, kept) => {
+        expect(namesOf(viewWith([{ kind: "number", column: "y", test, value }])).join("")).toBe(kept);
+    });
+
+    it.each([
+        ["contains", "FIRST", "ad"],
+        ["notContains", "first", "b"],
+        ["equals", "Second", "b"],
+        ["notEqual", "second", "ad"],
+        ["startsWith", "first", "ad"],
+        ["endsWith", "HIT", "a"],
+    ] as const)("the text test %s %s keeps %s, with no case and never the missing cell", (test, value, kept) => {
+        expect(namesOf(viewWith([{ kind: "text", column: "note", test, value }])).join("")).toBe(kept);
+    });
+
+    it("a range leaves its ends out, and a box holds them", () => {
+        const ends = { column: "x", from: 2, to: 4 };
+
+        expect(namesOf(viewWith([{ kind: "range", ...ends }]))).toEqual(["c"]);
+        expect(namesOf(viewWith([{ kind: "region", region: { kind: "box", x: ends, y: { column: "y", from: -3, to: 4 } } }]))).toEqual(["b", "d"]);
+    });
+
+    it("blank keeps the missing cells, or the others", () => {
+        expect(namesOf(viewWith([{ kind: "blank", column: "note" }]))).toEqual(["c", "e"]);
+        expect(namesOf(viewWith([{ kind: "blank", column: "note", exclude: true }]))).toEqual(["a", "b", "d"]);
+    });
+
+    it("a set of numbers compares the numbers, and each filter must pass", () => {
+        const set = { kind: "set" as const, column: "x", values: ["2.0", "4", "none"] };
+
+        expect(namesOf(viewWith([set]))).toEqual(["b", "d"]);
+        expect(namesOf(viewWith([set, { kind: "number", column: "y", test: "greaterThan", value: 0 }]))).toEqual(["d"]);
+    });
+
+    it("a row is its place and its name", () => {
+        const rows = (row: number, name: string) => viewWith([{ kind: "rows", rows: [{ row, name }] }]);
+
+        expect(namesOf(rows(3, "d"))).toEqual(["d"]);
+        expect(shownRows(rows(3, "a"), TABLE)._unsafeUnwrapErr()).toBe('the view names the row 3 as "a", and the file has "d" there; the file changed');
+        expect(shownRows(rows(5, "f"), TABLE)._unsafeUnwrapErr()).toBe('the view names the row 5 ("f"), and the file has 5 rows');
+    });
+
+    it("a test of the wrong kind gives a reason", () => {
+        expect(shownRows(viewWith([{ kind: "number", column: "group", test: "equals", value: 1 }]), TABLE)._unsafeUnwrapErr()).toBe(
+            'a filter asks for a number in the column group, which holds text such as "NK"',
+        );
+        expect(shownRows(viewWith([{ kind: "text", column: "x", test: "contains", value: "1" }]), TABLE)._unsafeUnwrapErr()).toStartWith(
+            "a filter asks for a text in the column x, which holds numbers",
+        );
+    });
+
+    it("scenario: A lasso on a volcano plot", () => {
+        const rows = [
+            { name: "in", x: "2", y: "0.001" },
+            { name: "out", x: "0.1", y: "0.001" },
+        ];
+        const table = viewTable(["name", "x", "y"], rows, false);
+        const corners: [number, number][] = [
+            [0, 1],
+            [4, 1],
+            [4, 1e-10],
+        ];
+        const lasso = { kind: "region", region: { kind: "lasso", x: "x", y: "y", corners } } as const;
+        const shownIn = (chart: TableInput["chart"]) => shownRows(viewWith([lasso], { chart }), table)._unsafeUnwrap();
+
+        expect(shownIn({ type: "volcano", x: "x", y: "y", label: "name" })).toEqual([0]);
+        expect(shownIn(SCATTER)).toEqual([]);
+        expect(shownRows(viewWith([lasso], { axes: { y: { log: true } } }), table)._unsafeUnwrap()).toEqual([0]);
+    });
+});
+
+describe("the typed columns", () => {
+    it("a file with types keeps its texts, and a file with none reads its numbers", () => {
+        const rows: ChartRow[] = [{ id: "7", v: 1.5 }, { id: "NA" }];
+
+        const typed = viewTable(["id", "v"], rows, true);
+        const read = viewTable(["id"], rows, false);
+
+        expect([...typed.columns.values()].map((column) => [column.kind, cellOf(column, 0), cellOf(column, 1)])).toEqual([
+            ["text", "7", undefined],
+            ["number", 1.5, undefined],
+        ]);
+        expect(read.columns.get("id")?.kind).toBe("number");
+    });
+
+    it("the rows of the builder leave a missing cell out, and keep a column with the name of the prototype", () => {
+        const table = viewTable(["__proto__", "x"], [Object.fromEntries([["__proto__", "a"]]), { x: "2" }], false);
+
+        const [first, second] = chartRows(table, [0, 1]);
+
+        expect(Object.entries(first ?? {})).toEqual([["__proto__", "a"]]);
+        expect(second).toEqual({ x: 2 });
+    });
+});

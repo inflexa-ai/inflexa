@@ -1,0 +1,297 @@
+/**
+ * The rows of a table that a view shows: the typed columns of the file, and the filters of the view over them.
+ *
+ * Browser-safe: a web client filters its own table with the same rules.
+ */
+
+import { err, ok, type Result } from "neverthrow";
+
+import { readTableCell } from "../contracts/table-cell.js";
+import type { ViewChart, ViewFilter, ViewOf, ViewRegion } from "../contracts/view.js";
+import type { ChartRow } from "./chart.js";
+
+/** One column of a table. A missing cell is `NaN` in a column of numbers, and `undefined` in a column of text. */
+export type ViewColumn =
+    | { readonly name: string; readonly kind: "number"; readonly values: Float64Array }
+    | { readonly name: string; readonly kind: "text"; readonly values: readonly (string | undefined)[] };
+
+export type ViewTable = { readonly rowCount: number; readonly columns: ReadonlyMap<string, ViewColumn> };
+
+/** A view of a table whose chart is known. */
+export type ChartView = ViewOf<"table"> & { readonly chart: ViewChart };
+
+/**
+ * The typed columns of decoded rows. `hasTypes` says that the format of the file has types, as Parquet and JSON have: a
+ * text there is text, also when it looks like a number.
+ */
+export function viewTable(names: readonly string[], rows: readonly ChartRow[], hasTypes: boolean): ViewTable {
+    return { rowCount: rows.length, columns: new Map(names.map((name) => [name, columnOf(name, rows, hasTypes)])) };
+}
+
+function columnOf(name: string, rows: readonly ChartRow[], hasTypes: boolean): ViewColumn {
+    const cellAt = (index: number): string | number | undefined => {
+        const row = rows[index];
+        return row !== undefined && Object.hasOwn(row, name) ? row[name] : undefined;
+    };
+    const numbers = new Float64Array(rows.length);
+    for (let index = 0; index < rows.length; index += 1) {
+        const cell = cellAt(index);
+        const read = typeof cell === "string" ? readTableCell(cell) : undefined;
+        if (typeof cell === "number") numbers[index] = cell;
+        else if (read === undefined || read.kind === "missing") numbers[index] = Number.NaN;
+        else if (read.kind === "number" && !hasTypes) numbers[index] = read.value;
+        else return { name, kind: "text", values: textsOf(rows.length, cellAt) };
+    }
+    return { name, kind: "number", values: numbers };
+}
+
+function textsOf(count: number, cellAt: (index: number) => string | number | undefined): (string | undefined)[] {
+    return Array.from({ length: count }, (_, index) => {
+        const cell = cellAt(index);
+        return cell === undefined || (typeof cell === "string" && readTableCell(cell).kind === "missing") ? undefined : String(cell);
+    });
+}
+
+/** The rows as the chart builder reads them. A missing cell leaves its row. */
+export function chartRows({ columns }: ViewTable, indexes: readonly number[]): ChartRow[] {
+    return indexes.map((index) => {
+        const row: ChartRow = {};
+        for (const column of columns.values()) {
+            const value = cellOf(column, index);
+            // A definition, because an assignment to a column named `__proto__` sets the prototype.
+            if (value !== undefined) Object.defineProperty(row, column.name, { value, enumerable: true, writable: true, configurable: true });
+        }
+        return row;
+    });
+}
+
+export function cellOf(column: ViewColumn, index: number): string | number | undefined {
+    const value = column.values[index];
+    return typeof value === "number" && Number.isNaN(value) ? undefined : value;
+}
+
+/** The columns that a chart reads from its table, without the ones of its trees. */
+export function chartColumns(chart: ViewChart): string[] {
+    const { type: _type, trees: _trees, thresholds: _thresholds, ...encoding } = { trees: undefined, thresholds: undefined, ...chart };
+    return [...new Set(Object.values<string | string[] | undefined>(encoding).flatMap((member) => member ?? []))];
+}
+
+/** The columns that a view reads: the ones of its chart, and the ones of its filters. */
+export function viewColumns({ chart, filters }: ChartView): string[] {
+    return [...new Set([...chartColumns(chart), ...filters.flatMap(filterColumns)])];
+}
+
+function filterColumns(filter: ViewFilter): string[] {
+    switch (filter.kind) {
+        case "number":
+        case "range":
+        case "text":
+        case "blank":
+        case "set":
+            return [filter.column];
+        case "rows":
+            return [];
+        case "region":
+            return filter.region.kind === "box" ? [filter.region.x.column, filter.region.y.column] : [filter.region.x, filter.region.y];
+        default: {
+            const unhandled: never = filter;
+            throw new Error(`unhandled filter: ${JSON.stringify(unhandled)}`);
+        }
+    }
+}
+
+type Passes = (index: number) => boolean;
+
+/** The places of the rows that pass each filter of the view. The error is a sentence for the reader of a refusal. */
+export function shownRows(view: ChartView, table: ViewTable): Result<number[], string> {
+    const tests: Passes[] = [];
+    for (const filter of view.filters) {
+        const test = testOf(filter, view, table);
+        if (test.isErr()) return err(test.error);
+        tests.push(test.value);
+    }
+    const shown: number[] = [];
+    for (let index = 0; index < table.rowCount; index += 1) if (tests.every((passes) => passes(index))) shown.push(index);
+    return ok(shown);
+}
+
+function testOf(filter: ViewFilter, view: ChartView, table: ViewTable): Result<Passes, string> {
+    switch (filter.kind) {
+        case "number":
+            return numbersOf(table, filter.column).map(({ values }) => numberTest(filter, values));
+        case "range":
+            return numbersOf(table, filter.column).map(
+                ({ values }) =>
+                    (index) =>
+                        at(values, index) > filter.from && at(values, index) < filter.to,
+            );
+        case "text":
+            return textsIn(table, filter.column).map(({ values }) => textTest(filter, values));
+        case "blank":
+            return columnIn(table, filter.column).map((column) => unless(filter.exclude, (index) => cellOf(column, index) === undefined));
+        case "set":
+            return columnIn(table, filter.column).map((column) => unless(filter.exclude, setTest(column, filter.values)));
+        case "rows":
+            return rowsTest(filter.rows, view, table).map((passes) => unless(filter.exclude, passes));
+        case "region":
+            return regionTest(filter.region, view, table).map((passes) => unless(filter.exclude, passes));
+        default: {
+            const unhandled: never = filter;
+            throw new Error(`unhandled filter: ${JSON.stringify(unhandled)}`);
+        }
+    }
+}
+
+const unless = (exclude: boolean, matches: Passes): Passes => (exclude ? (index) => !matches(index) : matches);
+
+/** The number at a place, and `NaN` for a missing cell, which fails each comparison but `!==`. */
+const at = (values: Float64Array, index: number): number => values[index] ?? Number.NaN;
+
+function numberTest({ test, value }: Extract<ViewFilter, { kind: "number" }>, values: Float64Array): Passes {
+    switch (test) {
+        case "equals":
+            return (index) => at(values, index) === value;
+        case "notEqual":
+            return (index) => !Number.isNaN(at(values, index)) && at(values, index) !== value;
+        case "lessThan":
+            return (index) => at(values, index) < value;
+        case "lessThanOrEqual":
+            return (index) => at(values, index) <= value;
+        case "greaterThan":
+            return (index) => at(values, index) > value;
+        case "greaterThanOrEqual":
+            return (index) => at(values, index) >= value;
+        case "absGreaterThan":
+            return (index) => Math.abs(at(values, index)) > value;
+        case "absLessThan":
+            return (index) => Math.abs(at(values, index)) < value;
+        default: {
+            const unhandled: never = test;
+            throw new Error(`unhandled number test: ${JSON.stringify(unhandled)}`);
+        }
+    }
+}
+
+function textTest({ test, value }: Extract<ViewFilter, { kind: "text" }>, values: readonly (string | undefined)[]): Passes {
+    const wanted = value.toLowerCase();
+    const onText =
+        (matches: (text: string) => boolean): Passes =>
+        (index) => {
+            const text = values[index];
+            return text !== undefined && matches(text.toLowerCase());
+        };
+    switch (test) {
+        case "contains":
+            return onText((text) => text.includes(wanted));
+        case "notContains":
+            return onText((text) => !text.includes(wanted));
+        case "equals":
+            return onText((text) => text === wanted);
+        case "notEqual":
+            return onText((text) => text !== wanted);
+        case "startsWith":
+            return onText((text) => text.startsWith(wanted));
+        case "endsWith":
+            return onText((text) => text.endsWith(wanted));
+        default: {
+            const unhandled: never = test;
+            throw new Error(`unhandled text test: ${JSON.stringify(unhandled)}`);
+        }
+    }
+}
+
+/** A value of a set is a text in the view, thus a column of numbers compares the number that the text writes. */
+function setTest(column: ViewColumn, wanted: readonly string[]): Passes {
+    if (column.kind === "text") {
+        const texts = new Set(wanted);
+        return (index) => {
+            const text = column.values[index];
+            return text !== undefined && texts.has(text);
+        };
+    }
+    const numbers = new Set(wanted.flatMap((text) => numberIn(text) ?? []));
+    return (index) => numbers.has(at(column.values, index));
+}
+
+function numberIn(text: string): number | undefined {
+    const cell = readTableCell(text);
+    return cell.kind === "number" ? cell.value : undefined;
+}
+
+function rowsTest(rows: Extract<ViewFilter, { kind: "rows" }>["rows"], { chart }: ChartView, table: ViewTable): Result<Passes, string> {
+    const names = "label" in chart && chart.label !== undefined ? table.columns.get(chart.label) : undefined;
+    for (const { row, name } of rows) {
+        const found = names === undefined ? name : String(cellOf(names, row) ?? "");
+        if (row >= table.rowCount) return err(`the view names the row ${String(row)} ("${name}"), and the file has ${String(table.rowCount)} rows`);
+        if (found !== name) return err(`the view names the row ${String(row)} as "${name}", and the file has "${found}" there; the file changed`);
+    }
+    const places = new Set(rows.map(({ row }) => row));
+    return ok((index) => places.has(index));
+}
+
+function regionTest(region: ViewRegion, view: ChartView, table: ViewTable): Result<Passes, string> {
+    const [xName, yName] = region.kind === "box" ? [region.x.column, region.y.column] : [region.x, region.y];
+    const x = numbersOf(table, xName);
+    if (x.isErr()) return err(x.error);
+    const y = numbersOf(table, yName);
+    if (y.isErr()) return err(y.error);
+    const xs = x.value.values;
+    const ys = y.value.values;
+    if (region.kind === "box") {
+        const { x: across, y: up } = region;
+        return ok((index) => at(xs, index) >= across.from && at(xs, index) <= across.to && at(ys, index) >= up.from && at(ys, index) <= up.to);
+    }
+    const drawnX = drawnPlace(view, xName);
+    const drawnY = drawnPlace(view, yName);
+    const corners = region.corners.map(([cornerX, cornerY]) => [drawnX(cornerX), drawnY(cornerY)] as const);
+    return ok((index) => isInside(drawnX(at(xs, index)), drawnY(at(ys, index)), corners));
+}
+
+/** The place of a number on the drawn axis of its column. A logarithm has no place for 0, thus 0 takes the end of the scale. */
+function drawnPlace({ chart, axes }: ChartView, column: string): (value: number) => number {
+    const isLog =
+        ("x" in chart && chart.x === column && (chart.type === "ma" || axes.x.log)) ||
+        ("y" in chart && chart.y === column && (chart.type === "volcano" || chart.type === "manhattan" || axes.y.log));
+    return isLog ? (value) => Math.log10(Math.max(value, Number.MIN_VALUE)) : (value) => value;
+}
+
+/** Whether a point is inside a closed line: a ray from it crosses the line an odd number of times. */
+function isInside(x: number, y: number, corners: readonly (readonly [number, number])[]): boolean {
+    let inside = false;
+    let last = corners.at(-1);
+    for (const corner of corners) {
+        if (last !== undefined) {
+            const [x1, y1] = last;
+            const [x2, y2] = corner;
+            if (y1 > y !== y2 > y && x < ((x2 - x1) * (y - y1)) / (y2 - y1) + x1) inside = !inside;
+        }
+        last = corner;
+    }
+    return inside;
+}
+
+function columnIn(table: ViewTable, name: string): Result<ViewColumn, string> {
+    const column = table.columns.get(name);
+    // The read refuses a column that the file does not have, thus a missing one here is a fault of the caller.
+    if (column === undefined) throw new Error(`the table was read without the column ${name}`);
+    return ok(column);
+}
+
+function numbersOf(table: ViewTable, name: string): Result<Extract<ViewColumn, { kind: "number" }>, string> {
+    return columnIn(table, name).andThen((column) =>
+        column.kind === "number" ? ok(column) : err(`a filter asks for a number in the column ${name}, which holds text such as "${sampleOf(column)}"`),
+    );
+}
+
+function textsIn(table: ViewTable, name: string): Result<Extract<ViewColumn, { kind: "text" }>, string> {
+    return columnIn(table, name).andThen((column) =>
+        column.kind === "text" ? ok(column) : err(`a filter asks for a text in the column ${name}, which holds numbers; use a number test, a range, or a set`),
+    );
+}
+
+const SAMPLE_CHARS = 40;
+
+/** The first cell that is no number, short enough for one sentence. */
+function sampleOf({ values }: Extract<ViewColumn, { kind: "text" }>): string {
+    return (values.find((value) => value !== undefined && readTableCell(value).kind === "text") ?? "").slice(0, SAMPLE_CHARS);
+}

@@ -14,7 +14,6 @@ import { textOf } from "../lib/unknown-text.js";
 
 import type * as Echarts from "echarts";
 import { err, ok, type Result } from "neverthrow";
-import { z } from "zod";
 
 import type { EchartOption } from "./chart.js";
 import { drawableOption, registerChartParts } from "./chart-draw.js";
@@ -159,10 +158,10 @@ export function thinPointLayers(echarts: ChartRuntime, option: EchartOption, siz
     let chart: Echarts.ECharts | undefined;
     try {
         const exported = exportOption(option, size.textPx, size.widthPx, size.heightPx);
-        const layout = drawnChart(echarts, exported, size);
-        chart = layout;
         // The export keeps each series object that it does not replace, thus the index of an entry in the export is its layout index.
         const laidOut = isUnknownArray(exported.series) ? exported.series : [];
+        const layout = drawnChart(echarts, { ...exported, series: laidOut.map(extremesOf) }, size);
+        chart = layout;
         const thinned = series.map((entry: unknown) => {
             const seriesIndex = laidOut.indexOf(entry);
             if (seriesIndex < 0 || !isPointLayer(entry)) return entry;
@@ -177,6 +176,17 @@ export function thinPointLayers(echarts: ChartRuntime, option: EchartOption, siz
 }
 
 /**
+ * The option with each point layer as one path. A path is one element for the runtime and for the reader of the SVG, and
+ * a circle for each point takes most of the memory of a large picture. A path has one color and one size of its points,
+ * thus an option with a scale of colors or sizes stays as it is.
+ */
+export function onePathLayers(option: EchartOption): EchartOption {
+    if (!isUnknownArray(option.series) || option.visualMap !== undefined) return option;
+    const series = option.series.map((entry) => (isPointLayer(entry) ? { ...parseUnknownRecord(entry), large: true, largeThreshold: 1 } : entry));
+    return { ...option, series };
+}
+
+/**
  * True when one series draws a point for each row: a `scatter` whose symbol draws and which shows no series
  * label. A scatter of size zero, or one with a shown label, carries names, and each name stays.
  */
@@ -187,13 +197,27 @@ function isPointLayer(series: unknown): boolean {
     return parseUnknownRecord(fields.label)?.show !== true;
 }
 
+/**
+ * A point layer with only the points that give the axes their range. The layout then makes no element for each point,
+ * which takes most of the memory of a large draw. A category axis can take its names from the points, thus such a layer
+ * stays whole.
+ */
+function extremesOf(entry: unknown): unknown {
+    const fields = parseUnknownRecord(entry);
+    if (!isPointLayer(entry) || fields === undefined || !isUnknownArray(fields.data)) return entry;
+    const values = fields.data.map(pointValue);
+    if (values.some((value) => value === undefined || typeof value[0] === "string" || typeof value[1] === "string")) return entry;
+    const kept = extremeIndexes(values);
+    return { ...fields, data: fields.data.filter((_item, index) => kept.has(index)) };
+}
+
 /** One series of a point layer with the first point of each pixel and the points at the extremes of each axis. */
 function thinnedSeries(entry: unknown, pixelOf: (value: Coordinate[]) => number | number[]): unknown {
     const fields = parseUnknownRecord(entry);
     if (fields === undefined || !isUnknownArray(fields.data)) return entry;
     const values = fields.data.map(pointValue);
     const kept = extremeIndexes(values);
-    const pixels = new Set<string>();
+    const pixels = new Set<number>();
     for (const [index, value] of values.entries()) {
         const pixel = value === undefined ? undefined : pointPixel(pixelOf(value));
         if (pixel === undefined) {
@@ -207,24 +231,30 @@ function thinnedSeries(entry: unknown, pixelOf: (value: Coordinate[]) => number 
 }
 
 /** One coordinate of a scatter item: a finite number on a value axis, or the name of a category. */
-const CoordinateSchema = z.union([z.string(), z.number()]);
-type Coordinate = z.infer<typeof CoordinateSchema>;
-const PointSchema = z.tuple([CoordinateSchema, CoordinateSchema]);
+type Coordinate = string | number;
+
+function coordinateOf(value: unknown): Coordinate | undefined {
+    return typeof value === "string" || (typeof value === "number" && Number.isFinite(value)) ? value : undefined;
+}
 
 /** The leading coordinate pair of one scatter item, or `undefined` for an item that holds no such pair. A member after the pair stays out of the layout. */
 function pointValue(item: unknown): Coordinate[] | undefined {
     const value = parseUnknownRecord(item)?.value ?? item;
     if (!isUnknownArray(value)) return undefined;
-    const parsed = PointSchema.safeParse(value.slice(0, 2));
-    return parsed.success ? parsed.data : undefined;
+    const x = coordinateOf(value[0]);
+    const y = coordinateOf(value[1]);
+    return x === undefined || y === undefined ? undefined : [x, y];
 }
 
-/** The key of the pixel of one laid-out point, or `undefined` when the runtime placed it at no pixel. */
-function pointPixel(pixel: number | number[]): string | undefined {
+/** More than the width of each picture in pixels, also with the points outside of it. */
+const PIXEL_ROW = 2 ** 20;
+
+/** The number of the pixel of one laid-out point, or `undefined` when the runtime placed it at no pixel. */
+function pointPixel(pixel: number | number[]): number | undefined {
     if (!Array.isArray(pixel)) return undefined;
     const [x, y] = pixel;
     if (x === undefined || y === undefined || !Number.isFinite(x) || !Number.isFinite(y)) return undefined;
-    return `${String(Math.floor(x))}:${String(Math.floor(y))}`;
+    return Math.floor(y) * PIXEL_ROW + Math.floor(x);
 }
 
 /** The index of the least and the greatest point on each value axis. A category axis keeps each name in its own pixel. */

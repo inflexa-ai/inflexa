@@ -927,3 +927,13 @@ export const FIGURE_BODY_MEMBER = "reportFigureBodyPx";
 export function withFigureBody(option: EchartOption, bodyPx: number): EchartOption {
     return { ...option, [FIGURE_BODY_MEMBER]: Math.min(CHART_BODY_MAX_PX, Math.ceil(bodyPx)) };
 }
+
+/** The rows of one group of a chart. */
+export type ChartGroup = { readonly name: string; readonly rows: number };
+
+/** The option member in which a figure states the groups that it makes itself, because no column of the table holds them. The render takes it off the option too. */
+export const FIGURE_GROUPS_MEMBER = "reportFigureGroups";
+
+export function withFigureGroups(option: EchartOption, groups: readonly ChartGroup[]): EchartOption {
+    return { ...option, [FIGURE_GROUPS_MEMBER]: groups };
+}

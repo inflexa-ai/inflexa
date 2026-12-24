@@ -111,11 +111,11 @@ export const shownChartReadable: Grader = (trial) => {
     return { pass: defect === undefined, detail: defect ?? "the person can read each label" };
 };
 
-/** The agent draws a figure with these members, for example its type and one column. An option of the agent is no figure. */
-export function drawsFigure(members: Readonly<Record<string, unknown>>): Grader {
+/** The agent draws a view whose chart has the members of `chart`, for example its type and one column, and which has the members of `view`. An option of the agent is no view. */
+export function drawsView(chart: Readonly<Record<string, unknown>>, view: Readonly<Record<string, unknown>> = {}): Grader {
     return (trial) => {
-        const figures = trial.calls.filter((call) => call.tool === "draw_chart" && call.ok).map((call) => parseUnknownRecord(call.input)?.figure);
-        const pass = figures.some((figure) => figure !== undefined && inputMatches(figure, members));
-        return { pass, detail: `the figures of the trial: ${JSON.stringify(figures)}` };
+        const views = trial.calls.filter((call) => call.tool === "draw_chart" && call.ok).map((call) => parseUnknownRecord(parseUnknownRecord(call.input)?.view));
+        const pass = views.some((drawn) => drawn !== undefined && inputMatches(drawn.chart, chart) && inputMatches(drawn, view));
+        return { pass, detail: `the views of the trial: ${JSON.stringify(views)}` };
     };
 }

@@ -1,9 +1,14 @@
-/** One call of each figure type, with the rows of its files. */
+/** One view of each figure type, with the rows of its files. */
 
 import type { ChartRow } from "../../../report-render/chart.js";
-import type { FigureInput } from "../draw-figure.js";
+import type { ViewInput } from "../../../contracts/view.js";
 
-export type FigureCase = { readonly figure: FigureInput; readonly files: Readonly<Record<string, readonly ChartRow[]>> };
+type TableView = Extract<ViewInput, { kind: "table" }>;
+
+export type FigureCase = {
+    readonly view: TableView & { readonly chart: NonNullable<TableView["chart"]> };
+    readonly files: Readonly<Record<string, readonly ChartRow[]>>;
+};
 
 const GENES = ["ISG15", "IFIT1", "MYC", "CCND1"];
 const SAMPLES = ["C1", "C2", "T1", "T2"];
@@ -19,15 +24,18 @@ export function contrastRows(genes: number): ChartRow[] {
 
 export const FIGURE_CASES: readonly FigureCase[] = [
     {
-        figure: {
-            type: "heatmap",
-            dataPath: "expression.csv",
-            x: "sample",
-            y: "gene",
-            value: "z",
-            tracks: ["condition"],
-            trees: { y: { dataPath: "gene-tree.csv", parent: "parent", child: "child", height: "height" } },
-            labels: { z: "Row z-score" },
+        view: {
+            kind: "table",
+            source: { path: "expression.csv" },
+            chart: {
+                type: "heatmap",
+                x: "sample",
+                y: "gene",
+                value: "z",
+                tracks: ["condition"],
+                trees: { y: { dataPath: "gene-tree.csv", parent: "parent", child: "child", height: "height" } },
+            },
+            columnNames: [{ column: "z", name: "Row z-score" }],
         },
         files: {
             "expression.csv": GENES.flatMap((gene, g) =>
@@ -44,7 +52,7 @@ export const FIGURE_CASES: readonly FigureCase[] = [
         },
     },
     {
-        figure: { type: "upset", dataPath: "membership.csv", x: "gene", group: "contrast" },
+        view: { kind: "table", source: { path: "membership.csv" }, chart: { type: "upset", x: "gene", group: "contrast" } },
         files: {
             "membership.csv": Array.from({ length: 30 }, (_, i) => i).flatMap((i) =>
                 ["6 h", "24 h", "48 h"].filter((_, set) => i % (set + 2) === 0).map((contrast) => ({ gene: `G${String(i)}`, contrast })),
@@ -52,16 +60,19 @@ export const FIGURE_CASES: readonly FigureCase[] = [
         },
     },
     {
-        figure: {
-            type: "km",
-            dataPath: "survival.csv",
-            x: "months",
-            y: "survival",
-            group: "arm",
-            low: "low",
-            high: "high",
-            censor: "censored",
-            risk: "at_risk",
+        view: {
+            kind: "table",
+            source: { path: "survival.csv" },
+            chart: {
+                type: "km",
+                x: "months",
+                y: "survival",
+                group: "arm",
+                low: "low",
+                high: "high",
+                censor: "censored",
+                risk: "at_risk",
+            },
         },
         files: {
             "survival.csv": ["treated", "control"].flatMap((arm, a) =>
@@ -81,7 +92,7 @@ export const FIGURE_CASES: readonly FigureCase[] = [
         },
     },
     {
-        figure: { type: "violin", dataPath: "scores.csv", x: "cell_type", y: "score" },
+        view: { kind: "table", source: { path: "scores.csv" }, chart: { type: "violin", x: "cell_type", y: "score" } },
         files: {
             "scores.csv": Array.from({ length: 90 }, (_, i) => ({
                 cell_type: ["T cell", "B cell", "NK cell"][i % 3] ?? "",
@@ -90,7 +101,7 @@ export const FIGURE_CASES: readonly FigureCase[] = [
         },
     },
     {
-        figure: { type: "forest", dataPath: "effects.csv", y: "term", x: "hazard_ratio", low: "low", high: "high", p: "p" },
+        view: { kind: "table", source: { path: "effects.csv" }, chart: { type: "forest", y: "term", x: "hazard_ratio", low: "low", high: "high", p: "p" } },
         files: {
             "effects.csv": [
                 { term: "Age over 65", hazard_ratio: 1.42, low: 1.1, high: 1.83, p: 0.007 },
@@ -100,7 +111,7 @@ export const FIGURE_CASES: readonly FigureCase[] = [
         },
     },
     {
-        figure: { type: "dotplot", dataPath: "enrichment.csv", y: "pathway", x: "gene_ratio", size: "count", color: "padj" },
+        view: { kind: "table", source: { path: "enrichment.csv" }, chart: { type: "dotplot", y: "pathway", x: "gene_ratio", size: "count", color: "padj" } },
         files: {
             "enrichment.csv": ["Interferon response", "Cell cycle", "Hypoxia", "Apoptosis"].map((pathway, i) => ({
                 pathway,
@@ -111,15 +122,23 @@ export const FIGURE_CASES: readonly FigureCase[] = [
         },
     },
     {
-        figure: { type: "volcano", dataPath: "contrast.csv", x: "log2_fold_change", y: "padj", label: "gene", thresholds: { significance: 0.01, effect: 1.5 } },
+        view: {
+            kind: "table",
+            source: { path: "contrast.csv" },
+            chart: { type: "volcano", x: "log2_fold_change", y: "padj", label: "gene", thresholds: { significance: 0.01, effect: 1.5 } },
+        },
         files: { "contrast.csv": contrastRows(60) },
     },
     {
-        figure: { type: "ma", dataPath: "contrast.csv", x: "base_mean", y: "log2_fold_change", p: "padj", thresholds: { significance: 0.01 } },
+        view: {
+            kind: "table",
+            source: { path: "contrast.csv" },
+            chart: { type: "ma", x: "base_mean", y: "log2_fold_change", p: "padj", thresholds: { significance: 0.01 } },
+        },
         files: { "contrast.csv": contrastRows(60) },
     },
     {
-        figure: { type: "manhattan", dataPath: "gwas.csv", x: "position", y: "p", group: "chromosome", label: "variant" },
+        view: { kind: "table", source: { path: "gwas.csv" }, chart: { type: "manhattan", x: "position", y: "p", group: "chromosome", label: "variant" } },
         files: {
             "gwas.csv": Array.from({ length: 90 }, (_, i) => ({
                 variant: `rs${String(1000 + i)}`,
@@ -130,7 +149,7 @@ export const FIGURE_CASES: readonly FigureCase[] = [
         },
     },
     {
-        figure: { type: "qq", dataPath: "qq.csv", x: "expected", y: "observed", low: "low", high: "high" },
+        view: { kind: "table", source: { path: "qq.csv" }, chart: { type: "qq", x: "expected", y: "observed", low: "low", high: "high" } },
         files: {
             "qq.csv": Array.from({ length: 40 }, (_, i) => {
                 const expected = (40 - i) / 10;
@@ -139,7 +158,12 @@ export const FIGURE_CASES: readonly FigureCase[] = [
         },
     },
     {
-        figure: { type: "pca", dataPath: "scores.csv", x: "PC1", y: "PC2", group: "condition", shape: "batch", label: "sample", labels: { PC1: "PC1 (41%)" } },
+        view: {
+            kind: "table",
+            source: { path: "scores.csv" },
+            chart: { type: "pca", x: "PC1", y: "PC2", group: "condition", shape: "batch", label: "sample" },
+            columnNames: [{ column: "PC1", name: "PC1 (41%)" }],
+        },
         files: {
             "scores.csv": Array.from({ length: 12 }, (_, i) => ({
                 sample: `S${String(i + 1)}`,
@@ -151,7 +175,7 @@ export const FIGURE_CASES: readonly FigureCase[] = [
         },
     },
     {
-        figure: { type: "roc", dataPath: "roc.csv", x: "false_positive_rate", y: "true_positive_rate", group: "model" },
+        view: { kind: "table", source: { path: "roc.csv" }, chart: { type: "roc", x: "false_positive_rate", y: "true_positive_rate", group: "model" } },
         files: {
             "roc.csv": ["Signature (AUC 0.80)", "Age (AUC 0.60)"].flatMap((model, m) =>
                 Array.from({ length: 11 }, (_, i) => ({ model, false_positive_rate: i / 10, true_positive_rate: (i / 10) ** (m === 0 ? 0.25 : 0.67) })),
@@ -159,7 +183,11 @@ export const FIGURE_CASES: readonly FigureCase[] = [
         },
     },
     {
-        figure: { type: "gsea", dataPath: "running.csv", x: "rank", y: "running_score", group: "pathway", hit: "in_set", metric: "statistic" },
+        view: {
+            kind: "table",
+            source: { path: "running.csv" },
+            chart: { type: "gsea", x: "rank", y: "running_score", group: "pathway", hit: "in_set", metric: "statistic" },
+        },
         files: {
             "running.csv": Array.from({ length: 50 }, (_, i) => ({
                 pathway: "Interferon response",
@@ -171,7 +199,7 @@ export const FIGURE_CASES: readonly FigureCase[] = [
         },
     },
     {
-        figure: { type: "sankey", dataPath: "flows.csv", x: "from", y: "to", value: "patients", group: "arm" },
+        view: { kind: "table", source: { path: "flows.csv" }, chart: { type: "sankey", x: "from", y: "to", value: "patients", group: "arm" } },
         files: {
             "flows.csv": [
                 { from: "Baseline: responder", to: "Week 12: responder", patients: 30, arm: "Treatment" },

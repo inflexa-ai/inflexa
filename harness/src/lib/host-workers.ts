@@ -51,8 +51,9 @@ export const SCRIPT_WORKER_HEAP_MIB = 128;
 export const SCRIPT_VM_MEMORY_MIB = 256;
 
 /**
- * The semi-space of each isolate of a script worker. `--max-semi-space-size` sets it, and V8 makes a young generation
- * of three semi-spaces.
+ * The semi-space of each isolate of a heavy worker. `--max-semi-space-size` sets it, and V8 makes a young generation
+ * of three semi-spaces. With the default of V8, a decode worker holds up to 200 MiB of garbage, which its memory limit
+ * counts.
  */
 const WORKER_SEMI_SPACE_MIB = 8;
 const WORKER_YOUNG_GENERATION_MIB = 3 * WORKER_SEMI_SPACE_MIB;
@@ -438,7 +439,11 @@ function forkWorker(entry: string | URL, args: readonly string[], nodeExecArgv: 
 
 /** Start a decode worker. See {@link forkWorker} for its environment and its flags. */
 function startDecodeWorker(): ChildProcess {
-    const worker = forkWorker(hostWorkerEntry(), [DECODE_WORKER_ROLE, String(DECODE_SLOT_MIB)], [`--max-old-space-size=${String(2 * DECODE_SLOT_MIB)}`]);
+    const worker = forkWorker(
+        hostWorkerEntry(),
+        [DECODE_WORKER_ROLE, String(DECODE_SLOT_MIB)],
+        [`--max-old-space-size=${String(2 * DECODE_SLOT_MIB)}`, `--max-semi-space-size=${String(WORKER_SEMI_SPACE_MIB)}`],
+    );
     const drop = (): void => {
         const at = idleDecodeWorkers.indexOf(worker);
         if (at !== -1) idleDecodeWorkers.splice(at, 1);
