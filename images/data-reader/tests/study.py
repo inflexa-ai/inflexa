@@ -60,6 +60,9 @@ def write_all(folder: Path) -> None:
     write_masked(masked, folder / "masked.h5ad")
     data[:0].copy().write_h5ad(folder / "no_cells.h5ad")
     write_old(folder / "by_cell.h5ad", folder / "old_categories.h5ad")
+    write_records(data, folder / "records.h5ad", matrix=sp.csr_matrix(counts), text="S16", maps_as_records=True)
+    write_records(data, folder / "records_by_gene.h5ad", matrix=sp.csc_matrix(counts), text=h5py.string_dtype(), compression="gzip")
+    write_records(data, folder / "records_dense.h5ad", matrix=counts, text=h5py.string_dtype())
     write_mudata(data, folder / "two.h5mu")
     write_loom(data, counts, folder / "study.loom")
     write_tenx(counts, folder / "tenx.h5")
@@ -88,11 +91,47 @@ def write_masked(data: ad.AnnData, path: Path) -> None:
 def write_old(source: Path, path: Path) -> None:
     """The layout of AnnData 0.7: the codes are the column, and the categories are in a group beside the columns."""
     path.write_bytes(source.read_bytes())
+    symbols = pd.Categorical(SYMBOLS)
     with h5py.File(path, "r+") as file:
         codes, categories = file["obs/cell_type/codes"][()], file["obs/cell_type/categories"][()]
-        del file["obs/cell_type"]
-        file["obs/cell_type"] = codes
-        file.create_dataset("obs/__categories/cell_type", data=categories, dtype=h5py.string_dtype())
+        for name, numbers, names in (("obs/cell_type", codes, categories), ("var/gene_symbol", symbols.codes, list(symbols.categories))):
+            del file[name]
+            file[name] = numbers
+            file.create_dataset(name.replace("/", "/__categories/"), data=names, dtype=h5py.string_dtype())
+
+
+def write_records(data: ad.AnnData, path: Path, *, matrix: Any, text: Any, maps_as_records: bool = False, **settings: Any) -> None:
+    """The layout before AnnData 0.7: a table is one array of records, and the categories of its codes are in `uns`."""
+    with h5py.File(path, "w") as file:
+        for name, table in (("obs", data.obs), ("var", data.var)):
+            columns: dict[str, Any] = {"index": np.array([value.encode() for value in table.index], dtype=object)}
+            for column in table:
+                if table[column].dtype.kind in "bif":
+                    columns[column] = table[column].to_numpy()
+                    continue
+                coded = pd.Categorical(table[column])
+                columns[column] = coded.codes
+                file.create_dataset(f"uns/{column}_categories", data=list(coded.categories), dtype=h5py.string_dtype())
+            write_table(file, name, columns, text=text, **settings)
+        if maps_as_records:
+            write_table(file, "obsm", dict(data.obsm), **settings)
+        else:
+            for name, places in data.obsm.items():
+                file.create_dataset(f"obsm/{name}", data=places, **settings)
+        if isinstance(matrix, np.ndarray):
+            file.create_dataset("X", data=matrix, **settings)
+            return
+        file.create_group("X").attrs.update({"h5sparse_format": matrix.format, "h5sparse_shape": matrix.shape})
+        for name in ("data", "indices", "indptr"):
+            file["X"].create_dataset(name, data=getattr(matrix, name), **settings)
+
+
+def write_table(file: h5py.File, name: str, columns: dict[str, Any], *, text: Any = None, **settings: Any) -> None:
+    kinds = [(column, text if values.dtype == object else values.dtype, values.shape[1:]) for column, values in columns.items()]
+    records = np.empty(len(next(iter(columns.values()))), dtype=kinds)
+    for column, values in columns.items():
+        records[column] = values
+    file.create_dataset(name, data=records, **settings)
 
 
 def write_mudata(data: ad.AnnData, path: Path) -> None:

@@ -79,6 +79,8 @@ ARRAYS: list[tuple[str, str, dict[str, Any], dict[str, Edit]]] = [
     # The code -1 is a cell with no group.
     ("by_cell.h5ad", "obs/cell_type/codes", TYPE, CODES),
     ("old_categories.h5ad", "obs/cell_type", TYPE, CODES),
+    ("old_categories.h5ad", "var/gene_symbol", {"kind": "features", "text": "cd3"}, CODES),
+    ("records.h5ad", "X/indptr", GENE, PLACES),
     ("masked.h5ad", "obs/age/mask", {"kind": "column", "column": "age"}, PLACES),
     ("masked.h5ad", "obs/treated/mask", {"kind": "column", "column": "treated"}, PLACES),
     ("masked.h5ad", "var/gene_symbol/mask", {"kind": "features", "text": "cd3"}, PLACES),
