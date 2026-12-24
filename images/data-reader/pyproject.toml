@@ -12,11 +12,12 @@ dependencies = [
     "pillow",
     "pyjwt",
     "pyseccomp",
+    "python-calamine",
     "yarl",
 ]
 
 [dependency-groups]
-dev = ["anndata", "imagecodecs", "mudata", "mypy", "pytest", "rdata", "ruff", "tifffile"]
+dev = ["anndata", "imagecodecs", "mudata", "mypy", "openpyxl", "pytest", "rdata", "ruff", "tifffile"]
 
 [tool.uv]
 package = false
@@ -35,7 +36,7 @@ strict = true
 files = ["data_reader", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["h5py.*", "pyseccomp", "anndata.*", "mudata.*", "scipy.*", "pandas.*", "rdata.*", "tifffile.*"]
+module = ["h5py.*", "pyseccomp", "anndata.*", "mudata.*", "scipy.*", "pandas.*", "rdata.*", "tifffile.*", "openpyxl.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 

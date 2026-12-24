@@ -58,6 +58,10 @@ BAND_BYTES = 64 * MIB
 # A chain of pages needs one wait for each page. More waits than this do not fit into the time of a read, and a new try cannot help.
 STORAGE_WAITS = 600
 
+# The bounds of a workbook. The library holds the file, and the cells of a sheet, which take up to 5 times the bytes of their part.
+WORKBOOK_BYTES = 128 * MIB
+WORKBOOK_PART_BYTES = 256 * MIB
+
 # The bounds of a file of R. An array that a read does not need is not kept.
 UNPACKED_BYTES = 8 * GIB
 KEPT_BYTES = 2 * GIB
