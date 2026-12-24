@@ -596,9 +596,9 @@ describe("the hits of an agent over a project with each kind of file", () => {
             [
                 "/project/src1/meta/padj_limits.csv | project-file | name",
                 "/A/runs/r1/de/output/de.csv | output | column",
+                "/project/src1/out/E/runs/r1/de/output/de.csv | project-file | column",
                 "/B/runs/r1/de/output/de.csv | output | column | from B",
                 "/C/runs/r1/de/output/de.csv | output | column | from C",
-                "/project/src1/out/E/runs/r1/de/output/de.csv | project-file | column",
                 "/A/runs/r1/de/figures/volcano.png | output | semantic",
                 "group/raw | project-file-group | semantic",
             ],
@@ -617,10 +617,10 @@ describe("the hits of an agent over a project with each kind of file", () => {
             { query: "runs/r1", limit: 20 },
             [
                 "/A/runs/r1/de/output/de.csv | output | path,path",
-                "/B/runs/r1/de/output/de.csv | output | path,path | from B",
-                "/C/runs/r1/de/output/de.csv | output | path,path | from C",
                 "/A/runs/r1/de/figures/volcano.png | output | path,path",
                 "/project/src1/out/E/runs/r1/de/output/de.csv | project-file | path,path",
+                "/B/runs/r1/de/output/de.csv | output | path,path | from B",
+                "/C/runs/r1/de/output/de.csv | output | path,path | from C",
                 "group/raw | project-file-group | semantic",
             ],
         ],
