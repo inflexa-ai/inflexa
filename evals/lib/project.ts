@@ -28,9 +28,9 @@ export function evalProjectView(
     siblings: readonly ProjectSibling[] = [],
     otherIndexRoots: readonly Pick<ProjectIndexRoot, "indexRootId" | "name">[] = [],
 ): ProjectView {
-    const indexRoot: ProjectIndexRoot = { indexRootId: SOURCE_ID, name: SOURCE_NAME, root: { hostPath } };
-    const others = otherIndexRoots.map((other) => ({ ...other, root: { hostPath: `/eval/index-roots/${other.indexRootId}` } }));
-    return { project: { indexRoots: [indexRoot, ...others] }, output: null, siblings };
+    const indexRoot: ProjectIndexRoot = { indexRootId: SOURCE_ID, name: SOURCE_NAME, root: { hostPath }, protected: false };
+    const others = otherIndexRoots.map((other) => ({ ...other, root: { hostPath: `/eval/index-roots/${other.indexRootId}` }, protected: false }));
+    return { project: { indexRoots: [indexRoot, ...others] }, output: null, outputsProtected: false, siblings };
 }
 
 /** The project map of the first message of a chat turn. The default view has no other analysis. */

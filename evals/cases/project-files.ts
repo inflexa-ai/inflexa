@@ -189,7 +189,7 @@ function siblingCase(
         set,
         source,
         user,
-        state: { projectMap: evalProjectMap(evalProjectView(undefined, [{ ...sibling, output: null }])) },
+        state: { projectMap: evalProjectMap(evalProjectView(undefined, [{ ...sibling, output: null, outputsProtected: false }])) },
         maxSteps: 8,
         tools: {
             ...treeTools(tree, { root: `/${sibling.analysisId}`, fromAnalysis: { analysisId: sibling.analysisId, name: sibling.name } }),
