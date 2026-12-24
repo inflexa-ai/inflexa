@@ -61,9 +61,9 @@ identification, delimiter sniffing, compressed-prefix peeks, text header lines �
 in the harness process over the workspace read seam, as ordinary linted TypeScript.
 The Parquet readout, which reads the footer under a cap of 16 MiB, and the DOCX and XLSX readouts, which read a document under a byte cap and a zip
 entry under a cap, SHALL run in a decode worker of the host (see the host-memory-bounds
-spec). The HDF5 family (HDF5, h5ad, h5mu, h5Seurat, loom, cool, mcool) and PDF SHALL decode in the sandbox. That decoder SHALL ship as a linted, test-covered Python package
-asset — not as an inline source string assembled at runtime, which is unlintable,
-untestable, and invisible to review. A wrapped container SHALL read as a prefix. With a lease
+spec). The HDF5 family (HDF5, h5ad, h5mu, h5Seurat, loom, cool, mcool) and PDF SHALL decode in the sandbox. The source of that decoder SHALL be a linted, test-covered Python
+file — not a string written by hand in a module, which is unlintable, untestable, and
+invisible to review. A wrapped container SHALL read as a prefix. With a lease
 that holds no sandbox, a sandbox readout SHALL carry a reason that names the missing sandbox.
 
 Header readout SHALL be performed per set, not per file: a bounded number of members per
@@ -105,8 +105,8 @@ issue one command per input file to discover structure.
 #### Scenario: A binary container decodes in the sandbox via the packaged decoder
 
 - **WHEN** the scan reads the structure of an h5ad file
-- **THEN** the readout SHALL run in the sandbox through the shipped Python decoder package
-- **AND** that decoder SHALL exist as reviewable source files, not a string literal
+- **THEN** the readout SHALL run in the sandbox through the Python decoder of the package
+- **AND** the source of that decoder SHALL be a reviewable Python file
 
 #### Scenario: An HDF5 readout with no sandbox names the missing sandbox
 
@@ -529,3 +529,21 @@ A container readout in the host MUST read only a bounded part of its file. A Par
 - **GIVEN** a Parquet file of 2 GB with a footer of 40 KB
 - **WHEN** the scan reads its header
 - **THEN** the readout gives the columns and the row count, and it reads no row group
+
+### Requirement: The decoder of the sandbox readouts is in the code of the package
+The published package MUST hold the text of the sandbox decoder in one of its JavaScript modules. A host that bundles the package into one file MUST get each sandbox readout with no more files and no wiring.
+
+The Python file stays the one source of that text. The build of the package writes the module from the file.
+
+#### Scenario: A compiled host reads an h5ad file
+
+- **GIVEN** a host that is compiled into one executable, with no file of the package beside it
+- **WHEN** the scan reads the structure of an h5ad file with a sandbox
+- **THEN** the sandbox runs the decoder of the package
+- **AND** the readout carries the root keys of the file
+
+#### Scenario: The module of the package holds the Python file
+
+- **WHEN** the build of the package ends
+- **THEN** the module gives the text of `container_readout.py`, byte for byte
+- **AND** the module loads with no other file of the package
