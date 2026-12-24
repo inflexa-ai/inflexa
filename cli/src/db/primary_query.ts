@@ -74,6 +74,47 @@ export function listAnchors(): Result<Anchor[], DbError> {
     });
 }
 
+/** An anchor with its recorded path and the analyses that it holds. */
+export type AnchorHome = {
+    readonly anchorId: string;
+    readonly path: string;
+    readonly analyses: readonly { readonly id: string; readonly projectId: string }[];
+};
+
+/** One analysis of an anchor, or one row with no analysis for an anchor that holds none. The triggers on `analyses` refuse a NULL `project_id`. */
+type AnchorHomeRow = { anchor_id: string; cached_path: string } & ({ analysis_id: string; project_id: string } | { analysis_id: null; project_id: null });
+
+/**
+ * The {@link AnchorHome} of each anchor of `anchorIds`, in the order of the ids, in one statement. An id with no row has
+ * no entry, and a repeated id has one. An empty list sends no query.
+ *
+ * The `CROSS JOIN` fixes `json_each` as the outer loop, thus each id probes the primary key of `anchors`.
+ */
+export function listAnchorHomes(anchorIds: readonly string[]): Result<AnchorHome[], DbError> {
+    return tryQuery("listAnchorHomes", (conn) => {
+        const param = jsonIdsParam(anchorIds);
+        if (param === null) return [];
+        const rows = conn
+            .query<AnchorHomeRow, [string]>(
+                `SELECT n.id AS anchor_id, n.cached_path, a.id AS analysis_id, a.project_id
+                 FROM json_each(?) j CROSS JOIN anchors n ON n.id = j.value
+                 LEFT JOIN analyses a ON a.anchor_id = n.id
+                 ORDER BY j.key, a.id`,
+            )
+            .all(param);
+        const homes = new Map<string, { anchorId: string; path: string; analyses: { id: string; projectId: string }[] }>();
+        for (const row of rows) {
+            let home = homes.get(row.anchor_id);
+            if (home === undefined) {
+                home = { anchorId: row.anchor_id, path: row.cached_path, analyses: [] };
+                homes.set(row.anchor_id, home);
+            }
+            if (row.analysis_id !== null) home.analyses.push({ id: row.analysis_id, projectId: row.project_id });
+        }
+        return [...homes.values()];
+    });
+}
+
 // --- Data model: projects ---
 
 /** A row of the columnar `projects` table — one typed column per field. */

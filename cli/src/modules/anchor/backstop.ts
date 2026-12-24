@@ -1,22 +1,17 @@
-import { sep } from "node:path";
+import { dirname, sep } from "node:path";
 import { err, ok, Result, ResultAsync } from "neverthrow";
 // The harness's Postgres error union, aliased so it never reads as the SQLite `DbError` this file also
 // carries — the two are different stores with different recoveries, and a prune abort has to name which.
 import type { AnalysisPurgeOutcome, DbError as PgError } from "@inflexa-ai/harness";
 import type { BusyReason } from "../../api/analyses.ts";
+import type { KeptAnchorView, UnclearPlace } from "../../api/anchors.ts";
 import type { Anchor } from "../../types/anchor.ts";
 import type { DbError } from "../../db/errors.ts";
-import { countItemsUnder, getAnchor, listAnalysesByAnchor, listAnchors } from "../../db/primary_query.ts";
-import {
-    deleteAnalysesForAnchor,
-    deleteAnchor,
-    relocateAnchors,
-    relocatePrefixRefusal,
-    updateAnchorCachedPath,
-    type RelocatePrefixRefusal,
-} from "../../db/primary_mutation.ts";
-import { pathExistsAsync } from "../../lib/fs.ts";
+import { countItemsUnder, getAnchor, listAnchorHomes, listAnchors, type AnchorHome } from "../../db/primary_query.ts";
+import { deletePrunedAnchors, relocateAnchors, relocatePrefixRefusal, updateAnchorCachedPath, type RelocatePrefixRefusal } from "../../db/primary_mutation.ts";
+import { errnoCode, isAbsence, isEmptyFolder, isLink, type PathLook } from "../../lib/fs.ts";
 import { canonicalPathAsync } from "../../lib/paths.ts";
+import { withinDeadline } from "../../lib/timer.ts";
 import { readMarker, type MarkerError } from "./marker.ts";
 import { classifyMarkerSighting, forgetSearchMisses, resolveAnchor } from "./anchor.ts";
 
@@ -152,31 +147,140 @@ function applyRelocation(relocated: readonly Relocation[], fromPrefix: string, t
         .andThen((outcome): Result<number, RelocateError> => (outcome.type === "relocated" ? ok(outcome.items + outcome.merged.length) : err(outcome)));
 }
 
+/** How long the look at the folder of one dead anchor, or at all of them again, can take. */
+const GONE_LIMIT_MS = 2_000;
+
+/** The folders in which a system makes one folder for each drive that is connected. */
+const DRIVE_FOLDERS = ["/Volumes", "/mnt", "/media", "/run/media"];
+
+/** The folders that hold a folder of drives for each person. */
+const PERSON_DRIVE_FOLDERS = ["/media", "/run/media"];
+
 /**
- * The anchors whose folders are confirmed gone. "Confirmed" means three things together: the anchor had
- * an on-disk marker, its cached folder no longer exists, and reconciliation cannot find it again. A
- * transient or relocatable miss is never selected. `searchRoots` are the folders that the reconciliation
- * searches first, as in {@link resolveAnchor}.
+ * The place where a drive that is not connected can belong, for `path`, which is gone: the system gives the same answer
+ * for a folder on such a drive and for a deleted folder. A link to nothing on the way up is such a place. Otherwise the
+ * nearest folder that is there decides, because the mount point of a drive that is not connected is an empty folder, or
+ * the system removed it from a folder of drives.
  */
-export function findDeadAnchors(searchRoots?: string[]): ResultAsync<Anchor[], DbError> {
+async function missingDriveAt(path: string, lookAt: (path: string) => Promise<PathLook>): Promise<UnclearPlace | null> {
+    const walk = { at: path };
+    const answer = await withinDeadline(walkUp(walk, lookAt), GONE_LIMIT_MS, { unref: true });
+    return answer.kind === "timeout" ? { path: walk.at, reason: "no_answer" } : answer.value;
+}
+
+/** The walk of {@link missingDriveAt} from `walk.at` to the folders above it. `walk.at` is where it is now. */
+async function walkUp(walk: { at: string }, lookAt: (path: string) => Promise<PathLook>): Promise<UnclearPlace | null> {
+    for (; ; walk.at = dirname(walk.at)) {
+        const at = walk.at;
+        const drive: UnclearPlace = { path: at, reason: "drive" };
+        const unreadable: UnclearPlace = { path: at, reason: "unreadable" };
+        const look = await lookAt(at);
+        if (look === "unreadable") return unreadable;
+        if (look === "there") {
+            if (DRIVE_FOLDERS.includes(at) || PERSON_DRIVE_FOLDERS.includes(dirname(at))) return drive;
+            const empty = await isEmptyFolder(at, "look for a drive that is not connected");
+            if (empty.isOk()) return empty.value ? drive : null;
+            // A file is there, thus no drive belongs there.
+            if (errnoCode(empty.error.cause) === "ENOTDIR") return null;
+            // A folder that went away since the look, for example an unmount, is gone: the walk goes on.
+            if (!isAbsence(empty.error.cause)) return unreadable;
+        }
+        const link = await isLink(at, "look for a link to a drive that is not connected");
+        if (link.isErr()) return unreadable;
+        // The root of a Windows drive is absent while the drive is not connected.
+        if (link.value || dirname(at) === at) return drive;
+    }
+}
+
+/** An anchor whose folder is gone, and the places where the folder can still be. */
+export type DeadAnchor = { readonly anchor: Anchor; readonly warnings: readonly UnclearPlace[] };
+
+/** What a prune found: the dead anchors, and the anchors that stay because their recorded folder gave no clear answer. */
+export type DeadAnchors = { readonly dead: DeadAnchor[]; readonly kept: KeptAnchorView[] };
+
+/**
+ * The anchors whose folders are gone: the anchor had an on-disk marker, the system says that nothing is at its recorded
+ * folder, and the search finds the marker at no place. A place of the search with no clear answer is a warning of the
+ * anchor, and the person decides. `searchRoots` are the folders that the search starts from, as in {@link resolveAnchor}.
+ * `isWanted` selects the anchors that it looks at.
+ */
+export function findDeadAnchors(
+    searchRoots: string[] | undefined,
+    isWanted: (anchorId: string) => boolean,
+    lookAt: (path: string) => Promise<PathLook>,
+): ResultAsync<DeadAnchors, DbError> {
     return listAnchors().asyncAndThen((anchors) =>
         ResultAsync.fromSafePromise(
             (async () => {
                 // One anchor at a time, as `recoverAnchors` does: each reconciliation can run its own bounded search.
-                const dead: Anchor[] = [];
+                const found: DeadAnchors = { dead: [], kept: [] };
                 for (const a of anchors) {
-                    if (!a.markerWritten) continue;
-                    if (await pathExistsAsync(a.cachedPath)) continue;
-                    const refound = await resolveAnchor(a.id, { searchRoots }).match(
-                        (r) => r?.path ?? null,
-                        () => null,
+                    if (!a.markerWritten || !isWanted(a.id)) continue;
+                    const look = await withinDeadline(lookAt(a.cachedPath), GONE_LIMIT_MS, { unref: true });
+                    const unclear = unclearPlace(a.cachedPath, look.kind === "timeout" ? undefined : look.value);
+                    if (unclear !== null) found.kept.push({ anchorId: a.id, path: a.cachedPath, places: [unclear] });
+                    if (look.kind === "timeout" || look.value !== "gone") continue;
+                    const notFound = await resolveAnchor(a.id, { searchRoots, fresh: true }).match(
+                        (r) => r?.notFound,
+                        () => undefined,
                     );
-                    if (refound === null) dead.push(a);
+                    if (notFound === undefined) continue;
+                    const drive = await missingDriveAt(a.cachedPath, lookAt);
+                    const { unclear: places } = notFound;
+                    // The search can read the same folder, for example the one of another anchor.
+                    const known = drive === null || places.some((p) => p.path === drive.path && p.reason === drive.reason);
+                    found.dead.push({ anchor: a, warnings: known ? places : [drive, ...places] });
                 }
-                return dead;
+                return found;
             })(),
         ),
     );
+}
+
+/** The unclear place of a look at `path`, or `null` for a clear answer. An `undefined` look did not answer in time. */
+function unclearPlace(path: string, look: PathLook | undefined): UnclearPlace | null {
+    if (look === undefined) return { path, reason: "no_answer" };
+    return look === "unreadable" ? { path, reason: "unreadable" } : null;
+}
+
+/** How many folders {@link stillDeadAnchors} reads at one time. */
+const STILL_DEAD_WIDTH = 8;
+
+/** The anchors that are still dead under the locks, and the ones whose folder gives no clear answer now. */
+export type StillDeadAnchors = { readonly dead: AnchorHome[]; readonly kept: KeptAnchorView[] };
+
+/**
+ * The anchors of `listed` that are still at their recorded folder, and whose folder is still gone, with their analyses of
+ * now. This is the look of a caller that holds locks, thus it runs no search and it ends at the deadline. A folder that
+ * does not answer by then can be a hung mount, thus its anchor is kept.
+ */
+export async function stillDeadAnchors(
+    listed: readonly AnchorHome[],
+    lookAt: (path: string) => Promise<PathLook>,
+    limitMs = GONE_LIMIT_MS,
+): Promise<Result<StillDeadAnchors, DbError>> {
+    const paths = [...new Set(listed.map((a) => a.path))];
+    const looks = new Map<string, PathLook>();
+    const state = { next: 0, stopped: false };
+    const worker = async (): Promise<void> => {
+        for (let path = paths[state.next++]; path !== undefined && !state.stopped; path = paths[state.next++]) looks.set(path, await lookAt(path));
+    };
+    await withinDeadline(Promise.all(Array.from({ length: STILL_DEAD_WIDTH }, worker)), limitMs, { unref: true });
+    state.stopped = true;
+    // A look that settles after the deadline must not change the answer.
+    const answers = new Map(looks);
+    const pathById = new Map(listed.map((a) => [a.anchorId, a.path]));
+    // The read comes after the looks, because a repair can give an anchor a new folder while they run.
+    return listAnchorHomes([...pathById.keys()]).map((homes) => {
+        const same = homes.filter((a) => a.path === pathById.get(a.anchorId));
+        return {
+            dead: same.filter((a) => answers.get(a.path) === "gone"),
+            kept: same.flatMap(({ anchorId, path }): KeptAnchorView[] => {
+                const place = unclearPlace(path, answers.get(path));
+                return place === null ? [] : [{ anchorId, path, places: [place] }];
+            }),
+        };
+    });
 }
 
 /**
@@ -185,31 +289,21 @@ export function findDeadAnchors(searchRoots?: string[]): ResultAsync<Anchor[], D
  *
  * `purge_failed` and `busy` come before the SQLite stage, thus each anchor and analysis row is still present.
  * `busy` names an analysis that work entered after the check of the caller, and the next run keeps its anchor.
- * `sqlite_failed` carries no such guarantee once the deletes begin: they are combined over an
- * eagerly-built array, so each anchor's pair runs whether or not an earlier one failed, and some rows can
- * already be gone. That is not a state to repair — those analyses were purged before any row was touched,
- * so nothing is orphaned, and the next run finishes the deletes.
+ * `sqlite_failed` leaves each row too, because the deletes are one transaction. The next run purges and deletes again.
  */
 export type PruneError =
     | { type: "purge_failed"; analysisId: string; cause: PgError }
     | { type: "busy"; analysisId: string; reasons: [BusyReason, ...BusyReason[]] }
     | { type: "sqlite_failed"; cause: DbError };
 
-/** What a completed prune did in Postgres: the count of the purged analyses. */
+/** What a completed prune did: the ids of the deleted anchors, and the count of the purged analyses. */
 export type PruneReclaim = {
+    readonly pruned: string[];
     readonly purged: number;
 };
 
 /** Reclaim the Postgres footprint of one analysis. The server passes the purge over its own pool. */
 export type PurgeAnalysisFn = (analysisId: string) => ResultAsync<AnalysisPurgeOutcome, PgError>;
-
-/**
- * The ids of the analyses homed at each of `dead`. The caller reads them before the prune: the busy gate
- * keeps an anchor whose analysis has work, and a purge needs a booted runtime.
- */
-export function analysesOfAnchors(dead: readonly Anchor[]): Result<{ anchorId: string; analysisIds: string[] }[], DbError> {
-    return Result.combine(dead.map((a) => listAnalysesByAnchor(a.id).map((analyses) => ({ anchorId: a.id, analysisIds: analyses.map((x) => x.id) }))));
-}
 
 /**
  * Reclaim the dead anchors' Postgres footprints, then delete their SQLite rows.
@@ -225,31 +319,38 @@ export function analysesOfAnchors(dead: readonly Anchor[]): Result<{ anchorId: s
  * `busyReasons` is the busy gate of one analysis, the check that the delete of an analysis runs directly
  * before its own steps. The caller checks each analysis first, and the check runs again directly before
  * each purge, because a turn, a run, or a profile can start on an analysis while the purges before it run.
+ *
+ * `dead` names the analyses that the caller read under the locks of their projects, and only those go. The folder can
+ * come back during the purges: a repair or a relocation then gives the anchor a new path, and a person can make a new
+ * analysis in it. The purge of an anchor stops at a new path, and the anchor stays in both cases.
  */
 export async function reclaimDeadAnchors(
-    dead: readonly Anchor[],
+    dead: readonly AnchorHome[],
     purge: PurgeAnalysisFn,
     busyReasons: (analysisId: string) => Promise<BusyReason[]>,
 ): Promise<Result<PruneReclaim, PruneError>> {
-    const listed = analysesOfAnchors(dead);
-    if (listed.isErr()) return err({ type: "sqlite_failed", cause: listed.error });
-    const analysisIds = listed.value.flatMap((a) => a.analysisIds);
-
+    const purgedIds: string[] = [];
     // Sequential, and it stops at the first failure: a purge that cannot complete means the rest of this
     // prune must not proceed, and naming the analysis it stopped on makes the abort actionable.
-    for (const analysisId of analysisIds) {
-        const [firstReason, ...otherReasons] = await busyReasons(analysisId);
-        if (firstReason !== undefined) return err({ type: "busy", analysisId, reasons: [firstReason, ...otherReasons] });
-        const purged = await purge(analysisId);
-        if (purged.isErr()) return err({ type: "purge_failed", analysisId, cause: purged.error });
+    for (const { anchorId, path, analyses } of dead) {
+        for (const { id: analysisId } of analyses) {
+            const [firstReason, ...otherReasons] = await busyReasons(analysisId);
+            const anchor = getAnchor(anchorId);
+            if (anchor.isErr()) return err({ type: "sqlite_failed", cause: anchor.error });
+            if (anchor.value?.cachedPath !== path) break;
+            if (firstReason !== undefined) return err({ type: "busy", analysisId, reasons: [firstReason, ...otherReasons] });
+            const purged = await purge(analysisId);
+            if (purged.isErr()) return err({ type: "purge_failed", analysisId, cause: purged.error });
+            purgedIds.push(analysisId);
+        }
     }
-
-    // The analyses→anchors FK has no ON DELETE CASCADE, so each dead anchor's analyses go first (their
-    // input refs cascade via the analysis FK) and the anchor itself after.
-    return Result.combine(dead.map((a) => deleteAnalysesForAnchor(a.id).andThen(() => deleteAnchor(a.id))))
-        .map(() => {
-            forgetSearchMisses(dead.map((a) => a.id));
-            return { purged: analysisIds.length };
+    return deletePrunedAnchors(
+        purgedIds,
+        dead.map(({ anchorId, path }) => ({ id: anchorId, path })),
+    )
+        .map((pruned) => {
+            forgetSearchMisses(pruned);
+            return { pruned, purged: purgedIds.length };
         })
         .mapErr((cause): PruneError => ({ type: "sqlite_failed", cause }));
 }

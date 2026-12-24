@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 import type { AnchorMarker, AnchorId } from "../../types/anchor.ts";
-import { mkdirResultAsync, pathExistsAsync, renameResultAsync, writeFileDurableResultAsync, writeFileResultAsync } from "../../lib/fs.ts";
+import { isAbsence, mkdirResultAsync, pathExistsAsync, renameResultAsync, writeFileDurableResultAsync, writeFileResultAsync } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { markerPath } from "../../lib/paths.ts";
 
@@ -52,15 +52,23 @@ export function readMarker(dir: string): ResultAsync<AnchorMarker | null, Marker
     // The existence probe keeps the meaning of `existsSync`: each failed `stat` (ENOENT, ENOTDIR when `dir`
     // is a file, EACCES on a parent) reads as "no marker", and only a marker that exists and fails its
     // read is an error.
-    return ResultAsync.fromSafePromise(pathExistsAsync(path)).andThen((exists) => {
-        if (!exists) return okAsync(null);
-        return ResultAsync.fromPromise(readMarkerText(path), (cause): MarkerError => ({ type: "marker_read_failed", path, cause })).andThen((raw) => {
-            if (raw === null) return errAsync<AnchorMarker, MarkerError>({ type: "marker_corrupt", path, raw: `more than ${MARKER_MAX_BYTES} bytes` });
-            const marker = JSON.parseWith(raw, anchorMarkerSchema);
-            if (!marker) return errAsync<AnchorMarker, MarkerError>({ type: "marker_corrupt", path, raw });
-            return okAsync<AnchorMarker, MarkerError>(marker);
-        });
+    return ResultAsync.fromSafePromise(pathExistsAsync(path)).andThen((exists) => (exists ? readMarkerAt(path) : okAsync(null)));
+}
+
+type MarkerReadError = Exclude<MarkerError, { type: "marker_write_failed" }>;
+
+function readMarkerAt(path: string): ResultAsync<AnchorMarker, MarkerReadError> {
+    return ResultAsync.fromPromise(readMarkerText(path), (cause): MarkerReadError => ({ type: "marker_read_failed", path, cause })).andThen((raw) => {
+        if (raw === null) return errAsync<AnchorMarker, MarkerReadError>({ type: "marker_corrupt", path, raw: `more than ${MARKER_MAX_BYTES} bytes` });
+        const marker = JSON.parseWith(raw, anchorMarkerSchema);
+        if (!marker) return errAsync<AnchorMarker, MarkerReadError>({ type: "marker_corrupt", path, raw });
+        return okAsync<AnchorMarker, MarkerReadError>(marker);
     });
+}
+
+/** {@link readMarker}, but `ok(null)` only when the system says that no marker is there. A `stat` that fails for another cause is an error too. */
+export function readMarkerStrict(dir: string): ResultAsync<AnchorMarker | null, MarkerReadError> {
+    return readMarkerAt(markerPath(dir)).orElse((e) => (e.type === "marker_read_failed" && isAbsence(e.cause) ? okAsync(null) : errAsync(e)));
 }
 
 /**

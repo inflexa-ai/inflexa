@@ -1,21 +1,26 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { okAsync } from "neverthrow";
+import { okAsync, ResultAsync } from "neverthrow";
 import type { AnalysisPurgeOutcome, DbError as PgError } from "@inflexa-ai/harness";
 
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { ServerBootState } from "../../../api/server.ts";
-import { insertAnchor, setDownloadDir } from "../../../db/primary_mutation.ts";
+import { insertAnchor, setDownloadDir, updateAnalysisProject, updateAnchorCachedPath } from "../../../db/primary_mutation.ts";
 import { getAnchor, getProjectDownloads, listAnalysesByAnchor } from "../../../db/primary_query.ts";
+import { present } from "../../../lib/present.ts";
+import { lookAtPath, type PathLook } from "../../../lib/fs.ts";
 import { asStr256 } from "../../../lib/types.ts";
+import { repairAnchorAt } from "../../../modules/anchor/backstop.ts";
 import { readMarker, writeMarker } from "../../../modules/anchor/marker.ts";
+import { lockProjectOfAnalysis, lockProjects } from "../../../modules/project/project.ts";
 import { attachTestSource, freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
-import { stringContaining } from "../../../test_support/matchers.ts";
+import { arrayContaining, stringContaining } from "../../../test_support/matchers.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
+import { until } from "../../../test_support/until.ts";
 import type { ServerBoot } from "../../boot.ts";
 import { anchorRoutes, type AnchorRouteOpts } from "../anchors.ts";
 
@@ -48,6 +53,23 @@ function opts(busy: (analysisId: string) => BusyReason[] = () => []): { opts: An
                 purged.push(analysisId);
                 return okAsync<AnalysisPurgeOutcome, PgError>(PURGED);
             },
+            lockProjects,
+            lookAt: (path) => lookAtPath(path),
+        },
+    };
+}
+
+/** `base`, and a promise that settles when the prune asks for its locks. */
+function atLock(base: AnchorRouteOpts<Handle>): { opts: AnchorRouteOpts<Handle>; asked: Promise<null> } {
+    const asked = Promise.withResolvers<null>();
+    return {
+        asked: asked.promise,
+        opts: {
+            ...base,
+            lockProjects: (ids) => {
+                asked.resolve(null);
+                return lockProjects(ids);
+            },
         },
     };
 }
@@ -65,7 +87,7 @@ function tmp(): string {
 }
 
 /** A dead anchor: it wrote a marker, and its folder is gone. */
-function seedDead(id: string, analyses: string[] = []): void {
+function seedDead(id: string, analyses: string[] = [], projectId = "p1"): void {
     insertAnchor({ id, createdAt: 1, updatedAt: 1, cachedPath: `/gone/${id}`, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
     for (const analysisId of analyses) {
         insertTestAnalysis({
@@ -75,7 +97,7 @@ function seedDead(id: string, analyses: string[] = []): void {
             name: asStr256(analysisId),
             slug: analysisId,
             anchorId: id,
-            projectId: "p1",
+            projectId,
         });
     }
 }
@@ -332,6 +354,7 @@ describe("POST /api/v1/anchors/prune", () => {
         const busyNow = new Set<string>();
         const purged: string[] = [];
         const raceOpts: AnchorRouteOpts<Handle> = {
+            ...opts().opts,
             busyReasons: (analysisId) => Promise.resolve(busyNow.has(analysisId) ? ["chat_turn"] : []),
             purgeFor: () => (analysisId) => {
                 purged.push(analysisId);
@@ -353,6 +376,380 @@ describe("POST /api/v1/anchors/prune", () => {
                 .map((a) => a.id)
                 .toSorted(),
         ).toEqual(["a1", "a2"]);
+        expect(getAnchor("D1")._unsafeUnwrap()).not.toBeNull();
+    });
+
+    test("a prune holds the lock of each of its projects until the rows are gone (scenario: A write waits for a prune)", async () => {
+        seedDead("D1", ["a1"], "p2");
+        seedDead("D2", ["b1"], "p1");
+        const waiting: ReturnType<typeof lockProjectOfAnalysis>[] = [];
+        const purged = Promise.withResolvers<null>();
+        const waitingOpts: AnchorRouteOpts<Handle> = {
+            ...opts().opts,
+            busyReasons: () => Promise.resolve([]),
+            purgeFor: () => () => {
+                if (waiting.length === 0) waiting.push(lockProjectOfAnalysis("a1"), lockProjectOfAnalysis("b1"));
+                return ResultAsync.fromSafePromise(purged.promise.then(() => PURGED));
+            },
+        };
+        const prune = post(anchorRoutes(readyBoot, waitingOpts), "/prune", {});
+        await until(() => waiting.length > 0);
+        // A free lock goes to its waiter in less time than this.
+        await Promise.sleep(20);
+        purged.resolve(null);
+
+        expect(await jsonBody(prune)).toHaveProperty("pruned", ["D1", "D2"]);
+        expect((await Promise.all(waiting)).map((held) => held._unsafeUnwrap())).toEqual([null, null]);
+    });
+
+    test("a folder that comes back while the prune waits for the lock stays (scenario: A folder that comes back during the wait)", async () => {
+        seedDead("D1", ["a1"]);
+        const held = present((await lockProjectOfAnalysis("a1"))._unsafeUnwrap());
+        const t = opts();
+        const waits = atLock(t.opts);
+        const prune = post(anchorRoutes(readyBoot, waits.opts), "/prune", { anchorIds: ["D1"] });
+        await waits.asked;
+        const back = tmp();
+        (await writeMarker(back, "D1"))._unsafeUnwrap();
+        (await repairAnchorAt(back))._unsafeUnwrap();
+        held.release();
+
+        expect(await jsonBody(prune)).toMatchObject({ dead: [], pruned: [], purged: 0 });
+        expect(t.purged).toEqual([]);
+        expect(getAnchor("D1")._unsafeUnwrap()).toHaveProperty("cachedPath", back);
+    });
+
+    test("a folder that stops to answer keeps its anchor, and the prune frees its locks (scenario: A folder that does not answer under the locks)", async () => {
+        seedDead("D1", ["a1"]);
+        seedDead("D2", ["b1"]);
+        const t = opts();
+        const waits = atLock(t.opts);
+        let underLocks = false;
+        void waits.asked.then(() => (underLocks = true));
+        const lookAt = (path: string): Promise<PathLook> => (underLocks && path === "/gone/D1" ? new Promise<PathLook>(() => undefined) : lookAtPath(path));
+
+        const response = await jsonBody(post(anchorRoutes(readyBoot, { ...waits.opts, lookAt }), "/prune", {}));
+
+        expect(response).toHaveProperty("kept", [{ anchorId: "D1", path: "/gone/D1", places: [{ path: "/gone/D1", reason: "no_answer" }] }]);
+        expect(response).toMatchObject({ pruned: ["D2"], purged: 1 });
+        expect(t.purged).toEqual(["b1"]);
+        const held = present((await lockProjectOfAnalysis("a1"))._unsafeUnwrap());
+        held.release();
+    });
+
+    test("an anchor that gets a new folder during the purge stays, and no other analysis of it is purged (scenario: A repair during the purge)", async () => {
+        seedDead("D1", ["a1", "a2"]);
+        seedDead("D2");
+        const purged: string[] = [];
+        const repairs: AnchorRouteOpts<Handle> = {
+            ...opts().opts,
+            // Work starts in the new folder: it is no reason to stop the prune of the other anchors.
+            busyReasons: () => Promise.resolve(purged.length > 0 ? ["chat_turn"] : []),
+            purgeFor: () => (analysisId) => {
+                purged.push(analysisId);
+                updateAnchorCachedPath("D1", "/back/D1")._unsafeUnwrap();
+                return okAsync<AnalysisPurgeOutcome, PgError>(PURGED);
+            },
+        };
+
+        const response = await jsonBody(post(anchorRoutes(readyBoot, repairs), "/prune", {}));
+
+        expect(response).toMatchObject({ pruned: ["D2"], purged: 1 });
+        const left = listAnalysesByAnchor("D1")._unsafeUnwrap();
+        expect([...left.map((a) => a.id), ...purged].toSorted()).toEqual(["a1", "a2"]);
+        expect(getAnchor("D1")._unsafeUnwrap()).toHaveProperty("cachedPath", "/back/D1");
+    });
+
+    test("an anchor whose marker is in more than one folder is not gone (scenario: A search with no clear answer)", async () => {
+        seedDead("D1", ["a1"]);
+        for (const id of ["K1", "K2"]) {
+            const copy = tmp();
+            (await writeMarker(copy, "D1"))._unsafeUnwrap();
+            insertAnchor({ id, createdAt: 1, updatedAt: 1, cachedPath: copy, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        }
+        const routes = anchorRoutes(readyBoot, opts().opts);
+        expect(await jsonBody(post(routes, "/prune", { cwd: tmp() }))).toMatchObject({ dead: [], pruned: [] });
+        expect(getAnchor("D1")._unsafeUnwrap()).not.toBeNull();
+    });
+
+    test("a folder that comes back after the list stays (scenario: A folder that comes back after the list)", async () => {
+        seedDead("D1", ["a1"]);
+        const other = tmp();
+        insertAnchor({ id: "K1", createdAt: 1, updatedAt: 1, cachedPath: other, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        const routes = anchorRoutes(readyBoot, opts().opts);
+        const cwd = tmp();
+        expect(await jsonBody(post(routes, "/prune", { dryRun: true, cwd }))).toMatchObject({ dead: [{ anchorId: "D1" }] });
+
+        (await writeMarker(other, "D1"))._unsafeUnwrap();
+
+        expect(await jsonBody(post(routes, "/prune", { anchorIds: ["D1"], cwd }))).toMatchObject({ dead: [], pruned: [], purged: 0 });
+        expect(getAnchor("D1")._unsafeUnwrap()).toHaveProperty("cachedPath", other);
+        expect(listAnalysesByAnchor("D1")._unsafeUnwrap()).toHaveLength(1);
+    });
+
+    test("an analysis that a person makes during the purge stays, with its anchor (scenario: A new analysis during the purge)", async () => {
+        seedDead("D1", ["a1"]);
+        const row = { createdAt: 1, updatedAt: 1, name: asStr256("new"), slug: "new", anchorId: "D1", projectId: "p2" };
+        const makesOne: AnchorRouteOpts<Handle> = {
+            ...opts().opts,
+            busyReasons: () => Promise.resolve([]),
+            purgeFor: () => () => {
+                insertTestAnalysis({ id: "new", ...row });
+                return okAsync<AnalysisPurgeOutcome, PgError>(PURGED);
+            },
+        };
+
+        const response = await jsonBody(post(anchorRoutes(readyBoot, makesOne), "/prune", { anchorIds: ["D1"] }));
+
+        expect(response).toMatchObject({ pruned: [], purged: 1 });
+        expect(
+            listAnalysesByAnchor("D1")
+                ._unsafeUnwrap()
+                .map((a) => a.id),
+        ).toEqual(["new"]);
+        expect(getAnchor("D1")._unsafeUnwrap()).not.toBeNull();
+    });
+
+    /** A tracked folder at a place of the search: the folder of another anchor. */
+    function searchPlace(id: string): string {
+        const dir = tmp();
+        insertAnchor({ id, createdAt: 1, updatedAt: 1, cachedPath: dir, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        return dir;
+    }
+
+    test("a recorded folder with no permission keeps its anchor only (scenario: A folder that gives an error)", async () => {
+        const locked = tmp();
+        const cachedPath = join(locked, "study");
+        mkdirSync(cachedPath);
+        insertAnchor({ id: "D1", createdAt: 1, updatedAt: 1, cachedPath, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        seedDead("D2");
+        const routes = anchorRoutes(readyBoot, opts().opts);
+        chmodSync(locked, 0o000);
+        try {
+            const places = [{ path: cachedPath, reason: "unreadable" }];
+            const preview = await jsonBody(post(routes, "/prune", { dryRun: true }));
+            expect(preview).toMatchObject({ dead: [{ anchorId: "D2", warnings: places }], kept: [{ anchorId: "D1", path: cachedPath, places }] });
+            const response = await jsonBody(
+                post(routes, "/prune", { anchorIds: ["D1", "D2"], accepted: ["D1", "D2"].map((anchorId) => ({ anchorId, warnings: places })) }),
+            );
+            expect(response).toMatchObject({ pruned: ["D2"], kept: [{ anchorId: "D1" }] });
+        } finally {
+            chmodSync(locked, 0o700);
+        }
+        expect(getAnchor("D1")._unsafeUnwrap()).not.toBeNull();
+    });
+
+    test("a recorded folder that does not answer keeps its anchor only (scenario: A folder that does not answer)", async () => {
+        seedDead("D1", ["a1"]);
+        seedDead("D2", ["b1"]);
+        const t = opts();
+        const lookAt = (path: string): Promise<PathLook> => (path === "/gone/D1" ? new Promise<PathLook>(() => undefined) : lookAtPath(path));
+
+        const response = await jsonBody(post(anchorRoutes(readyBoot, { ...t.opts, lookAt }), "/prune", {}));
+
+        expect(response).toMatchObject({ pruned: ["D2"], kept: [{ anchorId: "D1", places: [{ path: "/gone/D1", reason: "no_answer" }] }] });
+        expect(t.purged).toEqual(["b1"]);
+    }, 10_000);
+
+    // Each kind spoils a place of the search, where the folder of D1 now is, and gives the end of the spoil.
+    const unclearKinds: [name: string, reason: string, spoil: (dir: string) => () => void][] = [
+        [
+            "a folder with no permission",
+            "unreadable",
+            (dir) => {
+                chmodSync(dir, 0o000);
+                return () => chmodSync(dir, 0o700);
+            },
+        ],
+        [
+            "a marker with no permission",
+            "unreadable",
+            (dir) => {
+                chmodSync(join(dir, ".inflexa", "id"), 0o000);
+                return () => undefined;
+            },
+        ],
+        [
+            "a damaged marker",
+            "unreadable",
+            (dir) => {
+                writeFileSync(join(dir, ".inflexa", "id"), "{");
+                return () => undefined;
+            },
+        ],
+        [
+            "a marker that does not answer",
+            "no_answer",
+            (dir) => {
+                rmSync(join(dir, ".inflexa", "id"));
+                const pipe = hungMarker(dir);
+                return () => releaseHungMarker(pipe);
+            },
+        ],
+    ];
+    for (const [name, reason, spoil] of unclearKinds) {
+        test(`${name} at a place of the search is a warning, and the prune takes the anchor only when the person accepts it (scenario: A search with an unclear place)`, async () => {
+            seedDead("D1", ["a1"]);
+            const place = searchPlace("K1");
+            (await writeMarker(place, "D1"))._unsafeUnwrap();
+            const end = spoil(place);
+            const t = opts();
+            const routes = anchorRoutes(readyBoot, t.opts);
+            const cwd = tmp();
+            const warnings = [{ path: place, reason }];
+            try {
+                expect(await jsonBody(post(routes, "/prune", { dryRun: true, cwd, anchorIds: ["D1"] }))).toMatchObject({
+                    dead: [{ anchorId: "D1", analysisCount: 1, warnings }],
+                });
+                for (const body of [{ cwd }, { cwd, anchorIds: ["D1"], accepted: [{ anchorId: "D2", warnings }] }]) {
+                    const kept = await jsonBody(post(routes, "/prune", body));
+                    expect(kept).toMatchObject({ dead: [], pruned: [] });
+                    expect(kept).toHaveProperty("kept", arrayContaining([{ anchorId: "D1", path: "/gone/D1", places: warnings }]));
+                }
+                expect(t.purged).toEqual([]);
+                expect(listAnalysesByAnchor("D1")._unsafeUnwrap()).toHaveLength(1);
+
+                expect(await jsonBody(post(routes, "/prune", { cwd, anchorIds: ["D1"], accepted: [{ anchorId: "D1", warnings }] }))).toMatchObject({
+                    pruned: ["D1"],
+                    purged: 1,
+                });
+                expect(getAnchor("D1")._unsafeUnwrap()).toBeNull();
+            } finally {
+                end();
+            }
+        }, 30_000);
+    }
+
+    test("a folder whose parent is empty has a warning, and one beside another folder has none (scenario: A drive that is not connected)", async () => {
+        const mountPoint = tmp();
+        const lived = tmp();
+        mkdirSync(join(lived, "other"));
+        for (const [id, cachedPath] of [
+            ["D1", join(mountPoint, "lab", "study")],
+            ["D2", join(lived, "study")],
+        ] as const)
+            insertAnchor({ id, createdAt: 1, updatedAt: 1, cachedPath, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        const routes = anchorRoutes(readyBoot, opts().opts);
+
+        const preview = await jsonBody(post(routes, "/prune", { dryRun: true, cwd: tmp() }));
+        expect(preview).toHaveProperty("dead", [
+            { anchorId: "D1", path: join(mountPoint, "lab", "study"), analysisCount: 0, warnings: [{ path: mountPoint, reason: "drive" }] },
+            { anchorId: "D2", path: join(lived, "study"), analysisCount: 0 },
+        ]);
+        expect(await jsonBody(post(routes, "/prune", {}))).toMatchObject({ pruned: ["D2"], kept: [{ anchorId: "D1" }] });
+        // The empty folder stays: the person only accepts the warning.
+        expect(
+            await jsonBody(post(routes, "/prune", { anchorIds: ["D1"], accepted: [{ anchorId: "D1", warnings: [{ path: mountPoint, reason: "drive" }] }] })),
+        ).toMatchObject({ pruned: ["D1"] });
+    });
+
+    test("a warning that is new since the list keeps the anchor (scenario: A warning that is new since the list)", async () => {
+        const mountPoint = tmp();
+        insertAnchor({ id: "D1", createdAt: 1, updatedAt: 1, cachedPath: join(mountPoint, "study"), markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        const place = searchPlace("K1");
+        const routes = anchorRoutes(readyBoot, opts().opts);
+        const seen = [{ path: mountPoint, reason: "drive" }];
+        expect(await jsonBody(post(routes, "/prune", { dryRun: true }))).toMatchObject({ dead: [{ anchorId: "D1", warnings: seen }] });
+
+        (await writeMarker(place, "D1"))._unsafeUnwrap();
+        writeFileSync(join(place, ".inflexa", "id"), "{");
+        const response = await jsonBody(post(routes, "/prune", { anchorIds: ["D1"], accepted: [{ anchorId: "D1", warnings: seen }] }));
+
+        expect(response).toMatchObject({ pruned: [], kept: [{ anchorId: "D1", places: [...seen, { path: place, reason: "unreadable" }] }] });
+        expect(getAnchor("D1")._unsafeUnwrap()).not.toBeNull();
+    });
+
+    test("a recorded folder that is a link to nothing, or is below one, has a warning (scenario: A link to a drive that is not connected)", async () => {
+        const base = tmp();
+        const link = join(base, "study");
+        symlinkSync(join(base, "drive", "study"), link);
+        for (const [id, cachedPath] of [
+            ["D1", link],
+            ["D2", join(link, "below")],
+        ] as const)
+            insertAnchor({ id, createdAt: 1, updatedAt: 1, cachedPath, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+
+        const preview = await jsonBody(post(anchorRoutes(readyBoot, opts().opts), "/prune", { dryRun: true }));
+
+        const warnings = [{ path: link, reason: "drive" }];
+        expect(preview).toMatchObject({
+            dead: [
+                { anchorId: "D1", warnings },
+                { anchorId: "D2", warnings },
+            ],
+        });
+    });
+
+    // `at` is the nearest folder that is not gone. No path of this table is on the disk of the test.
+    const above: [name: string, path: string, at: string, look: () => Promise<PathLook>, reason: string][] = [
+        ["the folder of drives of macOS", "/Volumes/no-such-usb/study", "/Volumes", () => Promise.resolve("there"), "drive"],
+        ["the folder of drives of a person", "/run/media/no-such-person/usb/study", "/run/media/no-such-person", () => Promise.resolve("there"), "drive"],
+        ["a folder that the server cannot read", "/no-such-lab/a/study", "/no-such-lab/a", () => Promise.resolve("unreadable"), "unreadable"],
+        ["a folder that does not answer", "/no-such-lab/b/c/study", "/no-such-lab/b", () => new Promise<PathLook>(() => undefined), "no_answer"],
+    ];
+    for (const [name, cachedPath, at, look, reason] of above) {
+        test(`${name} above the recorded folder is a warning (scenario: A drive that is not connected)`, async () => {
+            insertAnchor({ id: "D1", createdAt: 1, updatedAt: 1, cachedPath, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+            const lookAt = (path: string): Promise<PathLook> => (path === at ? look() : Promise.resolve("gone"));
+
+            const preview = await jsonBody(post(anchorRoutes(readyBoot, { ...opts().opts, lookAt }), "/prune", { dryRun: true }));
+
+            expect(preview).toMatchObject({ dead: [{ anchorId: "D1", warnings: [{ path: at, reason }] }] });
+        }, 10_000);
+    }
+
+    test("a folder above that the search reads too is one warning", async () => {
+        const place = searchPlace("K1");
+        const pipe = hungMarker(place);
+        insertAnchor({ id: "D1", createdAt: 1, updatedAt: 1, cachedPath: join(place, "study"), markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        const lookAt = (path: string): Promise<PathLook> => (path === place ? new Promise<PathLook>(() => undefined) : lookAtPath(path));
+        try {
+            const preview = await jsonBody(post(anchorRoutes(readyBoot, { ...opts().opts, lookAt }), "/prune", { dryRun: true, anchorIds: ["D1"] }));
+            expect(preview).toMatchObject({ dead: [{ anchorId: "D1", warnings: [{ path: place, reason: "no_answer" }] }] });
+        } finally {
+            releaseHungMarker(pipe);
+        }
+    }, 10_000);
+
+    test("a prune of named anchors looks at no recorded folder of another anchor", async () => {
+        seedDead("D1");
+        seedDead("D2");
+        const looked: string[] = [];
+        const lookAt = (path: string): Promise<PathLook> => {
+            looked.push(path);
+            return lookAtPath(path);
+        };
+        expect(await jsonBody(post(anchorRoutes(readyBoot, { ...opts().opts, lookAt }), "/prune", { anchorIds: ["D1"] }))).toMatchObject({ pruned: ["D1"] });
+        expect(looked).toContain("/gone/D1");
+        expect(looked).not.toContain("/gone/D2");
+    });
+
+    test("a folder that goes away between two looks does not end the walk up (scenario: A drive that is not connected)", async () => {
+        const mountPoint = tmp();
+        const unmounted = join(mountPoint, "usb");
+        insertAnchor({ id: "D1", createdAt: 1, updatedAt: 1, cachedPath: join(unmounted, "study"), markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        // The look saw the folder, and it is not on the disk any more.
+        const lookAt = (path: string): Promise<PathLook> => (path === unmounted ? Promise.resolve("there") : lookAtPath(path));
+
+        const preview = await jsonBody(post(anchorRoutes(readyBoot, { ...opts().opts, lookAt }), "/prune", { dryRun: true }));
+
+        expect(preview).toMatchObject({ dead: [{ anchorId: "D1", warnings: [{ path: mountPoint, reason: "drive" }] }] });
+    });
+
+    test("an analysis that moves to another project during the wait keeps its anchor (scenario: An analysis that moves during the wait)", async () => {
+        seedDead("D1", ["a1"], "p1");
+        seedDead("D2", ["b1"], "p1");
+        seedDead("D3", ["c1"], "p2");
+        const held = present((await lockProjectOfAnalysis("a1"))._unsafeUnwrap());
+        const t = opts();
+        const waits = atLock(t.opts);
+        const prune = post(anchorRoutes(readyBoot, waits.opts), "/prune", { anchorIds: ["D1", "D2"] });
+        await waits.asked;
+        updateAnalysisProject("a1", "p2")._unsafeUnwrap();
+        held.release();
+
+        expect(await jsonBody(prune)).toMatchObject({ pruned: ["D2"] });
+        expect(t.purged).toEqual(["b1"]);
         expect(getAnchor("D1")._unsafeUnwrap()).not.toBeNull();
     });
 

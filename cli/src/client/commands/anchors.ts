@@ -1,4 +1,6 @@
-import { confirm, fail } from "../../lib/cli.ts";
+import type { DeadAnchorView, KeptAnchorView, UnclearPlace } from "../../api/anchors.ts";
+import { confirm, fail, stdinIsTTY, stdoutIsTTY } from "../../lib/cli.ts";
+import { visibleText } from "../../lib/env.ts";
 import { expandAndResolve } from "../../lib/paths.ts";
 import { DEFAULT_CLIENT_OPTS, describeClientError, type ClientError, type ClientOpts } from "../api.ts";
 import { pruneAnchors, relocateAnchor, repairAnchor } from "../anchors.ts";
@@ -64,27 +66,106 @@ export async function anchorRelocate(
     fail("Usage: inflexa relocate <from-path> <to-path>   OR   inflexa relocate --from <prefix> --to <prefix>");
 }
 
+/** What a person reads about a place that gave no clear answer. */
+function describePlace({ path, reason }: UnclearPlace): string {
+    switch (reason) {
+        case "no_answer":
+            return `${path} does not answer`;
+        case "unreadable":
+            return `the server cannot read ${path}`;
+        case "drive":
+            return `${path} can be the place of a drive that is not connected`;
+        default: {
+            const exhaustive: never = reason;
+            throw new Error(`unhandled unclear place: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
+/** The first place, and the count of the others: each line of a list can name the same places. */
+function describePlaces(places: readonly UnclearPlace[]): string {
+    const [first, ...others] = places;
+    if (first === undefined) return "";
+    return others.length === 0 ? describePlace(first) : `${describePlace(first)}, and ${others.length} more place(s) gave no clear answer`;
+}
+
+/** What a person can do about a place before the next prune. */
+function describeRemedy(reason: UnclearPlace["reason"]): string {
+    switch (reason) {
+        case "no_answer":
+        case "drive":
+            return "Connect its drive";
+        case "unreadable":
+            return "Give the server access to it, or repair its marker .inflexa/id";
+        default: {
+            const exhaustive: never = reason;
+            throw new Error(`unhandled unclear place: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
+const samePlace = (a: UnclearPlace, b: UnclearPlace): boolean => a.path === b.path && a.reason === b.reason;
+
+/** The places in the warnings of each anchor of a list of two or more: the command shows such a place one time, above the list. */
+function sharedPlaces(dead: readonly DeadAnchorView[]): UnclearPlace[] {
+    const [first, ...others] = dead;
+    if (first === undefined || others.length === 0) return [];
+    return (first.warnings ?? []).filter((place) => others.every((a) => a.warnings?.some((w) => samePlace(w, place)) === true));
+}
+
+/** Print a line that can hold a path: the name of a folder must not change what the person reads. */
+function print(line: string): void {
+    console.log(visibleText(line));
+}
+
+function printKept(kept: readonly KeptAnchorView[] = []): void {
+    for (const a of kept) print(`  Kept anchor ${a.anchorId}  ${a.path}: ${describePlaces(a.places)}.`);
+}
+
+/** What `inflexa prune` asks of the terminal. A test replaces it. */
+export type PruneTerminal = {
+    /** Whether a person sees the list before the answer. */
+    readonly interactive: () => boolean;
+    readonly confirm: (question: string) => Promise<boolean>;
+};
+
+const DEFAULT_PRUNE_TERMINAL: PruneTerminal = { interactive: () => stdinIsTTY() && stdoutIsTTY(), confirm };
+
 /**
- * `inflexa prune` — drop the anchors whose folders are confirmed gone, and purge their analyses. The
- * confirmation covers the anchors of the dry run only: the prune names them, thus an anchor whose folder
- * goes after the preview is not taken.
+ * `inflexa prune` — drop the anchors whose folders are gone, and purge their analyses. The confirmation covers the
+ * anchors and the warnings of the dry run only: the prune names them, thus an anchor whose folder goes after the
+ * preview is not taken. With no terminal, or with the list in a pipe or a file, no person
+ * saw the warnings, thus each anchor with a warning stays.
  */
-export async function anchorPrune(opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+export async function anchorPrune(opts: ClientOpts = DEFAULT_CLIENT_OPTS, terminal: PruneTerminal = DEFAULT_PRUNE_TERMINAL): Promise<void> {
     const cwd = process.cwd();
     const preview = (await pruneAnchors({ dryRun: true, cwd }, opts)).match((v) => v, failClient);
     if (preview.dead.length === 0) {
-        console.log("Nothing to prune.");
+        print("Nothing to prune.");
+        printKept(preview.kept);
         return;
     }
-    console.log(`Found ${preview.dead.length} anchor(s) whose folders are gone:`);
-    for (const a of preview.dead) console.log(`  ${a.anchorId}  ${a.path}  (${a.analysisCount} analyses)`);
-    if (!(await confirm("Delete these anchors and their analyses?"))) {
-        console.log("Cancelled.");
+    const shared = sharedPlaces(preview.dead);
+    for (const place of shared)
+        print(`Warning for each folder of the list: ${describePlace(place)}. ${describeRemedy(place.reason)}, then run \`inflexa prune\` again.`);
+    print(`Found ${preview.dead.length} anchor(s) whose folders are gone:`);
+    for (const a of preview.dead) {
+        print(`  ${a.anchorId}  ${a.path}  (${a.analysisCount} analyses)`);
+        const own = a.warnings?.filter((place) => !shared.some((s) => samePlace(s, place))) ?? [];
+        if (own.length > 0) print(`    Warning: ${describePlaces(own)}. The folder can still be there.`);
+    }
+    printKept(preview.kept);
+    const warnings = preview.dead.flatMap((a) => (a.warnings === undefined ? [] : [{ anchorId: a.anchorId, warnings: a.warnings }]));
+    const warned = warnings.length === 0 ? "" : ` ${warnings.length} of ${preview.dead.length} have a warning.`;
+    if (!(await terminal.confirm(`Delete these anchors and their analyses?${warned}`))) {
+        print("Cancelled.");
         return;
     }
-    const outcome = (await pruneAnchors({ anchorIds: preview.dead.map((a) => a.anchorId), cwd }, opts)).match((v) => v, failClient);
-    console.log(`Pruned ${outcome.pruned.length} anchor(s).`);
-    if (outcome.purged > 0) console.log(`  Reclaimed ${outcome.purged} analysis(es) from Postgres.`);
+    const accepted = terminal.interactive() ? warnings : [];
+    const outcome = (await pruneAnchors({ anchorIds: preview.dead.map((a) => a.anchorId), accepted, cwd }, opts)).match((v) => v, failClient);
+    print(`Pruned ${outcome.pruned.length} anchor(s).`);
+    if (outcome.purged > 0) print(`  Reclaimed ${outcome.purged} analysis(es) from Postgres.`);
     for (const s of outcome.skipped)
-        console.log(`  Kept anchor ${s.anchorId}: work holds analysis ${s.analysisId} (${s.reasons.join(", ")}). Run \`inflexa prune\` again later.`);
+        print(`  Kept anchor ${s.anchorId}: work holds analysis ${s.analysisId} (${s.reasons.join(", ")}). Run \`inflexa prune\` again later.`);
+    printKept(outcome.kept);
 }

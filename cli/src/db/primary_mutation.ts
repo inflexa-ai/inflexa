@@ -296,18 +296,39 @@ export function recordAnalysisActivity(id: string, atMs: number): Result<number,
     });
 }
 
-/** Deletes every analysis homed at an anchor. Used by `prune` before dropping a dead anchor, since the analyses→anchors FK has no ON DELETE CASCADE. No source changes: a source has no anchor. Returns rows deleted from analyses. */
-export function deleteAnalysesForAnchor(anchorId: string): Result<number, DbError> {
-    return tryMutation("deleteAnalysesForAnchor", (conn) => {
-        return countDeleted(conn, "DELETE FROM analyses WHERE anchor_id = ? RETURNING id", anchorId);
-    });
-}
-
 /** Deletes a single analysis by id. Its child rows (the run marks, the legacy mark, the recent files) cascade via their FKs. Returns rows deleted from analyses — `0` when no such row exists. */
 export function deleteAnalysis(id: string): Result<number, DbError> {
     return tryMutation("deleteAnalysis", (conn) => {
         return countDeleted(conn, "DELETE FROM analyses WHERE id = ? RETURNING id", id);
     });
+}
+
+/**
+ * Deletes the analyses of `analysisIds`, then each anchor of `anchors` that is still at its `path` and holds no analysis,
+ * in one transaction of two statements. Gives the ids of the deleted anchors.
+ *
+ * The folder of a dead anchor can come back while the caller purges its analyses. Thus an anchor with a new path, or
+ * with an analysis that is not in `analysisIds`, stays.
+ */
+export function deletePrunedAnchors(
+    analysisIds: readonly string[],
+    anchors: readonly { readonly id: string; readonly path: string }[],
+): Result<string[], DbError> {
+    return withTransaction("deletePrunedAnchors", () =>
+        tryMutation("deletePrunedAnchors", (conn) => {
+            conn.query("DELETE FROM analyses WHERE id IN (SELECT value FROM json_each(?))").run(JSON.stringify(analysisIds));
+            // The statement returns `id` by name, so the row shape below holds.
+            return conn
+                .query<{ id: string }, [string]>(
+                    `DELETE FROM anchors
+                     WHERE (id, cached_path) IN (SELECT value ->> 'id', value ->> 'path' FROM json_each(?))
+                       AND NOT EXISTS (SELECT 1 FROM analyses WHERE analyses.anchor_id = anchors.id)
+                     RETURNING id`,
+                )
+                .all(JSON.stringify(anchors))
+                .map((r) => r.id);
+        }),
+    );
 }
 
 /** The refusal of {@link deleteProject} while the project holds an analysis. */

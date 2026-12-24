@@ -2,6 +2,7 @@ import { randomUUIDv7 } from "bun";
 import { dirname, resolve } from "node:path";
 import { ok, err, Result, ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
+import type { UnclearPlace } from "../../api/anchors.ts";
 import type { Anchor, AnchorMarker } from "../../types/anchor.ts";
 import type { DbError } from "../../db/errors.ts";
 import { getAnchor, listAnchors } from "../../db/primary_query.ts";
@@ -9,7 +10,7 @@ import { insertAnchor, touchAnchor, updateAnchorCachedPath } from "../../db/prim
 import { isDirWritable, mkdirNewAsync } from "../../lib/fs.ts";
 import { canonicalPathAsync, markerPath } from "../../lib/paths.ts";
 import { withinDeadline } from "../../lib/timer.ts";
-import { findMarkerUpwards, readMarker, replaceMarker, writeMarker, writeNewMarker, type MarkerError } from "./marker.ts";
+import { findMarkerUpwards, readMarker, readMarkerStrict, replaceMarker, writeMarker, writeNewMarker, type MarkerError } from "./marker.ts";
 
 /** Bridge a marker-layer failure into the db-layer error type so callers that return `Result<T, DbError>` can propagate it without widening their error union. */
 function markerToDbError(op: string, e: MarkerError, kind: "query_failed" | "mutation_failed" = "query_failed"): DbError {
@@ -143,23 +144,21 @@ export const MARKER_READ_LIMIT_MS = 2_000;
  * until the mount answers or fails. A probe of a folder with a read here joins that read and starts no second one,
  * thus a folder that does not answer holds one thread, however many resolves ask for it.
  */
-const pendingReads = new Map<string, Promise<AnchorMarker | null>>();
+const pendingReads = new Map<string, Promise<AnchorMarker | null | "unreadable">>();
 
 /**
  * What a probe of the marker of a folder found. `unknown`: the read did not answer within
  * {@link MARKER_READ_LIMIT_MS}. The folder can hold the marker, thus no heal, no copy decision, and no count of
- * unique hits may act on it.
+ * unique hits may act on it. `unreadable`: the read failed, or the marker is damaged. A resolve treats it as no match,
+ * because it must not abort on an unrelated damaged marker, and a prune names the folder to the person.
  */
-export type MarkerProbe = "match" | "no_match" | "unknown";
+export type MarkerProbe = "match" | "no_match" | "unreadable" | "unknown";
 
-/**
- * Probe `dir` for a valid marker with the UUID `anchorId`. Corrupt or absent markers are
- * treated as non-matching here: resolution must not abort on an unrelated corrupt marker.
- */
+/** Probe `dir` for a valid marker with the UUID `anchorId`. */
 export async function probeMarker(dir: string, anchorId: string): Promise<MarkerProbe> {
     let read = pendingReads.get(dir);
     if (read === undefined) {
-        const started = readMarker(dir).unwrapOr(null);
+        const started = readMarkerStrict(dir).unwrapOr("unreadable" as const);
         read = started;
         pendingReads.set(dir, started);
         void started.finally(() => {
@@ -168,6 +167,7 @@ export async function probeMarker(dir: string, anchorId: string): Promise<Marker
     }
     const answer = await withinDeadline(read, MARKER_READ_LIMIT_MS, { unref: true });
     if (answer.kind === "timeout") return "unknown";
+    if (answer.value === "unreadable") return "unreadable";
     return answer.value?.anchorId === anchorId ? "match" : "no_match";
 }
 
@@ -192,8 +192,12 @@ function ancestorsOf(dir: string): string[] {
     }
 }
 
-/** A resolved anchor and its current on-disk path (`null` when the folder can't be located). */
-export type ResolvedAnchor = { anchor: Anchor; path: string | null };
+/**
+ * A resolved anchor and its current on-disk path (`null` when the folder can't be located). `notFound` is set only when a
+ * search of this call found the marker at no place, and it names the places that gave no clear answer. Without it, a
+ * `null` path can also be a remembered miss, a recorded folder that did not answer, or more than one folder with the marker.
+ */
+export type ResolvedAnchor = { anchor: Anchor; path: string | null; notFound?: { readonly unclear: readonly UnclearPlace[] } };
 
 /** Best-effort path: the resolved on-disk path, falling back to the anchor's cached path, or `null` when the anchor row is missing. */
 export function resolvedPathOrCached(r: ResolvedAnchor | null): string | null {
@@ -249,11 +253,17 @@ export function forgetSearchMisses(anchorIds: readonly string[]): void {
  *
  * The disk reads run off the event loop, and the SQLite reads and writes stay synchronous.
  */
-export function resolveAnchor(anchorId: string, opts?: { searchRoots?: string[]; touch?: boolean }): ResultAsync<ResolvedAnchor | null, DbError> {
+export function resolveAnchor(
+    anchorId: string,
+    opts?: { searchRoots?: string[]; touch?: boolean; fresh?: boolean },
+): ResultAsync<ResolvedAnchor | null, DbError> {
     return new ResultAsync(resolveAnchorPath(anchorId, opts));
 }
 
-async function resolveAnchorPath(anchorId: string, opts?: { searchRoots?: string[]; touch?: boolean }): Promise<Result<ResolvedAnchor | null, DbError>> {
+async function resolveAnchorPath(
+    anchorId: string,
+    opts?: { searchRoots?: string[]; touch?: boolean; fresh?: boolean },
+): Promise<Result<ResolvedAnchor | null, DbError>> {
     const touch = opts?.touch ?? true;
     const found = getAnchor(anchorId);
     if (found.isErr()) return err(found.error);
@@ -290,21 +300,26 @@ async function resolveAnchorPath(anchorId: string, opts?: { searchRoots?: string
     const ordered = [...candidates];
     // Sorted, thus the key does not change with the order of the rows.
     const key = [...ordered].sort().join("\0");
-    if (searchMisses.get(anchorId)?.has(key)) return ok({ anchor, path: null });
+    if (opts?.fresh !== true && searchMisses.get(anchorId)?.has(key)) return ok({ anchor, path: null });
 
     // Each candidate is read, with no stop at the first hit: a second match must be seen to refuse a guess.
     const queue = new PQueue({ concurrency: MARKER_READ_WIDTH });
     const probes = await Promise.all(ordered.map((d) => queue.add(() => probeMarker(d, anchorId))));
-    // An unknown candidate can be a second match, thus one hit is not unique, and the search is no miss.
-    if (probes.includes("unknown")) return ok({ anchor, path: null });
     const matches = ordered.filter((_, i) => probes[i] === "match");
+    const unclear = ordered.flatMap((path, i): UnclearPlace[] => {
+        if (probes[i] === "unknown") return [{ path, reason: "no_answer" }];
+        return probes[i] === "unreadable" ? [{ path, reason: "unreadable" }] : [];
+    });
+    const notFound = matches.length === 0 ? { unclear } : undefined;
+    // An unknown candidate can be a second match, thus one hit is not unique, and `searchMisses` does not remember the search.
+    if (probes.includes("unknown")) return ok({ anchor, path: null, notFound });
     const unique = matches.length === 1 ? matches[0] : null;
     if (unique) return selfHeal(anchor, anchorId, unique);
     // Zero or multiple hits: do not guess — caller surfaces "run `inflexa relocate`".
     const misses = searchMisses.get(anchorId) ?? new Set<string>();
     misses.add(key);
     searchMisses.set(anchorId, misses);
-    return ok({ anchor, path: null });
+    return ok({ anchor, path: null, notFound });
 }
 
 /**
@@ -336,6 +351,7 @@ async function classifySighting(dir: string, marker: AnchorMarker): Promise<Resu
             return ok({ kind: "copy", original: cached });
         case "unknown":
             return ok({ kind: "unverified", original: cached });
+        case "unreadable":
         case "no_match":
             return ok({ kind: "move" });
         default: {

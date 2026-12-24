@@ -60,15 +60,38 @@ export type PruneAnchorsRequest = {
     dryRun?: boolean;
     /** Prune only these anchors, for example the ones that a dry run showed. Each one must still be dead. */
     anchorIds?: string[];
+    /** The warnings that the person saw and accepts. The prune keeps each anchor that has another warning. */
+    accepted?: AcceptedWarnings[];
     /** The absolute folder of the client. The search for a moved anchor folder starts there, not in the folder of the server. */
     cwd?: string;
 };
+
+/**
+ * A place of the disk that gave no clear answer. `no_answer`: it did not answer in the limit of time. `unreadable`: the
+ * server cannot read it, or its marker is damaged. `drive`: it can be the place of a drive that is not connected.
+ */
+export type UnclearPlace = { path: string; reason: "no_answer" | "unreadable" | "drive" };
+
+/** The {@link DeadAnchorView.warnings} of one anchor that the person accepts. */
+export type AcceptedWarnings = { anchorId: string; warnings: UnclearPlace[] };
 
 /** An anchor whose folder is gone and that no reconciliation can find again. */
 export type DeadAnchorView = {
     anchorId: string;
     path: string;
     analysisCount: number;
+    /** The places where the folder can still be. Absent when each place gave a clear answer. */
+    warnings?: UnclearPlace[];
+};
+
+/**
+ * An anchor that the prune kept, because its recorded folder gave no clear answer, or because the request does not accept
+ * its warnings. `places` names what gave no clear answer.
+ */
+export type KeptAnchorView = {
+    anchorId: string;
+    path: string;
+    places: UnclearPlace[];
 };
 
 /** A dead anchor that the prune kept, because work holds one of its analyses. */
@@ -86,6 +109,8 @@ export type PruneAnchorsResponse = {
     /** The ids of the pruned anchors. Empty for a dry run. */
     pruned: string[];
     skipped: SkippedAnchorView[];
+    /** Absent when the prune kept no anchor for an unclear place. */
+    kept?: KeptAnchorView[];
     /** The analyses whose stored conversations and run history the prune erased. */
     purged: number;
 };

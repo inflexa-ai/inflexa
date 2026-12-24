@@ -10,12 +10,12 @@ import {
     addItems,
     claimStoreFlight,
     createProject,
-    deleteAnalysesForAnchor,
     deleteAnalysis,
     deleteAnchor,
     deleteDeadStoreFlight,
     deleteLegacyInputMove,
     deleteProject,
+    deletePrunedAnchors,
     deleteStoreFlight,
     enqueuePendingStoreAdd,
     insertAnalysis,
@@ -29,6 +29,7 @@ import {
 } from "../primary_mutation.ts";
 import {
     getProjectOfAnchor,
+    listAnchorHomes,
     listAnchorPathsOfProject,
     listAskedSiblings,
     listLegacyInputMoves,
@@ -74,15 +75,19 @@ function dropAnchorRow(id: string): void {
     conn.run("PRAGMA foreign_keys = ON");
 }
 
-/** The SQL text that `call` prepares on the connection, thus a plan test reads the statement of the function and not a copy of it. */
-function statementOf(call: () => unknown): string {
+/** The SQL texts that `call` prepares on the connection, thus a plan test reads the statements of the function and not a copy of them. */
+function statementsOf(call: () => unknown): string[] {
     const query = spyOn(conn, "query");
     try {
         call();
-        return query.mock.calls[0]?.[0] ?? "";
+        return query.mock.calls.map(([sql]) => sql);
     } finally {
         query.mockRestore();
     }
+}
+
+function statementOf(call: () => unknown): string {
+    return statementsOf(call)[0] ?? "";
 }
 
 function planOf(sql: string, ...params: (string | number | null)[]): string[] {
@@ -465,7 +470,7 @@ describe("the home folder of a project", () => {
         insertAnalysis(analysis("a2", "n1"), { type: "folder", newProjectId: "unused" })._unsafeUnwrap();
         expect(outcome?.type).toBe("inserted");
 
-        expect(deleteAnalysesForAnchor("n1")._unsafeUnwrap()).toBe(2);
+        for (const id of ["a1", "a2"]) expect(deleteAnalysis(id)._unsafeUnwrap()).toBe(1);
         expect(deleteAnchor("n1")._unsafeUnwrap()).toBe(1);
 
         expect(conn.query("SELECT id, anchor_id FROM projects").all()).toEqual([{ id: "prj", anchor_id: null }]);
@@ -675,8 +680,7 @@ describe("the count of a delete", () => {
         for (const id of ["a2", "a3"]) seed(id, "n1", "prj");
         for (const id of ["a1", "a2", "a3"]) children(id);
 
-        expect(deleteAnalysis("a1")._unsafeUnwrap()).toBe(1);
-        expect(deleteAnalysesForAnchor("n1")._unsafeUnwrap()).toBe(2);
+        for (const id of ["a1", "a2", "a3"]) expect(deleteAnalysis(id)._unsafeUnwrap()).toBe(1);
         expect(deleteAnchor("n1")._unsafeUnwrap()).toBe(1);
 
         for (const table of ["legacy_input_moves", "run_seen_marks", "recent_files", "package_store_flight_subscriptions"]) {
@@ -700,5 +704,130 @@ describe("the count of a delete", () => {
 
         expect(count("SELECT COUNT(*) AS n FROM package_store_flights")).toBe(0);
         expect(count("SELECT COUNT(*) AS n FROM package_store_flight_subscriptions")).toBe(0);
+    });
+});
+
+describe("the homes of the anchors", () => {
+    test("the homes come in the order of the asked ids, each with its recorded path and its analyses", () => {
+        anchor("n1", "/data/one");
+        anchor("n2", "/data/two");
+        const p1 = newProject("P1");
+        const p2 = newProject("P2");
+        seed("a1", "n1", p1.id);
+        seed("a2", "n2", p2.id);
+        seed("a3", "n1", p2.id);
+
+        expect(listAnchorHomes(["n2", "n1"])._unsafeUnwrap()).toEqual([
+            { anchorId: "n2", path: "/data/two", analyses: [{ id: "a2", projectId: p2.id }] },
+            {
+                anchorId: "n1",
+                path: "/data/one",
+                analyses: [
+                    { id: "a1", projectId: p1.id },
+                    { id: "a3", projectId: p2.id },
+                ],
+            },
+        ]);
+    });
+
+    test("an anchor with no analysis has an empty list, an id with no row is absent, and a repeated id comes once", () => {
+        anchor("n1", "/data/one");
+
+        expect(listAnchorHomes(["unknown", "n1", "n1"])._unsafeUnwrap()).toEqual([{ anchorId: "n1", path: "/data/one", analyses: [] }]);
+    });
+
+    test("the read is one statement for any count of ids, and an empty list runs none", () => {
+        anchor("n1", "/data/one");
+        anchor("n2", "/data/two");
+
+        expect(statementsOf(() => listAnchorHomes(["n1", "n2"])._unsafeUnwrap())).toHaveLength(1);
+        expect(statementsOf(() => expect(listAnchorHomes([])._unsafeUnwrap()).toEqual([]))).toEqual([]);
+    });
+
+    test("the read searches anchors and analyses by an index", () => {
+        const plan = planOf(
+            statementOf(() => listAnchorHomes(["x"])._unsafeUnwrap()),
+            '["x"]',
+        );
+
+        expect(plan).toContain("SEARCH n USING INDEX sqlite_autoindex_anchors_1 (id=?)");
+        expect(plan).toContain("SEARCH a USING INDEX idx_analyses_anchor (anchor_id=?) LEFT-JOIN");
+    });
+});
+
+describe("the delete of the pruned anchors", () => {
+    let project: Project;
+
+    beforeEach(() => {
+        anchor("n1", "/data/one");
+        anchor("n2", "/data/two");
+        project = newProject("P");
+        seed("a1", "n1", project.id);
+        seed("a2", "n1", project.id);
+        seed("a3", "n2", project.id);
+    });
+
+    function ids(table: "anchors" | "analyses"): string[] {
+        return conn
+            .query<{ id: string }, []>(`SELECT id FROM ${table} ORDER BY id`)
+            .all()
+            .map((r) => r.id);
+    }
+
+    const BOTH = [
+        { id: "n1", path: "/data/one" },
+        { id: "n2", path: "/data/two" },
+    ];
+
+    test("the named analyses and their anchors go, an anchor with no analysis too, and the ids of the deleted anchors come back", () => {
+        anchor("empty", "/data/empty");
+        anchor("other", "/data/other");
+
+        const pruned = deletePrunedAnchors(["a1", "a2", "a3"], [...BOTH, { id: "empty", path: "/data/empty" }, { id: "unknown", path: "/x" }])._unsafeUnwrap();
+
+        expect(pruned.sort()).toEqual(["empty", "n1", "n2"]);
+        expect(ids("anchors")).toEqual(["other"]);
+        expect(ids("analyses")).toEqual([]);
+    });
+
+    test("an anchor with a changed path stays, and its named analyses go", () => {
+        conn.run("UPDATE anchors SET cached_path = '/data/moved' WHERE id = 'n1'");
+
+        expect(deletePrunedAnchors(["a1", "a2", "a3"], BOTH)._unsafeUnwrap()).toEqual(["n2"]);
+        expect(ids("anchors")).toEqual(["n1"]);
+        expect(ids("analyses")).toEqual([]);
+    });
+
+    test("an anchor with one more analysis than the named ones stays with that analysis", () => {
+        seed("late", "n1", project.id);
+
+        expect(deletePrunedAnchors(["a1", "a2", "a3"], BOTH)._unsafeUnwrap()).toEqual(["n2"]);
+        expect(ids("anchors")).toEqual(["n1"]);
+        expect(ids("analyses")).toEqual(["late"]);
+    });
+
+    test("empty lists delete nothing", () => {
+        expect(deletePrunedAnchors([], [])._unsafeUnwrap()).toEqual([]);
+        expect(ids("anchors")).toEqual(["n1", "n2"]);
+        expect(ids("analyses")).toEqual(["a1", "a2", "a3"]);
+    });
+
+    test("a failure of the delete of the anchors rolls back the delete of the analyses", () => {
+        conn.run("CREATE TEMP TRIGGER probe_refusal BEFORE DELETE ON anchors BEGIN SELECT RAISE(ABORT, 'anchor refusal'); END");
+
+        const error = deletePrunedAnchors(["a1", "a2", "a3"], BOTH)._unsafeUnwrapErr();
+
+        expect(error).toMatchObject({ type: "mutation_failed", op: "deletePrunedAnchors", cause: { message: "anchor refusal" } });
+        expect(ids("anchors")).toEqual(["n1", "n2"]);
+        expect(ids("analyses")).toEqual(["a1", "a2", "a3"]);
+    });
+
+    test("the delete is two statements for any count of rows, and they search anchors and analyses by an index", () => {
+        const statements = statementsOf(() => deletePrunedAnchors(["a1", "a2", "a3"], BOTH)._unsafeUnwrap());
+
+        expect(statements).toHaveLength(2);
+        const plan = statements.flatMap((sql) => planOf(sql, "[]"));
+        expect(plan).toContain("SEARCH anchors USING INDEX sqlite_autoindex_anchors_1 (id=?)");
+        expect(plan.filter((detail) => detail.startsWith("SCAN anchors") || detail.startsWith("SCAN analyses"))).toEqual([]);
     });
 });
