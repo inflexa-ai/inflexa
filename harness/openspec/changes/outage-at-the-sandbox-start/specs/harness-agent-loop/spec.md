@@ -4,7 +4,7 @@
 
 A tool result can carry a call record for process-local state. The loop MUST give each record to its tool after each round, in the order of the calls. This occurs on the first run and on each replay. The model MUST NOT read the record.
 
-A failure of the host during a call ends the reply, and the work pauses. The durable step of the call MUST record that failure with the call record that the tool gives, thus a replay gives the same record and returns to the same wait. When a reply is cut, by a failure of the host, by a stop, or by a failed model request, the loop MUST also give the record of each call of the reply that settled before the cut, in the order of the calls. A cancel of the workflow MUST give no record.
+A failure of the host during a call ends the reply, and the work pauses. The durable step of the call MUST record that failure with the call record that the tool gives, thus a replay gives the same record and returns to the same wait. When a failure of the host or a stop cuts a reply, the loop MUST also give the record of each call of the reply that settled before the cut, in the order of the calls. A cancel of the workflow MUST give no record.
 
 #### Scenario: The lineage of a replayed exec is folded
 

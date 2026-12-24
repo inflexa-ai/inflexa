@@ -1522,3 +1522,59 @@ describe("runLoop — the values of a call", () => {
         expect(JSON.stringify(startedOf(events).input)).not.toContain("hunter2");
     });
 });
+
+describe("the call records of a cut reply", () => {
+    function cutReply(end: (stop: AbortController) => Error): {
+        readonly folded: string[];
+        readonly run: () => Promise<unknown>;
+    } {
+        const folded: string[] = [];
+        const stop = new AbortController();
+        const mark = defineTool({
+            id: "mark",
+            description: "Leave a mark.",
+            inputSchema: z.object({ name: z.string() }),
+            view: "none",
+            describeCall: "none",
+            foldCallRecord: (record: { readonly name: string }) => {
+                folded.push(record.name);
+            },
+            execute: ({ name }) => Promise.resolve(ok(withToolCallRecord({ marked: name }, { name }))),
+        });
+        const cut = defineTool({
+            id: "cut",
+            description: "End the reply.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            execute: () => Promise.reject(end(stop)),
+        });
+        const run = (): Promise<unknown> =>
+            runLoop(agentWith([mark, cut]), [{ role: "user", content: "go" }], makeSession(), {
+                provider: scriptedModel([callTools(toolCall("c1", "mark", { name: "done" }), toolCall("c2", "cut", {}))]).provider,
+                emit: () => undefined,
+                signal: stop.signal,
+            }).then(
+                ({ finish }) => finish.reason,
+                (failure: unknown) => failure,
+            );
+        return { folded, run };
+    }
+
+    it("fold after a stop", async () => {
+        const { folded, run } = cutReply((stop) => {
+            stop.abort();
+            return new DOMException("stopped", "AbortError");
+        });
+
+        expect(await run()).toBe("aborted");
+        expect(folded).toEqual(["done"]);
+    });
+
+    it("do not fold after a cancel of the workflow", async () => {
+        const { folded, run } = cutReply(() => new DBOSErrors.DBOSWorkflowCancelledError("w-1"));
+
+        expect(await run()).toBeInstanceOf(DBOSErrors.DBOSWorkflowCancelledError);
+        expect(folded).toEqual([]);
+    });
+});

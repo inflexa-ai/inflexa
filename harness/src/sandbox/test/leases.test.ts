@@ -26,6 +26,7 @@ import type { SpawnSession } from "../../auth/types.js";
 import type { PausePart } from "../../contracts/chat-parts.js";
 import { dbosClientFor } from "../../execution/dbos-workflow-purger.js";
 import type { Connectable } from "../../lib/db-result.js";
+import type { GateFailure } from "../../lib/hooks.js";
 import { applyWorkflowSchedules } from "../../runtime/dbos.js";
 import type { Querier } from "../../state/db.js";
 import { queryPausesOfWork, type PauseRecord } from "../../state/paused-work.js";
@@ -76,7 +77,7 @@ type Backend = {
     failedTeardowns: number;
     /** The failure of the next spawn. */
     spawnFailure: ((spec: SandboxSpec) => Error) | undefined;
-    readonly refusals: { reason: string; suspend: boolean }[];
+    readonly refusals: GateFailure[];
     readonly execIds: (string | undefined)[];
     exec: (ref: SandboxRef, request: ExecRequest) => Promise<ExecResult>;
     /** The running execs that the health answer counts. A count above 0 keeps each machine from the idle removal. */
@@ -125,7 +126,10 @@ const client: SandboxClient = {
     resourceLimits: { maxCpu: 4, maxMemoryGb: 8, maxGpuCount: 0 },
     createSandbox: (session, spec, identity) => {
         const refusal = backend.refusals.shift();
-        if (refusal !== undefined) return errAsync({ type: "labels_refused", op: "createSandbox", reason: refusal.reason, suspend: refusal.suspend });
+        if (refusal !== undefined) {
+            const { reason, suspend, transient = false } = refusal;
+            return errAsync({ type: "labels_refused", op: "createSandbox", reason, suspend, transient });
+        }
         if (backend.spawnFailure !== undefined) {
             return errAsync({ type: "container_create_failed", op: "createSandbox", cause: backend.spawnFailure(spec) });
         }
@@ -157,6 +161,9 @@ let projectView: ProjectView = EMPTY_PROJECT_VIEW;
 /** The read volume gate of the host. A test sets it, and each other test runs without it. */
 let resolveReadVolume: ResolveReadVolume | undefined;
 
+/** The schedule of the timer of an outage. A test sets it, and each other test runs with the default. */
+let pauseRetryDelaysMs: readonly number[] | undefined;
+
 /** Whether the suspend notice of the host rejects, which is a defect of the host. */
 let suspendRejects = false;
 const localAuthorizer = createLocalRunAuthorizer();
@@ -183,6 +190,9 @@ const leases = createSandboxLeases({
             suspendRejects ? new ResultAsync(Promise.reject(new Error("the suspend notice has a defect"))) : localAuthorizer.suspend(session, reason),
     },
     idlePeriodMs: 1_000,
+    get pauseRetryDelaysMs() {
+        return pauseRetryDelaysMs;
+    },
     logger: logs,
     dbosClient: () => dbosClientFor(livePool(), silentLogger),
     fetch: async () => {
@@ -341,6 +351,8 @@ afterAll(async () => {
 
 beforeEach(() => {
     resolveReadVolume = undefined;
+    pauseRetryDelaysMs = undefined;
+    projectView = EMPTY_PROJECT_VIEW;
     suspendRejects = false;
     backend.spawned.length = 0;
     backend.standingAtSpawn.length = 0;
@@ -535,23 +547,193 @@ describe("the budget", () => {
     }, 60_000);
 });
 
+/** The pause of the run in an analysis, with the state. */
+async function pauseOf(analysisId: string, state: PauseRecord["state"] = "paused"): Promise<PauseRecord | undefined> {
+    const rows = (await queryPausesOfWork(livePool(), { analysisId }, RUN_ID))._unsafeUnwrap();
+    return rows.find((row) => row.state === state);
+}
+
+function workOf(analysisId: string) {
+    const work = createWork({
+        pool: livePool(),
+        runAuthorizer: createLocalRunAuthorizer(),
+        stopTurn: () => Promise.reject(new Error("no turn stops in this file")),
+        runCanceler: { cancel: () => Promise.reject(new Error("no run stops in this file")) },
+    });
+    const session = { identity: { user: "u-1", org: "org-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
+    return { work, session };
+}
+
+async function resumeRun(analysisId: string): Promise<void> {
+    const { work, session } = workOf(analysisId);
+    expect(await work.resume(session, RUN_ID)).toEqual({ kind: "resumed", workflows: 1 });
+}
+
+/** An index root with its files on the disk, and the view of its project for the next machine. */
+async function indexRootCase(): Promise<CaseSource> {
+    const indexRootId = rig.nextWorkflowId("src-");
+    await mkdir(join(root, "sources", indexRootId, "files"), { recursive: true });
+    projectView = {
+        project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: join(root, "sources", indexRootId) } }] },
+        output: null,
+        siblings: [],
+    };
+    return { indexRootId, root: join(root, "sources", indexRootId, "profile") };
+}
+
+const acquireAndRelease: Case = async (lease) => {
+    const outcome = await lease.acquire(SMALL);
+    await lease.release();
+    return outcome;
+};
+
+describe("an outage of the host at the start of a machine", () => {
+    const OUTAGE: GateFailure = { reason: "the billing service at 10.0.0.7 does not answer", suspend: false, transient: true };
+
+    const gates = [
+        { gate: "the label hook", refuse: (failures: GateFailure[]) => backend.refusals.push(...failures) },
+        {
+            gate: "the read volume gate",
+            refuse: (failures: GateFailure[]) => {
+                resolveReadVolume = () => {
+                    const failure = failures.shift();
+                    return failure === undefined ? okAsync(READ_VOLUME) : errAsync(failure);
+                };
+            },
+        },
+    ];
+
+    for (const { gate: name, refuse } of gates) {
+        it(`waits in retrying at ${name}, and the timer starts the machine with no person`, async () => {
+            const analysisId = rig.nextWorkflowId("an-");
+            pauseRetryDelaysMs = [1_500];
+            refuse([OUTAGE]);
+            const run = start(analysisId, acquireAndRelease);
+
+            const pause = await until(() => pauseOf(analysisId, "retrying"), "the wait of the lease");
+            expect(pause).toMatchObject({ workId: RUN_ID, waiter: { kind: "step", stepId: "s1" }, cause: { kind: "outage" }, attempt: 0 });
+            expect(JSON.stringify(pause)).not.toContain("10.0.0.7");
+            expect(backend.spawned).toHaveLength(0);
+
+            expect(await run.result).toEqual({ kind: "granted", size: SMALL });
+            expect(backend.spawned).toHaveLength(1);
+            expect(await pauseOf(analysisId, "retrying")).toBeUndefined();
+        }, 60_000);
+
+        it(`waits at ${name} for the machine of an index root too`, async () => {
+            const source = await indexRootCase();
+            pauseRetryDelaysMs = [1_000];
+            refuse([OUTAGE]);
+            const run = start("unused", acquireAndRelease, undefined, source);
+
+            const waiting = await until(
+                async () => (await queryPausesOfWork(livePool(), { indexRootId: source.indexRootId }, run.caseId))._unsafeUnwrap()[0],
+                "the wait of the lease",
+            );
+            expect(waiting).toMatchObject({ state: "retrying", waiter: { kind: "profile" }, cause: { kind: "outage" } });
+
+            expect(await run.result).toEqual({ kind: "granted", size: SMALL });
+            expect(backend.spawned).toHaveLength(1);
+        }, 60_000);
+    }
+
+    it("shows the wait in the stream of the consumer, with the end of the timer", async () => {
+        // The consumer reads the pause each 10 s, thus the wait is longer than that, with a margin for a late read.
+        pauseRetryDelaysMs = [15_000];
+        backend.refusals.push(OUTAGE);
+        const run = start(rig.nextWorkflowId("an-"), acquireAndRelease);
+
+        expect(await run.result).toEqual({ kind: "granted", size: SMALL });
+        expect(run.parts.map(({ state, cause, end }) => ({ state, cause, end }))).toEqual([
+            { state: "retrying", cause: { kind: "outage" }, end: undefined },
+            { state: "running", cause: { kind: "outage" }, end: "retry" },
+        ]);
+        expect(JSON.stringify(run.parts)).not.toContain("10.0.0.7");
+    }, 60_000);
+
+    it("takes the next delay of the schedule for each outage in a row, writes one error record, and a resume asks at once", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        pauseRetryDelaysMs = [1_000, 600_000];
+        backend.refusals.push(OUTAGE, OUTAGE);
+        const run = start(analysisId, acquireAndRelease);
+
+        const second = await until(async () => {
+            const pause = await pauseOf(analysisId, "retrying");
+            return pause?.attempt === 1 ? pause : undefined;
+        }, "the second wait of the lease");
+        expect(Date.parse(second.retryAt ?? "") - Date.parse(second.pausedAt)).toBe(600_000);
+        await until(() => Promise.resolve(run.parts.some((part) => part.attempt === 1) ? true : undefined), "the part of the second wait");
+        await resumeRun(analysisId);
+
+        expect(await run.result).toEqual({ kind: "granted", size: SMALL });
+        expect(run.parts.at(-1)).toMatchObject({ state: "running", end: "resume" });
+        const records = logs.records.filter(({ fields }) => fields.code === "work_outage" && fields.workflowId === second.workflowId);
+        expect(records).toHaveLength(1);
+    }, 60_000);
+
+    it("shows a hold of the wait as paused, and a resume starts the machine", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        pauseRetryDelaysMs = [600_000];
+        backend.refusals.push(OUTAGE);
+        const run = start(analysisId, acquireAndRelease);
+        await until(() => Promise.resolve(run.parts.some((part) => part.state === "retrying") ? true : undefined), "the mirrored wait");
+
+        const { work, session } = workOf(analysisId);
+        expect(await work.hold(session, RUN_ID)).toEqual({ kind: "held", workflows: 1 });
+        await until(() => Promise.resolve(run.parts.some((part) => part.state === "paused") ? true : undefined), "the mirrored hold");
+        await resumeRun(analysisId);
+
+        expect(await run.result).toEqual({ kind: "granted", size: SMALL });
+        expect(run.parts.map(({ state, end }) => ({ state, end }))).toEqual([
+            { state: "retrying", end: undefined },
+            { state: "paused", end: undefined },
+            { state: "running", end: "resume" },
+        ]);
+    }, 60_000);
+
+    it("ends the wait with a release, and no machine starts", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        pauseRetryDelaysMs = [600_000];
+        backend.refusals.push(OUTAGE);
+        const run = start(analysisId, (lease) => lease.acquire(SMALL));
+        await until(() => Promise.resolve(run.parts.some((part) => part.state === "retrying") ? true : undefined), "the mirrored wait");
+
+        await leases.releaseOwnedBy([run.caseId]);
+
+        expect(await run.result).toEqual({ kind: "refused", reason: "released" });
+        await until(async () => ((await leaseOf(run.caseId)) === undefined ? true : undefined), "the release of the lease");
+        expect(await pauseOf(analysisId, "retrying")).toBeUndefined();
+        expect(backend.spawned).toHaveLength(0);
+        expect(run.parts.map(({ state, end }) => ({ state, end }))).toEqual([
+            { state: "retrying", end: undefined },
+            { state: "running", end: "abort" },
+        ]);
+    }, 60_000);
+
+    it("waits for a person at an outage of an analysis when the schedule is empty", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        pauseRetryDelaysMs = [];
+        backend.refusals.push(OUTAGE);
+        const run = start(analysisId, acquireAndRelease);
+        expect((await until(() => pauseOf(analysisId), "the pause of the lease")).cause).toEqual({ kind: "outage" });
+
+        await resumeRun(analysisId);
+
+        expect(await run.result).toEqual({ kind: "granted", size: SMALL });
+    }, 60_000);
+
+    it("ends the lease of an index root with no reason of the host when the schedule is empty", async () => {
+        const source = await indexRootCase();
+        pauseRetryDelaysMs = [];
+        backend.refusals.push(OUTAGE);
+        const run = start("unused", (lease) => lease.acquire(SMALL), undefined, source);
+
+        expect(await run.result).toEqual({ kind: "refused", reason: "a service of the host does not answer" });
+        expect((await leasesOfSource(source.indexRootId)).map((each) => each.state)).toEqual(["released"]);
+    }, 60_000);
+});
+
 describe("the label gate", () => {
-    async function pauseOf(analysisId: string): Promise<PauseRecord | undefined> {
-        const rows = (await queryPausesOfWork(livePool(), { analysisId }, RUN_ID))._unsafeUnwrap();
-        return rows.find((row) => row.state === "paused");
-    }
-
-    async function resumeRun(analysisId: string): Promise<void> {
-        const work = createWork({
-            pool: livePool(),
-            runAuthorizer: createLocalRunAuthorizer(),
-            stopTurn: () => Promise.reject(new Error("no turn stops in this file")),
-            runCanceler: { cancel: () => Promise.reject(new Error("no run stops in this file")) },
-        });
-        const session = { identity: { user: "u-1", org: "org-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
-        expect(await work.resume(session, RUN_ID)).toEqual({ kind: "resumed", workflows: 1 });
-    }
-
     it("pauses the start of the machine under the work of the consumer, mirrors the pause, and a resume of the work spawns", async () => {
         const analysisId = rig.nextWorkflowId("an-");
         backend.refusals.push({ reason: "account_frozen", suspend: true });
@@ -664,21 +846,12 @@ describe("the label gate", () => {
     }, 60_000);
 
     it("ends the lease of a source at a refusal with the suspend flag, because no person resumes the profile of a source", async () => {
-        const indexRootId = rig.nextWorkflowId("src-");
-        const indexRootPath = join(root, "sources", indexRootId, "profile");
-        await mkdir(join(root, "sources", indexRootId, "files"), { recursive: true });
-        projectView = {
-            project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: join(root, "sources", indexRootId) } }] },
-            output: null,
-            siblings: [],
-        };
+        const source = await indexRootCase();
+        const { indexRootId } = source;
         backend.refusals.push({ reason: "account_frozen", suspend: true });
-        const run = start("unused", (lease) => lease.acquire(SMALL), undefined, { indexRootId, root: indexRootPath });
+        const run = start("unused", (lease) => lease.acquire(SMALL), undefined, source);
 
-        const outcome = await run.result;
-        projectView = EMPTY_PROJECT_VIEW;
-
-        expect(outcome).toEqual({ kind: "refused", reason: "account_frozen" });
+        expect(await run.result).toEqual({ kind: "refused", reason: "account_frozen" });
         expect(backend.spawned).toHaveLength(0);
         expect((await queryPausesOfWork(livePool(), { indexRootId }, run.caseId))._unsafeUnwrap()).toEqual([]);
         expect((await leasesOfSource(indexRootId)).map((each) => each.state)).toEqual(["released"]);

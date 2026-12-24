@@ -275,6 +275,7 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
             op: "createSandbox",
             reason: refusal.reason,
             suspend: refusal.kind === "suspended",
+            transient: refusal.kind === "failed" && refusal.transient,
         }));
     };
 

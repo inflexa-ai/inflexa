@@ -34,8 +34,8 @@ export type GateFailure = {
     readonly credential?: boolean;
     /**
      * True when the host reports a failure that time can repair, for example an outage of a service or a failed
-     * write of the host. The flags `suspend` and `credential` win over it. A refused model request then waits with the
-     * cause `outage`, and each other gate fails.
+     * write of the host. The flags `suspend` and `credential` win over it. A refused model request and the
+     * start of a sandbox machine then wait with the cause `outage`, and each other gate fails.
      */
     readonly transient?: boolean;
 };
