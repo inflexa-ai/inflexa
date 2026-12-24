@@ -10,7 +10,7 @@ import type { TelemetryOptions } from "ai";
 import type { LanguageModelV4, LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import type { ResultAsync } from "neverthrow";
 
-import type { AgentSession } from "../auth/types.js";
+import type { AgentSession, ResolvableSession } from "../auth/types.js";
 import type { TokenUsageField } from "../contracts/usage.js";
 import type { ProviderError } from "./errors.js";
 
@@ -192,7 +192,12 @@ export function effectiveDeadlineMs(provider: Pick<ChatProvider, "requestTimeout
 export type EmbeddingProvider = {
     /** Width of every vector `embed` returns. */
     readonly dimensions: number;
-    embed(texts: readonly string[], session: AgentSession): ResultAsync<number[][], ProviderError>;
+    /**
+     * The lowest cosine similarity at which a note is a hit of a search by meaning. It belongs to the model, because the
+     * similarities of two models are not on one scale. Absent: nobody measured the model.
+     */
+    readonly minSimilarity?: number;
+    embed(texts: readonly string[], session: ResolvableSession): ResultAsync<number[][], ProviderError>;
 };
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;

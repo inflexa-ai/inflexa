@@ -48,6 +48,12 @@ export type IndexRootScope = {
     readonly indexRootId: string;
 };
 
+/** What a person reads with no analysis open. No work runs in it, thus it is no {@link Scope}. */
+export type ProjectScope = { readonly kind: "project"; readonly projectId: string };
+
+/** The scope of a read, and of the embedding of a search. */
+export type ReadScope = Scope | ProjectScope;
+
 declare const CRED_BRAND: unique symbol;
 
 /**
@@ -200,9 +206,11 @@ export type HookSessionView = {
 /**
  * The session that the request headers hook gets: the hook view plus the
  * opaque `auth`, which a host realization downcasts to reach its credential.
- * `AgentSession` structurally satisfies it.
+ * `AgentSession` structurally satisfies it. The scope is a project only for
+ * the embedding of a search with no analysis.
  */
-export type ResolvableSession = HookSessionView & {
+export type ResolvableSession = Omit<HookSessionView, "scope"> & {
+    readonly scope: ReadScope;
     readonly auth: AuthContext;
 };
 

@@ -685,7 +685,10 @@ Other facts:
   the loop sees exactly one truncation signal.
 - **`EmbeddingProvider`** — a separate narrow interface for the embeddings, and
   `providers/types.ts` declares the two provider interfaces. It
-  takes a `Session`.
+  takes a `ResolvableSession`, thus a person can embed a search of a project
+  with no analysis. `minSimilarity` is the measured lowest similarity of a hit
+  by meaning for the model. With no value, a search gives at most the 5 nearest
+  hits by meaning.
 - **`defineTool({id, description, inputSchema: ZodSchema, execute(input, ctx) => result, describeCall, view})`**
   — `ctx` is `ToolContext = {session, signal, emit, ask, invocationId, turnUsage}`,
   which is request-scoped values with no deps. `tools/define-tool.ts` has it. The
@@ -1091,8 +1094,9 @@ The OpenSpec capability `thread-stream` holds the requirements.
 ### Request headers at the wire boundary
 
 - The session is the compile-time obligation. `ChatProvider.bind({ session, ... })`
-  and `EmbeddingProvider.embed(texts, session)` both take an `AgentSession`, thus
-  you cannot construct a wire call without one. The provider calls its optional
+  takes an `AgentSession`, and `EmbeddingProvider.embed(texts, session)` takes a
+  `ResolvableSession`, whose scope can also be a project. Thus you cannot
+  construct a wire call without a session. The provider calls its optional
   `resolveRequestHeaders(session)` hook before each attempt of a request. Then it
   adds the headers that the hook gives to the request, and it does not read them.
   Without the hook, the provider adds no headers.

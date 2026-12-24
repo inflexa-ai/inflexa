@@ -10,7 +10,7 @@
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
-import type { AgentSession, Scope } from "../auth/types.js";
+import type { AgentSession, ReadScope } from "../auth/types.js";
 import { RESERVED_RESOURCE_ID } from "../auth/scope.js";
 import type { Logger } from "../lib/logger.js";
 import { cleanFreeText } from "../lib/text.js";
@@ -60,12 +60,10 @@ export type ResolveProjectView = (session: ReaderSession, ask?: ProjectViewAsk) 
 /** What a port reads of a session: the person, the scope, and the credential. */
 export type ViewSession = Pick<AgentSession, "identity" | "scope" | "auth">;
 
-/** What a person reads with no analysis open: the project. Its view has no own analysis, thus its `output` is `null`. */
-export type ProjectScope = { readonly kind: "project"; readonly projectId: string };
-
-export type ReadScope = Scope | ProjectScope;
-
-/** A {@link ViewSession} that can also have the scope of a project. Only the view and the decision of a path take one. */
+/**
+ * A {@link ViewSession} that can also have the scope of a project, whose view has no own analysis, thus its `output` is
+ * `null`. Only the view and the decision of a path take one.
+ */
 export type ReaderSession = Omit<ViewSession, "scope"> & { readonly scope: ReadScope };
 
 export const MAX_LISTED_SIBLINGS = 50;

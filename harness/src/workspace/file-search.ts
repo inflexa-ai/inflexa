@@ -10,6 +10,7 @@
 import { err, errAsync, ok, okAsync, Result, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
+import type { ReadScope } from "../auth/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { clampLimit, decodeCursor, encodeCursor, type InvalidCursor } from "../lib/cursor.js";
 import type { DbError } from "../lib/db-result.js";
@@ -28,7 +29,7 @@ import {
 } from "../state/file-search.js";
 import { queryUnreadIndexRoots, type UnreadIndexRootReason } from "../state/index-root-profiles.js";
 import { needleOf, searchWordsOf, type SearchWord, type TooManyWords } from "../state/search-words.js";
-import { cleanDisplayName, type ReadScope } from "./project-view.js";
+import { cleanDisplayName } from "./project-view.js";
 import { PROJECT_ROOT, type DecisionSession, type ReadAccess, type ReadTarget, type SessionReader } from "./read-access.js";
 
 const MAX_SEARCH_LIMIT = 100;
