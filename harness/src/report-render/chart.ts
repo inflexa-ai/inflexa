@@ -28,6 +28,7 @@
 
 import { textOf } from "../lib/unknown-text.js";
 import { err, ok, type Result } from "neverthrow";
+import { z } from "zod";
 
 import {
     channelColumn,
@@ -83,6 +84,8 @@ import {
     compareCell,
     continuousScale,
     FIGURE_BODY_MEMBER,
+    FIGURE_GROUPS_MEMBER,
+    type ChartGroup,
     firstAppearance,
     guideLine,
     guideMarkLine,
@@ -306,7 +309,7 @@ export const DEFAULT_CHART_OPTS: ChartOpts = { figures: FIGURE_MODULES };
  * Every other rule of the discipline stays. The normalizer gives a copy, thus the delete touches no input.
  */
 function reportLayout(raw: EchartOption, title: string | undefined): EchartOption {
-    const { [FIGURE_BODY_MEMBER]: _body, ...rest } = raw;
+    const { [FIGURE_BODY_MEMBER]: _body, [FIGURE_GROUPS_MEMBER]: _groups, ...rest } = raw;
     const option = normalizeEchartSpec(rest, { title });
     delete option.toolbox;
     return applyFigureRules(thinnedLabels(option));
@@ -358,7 +361,11 @@ export type DerivedChart = {
     readonly bodyPx: number;
     /** The width of a figure that draws a block of a fixed size, for example the square of a PCA. A chart with none fills its body. */
     readonly widthPx?: number;
+    /** The groups that the figure makes itself, for example the two sides of a volcano. A chart whose groups are the values of a column has none here. */
+    readonly groups?: readonly ChartGroup[];
 };
+
+const GroupsSchema = z.array(z.object({ name: z.string(), rows: z.number() }));
 
 /** Derive one chart block over its resolved rows. */
 export function deriveChart(
@@ -371,7 +378,8 @@ export function deriveChart(
     return deriveRaw(block, rows, columns, inputs, opts).map((raw) => {
         const option = reportLayout(raw, block.title);
         const bodyPx = bodyPxOf(raw, option);
-        return { option, bodyPx, widthPx: blockWidthOf(option, bodyPx) };
+        const groups = GroupsSchema.safeParse(raw[FIGURE_GROUPS_MEMBER]);
+        return { option, bodyPx, widthPx: blockWidthOf(option, bodyPx), groups: groups.success ? groups.data : undefined };
     });
 }
 

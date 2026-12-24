@@ -22,6 +22,7 @@ const BROWSER_MODULES = [
     "contracts/report-blocks",
     "contracts/report-reference",
     "contracts/report-view",
+    "contracts/table-cell",
     "contracts/turn-references",
     "contracts/view",
     "report-render/chart",
@@ -33,6 +34,7 @@ const BROWSER_MODULES = [
     "report-render/number-format",
     "report-render/references",
     "report-render/report-text",
+    "report-render/view-rows",
 ];
 
 type Bundle = { readonly code: string; readonly nodeModules: readonly string[] };

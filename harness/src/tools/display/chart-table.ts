@@ -15,11 +15,10 @@ export async function readChartTable(args: {
     readonly workspaceFs: WorkspaceFilesystem;
     readonly session: AgentSession;
     readonly path: string;
-    readonly columns: readonly string[] | undefined;
     readonly signal: AbortSignal | undefined;
 }): Promise<Result<TableRows, string>> {
     const { path } = args;
     if (validatePath(path) !== null) return err(`${path} is not an analysis-rooted path`);
     if (!path.toLowerCase().endsWith(".csv")) return err(`${path} is not a CSV file, and the chat draws a chart from a CSV file only`);
-    return readTableRows({ ...args, limit: PICTURE_ROW_LIMIT, tooLarge: "make a smaller CSV with run_script" });
+    return readTableRows({ ...args, columns: undefined, limit: PICTURE_ROW_LIMIT, tooLarge: "make a smaller CSV with run_script" });
 }

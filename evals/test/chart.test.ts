@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { trialOf } from "../lib/case.js";
-import { drawsFigure, labelDefect, shownChartReadable } from "../lib/chart.js";
+import { drawsView, labelDefect, shownChartReadable } from "../lib/chart.js";
 
 const names = (count: number, length: number): string[] => Array.from({ length: count }, (_, i) => `N${i}_`.padEnd(length, "X"));
 const bars = (categories: string[], horizontal: boolean) => {
@@ -100,8 +100,8 @@ describe("shownChartReadable", () => {
     });
 });
 
-describe("drawsFigure", () => {
-    const grade = drawsFigure({ type: "heatmap", value: "zscore" });
+describe("drawsView", () => {
+    const grade = drawsView({ type: "heatmap", value: "zscore" });
     const drawWith = (input?: unknown, output: unknown = { outcome: "ok", value: {} }) => {
         const calls = input === undefined ? [] : [{ toolCallId: "c1", toolName: "draw_chart", input, refused: false, output }];
         // The grader reads only the calls of a step.
@@ -109,14 +109,15 @@ describe("drawsFigure", () => {
         return trialOf(steps, [], "", "stop");
     };
 
-    test("takes a figure with these members", () => {
-        expect(grade(drawWith({ figure: { type: "heatmap", dataPath: "a.csv", x: "sample", y: "gene", value: "zscore" } })).pass).toBe(true);
+    test("takes a view whose chart has these members", () => {
+        expect(grade(drawWith({ view: { kind: "table", source: { path: "a.csv" }, chart: { type: "heatmap", x: "sample", y: "gene", value: "zscore" } } })).pass).toBe(true);
     });
 
-    test("refuses another figure, no call, a call whose input did not parse, and an option that holds the same words", () => {
-        expect(grade(drawWith({ figure: { type: "heatmap", value: "zscore" } }, null)).pass).toBe(false);
-        expect(grade(drawWith({ figure: { type: "dotplot", value: "zscore" } })).pass).toBe(false);
+    test("refuses another chart, no call, a call whose input did not parse, and an option that holds the same words", () => {
+        expect(grade(drawWith({ view: { chart: { type: "heatmap", value: "zscore" } } }, null)).pass).toBe(false);
+        expect(grade(drawWith({ view: { chart: { type: "dotplot", value: "zscore" } } })).pass).toBe(false);
         expect(grade(drawWith()).pass).toBe(false);
+        expect(drawsView({ type: "heatmap" }, { filters: [] })(drawWith({ view: { chart: { type: "heatmap" }, filters: [1] } })).pass).toBe(false);
         expect(grade(drawWith({ spec: { series: [{ type: "heatmap", encode: { value: "zscore" } }] } })).pass).toBe(false);
     });
 });

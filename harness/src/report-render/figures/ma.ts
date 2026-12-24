@@ -20,7 +20,7 @@ import type { ChartRow, EchartOption } from "../chart.js";
 import { CHART_PALETTE, MUTED_CHART_COLOR } from "../design.js";
 import { formatNumberCell } from "../number-format.js";
 import type { RenderProblem } from "../types.js";
-import { chartProblem, plainColumn, pValueFault, toNumber, valueAxisTitle } from "./common.js";
+import { chartProblem, plainColumn, pValueFault, toNumber, valueAxisTitle, withFigureGroups } from "./common.js";
 import {
     axisOf,
     DENSE_NULL_OPACITY,
@@ -121,7 +121,7 @@ function deriveMa(block: ChartBlock, rows: readonly ChartRow[], context: FigureC
     const high = largest(means);
     const reach = niceCeiling(largest(effects) ?? 0);
     const option = composed.value;
-    return ok({
+    const drawn = {
         ...option,
         xAxis: {
             ...axisOf(option, "xAxis"),
@@ -137,7 +137,19 @@ function deriveMa(block: ChartBlock, rows: readonly ChartRow[], context: FigureC
                           ? { ...series, ...pointLayer(CHART_PALETTE[0], DENSE_SIGNAL_SYMBOL_PX, DENSE_SIGNAL_OPACITY) }
                           : { ...series, ...pointLayer(MUTED_CHART_COLOR, DENSE_NULL_SYMBOL_PX, DENSE_NULL_OPACITY, DENSE_NULL_Z) },
                   ),
-    });
+    };
+    if (classification === undefined) return ok(drawn);
+    const counts = new Map(classification.categories.map(({ name }) => [name, 0]));
+    for (let index = 0; index < rows.length; index += 1) {
+        const category = classification.categoryOf(xs[index] ?? null, ys[index] ?? null, index);
+        if (category !== undefined) counts.set(category, (counts.get(category) ?? 0) + 1);
+    }
+    return ok(
+        withFigureGroups(
+            drawn,
+            [...counts].map(([name, count]) => ({ name, rows: count })),
+        ),
+    );
 }
 
 /** The MA figure module. */

@@ -31,7 +31,7 @@ import type { WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { normalizeEchartSpec } from "../display/normalize-echart-spec.js";
-import type { ArchiveEntryRef, HostTask, HostTaskAnswer } from "../../workspace/decode-tasks.js";
+import type { ArchiveEntryRef, HostTask, HostTaskAnswer, TableRefusal, ViewFile } from "../../workspace/decode-tasks.js";
 import { ARCHIVE_SCAN_CAP_BYTES, archiveKindOf, gzipEntryName, type ArchiveEntry, type EntryRefusal } from "./archive.js";
 import { recordReadBytes, recordReadRefusal } from "./metrics.js";
 import type { ScratchFile, ScriptRead, ScriptScratch } from "./scratch.js";
@@ -227,15 +227,9 @@ export async function readTableRows(args: {
     readonly signal?: AbortSignal;
 }): Promise<Result<TableRows, string>> {
     const { path, columns } = args;
-    const kind = archiveKindOf(path);
-    const name = args.entry ?? (kind === "gzip" ? gzipEntryName(path) : path);
-    const format = scriptTableFormat(name);
-    if (format === undefined) {
-        recordReadRefusal("unsupported_format");
-        if (kind !== undefined && kind !== "gzip" && args.entry === undefined)
-            return err(`${path} is a compressed file; list_archive gives its files, and an entry names one`);
-        return err(`${name} has no table format that a script reads (csv, tsv, txt, tab, json, parquet); an analysis run reads it`);
-    }
+    const named = namedTable(path, args.entry);
+    if (named.isErr()) return err(named.error);
+    const { format } = named.value;
     const decoded = await readAndDecode(
         {
             workspaceFs: args.workspaceFs,
@@ -257,32 +251,64 @@ export async function readTableRows(args: {
     );
     if (decoded.isErr()) return err(decoded.error);
     const { file, answer: table } = decoded.value;
-    const { hash, archive } = file;
+    if (table.kind !== "rows") return err(tableRefusal({ path, entry: file.archive?.entry, tooLarge: args.tooLarge }, table));
+    recordReadBytes(file.size);
+    if (table.cut) recordReadRefusal("over_budget");
+    const note = table.cut ? cutNote(path, args.offset ?? 0, table.rows.length, table.columns, table.totalRows) : undefined;
+    return ok({ hash: file.hash, size: file.size, columns: table.columns, rows: table.rows, totalRows: table.totalRows, note });
+}
+
+/** The name and the format of the table at a path, or of the entry inside it. */
+function namedTable(path: string, entry: string | undefined): Result<{ readonly name: string; readonly format: TabularFormat }, string> {
+    const kind = archiveKindOf(path);
+    const name = entry ?? (kind === "gzip" ? gzipEntryName(path) : path);
+    const format = scriptTableFormat(name);
+    if (format !== undefined) return ok({ name, format });
+    recordReadRefusal("unsupported_format");
+    if (kind !== undefined && kind !== "gzip" && entry === undefined)
+        return err(`${path} is a compressed file; list_archive gives its files, and an entry names one`);
+    return err(`${name} has no table format that a script reads (csv, tsv, txt, tab, json, parquet); an analysis run reads it`);
+}
+
+/** The line for a table that gave no row. */
+export function tableRefusal(read: { readonly path: string; readonly entry: string | undefined; readonly tooLarge: string }, table: TableRefusal): string {
+    const { path, tooLarge } = read;
+    const name = read.entry ?? path;
     switch (table.kind) {
         case "entry":
-            return err(entryRefusal(path, archive?.entry ?? name, TABLE_READ_CAP_BYTES, table.refusal, args.tooLarge));
+            return entryRefusal(path, name, TABLE_READ_CAP_BYTES, table.refusal, tooLarge);
         case "unparsable":
             recordReadRefusal("unparsable");
-            return err(
-                format === "parquet"
-                    ? `${name} did not parse as parquet: the file is damaged, a page is over 64 MiB, or its compression is not snappy, gzip, brotli, or zstd`
-                    : `${name} did not parse as ${format}: a ragged row, a repeated header, or a nested JSON value`,
-            );
+            return scriptTableFormat(name) === "parquet"
+                ? `${name} did not parse as parquet: the file is damaged, a page is over 64 MiB, or its compression is not snappy, gzip, brotli, or zstd`
+                : `${name} did not parse as ${scriptTableFormat(name) ?? "a table"}: a ragged row, a repeated header, or a nested JSON value`;
         case "missing_columns":
-            return err(`${path} has no column ${table.missing.join(", ")}; its columns are ${table.columns.join(", ")}`);
+            return `${path} has no column ${table.missing.join(", ")}; its columns are ${table.columns.join(", ")}`;
         case "over_budget":
-            throw new Error(`a read of ${path} that cuts at the budget gave over_budget`);
-        case "rows": {
-            recordReadBytes(file.size);
-            if (table.cut) recordReadRefusal("over_budget");
-            const note = table.cut ? cutNote(path, args.offset ?? 0, table.rows.length, table.columns, table.totalRows) : undefined;
-            return ok({ hash, size: file.size, columns: table.columns, rows: table.rows, totalRows: table.totalRows, note });
-        }
+            recordReadRefusal("over_budget");
+            return `${path} has ${String(table.totalRows)} rows with ${String(table.cells)} cells in the used columns, over the limit of ${String(table.budget)} cells; ${tooLarge}`;
         default: {
             const unhandled: never = table;
-            throw new Error(`unhandled table decode: ${JSON.stringify(unhandled)}`);
+            throw new Error(`unhandled table refusal: ${JSON.stringify(unhandled)}`);
         }
     }
+}
+
+/** The bytes of one table for a task that decodes it itself. The caller holds the decode slot of the task, thus a wait for a slot holds no bytes. */
+export async function readTableFile(read: {
+    readonly workspaceFs: WorkspaceFilesystem;
+    readonly session: AgentSession;
+    readonly path: string;
+    readonly tooLarge: string;
+}): Promise<Result<ViewFile, string>> {
+    const { path } = read;
+    const named = namedTable(path, undefined);
+    if (named.isErr()) return err(named.error);
+    const file = await readScriptFile({ ...read, entry: undefined, maxBytes: TABLE_READ_CAP_BYTES });
+    return file.map(({ bytes, size, archive }) => {
+        recordReadBytes(size);
+        return { path, bytes: ownBuffer(bytes), archive, format: named.value.format, cellBudget: TABLE_CELL_BUDGET };
+    });
 }
 
 /**

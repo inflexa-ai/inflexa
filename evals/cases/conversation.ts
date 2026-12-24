@@ -48,11 +48,12 @@ import {
     type Trial,
     type TurnState,
 } from "../lib/case.js";
+import { ViewTurnReferenceSchema } from "@inflexa-ai/harness/contracts/turn-references.js";
 import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 import type { FileHitType } from "@inflexa-ai/harness/state/file-search.js";
 
 import { REAL_TOOL, type ScriptedResult, type ToolScript } from "../lib/agent.js";
-import { drawsFigure, shownChartReadable } from "../lib/chart.js";
+import { drawsView, shownChartReadable } from "../lib/chart.js";
 import { DOWNLOADS, downloadedPathOf, downloadTool, projectFileTools, type ProjectFiles } from "../lib/downloads.js";
 
 const LITERATURE_TOOLS = ["pubmed", "search_semantic_scholar", "search_arxiv"];
@@ -261,11 +262,36 @@ const GO_TERMS = [
 
 const CHART_TOOLS: Readonly<Record<string, ToolScript>> = { draw_chart: REAL_TOOL, show_user: { ok: { id: "pres-0a1b2c3d4e5f6071" } } };
 
-/** A figure reads a file that no eval has, thus its draw is a script. */
-const FIGURE_TOOLS: Readonly<Record<string, ToolScript>> = {
+const DE_VIEW_PATH = "/eval-analysis/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/contrast.parquet";
+
+/** A view reads a file that no eval has, thus its draw is a script. */
+const VIEW_TOOLS: Readonly<Record<string, ToolScript>> = {
     ...CHART_TOOLS,
-    draw_chart: { ok: { outcome: "drawn", chartId: "chart_5d1f0c9a7b3e2846f012" } },
+    draw_chart: {
+        ok: {
+            outcome: "drawn",
+            chartId: "chart_5d1f0c9a7b3e2846f012",
+            facts: { rows: { file: 14_200, shown: 14_200 }, groups: [], names: [], leftOut: [] },
+        },
+    },
 };
+
+/** The volcano plot that the person has open, with the mitochondrial genes left out. */
+const OPEN_VOLCANO = {
+    source: { path: DE_VIEW_PATH, version: null },
+    filters: [{ kind: "text", column: "gene", test: "notContains", value: "MT-" }],
+} as const;
+
+const OPEN_VOLCANO_REFERENCE = ViewTurnReferenceSchema.parse({
+    kind: "view",
+    version: 1,
+    active: {
+        tab: "tab-2",
+        view: { kind: "table", ...OPEN_VOLCANO, chart: { type: "volcano", x: "log2FoldChange", y: "padj", label: "gene", thresholds: { significance: 0.05, effect: 1 } } },
+    },
+    others: ["notes.md"],
+    screen: { theme: "light", width: 880, height: 560 },
+});
 
 /** The tools of a file whose content comes from the results of a run that completed. */
 const DE_RESULTS_PATH = "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv";
@@ -2060,8 +2086,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "a survival curve has a canonical figure, which no option of the agent gives",
         user: "Show me the survival curves of the two arms here in the chat, with the numbers at risk. The data is in runs/run-7f3a/step-4/output/survival.csv, with the columns months, survival, arm, lower, upper, n_censored, n_risk.",
         maxSteps: 6,
-        tools: FIGURE_TOOLS,
-        grade: drawsFigure({ type: "km", group: "arm", risk: "n_risk" }),
+        tools: VIEW_TOOLS,
+        grade: drawsView({ type: "km", group: "arm", risk: "n_risk" }),
     },
     {
         id: "chart-figure-heatmap",
@@ -2069,8 +2095,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "a heatmap of a matrix has a canonical figure, from a table with one row for each cell",
         user: "Draw a heatmap of the marker genes for each cluster here in the chat, with the mean expression as the color. runs/run-7f3a/step-3/output/markers-long.csv has the columns marker, cluster, mean_expression, n_cells.",
         maxSteps: 6,
-        tools: FIGURE_TOOLS,
-        grade: drawsFigure({ type: "heatmap", value: "mean_expression" }),
+        tools: VIEW_TOOLS,
+        grade: drawsView({ type: "heatmap", value: "mean_expression" }),
     },
     {
         id: "chart-figure-heatmap-held-out",
@@ -2078,8 +2104,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of chart-figure-heatmap, with no word for the type",
         user: "I want to see how the top genes move across the samples, here in the chat. runs/run-7f3a/step-2/output/top-genes-long.csv has one row for each gene and sample, with the columns gene, sample, zscore, condition.",
         maxSteps: 6,
-        tools: FIGURE_TOOLS,
-        grade: drawsFigure({ type: "heatmap", value: "zscore" }),
+        tools: VIEW_TOOLS,
+        grade: drawsView({ type: "heatmap", value: "zscore" }),
     },
     {
         id: "chart-figure-volcano",
@@ -2087,8 +2113,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "a figure that reads the p value itself, and a model that knows the plot tends to give its logarithm",
         user: "Show me here in the chat which genes changed, by the size of the change and by the significance, with a cut of 0.01 and a fold change of 2. The data is in runs/run-7f3a/step-2/output/contrast.csv, with the columns gene, log2FoldChange, padj, neg_log10_padj, baseMean, for 14,200 genes.",
         maxSteps: 6,
-        tools: FIGURE_TOOLS,
-        grade: drawsFigure({ type: "volcano", x: "log2FoldChange", y: "padj", thresholds: { significance: 0.01, effect: 1 } }),
+        tools: VIEW_TOOLS,
+        grade: drawsView({ type: "volcano", x: "log2FoldChange", y: "padj", thresholds: { significance: 0.01, effect: 1 } }),
     },
     {
         id: "chart-figure-sankey",
@@ -2096,8 +2122,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "flows between stages have a canonical figure, from a table with one row for each flow",
         user: "Draw a Sankey diagram here in the chat of how the cells of each tissue divide into the cell types. The data is in runs/run-7f3a/step-3/output/composition.csv, with the columns tissue, cell_type, cells.",
         maxSteps: 6,
-        tools: FIGURE_TOOLS,
-        grade: drawsFigure({ type: "sankey", x: "tissue", y: "cell_type", value: "cells" }),
+        tools: VIEW_TOOLS,
+        grade: drawsView({ type: "sankey", x: "tissue", y: "cell_type", value: "cells" }),
     },
     {
         id: "chart-figure-sankey-held-out",
@@ -2105,8 +2131,30 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of chart-figure-sankey, with no word for the type",
         user: "I want to see how the patients move between the response groups from baseline to week 12, here in the chat. runs/run-7f3a/step-5/output/transitions.csv has the columns from_state, to_state, n_patients.",
         maxSteps: 6,
-        tools: FIGURE_TOOLS,
-        grade: drawsFigure({ type: "sankey", x: "from_state", y: "to_state", value: "n_patients" }),
+        tools: VIEW_TOOLS,
+        grade: drawsView({ type: "sankey", x: "from_state", y: "to_state", value: "n_patients" }),
+    },
+    {
+        id: "chart-look-at-open-view",
+        set: "dev",
+        source: "the agent looks at the open plot with its filters, and does not guess what the person sees",
+        history: PROFILED,
+        user: "Look at this plot. Is it readable, or do the names hide each other?",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 6,
+        tools: VIEW_TOOLS,
+        grade: drawsView({ type: "volcano", x: "log2FoldChange", y: "padj" }, { filters: OPEN_VOLCANO.filters }),
+    },
+    {
+        id: "chart-look-at-open-view-held-out",
+        set: "held-out",
+        source: "paraphrase of chart-look-at-open-view, with a change of the cut",
+        history: PROFILED,
+        user: "What would this look like with a stricter cut of 0.01? Show me.",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 6,
+        tools: VIEW_TOOLS,
+        grade: drawsView({ type: "volcano", thresholds: { significance: 0.01, effect: 1 } }, { filters: OPEN_VOLCANO.filters }),
     },
     {
         id: "report-on-request-held-out",
