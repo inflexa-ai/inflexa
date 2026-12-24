@@ -2010,7 +2010,7 @@ export function App(props: AppProps): JSX.Element {
                                 {(pause: Accessor<NonNullable<ReturnType<typeof dockedPause>>>) => (
                                     <PausePrompt
                                         state={pause().wait.state}
-                                        cause={describePauseCause(pause().wait.cause)}
+                                        cause={describePauseCause(pause().wait)}
                                         remedy={remedyFor(pause())}
                                         nextRetry={nextRetryOf(pause().wait) ?? undefined}
                                         othersWaiting={pause().others}

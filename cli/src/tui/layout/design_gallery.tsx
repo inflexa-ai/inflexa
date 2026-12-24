@@ -1141,7 +1141,7 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                     <text fg={theme().fgMuted}>paused by the host — the reason of the host, and a sub-agent that waits beside the turn:</text>
                     <PausePrompt
                         state={mockPausedWaits.hostRefusal.state}
-                        cause={describePauseCause(mockPausedWaits.hostRefusal.cause)}
+                        cause={describePauseCause(mockPausedWaits.hostRefusal)}
                         othersWaiting={mockPausedWaits.hostRefusal.othersWaiting}
                         inert
                         onResume={noop}
@@ -1151,7 +1151,7 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                     <text fg={theme().fgMuted}>paused for a credential — the remedy of the server under the cause:</text>
                     <PausePrompt
                         state={mockPausedWaits.credential.state}
-                        cause={describePauseCause(mockPausedWaits.credential.cause)}
+                        cause={describePauseCause(mockPausedWaits.credential)}
                         remedy={mockPausedWaits.credential.remedy}
                         othersWaiting={mockPausedWaits.credential.othersWaiting}
                         inert
@@ -1162,7 +1162,7 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                     <text fg={theme().fgMuted}>retrying after an outage — the next retry of the timer, "retry now" in place of resume, and hold:</text>
                     <PausePrompt
                         state={mockPausedWaits.outage.state}
-                        cause={describePauseCause(mockPausedWaits.outage.cause)}
+                        cause={describePauseCause(mockPausedWaits.outage)}
                         nextRetry={nextRetryOf(mockPausedWaits.outage) ?? undefined}
                         othersWaiting={mockPausedWaits.outage.othersWaiting}
                         inert

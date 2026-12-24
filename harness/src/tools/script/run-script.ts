@@ -983,7 +983,9 @@ function buildRunScriptTool(
                 if (hostFailure !== undefined) {
                     const options = { cause: hostFailure };
                     const own =
-                        hostFailure instanceof HostOutage ? new HostOutage(hostFailure.message, options) : new CredentialRefused(hostFailure.message, options);
+                        hostFailure instanceof HostOutage
+                            ? new HostOutage(hostFailure.message, { ...options, code: hostFailure.code })
+                            : new CredentialRefused(hostFailure.message, options);
                     throw Object.assign(own, { [toolCallRecordKey]: record });
                 }
                 const files = writes.length === 0 ? undefined : writes.map((write) => write.path);

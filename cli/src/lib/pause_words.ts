@@ -4,8 +4,11 @@ import type { CredentialOwnerLevel, PauseCause } from "@inflexa-ai/harness/contr
 // the palette list of the paused work, and the progress of `inflexa run --plan`. One vocabulary, thus the surfaces
 // cannot name the same pause in two ways.
 
-/** The cause of a pause in words. The cause `host` carries the reason of the host as it came, unread. */
-export function describePauseCause(cause: PauseCause): string {
+/**
+ * The cause of a wait in words. The cause `host` carries the reason or the code of the host as it came, unread: a wait in
+ * `retrying` names an outage of a service of the host, and a wait in `paused` a refusal.
+ */
+export function describePauseCause({ cause, state }: Pick<PausedWaitView, "cause" | "state">): string {
     switch (cause.kind) {
         case "outage":
             return "the model provider is not available";
@@ -14,7 +17,7 @@ export function describePauseCause(cause: PauseCause): string {
         case "sign-in":
             return `the MCP server ${cause.target.url} needs a sign-in of ${signInOwnerOf(cause.owner)}`;
         case "host":
-            return `the host paused the work (${cause.reason})`;
+            return state === "retrying" ? `a service of the host does not answer (${cause.reason})` : `the host paused the work (${cause.reason})`;
         default: {
             const exhaustive: never = cause;
             throw new Error(`unhandled pause cause: ${JSON.stringify(exhaustive)}`);
@@ -62,5 +65,5 @@ export function nextRetryOf(wait: PausedWaitView): string | null {
 /** One waiting workflow in one line: its state, its cause, and the next retry of a wait in `retrying`. */
 export function describePausedWait(wait: PausedWaitView): string {
     const retry = nextRetryOf(wait);
-    return retry === null ? `paused: ${describePauseCause(wait.cause)}` : `retrying: ${describePauseCause(wait.cause)}, ${retry}`;
+    return retry === null ? `paused: ${describePauseCause(wait)}` : `retrying: ${describePauseCause(wait)}, ${retry}`;
 }

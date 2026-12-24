@@ -21,7 +21,7 @@ import { EMPTY_PROJECT_VIEW, type ProjectView, type ProjectViewFailure } from ".
 import {
     buildPausing,
     outageDelayMs,
-    pauseCauseOf,
+    pauseReasonOf,
     pauseTopic,
     readAfterOutage,
     readWhenHostAnswers,
@@ -46,27 +46,31 @@ const unusedPool: Querier & Connectable = {
 
 describe("the cause of a pause", () => {
     it("names the cause of each failure that a person or time can repair", () => {
-        expect(pauseCauseOf(failedCall(402))).toEqual({ kind: "host", reason: "payment_required" });
-        expect(pauseCauseOf(failedCall(401))).toEqual({ kind: "credential" });
-        expect(pauseCauseOf(failedCall(503))).toEqual({ kind: "outage" });
-        expect(pauseCauseOf(new TurnCredentialMissingError())).toEqual({ kind: "credential" });
-        expect(pauseCauseOf(new Error("wrapped", { cause: new TurnCredentialMissingError() }))).toEqual({ kind: "credential" });
-        expect(pauseCauseOf(new CredentialRefused())).toEqual({ kind: "credential" });
-        expect(pauseCauseOf(new HostOutage())).toEqual({ kind: "outage" });
-        expect(pauseCauseOf(new CredentialSignInNeeded({ target: { kind: "mcp", url: "https://lims.example/mcp" }, owner: "analysis" }))).toEqual({
+        expect(pauseReasonOf(failedCall(402))?.cause).toEqual({ kind: "host", reason: "payment_required" });
+        expect(pauseReasonOf(failedCall(401))?.cause).toEqual({ kind: "credential" });
+        expect(pauseReasonOf(failedCall(503))?.cause).toEqual({ kind: "outage" });
+        expect(pauseReasonOf(new TurnCredentialMissingError())?.cause).toEqual({ kind: "credential" });
+        expect(pauseReasonOf(new Error("wrapped", { cause: new TurnCredentialMissingError() }))?.cause).toEqual({ kind: "credential" });
+        expect(pauseReasonOf(new CredentialRefused())?.cause).toEqual({ kind: "credential" });
+        expect(pauseReasonOf(new HostOutage())).toEqual({ cause: { kind: "host", reason: "service_unavailable" }, timeRepairs: true });
+        expect(pauseReasonOf(Object.assign(new Error("x"), { name: "HostOutage", code: "storage_unavailable" }))?.cause).toEqual({
+            kind: "host",
+            reason: "storage_unavailable",
+        });
+        expect(pauseReasonOf(new CredentialSignInNeeded({ target: { kind: "mcp", url: "https://lims.example/mcp" }, owner: "analysis" }))?.cause).toEqual({
             kind: "sign-in",
             target: { kind: "mcp", url: "https://lims.example/mcp" },
             owner: "analysis",
         });
-        expect(pauseCauseOf(new CredentialSignInNeeded({ target: { kind: "mcp", url: "https://lims.example/mcp" }, owner: "org" }))).toMatchObject({
+        expect(pauseReasonOf(new CredentialSignInNeeded({ target: { kind: "mcp", url: "https://lims.example/mcp" }, owner: "org" }))?.cause).toMatchObject({
             kind: "sign-in",
             owner: "org",
         });
     });
 
     it("gives no cause for a refused request, and none from the text of a message", () => {
-        expect(pauseCauseOf(failedCall(400, "budget exceeded"))).toBeUndefined();
-        expect(pauseCauseOf(new Error("budget_exceeded: payment required"))).toBeUndefined();
+        expect(pauseReasonOf(failedCall(400, "budget exceeded"))?.cause).toBeUndefined();
+        expect(pauseReasonOf(new Error("budget_exceeded: payment required"))?.cause).toBeUndefined();
     });
 
     it("gives each pause its own topic", () => {
@@ -300,7 +304,7 @@ describe("the build of an agent in a workflow body", () => {
     /** A pause that a person resumes at once. It records the cause of each failure. */
     const resumesEach = (causes: unknown[]): BuildPause => ({
         afterFailure: (failure) => {
-            causes.push(pauseCauseOf(failure));
+            causes.push(pauseReasonOf(failure)?.cause);
             return Promise.resolve("resume");
         },
         inPlace,
@@ -349,9 +353,9 @@ describe("the build of an agent in a workflow body", () => {
         const agent = await buildPausing({
             pause: {
                 afterFailure: (failure, attempt) => {
-                    const cause = pauseCauseOf(failure)?.kind;
+                    const cause = pauseReasonOf(failure)?.cause.kind;
                     pauses.push([cause, attempt]);
-                    return Promise.resolve(cause === "outage" ? "retry" : "resume");
+                    return Promise.resolve(cause === "host" ? "retry" : "resume");
                 },
                 inPlace,
                 waitOut: noWait,
@@ -364,10 +368,10 @@ describe("the build of an agent in a workflow body", () => {
         });
         expect(agent).toBe("chat");
         expect(pauses).toEqual([
-            ["outage", 0],
-            ["outage", 1],
+            ["host", 0],
+            ["host", 1],
             ["credential", 2],
-            ["outage", 0],
+            ["host", 0],
         ]);
     });
 

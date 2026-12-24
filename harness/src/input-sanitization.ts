@@ -13,6 +13,7 @@
  * user message. The model reads the unchanged result.
  */
 
+import { toUSVString } from "node:util";
 import { isUnknownArray } from "./lib/unknown-array.js";
 import { isWhitespace } from "./lib/text.js";
 import { parseUnknownRecord } from "./lib/unknown-containers.js";
@@ -202,6 +203,15 @@ export function hasHiddenCharacter(text: string): boolean {
         if (HIDDEN_CHAR.test(char) || PLACEHOLDER_CHAR.test(char) || BLANK_SYMBOLS.includes(char) || isLoneSurrogate(char)) return true;
     }
     return false;
+}
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- only a Unicode property names each character that ends a line or that a person does not see.
+const UNSEEN_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+
+/** The text of another system as one line of at most `maxChars`, with a space for each line break and each hidden character. */
+export function singleLineOf(text: string, maxChars: number): string {
+    const line = text.replace(UNSEEN_CHARS, " ").trim();
+    return toUSVString(line.length <= maxChars ? line : `${line.slice(0, maxChars - 1)}…`);
 }
 
 type CharKind = "small" | "capital" | "digit" | "other";

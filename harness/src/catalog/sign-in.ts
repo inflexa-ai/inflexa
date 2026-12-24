@@ -7,6 +7,7 @@
 import { z } from "zod";
 
 import type { CredentialOwnerLevel, CredentialTarget } from "../contracts/chat-parts.js";
+import { outageCodeOf } from "../lib/hooks.js";
 import { errorMessageOf, errorNameOf, findInCauseChain } from "../lib/thrown.js";
 
 export class SignInRequired extends Error {
@@ -39,14 +40,18 @@ export class CredentialRefused extends Error {
 
 /**
  * A service of the host does not answer, and time repairs it. A host throws it from a read of a catalog, from the
- * `token()` of an MCP server, from `ResolveProjectView`, from `credentialFor`, or from `onTurnStarted`. The work waits with the cause `outage` and tries again by
- * itself. A credential that a person must repair is a `CredentialRefused`, never this error.
+ * `token()` of an MCP server, from `ResolveProjectView`, from `credentialFor`, or from `onTurnStarted`. The work waits with the cause `host`
+ * and the code, and it tries again by itself. The message is for the log only, because it can name an address. A credential that a person must repair is a `CredentialRefused`, never this error.
  */
 export class HostOutage extends Error {
     override readonly name = "HostOutage";
+    /** Which service does not answer, for the apps. The harness never reads it. */
+    readonly code: string;
 
-    constructor(message = "a service of the host does not answer", options?: ErrorOptions) {
-        super(message, options);
+    constructor(message = "a service of the host does not answer", options: ErrorOptions & { readonly code?: string } = {}) {
+        const { code, ...errorOptions } = options;
+        super(message, errorOptions);
+        this.code = outageCodeOf(code);
     }
 }
 
@@ -87,7 +92,7 @@ function hostFailureIn(link: object): HostFailure | undefined {
         case "CredentialRefused":
             return new CredentialRefused(errorMessageOf(link), { cause: link });
         case "HostOutage":
-            return new HostOutage(errorMessageOf(link), { cause: link });
+            return new HostOutage(errorMessageOf(link), { cause: link, code: "code" in link ? outageCodeOf(link.code) : undefined });
         default:
             return undefined;
     }

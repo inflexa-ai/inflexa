@@ -25,8 +25,10 @@
 import { buildIndexRootProfilesOrientation } from "../app/data-profile-orientation.js";
 import type { ProfiledIndexRoot } from "../app/session-profiles.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
+import { MAX_FILES_NOT_STORED } from "../execution/artifact-registry.js";
 import { renderDeparture } from "../execution/step-methods.js";
 import { isTemplateStep, stepTemplateOf, type AnalysisStep, type ClaimView } from "../schemas/workflow-state.js";
+import type { FileNotStored } from "../state/step-executions.js";
 import type { TemplateParameter } from "../tools/knowledge/client.js";
 import type { TemplateBindingValue } from "../tools/knowledge/run-template.js";
 
@@ -550,6 +552,8 @@ export type UpstreamHandoff = {
     readonly workDir: string;
     /** In-sandbox absolute paths of the artifacts the dependency registered. */
     readonly artifacts: readonly string[];
+    /** The files of the dependency that the host does not hold, with the sentence of the host. */
+    readonly notStored: readonly FileNotStored[];
 };
 
 export function renderUpstream(handoffs: readonly UpstreamHandoff[]): string {
@@ -595,6 +599,26 @@ function renderHandoff(handoff: UpstreamHandoff): string {
     }
 
     return lines.join("\n");
+}
+
+/**
+ * The files of all dependencies that the host does not hold. It is one section, because {@link renderUpstream} drops the
+ * blocks past its limit, and this section must lose no dependency.
+ */
+export function renderFilesNotStored(handoffs: readonly UpstreamHandoff[]): string {
+    const files = handoffs.flatMap(({ stepId, notStored }) => notStored.map((file) => ({ stepId, ...file })));
+    if (files.length === 0) return "";
+    const shown = files.slice(0, MAX_FILES_NOT_STORED);
+    const more = files.length - shown.length;
+    return section(
+        "Files that are not stored",
+        [
+            "The platform did not store these outputs of the steps before you, thus do not expect them at these paths. One entry can stand for more than one file:",
+            bullets(shown.map(({ stepId, path, error }) => `\`${path}\` (${stepId}): ${error}`)),
+            ...(more > 0 ? [`(+${more} more)`] : []),
+            "You decide what to do: go on without them, make a file again, or report that you cannot do your task.",
+        ].join("\n"),
+    );
 }
 
 // ── Composition ───────────────────────────────────────────────────────
@@ -647,6 +671,7 @@ export function composeStepBriefing(briefing: StepBriefing): string {
         renderSandbox(),
         renderOrientation(briefing.profiles),
         renderUpstream(briefing.upstream),
+        renderFilesNotStored(briefing.upstream),
     ]
         .filter(Boolean)
         .join("\n\n");

@@ -23,6 +23,17 @@ import { err, ok, ResultAsync } from "neverthrow";
 
 import type { Logger } from "./logger.js";
 
+/** The code of an outage of the host that names no other one. */
+export const SERVICE_UNAVAILABLE = "service_unavailable";
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- a fixed alphabet with a limit, which no builtin tests.
+const OUTAGE_CODE = /^[a-z0-9_.-]{1,64}$/i;
+
+/** The code of an outage as an app can show and store it. A host can give any value, and one that is no machine code reads as absent. */
+export function outageCodeOf(code: unknown): string {
+    return typeof code === "string" && OUTAGE_CODE.test(code) ? code : SERVICE_UNAVAILABLE;
+}
+
 export type GateFailure = {
     readonly reason: string;
     /** True when the host asks the harness to suspend the work in place of a failure. */
@@ -34,11 +45,16 @@ export type GateFailure = {
     readonly credential?: boolean;
     /**
      * True when the host reports a failure that time can repair, for example an outage of a service or a failed
-     * write of the host. The flags `suspend` and `credential` win over it. A refused model request and the
-     * start of a sandbox machine then wait with the cause `outage`, the gate of a sandbox command waits in place, and
-     * each other gate fails.
+     * write of the host. The flags `suspend` and `credential` win over it. A refused model request, the
+     * start of a sandbox machine, and the registration of the files of a step then wait with the cause `host`, the gate
+     * of a sandbox command waits in place, and each other gate fails.
      */
     readonly transient?: boolean;
+    /**
+     * A machine code of a transient failure for the apps, for example `storage_unavailable`. The harness never reads it.
+     * It has at most 64 letters, digits, `_`, `.`, and `-`. Absent or another text: {@link SERVICE_UNAVAILABLE}.
+     */
+    readonly code?: string;
 };
 
 /**
@@ -91,7 +107,8 @@ export type NoticeName =
     | "syncSessionFile";
 
 export type GateRefusal =
-    | { readonly kind: "failed"; readonly gate: GateName; readonly reason: string; readonly transient: boolean }
+    | { readonly kind: "failed"; readonly gate: GateName; readonly reason: string; readonly transient: false }
+    | { readonly kind: "failed"; readonly gate: GateName; readonly reason: string; readonly transient: true; readonly code: string }
     | { readonly kind: "suspended"; readonly gate: GateName; readonly reason: string }
     | { readonly kind: "credential"; readonly gate: GateName; readonly reason: string };
 
@@ -99,7 +116,8 @@ function refusalOf(gate: GateName, failure: GateFailure): GateRefusal {
     const { reason } = failure;
     if (failure.suspend) return { kind: "suspended", gate, reason };
     if (failure.credential === true) return { kind: "credential", gate, reason };
-    return { kind: "failed", gate, reason, transient: failure.transient === true };
+    if (failure.transient === true) return { kind: "failed", gate, reason, transient: true, code: outageCodeOf(failure.code) };
+    return { kind: "failed", gate, reason, transient: false };
 }
 
 /**

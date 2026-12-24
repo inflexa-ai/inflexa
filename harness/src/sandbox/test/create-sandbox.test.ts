@@ -523,7 +523,8 @@ describe("createSandboxClient — the label hook", () => {
     });
 
     test.each([
-        ["alone", { reason: "r", suspend: false, transient: true }, { suspend: false, transient: true }],
+        ["alone", { reason: "r", suspend: false, transient: true }, { suspend: false, transient: true, code: "service_unavailable" }],
+        ["with a code", { reason: "r", suspend: false, transient: true, code: "labels_down" }, { suspend: false, transient: true, code: "labels_down" }],
         ["beside the suspend flag", { reason: "r", suspend: true, transient: true }, { suspend: true, transient: false }],
         ["beside the credential flag", { reason: "r", suspend: false, credential: true, transient: true }, { suspend: false, transient: false }],
     ])("a refused spawn carries the transient flag %s", async (_name, failure, flags) => {

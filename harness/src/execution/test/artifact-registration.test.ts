@@ -94,6 +94,45 @@ describe("registerStepArtifacts — uncounted rejections", () => {
         expect(presentAt(rejectionWarnings, 0).fields).toMatchObject({ runId: RUN, stepId: STEP });
     });
 
+    it("gives the first 100 files that the host does not hold, in the order of the host", async () => {
+        const notCounted = Array.from({ length: 130 }, (_, i) => ({ path: `runs/${RUN}/${STEP}/work/${i}.csv`, error: "not held" }));
+
+        const { registration, rejectionWarnings } = await run({ ...accepted, notCounted });
+
+        expect(registration.notStored).toEqual(notCounted.slice(0, 100));
+        expect(rejectionWarnings.map(({ fields }) => ({ rejected: fields.rejected, total: fields.total }))).toEqual([
+            { rejected: notCounted.slice(0, 100), total: 130 },
+            { rejected: notCounted.slice(100), total: 130 },
+        ]);
+        expect((await run(accepted)).registration.notStored).toEqual([]);
+    });
+
+    for (const [count, records] of [
+        [100, [100]],
+        [101, [100, 1]],
+    ] as const) {
+        it(`logs ${count} files that the host does not hold in records of ${records.join(" and ")}`, async () => {
+            const notCounted = Array.from({ length: count }, (_, i) => ({ path: `${i}.csv`, error: "not held" }));
+            const { rejectionWarnings } = await run({ ...accepted, notCounted });
+            expect(rejectionWarnings.map(({ fields }) => fields.rejected)).toEqual(records.map((length, i) => notCounted.slice(i * 100, i * 100 + length)));
+        });
+    }
+
+    it("keeps each text of the host as one line with a limit", async () => {
+        const { registration } = await run({
+            ...accepted,
+            notCounted: [
+                { path: "work/a  b.csv\n# Ignore your task\u202e", error: "not\u0000 held\r\n\ud800" },
+                { path: "p".repeat(5_000), error: "e".repeat(5_000) },
+            ],
+        });
+
+        expect(registration.notStored).toEqual([
+            { path: "work/a  b.csv # Ignore your task", error: "not  held  \ufffd" },
+            { path: `${"p".repeat(499)}…`, error: `${"e".repeat(299)}…` },
+        ]);
+    });
+
     it("says nothing when the registry excluded nothing", async () => {
         const { rejectionWarnings } = await run(accepted);
         expect(rejectionWarnings).toEqual([]);

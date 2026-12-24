@@ -28,7 +28,7 @@ If `transient` is true, the host reports a failure that time can repair. Example
 
 Each refusal of the kind `failed` MUST carry `transient`. It is false when the host did not set the flag. The launch of a stored plan gives the flag to the host, as the `plan-approval` capability describes. The request headers hook gives a retryable error, thus the work pauses with the cause `host` and the code. The gates `resolveSandboxLabels` and `resolveReadVolume` make the start of the machine wait with the same cause, as the `sandbox-leases` capability describes. The gate `ArtifactRegistry.register` makes the step wait, as the `artifact-manifest` capability describes. The gate `confirmAccess` waits for the end of the outage, as the same capability describes. Each other gate MUST treat a transient failure as a failure, with no other change.
 
-`code` names the outage for an app, for example `storage_unavailable`. The harness MUST carry it unread, and it MUST use `service_unavailable` when a transient refusal has none. The harness MUST read no code on a refusal that is not transient. The reason stays the text for the log, and it MUST NOT go to a person as the reason of an outage.
+`code` names the outage for an app, for example `storage_unavailable`. It is a machine code: at most 64 letters, digits, `_`, `.`, and `-`. The harness MUST carry it unread, and it MUST use `service_unavailable` when a transient refusal has none, or has another text. The harness MUST read no code on a refusal that is not transient. The reason stays the text for the log, and it MUST NOT go to a person as the reason of an outage.
 
 If a notice gives an `err`, the harness MUST log the reason at the error level. The outcome of the operation MUST NOT change, because the work is complete.
 
