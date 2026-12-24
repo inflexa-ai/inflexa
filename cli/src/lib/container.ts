@@ -12,7 +12,7 @@ import { type Result, ok, err } from "neverthrow";
 import { z } from "zod";
 import type { ExecutorUser, SandboxExecutor } from "@inflexa-ai/harness";
 
-import { env } from "./env.ts";
+import { currentEngineRefusal, env } from "./env.ts";
 import { runBounded } from "./bounded_run.ts";
 import { messageOf } from "./cause.ts";
 import { withinDeadline } from "./timer.ts";
@@ -113,6 +113,14 @@ export class EngineNotReadyError extends ContainerRuntimeError {
     }
 }
 
+/**
+ * Stop a test that is about to run an engine command on a stack of the person. Each spawn of an engine command calls it first. A `throw`, not a `Result`: a caller with no `catch` cannot go on.
+ */
+export function assertOwnStack(): void {
+    const refusal = currentEngineRefusal();
+    if (refusal !== null) throw new Error(refusal);
+}
+
 /** Captured result of a container command. */
 export type CaptureResult = { code: number; stdout: string; stderr: string };
 
@@ -140,6 +148,7 @@ export async function capture(rt: ContainerRuntime, args: string[], opts: { read
  * `keepChildren`, the deadline ends only the command, because the command starts a process that must outlive it.
  */
 async function captureCommand(cmd: readonly string[], opts: { readonly timeoutMs?: number; readonly keepChildren?: boolean }): Promise<CaptureResult> {
+    assertOwnStack();
     const whole = { maxBytes: Infinity };
     const run = await runBounded(cmd, { stdout: whole, stderr: whole, timeoutMs: opts.timeoutMs, keepChildren: opts.keepChildren });
     // TODO(slop): neverthrow
@@ -180,6 +189,7 @@ async function captureCommand(cmd: readonly string[], opts: { readonly timeoutMs
  * the process, and only this function holds one.
  */
 export async function stream(rt: ContainerRuntime, args: string[], onLine: (line: string) => void, signal?: AbortSignal): Promise<CaptureResult> {
+    assertOwnStack();
     const proc = Bun.spawn({ cmd: [rt.bin, ...args], stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     // A signal that was already aborted kills the child at once, because `addEventListener` fires for a
     // later abort only and the caller asked for no work.
@@ -223,6 +233,7 @@ export async function stream(rt: ContainerRuntime, args: string[], onLine: (line
 
 /** Run a container command with inherited stdio (pull progress, interactive login). */
 export async function inherit(rt: ContainerRuntime, args: string[]): Promise<number> {
+    assertOwnStack();
     const proc = Bun.spawn({ cmd: [rt.bin, ...args], stdin: "inherit", stdout: "inherit", stderr: "inherit" });
     return proc.exited;
 }
@@ -854,12 +865,13 @@ export type EnginePullOutcome = { kind: "completed" } | { kind: "failed"; messag
  * It is a notification: this function does not guard it, as {@link stream} does
  * not guard `onLine`.
  *
- * It never rejects. A socket that does not answer, and a response that is not
+ * Outside of a test it never rejects. A socket that does not answer, and a response that is not
  * OK or has no body, read as `unavailable`: the caller then pulls through the
  * CLI, and only the byte readout is lost. An `error` event, and a stream that
  * breaks before its end, read as `failed`.
  */
 export async function pullImageThroughEngine(socket: string, image: string, onProgress: (progress: EnginePullProgress) => void): Promise<EnginePullOutcome> {
+    assertOwnStack();
     const { repo, reference } = splitImageRef(image);
     let response: Response;
     try {

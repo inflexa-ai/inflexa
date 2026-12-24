@@ -167,11 +167,11 @@ describe("readCredentialVerdict — the dead-login status messages of CLIProxyAP
 // The probe runs inside the container of the proxy, which listens on the port of the channel default whatever host port
 // a variable names. A fake docker records the arguments of `exec`, which hold the script and the container name.
 describe("readCredentialVerdict — the probe of the container", () => {
-    test("in a dev build with no variable, the probe dials port 8318 of the dev container", async () => {
+    test("the probe dials port 8318 of the container of the stack", async () => {
         expect((await readAnswer(`HTTP/1.1 200 OK\r\n\r\n${BODY}`)).isOk()).toBe(true);
         const args = readFileSync(join(dir, "exec-args.txt"), "utf8").split("\n");
         expect(args.some((arg) => arg.startsWith("exec 3<>/dev/tcp/127.0.0.1/8318 && "))).toBe(true);
-        expect(args).toContain("inflexa-dev-cliproxy");
+        expect(args).toContain(`${env.stackName}-cliproxy`);
     });
 
     test("a custom host port and a custom name move the container name and not the port of the probe (scenario: A custom host port keeps the container port)", async () => {

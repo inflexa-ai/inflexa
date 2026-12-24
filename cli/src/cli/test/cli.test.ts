@@ -10,6 +10,7 @@ import { insertAnchor } from "../../db/primary_mutation.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../test_support/db.ts";
 import { startTestServer } from "../../test_support/server.ts";
+import { STACK_VARS } from "../../test_support/own_stack.ts";
 import { runStackChild, srcPath } from "../../test_support/stack_child.ts";
 import { isAsciiDigits } from "../../lib/text.ts";
 import { parsedJson } from "../../test_support/json.ts";
@@ -244,7 +245,6 @@ describe("inflexa help & usage (e2e)", () => {
 // The five variables of a dev stack. `src/index.ts` refuses a bad value before it runs any command, so `help env`
 // (no server, no container, no network) shows the check. A valid value runs the command as usual.
 describe("the variables of a dev stack at the entry point (e2e)", () => {
-    const STACK_VARS = ["INFLEXA_SERVER_PORT", "INFLEXA_CLIPROXY_PORT", "INFLEXA_POSTGRES_PORT", "INFLEXA_SEARXNG_PORT", "INFLEXA_STACK_NAME"] as const;
     const VALID_VALUES = {
         INFLEXA_SERVER_PORT: "9536",
         INFLEXA_CLIPROXY_PORT: "9418",
@@ -298,9 +298,9 @@ describe("the variables of a dev stack at the entry point (e2e)", () => {
     });
 
     // A clone keeps real values in `cli/.env`, and Bun loads that file for each child. A variable that is set, even to
-    // an empty value, stays as set. The preload empties the five variables for this reason (src/test_support/preload.ts).
+    // an empty value, stays as set. The preload sets the five variables for this reason (src/test_support/preload.ts).
     // The directory of the child holds its own `.env`, thus the test does not depend on the `.env` of the clone.
-    test("a child of the test run sees the five variables empty, though a `.env` file of its directory sets them", async () => {
+    test("a child of the test run has the five values of the preload, though a `.env` file of its directory sets them", async () => {
         const dir = mkdtempSync(join(tmpdir(), "inflexa-dotenv-"));
         try {
             writeFileSync(join(dir, ".env"), STACK_VARS.map((name) => `${name}=from-dotenv`).join("\n") + "\n");
@@ -308,7 +308,7 @@ describe("the variables of a dev stack at the entry point (e2e)", () => {
             const valuesSchema = z.array(z.string().nullable());
             const proc = Bun.spawn([process.execPath, "-e", script], { cwd: dir, env: { ...Bun.env }, stdout: Bun.file(join(dir, "out")), stderr: "ignore" });
             expect(await proc.exited).toBe(0);
-            expect(parsedJson(await Bun.file(join(dir, "out")).text(), valuesSchema)).toEqual(STACK_VARS.map(() => ""));
+            expect(parsedJson(await Bun.file(join(dir, "out")).text(), valuesSchema)).toEqual(STACK_VARS.map((name) => Bun.env[name] ?? null));
 
             // The control: with the variables absent, the same child reads the `.env` file, so the check above is not vacuous.
             const bare = Object.fromEntries(Object.entries(Bun.env).filter(([name]) => !STACK_VARS.some((stackVar) => stackVar === name)));
@@ -394,7 +394,7 @@ describe("inflexa up and inflexa setup under a server on another port (e2e)", ()
     }
 
     test("a dev build runs `inflexa up` past the check to the container engine (scenario: A dev build does not check the port of the server)", async () => {
-        const out = await runUnderOtherServer("up", {});
+        const out = await runUnderOtherServer("up", { INFLEXA_SERVER_PORT: "" });
         expect(out.ports.ownPort).toBe(8436);
         expect(out.ports.serverPort).not.toBe(out.ports.ownPort);
         expect(out.stderr).not.toContain("An Inflexa server runs on port");
@@ -402,11 +402,13 @@ describe("inflexa up and inflexa setup under a server on another port (e2e)", ()
         expect(out.exitCode).toBe(1);
     }, 30_000);
 
-    test("a production build under INFLEXA_SERVER_FILE runs `inflexa up` past the check to the container engine: that file names a server of a different owner", async () => {
+    test("a production build under INFLEXA_SERVER_FILE runs `inflexa up` past the check: that file names a server of a different owner", async () => {
         const out = await runUnderOtherServer("up", { INFLEXA_BUILD_CHANNEL: "production", INFLEXA_SERVER_FILE: "server.other-owner.json" });
         expect(out.ports.ownPort).toBe(28431);
         expect(out.stderr).not.toContain("An Inflexa server runs on port");
-        expect(out.engineCalls).toContain("info");
+        // The stack of a production build is always the one of the person, thus the guard of a test stops the first engine command.
+        expect(out.stderr).toContain('the stack "inflexa" belongs to the person');
+        expect(out.engineCalls).toBe("");
         expect(out.exitCode).toBe(1);
     }, 30_000);
 });
