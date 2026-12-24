@@ -501,18 +501,20 @@ describe("a reader that cannot run", () => {
 
 describe("the start with a fake engine", () => {
     // The fake names itself Docker Desktop, thus each platform takes the bridge network, whose port the engine tells.
+    // Each wait of the fake has a limit: the end of a test kills its child and not the fake, which would then wait for ever.
     const engine = `#!/bin/sh
+await() { n=0; while [ ! -e "$1" ] && [ "$n" -lt 40 ]; do sleep 0.2; n=$((n + 1)); done; [ -e "$1" ] || exit 1; }
 echo "$*" >> "$FAKE_CALLS"
 case "$FAKE_CASE:$1" in
     stopped:info) echo "no daemon" >&2; exit 1 ;;
     denied:info) echo "permission denied" >&2; exit 1 ;;
     *:info) echo "Docker Desktop" ;;
     download:image | unsized:image | late:image | broken:image) exit 1 ;;
-    # The size and the download each wait for the other one, thus a start that does one after the other never ends.
-    download:manifest) while [ ! -e "$FAKE_CALLS.pulls" ]; do sleep 0.05; done; echo '{"layers":[{"size":300},{"size":112}]}' ;;
-    download:pull) touch "$FAKE_CALLS.pulls"; while [ ! -e "$FAKE_CALLS.sized" ]; do sleep 0.05; done ;;
+    # The size and the download each wait for the other one, thus a start that does one after the other fails.
+    download:manifest) await "$FAKE_CALLS.pulls"; echo '{"layers":[{"size":300},{"size":112}]}' ;;
+    download:pull) touch "$FAKE_CALLS.pulls"; await "$FAKE_CALLS.sized" ;;
     unsized:manifest) echo '{"layers":[{"size":-1}]}' ;;
-    late:manifest | broken:manifest) while [ ! -e "$FAKE_CALLS.ended" ]; do sleep 0.05; done; echo '{"layers":[{"size":412}]}' ;;
+    late:manifest | broken:manifest) await "$FAKE_CALLS.ended"; echo '{"layers":[{"size":412}]}' ;;
     broken:pull) echo "no network" >&2; exit 1 ;;
     refused:run) echo "no such option" >&2; exit 1 ;;
     unpublished:port) echo "0.0.0.0:1" ;;
