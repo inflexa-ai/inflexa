@@ -37,7 +37,7 @@ import { queryPausesOfWork, readRunCredentialState, type PauseRecord } from "../
 import { insertRun } from "../../../../state/runs.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { createCallLock } from "../../../../loop/call-lock.js";
-import { defineTool } from "../../../../tools/define-tool.js";
+import { defineTool, withToolCallRecord } from "../../../../tools/define-tool.js";
 import { workPause } from "../../../pause.js";
 
 /** The deps of a work surface in this file: a local run authorizer, and the stops that a test does not reach. */
@@ -85,6 +85,24 @@ const lookup = defineTool({
     },
 });
 
+/** The records that `mark` got from the loop, and the count of its runs. */
+let marks: string[] = [];
+let markRuns = 0;
+const mark = defineTool({
+    id: "mark",
+    description: "Leave a mark.",
+    inputSchema: z.object({ name: z.string() }),
+    view: "none",
+    describeCall: "none",
+    foldCallRecord: (record: { readonly name: string }) => {
+        marks.push(record.name);
+    },
+    execute: ({ name }) => {
+        markRuns += 1;
+        return Promise.resolve(ok(withToolCallRecord({ marked: name }, { name })));
+    },
+});
+
 /** The values of one test: the script, the parts of the pause, and the timer. */
 type Case = {
     readonly script: ReturnType<typeof scriptedModel>;
@@ -123,7 +141,7 @@ const pausingLoop = DBOS.registerWorkflow(
             logger: current.logger,
         });
         const result = await runLoop(
-            { id: "pause-agent", systemPrompt: "Test.", model: "scripted-model", tools: [echo, lookup], maxIterations: 5 },
+            { id: "pause-agent", systemPrompt: "Test.", model: "scripted-model", tools: [echo, lookup, mark], scriptTools: [lookup, mark], maxIterations: 5 },
             [{ role: "user", content: "go" }],
             makeSession({ agentId: "pause-agent", callPath: ["pause-agent"] }),
             {
@@ -494,6 +512,34 @@ describe("the pause of a loop inside a workflow", () => {
             expect(await handle.getResult()).toEqual({ reason: "stop", text: "on" });
         }, 30_000);
     }
+
+    it("folds the records of a cut reply before the wait, and a crash folds them again with no second run of a call", async () => {
+        marks = [];
+        markRuns = 0;
+        lookupFailures = [new HostOutage("the vault does not answer")];
+        const code = 'await tools.mark({ name: "in the script" }); try { await tools.lookup({}); } catch {}';
+        const { workId } = start([callTools(toolCall("c1", "mark", { name: "beside it" }), toolCall("c2", "run_script", { code })), reply([text("on")])], {
+            retryDelaysMs: [60_000],
+        });
+        const first = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
+        const ended = first.getResult().catch(() => undefined);
+        const row = await waitForPause(workId, "retrying");
+        expect(row.cause).toEqual({ kind: "outage" });
+        expect(marks).toEqual(["beside it", "in the script"]);
+
+        await DBOS.cancelWorkflow(workId);
+        await ended;
+        marks = [];
+        const handle = await DBOS.resumeWorkflow<{ reason: string; text: string }>(workId);
+        await waitFor(() => marks.length === 2);
+
+        expect(marks).toEqual(["beside it", "in the script"]);
+        expect(markRuns).toBe(2);
+        expect(await waitForPause(workId, "retrying")).toEqual(row);
+        expect(await createWork({ pool, ...WORK_DEPS }).resume(session, workId)).toEqual({ kind: "resumed", workflows: 1 });
+        expect(await handle.getResult()).toEqual({ reason: "stop", text: "on" });
+        expect(marks).toHaveLength(2);
+    }, 30_000);
 
     it("ends a wait in retrying on its timer with the end retry, after the time of the next retry", async () => {
         const { workId, current } = start([failure(503), reply([text("on the timer")])], { retryDelaysMs: [500] });

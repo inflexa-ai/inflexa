@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
 import { err, ok } from "neverthrow";
 import { z } from "zod";
 
@@ -12,6 +13,7 @@ import { HostOutage } from "../../../catalog/sign-in.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 
 import { runLoop, withRunScript } from "../../../loop/run-loop.js";
+import { isFatalToolError } from "../../../loop/tool-adapter.js";
 import type { AgentDefinition, EmitFn } from "../../../loop/types.js";
 import { toChatFrame } from "../../../contracts/chat-frame.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
@@ -65,7 +67,11 @@ describe("run_script", () => {
             describeCall: "none",
             execute: () => Promise.reject(outage),
         });
-        await expect(run("try { await tools.vault({}); } catch {} return 1;", [vault])).rejects.toBe(outage);
+        await expect(run("try { await tools.vault({}); } catch {} return 1;", [vault])).rejects.toMatchObject({
+            name: "HostOutage",
+            message: outage.message,
+            cause: outage,
+        });
     });
 
     test("throws the outage also when the end of a call that still runs fails", async () => {
@@ -94,7 +100,7 @@ describe("run_script", () => {
             },
         };
         const code = "void tools.slow({}).catch(() => {}); try { await tools.vault({}); } catch {} return 1;";
-        await expect(createRunScriptTool([vault, slow]).execute({ code }, ctx)).rejects.toBe(outage);
+        await expect(createRunScriptTool([vault, slow]).execute({ code }, ctx)).rejects.toMatchObject({ name: "HostOutage", cause: outage });
     });
 
     test("runs tools in parallel, and only what the script prints and returns comes back", async () => {
@@ -511,8 +517,21 @@ describe("run_script with a scratch directory", () => {
         });
         const { ctx, emitted } = makeToolContext();
         const session = makeSession({ scope: { kind: "analysis", analysisId: "analysis-001", projectId: "p1", threadId: THREAD } });
-        return { tool: createRunScriptTool([...fileTools, pubmed], {}, { scratch }), ctx: { ...ctx, invocationId: "toolu_1", session }, emitted };
+        return {
+            tool: createRunScriptTool([...fileTools, pubmed, vault], {}, { scratch, isFatal: isFatalToolError }),
+            ctx: { ...ctx, invocationId: "toolu_1", session },
+            emitted,
+        };
     }
+
+    const vault = defineTool({
+        id: "vault",
+        description: "Read a value of the host.",
+        inputSchema: z.object({}),
+        view: "none",
+        describeCall: "none",
+        execute: () => Promise.reject(new HostOutage("the vault does not answer")),
+    });
 
     const code = `
         const table = await tools.read_table({ path: "runs/r1/s1/output/de.csv" });
@@ -613,6 +632,93 @@ describe("run_script with a scratch directory", () => {
                 ok: true,
             },
         ]);
+    });
+
+    test("a script that meets an outage after a write gives its card and its record, and then the outage", async () => {
+        const { tool, ctx, emitted } = setup();
+        const outageCode = `
+            await tools.write_derived({ name: "top.csv", rows: [{ gene: "TP53" }] });
+            try { await tools.vault({}); } catch {}
+            return 1;
+        `;
+
+        const failed: unknown = await tool.execute({ description: "Significant genes", code: outageCode }, ctx).then(
+            () => undefined,
+            (failure: unknown) => failure,
+        );
+        tool.foldCallRecord?.(readToolCallRecord(failed));
+
+        expect(failed).toMatchObject({ name: "HostOutage", message: "the vault does not answer" });
+        const dir = conversationSessionDir(THREAD);
+        const cards = emitted.filter((event) => z.object({ type: z.literal("data-file-reference") }).safeParse(event).success);
+        expect(cards).toMatchObject([{ data: { files: [{ path: `${dir}/derived/top.csv` }, { path: `${dir}/scripts/toolu_1.js` }] } }]);
+        expect(events).toMatchObject([
+            {
+                type: "run-script",
+                invocationId: "toolu_1",
+                writes: [{ path: `${dir}/derived/top.csv` }],
+                tools: ["write_derived", "vault"],
+                ok: false,
+            },
+        ]);
+    });
+
+    test("a card that does not reach the stream does not replace the outage, and the record stays", async () => {
+        const { tool, ctx } = setup();
+        const outageCode = 'await tools.write_derived({ name: "top.csv", rows: [{ gene: "TP53" }] }); await tools.vault({});';
+        const emit: EmitFn = (frame) => {
+            if (frame.type === "data-file-reference") throw new Error("the stream does not answer");
+        };
+
+        const failed: unknown = await tool.execute({ code: outageCode }, { ...ctx, emit }).then(
+            () => undefined,
+            (failure: unknown) => failure,
+        );
+
+        expect(failed).toMatchObject({ name: "HostOutage" });
+        expect(readToolCallRecord(failed)).toMatchObject({ run: { ok: false, writes: [{ path: `${conversationSessionDir(THREAD)}/derived/top.csv` }] } });
+    });
+
+    test("an activity part that does not reach the stream does not take the card of the files with it", async () => {
+        const { tool, ctx } = setup();
+        const outageCode = 'await tools.write_derived({ name: "top.csv", rows: [{ gene: "TP53" }] }); await tools.vault({});';
+        const shown: string[] = [];
+        const emit: EmitFn = (frame) => {
+            if (frame.type === "data-subagent-activity") throw new Error("the stream does not answer");
+            shown.push(frame.type);
+        };
+
+        await expect(tool.execute({ code: outageCode }, { ...ctx, emit })).rejects.toMatchObject({ name: "HostOutage" });
+
+        expect(shown).toContain("data-file-reference");
+    });
+
+    test.each([
+        ["a cancel of the workflow", new DBOSErrors.DBOSWorkflowCancelledError("w-1")],
+        ["a stop", new DOMException("stopped", "AbortError")],
+    ])("%s at the end of the script wins over the outage", async (_name, fatal) => {
+        const { tool, ctx } = setup();
+        const outageCode = 'await tools.write_derived({ name: "top.csv", rows: [{ gene: "TP53" }] }); await tools.vault({});';
+        const emit: EmitFn = (frame) => {
+            if (frame.type === "data-file-reference") throw fatal;
+        };
+
+        await expect(tool.execute({ code: outageCode }, { ...ctx, emit })).rejects.toBe(fatal);
+    });
+
+    test("a script that catches an outage reads no reason of the host", async () => {
+        const { tool, ctx } = setup();
+        const outageCode = `
+            try { await tools.vault({}); } catch (failure) {
+                await tools.write_derived({ name: "why.csv", rows: [{ why: String(failure.message) }] });
+            }
+        `;
+
+        await expect(tool.execute({ code: outageCode }, ctx)).rejects.toMatchObject({ message: "the vault does not answer" });
+
+        const written = readFileSync(join(root, conversationSessionDir(THREAD), "derived/why.csv"), "utf8");
+        expect(written).toContain("a service of the host does not answer");
+        expect(written).not.toContain("vault");
     });
 
     test("the description names the call, and the result names the tools that the script called", () => {

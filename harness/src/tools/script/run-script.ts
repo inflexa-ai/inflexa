@@ -45,6 +45,7 @@ import { buildFileReferenceCardData, MAX_FILES } from "../../memory/card-builder
 import {
     defineTool,
     readToolCallRecord,
+    toolCallRecordKey,
     readToolResultImages,
     withToolCallRecord,
     type Tool,
@@ -112,6 +113,11 @@ export type ScriptRuntime = {
 
 /** What `run_script` needs beside its tools: the scratch directory of the session, and the logger. */
 export type RunScriptOptions = {
+    /**
+     * Whether an error ends the run, for example a cancel of the workflow. The loop gives it, because this module is in
+     * the bundle of the script worker, which holds no DBOS.
+     */
+    readonly isFatal?: (failure: unknown) => boolean;
     readonly scratch?: ScriptScratch;
     readonly logger?: Logger;
 };
@@ -374,7 +380,8 @@ async function runNestedCall(
                 const hostFailure = hostFailureOf(error);
                 if (hostFailure instanceof HostOutage) state.recordOutage(hostFailure);
                 await finish("error", detail);
-                throw error;
+                // The script can write the text of the error into a file, and the reason of the host is for the log only.
+                throw hostFailure instanceof HostOutage ? new HostOutage() : error;
             }
             if (state.isClosing() || isAborted()) {
                 await finish("error", detail);
@@ -853,6 +860,18 @@ function buildRunScriptTool(
                     live.update(part);
                 },
             };
+            /**
+             * Run one part of the end of the script. During an outage, its failure is a warning: the work must still wait
+             * for the host. A cancel and an abort end the call as always.
+             */
+            const unlessOutage = async (what: string, body: () => Promise<void>): Promise<void> => {
+                try {
+                    await body();
+                } catch (failure) {
+                    if (outage === undefined || options.isFatal?.(failure) === true) throw failure;
+                    log.warn(`${what} failed during an outage of the host`, log.errorFields(failure));
+                }
+            };
             const callSlots: SlotQueue = createSlotQueue(SCRIPT_CALL_SLOTS);
             const serialSlots: SlotQueue = createSlotQueue(1);
             const replySlotReleases: Array<() => void> = [];
@@ -910,15 +929,10 @@ function buildRunScriptTool(
                     result = await sandbox.execute(code, { signal: ctx.signal });
                 } finally {
                     launchAbort.abort();
-                    await state.finalizePending().catch((failure: unknown) => {
-                        if (outage === undefined) throw failure;
-                        log.warn("the end of a nested call failed during an outage of the host", log.errorFields(failure));
-                    });
+                    await unlessOutage("the end of a nested call", state.finalizePending);
                 }
                 // A cancel of the call is no result of the script: the loop must see the abort and end the run.
                 ctx.signal.throwIfAborted();
-                // The script can catch the error of its call. The work must still wait for the host.
-                if (outage !== undefined) throw outage;
                 const calls = state.snapshotCalls();
                 const reads = state.snapshotReads();
                 const writes = state.snapshotWrites();
@@ -941,11 +955,15 @@ function buildRunScriptTool(
                 });
 
                 await live.close();
-                if (tracked.part !== null) await ctx.emit({ type: tracked.part.type, data: tracked.part });
-                if (writes.length > 0) {
-                    const card = filesCard(description, writes, script);
-                    if (card !== null) await ctx.emit({ type: "data-file-reference", source: caller, data: card });
-                }
+                await unlessOutage("the activity part of a script", async () => {
+                    if (tracked.part !== null) await ctx.emit({ type: tracked.part.type, data: tracked.part });
+                });
+                await unlessOutage("the file card of a script", async () => {
+                    if (writes.length > 0) {
+                        const card = filesCard(description, writes, script);
+                        if (card !== null) await ctx.emit({ type: "data-file-reference", source: caller, data: card });
+                    }
+                });
 
                 const runOf = (scope: AnalysisScope): ScriptRunRecord => ({
                     analysisId: scope.analysisId,
@@ -955,8 +973,13 @@ function buildRunScriptTool(
                     reads,
                     writes,
                     tools: calls.map((call) => call.tool),
-                    ok: result.ok,
+                    ok: result.ok && outage === undefined,
                 });
+                // Only a scratch directory folds the run into provenance, thus a script with none records no run.
+                const record: RunScriptRecord = { run: scratch === undefined ? undefined : runOf(analysisScopeOf(ctx.session.scope)), nested };
+                // The script can catch the error of its call. The work must still wait for the host. The host can throw one
+                // shared error from parallel calls, thus the record goes on an error of this call.
+                if (outage !== undefined) throw Object.assign(new HostOutage(outage.message, { cause: outage }), { [toolCallRecordKey]: record });
                 const files = writes.length === 0 ? undefined : writes.map((write) => write.path);
                 const outcome: RunScriptOutput = result.ok
                     ? {
@@ -968,8 +991,6 @@ function buildRunScriptTool(
                           files,
                       }
                     : { ok: false, output, error: `${result.error.kind}: ${result.error.message}`, calls, script: script?.path, files };
-                // Only a scratch directory folds the run into provenance, thus a script with none records no run.
-                const record: RunScriptRecord = { run: scratch === undefined ? undefined : runOf(analysisScopeOf(ctx.session.scope)), nested };
                 return ok(record.run === undefined && record.nested.length === 0 ? outcome : withToolCallRecord(outcome, record));
             } finally {
                 for (const release of replySlotReleases.splice(0)) release();

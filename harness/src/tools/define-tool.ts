@@ -340,7 +340,9 @@ export type ToolDefinition<Schema extends z.ZodType<z.output<Schema>>, Output, O
      * The loop runs the hook after each round, in the order of the tool
      * calls, on the first run and on each replay alike. Thus state that a
      * replay rebuilds from scratch sees the same records in the same order. A
-     * call whose ok value carries no record, and a failed call, never reach it.
+     * call with no record never reaches it. A failed call has a record only
+     * when it met a failure of the host: `execute` then throws that failure
+     * with the record under `toolCallRecordKey`.
      *
      * The hook is synchronous. It must never fail a call: the call has settled,
      * and its result may already be cached. The loop logs a throw and goes on.
