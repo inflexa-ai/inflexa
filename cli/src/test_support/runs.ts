@@ -41,5 +41,6 @@ export function runDetailFixture(run: RunSummary): RunDetail {
         ],
         plan: null,
         unattributedUsage: null,
+        personMessages: [],
     };
 }

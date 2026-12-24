@@ -92,7 +92,7 @@ function sidebarNode(ws: Workspace, props: { onOpenRuns?: () => void; onOpenRun?
 }
 
 function detailOf(run: RunSummary, steps: RunStepSummary[]): RunDetail {
-    return { ...run, steps, plan: null, unattributedUsage: null };
+    return { ...run, steps, plan: null, unattributedUsage: null, personMessages: [] };
 }
 
 function stepRow(stepId: string, status: RunStepSummary["status"]): RunStepSummary {

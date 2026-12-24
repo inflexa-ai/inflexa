@@ -180,6 +180,8 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     ) => Promise<RunAskAnswerOutcome>;
     /** The decisions of a run in their order. It rejects on a failure. Real: `CoreRuntime.runs.decisionsOf`. */
     readonly decisionsOf: (runtime: R, runId: string) => Promise<RunDecisionList["decisions"]>;
+    /** The marks of the messages of persons to a run. It rejects on a failure. Real: `CoreRuntime.runs.personMessagesOf`. */
+    readonly personMessagesOf: (runtime: R, runId: string) => Promise<RunDetail["personMessages"]>;
     /** Start the legacy move of the marked analyses of a project in the background. Real: `moveLegacySiblings`. */
     readonly moveLegacySiblings: (projectId: string) => void;
     /** Queue a pass of each source of a project that a sandbox mounts, at the open of a chat. Real: the queues of the sources. */
@@ -225,6 +227,7 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     subscribeRun: (pool, options) => createRunEventStream({ pool }).subscribe(options),
     cancelRun: (runtime: Pick<HarnessRuntime, "runCanceler">, runId, session) => runtime.runCanceler.cancel(runId, session),
     decisionsOf: (runtime: Pick<HarnessRuntime, "runs">, runId) => runtime.runs.decisionsOf(runId),
+    personMessagesOf: (runtime: Pick<HarnessRuntime, "runs">, runId) => runtime.runs.personMessagesOf(runId),
     runAsks: (runtime: Pick<HarnessRuntime, "runs">, analysisId) => runAsksOf(runtime.runs, analysisId),
     answerRunAsk: (runtime: Pick<HarnessRuntime, "runs">, input) => runtime.runs.answerAsk(input),
     readiness: readSandboxReadiness,
@@ -311,10 +314,13 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         const run = row.value;
 
         const stepsRead = opts.listSteps(pool, runId);
+        const personMessagesRead = ResultAsync.fromPromise(opts.personMessagesOf(c.get("runtime"), runId), (cause) => cause);
         // A plan that cannot be read costs the title and the step names, never the run.
         const planDoc = run.planId === null ? null : (await opts.loadPlan(pool, run.planId, analysisId)).unwrapOr(null);
         const steps = await stepsRead;
         if (steps.isErr()) return internalError(c, steps.error, "read the steps of the run");
+        const personMessages = await personMessagesRead;
+        if (personMessages.isErr()) return internalError(c, personMessages.error, "read the messages of persons to the run");
         const stepNames = planStepNames(planDoc);
 
         const artifactCounts = await readArtifactCounts(pool, analysisId, [runId], opts);
@@ -328,6 +334,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
             plan: planOf(run.planId, planDoc),
             // SQLite groups the NULL step ids as one group: the calls of the run outside each step.
             unattributedUsage: stepUsage.find((group) => group.stepId === null)?.totals ?? null,
+            personMessages: personMessages.value,
         };
         return c.json(detail);
     });

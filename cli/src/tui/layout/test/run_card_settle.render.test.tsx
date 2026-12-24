@@ -61,7 +61,7 @@ function runDetail(runId: string): RunDetail {
         attempts: 1,
         blockedReason: null,
     });
-    return { ...runRow({ runId }), steps: [step("T1S1", "completed"), step("T1S2", "running")], plan: null, unattributedUsage: null };
+    return { ...runRow({ runId }), steps: [step("T1S1", "completed"), step("T1S2", "running")], plan: null, unattributedUsage: null, personMessages: [] };
 }
 
 function optsFor(runs: RunSummary[], opts: { runsFail?: boolean } = {}): RefreshOpts {

@@ -91,6 +91,7 @@ describe("inflexa run --status", () => {
             ],
             plan: null,
             unattributedUsage: null,
+            personMessages: [],
         };
         const { opts, requests } = serverOf({
             "GET /api/v1/analyses/a1/runs": runs,

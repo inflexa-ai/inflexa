@@ -57,7 +57,7 @@ const seedOpts: RefreshOpts = {
     ready: () => true,
     loadRuns: () => okAsync([activeRun]),
     loadActiveRuns: () => okAsync([activeRun]),
-    loadRun: () => okAsync<RunDetail>({ ...activeRun, steps: [], plan: null, unattributedUsage: null }),
+    loadRun: () => okAsync<RunDetail>({ ...activeRun, steps: [], plan: null, unattributedUsage: null, personMessages: [] }),
 };
 
 describe("the chord table of App", () => {

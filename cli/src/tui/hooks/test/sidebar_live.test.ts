@@ -77,7 +77,7 @@ function stepRow(stepId: string, status: StepExecutionStatus, over: Partial<RunS
 
 /** The `GET {A}/run/:runId` body of `run`, with its steps. */
 function detailOf(run: RunSummary, steps: RunStepSummary[], unattributedUsage: UsageTotals | null = null): RunDetail {
-    return { ...run, steps, plan: null, unattributedUsage };
+    return { ...run, steps, plan: null, unattributedUsage, personMessages: [] };
 }
 
 /** Build refresh options whose reads resolve immediately with the given data. Steps default to empty. */
