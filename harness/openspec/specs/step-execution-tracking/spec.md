@@ -35,6 +35,7 @@ The system MUST maintain a `cortex_step_executions` table with these columns:
 - `finish_reason` (TEXT, nullable), `hit_max_steps` (INTEGER NOT NULL DEFAULT 0), and `blocked_reason` (TEXT, nullable)
 - `child_workflow_id` (TEXT, nullable)
 - `usage` (JSONB, nullable), the token usage rollup of the step
+- `files_not_stored` (JSONB, nullable), the files of the step that the host does not hold: a list of `{ path, error }`
 
 Primary key MUST be `(run_id, step_id)`. The table MUST have no `exec_id`
 column and no `sandbox_ref` column. The lease table of the sandbox module
@@ -44,13 +45,13 @@ Indexes MUST exist on `(analysis_id)` and `(child_workflow_id)`. There MUST be
 no index on `(status) WHERE sandbox_ref IS NOT NULL`, and no composite
 `(status, sandbox_ref)` index.
 
-A versioned migration MUST add `usage`. A row that the migration finds MUST keep a null `usage`, and no backfill runs.
+A versioned migration MUST add `usage`, and another one `files_not_stored`. A row that a migration finds MUST keep a null value in the new column, and no backfill runs.
 
 #### Scenario: Step execution starts
 
 - **WHEN** a sandbox-step child workflow body begins
 - **THEN** a row is inserted with `status="running"`, `agent_id`, `wave`, `analysis_id`, `child_workflow_id`, and `started_at`
-- **AND** if a row already exists for `(run_id, step_id)` it is updated (`ON CONFLICT (run_id, step_id) DO UPDATE`), resetting `completed_at`, `duration_ms`, `error` to NULL and `attempts` to 1
+- **AND** if a row already exists for `(run_id, step_id)` it is updated (`ON CONFLICT (run_id, step_id) DO UPDATE`), resetting `completed_at`, `duration_ms`, `error`, `files_not_stored` to NULL and `attempts` to 1
 
 #### Scenario: wave carries topological level only
 
