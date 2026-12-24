@@ -325,13 +325,14 @@ describe("the sankey refusals", () => {
     });
 
     it("refuses a legend whose names leave no room for the flows", () => {
-        const rows = (length: number) =>
-            Array.from({ length: 12 }, (_, at) => ({ ...flow(`A${String(at)}`, "B", 1), arm: `${"n".repeat(length - 3)} ${String(at + 10)}` }));
+        const rows = (count: number) =>
+            Array.from({ length: count }, (_, at) => ({ ...flow(`A${String(at)}`, "B", 1), arm: `${"n".repeat(30)} ${String(at + 10)}` }));
         const grouped: Encoding = { ...ENCODING, group: "arm" };
 
-        expect(deriveChartOption(sankey(grouped), rows(20)).isOk()).toBe(true);
-        expect(refusal(rows(30), grouped)).toBe(
-            "The names of the 12 categories take the room of the flows in the legend. Shorten the names, or join the small categories.",
+        const largest = seriesOf(deriveChartOption(sankey(grouped), rows(6))._unsafeUnwrap())[0];
+        expect(100 - Number.parseFloat(textOf(largest?.top)) - Number.parseFloat(textOf(largest?.bottom))).toBeGreaterThan(30);
+        expect(refusal(rows(7), grouped)).toBe(
+            "The names of the 7 categories take the room of the flows in the legend. Shorten the names, or join the small categories.",
         );
     });
 
