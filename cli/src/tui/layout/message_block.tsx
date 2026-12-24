@@ -781,7 +781,7 @@ function OpenableCard(props: { title?: string; entries: OpenableEntry[]; folderP
                 caption: entry.caption,
                 path: r?.path ?? null,
                 degraded: r?.degraded ?? entry.target.kind === "unavailable",
-                from: entry.fromAnalysis?.name,
+                from: entry.fromAnalysis && (entry.fromAnalysis.name || "another analysis"),
             };
         });
     function openFolder(): void {

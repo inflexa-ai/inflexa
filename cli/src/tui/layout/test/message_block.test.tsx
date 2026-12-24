@@ -350,6 +350,24 @@ describe("MessageBlock repeated cards", () => {
         expect(occurrences(frame, "Interferon plan")).toBe(1);
     });
 
+    test("a file of another analysis with no name shows a neutral mark, and an own file shows none", async () => {
+        const files = [{ path: "runs/r/other.csv", fromAnalysis: { analysisId: "a2" } }, { path: "runs/r/own.csv" }];
+        const parts: Part[] = [{ type: "data-file-reference", id: "fr-n", files }];
+        const frame = await frameWith(
+            () => (
+                <WorkspaceContext.Provider value={buildWorkspace()}>
+                    <MessageBlock index={1} role="assistant" parts={parts} streamPartId={() => null} streamText={() => ""} />
+                </WorkspaceContext.Provider>
+            ),
+            "own.csv",
+            { width: 80, height: 20 },
+        );
+
+        expect(frame).toContain("other.csv from another analysis");
+        expect(occurrences(frame, "from another analysis")).toBe(1);
+        expect(frame).not.toContain("a2");
+    });
+
     test("a file card loses a file to a card that the turn shows later", async () => {
         const [parts, setParts] = createSignal<Part[]>([fileCard("fr-a", "s/brief.pdf", "s/c1.js")]);
         const setup = await testRender(
