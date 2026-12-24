@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -211,5 +211,89 @@ describe("each other path", () => {
     test("a request with no analysis opens each link (scenario: A link with no analysis)", async () => {
         symlinkSync(join(outside, "table.csv"), join(workspace, "runs", "link.csv"));
         expect(await answers(join(workspace, "runs", "link.csv"), null)).toEqual(OPENS);
+    });
+});
+
+describe("a read within a folder", () => {
+    /** The folder of a report, in the workspace, with a file beside the report. */
+    let report = "";
+    beforeEach(() => {
+        report = join(workspace, "report");
+        mkdirSync(join(report, "images"), { recursive: true });
+        writeFileSync(join(report, "images", "table.csv"), CSV);
+    });
+
+    /** The content or the error of the read of `path` within `folder`, with no analysis and with one. */
+    async function readWithin(folder: string, path: string): Promise<unknown[]> {
+        const query = `path=${encodeURIComponent(path)}&within=${encodeURIComponent(folder)}`;
+        const answer = async (more: string): Promise<unknown> => {
+            const response = await app.request(`/read?${query}${more}`);
+            if (response.status === 200) return response.text();
+            const { error, details } = await errorBody(response);
+            return { status: response.status, error, details };
+        };
+        return [await answer(""), await answer("&analysisId=a1")];
+    }
+
+    const forbidden = { status: 403, error: "forbidden", details: undefined };
+    const absent = { status: 404, error: "not_found", details: undefined };
+
+    test("a file below the folder opens, also through a link that stays below it (scenario: A file below the folder)", async () => {
+        symlinkSync(join("images", "table.csv"), join(report, "link.csv"));
+        expect(await readWithin(report, join(report, "images", "table.csv"))).toEqual([CSV, CSV]);
+        expect(await readWithin(report, join(report, "link.csv"))).toEqual([CSV, CSV]);
+    });
+
+    test("a link that leads outside the folder is refused, as a file and as a folder (scenario: A link that leads outside the folder)", async () => {
+        symlinkSync(join(outside, "table.csv"), join(report, "link.csv"));
+        symlinkSync(outside, join(report, "away"));
+        expect(await readWithin(report, join(report, "link.csv"))).toEqual([forbidden, refusal]);
+        expect(await readWithin(report, join(report, "away", "table.csv"))).toEqual([forbidden, refusal]);
+    });
+
+    test("a link to a different folder of the project is refused (scenario: A link to a different folder of the project)", async () => {
+        symlinkSync(join(study, "table.csv"), join(report, "link.csv"));
+        expect(await readWithin(report, join(report, "link.csv"))).toEqual([forbidden, forbidden]);
+    });
+
+    test("a path outside the folder is refused: a `..`, and a folder whose name starts with the name of the folder (scenario: A path outside the folder)", async () => {
+        mkdirSync(`${report}-2`);
+        writeFileSync(join(`${report}-2`, "table.csv"), CSV);
+        for (const path of [`${report}/../runs/table.csv`, join(`${report}-2`, "table.csv")]) {
+            expect({ path, answers: await readWithin(report, path) }).toEqual({ path, answers: [forbidden, forbidden] });
+        }
+    });
+
+    test("a path outside the folder gives the same answer for a file, an absent file, a loop of links, and a file below an unreadable folder (scenario: A path outside the folder tells nothing)", async () => {
+        symlinkSync("two", join(outside, "one"));
+        symlinkSync("one", join(outside, "two"));
+        mkdirSync(join(outside, "closed"));
+        writeFileSync(join(outside, "closed", "table.csv"), CSV);
+        chmodSync(join(outside, "closed"), 0o000);
+        try {
+            for (const name of ["table.csv", "none.csv", "one", "closed/table.csv"]) {
+                expect({ name, answers: await readWithin(report, join(outside, name)) }).toEqual({ name, answers: [forbidden, forbidden] });
+            }
+        } finally {
+            chmodSync(join(outside, "closed"), 0o755);
+        }
+    });
+
+    test("a folder behind a link of the person opens its files (scenario: A folder behind a link)", async () => {
+        symlinkSync(report, join(study, "report-link"));
+        const folder = join(study, "report-link");
+        expect(await readWithin(folder, join(folder, "images", "table.csv"))).toEqual([CSV, CSV]);
+    });
+
+    test("an absent file below the folder answers 404 (scenario: An absent file below the folder)", async () => {
+        expect(await readWithin(report, join(report, "none.csv"))).toEqual([absent, absent]);
+        expect(await readWithin(join(report, "none"), join(report, "none", "table.csv"))).toEqual([absent, absent]);
+    });
+
+    test("an empty and a relative folder answer 400, and no byte (scenario: A folder that is not absolute)", async () => {
+        const invalid = { status: 400, error: "validation_error", details: { formErrors: [], fieldErrors: { within: ["The path must be absolute."] } } };
+        for (const folder of ["", "report"]) {
+            expect({ folder, answers: await readWithin(folder, join(report, "images", "table.csv")) }).toEqual({ folder, answers: [invalid, invalid] });
+        }
     });
 });
