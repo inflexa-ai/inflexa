@@ -35,7 +35,7 @@ function appendRun(model: ProvDocumentModelInternal, doc: ProvDocument, analysis
         analysisId,
         actor,
         { runId: "r1", stepId: "s1", status: "completed", completedAtMs: 1_700_000_100_000, durationMs: 100_000 },
-        "anthropic/test-model",
+        ["anthropic/test-model"],
     );
     model.appendRunCompleted(doc, analysisId, actor, { runId: "r1", status: "completed", completedAtMs: 1_700_000_200_000, durationMs: 200_000 });
 }

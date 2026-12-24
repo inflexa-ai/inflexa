@@ -3,6 +3,7 @@ import { ProvDocument, type UnifiedOptions } from "@inflexa-ai/tsprov";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
     ProvActor,
+    ProvCallKey,
     ProvModelId,
     ProvRunRef,
     ProvPlanApprovalRef,
@@ -13,6 +14,8 @@ import type {
     ProvUsedInputRef,
     ProvFileRef,
     ProvFileKey,
+    ProvReadRanges,
+    ProvReadRef,
     ProvCommandRef,
     ProvReportBlockRef,
     ProvReportDerivationRef,
@@ -26,6 +29,7 @@ import type {
     ProvSessionRef,
     ProvTemplateRender,
 } from "./types.js";
+import { canonicalText } from "./canonical.js";
 import { shellText } from "./shell_text.js";
 
 // The tsprov-facing layer: seeding, appending to, and serializing an analysis's PROV document.
@@ -96,7 +100,7 @@ export type ProvDocumentModelInternal = {
     runQName(runId: string): string;
     stepQName(step: ProvStepRef): string;
     fileQName(file: ProvFileKey): string;
-    commandQName(step: ProvStepRef, outputs: ProvFileKey[]): string;
+    commandQName(step: ProvStepRef, outputs: ProvFileKey[], callKey?: ProvCallKey): string;
     modelAgentQName(model: ProvModelId): string;
     reportVersionQName(versionId: string): string;
     freshDocument(subject: ProvSubject): ProvDocument;
@@ -111,7 +115,8 @@ export type ProvDocumentModelInternal = {
     appendRunStarted(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvRunRef): void;
     appendRunCompleted(doc: ProvDocument, analysisId: string, actor: ProvActor, outcome: ProvRunOutcome): void;
     appendPlanApproved(doc: ProvDocument, analysisId: string, actor: ProvActor, approval: ProvPlanApprovalRef): void;
-    appendStepCompleted(doc: ProvDocument, analysisId: string, actor: ProvActor, outcome: ProvStepOutcome, model: ProvModelId): void;
+    appendStepCompleted(doc: ProvDocument, analysisId: string, actor: ProvActor, outcome: ProvStepOutcome, models: readonly ProvModelId[]): void;
+    appendStepReads(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, reads: string): void;
     appendCommandExecuted(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, command: ProvCommandRef, model: ProvModelId): void;
     appendFileWritten(
         doc: ProvDocument,
@@ -124,9 +129,10 @@ export type ProvDocumentModelInternal = {
         step?: ProvStepRef,
     ): void;
     appendInputUsed(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, input: ProvUsedInputRef): void;
+    appendFileRead(doc: ProvDocument, analysisId: string, actor: ProvActor, call: ProvCallRef, input: ProvUsedInputRef, model: ProvModelId): void;
     appendScriptRun(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvScriptRunRef, model: ProvModelId): void;
     appendFilesDownloaded(doc: ProvDocument, analysisId: string, actor: ProvActor, download: ProvDownloadRef, model: ProvModelId): void;
-    appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, model: ProvModelId): void;
+    appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, model: ProvModelId | undefined): void;
     appendReportBlockAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
     appendReportBlockChanged(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
     appendReportBlockRemoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
@@ -171,6 +177,63 @@ function templateAttributes(render: ProvTemplateRender | undefined): Record<stri
     if (render.snapshot !== undefined) attributes["inflexa:snapshot"] = render.snapshot;
     if (render.environmentMatch !== undefined) attributes["inflexa:environmentMatch"] = render.environmentMatch;
     return attributes;
+}
+
+/** The attributes of a file entity that its key gives. */
+function keyAttributes(file: ProvFileKey): Record<string, string | undefined> {
+    const attributes = { "inflexa:path": file.path, "inflexa:hash": file.hash };
+    if (file.identity === undefined) return attributes;
+    const { analysisId, runId, version } = file.identity;
+    return { ...attributes, "inflexa:analysisId": analysisId, "inflexa:runId": runId, "inflexa:version": version };
+}
+
+/** The form of each text of a host that is not free. A digest is long, thus no personal id has its form after the scheme. */
+export const FORMS = {
+    "the key of a call": /^[0-9a-f]{64}$/,
+    "the version of a file": /^(?:sha256:[0-9a-f]{64}|version:[^]+|unknown:[A-Za-z0-9._/-]+)$/,
+    "the digest of a read": /^(?:[a-z0-9]+(?:-[a-z0-9]+)*:[0-9a-f]{64,128}|none)$/,
+    "the ranges of a read": /^(?:bytes|pages)=(?:[0-9]+-[0-9]+(?:,[0-9]+-[0-9]+)*)?$/,
+    "the reason of a read that nobody can identify": /^[a-z](?:[a-z_-]{0,62}[a-z])?$/,
+    "the word of the reads of a step": /^[a-z](?:[a-z_-]{0,62}[a-z])?$/,
+    "a folder of a run": /^\/project\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/,
+} as const;
+
+const wrongForm = (name: keyof typeof FORMS): Error => new Error(`${name} does not have its form`);
+
+/**
+ * In a log a wrong text is permanent, and it can be the message of an error with the name of a person in it. Thus the kernel
+ * refuses the event.
+ */
+function formed<Text extends string | undefined>(name: keyof typeof FORMS, text: Text): Text {
+    if (text !== undefined && !FORMS[name].test(text)) throw wrongForm(name);
+    return text;
+}
+
+function rangesText({ unit, spans }: ProvReadRanges): string {
+    const text = `${unit}=${spans.map(([first, last]) => `${String(first)}-${String(last)}`).join(",")}`;
+    const isInOrder = spans.every(([first, last]) => first >= (unit === "pages" ? 1 : 0) && first <= last);
+    if (!isInOrder) throw wrongForm("the ranges of a read");
+    return formed("the ranges of a read", text);
+}
+
+/** The attributes of the `used` relation of a read. A file with no identity has none, as in each stored document. */
+function readAttributes({ identity, read }: ProvReadRef): Record<string, string | undefined> | undefined {
+    if (identity === undefined) {
+        if (read !== undefined) throw new Error("a read of a file with no identity has facts");
+        return undefined;
+    }
+    const { version = identity.version, ranges, digest = "none", unidentified } = read ?? {};
+    return {
+        "inflexa:version": formed("the version of a file", version),
+        "inflexa:ranges": ranges && rangesText(ranges),
+        "inflexa:digest": formed("the digest of a read", digest),
+        "inflexa:unidentified": formed("the reason of a read that nobody can identify", unidentified),
+    };
+}
+
+/** The start time of a call. A call with no time gets none, and an end time is not known. */
+function startOf({ startedAtMs }: { startedAtMs?: number }): string | undefined {
+    return startedAtMs === undefined ? undefined : new Date(startedAtMs).toISOString();
 }
 
 /**
@@ -322,14 +385,39 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /**
-     * The `(path, content hash)` digest that suffixes the file entity's QName. Factored out because
-     * a file's execution relations (`gen`/`attr`/`deriv` ids below) reuse this exact suffix, so the
-     * two derivations stay in one place. Typed on the structural `(path, hash)` pick so an INPUT
-     * read keys into the same space as the output it reads — that shared key is what merges a
-     * `source: "artifact"` read onto its producing file's entity under `unified()`.
+     * The digest that suffixes the file entity's QName: of the identity and the path, or of `(path, content hash)`. Factored
+     * out because a file's execution relations (`gen`/`attr`/`deriv` ids below) reuse this exact suffix, so the
+     * two derivations stay in one place. The marker `id-` keeps the two apart: a digest has no hyphen. An INPUT read keys into
+     * the same space as the output it reads — that shared key is what merges a `source: "artifact"` read onto its producing
+     * file's entity under `unified()`.
      */
     function fileDigest(file: ProvFileKey): string {
-        return digest(`${file.path}|${file.hash}`);
+        const { path, hash, identity } = file;
+        if (identity === undefined) {
+            if (hash === undefined) throw new Error("a file has no hash and no identity");
+            return digest(`${path}|${hash}`);
+        }
+        return `id-${listDigest([identity.analysisId, path, formed("the version of a file", identity.version)])}`;
+    }
+
+    /** The digest of the RFC 8785 text of a list, with `null` for an absent member. */
+    function listDigest(members: readonly (string | undefined)[]): string {
+        const text = canonicalText(members.map((member) => member ?? null));
+        if (text === null) throw new Error("a text of a name is not well-formed Unicode");
+        return digest(text);
+    }
+
+    /**
+     * The id of the generation of a file. It holds the activity, because two calls can write the same bytes to one path, and each
+     * of them generated the file. In a stored document, with no identity and no key, a file has one generation.
+     */
+    function generationId(file: ProvFileKey, activityQn: string, callKey: ProvCallKey | undefined): string {
+        const id = `${NS_PREFIX}:gen-${fileDigest(file)}`;
+        return file.identity === undefined && callKey === undefined ? id : `${id}-${digest(activityQn)}`;
+    }
+
+    function keyDigest(callKey: ProvCallKey): string {
+        return digest(formed("the key of a call", callKey));
     }
 
     /** A short stable hash of an agent QName, folded into an agent-bearing relation's id. */
@@ -385,7 +473,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /**
-     * The file-entity QName, keyed by `(path, content hash)` so re-writing identical bytes to a
+     * The file-entity QName, keyed by {@link fileDigest} so re-writing identical bytes to a
      * path dedups to one entity. Exported because a host can return this same QName as an
      * artifact's `externalId`, giving its local ledger row a stable cross-reference into the signed
      * document — so the derivation must live in one place.
@@ -395,26 +483,26 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /**
-     * The digest that keys a command group — a digest over the group's per-output `(path, hash)`
-     * digests, SORTED and joined with `|`. It suffixes both the command-activity QName and every
+     * The digest that keys a command: of its `callKey`, or over the per-output file digests of the group,
+     * SORTED and joined with `|`. It suffixes both the command-activity QName and every
      * command-relation id, so re-emission of the same group lands on the same identifiers.
      */
-    function commandGroupDigest(outputs: ProvFileKey[]): string {
-        return digest(outputs.map(fileDigest).sort().join("|"));
+    function commandGroupDigest(outputs: ProvFileKey[], callKey?: ProvCallKey): string {
+        return callKey === undefined ? digest(outputs.map(fileDigest).sort().join("|")) : keyDigest(callKey);
     }
 
     /**
-     * The command-activity QName — `inflexa:cmd-{runId}-{stepId}-{digest(sorted output (path,hash) pairs)}`.
+     * The command-activity QName — `inflexa:cmd-{runId}-{stepId}-{commandGroupDigest}`.
      *
-     * The group is keyed by its OUTPUT SET, deliberately NOT by the producer's object identity or
+     * With no `callKey`, the group is keyed by its OUTPUT SET, deliberately NOT by the producer's object identity or
      * its observation timestamp. A durable workflow re-execution rebuilds the collector and mints
      * fresh producer objects with fresh timestamps, so neither is replay-stable; the surviving
      * output set IS, because the upstream collector is last-write-wins per output path. Rejected
      * keying on `(command, args)`: the same command line can run twice in one step with different
      * surviving outputs.
      */
-    function commandQName(step: ProvStepRef, outputs: ProvFileKey[]): string {
-        return `${NS_PREFIX}:cmd-${step.runId}-${step.stepId}-${commandGroupDigest(outputs)}`;
+    function commandQName(step: ProvStepRef, outputs: ProvFileKey[], callKey?: ProvCallKey): string {
+        return `${NS_PREFIX}:cmd-${step.runId}-${step.stepId}-${commandGroupDigest(outputs, callKey)}`;
     }
 
     /**
@@ -448,10 +536,14 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         // in depth: the payload ms is replay-identical, so it no-ops here and only guards a
         // hypothetical upstream writer defect.
         const startTime = new Date(run.startedAtMs).toISOString();
+        const { folders } = run;
+        if (folders !== undefined && folders !== "unknown") for (const folder of folders) formed("a folder of a run", folder);
         doc.activity(rQn, occurrenceTime(doc, rQn, "prov:startTime", startTime), undefined, {
             "prov:type": "inflexa:Run",
             "inflexa:runId": run.runId,
             "inflexa:planSummary": run.planSummary || undefined,
+            // An empty list is no attribute, thus a run that sees no folder says it with a word. A path starts with `/`.
+            "inflexa:folder": folders?.length === 0 ? "none" : folders,
         });
         doc.wasAssociatedWith(rQn, agentQn, undefined, `${NS_PREFIX}:assoc-run-${run.runId}-${agentDigest(agentQn)}`);
         doc.used(rQn, analysisQn, undefined, `${NS_PREFIX}:used-run-${run.runId}`);
@@ -510,11 +602,11 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     /**
      * Append the step-completion records: a step activity closed with an end time and terminal
      * status, `wasInformedBy` its run activity, and associated with BOTH the actor's agent and the
-     * model agent (the step is model-driven; recording which model reasoned about it is the point
-     * of the model agent). The step is an activity (not an entity) so a file's `wasGeneratedBy`
-     * can validly reference it.
+     * agent of each model that worked in it (the step is model-driven; recording which model reasoned about it is the
+     * point of the model agent). A step that ended before its first reply has no model. The step is an activity (not an
+     * entity) so a file's `wasGeneratedBy` can validly reference it.
      */
-    function appendStepCompleted(doc: ProvDocument, analysisId: string, actor: ProvActor, outcome: ProvStepOutcome, model: ProvModelId): void {
+    function appendStepCompleted(doc: ProvDocument, analysisId: string, actor: ProvActor, outcome: ProvStepOutcome, models: readonly ProvModelId[]): void {
         const { agentQn } = recordPreamble(doc, analysisId, actor);
         const rQn = runQName(outcome.runId);
         const sQn = stepQName(outcome);
@@ -531,7 +623,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         doc.wasInformedBy(sQn, rQn, `${NS_PREFIX}:informed-${outcome.runId}-${outcome.stepId}`);
         const assocIdBase = `${NS_PREFIX}:assoc-step-${outcome.runId}-${outcome.stepId}`;
         doc.wasAssociatedWith(sQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
-        appendModelAgent(doc, model, agentQn, sQn, assocIdBase);
+        for (const model of models) appendModelAgent(doc, model, agentQn, sQn, assocIdBase);
     }
 
     /**
@@ -539,8 +631,8 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * express: a command activity, `wasInformedBy` its step, `wasAssociatedWith` the actor's agent
      * AND the model agent, a `used` edge per command-scoped input (including the script when it
      * resolves), and — the load-bearing move — `wasGeneratedBy(output, command)` per output. The
-     * command is the GENERATION AUTHORITY for its outputs: it writes each `gen-{fileDigest}` edge
-     * under the SAME id `appendFileWritten` would have used for the step-level edge, so a produced
+     * command is the GENERATION AUTHORITY for its outputs. With no `callKey`, it writes each `gen-{fileDigest}`
+     * edge under the SAME id `appendFileWritten` would have used for the step-level edge, so a produced
      * file ends up with exactly ONE generation record — this activity's.
      */
     function appendCommandExecuted(
@@ -553,21 +645,20 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     ): void {
         const { agentQn } = recordPreamble(doc, analysisId, actor);
         const sQn = stepQName(step);
-        const groupDigest = commandGroupDigest(command.outputs);
-        const cmdQn = commandQName(step, command.outputs);
+        const groupDigest = commandGroupDigest(command.outputs, command.callKey);
+        const cmdQn = commandQName(step, command.outputs, command.callKey);
 
-        // The command's script: the ref carries only `scriptPath`, no hash, so recover the hash by
-        // matching the path against a `(path,hash)` pair we already hold — the group's own outputs
-        // or its inputs. A path matching NEITHER has no `(path, hash)` key, so it can seed no
-        // entity and no `used` edge — a hash-less entity would corrupt the shared QName space. But
-        // dropping it silently erases that an attribution existed and was lost, so the unresolvable
-        // path rides the activity as `inflexa:unresolvedScript`: deterministic from the payload,
+        // The command's script: the ref carries only `scriptPath`, thus the path must match a file key we already hold — of the
+        // group's own outputs or its inputs. A path matching NEITHER can seed no entity and no `used` edge — a guessed name
+        // would corrupt the shared QName space. But dropping it silently erases that an attribution existed and was lost, so
+        // the unresolvable path rides the activity as `inflexa:unresolvedScript`: deterministic from the payload,
         // metadata about the activity, not a node.
-        const scriptKey =
-            command.scriptPath !== undefined
-                ? (command.outputs.find((o) => o.path === command.scriptPath) ?? command.inputs.find((i) => i.path === command.scriptPath))
-                : undefined;
-        const unresolvedScript = command.scriptPath !== undefined && scriptKey === undefined ? command.scriptPath : undefined;
+        const { scriptPath } = command;
+        const writtenScript = command.outputs.find((output) => output.path === scriptPath);
+        // Two analyses can each have a file with the path, and the script that the command wrote is a file of one of them.
+        const isScriptRead = command.inputs.some(
+            (input) => input.path === scriptPath && (writtenScript === undefined || input.identity?.analysisId === writtenScript.identity?.analysisId),
+        );
 
         // No formal start/end time — the only timestamp here is replay-unstable. The arguments are one
         // text and not a list, because an attribute holds a set of values: a repeated argument goes away.
@@ -577,55 +668,79 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:args": command.args !== undefined && command.args.length > 0 ? shellText(command.args) : undefined,
             "inflexa:exitCode": command.exitCode,
             "inflexa:durationMs": command.durationMs,
-            "inflexa:unresolvedScript": unresolvedScript,
+            "inflexa:unresolvedScript": writtenScript !== undefined || isScriptRead ? undefined : scriptPath,
         });
         doc.wasInformedBy(cmdQn, sQn, `${NS_PREFIX}:informed-cmd-${step.runId}-${step.stepId}-${groupDigest}`);
         const assocIdBase = `${NS_PREFIX}:assoc-cmd-${step.runId}-${step.stepId}-${groupDigest}`;
         doc.wasAssociatedWith(cmdQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
         appendModelAgent(doc, model, agentQn, cmdQn, assocIdBase);
 
-        // Generation authority for each output — SAME `gen-{fileDigest}` id the step-level edge
+        // Generation authority for each output — with no key, the SAME `gen-{fileDigest}` id the step-level edge
         // uses, so a file entity can never accrue two generation records (a host's
         // produced-vs-leaf partition is exclusive; this is the produced side).
         for (const output of command.outputs) {
-            doc.wasGeneratedBy(fileQName(output), cmdQn, undefined, `${NS_PREFIX}:gen-${fileDigest(output)}`);
+            // In a log, this generation can be the only record that names the file.
+            if (output.identity !== undefined) doc.entity(fileQName(output), keyAttributes(output));
+            doc.wasGeneratedBy(fileQName(output), cmdQn, undefined, generationId(output, cmdQn, command.callKey));
         }
 
-        // Every command-scoped `used` id is keyed on (command group + the read entity's
-        // `(path,hash)` digest) — when the script resolves to an entity already among these
-        // inputs, its `used` edge gets the SAME id and merges: the command reads one entity once.
-        const usedId = (key: ProvFileKey): string => `${NS_PREFIX}:used-cmd-${step.runId}-${step.stepId}-${groupDigest}-${fileDigest(key)}`;
-        for (const input of command.inputs) {
-            doc.used(cmdQn, fileQName(input), undefined, usedId(input));
-        }
-        if (scriptKey) doc.used(cmdQn, fileQName(scriptKey), undefined, usedId(scriptKey));
+        const usedPrefix = `${NS_PREFIX}:used-cmd-${step.runId}-${step.stepId}-${groupDigest}`;
+        for (const input of command.inputs) appendKeyedRead(doc, cmdQn, { ...input, source: input.source === "own" ? undefined : input.source }, usedPrefix);
+        // The command read the script that it wrote, but not when an input has the path: that is the file it read, and the output
+        // is a later version. A stored document has the two edges, thus a file with no identity keeps them.
+        if (writtenScript !== undefined && (writtenScript.identity === undefined || !isScriptRead)) appendKeyedRead(doc, cmdQn, writtenScript, usedPrefix);
     }
 
     /**
-     * The digest that keys a call activity and every call-relation id — the QName is
+     * The digest that keys the activity of a call, a script, or a download, and each of its relation ids — for a call the QName is
      * `inflexa:call-{callDigest}`. An invocation id is replay-stable but unique per agent loop
      * only, so the digest mixes in a scope disambiguator: the `(runId, stepId)` key when the write
-     * is step-scoped, else the thread (empty when the host scoped none).
+     * is step-scoped, else the thread (empty when the host scoped none). A `callKey` replaces the three.
      */
-    function callDigest(call: ProvCallRef, step: ProvStepRef | undefined): string {
+    function callDigest(call: Pick<ProvCallRef, "callKey" | "invocationId" | "threadId">, step: ProvStepRef | undefined): string {
+        if (call.callKey !== undefined) return keyDigest(call.callKey);
         return digest(step !== undefined ? `${step.runId}|${step.stepId}|${call.invocationId}` : `${call.threadId ?? ""}|${call.invocationId}`);
+    }
+
+    /** Append the activity of a file-tool call, its step, and its two agents. Returns its QName. */
+    function appendCall(
+        doc: ProvDocument,
+        type: "inflexa:FileToolWrite" | "inflexa:FileToolRead",
+        agentQn: string,
+        model: ProvModelId,
+        call: ProvCallRef,
+        step?: ProvStepRef,
+    ): string {
+        const cDigest = callDigest(call, step);
+        const cQn = `${NS_PREFIX}:call-${cDigest}`;
+        doc.activity(cQn, startOf(call), undefined, {
+            "prov:type": type,
+            "inflexa:tool": call.tool,
+            "inflexa:invocationId": call.invocationId,
+            "inflexa:threadId": call.threadId,
+            ...templateAttributes(call.template),
+        });
+        if (step !== undefined) doc.wasInformedBy(cQn, stepQName(step), `${NS_PREFIX}:informed-call-${cDigest}`);
+        const assocIdBase = `${NS_PREFIX}:assoc-call-${cDigest}`;
+        doc.wasAssociatedWith(cQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
+        appendModelAgent(doc, model, agentQn, cQn, assocIdBase);
+        return cQn;
     }
 
     /**
      * Append the file-write records: a file entity, attributed to the actor's agent, and
      * `wasDerivedFrom` the analysis entity — the coarse lineage edge. The generation edge depends
-     * on the arm, always under the shared `gen-{fileDigest}` id, so exactly ONE generation edge
-     * exists per file entity regardless of which authority wrote it:
+     * on the arm, and its id comes from {@link generationId}:
      *
      * - `"command"`: NO edge here — a produced file's generation comes exclusively from
-     *   {@link appendCommandExecuted}, under the same id.
+     *   {@link appendCommandExecuted}.
      * - `"step"`: `wasGeneratedBy(file, step)` — a LEAF file (no producing command activity) whose
      *   best available attestation is "the step produced it somehow".
-     * - `"call"`: a deterministic `inflexa:FileToolWrite` call activity ({@link callQName}) that
+     * - `"call"`: a deterministic `inflexa:FileToolWrite` call activity (named by {@link callDigest}) that
      *   generates the file — declared before the entity (declaration-before-reference, like
      *   {@link appendCommandExecuted}), `wasInformedBy` its step when one scopes the write,
      *   associated with the actor's agent AND the model agent (this is the only arm that reads
-     *   `model`), and carrying no formal time: the only timestamp at this seam is replay-unstable.
+     *   `model`), and carrying a start time only when the call has one.
      *   The relation ids key on the call digest, so a durable re-emission dedupes.
      */
     function appendFileWritten(
@@ -648,20 +763,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         let generatorQn: string | undefined;
         if (generation === "call") {
             if (call === undefined) throw new Error('file_written with generation "call" requires a call ref');
-            const cDigest = callDigest(call, step);
-            const cQn = `${NS_PREFIX}:call-${cDigest}`;
-            doc.activity(cQn, undefined, undefined, {
-                "prov:type": "inflexa:FileToolWrite",
-                "inflexa:tool": call.tool,
-                "inflexa:invocationId": call.invocationId,
-                "inflexa:threadId": call.threadId,
-                ...templateAttributes(call.template),
-            });
-            if (step !== undefined) doc.wasInformedBy(cQn, stepQName(step), `${NS_PREFIX}:informed-call-${cDigest}`);
-            const assocIdBase = `${NS_PREFIX}:assoc-call-${cDigest}`;
-            doc.wasAssociatedWith(cQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
-            appendModelAgent(doc, model, agentQn, cQn, assocIdBase);
-            generatorQn = cQn;
+            generatorQn = appendCall(doc, "inflexa:FileToolWrite", agentQn, model, call, step);
         } else if (generation === "step") {
             if (step === undefined) throw new Error('file_written with generation "step" requires a step ref');
             generatorQn = stepQName(step);
@@ -669,29 +771,29 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
 
         doc.entity(fQn, {
             "prov:type": "inflexa:File",
-            "inflexa:path": file.path,
-            "inflexa:hash": file.hash,
+            ...keyAttributes(file),
             "inflexa:size": file.size,
             "inflexa:producer": file.producer,
         });
-        if (generatorQn !== undefined) doc.wasGeneratedBy(fQn, generatorQn, undefined, `${NS_PREFIX}:gen-${suffix}`);
+        if (generatorQn !== undefined) {
+            doc.wasGeneratedBy(fQn, generatorQn, undefined, generationId(file, generatorQn, generation === "call" ? call?.callKey : undefined));
+        }
         doc.wasAttributedTo(fQn, agentQn, `${NS_PREFIX}:attr-${suffix}-${agentDigest(agentQn)}`);
         doc.wasDerivedFrom(fQn, analysisQn, undefined, undefined, undefined, `${NS_PREFIX}:deriv-${suffix}`);
     }
 
     /**
      * Append the records of one script run: a deterministic `inflexa:ScriptRun` activity
-     * (`inflexa:script-{scriptDigest}`), associated with the actor's agent and the model agent, with no
-     * formal time; the script entity, `used` by the activity; a `used` edge for each file the script
-     * read; and for each file it wrote, the file entity and its one generation edge under the shared
-     * `gen-{fileDigest}` id. The digest keys on the thread and the invocation id, as a session call
-     * does, thus a durable re-emission dedupes.
+     * (`inflexa:script-{scriptDigest}`), associated with the actor's agent and the model agent, with a
+     * start time only when the run has one; the script entity, `used` by the activity; a `used` edge for each read of the
+     * script; and for each file it wrote, the file entity and its generation edge. The digest is the one of a session call
+     * ({@link callDigest}), thus a durable re-emission dedupes.
      */
     function appendScriptRun(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvScriptRunRef, model: ProvModelId): void {
         const { analysisQn, agentQn } = recordPreamble(doc, analysisId, actor);
-        const sDigest = digest(`${run.threadId ?? ""}|${run.invocationId}`);
+        const sDigest = callDigest(run, undefined);
         const sQn = `${NS_PREFIX}:script-${sDigest}`;
-        doc.activity(sQn, undefined, undefined, {
+        doc.activity(sQn, startOf(run), undefined, {
             "prov:type": "inflexa:ScriptRun",
             "inflexa:invocationId": run.invocationId,
             "inflexa:threadId": run.threadId,
@@ -702,35 +804,31 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         doc.wasAssociatedWith(sQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
         appendModelAgent(doc, model, agentQn, sQn, assocIdBase);
 
-        const usedId = (key: ProvFileKey): string => `${NS_PREFIX}:used-script-${sDigest}-${fileDigest(key)}`;
+        const usedPrefix = `${NS_PREFIX}:used-script-${sDigest}`;
         if (run.script !== undefined) {
             const scriptQn = fileQName(run.script);
             const suffix = fileDigest(run.script);
             doc.entity(scriptQn, {
                 "prov:type": "inflexa:File",
-                "inflexa:path": run.script.path,
-                "inflexa:hash": run.script.hash,
+                ...keyAttributes(run.script),
                 "inflexa:size": run.script.size,
                 "inflexa:producer": "file_tool",
             });
             doc.wasAttributedTo(scriptQn, agentQn, `${NS_PREFIX}:attr-${suffix}-${agentDigest(agentQn)}`);
             doc.wasDerivedFrom(scriptQn, analysisQn, undefined, undefined, undefined, `${NS_PREFIX}:deriv-${suffix}`);
-            doc.used(sQn, scriptQn, undefined, usedId(run.script));
+            appendUsed(doc, sQn, run.script, usedPrefix);
         }
-        for (const read of run.reads) {
-            doc.used(sQn, fileQName(read), undefined, usedId(read));
-        }
+        for (const read of run.reads) appendKeyedRead(doc, sQn, read, usedPrefix);
         for (const write of run.writes) {
             const fQn = fileQName(write);
             const suffix = fileDigest(write);
             doc.entity(fQn, {
                 "prov:type": "inflexa:File",
-                "inflexa:path": write.path,
-                "inflexa:hash": write.hash,
+                ...keyAttributes(write),
                 "inflexa:size": write.size,
                 "inflexa:producer": "script",
             });
-            doc.wasGeneratedBy(fQn, sQn, undefined, `${NS_PREFIX}:gen-${suffix}`);
+            doc.wasGeneratedBy(fQn, sQn, undefined, generationId(write, sQn, run.callKey));
             doc.wasAttributedTo(fQn, agentQn, `${NS_PREFIX}:attr-${suffix}-${agentDigest(agentQn)}`);
             doc.wasDerivedFrom(fQn, analysisQn, undefined, undefined, undefined, `${NS_PREFIX}:deriv-${suffix}`);
         }
@@ -775,21 +873,21 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
 
     /**
      * Append the records of one download: a deterministic `inflexa:Download` activity
-     * (`inflexa:download-{downloadDigest}`), associated with the actor's agent and the model agent, with no formal time;
-     * and for each file, the file entity, its one generation edge under the shared `gen-{fileDigest}` id, and its
-     * derivation from its source. The activity has no edge to a source: a walk from one file must not reach the source of
-     * another file of the same call. The digest keys on the thread and the invocation id, as a script run does, thus a
-     * durable re-emission dedupes.
+     * (`inflexa:download-{callDigest}`), associated with the actor's agent and the model agent, with a start time
+     * only when the download has one, and `wasInformedBy` its step when a step asked; and for each file, the file entity, its
+     * generation edge, and its derivation from its source. The activity has no edge to a source: a walk from one file must
+     * not reach the source of another file of the same call. The digest is the one of a call, thus a durable re-emission dedupes.
      */
     function appendFilesDownloaded(doc: ProvDocument, analysisId: string, actor: ProvActor, download: ProvDownloadRef, model: ProvModelId): void {
         const { analysisQn, agentQn } = recordPreamble(doc, analysisId, actor);
-        const dDigest = digest(`${download.threadId ?? ""}|${download.invocationId}`);
+        const dDigest = callDigest(download, download.step);
         const dQn = `${NS_PREFIX}:download-${dDigest}`;
-        doc.activity(dQn, undefined, undefined, {
+        doc.activity(dQn, startOf(download), undefined, {
             "prov:type": "inflexa:Download",
             "inflexa:invocationId": download.invocationId,
             "inflexa:threadId": download.threadId,
         });
+        if (download.step !== undefined) doc.wasInformedBy(dQn, stepQName(download.step), `${NS_PREFIX}:informed-download-${dDigest}`);
         const assocIdBase = `${NS_PREFIX}:assoc-download-${dDigest}`;
         doc.wasAssociatedWith(dQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
         appendModelAgent(doc, model, agentQn, dQn, assocIdBase);
@@ -798,12 +896,11 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             const suffix = fileDigest(file);
             doc.entity(fQn, {
                 "prov:type": "inflexa:File",
-                "inflexa:path": file.path,
-                "inflexa:hash": file.hash,
+                ...keyAttributes(file),
                 "inflexa:size": file.size,
                 "inflexa:producer": "download",
             });
-            doc.wasGeneratedBy(fQn, dQn, undefined, `${NS_PREFIX}:gen-${suffix}`);
+            doc.wasGeneratedBy(fQn, dQn, undefined, generationId(file, dQn, download.callKey));
             doc.wasAttributedTo(fQn, agentQn, `${NS_PREFIX}:attr-${suffix}-${agentDigest(agentQn)}`);
             appendDownloadSource(doc, file, file.source);
             doc.wasDerivedFrom(fQn, analysisQn, undefined, undefined, undefined, `${NS_PREFIX}:deriv-${suffix}`);
@@ -812,7 +909,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
 
     /**
      * Append the input-read records: an entity for the file the step consumed, `used` by the
-     * reading step activity. The entity is keyed in the SAME `(path, hash)` space as outputs (via
+     * reading step activity. The entity is keyed in the SAME space as outputs (via
      * {@link fileQName}), which is the load-bearing choice — a `source: "artifact"` read of
      * `runs/{priorRun}/{step}/output/x.csv` resolves to the very QName that file's write generated,
      * so `unified()` merges the two and the cross-run derivation chain falls out with no extra
@@ -824,17 +921,62 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         // carry no agent) — so the responsible agent is present even if this input read is the
         // first execution record recorded.
         recordPreamble(doc, analysisId, actor);
-        const sQn = stepQName(step);
+        appendRead(doc, stepQName(step), input, `${NS_PREFIX}:used-input-${step.runId}-${step.stepId}`);
+    }
+
+    /**
+     * Append the `used` edge of a read. With an identity, the id also has the facts of the read: one activity can read two
+     * parts of one file, and the fold makes a set of each attribute of one relation, thus one id loses which digest belongs to
+     * which part.
+     */
+    function appendUsed(doc: ProvDocument, activityQn: string, input: ProvReadRef, usedPrefix: string): void {
+        const id = `${usedPrefix}-${fileDigest(input)}`;
+        const facts = readAttributes(input);
+        doc.used(activityQn, fileQName(input), undefined, facts === undefined ? id : `${id}-${listDigest(Object.values(facts))}`, facts);
+    }
+
+    /** Append the entity of a file that `activityQn` read, the `used` edge, and the source of its download. */
+    function appendRead(doc: ProvDocument, activityQn: string, input: ProvReadRef, usedPrefix: string): void {
         const eQn = fileQName(input);
+        if (input.identity !== undefined && input.analysisId !== undefined) throw new Error("a read of a file with an identity names a second analysis");
         doc.entity(eQn, {
-            "inflexa:path": input.path,
-            "inflexa:hash": input.hash,
+            ...keyAttributes(input),
             "inflexa:source": input.source,
             "inflexa:fileId": input.fileId,
-            "inflexa:analysisId": input.analysisId,
+            "inflexa:analysisId": input.identity?.analysisId ?? input.analysisId,
         });
-        doc.used(sQn, eQn, undefined, `${NS_PREFIX}:used-input-${step.runId}-${step.stepId}-${fileDigest(input)}`);
+        appendUsed(doc, activityQn, input, usedPrefix);
         if (input.download !== undefined) appendDownloadSource(doc, input, input.download);
+    }
+
+    /**
+     * Append a read of a command or of a script. A file with an identity is declared here, because in a log this read can be
+     * the only record that names it. For each other file the edge alone stays, as in each stored document.
+     */
+    function appendKeyedRead(doc: ProvDocument, activityQn: string, input: ProvReadRef, usedPrefix: string): void {
+        if (input.identity === undefined) appendUsed(doc, activityQn, input, usedPrefix);
+        else appendRead(doc, activityQn, input, usedPrefix);
+    }
+
+    /** Append the records of a file that an agent read with a file tool outside a step: the call activity, and the read. */
+    function appendFileRead(doc: ProvDocument, analysisId: string, actor: ProvActor, call: ProvCallRef, input: ProvUsedInputRef, model: ProvModelId): void {
+        const { agentQn } = recordPreamble(doc, analysisId, actor);
+        const cQn = appendCall(doc, "inflexa:FileToolRead", agentQn, model, call);
+        appendRead(doc, cQn, input, `${NS_PREFIX}:used-call-${callDigest(call, undefined)}`);
+    }
+
+    /**
+     * Append whether the recorded reads of a step are complete, on the activity of the step. The fact has an event of its own:
+     * a step without it says nothing about its reads.
+     */
+    function appendStepReads(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, reads: string): void {
+        recordPreamble(doc, analysisId, actor);
+        doc.activity(stepQName(step), undefined, undefined, {
+            "prov:type": "inflexa:Step",
+            "inflexa:runId": step.runId,
+            "inflexa:stepId": step.stepId,
+            "inflexa:reads": formed("the word of the reads of a step", reads),
+        });
     }
 
     // The session and report family: the session start plus the eight acts on a report document.
@@ -876,7 +1018,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
 
     /**
      * The preamble every report act shares: mint the typed action activity, stamp the data of the
-     * act onto it, and record the model that drove it.
+     * act onto it, and record the model that drove it. A session that a person opens has no model.
      *
      * The attributes land in a SECOND declaration of the freshly minted activity, because
      * `appendLifecycleAction` owns the first one. They carry no formal time: both time slots are
@@ -886,13 +1028,13 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         doc: ProvDocument,
         analysisId: string,
         actor: ProvActor,
-        model: ProvModelId,
+        model: ProvModelId | undefined,
         activityType: string,
         attributes: ReportActAttributes,
     ): ReportAction {
         const { actionQn, agentQn, time } = appendLifecycleAction(doc, analysisId, actor, activityType);
         doc.activity(actionQn, undefined, undefined, attributes);
-        appendActionModelAgent(doc, model, agentQn, actionQn);
+        if (model !== undefined) appendActionModelAgent(doc, model, agentQn, actionQn);
         return { actionQn, agentQn, time };
     }
 
@@ -925,7 +1067,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * the session tree, but only a report session HAS an entity, thus the stamp on the action is
      * what keeps the parent of a conversation session.
      */
-    function appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, model: ProvModelId): void {
+    function appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, model: ProvModelId | undefined): void {
         const { threadId, kind, parentThreadId } = session;
         const action = appendReportAction(doc, analysisId, actor, model, "inflexa:CreateSession", {
             "inflexa:threadId": threadId,
@@ -1048,6 +1190,8 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         appendCommandExecuted,
         appendFileWritten,
         appendInputUsed,
+        appendFileRead,
+        appendStepReads,
         appendScriptRun,
         appendFilesDownloaded,
         appendSessionCreated,

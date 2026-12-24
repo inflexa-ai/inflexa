@@ -18,7 +18,7 @@ Inflexa PROV dialect, and nothing else:
   sign/verify, and the `ProvSigner` seam
 - the lineage read model (`src/lineage.ts`): the node/edge model derived from
   stored PROV-JSON, the generation/usage traversal with self-reported depth
-  truncation, the all-edge-kind reachability closure, and the `(path, hash)`
+  truncation, the all-edge-kind reachability closure, and the
   file-entity lookup — the one read-side interpretation every consumer shares
 - verification and the signed attestation (`src/verify.ts`)
 - the actor and ref value types the builders accept (`src/types.ts`)
@@ -110,10 +110,12 @@ These invariants are load-bearing. Read them before you change `src/`.
    canonical default.
 3. **A replay-unstable timestamp never enters an identifier or a formal PROV
    position.** Run and step times come from the payload (replay-stable clock
-   reads). A command activity carries no formal time at all.
-4. **One generation edge per file entity.** The command authority and the step
-   authority write the same `gen-{fileDigest}` id, so the edge merges instead
-   of duplicating.
+   reads). A command activity carries no formal time at all. A call, a script run,
+   and a download carry a start time only when the event gives `startedAtMs`.
+4. **One generation edge per file entity, or one per activity in a log.** With no
+   identity and no `callKey`, each authority writes the same `gen-{fileDigest}` id,
+   so the edge merges instead of duplicating. Else the activity is in the id,
+   because two calls can write the same bytes to one path.
 5. **Unify is last-write-wins** (`PROV_UNIFY_OPTIONS`): a resumed run or step
    supersedes its earlier terminal outcome.
 6. **Provenance is never written unsigned.** Each signing failure surfaces as
