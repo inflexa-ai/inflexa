@@ -37,7 +37,7 @@ export class CredentialRefused extends Error {
 
 /**
  * A service of the host does not answer, and time repairs it. A host throws it from a read of a catalog, from the
- * `token()` of an MCP server, or from `ResolveProjectView`. The work waits with the cause `outage` and tries again by
+ * `token()` of an MCP server, from `ResolveProjectView`, from `credentialFor`, or from `onTurnStarted`. The work waits with the cause `outage` and tries again by
  * itself. A credential that a person must repair is a `CredentialRefused`, never this error.
  */
 export class HostOutage extends Error {
