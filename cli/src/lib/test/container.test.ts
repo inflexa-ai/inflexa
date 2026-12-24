@@ -652,6 +652,17 @@ describe("resolveImageTotalBytes", () => {
         expect(await resolveImageTotalBytes(rt, "postgres:16")).toBe(15);
         expect(calls()).toEqual(["manifest inspect postgres:16"]);
     });
+    test("a size that is no count of bytes gives null", async () => {
+        const { rt } = fakeRuntime();
+        const sizes = [[-1], [1.5], [Number.MAX_SAFE_INTEGER, 1]];
+        const totals: (number | null)[] = [];
+        for (const layers of sizes) {
+            writeFileSync(rt.bin, `#!/bin/sh\necho '${JSON.stringify({ layers: layers.map((size) => ({ size })) })}'\n`);
+            totals.push(await resolveImageTotalBytes(rt, "postgres:16"));
+        }
+        expect(totals).toEqual([null, null, null]);
+    });
+
     test("a manifest read that does not end stops at the deadline of an engine query and gives null", async () => {
         const dir = mkdtempSync(join(tmpdir(), "rt-"));
         dirs.push(dir);

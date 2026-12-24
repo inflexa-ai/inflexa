@@ -31,7 +31,7 @@ function useError(c: Context<ServerEnv>, error: ReaderUseError): Response {
     switch (error.type) {
         case "starting":
             c.header("Retry-After", RETRY_SECONDS);
-            return apiError(c, "reader_starting", "The data reader starts. Try again in a moment.");
+            return apiError(c, "reader_starting", "The data reader starts. Try again in a moment.", error.step);
         case "unavailable":
             return apiError(c, "reader_unavailable", error.fault.message, { reason: error.fault.reason } satisfies ReaderUnavailableDetails);
         default: {

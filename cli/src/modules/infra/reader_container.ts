@@ -1,10 +1,19 @@
 import { err, ok, Result, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import type { ReaderUnavailableReason } from "../../api/reader.ts";
+import type { ReaderStartingDetails, ReaderUnavailableReason } from "../../api/reader.ts";
 import { messageOf } from "../../lib/cause.ts";
 import { selectedRuntime } from "../../lib/config.ts";
-import { capture, ENGINE_QUERY_TIMEOUT_MS, engineCapacity, ensureReady, runtimes, stream, type ContainerRuntime } from "../../lib/container.ts";
+import {
+    capture,
+    ENGINE_QUERY_TIMEOUT_MS,
+    engineCapacity,
+    ensureReady,
+    resolveImageTotalBytes,
+    runtimes,
+    stream,
+    type ContainerRuntime,
+} from "../../lib/container.ts";
 import { env } from "../../lib/env.ts";
 import { getLogger } from "../../lib/log.ts";
 import { present } from "../../lib/present.ts";
@@ -71,6 +80,9 @@ export function readerRunArgs(image: string, network: ReaderNetwork, storagePort
         image,
     ];
 }
+
+/** Gets each step of a start. */
+export type OnReaderStep = (step: ReaderStartingDetails) => void;
 
 /** A reader that answers. */
 export type RunningReader = {
@@ -159,14 +171,43 @@ async function removeByName(rt: ContainerRuntime): Promise<void> {
     await capture(rt, ["rm", "--force", READER_CONTAINER_NAME], { timeoutMs: ENGINE_QUERY_TIMEOUT_MS });
 }
 
-async function start(rt: ContainerRuntime, image: string, storagePort: number, signal: AbortSignal): Promise<Result<RunningReader, ReaderFault>> {
+/** The read of the size of the image that runs. A download after a failed one joins it, thus at most one read runs. */
+let sizeRead: Promise<number | null> | null = null;
+
+/** Download the image. The size comes from the registry while the download runs, thus it costs the download no time. */
+async function pull(rt: ContainerRuntime, image: string, signal: AbortSignal, onStep: OnReaderStep): Promise<Result<void, ReaderFault>> {
+    let pulling = true;
+    onStep({ reason: "download" });
+    sizeRead ??= resolveImageTotalBytes(rt, image).finally(() => {
+        sizeRead = null;
+    });
+    sizeRead
+        .then((bytes) => {
+            if (pulling && bytes !== null) onStep({ reason: "download", bytes });
+        })
+        .catch((cause: unknown) => getLogger("reader").warn({ err: cause }, "could not tell the size of the data reader"));
+    const pulled = await stream(rt, ["pull", image], () => undefined, signal).finally(() => {
+        pulling = false;
+    });
+    if (pulled.code !== 0) return startFailed(`Could not download the data reader (${image}).\n  ${pulled.stderr.trim()}`);
+    onStep({ reason: "start" });
+    return ok(undefined);
+}
+
+async function start(
+    rt: ContainerRuntime,
+    image: string,
+    storagePort: number,
+    signal: AbortSignal,
+    onStep: OnReaderStep,
+): Promise<Result<RunningReader, ReaderFault>> {
     const network = await readerNetwork(rt);
     if (network.isErr()) return err(network.error);
 
     const held = await capture(rt, ["image", "inspect", image], { timeoutMs: ENGINE_QUERY_TIMEOUT_MS });
     if (held.code !== 0) {
-        const pulled = await stream(rt, ["pull", image], () => undefined, signal);
-        if (pulled.code !== 0) return startFailed(`Could not download the data reader (${image}).\n  ${pulled.stderr.trim()}`);
+        const pulled = await pull(rt, image, signal, onStep);
+        if (pulled.isErr()) return err(pulled.error);
     }
 
     const memoryGb = Math.min(READER_MEMORY_GB, (await engineCapacity(rt))?.memoryGb ?? READER_MEMORY_GB);
@@ -192,9 +233,9 @@ async function reach(rt: ContainerRuntime, network: ReaderNetwork, storagePort: 
 /**
  * Start the reader, in the place of a container that has its name, and wait until it answers. The reader gets the public key and
  * the files from the listener at `storagePort` of 127.0.0.1. An abort ends the download and the wait, and the caller then removes
- * the container.
+ * the container. `onStep` runs at the start and at the end of a download, and when its size is known.
  */
-export async function startReaderContainer(storagePort: number, signal: AbortSignal): Promise<Result<RunningReader, ReaderFault>> {
+export async function startReaderContainer(storagePort: number, signal: AbortSignal, onStep: OnReaderStep): Promise<Result<RunningReader, ReaderFault>> {
     const image = env.dataReaderImage ?? DATA_READER_IMAGE;
     if (image === null) return err({ reason: "no_image", message: "This version of Inflexa does not have the data reader." });
     const rt = selectedRuntime();
@@ -216,7 +257,7 @@ export async function startReaderContainer(storagePort: number, signal: AbortSig
             }
         }
     }
-    return ResultAsync.fromPromise(start(rt, image, storagePort, signal), messageOf).match(
+    return ResultAsync.fromPromise(start(rt, image, storagePort, signal, onStep), messageOf).match(
         (started) => started,
         (message) => startFailed(message),
     );
