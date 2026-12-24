@@ -126,6 +126,7 @@ describe("the typed columns", () => {
             ["number", 1.5, undefined],
         ]);
         expect(read.columns.get("id")?.kind).toBe("number");
+        expect(shownRows(viewWith([{ kind: "number", column: "id", test: "equals", value: 1 }]), typed)._unsafeUnwrapErr()).toContain('text such as "7"');
     });
 
     it("the rows of the builder leave a missing cell out, and keep a column with the name of the prototype", () => {

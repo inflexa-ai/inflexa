@@ -291,7 +291,8 @@ function textsIn(table: ViewTable, name: string): Result<Extract<ViewColumn, { k
 
 const SAMPLE_CHARS = 40;
 
-/** The first cell that is no number, short enough for one sentence. */
+/** The first cell that is no number, short enough for one sentence. A file with types can hold only texts that look like numbers. */
 function sampleOf({ values }: Extract<ViewColumn, { kind: "text" }>): string {
-    return (values.find((value) => value !== undefined && readTableCell(value).kind === "text") ?? "").slice(0, SAMPLE_CHARS);
+    const texts = values.filter((value) => value !== undefined);
+    return (texts.find((text) => readTableCell(text).kind === "text") ?? texts[0] ?? "").slice(0, SAMPLE_CHARS);
 }
