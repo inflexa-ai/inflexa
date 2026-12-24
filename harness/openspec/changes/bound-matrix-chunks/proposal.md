@@ -7,7 +7,7 @@ HDF5 unpacks a whole chunk of a matrix for one gene. When a chunk is too large f
 ## What Changes
 
 - The facts give `featureParts: 0` when a chunk of the matrix does not fit into the memory of a read. A read of a gene is then `too-large`, before its bytes are fetched.
-- A matrix by cell needs less memory for a read, because the reader no longer makes a second, larger list of its indices.
+- A matrix by cell needs less memory for a read, because the reader no longer makes a second, larger list of its indices, and unpacks fewer chunks at the same time.
 
 ## Capabilities
 

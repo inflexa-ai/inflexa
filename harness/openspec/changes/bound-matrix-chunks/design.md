@@ -4,37 +4,33 @@
 
 The decoder has 1 GiB of address space, and some 646 MiB of it are free before the first read. The bound of 512 MiB counts the bytes that a read fetches. A chunk can be much larger after HDF5 unpacks it.
 
-### Measured on a laptop, 2026-12-24, one chunk for each array, with no bound for a chunk
+### Measured on a laptop, 2026-12-24, with no bound for a chunk
 
-The estimate is the unpacked chunk and two times the packed one, in MiB. By cell, the unpacked chunk counts two times.
+56 random matrices: dense, by cell, and by gene, with and without shuffle, with more and less noise, and one chunk of 90 to 512 MiB for each array. What the memory must hold was from 318 to 1,106 MiB, by the rule below.
 
-| Matrix | Unpacked | Packed | Estimate | One gene |
-| --- | --- | --- | --- | --- |
-| dense | 510 | 4 | 518 | right |
-| dense | 560 | 3 | 565 | `unsupported` |
-| dense, with noise | 380 | 104 | 588 | right |
-| by gene | 350 | 106 | 562 | right |
-| by gene | 370 | 112 | 594 | `unsupported` |
-| by cell | 220 | 67 | 573 | right |
-| by cell | 240 | 73 | 625 | `unsupported` |
-
-The facts gave one or more parts for each of them.
+- Each read up to 648 MiB gave the gene.
+- Each read from 652 MiB failed, and the facts had promised the gene.
 
 ## Decisions
 
-**One number for each matrix.** It is what the memory must hold for the largest chunk. The packed bytes count two times, because the plan has them and HDF5 copies them. By cell, the unpacked bytes count two times, because a read of one gene takes the whole chunk and not a part of it.
+**The rule for the memory of one chunk** is the sum of:
 
-**The bound is 600 MiB.** It is above each estimate that gave a gene, thus no measured file that opened is refused. From 565 to 600 a gene can still end with `unsupported`, as before. A lower bound would refuse files that open.
+- the packed bytes two times, because the plan has them and HDF5 copies them
+- the buffer of the gzip of HDF5. It starts with the packed size and doubles until the chunk fits. Thus it can be nearly two times the chunk. Another compression needs the chunk one time
+- the chunk one more time for a shuffle, which 10x files have
+- the chunk one more time for a matrix by cell, because a read takes the whole chunk out of HDF5
 
-**The facts and the read use the same bound.** `parts_of` gives 0 parts, and a read of a gene asks it first. Thus no second check is in the reads.
+**The bound is 640 MiB,** just below the measured limit. With it, 42 other random matrices gave the gene for each promise of the facts, and `too-large` for each other one. An unpacked chunk above 512 MiB is always refused. Columns and maps have this bound too, and the dense reads above it failed.
 
-**The packed size is only read when it can change the answer.** It needs a walk of the index. Up to 128 MiB unpacked, the estimate stays below the bound in each case.
+**The facts and the read use the same rule.** `parts_of` gives 0 parts, and a read of a gene asks it first. Maps and columns never ask it, thus the index of a matrix cannot stop them.
 
-**The indices keep their type.** The reader compared them as 8-byte numbers. A check of the bounds needs no copy. This moved the limit by cell from some 190 to 220 MiB.
+**The index is only read when it can change the answer.** Six times the chunk is more than each sum above. A chunk that is not in the file has only the fill value, and needs no memory.
 
-**Columns and maps keep their bound.** They do not use this number.
+**A matrix by cell unpacks at most some 128 MiB of indices at a time,** or one chunk. Before, the pieces of a read counted only packed bytes, thus chunks that pack very well came together.
+
+**The indices keep their type.** The reader compared them as 8-byte numbers. A check of the bounds needs no copy.
 
 ## Risks / Trade-offs
 
-- [A matrix by cell that has the same gene many times in one cell] → The places of the gene can need more memory than the estimate. No format permits it, and the read ends with `too-large`.
-- [Many chunks that pack very well, side by side] → The windows of a read count packed bytes, as before. This change does not touch them.
+- [A matrix by cell that has the same gene many times in one cell] → The places of the gene can need more memory than the rule says. No writer makes it, and only this read fails.
+- [Another version of HDF5 can use its memory in another way] → The tests have chunks near the bound for each layout.
