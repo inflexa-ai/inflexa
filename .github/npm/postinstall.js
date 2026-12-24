@@ -6,25 +6,14 @@
 // release workflow generated and attested — before placing it in
 // bin-fallback/ for the launcher.
 //
-// Failures warn and exit 0 instead of failing the whole `npm install`: a
-// missing binary is only fatal when inflexa is actually invoked (the
-// launcher prints recovery steps), while a hard postinstall failure would
-// block installing any dependency tree that merely includes inflexa —
-// e.g. on a platform we don't build for at all.
+// With no binary the install fails, because npm shows the output of a script
+// only for a failure: a warning would leave an `inflexa` that cannot run, and
+// nobody would see why. After a failed update, npm puts the old version back.
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
 const REPO = "inflexa-ai/inflexa";
-
-// npm platform key -> release asset name (npm says win32 where the release
-// assets say windows).
-const ASSETS = {
-  "darwin-arm64": "inflexa-darwin-arm64",
-  "darwin-x64": "inflexa-darwin-x64",
-  "linux-x64": "inflexa-linux-x64",
-  "win32-x64": "inflexa-windows-x64.exe",
-};
 
 async function main() {
   const key = `${process.platform}-${process.arch}`;
@@ -33,19 +22,17 @@ async function main() {
   // Fast path: the platform optionalDependency delivered the binary, nothing
   // to download.
   try {
-    require.resolve(`@inflexa-ai/inflexa-${key}/package.json`);
-    return;
+    const manifest = require.resolve(`@inflexa-ai/inflexa-${key}/package.json`);
+    if (fs.existsSync(path.join(path.dirname(manifest), "bin", binName))) return;
   } catch {
     // fall through to the download
   }
 
-  const asset = ASSETS[key];
-  if (!asset) {
-    console.warn(`inflexa: no prebuilt binary exists for ${key}; the inflexa command will not run on this platform.`);
-    return;
-  }
+  // assemble.ts writes the release asset of each platform package into the manifest.
+  const { version, releaseAssets } = require(path.join(__dirname, "package.json"));
+  const asset = releaseAssets[key];
+  if (!asset) throw new Error(`no prebuilt binary exists for ${key}`);
 
-  const version = require(path.join(__dirname, "package.json")).version;
   const base = `https://github.com/${REPO}/releases/download/v${version}`;
 
   const binRes = await fetch(`${base}/${asset}`);
@@ -77,6 +64,7 @@ async function main() {
 }
 
 main().catch(function (err) {
-  console.warn(`inflexa: postinstall fallback failed: ${err.message}`);
-  console.warn("inflexa: the inflexa command will not run until its binary is available — reinstall without --no-optional, or see https://github.com/inflexa-ai/inflexa");
+  console.error(`inflexa: the install has no binary for ${process.platform}-${process.arch}: ${err.message}`);
+  console.error(`inflexa: other ways to install it: https://github.com/${REPO}#quick-start`);
+  process.exit(1);
 });

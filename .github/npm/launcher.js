@@ -17,13 +17,13 @@ function resolveBinary() {
   // binaries ship (inflexa-ai/inflexa#107).
   const pkg = `@inflexa-ai/inflexa-${process.platform}-${process.arch}`;
   try {
-    const pkgJson = require.resolve(`${pkg}/package.json`);
-    return path.join(path.dirname(pkgJson), "bin", binName);
+    const delivered = path.join(path.dirname(require.resolve(`${pkg}/package.json`)), "bin", binName);
+    if (fs.existsSync(delivered)) return delivered;
   } catch {
-    const fallback = path.join(__dirname, "..", "bin-fallback", binName);
-    if (fs.existsSync(fallback)) return fallback;
-    return null;
+    // fall through to the copy of postinstall.js
   }
+  const fallback = path.join(__dirname, "..", "bin-fallback", binName);
+  return fs.existsSync(fallback) ? fallback : null;
 }
 
 const bin = resolveBinary();
