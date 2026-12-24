@@ -10,7 +10,7 @@ WIDTH, HEIGHT, COMPRESSION, COLORS, SAMPLES, STRIP_ROWS, PLANAR, TILE_WIDTH, TIL
 _NEEDED = {WIDTH, HEIGHT, COMPRESSION, COLORS, SAMPLES, STRIP_ROWS, PLANAR, TILE_WIDTH, TILE_HEIGHT}
 _FIRST_BYTES = (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+")
 _MOST_TAGS = 4096
-# Pages can lie over each other, thus a small file can have very many tags. 60,000 pages with 20 tags fit.
+# Pages can lie over each other, thus a small file can have very many tags. 50,000 pages with 20 tags fit, also in a BigTIFF.
 _MOST_BYTES = 32 * MIB
 # What Python takes for a page beside its tags.
 _PAGE_BYTES = 256
