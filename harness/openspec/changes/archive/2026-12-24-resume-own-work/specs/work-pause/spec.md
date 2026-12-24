@@ -16,7 +16,7 @@ With an analysis id, `list` MUST give each active work of that analysis. With no
 
 `resume` MUST send one message to the topic of each waiting workflow of the work. The send MUST carry an idempotency key from the id of the pause. Thus a message never ends a later pause, and a second resume of the same pause sends nothing new. For a turn, `resume` MUST first put the credential of the session for the turn. Work of a different analysis than the session MUST give `not_found`.
 
-Only the person who started the work MUST resume it: the `identity.user` of the session MUST equal the user id of each waiting workflow of the work. This applies to each kind of work, and to a sub-agent and a background call that wait under a turn. For another person, and for work with no recorded person, `resume` MUST give `refused` with a reason. It MUST send no message, MUST NOT renew a run credential, and MUST NOT change the credential or the identity of the thread.
+`resume` MUST admit only the person who started the work: the `identity.user` of the session MUST equal the user id of each waiting workflow of the work. This applies to each kind of work, and to a sub-agent and a background call that wait under a turn. For another person, and for work with no recorded person, `resume` MUST give `refused` with a reason. It MUST send no message, MUST NOT renew a run credential, and MUST NOT change the credential or the identity of the thread.
 
 A resume in `retrying` MUST end the wait at once. Thus one call gives "retry now" and "resume".
 
