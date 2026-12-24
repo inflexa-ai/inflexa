@@ -30,7 +30,6 @@ import { type KeptToolOutput, type ToolOutputStore } from "../../../loop/tool-ou
 import { createReadToolOutputTool } from "../../read-tool-output.js";
 import {
     createWebFetchTool,
-    htmlNestingDepth,
     type WebFetchHopRequest,
     type WebFetchHopRequestHandle,
     type WebFetchHopRequestOptions,
@@ -39,6 +38,7 @@ import {
     type WebFetchOutput,
     type WebFetchToolDeps,
 } from "../web-fetch.js";
+import { htmlNestingDepth } from "../../../lib/html-nesting.js";
 import { presentAt } from "../../../lib/present.js";
 
 type RecordedHop = {
@@ -625,6 +625,16 @@ describe("web_fetch — the extractors", () => {
         expect(output.status).toBe("ok");
         if (output.status !== "ok") return;
         expect(output.text).toContain("deep but legal");
+    });
+
+    it("refuses a page whose nesting hides behind a slash at the end of each tag", async () => {
+        const hostile = `<html><body>${"<div/>".repeat(100_000)}${"</p>".repeat(100_000)}</body></html>`;
+        const output = await fetchUrl(
+            "http://example.test/page",
+            extractorDeps({ "http://example.test/page": { status: 200, headers: { "content-type": "text/html" }, body: hostile } }),
+        );
+
+        expect(output.status).toBe("unextractable");
     });
 
     it("keeps a long unclosed list flat, so list length never trips the nesting bound", async () => {

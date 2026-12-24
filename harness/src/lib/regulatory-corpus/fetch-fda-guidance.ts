@@ -1,6 +1,7 @@
-import { load } from "cheerio";
-import { readPdfText } from "../pdf-text.js";
+import { parseHTML } from "linkedom";
 
+import { htmlNestingDepth, MAX_HTML_NESTING } from "../html-nesting.js";
+import { readPdfText } from "../pdf-text.js";
 import { normalizeWhitespace } from "./normalize-whitespace.js";
 
 export type FdaCenter = "CDER" | "CBER";
@@ -93,6 +94,15 @@ export function fetchFdaGuidanceListing(center: FdaCenter): Promise<FdaDocStub[]
     );
 }
 
+/** The text of the `<main>` of a page, or of its body when it has none. */
+function htmlTextOf(html: string): string {
+    if (htmlNestingDepth(html) > MAX_HTML_NESTING) throw new Error(`the HTML nests deeper than ${MAX_HTML_NESTING} elements`);
+    const { document } = parseHTML(html);
+    const content = document.querySelector("main") ?? document.querySelector("body");
+    if (content === null) throw new Error("the HTML has no body");
+    return content.textContent;
+}
+
 /**
  * Download a single FDA guidance document and extract its text. Handles
  * both HTML and PDF formats (FDA serves a mix). Returns normalized
@@ -111,9 +121,7 @@ export async function fetchAndExtractFdaDoc(stub: FdaDocStub): Promise<FdaDoc> {
         const result = await readPdfText(buf, { first: 1, last: Number.MAX_SAFE_INTEGER });
         text = result.pages.map((page) => page.text).join("\n\n");
     } else {
-        const $ = load(buf.toString("utf-8"));
-        // Prefer <main> when present; fall back to body.
-        text = ($("main").length > 0 ? $("main") : $("body")).text();
+        text = htmlTextOf(buf.toString("utf-8"));
     }
 
     return {

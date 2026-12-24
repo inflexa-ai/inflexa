@@ -7,6 +7,7 @@ import { parseHTML } from "linkedom";
 import { err, ok, type Result } from "neverthrow";
 import PQueue from "p-queue";
 
+import { htmlNestingDepth, MAX_HTML_NESTING } from "../lib/html-nesting.js";
 import { isAllDigits } from "../lib/text.js";
 import { declaredSize, isSafeSegment, readText, type NetworkOpts } from "./request.js";
 
@@ -78,6 +79,8 @@ export async function listSeries(accession: string, network: NetworkOpts, signal
             return err(`the folder ${url.toString()} did not answer: ${page.error.reason}`);
         }
         if (!page.value.whole) return err(`the folder ${url.toString()} lists more files than one call can read`);
+        if (htmlNestingDepth(page.value.text) > MAX_HTML_NESTING)
+            return err(`the folder ${url.toString()} nests its HTML deeper than ${MAX_HTML_NESTING} elements`);
         const listed = folderFiles(page.value.text, url);
         for (const file of listed.files) files.set(file.name, file);
         skipped.push(...listed.skipped);
