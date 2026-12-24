@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as echarts from "echarts";
 
+import { drawSliceOf } from "../../contracts/cell-draw-order.js";
 import { ViewSchema, type ViewInput } from "../../contracts/view.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
@@ -188,7 +189,55 @@ describe("the chart of a view for the workbench", () => {
             const [, drawn] = [...ofAgent].find(([drawnName]) => drawnName.startsWith(name)) ?? [];
             expect(drawn).toBe(color);
         }
-        if ("group" in chart && chart.type === "scatter") expect([...colors.values()]).toEqual([MUTED_CHART_COLOR, CHART_PALETTE[0], CHART_PALETTE[1]]);
+        if (chart.type === "scatter" || chart.type === "embedding")
+            expect(states.map((state) => colors.get(state))).toEqual([MUTED_CHART_COLOR, CHART_PALETTE[0], CHART_PALETTE[1]]);
+    });
+
+    it("scenario: A filter on a map", () => {
+        const rows = Array.from({ length: 2_000 }, (_, index) => ({ ...GENES[0], depth: index, effect: index, state: `s${String(index % 3)}` }));
+        const filters = [{ kind: "number", column: "depth", test: "greaterThanOrEqual", value: 700 }] as const;
+
+        const chart = chartOf(viewOf({ type: "embedding", x: "depth", y: "effect", group: "state" }, { filters: [...filters] }), rows);
+
+        const slices = chart.rows.flatMap((row) => (row === undefined ? [] : [...row].map(drawSliceOf)));
+        for (const { name, row, pair } of pointsOf(chart)) expect([name, pair]).toEqual([`s${String((row ?? 0) % 3)}`, [row, row]]);
+        expect(slices).toHaveLength(1_300);
+        expect(slices).toEqual([...slices].sort((a, b) => a - b));
+    });
+
+    it("scenario: A filter that removes a group", () => {
+        const rows = Array.from({ length: 2_000 }, (_, index) => ({ depth: index, effect: index, state: `s${String(index % 4)}` }));
+        const chart = { type: "embedding", x: "depth", y: "effect", group: "state" } as const;
+        const layersOf = (filters: TableInput["filters"]): unknown[] =>
+            seriesOf(chartOf(viewOf(chart, { filters }), rows).option)
+                .map(({ name }) => name)
+                .filter((name) => name !== "Category names");
+
+        const all = layersOf([]);
+        const some = layersOf([{ kind: "set", column: "state", values: ["s0", "s2"], exclude: true }]);
+
+        expect(all.slice(0, 8)).toEqual(["s0", "s1", "s2", "s3", "s3", "s0", "s1", "s2"]);
+        expect(some.length).toBeGreaterThan(8);
+        expect(some).toEqual(all.filter((name) => name === "s1" || name === "s3"));
+        // The rows of the group s3 come first in this view, and the file still has s1 first.
+        const late = layersOf([{ kind: "number", column: "depth", test: "greaterThanOrEqual", value: 3 }]);
+        expect(late.slice(0, 4)).toEqual(["s0", "s1", "s2", "s3"]);
+    });
+
+    it.each([
+        [1_999, false],
+        [2_000, true],
+    ])("the layers of a map of %d cells all have one shape", (count, isPath) => {
+        const rows = Array.from({ length: count }, (_, index) => ({ depth: index, effect: index, state: `s${String(index % 3)}` }));
+
+        const { option, rows: places } = chartOf(viewOf({ type: "embedding", x: "depth", y: "effect", group: "state" }), rows);
+
+        const layers = seriesOf(option).filter((_series, index) => places[index] !== undefined);
+        const sizes = layers.map(({ data }) => (data instanceof Float64Array ? data.length / 2 : Number.NaN));
+        expect(layers.length).toBeGreaterThan(3);
+        expect(layers.map(({ large, largeThreshold }, index) => large === true && (sizes[index] ?? 0) >= Number(largeThreshold))).toEqual(
+            layers.map(() => isPath),
+        );
     });
 
     it("two groups with one name in the legend have one color, as the agent sees them", () => {
