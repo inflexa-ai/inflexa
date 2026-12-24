@@ -154,9 +154,9 @@ export function createWorkspaceSearchTool(
         concurrent: true,
         description:
             "Search the files that you can read: the files of this analysis, the outputs of the other analyses of the project, and the project files. " +
-            "First come the files that hold each word of the query in the name, the path, a column name, or the description, and `why` says where each word is. Then come the nearest descriptions by meaning, with no `why`. When there are more of both than `limit`, each kind gets half of the places. " +
+            "First come the files that hold each word of the query in the name, the path, a column name, or the description, and `why` says where each word is. Then come the nearest descriptions by meaning, with no `why`. When there are more of both than `limit`, each kind gets half of the places. The search gives only the nearest matches by meaning, thus there can be few or none. " +
             "Each hit gives the facts of a file: its description, type, size, and the run and step that made it; read the file separately to see its contents. " +
-            "`score` is the cosine similarity, and a low score on a hit with no `why` is a weak match, not a hit. " +
+            "`score` is the cosine similarity. Its scale depends on the embedding model, thus compare it only between the hits of one search, and judge a hit with no `why` by its description. " +
             "A hit with `fromAnalysis` is an output of another analysis, and `source` names where a downloaded file came from. " +
             "A hit with a `path` is a file, or a dataset of many files when `facts` names a `dataset`. A hit without one is a pattern over many files (a group, a dimension): use its facts, then list the tree for its members. " +
             "`descriptionOf`: `group` means that the description speaks for all files of the group of this file. " +
@@ -171,19 +171,20 @@ export function createWorkspaceSearchTool(
         describeCall: ({ query, type }) => (type === undefined ? query : `${query} (${type})`),
         execute: async ({ query, type, limit }, ctx) => {
             const embedded = await embedding.embed([query], ctx.session);
-            const first = embedded.isOk() ? (embedded.value[0] ?? []) : [];
-            const vector = first.length === 0 ? null : first;
-            if (vector === null) logger.warn("the query has no embedding", { reason: embedded.isErr() ? embedded.error.message : "no vector" });
+            const vector = embedded.isOk() ? (embedded.value[0] ?? []) : [];
+            const hasMeaning = vector.length > 0;
+            if (!hasMeaning) logger.warn("the query has no embedding", { reason: embedded.isErr() ? embedded.error.message : "no vector" });
             const { hits, unread } = unwrapOrThrow(
                 await searchReadableFiles({ pool, readAccess, logger, itemBound: opts.itemBound }, ctx.session, {
                     text: query,
                     types: type === undefined ? undefined : [type],
                     limit,
-                    vector: vector ?? undefined,
+                    vector,
+                    minSimilarity: embedding.minSimilarity ?? null,
                 }),
             );
             const results = await viewsOf(hits);
-            const notes = [...(vector === null ? [NO_MEANING] : []), ...(unread.length > 0 ? [UNREAD] : [])];
+            const notes = [...(hasMeaning ? [] : [NO_MEANING]), ...(unread.length > 0 ? [UNREAD] : [])];
             return ok({ results, unread: unread.length > 0 ? unread : undefined, notes: notes.length > 0 ? notes : undefined });
         },
     });

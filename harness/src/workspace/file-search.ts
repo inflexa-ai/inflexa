@@ -36,8 +36,9 @@ const MAX_SEARCH_LIMIT = 100;
 
 /**
  * With `vector`, the embedding of the text, the notes that are near in meaning come after the matches by words, and half of
- * the limit is theirs.
- * Without it, the search calls no model, and its hits come in pages.
+ * the limit is theirs. `minSimilarity` is the value of the provider that made the vector: a note below it is no hit by
+ * meaning. With `null`, for a provider with no value, at most the 5 nearest notes are.
+ * Without `vector`, the search calls no model, and its hits come in pages.
  */
 export type ReadableFileQuery = {
     /** The words that a file must hold in its path, its columns, or its note. A text with no word gives no hit by words. */
@@ -46,10 +47,18 @@ export type ReadableFileQuery = {
     readonly types?: readonly FileHitType[];
     /** The most hits, as a whole number from 1 to 100. */
     readonly limit: number;
-} & ({ readonly vector: readonly number[]; readonly cursor?: undefined } | { readonly vector?: undefined; readonly cursor?: string });
+} & (
+    | { readonly vector: readonly number[]; readonly minSimilarity: number | null; readonly cursor?: undefined }
+    | { readonly vector?: undefined; readonly minSimilarity?: undefined; readonly cursor?: string }
+);
 
 /** A hit that the session can read. The target of a group or a dimension is the root of its owner. */
-export type ReadableFileHit = { readonly hit: FileHit; readonly target: ReadTarget };
+export type ReadableFileHit = {
+    readonly hit: FileHit;
+    readonly target: ReadTarget;
+    /** The name of the analysis or of the index root of the hit. `null` for the own analysis of the session, which the view does not name. */
+    readonly ownerName: string | null;
+};
 
 /** An index root of the view whose files the search did not have, or did not have since its last index. */
 export type UnreadIndexRoot = { readonly indexRootId: string; readonly name: string; readonly reason: UnreadIndexRootReason };
@@ -163,9 +172,9 @@ function scopeFields(scope: ReadScope): LogFields {
     }
 }
 
-/** An empty vector is no embedding. */
-function vectorOf({ vector }: ReadableFileQuery): readonly number[] | null {
-    return vector === undefined || vector.length === 0 ? null : vector;
+/** The part of a query that ranks by meaning. An empty vector is no embedding. */
+function meaningOf(query: ReadableFileQuery): { readonly vector: readonly number[]; readonly minSimilarity: number | null } | null {
+    return query.vector === undefined || query.vector.length === 0 ? null : { vector: query.vector, minSimilarity: query.minSimilarity };
 }
 
 async function search(
@@ -178,8 +187,7 @@ async function search(
     const readable = await readableOf(deps, session);
     if (readable.isErr()) return err(readable.error);
     const { reach, reader } = readable.value;
-    const vector = vectorOf(query);
-    const matched = vector === null ? { vector, after } : { vector };
+    const matched = meaningOf(query) ?? { vector: null, after };
     const limit = clampLimit(query.limit, MAX_SEARCH_LIMIT);
     // Before the search: an index that saves its files between the two reads then gives a reason too many, not a missing file.
     const unread = await queryUnreadIndexRoots(deps.pool, reach.indexRootIds);
@@ -191,14 +199,17 @@ async function search(
     if (items > itemBound) {
         (deps.logger ?? createNoopLogger()).warn(`a search reads more files than the bound of ${itemBound}`, { items, ...scopeFields(session.scope) });
     }
+    const rootNames = new Map(reader.view.project.indexRoots.map(({ indexRootId, name }) => [indexRootId, cleanDisplayName(name)]));
     return reader.decide(hits.map(decidedPathOf)).map((decisions) => ({
         hits: hits.flatMap((hit, index) => {
             const target = decisions[index];
-            return target?.kind === "ok" ? [{ hit, target }] : [];
+            if (target?.kind !== "ok") return [];
+            const ownerName = hit.owner.kind === "index_root" ? rootNames.get(hit.owner.indexRootId) : target.fromAnalysis?.name;
+            return [{ hit, target, ownerName: ownerName ?? null }];
         }),
-        unread: reader.view.project.indexRoots.flatMap(({ indexRootId, name }) => {
+        unread: [...rootNames].flatMap(([indexRootId, name]) => {
             const reason = unread.value.get(indexRootId);
-            return reason === undefined ? [] : [{ indexRootId, name: cleanDisplayName(name), reason }];
+            return reason === undefined ? [] : [{ indexRootId, name, reason }];
         }),
         nextCursor: last === null ? null : cursorOf(last),
     }));
@@ -214,6 +225,6 @@ export function searchReadableFiles(
     if (after === null) return errAsync({ type: "invalid_cursor" });
     const words = searchWordsOf(query.text);
     if (words.isErr()) return errAsync(words.error);
-    if (words.value.length === 0 && vectorOf(query) === null) return okAsync({ hits: [], unread: [], nextCursor: null });
+    if (words.value.length === 0 && meaningOf(query) === null) return okAsync({ hits: [], unread: [], nextCursor: null });
     return new ResultAsync(search(deps, session, query, words.value, after));
 }
