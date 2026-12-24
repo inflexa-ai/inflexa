@@ -2,7 +2,7 @@
 
 ### Requirement: A database that gives no answer fails the caller
 
-`createPool` SHALL make the app pool find a lost peer with TCP keepalive, with a first probe after a bounded time that the harness states. The app pool SHALL also stop the wait for each statement on the side of the client after `APP_POOL_QUERY_TIMEOUT_MS`, because a limit of the database does not apply when the database gives no answer. The migrations of the state SHALL have no such limit, but the limit of the pool SHALL apply to a rollback and to the unlock of the migrator.
+`createPool` SHALL make the app pool find a lost peer with TCP keepalive, and SHALL state the delay of the first probe. The client SHALL stop the wait for each statement of the app pool after `APP_POOL_QUERY_TIMEOUT_MS`, because the database cannot apply a limit when it gives no answer. The migrations of the state SHALL have no such limit, except for a rollback and the unlock of the migrator.
 
 #### Scenario: A statement that gets no answer
 
