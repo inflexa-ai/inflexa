@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
 
+import { makeToolCallValue } from "../../../loop/tool-value.js";
 import { withSchema } from "../../../__tests__/setup/postgres.js";
 import { writeDownloads } from "../../../state/downloads.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
@@ -94,6 +95,38 @@ describe("list_files", () => {
 
         expect(sizes).toEqual([1000, 1000, 500]);
         expect(seen).toEqual(names);
+    });
+
+    it("shows only the id of another analysis, also when the listing is cut, and the model reads the name", async () => {
+        const dir = join(base, "analyses", "B", "runs");
+        await mkdir(dir, { recursive: true });
+        await Promise.all(Array.from({ length: 300 }, (_, i) => writeFile(join(dir, `table-${String(i)}.csv`), "x")));
+        const fs = createWorkspaceFilesystem(
+            diskReads({
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(base, "analyses", id)),
+                resolveProjectView: () =>
+                    Promise.resolve({ project: { indexRoots: [] }, output: null, siblings: [{ analysisId: "B", name: "Cohort B", output: null }] }),
+            }),
+        );
+        const list = createListFilesTool(fs, pool);
+        const stat = createFileStatTool(fs, pool);
+        const inputs = { list: { path: "/B/runs" }, stat: { path: "/B/runs/table-0.csv" } };
+
+        const listed = (await list.execute(inputs.list, ctx))._unsafeUnwrap();
+        const stated = (await stat.execute(inputs.stat, ctx))._unsafeUnwrap();
+        const shown = [list.view?.result?.(inputs.list, listed), stat.view?.result?.(inputs.stat, stated)].map((value) =>
+            makeToolCallValue(value)._unsafeUnwrap(),
+        );
+
+        for (const result of [listed, stated]) expect(result).toMatchObject({ status: "ok", fromAnalysis: { analysisId: "B", name: "Cohort B" } });
+        expect(shown).toMatchObject([
+            { kind: "json", cut: true },
+            { kind: "json", cut: false },
+        ]);
+        for (const value of shown) {
+            expect(JSON.stringify(value)).toContain('fromAnalysis\\":{\\"analysisId\\":\\"B\\"}');
+            expect(JSON.stringify(value)).not.toContain("Cohort");
+        }
     });
 
     it("gives the source of a file that a download gave, also in file_stat, and none for another file", async () => {

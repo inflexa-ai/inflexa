@@ -11,6 +11,7 @@ import { errAsync, okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { setupDbosForTests } from "../../../__tests__/setup/dbos.js";
+import { makeToolCallValue } from "../../../loop/tool-value.js";
 import { createCapturingLogger, silentLogger } from "../../../__tests__/setup/logger.js";
 import type { AgentSession, Scope } from "../../../auth/types.js";
 import { presentFirst } from "../../../lib/present.js";
@@ -180,6 +181,22 @@ describe("workspace_search over the view of the session", () => {
         // B is not listed, thus the search asks the port for it, and the name of the marker is cleaned.
         expect(presentFirst(hits)).toMatchObject({ path: `/B/${DE}`, fromAnalysis: { analysisId: "B", name: "Cohort B" } });
         expect(asks).toEqual([{ analysisIds: ["B"] }]);
+    });
+
+    it.each([1, 30])("shows only the id of another analysis with %p hits, and the model reads the name", async (count) => {
+        const description = "Treated against control. ".repeat(16);
+        for (let i = 0; i < count; i += 1) await output("B", "P", `runs/r1/de/output/de-${String(i)}.csv`, { note: { description, kind: "result-table" } });
+        const tool = toolFor({});
+        const input = { query: "differential expression", limit: 50 };
+
+        const result = (await tool.execute(input, contextOf()))._unsafeUnwrap();
+        const shown = makeToolCallValue(tool.view?.result?.(input, result))._unsafeUnwrap();
+
+        expect(result.results).toHaveLength(count);
+        expect(result.results.every((hit) => hit.fromAnalysis?.name === "Cohort B")).toBe(true);
+        expect(shown).toMatchObject({ kind: "json", cut: count > 1 });
+        expect(JSON.stringify(shown)).toContain('fromAnalysis\\":{\\"analysisId\\":\\"B\\"}');
+        expect(JSON.stringify(shown)).not.toContain("Cohort");
     });
 
     it("gives the free text of a hit with no control or bidi character", async () => {

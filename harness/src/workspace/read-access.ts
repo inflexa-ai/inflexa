@@ -58,6 +58,14 @@ import {
 /** The marker of a path of another analysis. */
 export type FromAnalysis = { readonly analysisId: string; readonly name: string };
 
+/** A value with its marker cut to the id, for the shown result of a tool. The model reads the marker with the name. */
+export function withAnalysisId<T extends { readonly fromAnalysis?: FromAnalysis }>(
+    value: T,
+): Omit<T, "fromAnalysis"> & { fromAnalysis?: { analysisId: string } } {
+    const { fromAnalysis, ...rest } = value;
+    return { ...rest, fromAnalysis: fromAnalysis && { analysisId: fromAnalysis.analysisId } };
+}
+
 /** A path that a session can read. */
 export type ReadTarget = {
     readonly kind: "ok";
