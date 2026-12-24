@@ -42,7 +42,7 @@ export type IchDoc = {
  * The ICH guidelines listing at ich.org is an Angular SPA (the server
  * returns 687 bytes of `<app-root>` shell), and the admin REST API
  * (`admin.ich.org/api/v1/nodes`) does not expose paragraph entities, so
- * the per-section guideline lists never reach a `fetch + cheerio` consumer.
+ * the per-section guideline lists never reach a plain `fetch`.
  * Rather than scraping behind a headless browser, we maintain a hand-picked
  * list of canonical guidelines covering the safety, efficacy, and quality
  * ground that Cortex agents most often need to cite.

@@ -19,6 +19,7 @@ import { parseHTML } from "linkedom";
 import { err, ok, type Result } from "neverthrow";
 
 import { formatBytes } from "../input-scan/scan.js";
+import { htmlNestingDepth, MAX_HTML_NESTING } from "../lib/html-nesting.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { HARNESS_USER_AGENT } from "../tools/lib/api-utils.js";
 import { isGuardedAddress } from "../tools/research/guarded-address.js";
@@ -503,8 +504,9 @@ export function openStream(
 const LISTING_MAX_BYTES = 512 * 1024;
 const LISTING_MAX_NAMES = 100;
 
-/** The entries that a folder page links to: a name, or a name with `/` for a folder. Each link that leaves the folder is out. */
+/** The entries that a folder page links to: a name, or a name with `/` for a folder. Each link that leaves the folder is out, and a page past the nesting bound gives none. */
 export function listingNames(html: string): string[] {
+    if (htmlNestingDepth(html) > MAX_HTML_NESTING) return [];
     const names = new Set<string>();
     const { document } = parseHTML(html);
     for (const anchor of document.querySelectorAll("a[href]")) {
