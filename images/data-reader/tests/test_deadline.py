@@ -22,7 +22,7 @@ from yarl import URL
 from data_reader import service, storage
 from data_reader.limits import ANSWER_BYTES, ANSWER_PIECE_BYTES
 from data_reader.room import Room
-from tests.host import Host, send
+from tests.host import Host, network_address, send
 
 LEFT = 3
 SMALL_BUFFER = 1 << 11
@@ -55,6 +55,7 @@ class Scene:
 @pytest.fixture
 def scene(monkeypatch: pytest.MonkeyPatch, host: Host, files: Path) -> Iterator[Scene]:
     other = Host(files)
+    other.url = other.url.replace("127.0.0.1", network_address())
     scene = Scene(monkeypatch, host, other)
     monkeypatch.setattr(time, "time", lambda: scene.now)
     monkeypatch.setattr(time, "monotonic", lambda: scene.now)

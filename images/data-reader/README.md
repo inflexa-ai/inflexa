@@ -34,7 +34,7 @@ folder make the storage as slow as a real one.
 
 | Variable | Meaning |
 | --- | --- |
-| `GRANT_KEYS_URL` | The address of the key set of the host. The service does not start without it. `http` works only in a private network of IPv4 or on the machine of the reader. An address on this machine (`localhost` or a loopback address) also permits a storage there. |
+| `GRANT_KEYS_URL` | The address of the key set of the host. The service does not start without it. `http` works only in a private network of IPv4 or on the machine of the reader. A storage on the machine of the reader works only with `http`, at the same host and port as this address. |
 | `ORIGINS` | The origins that can call the reader from a browser, with a comma between them. Empty: none. |
 | `PORT` | The port of the service. 8080 if it is not set. |
 
@@ -78,7 +78,7 @@ Nothing publishes or deploys this image. Do a check of these points first:
 - The platform permits the lock. The service stops at its start if it does not.
 - `/tmp` is writable. The rest of the file system can be read-only.
 - The memory of the machine gives the count of the reads at the same time. See the table below.
-- A storage outside of a private network of IPv4 has `https`. The reader refuses `http` there.
+- A storage outside of a private network of IPv4 has `https`. The reader refuses `http` there. The one exception is a host on the machine of the reader, see `GRANT_KEYS_URL`.
 - The storage is near. The limit of one read is 20 seconds.
 - A browser opens few connections to one address with HTTP/1.1, and a feature can have
   16 parts. Measure the parts through the real address.
