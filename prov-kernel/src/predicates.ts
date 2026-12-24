@@ -23,7 +23,7 @@ const text = z
 const word = z.string().regex(/^[a-z](?:[a-z-]{0,62}[a-z])?$/);
 export const count = z.int().min(0);
 export const hash = z.string().regex(/^[0-9a-f]{64}$/);
-const analysisId = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+export const analysisIdSchema = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 /** Printable ASCII with no space and no plus. Each such text can be the first line of a checkpoint. */
 export const originSchema = z.string().regex(/^[!-*,-~]{1,255}$/);
 // zod accepts a time with no seconds, and RFC 3339 does not.
@@ -53,7 +53,7 @@ const listOf = <T extends z.ZodType>(item: T): z.ZodType<z.infer<T>[]> =>
             else if (new Set(values).size !== values.length) context.addIssue({ code: "custom" });
         });
 
-const event = { origin: originSchema, analysisId, eventId: text };
+const event = { origin: originSchema, analysisId: analysisIdSchema, eventId: text };
 const operator = { origin: originSchema };
 const through = { throughSeq: count, throughLeafHash: hash };
 

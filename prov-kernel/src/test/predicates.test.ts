@@ -59,6 +59,11 @@ describe("the writer", () => {
         expect(await refusalOf({ kind: "gap", predicate })).toEqual({ type: "predicate", field: "note" });
     });
 
+    test("a reader sees a field that each object inherits", async () => {
+        const payload = payloadOf(await signed(gap())).replace('"predicate":{', '"predicate":{"__proto__":{},');
+        expect(readStatement(utf8(payload))._unsafeUnwrapErr()).toEqual({ type: "predicate", field: "__proto__" });
+    });
+
     test("an absent field can be undefined", async () => {
         expect(payloadOf(await signed(entry({ writer: undefined })))).toBe(payloadOf(await signed(entry())));
     });

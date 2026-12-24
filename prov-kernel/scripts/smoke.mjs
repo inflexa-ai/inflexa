@@ -5,8 +5,9 @@
 // and bun (the dev/test runtime here) is more permissive than the Node
 // resolver consumers actually use. This loads the exact file the `exports`
 // map's `.` entry points at, derives one QName, runs one sign/verify
-// roundtrip, and appends one log entry, exiting non-zero so `prepublishOnly` and the release workflow
+// roundtrip, appends one log entry, and verifies one bundle, exiting non-zero so `prepublishOnly` and the release workflow
 // refuse to publish a broken build.
+import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -30,6 +31,8 @@ try {
     "openStatement",
     "trustedKey",
     "parseTrustFile",
+    "verifyBundle",
+    "formatBundleVerdict",
   ];
   const missing = required.filter((name) => typeof mod[name] !== "function");
   if (missing.length > 0) {
@@ -76,7 +79,19 @@ try {
     throw new Error("the fold lost the run");
   }
 
-  console.log(`smoke: OK — barrel loads under node, and the QName derivation, the sign/verify roundtrip, the log entry roundtrip, and the fold pass.`);
+  // One bundle of the log service, with its document and a receipt.
+  const { ResultAsync } = await import("neverthrow");
+  const fixture = JSON.parse(readFileSync(new URL("../src/__fixtures__/log-service-bundle.json", import.meta.url), "utf8"));
+  const utf8 = new TextEncoder();
+  const read = (path) => ResultAsync.fromSafePromise(Promise.resolve(path in fixture.files ? utf8.encode(fixture.files[path]) : null));
+  const trustFile = mod.parseTrustFile(JSON.stringify(fixture.trust))._unsafeUnwrap();
+  const bundle = await mod.verifyBundle({ read }, { trustFile, receipts: fixture.receipts.map((text) => utf8.encode(text)) });
+  const text = mod.formatBundleVerdict(bundle._unsafeUnwrap());
+  if (!text.startsWith("Confirmed.\n")) {
+    throw new Error(`the bundle did not verify: ${text}`);
+  }
+
+  console.log(`smoke: OK — barrel loads under node, and the QName derivation, the sign/verify roundtrip, the log entry roundtrip, the fold, and the bundle pass.`);
 } catch (err) {
   console.error("smoke: FAILED —", err?.stack ?? err);
   process.exit(1);

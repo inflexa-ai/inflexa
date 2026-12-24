@@ -721,6 +721,22 @@ Verification ignores it. The public key travels in the attestation, thus the
 attestation proves integrity, not origin. For origin trust a host pins the
 signer's public key and compares before verification.
 
+### The verdict of an old export
+
+`verifyLegacyCopy` gives the result of an attestation in the form of the verdict
+of a proof bundle. An export of this form has no log, and a person can change the
+two files together. Thus no question is a `pass`:
+
+| Case | Bytes | Each other question |
+| --- | --- | --- |
+| The digest and the signature agree with the document | `not checked`, `LEGACY_FORMAT` | `not checked`, `LEGACY_FORMAT` |
+| The digest or the signature does not agree with the document | `conflict`, `LEGACY_DIFFERS` | the same |
+| The public key, the digest, or the signature is not in its form | `not checked`, `FILE_UNREADABLE` | the same |
+| The document has more than 268,435,456 bytes of UTF-8 | `not checked`, `LIMIT` | the same |
+
+A key of small order is not in its form. If the runtime cannot do the check, the
+result is an error, and not a verdict.
+
 ## Unify semantics
 
 Serialization collapses duplicate records with `unified()` under these

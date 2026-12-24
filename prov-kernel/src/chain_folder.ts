@@ -5,28 +5,33 @@ import { z } from "zod";
 
 import { isWhole, parseCanonical } from "./canonical.js";
 import { type CheckedSignature, checkSignatures, decodeText, type Envelope, holdsStatement, MAX_ENVELOPE, parseEnvelope } from "./dsse.js";
+import { textCost } from "./fold.js";
 import { advanceHead, computeCommitment, computeSubjectKey, type LeafKind, leafRecordHash, parseLeafRecord, type SubjectHead } from "./leaf_record.js";
 import { count, hash, readHeadClaim, readStatement, type ReadStatement, subjectIdOf } from "./predicates.js";
 import type { TrustedKey } from "./public_key.js";
 import type { ProvSigningError } from "./signing.js";
-import { createReasons, type ReasonCode, type Reasons, stateOf } from "./verdict.js";
+import { createReasons, type ReasonCode, type Reasons, SEVERITY, type State, stateOf, worstOf } from "./verdict.js";
 
 /** One chain folder of a bundle: its history, its proof, and its head claim. The layout is in `vectors/README.md`, "The bundle". */
 
 /** The files of a bundle. `read` stops after `limit` + 1 bytes, thus a small archive cannot become a large file in memory. */
 export type BundleFiles<E> = { read(path: string, limit: number): ResultAsync<Uint8Array | null, E> };
 
+/** An estimate of the bytes that the verifier can still keep in memory. Each step takes from it what it keeps. */
+export type Memory = { left: number };
+
 /** The files of a bundle, and the count of the bytes that all reads together can still take. */
-export type Reader<E> = { files: BundleFiles<E>; left: number };
+export type Reader<E> = { files: BundleFiles<E>; left: number; memory: Memory };
 
 /** A checkpoint that a key of the trust file signed. */
 export type Checkpoint = { origin: string; size: number; root: Hash; note: string };
 
-/** A key that signs records. `refusals` gives each reason to refuse its record at an index of the log. `ofFolder` has the reasons of its key folders. */
-export type Signer = { key: TrustedKey; refusals(leafIndex: number): ReasonCode[]; ofFolder: ReasonCode[] };
+/** A key that signs records. `refusals` gives each reason to refuse its record at an index of the log. `folderState` is the state of its key folders. */
+export type Signer = { key: TrustedKey; refusals(leafIndex: number): ReasonCode[]; folderState: State };
 export type Signers = ReadonlyMap<string, Signer>;
 
-export type FolderRecord = { statement: ReadStatement; leafIndex: number; subjectSeq: number; isSigned: boolean };
+/** `keyid` names the key whose good signature counts, or it is `null`. */
+export type FolderRecord = { statement: ReadStatement; leafIndex: number; subjectSeq: number; keyid: string | null };
 
 export type FolderOpts<E> = {
     reader: Reader<E>;
@@ -41,12 +46,19 @@ export type FolderOpts<E> = {
     onRecord: (record: FolderRecord, reasons: Reasons) => void;
 };
 
+export type EntryLeaf = { subjectSeq: number; leafIndex: number };
+
 export type Folder = {
     isAbsent: boolean;
     /** The log holds each leaf of the folder: its history, its chain, and its proof have no reason. */
     isProven: boolean;
     reasons: Reasons;
     subjectId: string | null;
+    /** The leaf hash of each `subjectSeq`. */
+    hashes: ReadonlyMap<number, string>;
+    last: SubjectHead | null;
+    /** The leaves of the kind `entry`, also one with no payload. */
+    entries: readonly EntryLeaf[];
     /** The signers whose own folder has a reason, and that a record needs. */
     notShown: Set<string>;
 };
@@ -55,7 +67,10 @@ const KIB = 1024;
 export const MAX_SMALL_FILE = 64 * KIB;
 const MAX_PAGE = 4 * KIB * KIB;
 const SIGNATURES_AT_ONE_TIME = 16;
+/** The bytes that one leaf needs in memory: its hash and its place. */
+const LEAF_MEMORY = 280;
 
+export const ANALYSIS_KINDS: readonly LeafKind[] = ["entry", "snapshot", "gap", "redact"];
 const LOG_KINDS: ReadonlySet<LeafKind> = new Set<LeafKind>(["key", "redact", "operator"]);
 
 const utf8 = new TextEncoder();
@@ -70,17 +85,26 @@ function parseJson<T>(schema: z.ZodType<T>, text: string): T | null {
     return parsed.success && isWhole(parsed.data, value) ? parsed.data : null;
 }
 
-/** The text of a file, or the reason to have none. */
-export function readText<E>(reader: Reader<E>, path: string, maximum: number, absent: ReasonCode): ResultAsync<Result<string, ReasonCode>, E> {
+export function readBytes<E>(reader: Reader<E>, path: string, maximum: number, absent: ReasonCode): ResultAsync<Result<Uint8Array, ReasonCode>, E> {
     const limit = Math.min(maximum, reader.left);
-    return reader.files.read(path, limit).map((bytes): Result<string, ReasonCode> => {
+    return reader.files.read(path, limit).map((bytes): Result<Uint8Array, ReasonCode> => {
         if (bytes === null) return err(absent);
         reader.left -= Math.min(bytes.length, limit);
-        if (bytes.length > limit) return err("LIMIT");
-        const text = decodeText(bytes);
-        return text === null ? err("FILE_UNREADABLE") : ok(text);
+        return bytes.length > limit ? err("LIMIT") : ok(bytes);
     });
 }
+
+/** The text of a file, or the reason to have none. */
+export function readText<E>(reader: Reader<E>, path: string, maximum: number, absent: ReasonCode): ResultAsync<Result<string, ReasonCode>, E> {
+    return readBytes(reader, path, maximum, absent).map((file) =>
+        file.andThen((bytes): Result<string, ReasonCode> => {
+            const text = decodeText(bytes);
+            return text === null ? err("FILE_UNREADABLE") : ok(text);
+        }),
+    );
+}
+
+const pagePath = (folder: string, seq: number): string => `${folder}history/${String(seq).padStart(12, "0")}.jsonl`;
 
 /** The reasons to refuse the mildest signature, and its key. Another signature must not make a good record wrong. */
 function judge(checked: CheckedSignature[], signers: Signers, unknown: ReasonCode, leafIndex: number): { refusals: ReasonCode[]; keyid: string | null } {
@@ -91,9 +115,9 @@ function judge(checked: CheckedSignature[], signers: Signers, unknown: ReasonCod
         // Each person can hold a compromised key of the log, thus its wrong signature says no more than its good one.
         const counted: ReasonCode[] = isValid || refusals.includes("LOG_KEY_COMPROMISED") ? refusals : ["SIGNATURE_WRONG"];
         // The verdict gets the reasons of the folder with the signature. Without them here, an absent part of another folder brings a conflict.
-        return { refusals: counted, state: stateOf([...counted, ...signer.ofFolder]), keyid };
+        return { refusals: counted, state: worstOf([stateOf(counted), signer.folderState]), keyid };
     });
-    for (const state of ["pass", "not checked", "conflict"]) {
+    for (const state of SEVERITY) {
         const mildest = results.find((result) => result.state === state);
         if (mildest !== undefined) return mildest;
     }
@@ -173,6 +197,7 @@ export function readFolder<E>(opts: FolderOpts<E>): ResultAsync<Folder, E | Prov
     const reasons = createReasons(path);
     const notShown = new Set<string>();
     const hashes = new Map<number, string>();
+    const entries: EntryLeaf[] = [];
     const absentPayloads: number[] = [];
     const chain: { head: SubjectHead | null; subjectKey: string | null; isProven: boolean; isRedacted: boolean } = {
         head: null,
@@ -186,6 +211,8 @@ export function readFolder<E>(opts: FolderOpts<E>): ResultAsync<Folder, E | Prov
         chain.isProven = false;
         reasons.note(["inclusion"], code, first, absent);
     }
+
+    const folderOf = (isAbsent: boolean): Folder => ({ isAbsent, isProven: chain.isProven, reasons, subjectId, hashes, last: chain.head, entries, notShown });
 
     const nextSeq = (): number => (chain.head === null ? 0 : chain.head.subjectSeq + 1);
 
@@ -219,6 +246,8 @@ export function readFolder<E>(opts: FolderOpts<E>): ResultAsync<Folder, E | Prov
         }
         if (statement.kind === "operator" && statement.typeKnown && statement.predicate.type === "replay" && statement.predicate.last >= leafIndex)
             codes.push("REPLAY_RANGE");
+        if (statement.kind === "operator" && statement.typeKnown && statement.predicate.type === "recovery" && statement.predicate.sizeAfter > leafIndex)
+            codes.push("RECOVERY_RANGE");
         return codes;
     }
 
@@ -236,12 +265,13 @@ export function readFolder<E>(opts: FolderOpts<E>): ResultAsync<Folder, E | Prov
     };
 
     function place({ line, record }: Read): void {
+        reader.memory.left -= LEAF_MEMORY;
         const head = advance(line);
         const { subjectSeq, leafHash } = head;
         chain.head = head;
         if (record === null) absentPayloads.push(subjectSeq);
         else if (record.isErr()) {
-            reasons.note(record.error === "RECORD_UNKNOWN" ? ["authorship", "completeness"] : ["inclusion"], record.error, subjectSeq);
+            reasons.note(record.error === "RECORD_UNKNOWN" ? ["authorship", "completeness", "bytes"] : ["inclusion"], record.error, subjectSeq);
         } else {
             const { statement, refusals, keyid } = record.value;
             for (const code of compare(statement, line)) reasons.note(["inclusion"], code, subjectSeq);
@@ -249,9 +279,10 @@ export function readFolder<E>(opts: FolderOpts<E>): ResultAsync<Folder, E | Prov
             if (keyid !== null && refusals.includes("KEY_STATE_NOT_SHOWN")) notShown.add(keyid);
             const isSigned = refusals.length === 0;
             if (statement.kind === "redact" && isSigned) chain.isRedacted = true;
-            onRecord({ statement, leafIndex: line.leafIndex, subjectSeq, isSigned }, reasons);
+            onRecord({ statement, leafIndex: line.leafIndex, subjectSeq, keyid: isSigned ? keyid : null }, reasons);
         }
         hashes.set(subjectSeq, leafHash);
+        if (line.leaf.kind === "entry") entries.push({ subjectSeq, leafIndex: line.leafIndex });
     }
 
     function checkClaim(text: string, last: SubjectHead): ResultAsync<ReasonCode[], ProvSigningError> {
@@ -272,12 +303,11 @@ export function readFolder<E>(opts: FolderOpts<E>): ResultAsync<Folder, E | Prov
     }
 
     return safeTry<Folder, E | ProvSigningError>(async function* () {
-        const nextPage = (): ResultAsync<Result<string, ReasonCode>, E> =>
-            readText(reader, `${path}history/${String(nextSeq()).padStart(12, "0")}.jsonl`, MAX_PAGE, "NO_HISTORY");
+        const nextPage = (): ResultAsync<Result<string, ReasonCode>, E> => readText(reader, pagePath(path, nextSeq()), MAX_PAGE, "NO_HISTORY");
         let page = yield* nextPage();
         if (page.isErr() && page.error === "NO_HISTORY") {
             breakChain("NO_HISTORY", null);
-            return ok({ isAbsent: true, isProven: chain.isProven, reasons, subjectId, notShown });
+            return ok(folderOf(true));
         }
         const subjectText = yield* readText(reader, `${path}subject.json`, MAX_SMALL_FILE, "SUBJECT_ABSENT");
         const subject = subjectText.andThen((text): Result<z.infer<typeof subjectSchema>, ReasonCode> => {
@@ -285,22 +315,26 @@ export function readFolder<E>(opts: FolderOpts<E>): ResultAsync<Folder, E | Prov
             return value !== null && isSubject(value.subjectId) ? ok(value) : err("FILE_UNREADABLE");
         });
         if (subject.isErr()) reasons.note(["inclusion"], subject.error);
-        else ({ subjectId } = subject.value);
+        else {
+            ({ subjectId } = subject.value);
+            reader.memory.left -= textCost(subjectId);
+        }
 
         while (page.isOk() || page.error !== "NO_HISTORY") {
             const { lines, stop } = page.isOk() ? readPage(page.value) : { lines: [], stop: page.error };
             const before = nextSeq();
             for (const read of yield* Result.combine(await inQueue(lines, readLine))) place(read);
-            if (stop !== null) breakChain(stop, nextSeq());
+            const end = reader.memory.left < 0 ? "LIMIT" : stop;
+            if (end !== null) breakChain(end, nextSeq());
             // After a page that goes back, the next page can be the same one again.
-            if (stop !== null || nextSeq() <= before) break;
+            if (end !== null || nextSeq() <= before) break;
             page = yield* nextPage();
         }
 
         for (const seq of absentPayloads)
             reasons.note(["inclusion", "authorship", "completeness"], chain.isRedacted ? "PAYLOAD_REMOVED_DECLARED" : "PAYLOAD_ABSENT", seq);
         const last = chain.head;
-        if (last === null) return ok({ isAbsent: false, isProven: chain.isProven, reasons, subjectId, notShown });
+        if (last === null) return ok(folderOf(false));
         if (subject.isOk() && computeSubjectKey(hexToBytes(subject.value.salt), subject.value.subjectId).unwrapOr("") !== chain.subjectKey)
             reasons.note(["inclusion"], "LEAF_SUBJECT");
 
@@ -310,6 +344,38 @@ export function readFolder<E>(opts: FolderOpts<E>): ResultAsync<Folder, E | Prov
 
         const claim = yield* readText(reader, `${path}head.intoto.json`, MAX_ENVELOPE, "NO_HEAD_CLAIM");
         for (const code of claim.isOk() ? yield* checkClaim(claim.value, last) : [claim.error]) reasons.note(["freshness"], code, last.subjectSeq);
-        return ok({ isAbsent: false, isProven: chain.isProven, reasons, subjectId, notShown });
+        return ok(folderOf(false));
+    });
+}
+
+/**
+ * Reads the root a second time, from the first leaf to the leaf `through`, and gives each `entry` to `add` until that gives a reason.
+ * `hashes` has the leaves of the first read, and each of them had a good record. Thus a leaf that differs here is a failure of the
+ * host, and not of the bundle.
+ */
+export function readEntriesAgain<E>(
+    reader: Reader<E>,
+    hashes: ReadonlyMap<number, string>,
+    through: number,
+    add: (entry: Extract<ReadStatement, { kind: "entry" }>["predicate"]) => ReasonCode | null,
+): ResultAsync<ReasonCode | null, E> {
+    return safeTry<ReasonCode | null, E>(async function* () {
+        for (let seq = 0; seq <= through;) {
+            const page = yield* readText(reader, pagePath("", seq), MAX_PAGE, "FILE_UNREADABLE");
+            if (page.isErr()) return ok(page.error);
+            const { lines } = readPage(page.value);
+            if (lines.length === 0) return ok<ReasonCode>("FILE_UNREADABLE");
+            for (const line of lines.slice(0, through - seq + 1)) {
+                const { envelope, nonce, record } = line;
+                if (envelope === undefined || nonce === undefined || leafRecordHash(record) !== hashes.get(seq)) return ok<ReasonCode>("FILE_UNREADABLE");
+                const opened = openLine(line, utf8.encode(envelope), nonce, ANALYSIS_KINDS);
+                if (opened.isErr()) return ok<ReasonCode>("FILE_UNREADABLE");
+                const { statement } = opened.value;
+                const code = statement.kind === "entry" ? add(statement.predicate) : null;
+                if (code !== null) return ok(code);
+                seq++;
+            }
+        }
+        return ok<null>(null);
     });
 }

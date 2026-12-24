@@ -28,10 +28,13 @@ Inflexa PROV dialect, and nothing else:
   and the trust file (`src/trust_file.ts`).
   `@inflexa-ai/tlog` owns the tree hashes, the note, and the checkpoint
 - the verifier of a proof bundle (`src/bundle.ts`), which reads each chain folder
-  with `src/chain_folder.ts` and gives the reasons of `src/verdict.ts`. The front
-  door does not export it yet. The verifier is a sequence: a step takes the values
-  of the steps before it. A new relation needs a rule in `vectors/README.md`, a
-  code, and a case in `scripts/vectors/bundle.mjs`, in the same commit
+  with `src/chain_folder.ts`, the document with `src/bundle_document.ts`, and the
+  receipts with `src/checkpoint.ts`. It gives the reasons of `src/verdict.ts`. The
+  verifier is a sequence: a step takes the values of the steps before it. A new
+  relation needs a rule in `vectors/README.md`, a code, and a case in
+  `scripts/vectors/bundle.mjs`, in the same commit
+- the text of a verdict for a person (`src/verdict_text.ts`), the same for each
+  host. No line has a free text of the bundle, because such a text can forge a line
 - the fold of the log (`src/fold.ts`): the document of an analysis from its
   entries, and the division of a large delta. Its bytes are frozen under the
   name `inflexa.ai/prov/fold/v1`. A change of the bytes is a new version in a
@@ -59,7 +62,8 @@ log format, change the vector and the text in the same commit.
 
 `src/index.ts` is the curated front door. It re-exports the document model,
 the lineage read model, the signing primitives, the verification functions,
-the attestation schema, the formats of the provenance log, and the value types.
+the attestation schema, the formats of the provenance log, the verifier of a
+proof bundle, and the value types.
 `package.json` declares `type: "module"` and the `exports`
 map: `.` goes to `dist/index.js`, and `./*` and `./*.js` go to `dist/*.js`.
 
@@ -72,7 +76,7 @@ tsc -p tsconfig.build.json    # Build: emit dist/ from src/ (also `bun run build
 bun test                # Unit tests (in src/test/)
 bun run typecheck       # the type check command over tsconfig.json (covers the test files)
 bun run lint            # oxlint (oxlint.config.ts)
-bun run smoke           # load dist/ under Node, one QName, one sign/verify roundtrip, one log entry, one fold
+bun run smoke           # load dist/ under Node, one QName, one sign/verify roundtrip, one log entry, one fold, one bundle
 node scripts/vectors/generate.mjs    # Write vectors/*.json from their source, except fold.json
 ```
 

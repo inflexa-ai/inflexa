@@ -15,6 +15,7 @@ import {
     sha256,
     signatureOf,
     statement,
+    testKey,
     unhex,
     uniqueNames,
     utf8,
@@ -113,15 +114,33 @@ function pathOf(index, leaves) {
     return index < split ? [...pathOf(index, left), rootOf(right)] : [...pathOf(index - split, right), rootOf(left)];
 }
 
+/** The consistency proof of RFC 6962, section 2.1.2. */
+function consistencyOf(size, leaves, isWhole = true) {
+    if (size === leaves.length) return isWhole ? [] : [rootOf(leaves)];
+    const split = splitOf(leaves.length);
+    const [left, right] = [leaves.slice(0, split), leaves.slice(split)];
+    return size <= split ? [...consistencyOf(size, left, isWhole), rootOf(right)] : [...consistencyOf(size - split, right, false), rootOf(left)];
+}
+
+/** The fold of the entries through one leaf. Each delta here has only activities with no attribute, thus the union is the document. */
+function documentOf(leaves, throughSeq = Infinity) {
+    const activities = leaves
+        .filter(({ subjectId, subjectSeq, delta }) => subjectId === ANALYSIS && subjectSeq <= throughSeq && delta !== undefined)
+        .flatMap(({ delta }) => Object.entries(delta.activity ?? {}));
+    const document = { prefix: { inflexa: "https://inflexa.ai/prov#" } };
+    if (activities.length > 0) document.activity = Object.fromEntries(activities);
+    return canonical(document);
+}
+
 const saltOf = (subjectId) => hex(sha256(utf8(`the salt of ${subjectId}`)));
 const subjectKeyOf = (subjectId) => hex(sha256(utf8("inflexa.ai/prov/subject/v1\n"), unhex(saltOf(subjectId)), utf8(subjectId)));
 
 function appendAll(steps) {
     const leaves = [];
     for (const [leafIndex, item] of steps.entries()) {
-        const subjectId = (typeof item === "function" ? item({ head: null, subjectKey: HASH }) : item).subjectId;
+        const subjectId = (typeof item === "function" ? item({ head: null, subjectKey: HASH, leaves }) : item).subjectId;
         const head = leaves.findLast((leaf) => leaf.subjectId === subjectId);
-        const step = typeof item === "function" ? item({ head, subjectKey: subjectKeyOf(subjectId) }) : item;
+        const step = typeof item === "function" ? item({ head, subjectKey: subjectKeyOf(subjectId), leaves }) : item;
         const envelope = envelopeOf(step);
         const nonce = hex(sha256(utf8(`the nonce of ${leafIndex}`)));
         const fields = {
@@ -135,18 +154,19 @@ function appendAll(steps) {
         };
         const { kind, subjectKey, subjectSeq, prevLeafIndex, prevLeafHash, commitment } = fields;
         const leaf = `${["inflexa.ai/prov/leaf/v1", kind, subjectKey, subjectSeq, prevLeafIndex, prevLeafHash, commitment].join("\n")}\n`;
-        leaves.push({ subjectId, leaf, leafIndex, subjectSeq, envelope, nonce, leafHash: hex(sha256(Buffer.of(0), utf8(leaf))) });
+        leaves.push({ kind, subjectId, delta: step.predicate?.delta, leaf, leafIndex, subjectSeq, envelope, nonce, leafHash: hex(sha256(Buffer.of(0), utf8(leaf))) });
     }
     return leaves;
 }
 
 // c2sp.org/signed-note: the key id has the name, a line feed, the byte 1 for Ed25519, and the public key.
 const noteKey = (key) => Buffer.concat([Buffer.of(1), unhex(key.publicKeyHex)]);
-const noteKeyId = (key) => sha256(utf8(`${ORIGIN}\n`), noteKey(key)).subarray(0, 4);
+const noteKeyId = (key, origin = ORIGIN) => sha256(utf8(`${origin}\n`), noteKey(key)).subarray(0, 4);
 const policyOf = (key) => `log ${ORIGIN}+${hex(noteKeyId(key))}+${base64(noteKey(key))}\nquorum none\n`;
 
 function noteOf(text, keys) {
-    return `${text}\n${keys.map((key) => `— ${ORIGIN} ${base64(Buffer.concat([noteKeyId(key), key.sign(utf8(text))]))}\n`).join("")}`;
+    const [origin] = text.split("\n", 1);
+    return `${text}\n${keys.map((key) => `— ${origin} ${base64(Buffer.concat([noteKeyId(key, origin), key.sign(utf8(text))]))}\n`).join("")}`;
 }
 
 const PAGE = 4;
@@ -166,8 +186,8 @@ const otherTypeOf = (kind, predicate, key) => {
     return canonical({ payload: base64(payload), payloadType: "application/json", signatures: [signatureOf(key, payload, "application/json")] });
 };
 
-/** The files of the bundle of `ANALYSIS_1`, from a log that holds each step. */
-function bundleOf(steps, { logKeys = [key1], claimKeys = logKeys } = {}) {
+/** The files of the bundle of `subject`, from a log that holds each step. */
+function bundleOf(steps, { logKeys = [key1], claimKeys = logKeys, subject = ANALYSIS } = {}) {
     const leaves = appendAll(steps);
     const hashes = leaves.map(({ leafHash }) => unhex(leafHash));
     const root = rootOf(hashes);
@@ -177,7 +197,7 @@ function bundleOf(steps, { logKeys = [key1], claimKeys = logKeys } = {}) {
     files["policy.txt"] = policyOf(key1);
     const claims = {};
     const keySubjects = [...new Set(leaves.map(({ subjectId }) => subjectId))].filter((subjectId) => subjectId.startsWith("key:"));
-    for (const [folder, subjectId] of [["", ANALYSIS], ["log/", LOG], ...keySubjects.map((subject, n) => [`keys/${n}/`, subject])]) {
+    for (const [folder, subjectId] of [["", subject], ["log/", LOG], ...keySubjects.map((key, n) => [`keys/${n}/`, key])]) {
         const chain = leaves.filter((leaf) => leaf.subjectId === subjectId);
         if (chain.length === 0) continue;
         files[`${folder}subject.json`] = canonical({ salt: saltOf(subjectId), subjectId });
@@ -199,7 +219,16 @@ function bundleOf(steps, { logKeys = [key1], claimKeys = logKeys } = {}) {
         };
         files[`${folder}head.intoto.json`] = claimOf(claims[folder], claimKeys);
     }
-    return { files, leaves, claims, proofOf, checkpoint };
+    const treeOf = (size, keys = logKeys, change = {}) => {
+        const { origin, first } = { origin: ORIGIN, first: hashes[0], ...change };
+        return noteOf(`${origin}\n${size}\n${base64(rootOf([first, ...hashes.slice(1, size)]))}\n`, keys);
+    };
+    const consistency = (from, to = leaves.length) => ({
+        [`consistency/${from}-${to}.txt`]: consistencyOf(from, hashes.slice(0, to))
+            .map((hash) => `${base64(hash)}\n`)
+            .join(""),
+    });
+    return { files, leaves, claims, proofOf, checkpoint, treeOf, consistency };
 }
 
 const GOOD = [
@@ -227,15 +256,22 @@ const CONFLICTS = new Set([
         "HEAD_NOT_NEWEST",
         "HEAD_CLAIM_WRONG",
     ],
+    ...["DOCUMENT_DIFFERS", "SNAPSHOT_DIFFERS", "CONSISTENCY_WRONG", "SUCCESSOR_ROOT", "RECOVERY_RANGE"],
 ]);
+const DECLARED = new Set(["DECLARED_LOSS", "DECLARED_SUCCESSOR"]);
+function stateOf(reasons) {
+    if (reasons.includes("TWO_ROOTS")) return "fork";
+    if (reasons.some((code) => CONFLICTS.has(code))) return "conflict";
+    if (reasons.some((code) => DECLARED.has(code))) return "declared reset";
+    return reasons.length === 0 ? "pass" : "not checked";
+}
 
 /** `codes` has the reasons of the questions that have one. */
-function resultsOf(codes) {
+function resultsOf(codes, questions) {
     const results = {};
-    for (const question of ["inclusion", "authorship", "completeness", "freshness"]) {
-        const reasons = codes[question] ?? (codes.inclusion === undefined ? [] : ["NEEDS_INCLUSION"]);
-        const state = reasons.length === 0 ? "pass" : "not checked";
-        results[question] = { state: reasons.some((code) => CONFLICTS.has(code)) ? "conflict" : state, reasons: [...reasons].sort() };
+    for (const question of questions) {
+        const reasons = codes[question] ?? (codes.inclusion === undefined || question === "receipts" ? [] : ["NEEDS_INCLUSION"]);
+        results[question] = { state: stateOf(reasons), reasons: [...reasons].sort() };
     }
     return results;
 }
@@ -1116,8 +1152,539 @@ const CASES = [
     ...CLAIM_FORMS.map(([form, change]) => ["The format of a file", `a head claim, ${form}`, { freshness: ["FILE_UNREADABLE"] }, GOOD, { edit: claim(change) }]),
 ];
 
-/** The bundles of random logs, the same ones for one seed. A record can be wrong, but each file is as its log gives it. */
-export function randomBundles(seed, count) {
+/** A `snapshot` of the document through the leaf that it names. */
+const namedSnapshot =
+    (change = {}, more = {}) =>
+    ({ head, leaves }) =>
+        snapshot({ sha256: digestOf(documentOf(leaves, change.throughSeq ?? head?.subjectSeq)), ...change }, more)({ head });
+const document =
+    (throughSeq, change = (text) => text) =>
+    (_, { leaves }) => ({ "document.prov.json": change(documentOf(leaves, throughSeq)) });
+const together =
+    (...edits) =>
+    (files, built) =>
+        Object.assign({}, ...edits.map((change) => change(files, built)));
+const digestOf = (text) => hex(sha256(utf8(text)));
+const NO_DOCUMENT = { bytes: ["NO_DOCUMENT"] };
+const NO_RECEIPT = { receipts: ["NO_RECEIPT"] };
+const NAMED = [bind(), entry(0), namedSnapshot()];
+const leafHashOf =
+    (seq, make) =>
+    ({ head, leaves }) =>
+        make(leaves.find(({ subjectId, subjectSeq }) => subjectId === ANALYSIS && subjectSeq === seq)?.leafHash ?? HASH)({ head, leaves });
+const LINE_FEED_KEY = { entity: { "a\nb": { "prov:type\nFailed": [["x"]] } } };
+
+/** Another `first` hash gives a tree with another root. */
+const OTHER_TREE = { first: unhex(HASH) };
+const receipt =
+    (size, ...args) =>
+    ({ treeOf }) =>
+        treeOf(size, ...args);
+const proof =
+    (...args) =>
+    (_, { consistency }) =>
+        consistency(...args);
+const changedProof =
+    (from, change) =>
+    (_, { consistency }) =>
+        Object.fromEntries(Object.entries(consistency(from)).map(([path, text]) => [path, change(text)]));
+const wrongNote = (note) => note.replace(/.{6}\n$/, flip);
+const wrongNoteSignature = ({ treeOf }) => wrongNote(treeOf(5));
+const ROTATED = trustOf([key1, "retired"], [key3, "active"]);
+const lost = (first, last, more = {}) => operator("close", { lost: { first, last } }, more);
+const successor = (retired) => operator("successor", { retired: { origin: OTHER_ORIGIN, size: 5, root: HASH, ...retired } });
+const treeWith = (origin, size, root) => () => noteOf(`${origin}\n${size}\n${base64(unhex(root))}\n`, [key1]);
+const HASH_2 = "cd".repeat(32);
+const otherLog = (size, root = HASH) => treeWith(OTHER_ORIGIN, size, root);
+const lostTree = (size, root = HASH) => treeWith(ORIGIN, size, root);
+const EMPTY_TREE = treeWith(ORIGIN, 0, hex(sha256()));
+/** The event with the `order` 1 is absent. */
+const HOLE = [bind(), entry(0), entry(2)];
+
+/** The cases of the document and of the receipts. They give the result of each question. */
+const LATER_CASES = [
+    [
+        "The document",
+        "the document of the history, and a receipt with its proof",
+        {},
+        GOOD,
+        { edit: together(document(), proof(5)), receipts: [receipt(5)] },
+    ],
+    ["The document", "no document", { ...NO_DOCUMENT, ...NO_RECEIPT }, GOOD],
+    ["The document", "a snapshot of the document as the last leaf", NO_RECEIPT, NAMED, { edit: document() }],
+    ["The document", "a gap after the snapshot of the document", NO_RECEIPT, [...NAMED, gap({ scope: "run:1", orders: [1] })], { edit: document() }],
+    ["The document", "an entry after the snapshot of the document", { bytes: ["DOCUMENT_BEHIND_HEAD"], ...NO_RECEIPT }, [...NAMED, entry(1)], { edit: document(1) }],
+    [
+        "The document",
+        "an entry between a snapshot and the leaf that it names",
+        { bytes: ["DOCUMENT_BEHIND_HEAD"], ...NO_RECEIPT },
+        [bind(), entry(0), entry(1), leafHashOf(0, (throughLeafHash) => namedSnapshot({ throughSeq: 0, throughLeafHash }))],
+        { edit: document(0) },
+    ],
+    [
+        "The document",
+        "the document of the first one of two snapshots",
+        { bytes: ["DOCUMENT_BEHIND_HEAD"], ...NO_RECEIPT },
+        [...NAMED, entry(1), namedSnapshot({ eventId: "snapshot-2" })],
+        { edit: document(1) },
+    ],
+    [
+        "The document",
+        "two snapshots of one document",
+        NO_RECEIPT,
+        [...NAMED, gap({ scope: "run:1", orders: [1] }), namedSnapshot({ eventId: "snapshot-2" })],
+        { edit: document() },
+    ],
+    [
+        "The document",
+        "two snapshots of one document, and an entry with an empty delta between them",
+        NO_RECEIPT,
+        [...NAMED, entry(1, { delta: {} }), namedSnapshot({ eventId: "snapshot-2" })],
+        { edit: document() },
+    ],
+    [
+        "The document",
+        "a snapshot of the document with a wrong signature",
+        { authorship: ["SIGNATURE_WRONG"], bytes: ["DOCUMENT_BEHIND_HEAD"], ...NO_RECEIPT },
+        [bind(), entry(0), namedSnapshot({}, twice(wrongBy(key2))), entry(1)],
+        { edit: document(0) },
+    ],
+    [
+        "The document",
+        "one other character",
+        { bytes: ["DOCUMENT_DIFFERS"], ...NO_RECEIPT },
+        NAMED,
+        { edit: document(Infinity, (text) => text.replace("a0", "b0")) },
+    ],
+    ["The document", "a line feed at the end", { bytes: ["DOCUMENT_DIFFERS"], ...NO_RECEIPT }, NAMED, { edit: document(Infinity, (text) => `${text}\n`) }],
+    ["The document", "an older document that no snapshot names", { bytes: ["DOCUMENT_DIFFERS"], ...NO_RECEIPT }, GOOD, { edit: document(0) }],
+    [
+        "The document",
+        "a snapshot that names another document of its entries",
+        { bytes: ["SNAPSHOT_DIFFERS"], ...NO_RECEIPT },
+        [bind(), entry(0), namedSnapshot({ sha256: digestOf("{}") })],
+        { edit: () => ({ "document.prov.json": "{}" }) },
+    ],
+    [
+        "The document",
+        "a snapshot of another fold that names the document",
+        { bytes: ["FOLD_VERSION_UNKNOWN"], ...NO_RECEIPT },
+        [bind(), entry(0), namedSnapshot({ fold: "inflexa.ai/prov/fold/v2" })],
+        { edit: document() },
+    ],
+    [
+        "The document",
+        "a snapshot of another fold, and a document that no snapshot names",
+        { bytes: ["FOLD_VERSION_UNKNOWN"], ...NO_RECEIPT },
+        [bind(), entry(0), snapshot({ fold: "inflexa.ai/prov/fold/v2" })],
+        { edit: document(Infinity, (text) => text.replace("a0", "b0")) },
+    ],
+    [
+        "The document",
+        "a snapshot of another fold, and the document of the history",
+        NO_RECEIPT,
+        [bind(), entry(0), snapshot({ fold: "inflexa.ai/prov/fold/v2" })],
+        { edit: document() },
+    ],
+    [
+        "The document",
+        "a copy with no personal data",
+        { bytes: ["TRANSFORMED_COPY"], ...NO_RECEIPT },
+        [bind(), entry(0), namedSnapshot({ transform: "deidentify" })],
+        { edit: document() },
+    ],
+    [
+        "The document",
+        "a copy with no personal data that is equal to the document",
+        NO_RECEIPT,
+        [...NAMED, namedSnapshot({ eventId: "snapshot-2", transform: "deidentify" })],
+        { edit: document() },
+    ],
+    [
+        "The document",
+        "an entry that no fold accepts",
+        { bytes: ["FOLD_REFUSED"], ...NO_RECEIPT },
+        [bind(), entry(0), entry(1, { delta: LINE_FEED_KEY })],
+        { edit: document() },
+    ],
+    [
+        "The document",
+        "an entry that no fold accepts after the leaf of the document",
+        { bytes: ["DOCUMENT_BEHIND_HEAD"], ...NO_RECEIPT },
+        [...NAMED, entry(1, { delta: LINE_FEED_KEY })],
+        { edit: document(1) },
+    ],
+    [
+        "The document",
+        "a record of a later version",
+        { authorship: ["RECORD_UNKNOWN"], completeness: ["RECORD_UNKNOWN"], bytes: ["RECORD_UNKNOWN"], ...NO_RECEIPT },
+        [bind(), entry(0), entry(1, {}, unknownType)],
+        { edit: document(0) },
+    ],
+    [
+        "The document",
+        "a snapshot of the document with no payload",
+        { inclusion: ["PAYLOAD_ABSENT"], authorship: ["PAYLOAD_ABSENT"], completeness: ["PAYLOAD_ABSENT"], ...NO_RECEIPT },
+        [...NAMED, entry(1)],
+        {
+            edit: together(
+                document(1),
+                editLine(PAGE_1, 1, ({ envelope: _, nonce: __, ...line }) => line),
+            ),
+        },
+    ],
+    [
+        "The document",
+        "a changed document, and a leaf after a close",
+        { inclusion: ["LEAF_AFTER_CLOSE"], bytes: ["DOCUMENT_DIFFERS"], ...NO_RECEIPT },
+        [bind(), operator("close"), entry(0)],
+        { edit: document(Infinity, (text) => `${text} `) },
+    ],
+    [
+        "The document",
+        "a snapshot of an unknown signer that names the document of the history with another leaf",
+        { authorship: ["SIGNER_NOT_BOUND"], bytes: ["SNAPSHOT_NOT_SIGNED"], ...NO_RECEIPT },
+        [
+            ...[bind(), entry(0), entry(1)],
+            leafHashOf(0, (throughLeafHash) => (state) => namedSnapshot({ sha256: digestOf(documentOf(state.leaves)), throughSeq: 0, throughLeafHash }, twice(by(key3)))(state)),
+        ],
+        { edit: document() },
+    ],
+    [
+        "The document",
+        "a snapshot of the document, and a later one with another leaf and a wrong signature",
+        { authorship: ["SIGNATURE_WRONG"], bytes: ["SNAPSHOT_NOT_SIGNED"], ...NO_RECEIPT },
+        [
+            ...[...NAMED, entry(1)],
+            (state) => namedSnapshot({ eventId: "snapshot-2", sha256: digestOf(documentOf(state.leaves, 0)) }, twice(wrongBy(key2)))(state),
+        ],
+        { edit: document(0) },
+    ],
+    [
+        "The document",
+        "two snapshots of one document, and the later one names the lower leaf",
+        NO_RECEIPT,
+        [
+            ...[bind(), entry(0), entry(1, { delta: {} }), namedSnapshot()],
+            leafHashOf(0, (throughLeafHash) => namedSnapshot({ eventId: "snapshot-2", throughSeq: 0, throughLeafHash })),
+        ],
+        { edit: document() },
+    ],
+    ["The document", "an absent event, and the document of the history", { completeness: ["ORDER_HOLE"], ...NO_RECEIPT }, HOLE, { edit: document() }],
+    [
+        "The document",
+        "an absent event, and another document",
+        { completeness: ["ORDER_HOLE"], bytes: ["HISTORY_NOT_COMPLETE"], ...NO_RECEIPT },
+        HOLE,
+        { edit: document(Infinity, (text) => text.replace("a0", "a1")) },
+    ],
+    [
+        "The document",
+        "an absent event, and a snapshot of another document",
+        { completeness: ["ORDER_HOLE"], bytes: ["SNAPSHOT_DIFFERS"], ...NO_RECEIPT },
+        [...HOLE, namedSnapshot({ sha256: digestOf("{}") })],
+        { edit: () => ({ "document.prov.json": "{}" }) },
+    ],
+    [
+        "The document",
+        "an absent part of an event, and another document",
+        { completeness: ["PART_ABSENT"], bytes: ["HISTORY_NOT_COMPLETE"], ...NO_RECEIPT },
+        [bind(), entry(0, { part: "1/2" })],
+        { edit: document(Infinity, (text) => text.replace("a0", "b0")) },
+    ],
+    [
+        "The document",
+        "an entry of an unknown signer, and the document without it",
+        { authorship: ["SIGNER_NOT_BOUND"], bytes: ["DOCUMENT_DIFFERS"], ...NO_RECEIPT },
+        [bind(), entry(0), entry(1, {}, twice(by(key3)))],
+        { edit: document(0) },
+    ],
+    [
+        "The document",
+        "two events with one order, and another document",
+        { completeness: ["ORDER_TWICE"], bytes: ["DOCUMENT_DIFFERS"], ...NO_RECEIPT },
+        [bind(), entry(0), entry(0, { eventId: "other" })],
+        { edit: document(Infinity, (text) => text.replace("a0", "b0")) },
+    ],
+    [
+        "The document",
+        "a declared gap, and another document",
+        { bytes: ["DOCUMENT_DIFFERS"], ...NO_RECEIPT },
+        [bind(), entry(0), gap({ scope: "run:1", orders: [1] })],
+        { edit: document(Infinity, (text) => text.replace("a0", "b0")) },
+    ],
+    ["The document", "an analysis with no entry", NO_RECEIPT, [bind(), gap({ scope: "run:1", orders: [0] })], { edit: document() }],
+];
+const LATER_RECEIPTS = [
+    ["The receipts", "the checkpoint of the bundle", {}, [receipt(9)]],
+    ["The receipts", "the first tree of the log", {}, [receipt(1)], { edit: proof(1) }],
+    ["The receipts", "a tree with a size that is a power of two", {}, [receipt(8)], { edit: proof(8) }],
+    ["The receipts", "two receipts, and one with no proof", { receipts: ["NO_CONSISTENCY_PROOF"] }, [receipt(5), receipt(6)], { edit: proof(5) }],
+    ["The receipts", "no consistency proof", { receipts: ["NO_CONSISTENCY_PROOF"] }, [receipt(5)]],
+    [
+        "The receipts",
+        "a consistency proof with one hash less",
+        { receipts: ["NO_CONSISTENCY_PROOF"] },
+        [receipt(5)],
+        { edit: changedProof(5, (text) => text.slice(text.indexOf("\n") + 1)) },
+    ],
+    [
+        "The receipts",
+        "a consistency proof with another hash",
+        { receipts: ["CONSISTENCY_WRONG"] },
+        [receipt(5)],
+        { edit: changedProof(5, (text) => flip(text)) },
+    ],
+    [
+        "The receipts",
+        "a consistency proof that is not base64",
+        { receipts: ["FILE_UNREADABLE"] },
+        [receipt(5)],
+        { edit: changedProof(5, (text) => `!${text.slice(1)}`) },
+    ],
+    [
+        "The receipts",
+        "a consistency proof with a hash of 31 bytes",
+        { receipts: ["FILE_UNREADABLE"] },
+        [receipt(5)],
+        { edit: changedProof(5, (text) => `${base64(Buffer.alloc(31))}${text.slice(text.indexOf("\n"))}`) },
+    ],
+    [
+        "The receipts",
+        "a consistency proof with no line feed at its end",
+        { receipts: ["FILE_UNREADABLE"] },
+        [receipt(5)],
+        { edit: changedProof(5, (text) => text.slice(0, -1)) },
+    ],
+    ["The receipts", "a receipt of another tree, with the proof of this log", { receipts: ["CONSISTENCY_WRONG"] }, [receipt(5, [key1], OTHER_TREE)], { edit: proof(5) }],
+    ["The receipts", "two roots of one size", { receipts: ["TWO_ROOTS"] }, [receipt(9, [key1], OTHER_TREE)]],
+    [
+        "The receipts",
+        "two receipts with two roots of one size",
+        { receipts: ["CONSISTENCY_WRONG", "TWO_ROOTS"] },
+        [receipt(5), receipt(5, [key1], OTHER_TREE)],
+        { edit: proof(5) },
+    ],
+    ["The receipts", "a receipt with a wrong signature", { receipts: ["RECEIPT_UNREADABLE"] }, [wrongNoteSignature], { edit: proof(5) }],
+    ["The receipts", "a receipt that is not a note", { receipts: ["RECEIPT_UNREADABLE"] }, [() => "not a note"]],
+    ["The receipts", "a receipt of an unknown key", { receipts: ["LOG_KEY_UNKNOWN"] }, [receipt(5, [key3])], { edit: proof(5) }],
+    [
+        "The receipts",
+        "two roots of one size, and one of a compromised key",
+        { receipts: ["LOG_KEY_COMPROMISED"] },
+        [receipt(9, [key3], OTHER_TREE)],
+        { trust: ONE_COMPROMISED },
+    ],
+    ["The receipts", "an old receipt after a rotation", {}, [receipt(5, [key1])], { edit: proof(5), trust: ROTATED, logKeys: [key3] }],
+    ["The receipts", "a checkpoint of two keys, and a receipt of the old one", {}, [receipt(5, [key1])], { edit: proof(5), trust: ROTATED, logKeys: [key1, key3] }],
+    ["The receipts", "a receipt of another log", { receipts: ["RECEIPT_OTHER_LOG"] }, [otherLog(5)]],
+    ["The receipts", "a receipt of another log with the size of the checkpoint", { receipts: ["RECEIPT_OTHER_LOG"] }, [otherLog(9)]],
+    ["The receipts", "a receipt of an empty log", { receipts: ["NO_CONSISTENCY_PROOF"] }, [EMPTY_TREE]],
+    [
+        "The receipts",
+        "a receipt of an empty log, and a checkpoint of the same tree",
+        {
+            inclusion: ["NO_HEAD_CLAIM", "NO_PROOF"],
+            authorship: ["KEY_STATE_NOT_SHOWN", "NO_HEAD_CLAIM", "NO_PROOF"],
+            completeness: ["ORDER_HOLE"],
+            freshness: ["NO_HEAD_CLAIM"],
+            bytes: ["NEEDS_INCLUSION"],
+        },
+        [EMPTY_TREE],
+        { edit: () => ({ "checkpoint.txt": EMPTY_TREE() }) },
+    ],
+    ["The receipts", "a receipt, and no manifest", { inclusion: ["FORMAT_UNSUPPORTED"], bytes: ["NEEDS_INCLUSION"], receipts: ["NEEDS_INCLUSION"] }, [receipt(9)], { edit: without("manifest.json") }],
+    [
+        "The receipts",
+        "a good receipt, and a checkpoint with a wrong signature",
+        { inclusion: ["SIGNATURE_WRONG"], bytes: ["NEEDS_INCLUSION"], receipts: ["NEEDS_INCLUSION"] },
+        [receipt(9)],
+        { edit: ({ "checkpoint.txt": text }) => ({ "checkpoint.txt": wrongNote(text) }) },
+    ],
+    [
+        "The receipts",
+        "a good receipt, and an absent payload",
+        { inclusion: ["PAYLOAD_ABSENT"], authorship: ["PAYLOAD_ABSENT"], completeness: ["PAYLOAD_ABSENT", "ORDER_HOLE"], bytes: ["NEEDS_INCLUSION"] },
+        [receipt(9)],
+        { edit: editLine(PAGE_1, 0, ({ envelope: _, nonce: __, ...line }) => line) },
+    ],
+].map(([rule, name, codes, receipts, opts = {}]) => [rule, name, { ...NO_DOCUMENT, ...codes }, GOOD, { ...opts, receipts }]);
+/** A receipt of the size 9 of the full log, for a bundle that only shows the first 5 leaves. */
+const NEWER = { size: 5, receipts: [receipt(9)] };
+const LATER_LOG = [
+    [
+        "The steps",
+        "no manifest, and no receipt",
+        { inclusion: ["FORMAT_UNSUPPORTED"], bytes: ["NEEDS_INCLUSION"], ...NO_RECEIPT },
+        GOOD,
+        { edit: without("manifest.json") },
+    ],
+    [
+        "The subject",
+        "an id with a line feed, and no payload",
+        { inclusion: ["PAYLOAD_ABSENT"], authorship: ["PAYLOAD_ABSENT"], completeness: ["PAYLOAD_ABSENT"], bytes: ["NEEDS_INCLUSION"], ...NO_RECEIPT },
+        [bind(), { ...entry(0), subjectId: "analysis:x\nforged" }],
+        { subject: "analysis:x\nforged", edit: editLine(PAGE_1, 0, ({ envelope: _, nonce: __, ...line }) => line) },
+    ],
+    ["The receipts", "a newer receipt with its proof", {}, GOOD, { ...NEWER, edit: proof(5, 9) }],
+    ["The receipts", "a newer receipt with no proof", { receipts: ["NO_CONSISTENCY_PROOF"] }, GOOD, NEWER],
+    ["The log", "a lost range, and two roots of one size", { receipts: ["DECLARED_LOSS"] }, [bind(), entry(0), lost(2, 4)], { receipts: [receipt(3, [key1], OTHER_TREE)] }],
+    ["The log", "a lost range, and a larger receipt", { receipts: ["DECLARED_LOSS"] }, [bind(), entry(0), lost(2, 4)], { receipts: [lostTree(5)] }],
+    ["The log", "a lost range that ends before the receipt", { receipts: ["NO_CONSISTENCY_PROOF"] }, [bind(), entry(0), lost(2, 4)], { receipts: [lostTree(6)] }],
+    ["The log", "a lost range after the receipt", { receipts: ["NO_CONSISTENCY_PROOF"] }, [bind(), entry(0), lost(2, 4)], { receipts: [receipt(2)] }],
+    ["The log", "a lost range, and a receipt with its proof", {}, [bind(), entry(0), lost(1, 4)], { receipts: [receipt(2)], edit: proof(2) }],
+    [
+        "The log",
+        "a lost range, and a wrong proof",
+        { receipts: ["DECLARED_LOSS"] },
+        [bind(), entry(0), lost(1, 4)],
+        { receipts: [receipt(2)], edit: changedProof(2, (text) => flip(text)) },
+    ],
+    [
+        "The log",
+        "a lost range, and a lost receipt with the proof of this log",
+        { receipts: ["DECLARED_LOSS"] },
+        [bind(), entry(0), operator("incident", { incident: "INC-1" }), lost(2, 6)],
+        { receipts: [lostTree(3)], edit: proof(3) },
+    ],
+    [
+        "The log",
+        "a lost range, and a proof that is not in its format",
+        { receipts: ["DECLARED_LOSS"] },
+        [bind(), entry(0), lost(1, 4)],
+        { receipts: [receipt(2)], edit: changedProof(2, (text) => `!${text.slice(1)}`) },
+    ],
+    [
+        "The log",
+        "a lost range, and two roots of a size that this log never had",
+        { receipts: ["DECLARED_LOSS", "TWO_ROOTS"] },
+        [bind(), entry(0), lost(2, 6)],
+        { receipts: [lostTree(5), lostTree(5, HASH_2)] },
+    ],
+    [
+        "The log",
+        "a lost range, and three roots of one size",
+        { receipts: ["TWO_ROOTS"] },
+        [bind(), entry(0), lost(2, 6)],
+        { receipts: [lostTree(3), lostTree(3, HASH_2)] },
+    ],
+    [
+        "The log",
+        "a lost range, a lost receipt, and a receipt of this log with the same size",
+        { receipts: ["DECLARED_LOSS"] },
+        [bind(), entry(0), operator("incident", { incident: "INC-1" }), lost(2, 6)],
+        { receipts: [lostTree(3), receipt(3)], edit: proof(3) },
+    ],
+    [
+        "The log",
+        "a lost range, two lost receipts, and a receipt of this log with the same size",
+        { receipts: ["DECLARED_LOSS", "TWO_ROOTS"] },
+        [bind(), entry(0), operator("incident", { incident: "INC-1" }), lost(2, 6)],
+        { receipts: [lostTree(3), receipt(3), lostTree(3, HASH_2)], edit: proof(3) },
+    ],
+    [
+        "The log",
+        "a lost range, two lost receipts of one size, and the proof of this log",
+        { receipts: ["DECLARED_LOSS"] },
+        [bind(), entry(0), operator("incident", { incident: "INC-1" }), lost(2, 6)],
+        { receipts: [lostTree(3), lostTree(3, HASH_2)], edit: proof(3) },
+    ],
+    [
+        "The log",
+        "a lost range of a wrong signer, and two roots of one size",
+        { inclusion: ["LOG_KEY_UNKNOWN"], receipts: ["TWO_ROOTS"] },
+        [bind(), entry(0), lost(2, 4, twice(by(key2)))],
+        { receipts: [receipt(3, [key1], OTHER_TREE)] },
+    ],
+    [
+        "The log",
+        "a lost range with no proof, and a larger receipt",
+        { inclusion: ["NO_PROOF"], freshness: ["NEEDS_INCLUSION"], receipts: ["NO_CONSISTENCY_PROOF"] },
+        [bind(), entry(0), lost(2, 4)],
+        { receipts: [lostTree(5)], edit: without("log/head.tlog-proof") },
+    ],
+    [
+        "The log",
+        "a lost range, and two roots of one size in another log",
+        { receipts: ["RECEIPT_OTHER_LOG", "TWO_ROOTS"] },
+        [bind(), entry(0), lost(2, 4)],
+        { receipts: [otherLog(3), otherLog(3, HASH_2)] },
+    ],
+    [
+        "The log",
+        "a replay of the second one of three entries, and of a gap",
+        NO_RECEIPT,
+        [
+            ...[bind(), entry(0), entry(1), gap({ scope: "run:1", orders: [2] })],
+            ...[operator("replay", { time: "2026-12-22T10:00:00Z", first: 2, last: 3 }), entry(3)],
+        ],
+    ],
+    ["The log", "a replay that ends with an entry", NO_RECEIPT, [bind(), entry(0), entry(1), operator("replay", { time: "2026-12-22T10:00:00Z", first: 1, last: 2 })]],
+    [
+        "The log",
+        "a lost range, and a receipt before it with no proof",
+        { receipts: ["DECLARED_LOSS", "NO_CONSISTENCY_PROOF"] },
+        [bind(), entry(0), lost(2, 4)],
+        { receipts: [receipt(2), lostTree(5)] },
+    ],
+    ["The log", "a successor, and a receipt of the old log", { receipts: ["DECLARED_SUCCESSOR"] }, [successor(), bind(), entry(0)], { receipts: [otherLog(5)] }],
+    ["The log", "a successor, and an older receipt of the old log", { receipts: ["DECLARED_SUCCESSOR"] }, [successor(), bind(), entry(0)], { receipts: [otherLog(3, HASH_2)] }],
+    ["The log", "a successor with another root for the receipt", { receipts: ["SUCCESSOR_ROOT"] }, [successor({ root: HASH_2 }), bind(), entry(0)], { receipts: [otherLog(5)] }],
+    [
+        "The log",
+        "a successor, and two roots of one size of the old log",
+        { receipts: ["DECLARED_SUCCESSOR", "SUCCESSOR_ROOT", "TWO_ROOTS"] },
+        [successor(), bind(), entry(0)],
+        { receipts: [otherLog(5), otherLog(5, HASH_2)] },
+    ],
+    ["The log", "a successor of another log than the receipt", { receipts: ["RECEIPT_OTHER_LOG"] }, [successor({ origin: `${OTHER_ORIGIN}-2` }), bind(), entry(0)], { receipts: [otherLog(5)] }],
+    ["The log", "a successor that names its own log", {}, [successor({ origin: ORIGIN }), bind(), entry(0)], { receipts: [receipt(2)], edit: proof(2) }],
+    [
+        "The log",
+        "a close as the last leaf, with a document and a receipt",
+        { bytes: [] },
+        [bind(), entry(0), operator("close")],
+        { edit: together(document(), proof(2)), receipts: [receipt(2)] },
+    ],
+    [
+        "The log",
+        "a close as the last leaf, with a head claim of two log keys",
+        { bytes: [] },
+        [bind(), entry(0), operator("close")],
+        { edit: together(document(), proof(2)), receipts: [receipt(2)], trust: ROTATED, claimKeys: [key1, key3] },
+    ],
+    ["The log", "a recovery", NO_RECEIPT, [bind(), entry(0), operator("recovery", { restoredTo: "2026-12-22T10:00:00Z", sizeBefore: 1, sizeAfter: 2, incident: "i-1" })]],
+    [
+        "The log",
+        "a recovery to a size after its own index",
+        { inclusion: ["RECOVERY_RANGE"], bytes: ["NO_DOCUMENT"], ...NO_RECEIPT },
+        [bind(), entry(0), operator("recovery", { restoredTo: "2026-12-22T10:00:00Z", sizeBefore: 1, sizeAfter: 3, incident: "i-1" })],
+    ],
+    [
+        "The log",
+        "a rotation to a key that the trust file does not have",
+        { inclusion: ["LOG_KEY_UNKNOWN"], bytes: ["NEEDS_INCLUSION"], receipts: ["NEEDS_INCLUSION"] },
+        [bind(), entry(0), operator("rotation", { publicKey: key3.jwk })],
+        { logKeys: [key3], receipts: [receipt(3)] },
+    ],
+    [
+        "The signer",
+        "an entry of two keys, two folders of the first one, and a conflict in one of them",
+        { bytes: ["NO_DOCUMENT"], ...NO_RECEIPT },
+        twoSigners(by(key3), by(key2)),
+        {
+            edit: (files) =>
+                Object.fromEntries(
+                    Object.entries(files)
+                        .filter(([path]) => path.startsWith("keys/1/"))
+                        .map(([path, text]) => [path.replace("keys/1/", "keys/2/"), text]),
+                ),
+        },
+    ],
+].map(([rule, name, codes, steps, opts = {}]) => [rule, name, { ...NO_DOCUMENT, ...codes }, steps, opts]);
+
+/** Picks one of its arguments, always the same ones for a seed. */
+function pickerOf(seed) {
     let state = seed;
     // mulberry32
     const random = () => {
@@ -1126,7 +1693,14 @@ export function randomBundles(seed, count) {
         bits = (bits + Math.imul(bits ^ (bits >>> 7), 61 | bits)) ^ bits;
         return ((bits ^ (bits >>> 14)) >>> 0) / 2 ** 32;
     };
-    const pick = (...items) => items[Math.floor(random() * items.length)];
+    return (...items) => items[Math.floor(random() * items.length)];
+}
+
+/** The bundles of random logs, the same ones for one seed. A record can be wrong, but each file is as its log gives it. */
+export function randomBundles(seed, count) {
+    const pick = pickerOf(seed);
+    // The document and the receipts have their own numbers, thus they do not change the logs of a seed.
+    const pickMore = pickerOf(seed + 1000);
     const signedBy = (...keys) => twice(...keys.map((key) => pick(by, by, by, wrongBy)(key)));
     const ofRecorder = () => signedBy(...pick([key2], [key2, key3], [key3, key2]));
     const ofLog = () => signedBy(...pick([key1], [key1], [key2], [key2, key1]));
@@ -1142,24 +1716,99 @@ export function randomBundles(seed, count) {
         );
     const makers = [
         ...[oneEntry, oneEntry, oneKeyRecord, oneKeyRecord, oneKeyRecord],
-        () => snapshot({}, ofRecorder()),
+        () => namedSnapshot({}, ofRecorder()),
         () => gap({ scope: "run:1", orders: [pick(0, 1, 2, 3)] }, ofRecorder()),
         () => redact({}, ofLog()),
-        () => operator("close", {}, ofLog()),
+        () => operator("close", pickMore({}, { lost: { first: 1, last: 4 } }), ofLog()),
     ];
     const steps = () => Array.from({ length: pick(1, 2, 3, 4) }, () => pick(...makers)());
-    return Array.from({ length: count }, () => bundleOf([bind(), bind3, entry(0, {}, ofRecorder()), ...steps()]).files);
+    return Array.from({ length: count }, () => {
+        const { files, leaves, treeOf, consistency } = bundleOf([bind(), bind3, entry(0, {}, ofRecorder()), ...steps()]);
+        const named = leaves.filter(({ kind }) => kind === "snapshot").map(({ subjectSeq }) => subjectSeq - 1);
+        const document = { "document.prov.json": documentOf(leaves, pickMore(Infinity, 0, ...named)) };
+        const size = pickMore(1, 2, 3, leaves.length);
+        const proofs = size === leaves.length ? {} : pickMore({}, consistency(size), consistency(size));
+        const receipts = pickMore([], [treeOf(size)], [treeOf(size)], [treeOf(size), treeOf(size, [key1], OTHER_TREE)]);
+        return { files: { ...files, ...document, ...proofs }, receipts };
+    });
+}
+
+/**
+ * Bundles that each have very much of one kind of content. `kept` is less than the bytes that a verifier needs in memory for it: the
+ * live bytes of each part in Node or in Bun, the higher number.
+ */
+export function heavyBundles() {
+    const [LEAF, KEY_STATE, OPERATOR, EVENT, SCOPE, GAP_ID, GAP_ORDER] = [256, 1000, 324, 261, 461, 81, 68];
+    const [SECTION, PACKED, RECORD, VALUE, TEXT] = [473, 217, 470, 175, 240];
+    const WIDE = "\u0100".repeat(120);
+    const LONG = "\u0100".repeat(100_000);
+    const many = (count, make) => Array.from({ length: count }, (_, at) => make(at));
+    const recordsOf = (section, make) => ({ [section]: Object.fromEntries(many(1000, make)) });
+    const entries = (...deltas) => deltas.map((delta, order) => entry(order, { delta }));
+    const withoutPayload = (line) => canonical(withFields(JSON.parse(line), { envelope: undefined, nonce: undefined }));
+    const activities = recordsOf("activity", (at) => [`a${at}`, {}]);
+    const sectionsOf = (name, id) => Object.fromEntries(many(1000, (at) => [name + at, { [id]: {} }]));
+    const replays = many(400, () => operator("replay", { time: "2026-12-22T10:00:00Z", first: 0, last: 0 }));
+    const listFrom = (first) => ({ entity: { e: { "inflexa:list": many(4000, (at) => first + at) } } });
+    const endAt = (text) => ({ activity: { a: { "prov:endTime": text } } });
+    const noTime = { activity: { a: {} } };
+    const scopes = (name) => many(400, (at) => entry(0, { eventId: `e${at}`, scope: name + at }));
+    const noIds = { ...event, eventId: "event-2", reason: "lost", count: 4000, scope: "run:1", orders: many(4000, (at) => at) };
+    const otherKey = (at) => testKey("", "", hex(sha256(utf8(`the seed of ${at}`))));
+    return [
+        ["the keys of one key folder", "inclusion", 200 * (LEAF + KEY_STATE), [...many(200, (at) => bind({ publicKey: otherKey(at).jwk })), entry(0)]],
+        ["leaves with no payload", "inclusion", 400 * LEAF, many(400, (at) => entry(at)), withoutPayload],
+        ["records of the operator", "inclusion", 400 * (LEAF + OPERATOR), [entry(0), ...replays]],
+        ["events", "inclusion", 400 * (LEAF + EVENT), many(400, (at) => entry(at))],
+        ["the ids of the events", "inclusion", 400 * (LEAF + EVENT + TEXT), many(400, (at) => entry(at, { eventId: WIDE + at }))],
+        ["scopes", "inclusion", 400 * (LEAF + EVENT + SCOPE), scopes("s")],
+        ["the names of the scopes", "inclusion", 400 * (LEAF + EVENT + SCOPE + TEXT), scopes(WIDE)],
+        ["the ids of a gap", "inclusion", 4000 * GAP_ID, [gap({ eventIds: many(4000, (at) => `e${at}`) })]],
+        ["the text of the ids of a gap", "inclusion", 1000 * (GAP_ID + TEXT), [gap({ eventIds: many(1000, (at) => WIDE + at) })]],
+        ["the orders of a gap", "inclusion", 4000 * GAP_ORDER, [record("gap", ANALYSIS, noIds, [key2])]],
+        ["sections", "bytes", 1000 * SECTION, entries(sectionsOf("s", "a"))],
+        ["sections of relations with no name", "bytes", 1000 * SECTION, entries(sectionsOf("s", "_:a"))],
+        ["the names of the sections", "bytes", 1000 * (SECTION + TEXT), entries(sectionsOf(WIDE, "a"))],
+        ["records", "bytes", 1000 * PACKED, entries(activities)],
+        ["relations with no name", "bytes", 1000 * PACKED, entries(recordsOf("used", (at) => [`_:u${at}`, { "prov:entity": `e${at}` }]))],
+        ["records of two entries", "bytes", 1000 * RECORD, entries(activities, activities)],
+        ["the values of a list of two entries", "bytes", 8000 * VALUE, entries(listFrom(0), listFrom(4000))],
+        ["the text of a value", "bytes", 2 * LONG.length, entries(endAt(LONG))],
+        ["the text of a value of a later entry", "bytes", 2 * LONG.length, entries(noTime, endAt(LONG))],
+        ["the text of a value that replaces another one", "bytes", 2 * LONG.length, entries(noTime, endAt("a"), endAt(LONG))],
+    ].map(([name, question, kept, steps, change = (line) => line]) => {
+        const { files } = bundleOf([bind(), ...steps]);
+        for (const path of Object.keys(files))
+            if (path.startsWith("history/"))
+                files[path] = lines(files[path])
+                    .map((line) => `${change(line)}\n`)
+                    .join("");
+        return { name, question, kept, files: { ...files, "document.prov.json": "{}" } };
+    });
 }
 
 export function bundle() {
     const named = uniqueNames();
     const base = bundleOf(GOOD).files;
-    const cases = [["The steps", "a good bundle", {}, GOOD], ...CASES].map(([rule, name, codes, steps, { edit: change, trust, ...opts } = {}]) => {
-        const built = bundleOf(steps, opts);
-        const files = { ...built.files, ...change?.(built.files, built) };
-        const paths = [...new Set([...Object.keys(base), ...Object.keys(files)])].sort();
-        const changed = paths.filter((path) => (files[path] ?? null) !== (base[path] ?? null)).map((path) => [path, files[path] ?? null]);
-        return { name: named(name), rule: `The relations of a bundle, ${rule}`, trust, change: Object.fromEntries(changed), results: resultsOf(codes) };
-    });
-    return { trust: TRUST, base, cases };
+    const caseOf =
+        (questions) =>
+        ([rule, name, codes, steps, { edit: change, trust, receipts, size, ...opts } = {}]) => {
+            const full = bundleOf(steps, opts);
+            const built = size === undefined ? full : { ...bundleOf(steps.slice(0, size), opts), treeOf: full.treeOf, consistency: full.consistency };
+            const files = { ...built.files, ...change?.(built.files, built) };
+            const paths = [...new Set([...Object.keys(base), ...Object.keys(files)])].sort();
+            const changed = paths.filter((path) => (files[path] ?? null) !== (base[path] ?? null)).map((path) => [path, files[path] ?? null]);
+            return {
+                name: named(name),
+                rule: `The relations of a bundle, ${rule}`,
+                trust,
+                receipts: receipts?.map((make) => make(built)),
+                change: Object.fromEntries(changed),
+                results: resultsOf(codes, questions),
+            };
+        };
+    const first = ["inclusion", "authorship", "completeness", "freshness"];
+    const cases = [["The steps", "a good bundle", {}, GOOD], ...CASES].map(caseOf(first));
+    const later = [...LATER_CASES, ...LATER_RECEIPTS, ...LATER_LOG].map(caseOf([...first, "bytes", "receipts"]));
+    return { trust: TRUST, base, cases: [...cases, ...later] };
 }

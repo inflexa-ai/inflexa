@@ -3,7 +3,8 @@
  * PROV dialect: the document model (QName derivation, unify options, injectable digest, the
  * `appendLifecycleAction` extension primitive), the core event union and its apply function, the
  * lineage read model, the chain-hash and Ed25519 sign/verify primitives, the signed-attestation
- * schema, and the actor/ref value types the events carry.
+ * schema, the formats of the provenance log, the verifier of a proof bundle, and the actor/ref value
+ * types the events carry.
  *
  * Deliberately absent: any recorder lifecycle (sink, flush, queue, CAS), signer wiring, or
  * harness dependency. Each host owns its own recorder and emission policy; the kernel owns the
@@ -111,3 +112,10 @@ export type { Ed25519PublicJwk, PublicKeyError, TrustedKey } from "./public_key.
 
 export { logKeysOf, parseTrustFile } from "./trust_file.js";
 export type { LogKey, TrustFile, TrustFileError } from "./trust_file.js";
+
+export { BUNDLE_LIMITS, verifyBundle, verifyLegacyCopy } from "./bundle.js";
+export type { BundleLimits, VerifyBundleOpts } from "./bundle.js";
+export type { BundleFiles } from "./chain_folder.js";
+export { bundleSummaryOf } from "./verdict.js";
+export type { BundleSummary, BundleVerdict } from "./verdict.js";
+export { formatBundleVerdict } from "./verdict_text.js";
