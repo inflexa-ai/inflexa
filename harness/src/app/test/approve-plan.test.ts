@@ -246,6 +246,36 @@ describe("approvePlan", () => {
         expect(d.launches).toEqual([]);
     });
 
+    it("refuses the draft of the chat of another person as an unknown plan, and starts nothing", async () => {
+        (await upsertPlan(pool, { planId: NEWER_PLAN_ID, analysisId: ANALYSIS_ID, threadId: THREAD_ID, plan }))._unsafeUnwrap();
+        const d = doubles();
+
+        const refusal = (await approvePlan(depsOf(d), input({ planId: NEWER_PLAN_ID })))._unsafeUnwrapErr();
+        const own = (await approvePlan(depsOf(d), input({ planId: NEWER_PLAN_ID, identity: { user: "u-1", org: "org-1" } })))._unsafeUnwrap();
+
+        expect(refusal).toEqual({ type: "plan_not_found", planId: NEWER_PLAN_ID });
+        expect((await runRows()).map((run) => run.run_id)).toEqual([own.runId]);
+    });
+
+    it("runs a plan again beside a hidden revision of another person, and refuses it after that revision ran", async () => {
+        (await insertRun(pool, { runId: "r-1", analysisId: ANALYSIS_ID, threadId: null, workflowName: "executeAnalysis", planId: PLAN_ID }))._unsafeUnwrap();
+        (await updateRunStatus(pool, "r-1", "completed"))._unsafeUnwrap();
+        (await upsertPlan(pool, { planId: NEWER_PLAN_ID, analysisId: ANALYSIS_ID, threadId: THREAD_ID, plan, parentPlanId: PLAN_ID }))._unsafeUnwrap();
+        const d = doubles();
+
+        const byOwner = (await approvePlan(depsOf(d), input({ newestRunId: "r-1", identity: { user: "u-1", org: "org-1" } })))._unsafeUnwrapErr();
+        const again = (await approvePlan(depsOf(d), input({ newestRunId: "r-1" })))._unsafeUnwrap();
+        (
+            await insertRun(pool, { runId: "r-2", analysisId: ANALYSIS_ID, threadId: null, workflowName: "executeAnalysis", planId: NEWER_PLAN_ID })
+        )._unsafeUnwrap();
+        const afterRun = (await approvePlan(depsOf(d), input({ newestRunId: again.runId })))._unsafeUnwrapErr();
+
+        expect(byOwner).toEqual({ type: "superseded", supersededBy: NEWER_PLAN_ID });
+        expect(again.started).toBe(true);
+        expect(JSON.stringify(again)).not.toContain(NEWER_PLAN_ID);
+        expect(afterRun).toEqual({ type: "superseded", supersededBy: NEWER_PLAN_ID });
+    });
+
     it("refuses a plan of another analysis and an unknown plan with plan_not_found", async () => {
         (await upsertPlan(pool, { planId: "pln-0000000c", analysisId: OTHER_ANALYSIS_ID, plan }))._unsafeUnwrap();
         const d = doubles();

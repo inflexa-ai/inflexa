@@ -5,7 +5,7 @@
 A read of a plan for a person MUST give the plan only when one of these conditions is true:
 
 - the plan has no stored chat
-- the chat of the plan belongs to the person
+- the chat of the plan is a chat of the same analysis, and it belongs to the person
 - a run of the analysis names the plan
 
 Each other read for a person MUST give the answer of an unknown plan. Each read MUST name its viewer: a person, or the system, which sees each plan.
@@ -38,9 +38,9 @@ Each other read for a person MUST give the answer of an unknown plan. Each read 
 - **WHEN** `u2` reads it or starts it
 - **THEN** the read gives the plan, and the start gives a run
 
-### Requirement: A hidden revision does not replace a plan for a person
+### Requirement: A read names no plan that the person does not see
 
-`supersededBy` of a read for a person MUST count only a revision that the person sees.
+`supersededBy` of a read for a person MUST count only a revision that the person sees. `parentPlanId` of a read for a person MUST be `null` when the person does not see the parent.
 
 #### Scenario: A hidden revision does not replace a plan
 
@@ -49,15 +49,27 @@ Each other read for a person MUST give the answer of an unknown plan. Each read 
 - **THEN** `supersededBy` is `null`
 - **AND** for `u1` it is the id of the revision
 
+#### Scenario: A hidden parent has no name
+
+- **GIVEN** a draft of a chat of `u1`, and a revision of it that a run names
+- **WHEN** `u2` reads the revision
+- **THEN** `parentPlanId` is `null`
+
 ### Requirement: An ad hoc plan belongs to the chat of its call
 
-An ad hoc plan MUST store the chat of its call. Thus a launch that fails leaves a draft of that chat.
+An ad hoc plan MUST store the chat of its call. Thus a launch that fails leaves a draft of that chat. An ad hoc call MUST read its stored plan for the person of the call. A call MUST start no run when its plan id is the id of a draft of another person.
 
 #### Scenario: The ad hoc plan of a failed launch
 
 - **GIVEN** an ad hoc plan of a chat of `u1` whose launch the authorizer refused
 - **WHEN** `u2` reads it
 - **THEN** the read gives the answer of an unknown plan
+
+#### Scenario: Two calls give one plan id
+
+- **GIVEN** the ad hoc draft of a chat of `u1`
+- **WHEN** an ad hoc call of `u2` gives the same plan id
+- **THEN** the call fails, and no run starts
 
 ## MODIFIED Requirements
 

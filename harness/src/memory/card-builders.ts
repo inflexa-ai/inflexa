@@ -25,7 +25,7 @@ import { fileReferencePath } from "../contracts/repeated-cards.js";
 import { PlanPartSchema } from "../contracts/schemas/chat-parts.js";
 import { templateSourceOf } from "../catalog/templates.js";
 import { AnalysisPlanSchema, isTemplateStep, stepTemplateOf, type ClaimView } from "../schemas/workflow-state.js";
-import { loadPlan, loadPlanRecord, type PlanRecord, type PlanRowQuerier } from "../state/index.js";
+import { loadPlan, loadPlanRecord, type PlanRecord, type PlanRowQuerier, type PlanViewer } from "../state/index.js";
 import { parseStructureUrl } from "../contracts/structure-source.js";
 import { normalizeEchartSpec } from "../tools/display/normalize-echart-spec.js";
 import { validatePath } from "../tools/lib/path-validation.js";
@@ -132,10 +132,15 @@ export function planPartOf(record: PlanRecord): PlanPart | null {
 }
 
 /** Build the `data-plan` payload by loading the stored plan. `ok(null)` when
- *  the plan is missing or no longer parses (absence is NOT an error) — the
+ *  the person does not see the plan or it no longer parses (absence is NOT an error) — the
  *  caller falls back to a chip. */
-export function buildPlanCardData(pool: PlanRowQuerier, planId: string, analysisId: string, title?: string): ResultAsync<PlanCardData | null, DbError> {
-    return loadPlanRecord(pool, planId, { analysisId }).map((record) => (record ? planCardOf(record, title) : null));
+export function buildPlanCardData(
+    pool: PlanRowQuerier,
+    planId: string,
+    scope: { analysisId: string; viewer: PlanViewer },
+    title?: string,
+): ResultAsync<PlanCardData | null, DbError> {
+    return loadPlanRecord(pool, planId, scope).map((record) => (record ? planCardOf(record, title) : null));
 }
 
 /** Build the `data-run-card` payload of a started run, with the title and the step count of its plan. `null` when the
@@ -144,7 +149,7 @@ export function buildRunCardData(
     pool: Querier,
     { planId, analysisId, runId }: { planId: string; analysisId: string; runId: string },
 ): ResultAsync<RunCardData | null, DbError> {
-    return loadPlan(pool, planId, { analysisId }).map((plan) => {
+    return loadPlan(pool, planId, { analysisId, viewer: "system" }).map((plan) => {
         const parsed = AnalysisPlanSchema.safeParse(plan);
         if (!parsed.success) return null;
         const { title, omicsType, steps } = parsed.data;

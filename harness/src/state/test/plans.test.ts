@@ -12,7 +12,7 @@ import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { upsertAnalysis } from "../analyses.js";
 import type { Querier } from "../db.js";
-import { loadPlan, loadPlanRecord, queryPlanPage, queryWaitingPlans, upsertPlan, type WaitingPlanPage } from "../plans.js";
+import { loadPlan, loadPlanRecord, queryPlanPage, queryWaitingPlans, upsertPlan, type PlanViewer, type WaitingPlanPage } from "../plans.js";
 
 async function countPlans(pool: Pool, planId: string): Promise<number> {
     const r = await pool.query<{ n: number }>({
@@ -46,7 +46,7 @@ describe("upsertPlan", () => {
         const plan = { title: "t", steps: [{ id: "s1" }] };
         (await upsertPlan(pool, { planId: "pln-00000001", analysisId: "analysis-1", plan }))._unsafeUnwrap();
 
-        const loaded = (await loadPlan(pool, "pln-00000001", { analysisId: "analysis-1" }))._unsafeUnwrap();
+        const loaded = (await loadPlan(pool, "pln-00000001", { analysisId: "analysis-1", viewer: "system" }))._unsafeUnwrap();
         expect(loaded).toEqual(plan);
     });
 
@@ -58,7 +58,7 @@ describe("upsertPlan", () => {
 
         expect(await countPlans(pool, "pln-0000000a")).toBe(1);
         // ON CONFLICT DO NOTHING leaves the original row untouched.
-        const loaded = (await loadPlan(pool, "pln-0000000a", { analysisId: "analysis-1" }))._unsafeUnwrap();
+        const loaded = (await loadPlan(pool, "pln-0000000a", { analysisId: "analysis-1", viewer: "system" }))._unsafeUnwrap();
         expect(loaded).toEqual(first);
     });
 
@@ -104,8 +104,103 @@ describe("upsertPlan", () => {
         const plan = { title: "no-inputs", steps: [{ id: "s1" }] };
         (await upsertPlan(pool, { planId: "pln-000000d0", analysisId: "analysis-unseeded", plan }))._unsafeUnwrap();
 
-        const loaded = (await loadPlan(pool, "pln-000000d0", { analysisId: "analysis-unseeded" }))._unsafeUnwrap();
+        const loaded = (await loadPlan(pool, "pln-000000d0", { analysisId: "analysis-unseeded", viewer: "system" }))._unsafeUnwrap();
         expect(loaded).toEqual(plan);
+    });
+});
+
+describe("a plan is a draft of its chat until a run names it", () => {
+    const PARENT = "pln-000000e0";
+    const DRAFT = "pln-000000e1";
+    let pool: Pool;
+    let drop: () => Promise<void>;
+
+    beforeEach(async () => {
+        ({ pool, drop } = await withSchema("plans_draft"));
+        await pool.query(
+            "INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ('chat-1', 'analysis-1', 'u1'), ('chat-2', 'analysis-1', 'u2')",
+        );
+        (await upsertPlan(pool, { planId: PARENT, analysisId: "analysis-1", plan: { title: "Parent" } }))._unsafeUnwrap();
+        (
+            await upsertPlan(pool, { planId: DRAFT, analysisId: "analysis-1", threadId: "chat-1", plan: { title: "Draft" }, parentPlanId: PARENT })
+        )._unsafeUnwrap();
+    });
+
+    afterEach(async () => {
+        await drop();
+    });
+
+    /** What the person reads: the title of the draft in the two reads, and the revision of the parent. */
+    async function viewOf(userId?: string): Promise<{ plan: unknown; record: unknown; supersededBy: unknown }> {
+        const opts = { analysisId: "analysis-1", viewer: userId === undefined ? ("system" as const) : { userId } };
+        return {
+            plan: (await loadPlan(pool, DRAFT, opts))._unsafeUnwrap(),
+            record: (await loadPlanRecord(pool, DRAFT, opts))._unsafeUnwrap()?.plan ?? null,
+            supersededBy: (await loadPlanRecord(pool, PARENT, opts))._unsafeUnwrap()?.supersededBy,
+        };
+    }
+
+    const SEEN = { plan: { title: "Draft" }, record: { title: "Draft" }, supersededBy: DRAFT };
+    const HIDDEN = { plan: null, record: null, supersededBy: null };
+
+    it("gives the draft and its revision to the person of the chat and to the system, and not to a second person", async () => {
+        expect(await viewOf("u1")).toEqual(SEEN);
+        expect(await viewOf()).toEqual(SEEN);
+        expect(await viewOf("u2")).toEqual(HIDDEN);
+    });
+
+    it("keeps the draft with its person after the archive of the chat", async () => {
+        await pool.query("UPDATE cortex_analysis_threads SET deleted_at = now() WHERE thread_id = 'chat-1'");
+        expect(await viewOf("u1")).toEqual(SEEN);
+        expect(await viewOf("u2")).toEqual(HIDDEN);
+    });
+
+    it("gives a plan that ran to each person, and a run of another analysis opens nothing", async () => {
+        const run = (runId: string, analysisId: string) =>
+            pool.query("INSERT INTO cortex_runs (run_id, analysis_id, plan_id, workflow_name, status, started_at) VALUES ($1, $2, $3, 'w', 'failed', $4)", [
+                runId,
+                analysisId,
+                DRAFT,
+                "2026-01-01T00:00:00.000Z",
+            ]);
+        await run("r-other", "analysis-2");
+        expect(await viewOf("u2")).toEqual(HIDDEN);
+        await run("r-own", "analysis-1");
+        expect(await viewOf("u2")).toEqual(SEEN);
+    });
+
+    it("does not open a draft through a chat of another analysis", async () => {
+        await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ('chat-other', 'analysis-2', 'u2')");
+        await pool.query("UPDATE cortex_plans SET thread_id = 'chat-other' WHERE plan_id = $1", [DRAFT]);
+        expect(await viewOf("u2")).toEqual(HIDDEN);
+    });
+
+    it("gives the newest revision that the person sees, behind a newer draft of another person", async () => {
+        const older = "pln-000000e2";
+        await seedPlan(pool, { planId: older, analysisId: "analysis-1", parentPlanId: PARENT, createdAt: "2026-01-01T00:00:00.000Z" });
+        expect((await viewOf("u1")).supersededBy).toBe(DRAFT);
+        expect((await viewOf("u2")).supersededBy).toBe(older);
+    });
+
+    it("does not name the parent of a plan when the person does not see the parent", async () => {
+        const revision = "pln-000000e3";
+        await seedPlan(pool, { planId: revision, analysisId: "analysis-1", parentPlanId: DRAFT, createdAt: "2026-01-01T00:00:00.000Z" });
+        const parentFor = async (viewer: PlanViewer): Promise<unknown> =>
+            (await loadPlanRecord(pool, revision, { analysisId: "analysis-1", viewer }))._unsafeUnwrap()?.parentPlanId;
+        expect(await parentFor({ userId: "u1" })).toBe(DRAFT);
+        expect(await parentFor("system")).toBe(DRAFT);
+        expect(await parentFor({ userId: "u2" })).toBeNull();
+    });
+
+    it("refuses an ad hoc plan with no chat", async () => {
+        const stored = await upsertPlan(pool, { planId: "pln-000000e4", analysisId: "analysis-1", adHoc: true, plan: {} });
+        expect(stored._unsafeUnwrapErr()).toMatchObject({ cause: { constraint: "cortex_plans_ad_hoc_has_a_chat" } });
+        expect(await countPlans(pool, "pln-000000e4")).toBe(0);
+    });
+
+    it("gives a plan with no stored chat to each person", async () => {
+        await pool.query("UPDATE cortex_plans SET thread_id = NULL WHERE plan_id = $1", [DRAFT]);
+        expect(await viewOf("u2")).toEqual(SEEN);
     });
 });
 
@@ -171,6 +266,12 @@ describe("queryWaitingPlans", () => {
     }
 
     const planIds = async (): Promise<string[]> => (await read()).plans.map((plan) => plan.planId);
+
+    it("leaves out an ad hoc plan of a live chat", async () => {
+        await waitingPlan("pln-000000f0");
+        (await upsertPlan(pool, { planId: "pln-000000f1", analysisId: "a1", threadId: "t1", adHoc: true, plan: {} }))._unsafeUnwrap();
+        expect((await read()).plans.map((plan) => plan.planId)).toEqual(["pln-000000f0"]);
+    });
 
     it("upsertPlan writes the thread, and a second write does not change it", async () => {
         const input = { planId: "pln-0000000a", analysisId: "a1", plan: {} };
@@ -381,7 +482,7 @@ describe("loadPlanRecord", () => {
         await seedPlan(pool, { planId: "pln-0000000a", analysisId: "a1", createdAt: "2026-10-01T00:00:00.000Z", plan });
         await seedPlan(pool, { planId: "pln-0000000b", analysisId: "a1", parentPlanId: "pln-0000000a", createdAt: "2026-10-02T00:00:00.000Z" });
 
-        const first = (await loadPlanRecord(pool, "pln-0000000a", { analysisId: "a1" }))._unsafeUnwrap();
+        const first = (await loadPlanRecord(pool, "pln-0000000a", { analysisId: "a1", viewer: "system" }))._unsafeUnwrap();
         expect(first).toEqual({
             planId: "pln-0000000a",
             plan,
@@ -390,7 +491,7 @@ describe("loadPlanRecord", () => {
             createdAt: "2026-10-01T00:00:00.000Z",
         });
 
-        const revision = (await loadPlanRecord(pool, "pln-0000000b", { analysisId: "a1" }))._unsafeUnwrap();
+        const revision = (await loadPlanRecord(pool, "pln-0000000b", { analysisId: "a1", viewer: "system" }))._unsafeUnwrap();
         expect(revision?.parentPlanId).toBe("pln-0000000a");
         expect(revision?.supersededBy).toBeNull();
     });
@@ -400,7 +501,7 @@ describe("loadPlanRecord", () => {
         await seedPlan(pool, { planId: "pln-000000c2", analysisId: "a1", parentPlanId: "pln-000000c0", createdAt: "2026-10-03T00:00:00.000Z" });
         await seedPlan(pool, { planId: "pln-000000c1", analysisId: "a1", parentPlanId: "pln-000000c0", createdAt: "2026-10-02T00:00:00.000Z" });
 
-        const record = (await loadPlanRecord(pool, "pln-000000c0", { analysisId: "a1" }))._unsafeUnwrap();
+        const record = (await loadPlanRecord(pool, "pln-000000c0", { analysisId: "a1", viewer: "system" }))._unsafeUnwrap();
         expect(record?.supersededBy).toBe("pln-000000c2");
     });
 
@@ -410,24 +511,24 @@ describe("loadPlanRecord", () => {
         await seedPlan(pool, { planId: "pln-000000d1", analysisId: "a1", parentPlanId: "pln-000000d0", createdAt: at });
         await seedPlan(pool, { planId: "pln-000000d2", analysisId: "a1", parentPlanId: "pln-000000d0", createdAt: at });
 
-        const record = (await loadPlanRecord(pool, "pln-000000d0", { analysisId: "a1" }))._unsafeUnwrap();
+        const record = (await loadPlanRecord(pool, "pln-000000d0", { analysisId: "a1", viewer: "system" }))._unsafeUnwrap();
         expect(record?.supersededBy).toBe("pln-000000d2");
     });
 
     it("gives null for an unknown plan and for a plan of a different analysis", async () => {
         await seedPlan(pool, { planId: "pln-000000e0", analysisId: "a2", createdAt: "2026-10-01T00:00:00.000Z" });
 
-        expect((await loadPlanRecord(pool, "pln-000000e0", { analysisId: "a1" }))._unsafeUnwrap()).toBeNull();
-        expect((await loadPlanRecord(pool, "pln-ffffffff", { analysisId: "a1" }))._unsafeUnwrap()).toBeNull();
+        expect((await loadPlanRecord(pool, "pln-000000e0", { analysisId: "a1", viewer: "system" }))._unsafeUnwrap()).toBeNull();
+        expect((await loadPlanRecord(pool, "pln-ffffffff", { analysisId: "a1", viewer: "system" }))._unsafeUnwrap()).toBeNull();
     });
 
     it("sends one statement for a found plan and for an absent plan", async () => {
         const found = countingQuerier(pool);
-        (await loadPlanRecord(found.querier, "pln-0000000a", { analysisId: "a1" }))._unsafeUnwrap();
+        (await loadPlanRecord(found.querier, "pln-0000000a", { analysisId: "a1", viewer: "system" }))._unsafeUnwrap();
         expect(found.calls()).toBe(1);
 
         const absent = countingQuerier(pool);
-        (await loadPlanRecord(absent.querier, "pln-ffffffff", { analysisId: "a1" }))._unsafeUnwrap();
+        (await loadPlanRecord(absent.querier, "pln-ffffffff", { analysisId: "a1", viewer: "system" }))._unsafeUnwrap();
         expect(absent.calls()).toBe(1);
     });
 });
@@ -565,7 +666,7 @@ describe("queryPlanPage", () => {
         await seedPlan(pool, { planId: "pln-00000e02", analysisId: "pg-bad", parentPlanId: "pln-00000e00", createdAt: at });
 
         const page = (await queryPlanPage(pool, "pg-bad", { limit: 10, offset: 0 }))._unsafeUnwrap();
-        const record = (await loadPlanRecord(pool, "pln-00000e00", { analysisId: "pg-bad" }))._unsafeUnwrap();
+        const record = (await loadPlanRecord(pool, "pln-00000e00", { analysisId: "pg-bad", viewer: "system" }))._unsafeUnwrap();
 
         expect(page.entries.find((e) => e.planId === "pln-00000e00")?.supersededBy).toBe("pln-00000e02");
         expect(record?.supersededBy).toBe("pln-00000e02");

@@ -541,7 +541,9 @@ async function persistedAdHocPlan(
     deps: ExecuteAnalysisToolDeps,
     args: { analysisId: string; request: string; title: string; agent: string; packages: readonly string[]; planId: string; session: CatalogSession },
 ): Promise<AnalysisPlan> {
-    const existing = unwrapOrThrow(await loadPlan(deps.pool, args.planId, { analysisId: args.analysisId }));
+    // Two calls can give one plan id, thus the person of the call reads the plan: the draft of another person is no plan of this call.
+    const own = { analysisId: args.analysisId, viewer: { userId: args.session.identity.user } };
+    const existing = unwrapOrThrow(await loadPlan(deps.pool, args.planId, own));
     if (existing) return validateStoredPlan(existing, args.planId);
 
     const logger = (deps.logger ?? createNoopLogger()).named("execute-analysis-tool").with({ analysisId: args.analysisId });
@@ -553,8 +555,16 @@ async function persistedAdHocPlan(
         packages,
         droppedPackages,
     });
-    unwrapOrThrow(await upsertPlan(deps.pool, { planId: args.planId, analysisId: args.analysisId, plan: candidate }));
-    const stored = unwrapOrThrow(await loadPlan(deps.pool, args.planId, { analysisId: args.analysisId }));
+    unwrapOrThrow(
+        await upsertPlan(deps.pool, {
+            planId: args.planId,
+            analysisId: args.analysisId,
+            threadId: analysisScopeOf(args.session.scope).threadId,
+            adHoc: true,
+            plan: candidate,
+        }),
+    );
+    const stored = unwrapOrThrow(await loadPlan(deps.pool, args.planId, own));
     if (!stored) throw new Error(`Internal ad hoc plan ${args.planId} could not be reloaded`);
     return validateStoredPlan(stored, args.planId);
 }
@@ -814,7 +824,7 @@ async function launchStoredPlan(deps: LaunchPlanRunDeps, input: LaunchPlanRunInp
     if (scope.isErr()) return err(scope.error);
     const { analysisId } = scope.value;
 
-    const raw = await loadPlan(deps.pool, planId, { analysisId });
+    const raw = await loadPlan(deps.pool, planId, { analysisId, viewer: { userId: session.identity.user } });
     if (raw.isErr()) return err({ type: "store_failed", cause: raw.error });
     if (!raw.value) return err({ type: "plan_not_found", planId });
     const plan = parseStoredPlan(raw.value, planId);
