@@ -26,7 +26,7 @@ import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import type { ChartRow, EchartOption } from "../chart.js";
 import { CHART_PALETTE, MUTED_CHART_COLOR } from "../design.js";
 import type { RenderProblem } from "../types.js";
-import { pValueFault, SERIES_ROWS_MEMBER, transformColumn, withFigureGroups, type ChartGroup } from "./common.js";
+import { FIGURE_RANK_MEMBER, pValueFault, SERIES_ROWS_MEMBER, transformColumn, withFigureGroups, type ChartGroup, type PointRank } from "./common.js";
 import {
     axisOf,
     BELOW_RESOLUTION_SYMBOL,
@@ -41,6 +41,7 @@ import {
     DENSE_SIGNAL_OPACITY,
     DENSE_SIGNAL_SYMBOL_PX,
     demandedChannel,
+    guideBoxes,
     largest,
     niceCeiling,
     plottedValues,
@@ -58,7 +59,7 @@ import { placeLeaderNames, type NamedPoint } from "./label-room.js";
 export const VOLCANO_LABEL_COUNT = 10;
 
 /** The sides of a point where a volcano name sits, in the order that the figure tries them. */
-const VOLCANO_NAME_SIDES = ["right", "left", "top"] as const;
+export const VOLCANO_NAME_SIDES = ["right", "left", "top"] as const;
 
 /** The color of the down side and of the up side. The null side takes the muted color. */
 const SIDE_COLORS = [CHART_PALETTE[0], CHART_PALETTE[1]] as const;
@@ -94,11 +95,10 @@ function countedClassification(
 }
 
 /**
- * The rows whose point shows its name: the most significant signal rows that carry a name, at most
- * `VOLCANO_LABEL_COUNT`. The order reads the plotted p, a stored zero first, and a tie keeps the order of the
+ * The rows whose point can show its name: the signal rows that carry a name, the most significant first. The order reads the plotted p, a stored zero first, and a tie keeps the order of the
  * rows.
  */
-function labeledRows(
+function rankedRows(
     rows: readonly ChartRow[],
     labelColumn: string | undefined,
     base: PresetClassification,
@@ -116,7 +116,7 @@ function labeledRows(
     }
     const rank = (index: number): number => (zeros.has(index) ? Number.POSITIVE_INFINITY : (ys[index] ?? 0));
     candidates.sort((a, b) => (rank(a) === rank(b) ? a - b : rank(b) - rank(a)));
-    return candidates.slice(0, VOLCANO_LABEL_COUNT);
+    return candidates;
 }
 
 function deriveVolcano(block: ChartBlock, rows: readonly ChartRow[], context: FigureContext): Result<EchartOption, RenderProblem> {
@@ -148,20 +148,26 @@ function deriveVolcano(block: ChartBlock, rows: readonly ChartRow[], context: Fi
     const end = niceCeiling(Math.max(reach ?? 0, effect));
     const option = composed.value;
     const labelColumn = encoding.label;
-    const names: NamedPoint[] =
-        labelColumn === undefined
-            ? []
-            : labeledRows(rows, labelColumn, base, xs, ys, zeros).map((index) => ({
-                  x: xs[index] ?? 0,
-                  y: ys[index] ?? 0,
-                  text: String(rows[index]?.[labelColumn]),
-              }));
+    const ranked = rankedRows(rows, labelColumn, base, xs, ys, zeros);
+    const names: NamedPoint[] = ranked
+        .slice(0, VOLCANO_LABEL_COUNT)
+        .map((index) => ({ x: xs[index] ?? 0, y: ys[index] ?? 0, text: String(rows[index]?.[labelColumn ?? ""]) }));
     const top = zeroRows.length > 0 ? Math.max(peak, zeroY) : peak;
-    // The runtime ends the p axis at its own round number at or past the peak. The round number of the figure
-    // is at or past it too, thus the names measure against a span at least as long as the drawn one.
+    // The figure states the end of the p axis, thus a name can use the room over the highest point.
     const plot = { x: { min: -end, max: end }, y: { min: 0, max: niceCeiling(top) } };
     const text = sizedSeries([POINT_NAMES], (frame) =>
-        pointNameSeries(names, placeLeaderNames(names, { xs, ys, pointPx: DENSE_SIGNAL_SYMBOL_PX }, plot, VOLCANO_NAME_SIDES, top, frame)),
+        pointNameSeries(
+            names,
+            placeLeaderNames(
+                names,
+                { xs, ys, pointPx: DENSE_SIGNAL_SYMBOL_PX },
+                plot,
+                VOLCANO_NAME_SIDES,
+                plot.y.max,
+                frame,
+                guideBoxes(seriesOf(option), plot, frame),
+            ),
+        ),
     );
     const legend = parseUnknownRecord(option.legend) ?? {};
     const drawn = {
@@ -170,14 +176,15 @@ function deriveVolcano(block: ChartBlock, rows: readonly ChartRow[], context: Fi
         // The legend names the three sides alone, and never the series of the point names.
         legend: { ...legend, data: seriesOf(option).map((series) => series.name) },
         xAxis: { ...axisOf(option, "xAxis"), ...symmetricRange(end) },
-        yAxis: { ...axisOf(option, "yAxis"), min: 0 },
+        yAxis: { ...axisOf(option, "yAxis"), min: plot.y.min, max: plot.y.max },
         series: [
             ...seriesOf(option).map((series, place) => ({ ...series, ...sideLayer(place, DENSE_SIGNAL_SYMBOL_PX, DENSE_NULL_SYMBOL_PX) })),
             ...zeroSeries(counted, zeroRows, xs, zeroY, labelColumn === undefined ? undefined : (index) => String(rows[index]?.[labelColumn])),
             ...text.page,
         ],
     };
-    return ok(withFigureGroups(drawn, counted.groups));
+    const rank: PointRank = { rows: Uint32Array.from(ranked), count: VOLCANO_LABEL_COUNT };
+    return ok({ ...withFigureGroups(drawn, counted.groups), [FIGURE_RANK_MEMBER]: labelColumn === undefined ? undefined : rank });
 }
 
 /** The style of the points of one side, by the place of the side: the two signal sides, then the null side. */

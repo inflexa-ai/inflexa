@@ -287,19 +287,19 @@ export const CHART_RENDERERS: readonly ChartRendererEntry[] = [
  *
  * A name that the derivation places clears its neighbors at one plot size and one text size alone. Thus the
  * figure places its names again for the plot of each export, and the export takes the series of its width in
- * place of the page series of the same names. The member is no field of the chart runtime, and the runtime
+ * place of the page series of the same ids. The member is no field of the chart runtime, and the runtime
  * keeps an unknown member without a draw.
  */
 export const SIZED_SERIES_MEMBER = "sizedSeries";
 
-/** The series of each export width: the names of the page series that they replace, and the series of each width. */
+/** The series of each export width: the ids of the page series that they replace, and the series of each width. */
 export type SizedSeries = {
-    readonly names: readonly string[];
+    readonly ids: readonly string[];
     readonly widths: Readonly<Record<string, readonly unknown[]>>;
 };
 
 /**
- * The series of an option with the page series of the sized names replaced by the series of one export width.
+ * The series of an option with the page series of the sized ids replaced by the series of one export width.
  * A width that the member does not hold keeps the page series.
  */
 function sizedSeries(series: unknown, sized: unknown, widthPx: number): unknown {
@@ -308,11 +308,11 @@ function sizedSeries(series: unknown, sized: unknown, widthPx: number): unknown 
     if (fields === undefined) return series;
     const widths = parseUnknownRecord(fields.widths);
     const chosen = widths === undefined ? undefined : widths[String(widthPx)];
-    const names = isUnknownArray(fields.names) ? fields.names : undefined;
-    if (names === undefined || !isUnknownArray(chosen)) return series;
+    const ids = isUnknownArray(fields.ids) ? fields.ids : undefined;
+    if (ids === undefined || !isUnknownArray(chosen)) return series;
     const kept = series.filter((entry: unknown) => {
         const member = parseUnknownRecord(entry);
-        return member === undefined || names.indexOf(member.name) < 0;
+        return member === undefined || ids.indexOf(member.id) < 0;
     });
     return kept.concat(chosen);
 }

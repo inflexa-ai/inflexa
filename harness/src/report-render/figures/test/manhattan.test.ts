@@ -14,9 +14,9 @@ import { deriveChartOption, type ChartOpts, type ChartRow, type EchartOption } f
 import { exportOption } from "../../chart-renderers.js";
 import { BELOW_RESOLUTION_SYMBOL, POINT_NAMES } from "../dense.js";
 import { FIGURE_MODULES } from "../index.js";
-import { leaderNameBox, overlaps, PAGE_PLOT_FRAME, textWidthPx, type LeaderName } from "../label-room.js";
+import { guideLabelBox, leaderNameBox, overlaps, PAGE_PLOT_FRAME, textWidthPx, type LeaderName } from "../label-room.js";
 import { sizeRenders } from "./__fixtures__/size-renders.js";
-import { guideLabelBox, MANHATTAN_COLORS, MANHATTAN_FIGURE, MANHATTAN_LABEL_COUNT, MANHATTAN_NAME_GAP_SHARE, MANHATTAN_SUGGESTIVE_P } from "../manhattan.js";
+import { MANHATTAN_COLORS, MANHATTAN_FIGURE, MANHATTAN_LABEL_COUNT, MANHATTAN_NAME_GAP_SHARE, MANHATTAN_SUGGESTIVE_P } from "../manhattan.js";
 import {
     markLineData,
     optionArray,
@@ -150,7 +150,7 @@ describe("the Manhattan figure", () => {
         // another on a narrower window.
         expect(names?.labelLayout).toEqual({ hideOverlap: true });
         const [x, y] = optionPair(lead.value);
-        const box = guideLabelBox(-Math.log10(5e-8), { min: 1082207, max: high }, asTop(option), "p 5e-8", PAGE_PLOT_FRAME);
+        const box = guideLabelBox(-Math.log10(5e-8), { x: { min: 1082207, max: high }, y: { min: 0, max: asTop(option) } }, "p 5e-8", PAGE_PLOT_FRAME);
         expect(x >= box.left && x <= box.right && y >= box.bottom && y <= box.top).toBe(false);
     });
 

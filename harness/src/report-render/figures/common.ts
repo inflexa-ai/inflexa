@@ -943,3 +943,17 @@ export const FIGURE_GROUPS_MEMBER = "reportFigureGroups";
 export function withFigureGroups(option: EchartOption, groups: readonly ChartGroup[]): EchartOption {
     return { ...option, [FIGURE_GROUPS_MEMBER]: groups };
 }
+
+/** The rows that a figure can name beside their points, the most important first, and the count that it names itself. */
+export type PointRank = { readonly rows: Uint32Array; readonly count: number };
+
+/** The option member in which a figure states its rank. The render takes it off the option too. */
+export const FIGURE_RANK_MEMBER = "reportFigureRank";
+
+/** The place of one item of a point series, or `undefined` where it has no pair of numbers. */
+export function itemPlace(item: unknown): readonly [number, number] | undefined {
+    const place = parseUnknownRecord(item)?.value ?? item;
+    if (!isUnknownArray(place)) return undefined;
+    const [x, y] = place;
+    return typeof x === "number" && typeof y === "number" ? [x, y] : undefined;
+}

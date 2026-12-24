@@ -9,6 +9,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import { channelColumn, channelTransform, type ChartChannel, type ChartEncoding, type ChartType } from "../../contracts/report-blocks.js";
+import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import type { ChartRow, EchartOption } from "../chart.js";
 import { SIZED_SERIES_MEMBER, type SizedSeries } from "../chart-renderers.js";
@@ -16,7 +17,16 @@ import { CHART_EXPORT_SIZES, CHART_INK } from "../design.js";
 import { formatNumberCell } from "../number-format.js";
 import type { RenderProblem } from "../types.js";
 import { chartProblem, toNumber, transformColumn } from "./common.js";
-import { EXPORT_PLOT_FRAMES, PAGE_PLOT_FRAME, type LeaderName, type NamedPoint, type NameFrame } from "./label-room.js";
+import {
+    EXPORT_PLOT_FRAMES,
+    guideLabelBox,
+    PAGE_PLOT_FRAME,
+    type Box,
+    type LeaderName,
+    type NamedPoint,
+    type NameFrame,
+    type PlotRange,
+} from "./label-room.js";
 
 /** The plot frames of each export size, keyed by the same kind that names the size. */
 const EXPORT_SIZE_KINDS = ["single", "double", "slide"] as const satisfies readonly (keyof typeof CHART_EXPORT_SIZES)[];
@@ -74,7 +84,7 @@ export function belowResolutionHeight(peak: number | undefined, line: number): n
     return peak !== undefined && peak > line ? peak : line + 1;
 }
 
-/** The name of the series that carries the point names of a dense figure. */
+/** The id and the name of the series that carries the point names of a dense figure. Code finds the series by its id, because a group or a title of a column can have the same name. */
 export const POINT_NAMES = "Point names";
 
 /** The stroke width in pixels of the leader line between a point and its name. */
@@ -90,7 +100,7 @@ const LEADER_LINE_WIDTH_PX = 0.5;
  * The page frame reads a window 1280 pixels wide. On a narrower window the plot is smaller than its frame and the
  * text keeps its size, thus the runtime also hides a name that overlaps another.
  */
-export function pointNameSeries(names: readonly NamedPoint[], placed: readonly (LeaderName | undefined)[]): EchartOption[] {
+export function pointNameSeries(names: readonly NamedPoint[], placed: readonly (LeaderName | undefined)[], fontSize?: number): EchartOption[] {
     const items: EchartOption[] = [];
     const leaders: Array<[EchartOption, EchartOption]> = [];
     for (const [index, name] of names.entries()) {
@@ -100,14 +110,17 @@ export function pointNameSeries(names: readonly NamedPoint[], placed: readonly (
         leaders.push([{ coord: [name.x, name.y] }, { coord: [anchor.x, anchor.y] }]);
     }
     if (items.length === 0) return [];
+    const label: EchartOption = { show: true, distance: 0, color: CHART_INK, formatter: "{b}" };
+    if (fontSize !== undefined) label.fontSize = fontSize;
     return [
         {
             type: "scatter",
+            id: POINT_NAMES,
             name: POINT_NAMES,
             silent: true,
             symbolSize: 0,
             tooltip: { show: false },
-            label: { show: true, distance: 0, color: CHART_INK, formatter: "{b}" },
+            label,
             labelLayout: { hideOverlap: true },
             data: items,
             markLine: {
@@ -126,19 +139,41 @@ export function pointNameSeries(names: readonly NamedPoint[], placed: readonly (
  *
  * `build` places the text in one frame and gives the series that carry it. The page takes the series of the page
  * frame, and each export takes the series of the frame of its size, under its width in the member that
- * `exportOption` reads. `names` are the names of the series that `build` can give, thus an export drops each page
- * series of those names, and a size where no text finds a place draws none.
+ * `exportOption` reads. `ids` are the ids of the series that `build` can give, thus an export drops each page
+ * series of those ids, and a size where no text finds a place draws none.
  */
 export function sizedSeries(
-    names: readonly string[],
+    ids: readonly string[],
     build: (frame: NameFrame) => EchartOption[],
 ): { readonly page: EchartOption[]; readonly member: EchartOption } {
     const widths: Record<string, EchartOption[]> = {};
     for (const kind of EXPORT_SIZE_KINDS) {
         widths[String(CHART_EXPORT_SIZES[kind].widthPx)] = build(EXPORT_PLOT_FRAMES[kind]);
     }
-    const sized: SizedSeries = { names, widths };
+    const sized: SizedSeries = { ids, widths };
     return { page: build(PAGE_PLOT_FRAME), member: { [SIZED_SERIES_MEMBER]: sized } };
+}
+
+/** The part of a name that stays clear of a guide line on each side of it, in pixels. */
+const GUIDE_CLEARANCE_PX = 2;
+
+/** The boxes in data units that the guide lines of a figure and their labels take in one frame, thus no name covers one. */
+export function guideBoxes(series: readonly EchartOption[], plot: PlotRange, frame: NameFrame): Box[] {
+    const { x, y } = plot;
+    const padX = (GUIDE_CLEARANCE_PX * (x.max - x.min)) / frame.widthPx;
+    const padY = (GUIDE_CLEARANCE_PX * (y.max - y.min)) / frame.heightPx;
+    return series.flatMap(({ markLine }) => {
+        const lines = parseUnknownRecord(markLine)?.data;
+        if (!isUnknownArray(lines)) return [];
+        return lines.flatMap((entry): Box[] => {
+            const line = parseUnknownRecord(entry);
+            if (typeof line?.xAxis === "number") return [{ left: line.xAxis - padX, right: line.xAxis + padX, bottom: y.min, top: y.max }];
+            if (typeof line?.yAxis !== "number") return [];
+            const box = { left: x.min, right: x.max, bottom: line.yAxis - padY, top: line.yAxis + padY };
+            const label = parseUnknownRecord(line.label);
+            return label?.show === true && typeof label.formatter === "string" ? [box, guideLabelBox(line.yAxis, plot, label.formatter, frame)] : [box];
+        });
+    });
 }
 
 /** The channel of the quick path that a dense figure demands. An absent channel refuses. */
