@@ -694,6 +694,12 @@ describe("checkChatPart", () => {
         expect(checkChatPart(card)).toEqual({ ok: true, frame: card });
     });
 
+    test("takes a file of another analysis with the id only", () => {
+        const card = { type: "data-file-reference", id: "fr-1", files: [{ path: "reports/r1/report.html", fromAnalysis: { analysisId: "B" } }] } as const;
+
+        expect(checkChatPart(card)).toEqual({ ok: true, frame: card });
+    });
+
     test.each(["project", "..", "a/b", ""])("refuses a file of the analysis %p, whose path would name another place", (analysisId) => {
         const checked = checkChatPart({ type: "data-file-reference", id: "fr-1", files: [{ path: "s1/x.csv", fromAnalysis: { analysisId, name: "B" } }] });
 
