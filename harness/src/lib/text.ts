@@ -94,3 +94,12 @@ export function cleanFreeText(text: string, maxChars: number): string {
     });
     return kept.slice(0, maxChars).join("");
 }
+
+/** Move `index` by one unit toward `direction` when it falls between the two halves of a surrogate pair. */
+export function pairSafeIndex(text: string, index: number, direction: -1 | 1): number {
+    if (index <= 0 || index >= text.length) return index;
+    const before = text.charCodeAt(index - 1);
+    const after = text.charCodeAt(index);
+    const splitsPair = before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
+    return splitsPair ? index + direction : index;
+}

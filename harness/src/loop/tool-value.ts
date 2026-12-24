@@ -23,7 +23,7 @@ import { normalizeUnicode, redactSecretFields, redactSecretForms, redactSecrets 
 import { ViewCode, ViewFields, ViewJson, ViewText } from "../tools/tool-view.js";
 import type { ViewLeaf } from "../tools/tool-view.js";
 import type { EmitEvent } from "./types.js";
-import { pairSafeIndex } from "./tool-output.js";
+import { pairSafeIndex } from "../lib/text.js";
 import type { ChatStreamEvent } from "../providers/types.js";
 
 /** A cleaned text and whether the cap cut it. */

@@ -9,7 +9,8 @@ import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { unwrapOrThrow } from "../lib/result.js";
-import { pairSafeIndex, READ_TOOL_OUTPUT_TOOL_ID, TOOL_OUTPUT_KEEP_MAX, TOOL_RESULT_CAP, type ToolOutputStore } from "../loop/tool-output.js";
+import { pairSafeIndex } from "../lib/text.js";
+import { READ_TOOL_OUTPUT_TOOL_ID, TOOL_OUTPUT_KEEP_MAX, TOOL_RESULT_CAP, type ToolOutputStore } from "../loop/tool-output.js";
 import { defineTool, type Tool, type ToolError } from "./define-tool.js";
 
 const DEFAULT_PAGE_CHARS = 8 * 1024;
