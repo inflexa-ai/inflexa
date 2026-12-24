@@ -20,5 +20,7 @@
     // manifest states the byte count of each table.
     "src/report-render/gallery/data/",
     "src/report-render/gallery/manifest.json",
+    // `draw-figure.test.ts` writes these parts.
+    "src/tools/display/__fixtures__/figure-parts/",
   ],
 }

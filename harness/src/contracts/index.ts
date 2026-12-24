@@ -6,6 +6,7 @@ export type { Severity } from "./severity.js";
 export type {
     PlanStep,
     PresentationContent,
+    PresentationFigure,
     PresentationPart,
     AnalogyReportPart,
     PlanPart,

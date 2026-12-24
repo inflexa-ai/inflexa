@@ -23,7 +23,7 @@ An option of a figure holds the names of renderers. ECharts draws nothing and re
 
 **One tool, two forms.** `draw_chart` takes `spec` or `figure`, and exactly one of them. A second tool would need the same look, the same id, and the same rule about `show_user`. The input of a tool must be one object, thus a refinement holds the rule, and the two members are optional.
 
-**The figure input is a union by its type.** Each type names only the columns that its figure reads, with the channel names and the channel schema of the report block. A column that a type needs is required in its schema, thus the model reads the need before the call. The tool builds the chart block from it. The binding of the block holds the path, the display names of the columns, and a constant in place of the hash, because nothing pins a chat figure.
+**The figure input is a union by its type.** Each type names only the columns that its figure reads, with the channel names of the report block. A column is a plain name: the order of the rows gives the order of the categories, and a transform is a column that a script makes. The channel schema of the report, with its sorts, its transforms, and its teaching text, made the schema of this tool 38,000 characters long, and each request of the chat carries it. A column that a type needs is required in its schema, thus the model reads the need before the call. The tool builds the chart block from it. The binding of the block holds the path, the display names of the columns, and a constant in place of the hash, because nothing pins a chat figure.
 
 **A table past the limit is refused, not cut.** A `spec` chart shows the first 20,000 rows with a note. A figure computes: a cut violin has a wrong density, a cut UpSet has wrong counts, and a cut heatmap loses cells. The agent makes a smaller table with a script.
 
@@ -35,7 +35,7 @@ An option of a figure holds the names of renderers. ECharts draws nothing and re
 
 **The markup has its own light ground.** The colors of a figure are for a light page, and a client can be dark. The chart runtime draws no ground, thus the tool adds a filled rectangle as the first element.
 
-**The derivation runs in the host process, as in a report.** The row limit bounds it: a heatmap of 20,000 cells takes about 0.2 s for the option and the SVG. The PNG is drawn in a decode worker, as each picture is.
+**The whole figure is made in a decode worker, as the picture of an option is.** The worker gets the block and the cells of the rows, and it gives the card and the PNG. A row as an object repeats each column name in the message, and the host makes the message. A forest plot of 20,000 rows needs more than 3 s for its option and its SVG, and in the host each other request waits for it. The memory limit of the worker and the deadline of a card end a figure that is too large, and the agent gets the reason.
 
 ## Risks / Trade-offs
 

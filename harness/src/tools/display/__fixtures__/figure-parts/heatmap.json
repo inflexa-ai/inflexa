@@ -1,0 +1,429 @@
+{
+    "type": "data-presentation",
+    "id": "figure-heatmap",
+    "title": "A heatmap figure",
+    "content": {
+        "kind": "svg",
+        "markup": "<svg width=\"600\" height=\"400\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" baseProfile=\"full\" viewBox=\"0 0 600 400\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n<rect width=\"600\" height=\"400\" x=\"0\" y=\"0\" fill=\"none\"></rect>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(60 94.25)\" fill=\"#6b7280\">ISG15</text>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(60 158.75)\" fill=\"#6b7280\">IFIT1</text>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(60 223.25)\" fill=\"#6b7280\">MYC</text>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(60 287.75)\" fill=\"#6b7280\">CCND1</text>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(60 50)\" fill=\"#6b7280\">condition</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(184.875 328)\" fill=\"#6b7280\">C1</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(272.625 328)\" fill=\"#6b7280\">C2</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(360.375 328)\" fill=\"#6b7280\">T1</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(448.125 328)\" fill=\"#6b7280\">T2</text>\n<path d=\"M140.8 61.8l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(35,133,188)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-0\"></path>\n<path d=\"M140.8 126.3l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(35,133,188)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-0\"></path>\n<path d=\"M140.8 190.8l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(218,116,35)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M140.8 255.3l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(218,116,35)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M228.5 61.8l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(53,143,193)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"4\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M228.5 126.3l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(53,143,193)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"5\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M228.5 190.8l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(215,105,18)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"6\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M228.5 255.3l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(215,105,18)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"7\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M316.3 61.8l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(215,105,18)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"8\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M316.3 126.3l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(215,105,18)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"9\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M316.3 190.8l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(88,162,203)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"10\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-4\"></path>\n<path d=\"M316.3 255.3l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(88,162,203)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"11\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-4\"></path>\n<path d=\"M404 61.8l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(213,94,0)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"12\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-5\"></path>\n<path d=\"M404 126.3l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(213,94,0)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"13\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-5\"></path>\n<path d=\"M404 190.8l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(106,171,208)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"14\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-6\"></path>\n<path d=\"M404 255.3l88.3 0l0 65l-88.2 0Z\" fill=\"rgb(106,171,208)\" stroke=\"#ffffff\" ecmeta_series_index=\"0\" ecmeta_data_index=\"15\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-6\"></path>\n<path d=\"M140.8 43.8l88.3 0l0 12.5l-88.2 0Z\" fill=\"#0072b2\" stroke=\"#ffffff\" ecmeta_series_index=\"1\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-7\"></path>\n<path d=\"M228.5 43.8l88.3 0l0 12.5l-88.2 0Z\" fill=\"#0072b2\" stroke=\"#ffffff\" ecmeta_series_index=\"1\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-7\"></path>\n<path d=\"M316.3 43.8l88.3 0l0 12.5l-88.2 0Z\" fill=\"#d55e00\" stroke=\"#ffffff\" ecmeta_series_index=\"1\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-5\"></path>\n<path d=\"M404 43.8l88.3 0l0 12.5l-88.2 0Z\" fill=\"#d55e00\" stroke=\"#ffffff\" ecmeta_series_index=\"1\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-5\"></path>\n<polyline points=\"56 94.3 46.9 94.3 46.9 126.5\" fill=\"none\" pointer-events=\"visible\" stroke=\"#111827\" ecmeta_series_index=\"2\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-8\"></polyline>\n<polyline points=\"56 158.8 46.9 158.8 46.9 126.5\" fill=\"none\" pointer-events=\"visible\" stroke=\"#111827\" ecmeta_series_index=\"2\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-8\"></polyline>\n<polyline points=\"56 223.3 40 223.3 40 255.5\" fill=\"none\" pointer-events=\"visible\" stroke=\"#111827\" ecmeta_series_index=\"2\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-8\"></polyline>\n<polyline points=\"56 287.8 40 287.8 40 255.5\" fill=\"none\" pointer-events=\"visible\" stroke=\"#111827\" ecmeta_series_index=\"2\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-8\"></polyline>\n<polyline points=\"46.9 126.5 8 126.5 8 191\" fill=\"none\" pointer-events=\"visible\" stroke=\"#111827\" ecmeta_series_index=\"2\" ecmeta_data_index=\"4\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-8\"></polyline>\n<polyline points=\"40 255.5 8 255.5 8 191\" fill=\"none\" pointer-events=\"visible\" stroke=\"#111827\" ecmeta_series_index=\"2\" ecmeta_data_index=\"5\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-8\"></polyline>\n<path d=\"M-61.7 -147.4l103.4 0l0 185.6l-103.4 0Z\" transform=\"translate(558.304 179.4)\" fill=\"rgb(0,0,0)\" fill-opacity=\"0\" stroke=\"#cfd2d7\" stroke-width=\"0\" class=\"zr0-cls-8\"></path>\n<path d=\"M-15 -16.6l224.1 0l0 43.2l-224.1 0Z\" transform=\"translate(75 22.6)\" fill=\"rgb(0,0,0)\" fill-opacity=\"0\" stroke=\"#cfd2d7\" stroke-width=\"0\" class=\"zr0-cls-8\"></path>\n<g clip-path=\"url(#zr0-c-9)\">\n<polygon points=\"0 0 20 0 20 96 0 96\" transform=\"matrix(-1,0,0,-1,558.304,179.4)\" fill=\"url(#zr0-g-10)\" class=\"zr0-cls-11\"></polygon>\n<polygon points=\"0 0 20 0 20 96 0 96\" transform=\"matrix(-1,0,0,-1,558.304,179.4)\" fill=\"url(#zr0-g-12)\" class=\"zr0-cls-13\"></polygon>\n</g>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" x=\"-10\" y=\"16.6\" transform=\"translate(558.304 179.4)\" fill=\"#6b7280\">−1.4</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" x=\"-10\" y=\"-125.80000000000001\" transform=\"translate(558.304 179.4)\" fill=\"#6b7280\">Row z-score</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" x=\"-10\" y=\"-112.60000000000001\" transform=\"translate(558.304 179.4)\" fill=\"#6b7280\">1.4</text>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"5\" transform=\"translate(75 22.6)\" fill=\"#6b7280\">condition</text>\n<path d=\"M2.5 0L7.5 0A2.5 2.5 0 0 1 10 2.5L10 7.5A2.5 2.5 0 0 1 7.5 10L2.5 10A2.5 2.5 0 0 1 0 7.5L0 2.5A2.5 2.5 0 0 1 2.5 0Z\" transform=\"translate(138.064 22.6)\" fill=\"#0072b2\" class=\"zr0-cls-8\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" x=\"20\" y=\"5\" transform=\"translate(138.064 22.6)\" fill=\"#6b7280\">control</text>\n<path d=\"M2.5 0L7.5 0A2.5 2.5 0 0 1 10 2.5L10 7.5A2.5 2.5 0 0 1 7.5 10L2.5 10A2.5 2.5 0 0 1 0 7.5L0 2.5A2.5 2.5 0 0 1 2.5 0Z\" transform=\"translate(207.796 22.6)\" fill=\"#d55e00\" class=\"zr0-cls-8\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" x=\"20\" y=\"5\" transform=\"translate(207.796 22.6)\" fill=\"#6b7280\">treated</text>\n<defs >\n<clipPath id=\"zr0-c-9\">\n<path d=\"M3 0L17 0A3 3 0 0 1 20 3L20 93A3 3 0 0 1 17 96L3 96A3 3 0 0 1 0 93L0 3A3 3 0 0 1 3 0Z\" transform=\"matrix(-1,0,0,-1,558.304,179.4)\" fill=\"#000\" class=\"zr0-cls-14\"></path>\n</clipPath>\n<linearGradient gradientUnits=\"objectBoundingBox\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\" id=\"zr0-g-10\">\n<stop offset=\"0%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"1%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"2%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"3%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"4%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"5%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"6%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"7.000000000000001%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"8%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"9%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"10%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"11%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"12%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"13%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"14.000000000000002%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"15%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"16%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"17%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"18%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"19%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"20%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"21%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"22%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"23%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"24%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"25%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"26%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"27%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"28.000000000000004%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"28.999999999999996%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"30%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"31%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"32%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"33%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"34%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"35%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"36%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"37%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"38%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"39%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"40%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"41%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"42%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"43%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"44%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"45%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"46%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"47%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"48%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"49%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"50%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"51%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"52%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"53%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"54%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"55.00000000000001%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"56.00000000000001%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"56.99999999999999%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"57.99999999999999%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"59%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"60%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"61%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"62%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"63%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"64%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"65%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"66%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"67%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"68%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"69%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"70%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"71%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"72%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"73%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"74%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"75%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"76%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"77%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"78%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"79%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"80%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"81%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"82%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"83%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"84%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"85%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"86%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"87%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"88%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"89%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"90%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"91%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"92%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"93%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"94%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"95%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"96%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"97%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"98%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"99%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"100%\" stop-color=\"rgb(207,210,215)\"></stop>\n</linearGradient>\n<linearGradient gradientUnits=\"objectBoundingBox\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\" id=\"zr0-g-12\">\n<stop offset=\"0%\" stop-color=\"rgb(0,114,178)\"></stop>\n<stop offset=\"1%\" stop-color=\"rgb(5,117,179)\"></stop>\n<stop offset=\"2%\" stop-color=\"rgb(10,119,181)\"></stop>\n<stop offset=\"3%\" stop-color=\"rgb(15,122,182)\"></stop>\n<stop offset=\"4%\" stop-color=\"rgb(20,125,184)\"></stop>\n<stop offset=\"5%\" stop-color=\"rgb(25,127,185)\"></stop>\n<stop offset=\"6%\" stop-color=\"rgb(30,130,186)\"></stop>\n<stop offset=\"7.000000000000001%\" stop-color=\"rgb(35,133,188)\"></stop>\n<stop offset=\"8%\" stop-color=\"rgb(40,135,189)\"></stop>\n<stop offset=\"9%\" stop-color=\"rgb(44,138,190)\"></stop>\n<stop offset=\"10%\" stop-color=\"rgb(49,141,192)\"></stop>\n<stop offset=\"11%\" stop-color=\"rgb(54,143,193)\"></stop>\n<stop offset=\"12%\" stop-color=\"rgb(59,146,195)\"></stop>\n<stop offset=\"13%\" stop-color=\"rgb(64,149,196)\"></stop>\n<stop offset=\"14.000000000000002%\" stop-color=\"rgb(69,151,197)\"></stop>\n<stop offset=\"15%\" stop-color=\"rgb(74,154,199)\"></stop>\n<stop offset=\"16%\" stop-color=\"rgb(79,157,200)\"></stop>\n<stop offset=\"17%\" stop-color=\"rgb(84,159,201)\"></stop>\n<stop offset=\"18%\" stop-color=\"rgb(89,162,203)\"></stop>\n<stop offset=\"19%\" stop-color=\"rgb(94,165,204)\"></stop>\n<stop offset=\"20%\" stop-color=\"rgb(99,167,206)\"></stop>\n<stop offset=\"21%\" stop-color=\"rgb(104,170,207)\"></stop>\n<stop offset=\"22%\" stop-color=\"rgb(109,173,208)\"></stop>\n<stop offset=\"23%\" stop-color=\"rgb(114,175,210)\"></stop>\n<stop offset=\"24%\" stop-color=\"rgb(119,178,211)\"></stop>\n<stop offset=\"25%\" stop-color=\"rgb(124,181,213)\"></stop>\n<stop offset=\"26%\" stop-color=\"rgb(128,183,214)\"></stop>\n<stop offset=\"27%\" stop-color=\"rgb(133,186,215)\"></stop>\n<stop offset=\"28.000000000000004%\" stop-color=\"rgb(138,188,217)\"></stop>\n<stop offset=\"28.999999999999996%\" stop-color=\"rgb(143,191,218)\"></stop>\n<stop offset=\"30%\" stop-color=\"rgb(148,194,219)\"></stop>\n<stop offset=\"31%\" stop-color=\"rgb(153,196,221)\"></stop>\n<stop offset=\"32%\" stop-color=\"rgb(158,199,222)\"></stop>\n<stop offset=\"33%\" stop-color=\"rgb(163,202,224)\"></stop>\n<stop offset=\"34%\" stop-color=\"rgb(168,204,225)\"></stop>\n<stop offset=\"35%\" stop-color=\"rgb(173,207,226)\"></stop>\n<stop offset=\"36%\" stop-color=\"rgb(178,210,228)\"></stop>\n<stop offset=\"37%\" stop-color=\"rgb(183,212,229)\"></stop>\n<stop offset=\"38%\" stop-color=\"rgb(188,215,230)\"></stop>\n<stop offset=\"39%\" stop-color=\"rgb(193,218,232)\"></stop>\n<stop offset=\"40%\" stop-color=\"rgb(198,220,233)\"></stop>\n<stop offset=\"41%\" stop-color=\"rgb(203,223,235)\"></stop>\n<stop offset=\"42%\" stop-color=\"rgb(207,226,236)\"></stop>\n<stop offset=\"43%\" stop-color=\"rgb(212,228,237)\"></stop>\n<stop offset=\"44%\" stop-color=\"rgb(217,231,239)\"></stop>\n<stop offset=\"45%\" stop-color=\"rgb(222,234,240)\"></stop>\n<stop offset=\"46%\" stop-color=\"rgb(227,236,241)\"></stop>\n<stop offset=\"47%\" stop-color=\"rgb(232,239,243)\"></stop>\n<stop offset=\"48%\" stop-color=\"rgb(237,242,244)\"></stop>\n<stop offset=\"49%\" stop-color=\"rgb(242,244,246)\"></stop>\n<stop offset=\"50%\" stop-color=\"rgb(247,247,247)\"></stop>\n<stop offset=\"51%\" stop-color=\"rgb(246,244,242)\"></stop>\n<stop offset=\"52%\" stop-color=\"rgb(246,241,237)\"></stop>\n<stop offset=\"53%\" stop-color=\"rgb(245,238,232)\"></stop>\n<stop offset=\"54%\" stop-color=\"rgb(244,235,227)\"></stop>\n<stop offset=\"55.00000000000001%\" stop-color=\"rgb(244,232,222)\"></stop>\n<stop offset=\"56.00000000000001%\" stop-color=\"rgb(243,229,217)\"></stop>\n<stop offset=\"56.99999999999999%\" stop-color=\"rgb(242,226,212)\"></stop>\n<stop offset=\"57.99999999999999%\" stop-color=\"rgb(242,223,207)\"></stop>\n<stop offset=\"59%\" stop-color=\"rgb(241,219,203)\"></stop>\n<stop offset=\"60%\" stop-color=\"rgb(240,216,198)\"></stop>\n<stop offset=\"61%\" stop-color=\"rgb(240,213,193)\"></stop>\n<stop offset=\"62%\" stop-color=\"rgb(239,210,188)\"></stop>\n<stop offset=\"63%\" stop-color=\"rgb(238,207,183)\"></stop>\n<stop offset=\"64%\" stop-color=\"rgb(237,204,178)\"></stop>\n<stop offset=\"65%\" stop-color=\"rgb(237,201,173)\"></stop>\n<stop offset=\"66%\" stop-color=\"rgb(236,198,168)\"></stop>\n<stop offset=\"67%\" stop-color=\"rgb(235,195,163)\"></stop>\n<stop offset=\"68%\" stop-color=\"rgb(235,192,158)\"></stop>\n<stop offset=\"69%\" stop-color=\"rgb(234,189,153)\"></stop>\n<stop offset=\"70%\" stop-color=\"rgb(233,186,148)\"></stop>\n<stop offset=\"71%\" stop-color=\"rgb(233,183,143)\"></stop>\n<stop offset=\"72%\" stop-color=\"rgb(232,180,138)\"></stop>\n<stop offset=\"73%\" stop-color=\"rgb(231,177,133)\"></stop>\n<stop offset=\"74%\" stop-color=\"rgb(231,174,128)\"></stop>\n<stop offset=\"75%\" stop-color=\"rgb(230,171,124)\"></stop>\n<stop offset=\"76%\" stop-color=\"rgb(229,167,119)\"></stop>\n<stop offset=\"77%\" stop-color=\"rgb(229,164,114)\"></stop>\n<stop offset=\"78%\" stop-color=\"rgb(228,161,109)\"></stop>\n<stop offset=\"79%\" stop-color=\"rgb(227,158,104)\"></stop>\n<stop offset=\"80%\" stop-color=\"rgb(227,155,99)\"></stop>\n<stop offset=\"81%\" stop-color=\"rgb(226,152,94)\"></stop>\n<stop offset=\"82%\" stop-color=\"rgb(225,149,89)\"></stop>\n<stop offset=\"83%\" stop-color=\"rgb(225,146,84)\"></stop>\n<stop offset=\"84%\" stop-color=\"rgb(224,143,79)\"></stop>\n<stop offset=\"85%\" stop-color=\"rgb(223,140,74)\"></stop>\n<stop offset=\"86%\" stop-color=\"rgb(223,137,69)\"></stop>\n<stop offset=\"87%\" stop-color=\"rgb(222,134,64)\"></stop>\n<stop offset=\"88%\" stop-color=\"rgb(221,131,59)\"></stop>\n<stop offset=\"89%\" stop-color=\"rgb(220,128,54)\"></stop>\n<stop offset=\"90%\" stop-color=\"rgb(220,125,49)\"></stop>\n<stop offset=\"91%\" stop-color=\"rgb(219,122,44)\"></stop>\n<stop offset=\"92%\" stop-color=\"rgb(218,118,40)\"></stop>\n<stop offset=\"93%\" stop-color=\"rgb(218,115,35)\"></stop>\n<stop offset=\"94%\" stop-color=\"rgb(217,112,30)\"></stop>\n<stop offset=\"95%\" stop-color=\"rgb(216,109,25)\"></stop>\n<stop offset=\"96%\" stop-color=\"rgb(216,106,20)\"></stop>\n<stop offset=\"97%\" stop-color=\"rgb(215,103,15)\"></stop>\n<stop offset=\"98%\" stop-color=\"rgb(214,100,10)\"></stop>\n<stop offset=\"99%\" stop-color=\"rgb(214,97,5)\"></stop>\n<stop offset=\"100%\" stop-color=\"rgb(213,94,0)\"></stop>\n</linearGradient>\n</defs>\n<style ><![CDATA[\n.zr0-cls-0:hover {\ncursor:pointer;\nfill:rgba(38,146,206,1);\n}\n.zr0-cls-1:hover {\ncursor:pointer;\nfill:rgba(239,127,38,1);\n}\n.zr0-cls-2:hover {\ncursor:pointer;\nfill:rgba(58,157,212,1);\n}\n.zr0-cls-3:hover {\ncursor:pointer;\nfill:rgba(236,115,19,1);\n}\n.zr0-cls-4:hover {\ncursor:pointer;\nfill:rgba(96,178,223,1);\n}\n.zr0-cls-5:hover {\ncursor:pointer;\nfill:rgba(234,103,0,1);\n}\n.zr0-cls-6:hover {\ncursor:pointer;\nfill:rgba(116,188,228,1);\n}\n.zr0-cls-7:hover {\ncursor:pointer;\nfill:rgba(0,125,195,1);\n}\n.zr0-cls-8:hover {\npointer-events:none;\n}\n.zr0-cls-14:hover {\ncursor:pointer;\nfill:rgba(0,0,0,1);\n}\n.zr0-cls-11:hover {\ncursor:pointer;\nfill:[object Object];\n}\n.zr0-cls-13:hover {\ncursor:pointer;\nfill:[object Object];\n}\n\n]]>\n\n</style>\n</svg>",
+        "figure": {
+            "type": "heatmap",
+            "option": {
+                "grid": [
+                    {
+                        "left": 141,
+                        "right": "18%",
+                        "top": 62,
+                        "bottom": "20%"
+                    },
+                    {
+                        "left": 141,
+                        "right": "18%",
+                        "top": 44,
+                        "height": 12
+                    },
+                    {
+                        "left": 8,
+                        "width": 48,
+                        "top": 62,
+                        "bottom": "20%"
+                    }
+                ],
+                "xAxis": [
+                    {
+                        "type": "category",
+                        "data": [
+                            "C1",
+                            "C2",
+                            "T1",
+                            "T2"
+                        ],
+                        "axisLine": {
+                            "show": false
+                        },
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLabel": {
+                            "interval": 0
+                        }
+                    },
+                    {
+                        "type": "category",
+                        "gridIndex": 1,
+                        "data": [
+                            "C1",
+                            "C2",
+                            "T1",
+                            "T2"
+                        ],
+                        "axisLine": {
+                            "show": false
+                        },
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLabel": {
+                            "show": false,
+                            "interval": 0
+                        }
+                    },
+                    {
+                        "type": "value",
+                        "gridIndex": 2,
+                        "min": 0,
+                        "max": 2.1,
+                        "inverse": true,
+                        "show": false,
+                        "axisLabel": {
+                            "interval": 0
+                        }
+                    }
+                ],
+                "yAxis": [
+                    {
+                        "type": "category",
+                        "inverse": true,
+                        "data": [
+                            "ISG15",
+                            "IFIT1",
+                            "MYC",
+                            "CCND1"
+                        ],
+                        "axisLine": {
+                            "show": false
+                        },
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLabel": {
+                            "hideOverlap": true,
+                            "align": "left",
+                            "margin": 81,
+                            "interval": 0
+                        }
+                    },
+                    {
+                        "type": "category",
+                        "gridIndex": 1,
+                        "inverse": true,
+                        "data": [
+                            "condition"
+                        ],
+                        "axisLine": {
+                            "show": false
+                        },
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLabel": {
+                            "hideOverlap": true,
+                            "align": "left",
+                            "margin": 81,
+                            "interval": 0
+                        }
+                    },
+                    {
+                        "type": "value",
+                        "gridIndex": 2,
+                        "min": -0.5,
+                        "max": 3.5,
+                        "inverse": true,
+                        "show": false,
+                        "axisLabel": {
+                            "interval": 0
+                        }
+                    }
+                ],
+                "visualMap": [
+                    {
+                        "type": "continuous",
+                        "min": -1.4000000000000001,
+                        "max": 1.4000000000000001,
+                        "calculable": false,
+                        "orient": "vertical",
+                        "right": 0,
+                        "top": "middle",
+                        "text": [
+                            "Row z-score\n1.4",
+                            "−1.4"
+                        ],
+                        "inRange": {
+                            "color": [
+                                "#0072b2",
+                                "#f7f7f7",
+                                "#d55e00"
+                            ]
+                        },
+                        "seriesIndex": 0
+                    },
+                    {
+                        "type": "piecewise",
+                        "seriesIndex": 1,
+                        "dimension": 2,
+                        "orient": "horizontal",
+                        "left": 60,
+                        "top": 6,
+                        "itemWidth": 10,
+                        "itemHeight": 10,
+                        "selectedMode": false,
+                        "showLabel": true,
+                        "text": [
+                            "condition"
+                        ],
+                        "pieces": [
+                            {
+                                "value": 0,
+                                "label": "control",
+                                "color": "#0072b2"
+                            },
+                            {
+                                "value": 1,
+                                "label": "treated",
+                                "color": "#d55e00"
+                            }
+                        ]
+                    }
+                ],
+                "series": [
+                    {
+                        "type": "heatmap",
+                        "itemStyle": {
+                            "borderColor": "#ffffff",
+                            "borderWidth": 1
+                        },
+                        "data": [
+                            [
+                                0,
+                                0,
+                                -1.2
+                            ],
+                            [
+                                0,
+                                1,
+                                -1.2
+                            ],
+                            [
+                                0,
+                                2,
+                                1.2
+                            ],
+                            [
+                                0,
+                                3,
+                                1.2
+                            ],
+                            [
+                                1,
+                                0,
+                                -1.0999999999999999
+                            ],
+                            [
+                                1,
+                                1,
+                                -1.0999999999999999
+                            ],
+                            [
+                                1,
+                                2,
+                                1.3
+                            ],
+                            [
+                                1,
+                                3,
+                                1.3
+                            ],
+                            [
+                                2,
+                                0,
+                                1.3
+                            ],
+                            [
+                                2,
+                                1,
+                                1.3
+                            ],
+                            [
+                                2,
+                                2,
+                                -0.9000000000000001
+                            ],
+                            [
+                                2,
+                                3,
+                                -0.9000000000000001
+                            ],
+                            [
+                                3,
+                                0,
+                                1.4000000000000001
+                            ],
+                            [
+                                3,
+                                1,
+                                1.4000000000000001
+                            ],
+                            [
+                                3,
+                                2,
+                                -0.8
+                            ],
+                            [
+                                3,
+                                3,
+                                -0.8
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "heatmap",
+                        "name": "condition",
+                        "xAxisIndex": 1,
+                        "yAxisIndex": 1,
+                        "itemStyle": {
+                            "borderColor": "#ffffff",
+                            "borderWidth": 1
+                        },
+                        "data": [
+                            [
+                                0,
+                                0,
+                                0
+                            ],
+                            [
+                                1,
+                                0,
+                                0
+                            ],
+                            [
+                                2,
+                                0,
+                                1
+                            ],
+                            [
+                                3,
+                                0,
+                                1
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "lines",
+                        "coordinateSystem": "cartesian2d",
+                        "xAxisIndex": 2,
+                        "yAxisIndex": 2,
+                        "polyline": true,
+                        "silent": true,
+                        "clip": false,
+                        "lineStyle": {
+                            "color": "#222222",
+                            "width": 1,
+                            "opacity": 1
+                        },
+                        "data": [
+                            {
+                                "coords": [
+                                    [
+                                        0,
+                                        0
+                                    ],
+                                    [
+                                        0.4,
+                                        0
+                                    ],
+                                    [
+                                        0.4,
+                                        0.5
+                                    ]
+                                ]
+                            },
+                            {
+                                "coords": [
+                                    [
+                                        0,
+                                        1
+                                    ],
+                                    [
+                                        0.4,
+                                        1
+                                    ],
+                                    [
+                                        0.4,
+                                        0.5
+                                    ]
+                                ]
+                            },
+                            {
+                                "coords": [
+                                    [
+                                        0,
+                                        2
+                                    ],
+                                    [
+                                        0.7,
+                                        2
+                                    ],
+                                    [
+                                        0.7,
+                                        2.5
+                                    ]
+                                ]
+                            },
+                            {
+                                "coords": [
+                                    [
+                                        0,
+                                        3
+                                    ],
+                                    [
+                                        0.7,
+                                        3
+                                    ],
+                                    [
+                                        0.7,
+                                        2.5
+                                    ]
+                                ]
+                            },
+                            {
+                                "coords": [
+                                    [
+                                        0.4,
+                                        0.5
+                                    ],
+                                    [
+                                        2.1,
+                                        0.5
+                                    ],
+                                    [
+                                        2.1,
+                                        1.5
+                                    ]
+                                ]
+                            },
+                            {
+                                "coords": [
+                                    [
+                                        0.7,
+                                        2.5
+                                    ],
+                                    [
+                                        2.1,
+                                        2.5
+                                    ],
+                                    [
+                                        2.1,
+                                        1.5
+                                    ]
+                                ]
+                            }
+                        ]
+                    }
+                ],
+                "legend": {
+                    "show": false
+                }
+            },
+            "heightPx": 400
+        }
+    }
+}

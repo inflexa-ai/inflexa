@@ -593,6 +593,7 @@ export type {
     ChatPart,
     PresentationPart,
     PresentationContent,
+    PresentationFigure,
     PlanPart,
     RunCardPart,
     PlanApprovalPart,

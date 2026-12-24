@@ -1,0 +1,517 @@
+{
+    "type": "data-presentation",
+    "id": "figure-km",
+    "title": "A km figure",
+    "content": {
+        "kind": "svg",
+        "markup": "<svg width=\"600\" height=\"400\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" baseProfile=\"full\" viewBox=\"0 0 600 400\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n<rect width=\"600\" height=\"400\" x=\"0\" y=\"0\" fill=\"none\"></rect>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" y=\"6.6000000000000005\" transform=\"translate(6 319.8)\" fill=\"#111827\">Number at risk</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"-6.6000000000000005\" transform=\"matrix(0,-1,1,0,76.62,152)\" fill=\"#6b7280\">survival</text>\n<path d=\"M114 256L114 48\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(342 290)\" fill=\"#6b7280\">months</text>\n<path d=\"M114 256L570 256\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<path d=\"M114 256L109 256\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M114 215L109 215\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M114 173L109 173\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M114 131L109 131\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M114 90L109 90\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M114 48L109 48\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M114 256L114 261\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M209 256L209 261\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M304 256L304 261\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M399 256L399 261\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M494 256L494 261\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(106 256)\" fill=\"#6b7280\">0</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(106 214.4)\" fill=\"#6b7280\">0.2</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(106 172.8)\" fill=\"#6b7280\">0.4</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(106 131.2)\" fill=\"#6b7280\">0.6</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(106 89.6)\" fill=\"#6b7280\">0.8</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(106 48)\" fill=\"#6b7280\">1</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(98 352)\" fill=\"#0072b2\">treated</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(98 376)\" fill=\"#d55e00\">control</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(114 264)\" fill=\"#6b7280\">0</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(209 264)\" fill=\"#6b7280\">5</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(304 264)\" fill=\"#6b7280\">10</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(399 264)\" fill=\"#6b7280\">15</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(494 264)\" fill=\"#6b7280\">20</text>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,114,352)\" fill=\"#009e73\" fill-opacity=\"0.8\" ecmeta_series_index=\"8\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,209,352)\" fill=\"#009e73\" fill-opacity=\"0.8\" ecmeta_series_index=\"8\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,304,352)\" fill=\"#009e73\" fill-opacity=\"0.8\" ecmeta_series_index=\"8\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,399,352)\" fill=\"#009e73\" fill-opacity=\"0.8\" ecmeta_series_index=\"8\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,494,352)\" fill=\"#009e73\" fill-opacity=\"0.8\" ecmeta_series_index=\"8\" ecmeta_data_index=\"4\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,114,376)\" fill=\"#e69f00\" fill-opacity=\"0.8\" ecmeta_series_index=\"9\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,209,376)\" fill=\"#e69f00\" fill-opacity=\"0.8\" ecmeta_series_index=\"9\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,304,376)\" fill=\"#e69f00\" fill-opacity=\"0.8\" ecmeta_series_index=\"9\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,399,376)\" fill=\"#e69f00\" fill-opacity=\"0.8\" ecmeta_series_index=\"9\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,494,376)\" fill=\"#e69f00\" fill-opacity=\"0.8\" ecmeta_series_index=\"9\" ecmeta_data_index=\"4\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(114 352)\" fill=\"#111827\" fill-opacity=\"0.8\">97</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(209 352)\" fill=\"#111827\" fill-opacity=\"0.8\">88</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(304 352)\" fill=\"#111827\" fill-opacity=\"0.8\">79</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(399 352)\" fill=\"#111827\" fill-opacity=\"0.8\">70</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(494 352)\" fill=\"#111827\" fill-opacity=\"0.8\">61</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(114 376)\" fill=\"#111827\" fill-opacity=\"0.8\">97</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(209 376)\" fill=\"#111827\" fill-opacity=\"0.8\">79</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(304 376)\" fill=\"#111827\" fill-opacity=\"0.8\">61</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(399 376)\" fill=\"#111827\" fill-opacity=\"0.8\">43</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(494 376)\" fill=\"#111827\" fill-opacity=\"0.8\">25</text>\n<g clip-path=\"url(#zr0-c-1)\">\n<path d=\"M114 48L228 48L342 48L342 58.4L456 58.4L456 68.8L570 68.8L570 79.2L570 100L570 89.6L456 89.6L456 79.2L342 79.2L342 68.8L228 68.8L228 58.4L114 58.4Z\" fill=\"#0072b2\" fill-opacity=\"0.2\" class=\"zr0-cls-0\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-2)\">\n<path d=\"M114 48L228 48L228 62.6L342 62.6L342 87.5L456 87.5L456 112.5L570 112.5L570 137.4L570 158.2L570 133.3L456 133.3L456 108.3L342 108.3L342 83.4L228 83.4L228 58.4L114 58.4Z\" fill=\"#d55e00\" fill-opacity=\"0.2\" class=\"zr0-cls-0\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-3)\">\n<path d=\"M114 48L228 48L228 58.4L342 58.4L342 68.8L456 68.8L456 79.2L570 79.2L570 89.6\" fill=\"none\" pointer-events=\"visible\" stroke=\"#0072b2\" stroke-width=\"1.5\" stroke-linejoin=\"bevel\" class=\"zr0-cls-4\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-5)\">\n<path d=\"M114 58.4L228 58.4L228 68.8L342 68.8L342 79.2L456 79.2L456 89.6L570 89.6L570 100\" fill=\"none\" pointer-events=\"visible\" stroke=\"#0072b2\" stroke-width=\"2\" stroke-opacity=\"0\" stroke-linejoin=\"bevel\" class=\"zr0-cls-0\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-1)\">\n<path d=\"M114 48L228 48L342 48L342 58.4L456 58.4L456 68.8L570 68.8L570 79.2\" fill=\"none\" pointer-events=\"visible\" stroke=\"#0072b2\" stroke-width=\"2\" stroke-opacity=\"0\" stroke-linejoin=\"bevel\" class=\"zr0-cls-0\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-6)\">\n<path d=\"M114 48L228 48L228 73L342 73L342 97.9L456 97.9L456 122.9L570 122.9L570 147.8\" fill=\"none\" pointer-events=\"visible\" stroke=\"#d55e00\" stroke-width=\"1.5\" stroke-linejoin=\"bevel\" class=\"zr0-cls-4\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-7)\">\n<path d=\"M114 58.4L228 58.4L228 83.4L342 83.4L342 108.3L456 108.3L456 133.3L570 133.3L570 158.2\" fill=\"none\" pointer-events=\"visible\" stroke=\"#d55e00\" stroke-width=\"2\" stroke-opacity=\"0\" stroke-linejoin=\"bevel\" class=\"zr0-cls-0\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-2)\">\n<path d=\"M114 48L228 48L228 62.6L342 62.6L342 87.5L456 87.5L456 112.5L570 112.5L570 137.4\" fill=\"none\" pointer-events=\"visible\" stroke=\"#d55e00\" stroke-width=\"2\" stroke-opacity=\"0\" stroke-linejoin=\"bevel\" class=\"zr0-cls-0\"></path>\n</g>\n<path d=\"M-5 -5l141 0l0 23.2l-141 0Z\" transform=\"translate(234.476 5)\" fill=\"rgb(0,0,0)\" fill-opacity=\"0\" stroke=\"#b7b9be\" stroke-width=\"0\" class=\"zr0-cls-0\"></path>\n<path d=\"M0 5.3L12 5.3L12 6.8L0 6.8Z\" transform=\"translate(234.476 5.6)\" fill=\"#0072b2\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"legend\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" x=\"17\" y=\"6\" transform=\"translate(234.476 5.6)\" fill=\"#6b7280\">treated</text>\n<path d=\"M0 -0.6l58.3 0l0 13.2l-58.3 0Z\" transform=\"translate(234.476 5.6)\" fill=\"none\" pointer-events=\"visible\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"legend\" class=\"zr0-cls-8\"></path>\n<path d=\"M0 5.3L12 5.3L12 6.8L0 6.8Z\" transform=\"translate(308.792 5.6)\" fill=\"#d55e00\" ecmeta_series_index=\"4\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"legend\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" x=\"17\" y=\"6\" transform=\"translate(308.792 5.6)\" fill=\"#6b7280\">control</text>\n<path d=\"M0 -0.6l56.7 0l0 13.2l-56.7 0Z\" transform=\"translate(308.792 5.6)\" fill=\"none\" pointer-events=\"visible\" ecmeta_series_index=\"4\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"legend\" class=\"zr0-cls-8\"></path>\n<path d=\"M-1 -1l2 0l0 2l-2 0Z\" transform=\"matrix(0.75,0,0,4,228,58.4)\" fill=\"#0072b2\" fill-opacity=\"0.8\" ecmeta_series_index=\"3\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M-1 -1l2 0l0 2l-2 0Z\" transform=\"matrix(0.75,0,0,4,456,79.2)\" fill=\"#0072b2\" fill-opacity=\"0.8\" ecmeta_series_index=\"3\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M-1 -1l2 0l0 2l-2 0Z\" transform=\"matrix(0.75,0,0,4,228,72.96)\" fill=\"#d55e00\" fill-opacity=\"0.8\" ecmeta_series_index=\"7\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M-1 -1l2 0l0 2l-2 0Z\" transform=\"matrix(0.75,0,0,4,456,122.88)\" fill=\"#d55e00\" fill-opacity=\"0.8\" ecmeta_series_index=\"7\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<defs >\n<clipPath id=\"zr0-c-1\">\n<path d=\"M113 47l458 0l0 210l-458 0Z\" fill=\"#000\" class=\"zr0-cls-0\"></path>\n</clipPath>\n<clipPath id=\"zr0-c-2\">\n<path d=\"M113 47l458 0l0 210l-458 0Z\" fill=\"#000\" class=\"zr0-cls-0\"></path>\n</clipPath>\n<clipPath id=\"zr0-c-3\">\n<path d=\"M113 47.3l459 0l0 209.5l-459 0Z\" fill=\"#000\" class=\"zr0-cls-9\"></path>\n</clipPath>\n<clipPath id=\"zr0-c-5\">\n<path d=\"M113 47l458 0l0 210l-458 0Z\" fill=\"#000\" class=\"zr0-cls-0\"></path>\n</clipPath>\n<clipPath id=\"zr0-c-6\">\n<path d=\"M113 47.3l459 0l0 209.5l-459 0Z\" fill=\"#000\" class=\"zr0-cls-9\"></path>\n</clipPath>\n<clipPath id=\"zr0-c-7\">\n<path d=\"M113 47l458 0l0 210l-458 0Z\" fill=\"#000\" class=\"zr0-cls-0\"></path>\n</clipPath>\n</defs>\n<style ><![CDATA[\n.zr0-cls-0:hover {\npointer-events:none;\n}\n.zr0-cls-9:hover {\ncursor:pointer;\nfill:rgba(0,0,0,1);\n}\n.zr0-cls-4:hover {\ncursor:pointer;\n}\n.zr0-cls-8:hover {\ncursor:pointer;\nfill:rgba(0,0,0,0);\n}\n\n]]>\n\n</style>\n</svg>",
+        "figure": {
+            "type": "km",
+            "option": {
+                "legend": {
+                    "top": 0,
+                    "data": [
+                        {
+                            "name": "treated",
+                            "icon": "path://M0,0H8V1H0Z"
+                        },
+                        {
+                            "name": "control",
+                            "icon": "path://M0,0H8V1H0Z"
+                        }
+                    ]
+                },
+                "grid": [
+                    {
+                        "top": "12%",
+                        "bottom": "36%",
+                        "left": "19%",
+                        "right": "5%"
+                    },
+                    {
+                        "bottom": "3%",
+                        "height": "12%",
+                        "left": "19%",
+                        "right": "5%"
+                    }
+                ],
+                "xAxis": [
+                    {
+                        "type": "value",
+                        "min": 0,
+                        "max": 24,
+                        "name": "months",
+                        "nameLocation": "middle",
+                        "nameGap": 34,
+                        "interval": 5,
+                        "axisLabel": {
+                            "showMaxLabel": false,
+                            "interval": 0
+                        }
+                    },
+                    {
+                        "type": "value",
+                        "gridIndex": 1,
+                        "min": 0,
+                        "max": 24,
+                        "interval": 5,
+                        "axisLine": {
+                            "show": false
+                        },
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLabel": {
+                            "show": false,
+                            "interval": 0
+                        },
+                        "splitLine": {
+                            "show": false
+                        }
+                    }
+                ],
+                "yAxis": [
+                    {
+                        "type": "value",
+                        "min": 0,
+                        "max": 1,
+                        "name": "survival",
+                        "nameLocation": "middle",
+                        "nameRotate": 90,
+                        "nameGap": 10,
+                        "axisLabel": {
+                            "interval": 0
+                        }
+                    },
+                    {
+                        "type": "category",
+                        "data": [
+                            {
+                                "value": "treated",
+                                "textStyle": {
+                                    "color": "#0072b2"
+                                }
+                            },
+                            {
+                                "value": "control",
+                                "textStyle": {
+                                    "color": "#d55e00"
+                                }
+                            }
+                        ],
+                        "inverse": true,
+                        "gridIndex": 1,
+                        "axisLine": {
+                            "show": false
+                        },
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLabel": {
+                            "margin": 16,
+                            "interval": 0
+                        },
+                        "splitLine": {
+                            "show": false
+                        }
+                    }
+                ],
+                "series": [
+                    {
+                        "type": "line",
+                        "name": "treated",
+                        "step": "end",
+                        "showSymbol": false,
+                        "itemStyle": {
+                            "color": "#0072b2"
+                        },
+                        "lineStyle": {
+                            "color": "#0072b2",
+                            "width": 1.5
+                        },
+                        "z": 3,
+                        "data": [
+                            [
+                                0,
+                                1
+                            ],
+                            [
+                                6,
+                                0.95
+                            ],
+                            [
+                                12,
+                                0.9
+                            ],
+                            [
+                                18,
+                                0.85
+                            ],
+                            [
+                                24,
+                                0.8
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "line",
+                        "name": "treated",
+                        "stack": "km-band-0",
+                        "step": "end",
+                        "showSymbol": false,
+                        "silent": true,
+                        "tooltip": {
+                            "show": false
+                        },
+                        "lineStyle": {
+                            "opacity": 0
+                        },
+                        "data": [
+                            [
+                                0,
+                                0.95
+                            ],
+                            [
+                                6,
+                                0.8999999999999999
+                            ],
+                            [
+                                12,
+                                0.85
+                            ],
+                            [
+                                18,
+                                0.7999999999999999
+                            ],
+                            [
+                                24,
+                                0.75
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "line",
+                        "name": "treated",
+                        "stack": "km-band-0",
+                        "step": "end",
+                        "showSymbol": false,
+                        "silent": true,
+                        "tooltip": {
+                            "show": false
+                        },
+                        "lineStyle": {
+                            "opacity": 0
+                        },
+                        "areaStyle": {
+                            "color": "#0072b2",
+                            "opacity": 0.2
+                        },
+                        "data": [
+                            [
+                                0,
+                                0.050000000000000044
+                            ],
+                            [
+                                6,
+                                0.10000000000000009
+                            ],
+                            [
+                                12,
+                                0.10000000000000009
+                            ],
+                            [
+                                18,
+                                0.10000000000000009
+                            ],
+                            [
+                                24,
+                                0.10000000000000009
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "scatter",
+                        "name": "treated",
+                        "symbol": "rect",
+                        "symbolSize": [
+                            1.5,
+                            8
+                        ],
+                        "silent": true,
+                        "itemStyle": {
+                            "color": "#0072b2"
+                        },
+                        "z": 4,
+                        "data": [
+                            [
+                                6,
+                                0.95
+                            ],
+                            [
+                                18,
+                                0.85
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "line",
+                        "name": "control",
+                        "step": "end",
+                        "showSymbol": false,
+                        "itemStyle": {
+                            "color": "#d55e00"
+                        },
+                        "lineStyle": {
+                            "color": "#d55e00",
+                            "width": 1.5
+                        },
+                        "z": 3,
+                        "data": [
+                            [
+                                0,
+                                1
+                            ],
+                            [
+                                6,
+                                0.88
+                            ],
+                            [
+                                12,
+                                0.76
+                            ],
+                            [
+                                18,
+                                0.64
+                            ],
+                            [
+                                24,
+                                0.52
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "line",
+                        "name": "control",
+                        "stack": "km-band-1",
+                        "step": "end",
+                        "showSymbol": false,
+                        "silent": true,
+                        "tooltip": {
+                            "show": false
+                        },
+                        "lineStyle": {
+                            "opacity": 0
+                        },
+                        "data": [
+                            [
+                                0,
+                                0.95
+                            ],
+                            [
+                                6,
+                                0.83
+                            ],
+                            [
+                                12,
+                                0.71
+                            ],
+                            [
+                                18,
+                                0.59
+                            ],
+                            [
+                                24,
+                                0.47000000000000003
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "line",
+                        "name": "control",
+                        "stack": "km-band-1",
+                        "step": "end",
+                        "showSymbol": false,
+                        "silent": true,
+                        "tooltip": {
+                            "show": false
+                        },
+                        "lineStyle": {
+                            "opacity": 0
+                        },
+                        "areaStyle": {
+                            "color": "#d55e00",
+                            "opacity": 0.2
+                        },
+                        "data": [
+                            [
+                                0,
+                                0.050000000000000044
+                            ],
+                            [
+                                6,
+                                0.10000000000000009
+                            ],
+                            [
+                                12,
+                                0.10000000000000009
+                            ],
+                            [
+                                18,
+                                0.10000000000000009
+                            ],
+                            [
+                                24,
+                                0.10000000000000003
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "scatter",
+                        "name": "control",
+                        "symbol": "rect",
+                        "symbolSize": [
+                            1.5,
+                            8
+                        ],
+                        "silent": true,
+                        "itemStyle": {
+                            "color": "#d55e00"
+                        },
+                        "z": 4,
+                        "data": [
+                            [
+                                6,
+                                0.88
+                            ],
+                            [
+                                18,
+                                0.64
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "scatter",
+                        "xAxisIndex": 1,
+                        "yAxisIndex": 1,
+                        "silent": true,
+                        "tooltip": {
+                            "show": false
+                        },
+                        "symbolSize": 0,
+                        "label": {
+                            "show": true,
+                            "position": "inside",
+                            "formatter": "{b}",
+                            "color": "#222222"
+                        },
+                        "data": [
+                            {
+                                "name": "97",
+                                "value": [
+                                    0,
+                                    0
+                                ]
+                            },
+                            {
+                                "name": "88",
+                                "value": [
+                                    5,
+                                    0
+                                ]
+                            },
+                            {
+                                "name": "79",
+                                "value": [
+                                    10,
+                                    0
+                                ]
+                            },
+                            {
+                                "name": "70",
+                                "value": [
+                                    15,
+                                    0
+                                ]
+                            },
+                            {
+                                "name": "61",
+                                "value": [
+                                    20,
+                                    0
+                                ]
+                            }
+                        ]
+                    },
+                    {
+                        "type": "scatter",
+                        "xAxisIndex": 1,
+                        "yAxisIndex": 1,
+                        "silent": true,
+                        "tooltip": {
+                            "show": false
+                        },
+                        "symbolSize": 0,
+                        "label": {
+                            "show": true,
+                            "position": "inside",
+                            "formatter": "{b}",
+                            "color": "#222222"
+                        },
+                        "data": [
+                            {
+                                "name": "97",
+                                "value": [
+                                    0,
+                                    1
+                                ]
+                            },
+                            {
+                                "name": "79",
+                                "value": [
+                                    5,
+                                    1
+                                ]
+                            },
+                            {
+                                "name": "61",
+                                "value": [
+                                    10,
+                                    1
+                                ]
+                            },
+                            {
+                                "name": "43",
+                                "value": [
+                                    15,
+                                    1
+                                ]
+                            },
+                            {
+                                "name": "25",
+                                "value": [
+                                    20,
+                                    1
+                                ]
+                            }
+                        ]
+                    }
+                ],
+                "graphic": [
+                    {
+                        "type": "text",
+                        "left": "1%",
+                        "bottom": "16.75%",
+                        "silent": true,
+                        "style": {
+                            "text": "Number at risk",
+                            "fill": "#222222",
+                            "fontFamily": "Helvetica, Arial, sans-serif",
+                            "fontSize": 12
+                        }
+                    }
+                ]
+            },
+            "heightPx": 400
+        }
+    }
+}

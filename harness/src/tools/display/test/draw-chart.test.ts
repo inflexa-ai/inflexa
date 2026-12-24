@@ -19,7 +19,8 @@ import { makeFakeWorkspaceFs } from "../../../agents/sandbox/__fixtures__/deps.j
 import { EMPTY_TOOL_OUTPUT_STORE } from "../../__fixtures__/tool-outputs.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolResultImages } from "../../define-tool.js";
-import { createDrawChartTool, PICTURE_ROW_LIMIT, type DrawChartResult, type DrawnChart } from "../draw-chart.js";
+import { PICTURE_ROW_LIMIT } from "../chart-table.js";
+import { createDrawChartTool, type DrawChartInput, type DrawChartResult } from "../draw-chart.js";
 import { createShowUserTool } from "../show-user.js";
 
 const PNG_SIGNATURE = "89504e470d0a1a0a";
@@ -74,7 +75,7 @@ describe("draw_chart and show_user", () => {
         const showUser = createShowUserTool({ toolOutputStore });
         return {
             emitted,
-            draw: async (chart: DrawnChart) => (await drawChart.execute(chart, ctx))._unsafeUnwrap(),
+            draw: async (chart: DrawChartInput) => (await drawChart.execute(chart, ctx))._unsafeUnwrap(),
             show: async (chartId: string | undefined, title?: string) => (await showUser.execute({ kind: "echart", chartId, title }, ctx))._unsafeUnwrap(),
         };
     }
@@ -289,7 +290,7 @@ describe("draw_chart and show_user", () => {
             ],
             ["columns", { spec: { ...wrong, dataset: { source: { gene: ["ISG15"], lfc: [4.2] } } } }],
             ["dimensions", { spec: { ...wrong, dataset: { dimensions: ["gene", { name: "lfc" }], source: [["ISG15", 4.2]] } } }],
-        ] satisfies [string, DrawnChart][])("of %s", async (_name, chart) => {
+        ] satisfies [string, DrawChartInput][])("of %s", async (_name, chart) => {
             const result = drawn(await turn().draw(chart));
             expect(result.missingColumns).toEqual(missingColumns);
             expect(pngOf(result).length).toBeGreaterThan(0);
