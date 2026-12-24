@@ -27,8 +27,9 @@ R_DECODER_MEMORY = 3 * GIB
 PARTS = 16
 PART_BYTES = 128 * MIB
 LARGEST_PART_BYTES = 256 * MIB
-# What a chunk of a matrix can take of the memory of a decoder: packed, unpacked, and the copies of a read.
-CHUNK_BYTES = 600 * MIB
+# What a warm decoder has left for one chunk of a matrix, with the buffers of HDF5 and the copy of a read. In 56 measured reads, each one
+# up to 648 MiB worked, and each one from 652 MiB failed.
+CHUNK_BYTES = 640 * MIB
 
 RANGES_AT_ONCE = 16
 RANGE_BYTES = 8 * MIB

@@ -9,7 +9,7 @@ import numpy as np
 import numpy.typing as npt
 
 from data_reader.errors import ReadError
-from data_reader.limits import CHUNK_BYTES, PART_BYTES, READ_BYTES
+from data_reader.limits import CHUNK_BYTES, READ_BYTES
 from data_reader.remote import Range, Remote
 
 Array = npt.NDArray[Any]
@@ -86,18 +86,21 @@ class Hdf5:
         """A part of an array that a plan already has."""
         return np.asarray(data[tuple(slice(a, b) for a, b in box)])
 
-    def chunk_bytes(self, *stored: h5py.Dataset) -> int:
-        """What the memory must hold for the largest chunk of these arrays.
-
-        HDF5 unpacks a whole chunk, also for a small part of it. The packed bytes are there two times: in the plan, and in HDF5.
-        """
-        needed = 0
-        for data in stored:
-            unpacked = _unpacked_chunk(data)
-            # Only here can the packed size change the decision, and it needs a walk of the index.
-            packed = int(self._index(data).size.max(initial=0)) if PART_BYTES < unpacked <= CHUNK_BYTES else 0
-            needed = max(needed, unpacked + 2 * packed)
-        return needed
+    def oversized_chunk(self, data: h5py.Dataset, copies: int = 0) -> int:
+        """What the memory must hold to unpack the worst chunk, when this is too much, else 0. A read can hold more copies of it."""
+        unpacked = _unpacked_chunk(data)
+        # The packed bytes two times, a buffer of up to two times the chunk, the shuffle, and a copy. No index is necessary for these.
+        if 6 * unpacked <= CHUNK_BYTES:
+            return 0
+        packed = np.maximum(self._index(data).size, 1)
+        # A chunk that is not in the file has only the fill value, and HDF5 unpacks nothing.
+        if not len(packed) or unpacked > READ_BYTES:
+            return unpacked if len(packed) else 0
+        # The gzip of HDF5 starts with a buffer of the packed size, and doubles it until the chunk fits.
+        doublings = np.ceil(np.log2(np.maximum(unpacked / packed, 1)))
+        buffer = packed * 2**doublings if data.compression == "gzip" else np.full(len(packed), unpacked)
+        needed = int((2 * packed + buffer).max()) + (copies + bool(data.shuffle)) * unpacked
+        return needed if needed > CHUNK_BYTES else 0
 
     def _index(self, data: h5py.Dataset) -> _Chunks:
         # One walk of the index. A lookup of one chunk at a time walks the index again for each chunk.

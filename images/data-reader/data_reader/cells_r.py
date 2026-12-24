@@ -42,10 +42,12 @@ class SparseInMemory:
     """The columns of the matrix are cells."""
 
     layout = "by_cell"
-    chunk_bytes = 0
 
     def __init__(self, file: RFile, stored: Object, features: int, cells: int) -> None:
         self._file, self._stored, self._features, self._cells = file, stored, features, cells
+
+    def oversized_chunk(self) -> int:
+        return 0
 
     def needed(self, rows: Array) -> float:
         return 0  # The whole file is in memory.
@@ -73,10 +75,12 @@ class DenseInMemory:
     """R stores the genes of one cell together."""
 
     layout = "dense"
-    chunk_bytes = 0
 
     def __init__(self, file: RFile, stored: Object, features: int, cells: int) -> None:
         self._file, self._stored, self._shape = file, stored, (cells, features)
+
+    def oversized_chunk(self) -> int:
+        return 0
 
     def needed(self, rows: Array) -> float:
         return 0

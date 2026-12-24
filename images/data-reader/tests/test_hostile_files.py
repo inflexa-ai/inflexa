@@ -310,31 +310,36 @@ def test_a_chunk_of_records_above_the_bound(reader: Reader, host: Host, files: P
 MATRICES = ["dense", "csr_matrix", "csc_matrix"]
 
 
-def one_chunk(path: Path, layout: str, count: int, block: Callable[[str], bytes] | None = None) -> None:
-    """A matrix of 1,000 cells and as many genes as its count needs, with each array in one chunk. A block goes into each MiB of it."""
-    cells = 1_000
-    genes = count // cells
+def in_chunks(path: Path, layout: str, count: int, *, chunks: int = 1, shuffle: bool = False) -> None:
+    """A matrix of 1,000 cells with these numbers, each of them 1, and each array in a few chunks. Each cell has the first 1,000 genes
+    again and again, or each gene has each cell."""
+    cells, genes = 1_000, count // 1_000
     with h5py.File(path, "w") as file:
         for name, size in (("obs", cells), ("var", genes)):
             file[name] = np.array([(b"%d" % at, at) for at in range(size)], [("index", "S9"), ("n", "i4")])
         file["obsm/X_umap"] = np.zeros((cells, 2), "f4")
+        shape: tuple[int, ...] = (count,)
+        ones, places = np.ones(1_000, "f4").tobytes(), np.arange(1_000, dtype="i4").tobytes()
         if layout == "dense":
-            arrays: dict[str, tuple[tuple[int, ...], str]] = {"X": ((cells, genes), "f4")}
+            shape, arrays = (cells, genes), {"X": ones}
         else:
             file.create_group("X").attrs.update({"encoding-type": layout, "shape": [cells, genes]})
             file["X/indptr"] = np.linspace(0, count, (cells if layout == "csr_matrix" else genes) + 1).astype("i8")
-            arrays = {"X/data": ((count,), "f4"), "X/indices": ((count,), "i4")}
-        for name, (shape, kind) in arrays.items():
-            data = file.create_dataset(name, shape=shape, dtype=kind, chunks=shape, compression="gzip")
-            if block:
-                pack = zlib.compressobj(1)
-                packed = [pack.compress(block(name)) for _ in range(count * 4 >> 20)]
-                data.id.write_direct_chunk((0,) * len(shape), b"".join([*packed, pack.flush()]))
+            arrays = {"X/data": ones, "X/indices": places}
+        for name, block in arrays.items():
+            chunk = (shape[0] // chunks, *shape[1:])
+            data = file.create_dataset(
+                name, shape=shape, dtype="i4" if block is places else "f4", chunks=chunk, compression="gzip", shuffle=shuffle
+            )
+            pack, times = zlib.compressobj(1), count // chunks // 1_000
+            packed = b"".join([*(pack.compress(block * min(100, times - at)) for at in range(0, times, 100)), pack.flush()])
+            for at in range(chunks):
+                data.id.write_direct_chunk((at * chunk[0], *(0 for _ in shape[1:])), packed)
 
 
 @pytest.mark.parametrize("layout", MATRICES)
 def test_a_matrix_with_a_chunk_above_the_bound(reader: Reader, host: Host, files: Path, layout: str) -> None:
-    one_chunk(files / "matrix.h5ad", layout, 175_000_000)
+    in_chunks(files / "matrix.h5ad", layout, 175_000_000)
     grant, at = host.grant("matrix.h5ad"), reader.next_line()
     facts = reader.read(grant, "facts").json
     assert (facts["cells"], facts["featureParts"]) == (1_000, 0)
@@ -342,27 +347,44 @@ def test_a_matrix_with_a_chunk_above_the_bound(reader: Reader, host: Host, files
     assert reader.read(grant, "map", map="X_umap").status == 200
     np.testing.assert_array_equal(reader.read(grant, "column", column="n").arrays["values"], np.arange(1_000))
     line = reader.line(at + 1)
-    assert line["reason"] == "address_space" and line["needed_bytes"] >= 700_000_000
+    assert (line["reason"], line["needed_bytes"]) == ("address_space", 700_000_000)
 
 
-@pytest.mark.parametrize("mebibytes", [180, 300])
-@pytest.mark.parametrize("layout", MATRICES)
-def test_the_facts_promise_only_a_gene_that_fits(reader: Reader, host: Host, files: Path, layout: str, mebibytes: int) -> None:
-    words = 1 << 18
-    blocks = {"X": np.ones(words, "f4"), "X/data": np.ones(words, "f4"), "X/indices": np.arange(words, dtype="i4") % 1_000}
-    one_chunk(files / "chunk.h5ad", layout, mebibytes * words // 1_000 * 1_000, lambda name: blocks[name].tobytes())
+@pytest.mark.parametrize(
+    ("layout", "count", "options", "opens"),
+    [
+        ("dense", 78_000_000, {}, True),
+        ("dense", 90_000_000, {"shuffle": True}, False),
+        ("csc_matrix", 60_000_000, {}, True),
+        ("csc_matrix", 90_000_000, {"shuffle": True}, False),
+        ("csr_matrix", 47_000_000, {}, True),
+        ("csr_matrix", 78_000_000, {}, False),
+        # Together these chunks need more memory than the read has.
+        ("csr_matrix", 160_000_000, {"chunks": 8}, True),
+    ],
+)
+def test_the_facts_promise_only_a_gene_that_fits(
+    reader: Reader, host: Host, files: Path, layout: str, count: int, options: dict[str, Any], opens: bool
+) -> None:
+    in_chunks(files / "chunk.h5ad", layout, count, **options)
     grant = host.grant("chunk.h5ad")
-    parts = reader.read(grant, "facts").json["featureParts"]
-    # The numbers by cell need more memory, because a read of one gene takes the whole chunk.
-    assert (parts == 0) == (layout == "csr_matrix" and mebibytes == 300)
-    if parts:
-        values = reader.feature(grant, "7")
-        assert len(values) == 1_000 and values.sum() > 0
-    else:
-        at = reader.next_line()
-        assert reader.read(grant, "feature", feature="7", part=0).refusal == (422, "too-large")
-        # The packed chunks have 90 MB.
-        assert reader.line(at)["storage_bytes"] < 4 << 20
+    assert (reader.read(grant, "facts").json["featureParts"] > 0) == opens
+    if opens:
+        # By cell, each cell has the gene many times, and the reader adds them.
+        expected = count // 1_000_000 if layout == "csr_matrix" else 1
+        np.testing.assert_array_equal(reader.feature(grant, "7"), np.full(1_000, expected))
+        return
+    at = reader.next_line()
+    assert reader.read(grant, "feature", feature="7", part=0).refusal == (422, "too-large")
+    # The sparse files have more than 100 MiB of packed indices.
+    assert reader.line(at)["storage_bytes"] < 4 << 20
+
+
+def test_a_large_chunk_that_is_not_in_the_file(reader: Reader, host: Host, files: Path) -> None:
+    with h5py.File(files / "empty.h5ad", "w") as file:
+        file["obs"], file["var"] = np.zeros(1_000, [("index", "S4")]), np.array([(b"g",)] * 175_000, [("index", "S1")])
+        file.create_dataset("X", shape=(1_000, 175_000), dtype="f4", chunks=(1_000, 175_000), compression="gzip", fillvalue=2)
+    np.testing.assert_array_equal(reader.feature(host.grant("empty.h5ad"), "g"), np.full(1_000, 2))
 
 
 def test_one_text_that_is_in_another_file(reader: Reader, host: Host, files: Path) -> None:

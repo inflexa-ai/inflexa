@@ -10,7 +10,7 @@ import numpy as np
 
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Array, Hdf5, checked, total, vector, within
-from data_reader.limits import CHUNK_BYTES, KIB, LARGEST_PART_BYTES, MIB, PART_BYTES, PARTS, READ_BYTES
+from data_reader.limits import KIB, LARGEST_PART_BYTES, MIB, PART_BYTES, PARTS, READ_BYTES
 from data_reader.remote import Range
 
 _WINDOW_BYTES = 64 * MIB
@@ -19,8 +19,9 @@ _UNIT = 64 * KIB
 
 class Matrix(Protocol):
     layout: str
-    # What the memory must hold to unpack one chunk.
-    chunk_bytes: int
+
+    def oversized_chunk(self) -> int:
+        """What the memory must hold for one chunk, when this is too much for the read of a feature, else 0."""
 
     def needed(self, rows: Array) -> float:
         """About how many bytes of the file one feature of these cells needs."""
@@ -35,7 +36,10 @@ class SparseByFeature:
     def __init__(self, hdf5: Hdf5, group: h5py.Group, cells: int, features: int) -> None:
         self._hdf5, self._cells = hdf5, cells
         self._starts, self._indices, self._data = _stored(hdf5, group, features)
-        self.chunk_bytes = hdf5.chunk_bytes(self._indices, self._data)
+        self._stored = (group["indptr"], self._indices, self._data)
+
+    def oversized_chunk(self) -> int:
+        return max(self._hdf5.oversized_chunk(data) for data in self._stored)
 
     def needed(self, rows: Array) -> float:
         return 0  # Only the numbers of the feature, which no file of a possible size has above the bound.
@@ -59,9 +63,11 @@ class SparseByCell:
         self._hdf5, self._features = hdf5, features
         self._starts, self._indices, self._data = _stored(hdf5, group, cells)
         self._unit = self._indices.chunks[0] if self._indices.chunks else _UNIT
-        # A read takes whole pieces, thus the numbers are there a second time.
-        piece = self._unit * max(self._indices.dtype.itemsize, self._data.dtype.itemsize)
-        self.chunk_bytes = hdf5.chunk_bytes(self._indices, self._data) + piece
+        self._stored = (group["indptr"], self._indices, self._data)
+
+    def oversized_chunk(self) -> int:
+        # A read takes whole chunks out of HDF5.
+        return max(self._hdf5.oversized_chunk(data, copies=1) for data in self._stored)
 
     def needed(self, rows: Array) -> float:
         stored = sum(d.id.get_storage_size() for d in (self._indices, self._data))
@@ -83,7 +89,7 @@ class SparseByCell:
             return [s for a, b in _runs(some) for d in both for s in self._hdf5.spans(d, ((a * self._unit, min(b * self._unit, length)),))]
 
         found = np.zeros(high - low, dtype=self._data.dtype)
-        for window in _windows(self._hdf5, units, spans):
+        for window in _windows(self._hdf5, units, spans, self._unit * self._indices.dtype.itemsize):
             for a, b in _runs(window):
                 box = ((a * self._unit, min(b * self._unit, length)),)
                 places = np.flatnonzero(checked(self._hdf5.held(self._indices, box), 0, self._features - 1) == at)
@@ -111,10 +117,12 @@ class Dense:
         if data.dtype.kind not in "biuf":
             raise ReadError("unsupported", "layout")
         self._hdf5, self._data, self._axis = hdf5, data, cell_axis
-        self.chunk_bytes = hdf5.chunk_bytes(data)
         step = data.dtype.itemsize * (data.shape[1] if cell_axis == 0 else 1)
         self._unit = data.chunks[cell_axis] if data.chunks else max(1, _UNIT // max(1, step))
         self._unit_bytes: float | None = None
+
+    def oversized_chunk(self) -> int:
+        return self._hdf5.oversized_chunk(self._data)
 
     def needed(self, rows: Array) -> float:
         stored = self._data.id.get_storage_size()
@@ -150,7 +158,7 @@ def part_of(rows: Array, part: int, parts: int) -> Array:
 
 def parts_of(matrix: Matrix, rows: Array) -> int:
     """How many reads one feature of these cells needs, or 0 when they are too many."""
-    if matrix.chunk_bytes > CHUNK_BYTES:
+    if matrix.oversized_chunk():
         return 0
     needed = matrix.needed(rows)
     if needed > PARTS * LARGEST_PART_BYTES:
@@ -162,12 +170,15 @@ def parts_of(matrix: Matrix, rows: Array) -> int:
     return 0
 
 
-def _windows(hdf5: Hdf5, units: Array, spans: Callable[[Array], list[Range]]) -> Iterator[Array]:
-    """The units in pieces of a few bytes, each with its bytes fetched. A read above the bound is refused before its first piece."""
+def _windows(hdf5: Hdf5, units: Array, spans: Callable[[Array], list[Range]], unpacked: int = 0) -> Iterator[Array]:
+    """The units in pieces of a few bytes, each with its bytes fetched. A read above the bound is refused before its first piece.
+
+    `unpacked` is what one unit adds to the memory of the read. Units that pack very well are few bytes, and much memory.
+    """
     needed = total(spans(units))
     if needed > READ_BYTES:
         raise ReadError("too-large", "source_bytes", needed=needed)
-    for window in np.array_split(units, max(1, math.ceil(needed / _WINDOW_BYTES))):
+    for window in np.array_split(units, max(1, math.ceil(max(needed, len(units) * unpacked / 2) / _WINDOW_BYTES))):
         hdf5.remote.plan(spans(window))
         yield window
 
