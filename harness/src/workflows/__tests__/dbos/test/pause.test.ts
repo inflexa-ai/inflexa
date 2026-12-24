@@ -333,7 +333,7 @@ describe("the pause of a loop inside a workflow", () => {
 
         expect(await createWork({ pool, ...WORK_DEPS }).resume(session, workId)).toEqual({
             kind: "refused",
-            reason: "only the person who launched the run resumes it",
+            reason: "only the person who started the work resumes it",
         });
         await DBOS.cancelWorkflow(workId);
     });
@@ -824,6 +824,28 @@ function recordingAuthorizer(): RunAuthorizer & { suspended: string[]; renewed: 
 }
 
 describe("the run credential of paused work", () => {
+    it("renews nothing and sends nothing when another person resumes the run, or when its row has no person", async () => {
+        const authorizer = recordingAuthorizer();
+        const surface = createWork({ pool, ...WORK_DEPS, runAuthorizer: authorizer });
+        const refused = { kind: "refused", reason: "only the person who started the work resumes it" } as const;
+        const owned = start([failure(402), reply([text("never")])], { authorizer }).workId;
+        const unowned = start([failure(402), reply([text("never")])], { authorizer, userId: null }).workId;
+        await Promise.all([owned, unowned].map((workId) => DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId)));
+        await Promise.all([owned, unowned].map((workId) => waitForPause(workId, "paused")));
+
+        expect(await surface.resume({ ...session, identity: { user: "u-2", org: "org-1" } }, owned)).toEqual(refused);
+        expect(await surface.resume(session, unowned)).toEqual(refused);
+
+        expect(authorizer.renewed).toEqual([]);
+        const sent = await pool.query("SELECT 1 FROM dbos.notifications WHERE destination_uuid = ANY($1::text[])", [[owned, unowned]]);
+        expect(sent.rows).toEqual([]);
+        expect((await surface.list(ANALYSIS_ID)).filter((item) => [owned, unowned].includes(item.workId))).toMatchObject([
+            { waiting: [{ state: "paused" }] },
+            { waiting: [{ state: "paused" }] },
+        ]);
+        await Promise.all([owned, unowned].map((workId) => DBOS.cancelWorkflow(workId)));
+    });
+
     it("suspends the credential at a pause for a person, keeps the run session on the row, and renews it at the resume", async () => {
         const authorizer = recordingAuthorizer();
         const { workId } = start([failure(402), reply([text("renewed")])], { authorizer });

@@ -1143,7 +1143,8 @@ not fail ([work-pause](openspec/specs/work-pause/spec.md)).
 - Each waiting workflow writes a row in `cortex_paused_work` and a `data-pause`
   part in the stream of its work. A host lists the active work, stops it, and
   resumes or holds paused work with `CoreRuntime.work`. A stop ends a turn or a
-  run in each state. Only a client resumes paused work.
+  run in each state. Only a client resumes paused work, and only for the person
+  who started it.
 - A run that starts to wait for a person leaves a record in `cortex_run_pauses`,
   and the record stays after the wait. The steps that wait at the same time share
   one record. The timeline of the analysis reads it.

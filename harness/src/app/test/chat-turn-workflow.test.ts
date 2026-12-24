@@ -601,6 +601,17 @@ function sessionWithSecret(token = SECRET) {
     };
 }
 
+/** Another person with access to the same analysis, under their own credential. */
+function secondPerson() {
+    return { ...sessionWithSecret("the credential of the second person"), identity: { user: "user-2", org: "org-2" } };
+}
+
+/** The count of the messages that each resume and hold sent to a waiting workflow. DBOS keeps a consumed message. */
+async function messagesTo(workflowId: string): Promise<number> {
+    const { rows } = await rig.pool.query("SELECT 1 FROM dbos.notifications WHERE destination_uuid = $1 AND topic LIKE 'pause:%'", [workflowId]);
+    return rows.length;
+}
+
 async function readAll(turnId: string): Promise<ChatFrame[]> {
     const frames: ChatFrame[] = [];
     for await (const frame of turns.read(turnId)) frames.push(frame);
@@ -1274,6 +1285,28 @@ describe("a chat turn as a workflow", () => {
         expect(textOf(await readAll(turnId))).toBe("under the new credential");
         expect(scripted.calls[0]?.headers?.[TOKEN_HEADER]).toBe(fresh);
         expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
+    }, 30_000);
+
+    it("refuses a resume of a paused turn by a second person, and the turn goes on under the credential of its own person", async () => {
+        const scripted = scriptedModel([{ fail: Object.assign(new Error("HTTP 402"), { statusCode: 402 }) }, reply([text("for its own person")])], {
+            resolveRequestHeaders: tokenHeaders,
+        });
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId);
+        await pausedWorkOf(turnId);
+        expect(await work.resume(secondPerson(), turnId)).toEqual({ kind: "refused", reason: "only the person who started the work resumes it" });
+
+        expect(turnCredentials.of({ threadId, turnId })).toMatchObject({ token: SECRET });
+        expect(turnCredentials.identityOf(threadId)).toEqual({ user: "user-1", org: "org-1" });
+        expect(await messagesTo(turnId)).toBe(0);
+        expect(await pausedWorkOf(turnId)).toMatchObject({ waiting: [{ workflowId: turnId, state: "paused" }] });
+
+        expect(await work.resume(sessionWithSecret(), turnId)).toEqual({ kind: "resumed", workflows: 1 });
+        expect(await messagesTo(turnId)).toBe(1);
+        expect(textOf(await readAll(turnId))).toBe("for its own person");
+        expect(scripted.calls.map((call) => call.headers?.[TOKEN_HEADER])).toEqual([SECRET, SECRET]);
     }, 30_000);
 
     it("stops a paused turn through the work surface, and the turn leaves the active work", async () => {
@@ -3104,6 +3137,11 @@ describe("the sub-agents of a chat turn workflow", () => {
         expect(rows.map((row) => ({ workflowId: row.workflowId, waiter: row.waiter, userId: row.userId }))).toEqual([
             { workflowId: childId, waiter: { kind: "sub-agent", agentId: PAUSING_RESEARCHER }, userId: "user-1" },
         ]);
+        expect(await work.resume(secondPerson(), turnId)).toEqual({ kind: "refused", reason: "only the person who started the work resumes it" });
+        expect(turnCredentials.of({ threadId, turnId })).toMatchObject({ token: SECRET });
+        expect(turnCredentials.identityOf(threadId)).toEqual({ user: "user-1", org: "org-1" });
+        expect(await messagesTo(childId)).toBe(0);
+        expect(await pausedWorkOf(turnId)).toMatchObject({ waiting: [{ workflowId: childId, state: "paused" }] });
         expect(await work.resume(sessionWithSecret(), turnId)).toEqual({ kind: "resumed", workflows: 1 });
 
         const frames = await readAll(turnId);

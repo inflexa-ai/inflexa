@@ -74,3 +74,15 @@ A resume in `retrying` MUST end the wait at once. Thus one call gives "retry now
 - **GIVEN** a turn whose sub-agent waits in `paused`, and a second person of the same analysis
 - **WHEN** the second person resumes the work of the turn
 - **THEN** the result is `refused`, and the sub-agent stays paused
+
+#### Scenario: A refused resume of a run renews nothing
+
+- **GIVEN** a paused run with a run session
+- **WHEN** a person who did not launch the run resumes it
+- **THEN** the result is `refused`, the harness does not call `RunAuthorizer.renew`, and it sends no message
+
+#### Scenario: Work with no recorded person
+
+- **GIVEN** a waiting workflow whose row holds no user id
+- **WHEN** a person resumes its work
+- **THEN** the result is `refused`, and the workflow still waits
