@@ -1346,7 +1346,12 @@ describe("the mailbox of a lease", () => {
         open();
 
         await until(async () => ((await leaseOf(run.caseId)) === undefined ? true : undefined), "the release of the lease");
-        expect((await methodsOf(`${analysisId}:${run.caseId}`)).map((method) => [method.workflowName, method.status]).sort()).toEqual([
+        // The release deletes the row before DBOS records the end of its workflow.
+        const methods = await until(async () => {
+            const found = await methodsOf(`${analysisId}:${run.caseId}`);
+            return found.some((method) => method.status === "PENDING") ? undefined : found;
+        }, "the end of each method");
+        expect(methods.map((method) => [method.workflowName, method.status]).sort()).toEqual([
             ["release", "SUCCESS"],
             ["start", "SUCCESS"],
         ]);
