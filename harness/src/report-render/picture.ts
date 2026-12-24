@@ -39,14 +39,14 @@ export function createDrawCard(resolveAsset: ResolveReportAsset = resolveReportA
         pngOf(await runDraw(resolveAsset, (library) => ({ kind: "card-png", option, size, ...library }), { signal, deadlineMs: CARD_DEADLINE_MS }));
 }
 
-export function createDrawView(resolveAsset: ResolveReportAsset = resolveReportAssetFromInstallation): DrawView {
+export function createDrawView(resolveAsset: ResolveReportAsset = resolveReportAssetFromInstallation, deadlineMs = CARD_DEADLINE_MS): DrawView {
     return async (view, readFiles, signal) => {
         const library = pictureLibrary(resolveAsset);
         if (library.isErr()) return err(library.error);
         const held = await withDecodeSlot(signal, async (run) => {
             const files = await readFiles();
             if (files.isErr()) return err(files.error);
-            const drawn = await run({ kind: "view-card", ...view, files: files.value, ...library.value }, { deadlineMs: CARD_DEADLINE_MS });
+            const drawn = await run({ kind: "view-card", ...view, files: files.value, ...library.value }, { deadlineMs });
             return drawn.mapErr((failure) => drawFailure(failure, true));
         });
         return held.mapErr((failure) => drawFailure(failure, true)).andThen((drawn) => drawn);

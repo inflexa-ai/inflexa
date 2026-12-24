@@ -634,7 +634,7 @@ The run stream MUST deliver the parts of the harness run-event reader, and it MU
 
 The harness makes the id of a turn. The server MUST register a turn that the message opened, and a stop of the server MUST also wait for a turn that still opens. A second send with the same message id MUST give the answer of the first send.
 
-The body MAY hold `references`, the objects that the person attached to the message, in the form of the `TurnReferencesSchema` of the harness. The server MUST give them to the turn. When one reference is not correct, the server MUST refuse the message, and it MUST NOT drop a reference in silence.
+The body MAY hold `references`, the objects that the person attached to the message, in the form of the `TurnReferencesSchema` of the harness. The server MUST give them to the turn. When one attached reference is not correct, the server MUST refuse the message. It MUST ignore a reference of a kind that the harness does not know, because an app can be newer than its server. A `view` MUST NOT refuse the message.
 
 A client MUST NOT create a thread through `POST {T}/chat`. The thread MUST already exist and belong to `analysisId`, and when `threadType` is `conversation` it MUST match the canonical conversation thread resolved by `GET {A}/conversation`.
 
@@ -673,9 +673,15 @@ At the end of each turn that a message opened, the server MUST record the summar
 
 #### Scenario: A reference that is not correct
 
-- **GIVEN** a message with a reference of an unknown kind, or with a path that holds a credential
+- **GIVEN** a message with a reference that has no kind, or with a path that holds a credential
 - **WHEN** a client sends it to `POST {T}/chat`
 - **THEN** the server gives 400 `validation_error`, and no turn starts
+
+#### Scenario: A reference of a newer app
+
+- **GIVEN** a message with a reference of an unknown kind, and with a view that the server cannot read
+- **WHEN** a client sends it to `POST {T}/chat`
+- **THEN** the answer is 202, and the turn gets the other references
 
 #### Scenario: A send again with the same message id
 

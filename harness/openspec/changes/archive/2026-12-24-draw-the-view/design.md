@@ -27,17 +27,23 @@
 
 **A cell has one reader, in `contracts/`.** The rule is the one of the web client: seven words are missing, a numeral with a leading zero is text, `Inf` is an infinite number, and a numeral that is too small for a double is the smallest double. A column is a column of numbers when each cell that is not missing is a number. The module imports nothing, thus a browser can load it, and one odd file with the expected cells is the test of both sides.
 
+**A number of a JSON file is a double.** A JSON parser rounds a longer integer before the reader sees it, in the harness and in a browser. A Parquet reader gives the exact integer, thus only there it stays text.
+
+**A range has both ends in it.** A person who asks for 20 to 50 expects the 20 and the 50. The range, the box, and the table of the app take the one function `isInRange`. A range with one end is the number test `greaterThanOrEqual` or `lessThanOrEqual`, thus an end is never null.
+
+**The files of a view share one budget.** The host holds the bytes of the table and of the trees at the same time, and one worker decodes them. The host adds the bytes on the disk, and the worker adds the decompressed bytes and the cells.
+
 **A missing cell passes only the filter `blank`.** This is the rule of the grid in the app. `exclude` removes the rows that match, thus a row with a missing cell stays there.
 
 **The corners of a lasso meet straight lines on the drawn axes.** The volcano and the Manhattan plot draw `-log10` of the column, and the MA plot draws `log10`. Thus the test takes the same logarithm for the corners and for the rows.
 
 **The filters come before the figure.** Then each count, each median, and each scale belongs to the rows that show. A hidden group is no filter: the legend removes its marks, and the other groups keep their colors.
 
-**A picture above 10,000 points keeps one point for each pixel, and the points at the ends of each axis.** This is the rule of a report, thus the axes keep their range. The layout that finds the pixels reads only the points at the ends, because an element for each point takes most of the memory of the draw. The card then holds the picture and no option, because a client could zoom into an option that lost its points.
+**A picture above 10,000 points keeps one point for each pixel, and the points at the ends of each axis.** This is the rule of a report, thus the axes keep their range. The layout that finds the pixels reads only the points at the ends, because an element for each point takes most of the memory of the draw. The option of the card never loses a point, because a client zooms into it. An option that is too long for the card stays out, and the card then holds only the picture.
 
 **The decode worker gets a small young generation.** V8 keeps up to 200 MiB of garbage there by default, and the memory limit of the worker counts it. With 8 MiB, the same as a script worker, the draw of 60,000 genes peaks at 332 MiB in place of 516 MiB, in the same time.
 
-**A thinned layer is one path.** A circle for each point takes most of the memory of the runtime and of the SVG reader. The app draws its large layers in the same mode.
+**A thinned layer is one path.** A circle for each point takes most of the memory of the runtime and of the SVG reader. One path has one look, thus a layer whose points have their own looks keeps its circles. The app draws its large layers in the same mode.
 
 **The facts are one member of the result.** A drawn view gives `facts`:
 
