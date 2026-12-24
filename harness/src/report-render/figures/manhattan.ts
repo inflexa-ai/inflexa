@@ -41,7 +41,7 @@ import { CHART_INK, CHART_PALETTE, MUTED_CHART_COLOR } from "../design.js";
 import { pGuideText } from "../number-format.js";
 import { isAllDigits } from "../../lib/text.js";
 import type { RenderProblem } from "../types.js";
-import { categoryName, pValueFault, transformColumn } from "./common.js";
+import { categoryName, pValueFault, SERIES_ROWS_MEMBER, transformColumn } from "./common.js";
 import {
     axisOf,
     BELOW_RESOLUTION_NAME,
@@ -394,6 +394,7 @@ function deriveManhattan(block: ChartBlock, rows: readonly ChartRow[], context: 
                           symbolSize: BELOW_RESOLUTION_SYMBOL_PX,
                           itemStyle: { opacity: DENSE_SIGNAL_OPACITY },
                           tooltip: BELOW_RESOLUTION_TOOLTIP,
+                          [SERIES_ROWS_MEMBER]: Uint32Array.from(zeroRows),
                           data: zeroRows.map((index) => {
                               const group = rows[index]?.[groupColumn];
                               return {

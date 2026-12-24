@@ -247,11 +247,23 @@ function regionTest(region: ViewRegion, view: ChartView, table: ViewTable): Resu
     return ok((index) => isInside(drawnX(at(xs, index)), drawnY(at(ys, index)), corners));
 }
 
+/**
+ * What a coordinate of the drawn chart is: the value of the column on a straight axis (`linear`) or on a log axis (`log`),
+ * or `-log10` of the value (`neg_log10`).
+ */
+export type AxisScale = "linear" | "log" | "neg_log10";
+
+/** The scale that the type of the chart sets for an axis. */
+export function chartScale({ type }: ViewChart, axis: "x" | "y"): AxisScale {
+    if (axis === "y" && (type === "volcano" || type === "manhattan")) return "neg_log10";
+    return axis === "x" && type === "ma" ? "log" : "linear";
+}
+
 /** The place of a number on the drawn axis of its column. A logarithm has no place for 0, thus 0 takes the end of the scale. */
 function drawnPlace({ chart, axes }: ChartView, column: string): (value: number) => number {
     const isLog =
-        ("x" in chart && chart.x === column && (chart.type === "ma" || axes.x.log)) ||
-        ("y" in chart && chart.y === column && (chart.type === "volcano" || chart.type === "manhattan" || axes.y.log));
+        ("x" in chart && chart.x === column && (chartScale(chart, "x") !== "linear" || axes.x.log)) ||
+        ("y" in chart && chart.y === column && (chartScale(chart, "y") !== "linear" || axes.y.log));
     return isLog ? (value) => Math.log10(Math.max(value, Number.MIN_VALUE)) : (value) => value;
 }
 

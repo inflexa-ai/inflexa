@@ -24,7 +24,7 @@ import { channelColumn, channelTransform, type ChartBlock, type ChartComposition
 import type { ChartRow, EchartOption } from "../chart.js";
 import { CHART_INK, GUIDE_LINE_COLOR, GUIDE_LINE_WIDTH_PX, MUTED_CHART_COLOR } from "../design.js";
 import type { RenderProblem } from "../types.js";
-import { chartProblem, plainColumn, pValueFault, statisticsGraphic, toNumber } from "./common.js";
+import { chartProblem, plainColumn, pValueFault, SERIES_ROWS_MEMBER, statisticsGraphic, toNumber } from "./common.js";
 import {
     axisOf,
     BELOW_RESOLUTION_NAME,
@@ -224,6 +224,7 @@ function deriveQq(block: ChartBlock, rows: readonly ChartRow[], context: FigureC
                           itemStyle: { color: CHART_INK },
                           tooltip: BELOW_RESOLUTION_TOOLTIP,
                           data: zeroRows.map((index) => [xs[index] ?? 0, zeroY]),
+                          [SERIES_ROWS_MEMBER]: Uint32Array.from(zeroRows),
                       },
                   ]
                 : []),
