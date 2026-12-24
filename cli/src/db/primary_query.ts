@@ -32,6 +32,7 @@ import {
 import { parentPathOf, pathBound, pathFormOf, pathSeparator } from "../lib/paths.ts";
 import { entryKey } from "../lib/source_entry.ts";
 import { asStr256, type IdOrName, type Str256 } from "../lib/types.ts";
+import { present } from "../lib/present.ts";
 import { tryQuery } from "./util.ts";
 
 /** A row of the columnar `anchors` table — one typed column per field (not a JSON blob), so identity and path stay filterable and joinable in SQL. */
@@ -1524,36 +1525,49 @@ function liveItemFromRow(r: LiveItemRow): LiveItem {
 }
 
 /**
- * The live item of a source whose entry is a prefix of a record path, at a `/` or at the end. The candidates ride as
- * a JSON array of `{ e, k }` (the entry and its key) in `?2`. The `CROSS JOIN` makes the candidates the outer loop, thus
- * each one probes the index of the entry by its key: a plain `JOIN` lets the planner, which has no statistics, walk the
- * source instead. The test on `entry` makes the match exact: the key folds the case, but a record path names its entry as
- * stored. `w` is 1 for the candidate that is the whole record path: a proper prefix matches a folder item only, because
- * a file has nothing below it. Exported for the plan test.
+ * The live items of a source whose entry is a prefix of a record path, at a `/` or at the end. The candidates of all
+ * paths ride as one JSON array of `{ p, e, k, w }` in `?2`: `p` is the position of the record path, `e` the entry, and `k`
+ * its key. The `CROSS JOIN` makes the candidates the outer loop, thus each one probes the index of the entry by its key: a
+ * plain `JOIN` lets the planner, which has no statistics, walk the source instead. The test on `entry` makes the match
+ * exact: the key folds the case, but a record path names its entry as stored. `w` is 1 for the candidate that is the whole
+ * record path: a proper prefix matches a folder item only, because a file has nothing below it. Exported for the plan test.
  */
-export const ITEM_OF_RECORD_PATH_SQL = `SELECT i.id, i.path, i.entry, i.is_dir, i.standing FROM json_each(?2) c
+export const LIST_ITEMS_OF_RECORD_PATHS_SQL = `SELECT c.value ->> 'p' AS path_at, i.id, i.path, i.entry, i.is_dir, i.standing FROM json_each(?2) c
  CROSS JOIN source_items i ON i.source_id = ?1 AND i.entry_key = c.value ->> 'k' AND i.removed_at IS NULL
  WHERE i.entry = c.value ->> 'e' AND (i.is_dir = 1 OR c.value ->> 'w' = 1)`;
 
 /**
- * The live item of a source whose entry is `recordPath` or a folder above it: `a/b/c.csv` gives the item with the entry
- * `a/b/c.csv`, `a/b`, or `a`. No entry is above another entry of a source (decision 3), thus at most one item matches,
- * and one statement reads the candidates, the prefixes of the record path at each `/`. A tombstone is not an item.
+ * Of `recordPaths`, the ones whose whole path, or a folder above it, is the entry of a live item of a source, each with
+ * its item: `a/b/c.csv` gives the item with the entry `a/b/c.csv`, `a/b`, or `a`. No entry is above another entry of a
+ * source (decision 3), thus a path has at most one item, and one statement reads the candidates of all paths, the prefixes
+ * of each at each `/`. A path with no live item, for example the path of a tombstone, is not in the map. A list with no
+ * candidate, for example an empty list, sends no query.
  */
-export function getItemOfRecordPath(sourceId: string, recordPath: string): Result<LiveItem | null, DbError> {
-    return tryQuery("getItemOfRecordPath", (conn) => {
-        const candidates: { e: string; k: string; w: 0 | 1 }[] = [];
-        for (let at = recordPath.indexOf("/", 1); ; at = recordPath.indexOf("/", at + 1)) {
-            const entry = at === -1 ? recordPath : recordPath.slice(0, at);
-            // An entry never starts with `/` and has no empty segment, thus a prefix that does matches nothing.
-            if (entry !== "") candidates.push({ e: entry, k: entryKey(entry), w: at === -1 ? 1 : 0 });
-            if (at === -1) break;
+export function listItemsOfRecordPaths(sourceId: string, recordPaths: readonly string[]): Result<Map<string, LiveItem>, DbError> {
+    return tryQuery("listItemsOfRecordPaths", (conn) => {
+        const distinct = [...new Set(recordPaths)];
+        const candidates: { p: number; e: string; k: string; w: 0 | 1 }[] = [];
+        for (const [p, recordPath] of distinct.entries()) {
+            for (let at = recordPath.indexOf("/", 1); ; at = recordPath.indexOf("/", at + 1)) {
+                const entry = at === -1 ? recordPath : recordPath.slice(0, at);
+                // An entry never starts with `/` and has no empty segment, thus a prefix that does matches nothing.
+                if (entry !== "") candidates.push({ p, e: entry, k: entryKey(entry), w: at === -1 ? 1 : 0 });
+                if (at === -1) break;
+            }
         }
-        if (candidates.length === 0) return null;
+        const items = new Map<string, LiveItem>();
+        if (candidates.length === 0) return items;
         // The statement selects each column of the row type by name, so the row shape below holds.
-        const row = conn.query<LiveItemRow, [string, string]>(ITEM_OF_RECORD_PATH_SQL).get(sourceId, JSON.stringify(candidates));
-        return row === null ? null : liveItemFromRow(row);
+        const rows = conn.query<LiveItemRow & { path_at: number }, [string, string]>(LIST_ITEMS_OF_RECORD_PATHS_SQL).all(sourceId, JSON.stringify(candidates));
+        // `path_at` is the `p` of a candidate, which is a position in `distinct`.
+        for (const r of rows) items.set(present(distinct[r.path_at], "the record path of an item"), liveItemFromRow(r));
+        return items;
     });
+}
+
+/** The live item of a source whose entry is `recordPath` or a folder above it, or `null`, by the rule of {@link listItemsOfRecordPaths}. */
+export function getItemOfRecordPath(sourceId: string, recordPath: string): Result<LiveItem | null, DbError> {
+    return listItemsOfRecordPaths(sourceId, [recordPath]).map((items) => items.get(recordPath) ?? null);
 }
 
 /** The count of paths that one statement of {@link listLiveItemPaths} reads. */
