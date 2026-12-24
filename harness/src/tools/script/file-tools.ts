@@ -108,7 +108,9 @@ async function readScriptFile(args: ScriptFileRead): Promise<Result<ReadBytes, s
     if (file.kind === "changed") return err(`${path} changes while it is read; read it again when its writer ended`);
     if (file.kind === "truncated") {
         recordReadRefusal("too_large");
-        return err(`${path} is ${String(file.totalSize)} bytes, over the ${String(cap / (1024 * 1024))} MiB cap of a script read; ${args.tooLarge}`);
+        return err(
+            `${path} is ${String(file.totalSize)} bytes, over the ${String(Number((cap / (1024 * 1024)).toFixed(1)))} MiB cap of a script read; ${args.tooLarge}`,
+        );
     }
     const archive = kind === undefined || entry === undefined ? undefined : { kind, entry, entryCap: maxBytes };
     const hash = file.target.root.kind === "index_root" ? projectFileHash(file.version) : computeSha256(file.content);
@@ -296,17 +298,18 @@ export function tableRefusal(read: { readonly path: string; readonly entry: stri
     }
 }
 
-/** The bytes of one table for a task that decodes it itself. The caller holds the decode slot of the task, thus a wait for a slot holds no bytes. */
+/** The bytes of one table, of at most `maxBytes` on the disk, for a task that decodes it itself. The caller holds the decode slot of the task, thus a wait for a slot holds no bytes. */
 export async function readTableFile(read: {
     readonly workspaceFs: WorkspaceFilesystem;
     readonly session: AgentSession;
     readonly path: string;
+    readonly maxBytes: number;
     readonly tooLarge: string;
 }): Promise<Result<ViewFile, string>> {
     const { path } = read;
     const named = namedTable(path, undefined);
     if (named.isErr()) return err(named.error);
-    const file = await readScriptFile({ ...read, entry: undefined, maxBytes: TABLE_READ_CAP_BYTES, archiveMaxBytes: TABLE_READ_CAP_BYTES });
+    const file = await readScriptFile({ ...read, entry: undefined, archiveMaxBytes: read.maxBytes });
     return file.map(({ bytes, size, archive }) => {
         recordReadBytes(size);
         return { path, bytes: ownBuffer(bytes), archive, format: named.value.format };

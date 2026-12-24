@@ -262,12 +262,12 @@ describe("a crowded point layer", () => {
 describe("a point layer with its own axis or its own points", () => {
     const size = chartPageSize(320);
 
-    it("keeps one point for each pixel of a log axis that also has a point at 0", () => {
+    it("keeps one point for each pixel of a log axis that also has a point at 0 and below", () => {
         const spread = Array.from({ length: 12_000 }, (_, i) => [10 ** (-6 * ((i * 0.618034) % 1)), 1 + (i % 5)]);
         const option: EchartOption = {
             xAxis: { type: "log" },
             yAxis: { type: "value" },
-            series: [{ type: "scatter", data: [[0, 1], [1_000, 5], ...spread] }],
+            series: [{ type: "scatter", data: [[-5, 2], [0, 1], [1_000, 5], ...spread] }],
         };
 
         const thinned = thinPointLayers(echarts, option, size)._unsafeUnwrap();
