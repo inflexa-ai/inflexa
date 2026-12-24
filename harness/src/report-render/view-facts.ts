@@ -18,18 +18,22 @@ export const MAX_FACT_NAMES = 100;
 /** A cell of a file can hold some MiB, and a name in the facts is for one line of a text. */
 const MAX_NAME_CHARS = 200;
 
+/** The text with at most `limit` characters, and a mark where it is cut. */
 export function shortText(text: string, limit = MAX_NAME_CHARS): string {
-    return text.length <= limit ? text : `${text.slice(0, pairSafeIndex(text, limit, -1))}…`;
+    return text.length <= limit ? text : `${text.slice(0, pairSafeIndex(text, limit - 1, -1))}…`;
 }
 
 export const count = z.int().min(0);
-const name = z.string().max(shortText("x".repeat(MAX_NAME_CHARS + 1)).length);
+const name = z.string().max(MAX_NAME_CHARS);
 
 /** What the agent reads beside the picture. `leftOut` names what the view sets and the picture does not show. */
 export const ViewFactsSchema = z.object({
     rows: z.object({ file: count, shown: count }),
     groups: z.array(z.object({ name, rows: count })).max(MAX_FACT_GROUPS),
     names: z.array(name).max(MAX_FACT_NAMES),
-    leftOut: z.array(z.enum(LEFT_OUT)).max(LEFT_OUT.length),
+    leftOut: z
+        .array(z.enum(LEFT_OUT))
+        .max(LEFT_OUT.length)
+        .refine((members) => new Set(members).size === members.length),
 });
 export type ViewFacts = z.infer<typeof ViewFactsSchema>;

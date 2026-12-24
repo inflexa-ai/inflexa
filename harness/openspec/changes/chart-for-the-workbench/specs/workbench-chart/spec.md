@@ -23,12 +23,23 @@ The harness MUST export a function that makes the chart of a view from the typed
 
 ### Requirement: The app draws the parts around the plot
 
-The option MUST have no legend, no tooltip, no tool buttons, and no axis titles. The result MUST give the title of each axis, the color of each group, the facts, and the thresholds that a volcano plot or an MA plot uses, also when the view sets none. The name of the series of a group MUST be the name of the group in the facts.
+The option MUST have no legend, no tooltip, no tool buttons, and no titles on the axes of its plot. The result MUST give the title of each axis, the color of each group as the agent sees it, the facts, and the thresholds that a volcano plot or an MA plot uses, also when the view sets none. The name of the series of a group MUST be the name of the group in the facts. A figure of more plots MUST keep the titles of its other plots on the option, because only the option can place them. Points that have their own colors MUST have no color of a group.
 
 #### Scenario: A volcano plot with no thresholds
 
 - **WHEN** the app makes a volcano plot of a view that sets no thresholds
 - **THEN** the result gives the significance 0.05 and the effect 1, and the series have the names `Down`, `Up`, and `Below a threshold`
+
+#### Scenario: A figure of more plots
+
+- **WHEN** the app makes a GSEA plot, which has the ranked metric under the running score
+- **THEN** the result gives the title of the running score, and the option keeps the title of the ranked metric
+
+#### Scenario: A muted group before the others
+
+- **GIVEN** a scatter plot whose first group is `Not significant`, which draws in gray
+- **WHEN** the app makes the chart, and the agent draws the same view
+- **THEN** each group has the same color in both
 
 ### Requirement: A place on the plot gives a value of the column
 
@@ -66,7 +77,7 @@ For each layer whose items are rows, the result MUST give the place in the file 
 
 ### Requirement: A layer of points is one list of numbers
 
-A layer whose points have only a place and a name MUST be one flat list of numbers, and the runtime MUST draw it as one path above 2,000 points. A layer whose points have their own colors or sizes MUST keep them.
+A layer whose points have only a place and a name MUST be one flat list of numbers, and the runtime MUST draw it as one path from 2,000 points. A layer whose points have their own colors or sizes MUST keep them.
 
 #### Scenario: A scatter plot of 200,000 rows
 
