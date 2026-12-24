@@ -98,7 +98,7 @@ def test_a_small_file_that_declares_a_huge_map(reader: Reader, host: Host, files
             file[table].create_dataset("names", shape=(count,), dtype="S1", chunks=(1000,), compression="gzip")
         file.create_dataset("obsm/X_umap", shape=(count, 2), dtype="f4", chunks=(1000, 2), compression="gzip")
         file["obs"].create_dataset("one_chunk", shape=(count,), dtype="i1", chunks=(4_000_000_000,), compression="gzip")
-    grant, at = host.grant("huge.h5ad"), len(reader.lines)
+    grant, at = host.grant("huge.h5ad"), reader.next_line()
     assert (files / "huge.h5ad").stat().st_size < 20_000
     assert reader.read(grant, "facts").json["cells"] == count
     assert reader.read(grant, "map", map="X_umap").refusal == (422, "too-large")
@@ -216,7 +216,7 @@ def test_a_gene_of_a_matrix_that_is_too_large(reader: Reader, host: Host, change
             h5py.h5d.create(file["X"].id, name, kind, h5py.h5s.create_simple((count,)), settings)
         replace("X/indptr", data=np.linspace(0, count, CELLS + 1).astype("i8"))(file)
 
-    grant, at = host.grant(change(edit)), len(reader.lines)
+    grant, at = host.grant(change(edit)), reader.next_line()
     assert reader.read(grant, "facts").json["featureParts"] == 0
     assert reader.read(grant, "map", map="X_umap").status == 200
     assert reader.read(grant, "column", column="cell_type").status == 200
@@ -236,14 +236,14 @@ def test_a_compression_that_the_reader_does_not_have(reader: Reader, host: Host,
         space = h5py.h5s.create_simple((CELLS,))
         h5py.h5d.create(file["obs"].id, b"quality", h5py.h5t.NATIVE_DOUBLE, space, settings)
 
-    at = len(reader.lines)
+    at = reader.next_line()
     assert reader.read(host.grant(change(edit)), "column", column="quality").refusal == (422, "unsupported")
     assert reader.line(at)["reason"] == "compression"
 
 
 def test_an_answer_above_the_bound(reader: Reader, host: Host, change: Change) -> None:
     name = change(replace("obs/cell_type/categories", data=["x" * 2_000_000] * 3, dtype=h5py.string_dtype()))
-    at = len(reader.lines)
+    at = reader.next_line()
     assert reader.read(host.grant(name), "column", column="cell_type").refusal == (422, "too-large")
     assert reader.line(at)["reason"] == "answer_size"
 

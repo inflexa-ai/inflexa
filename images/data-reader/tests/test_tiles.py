@@ -124,7 +124,7 @@ def test_more_tiles_than_an_answer_holds(file: File) -> None:
     data = np.stack([picture(1536, 2048, seed=at) for at in range(2)])
     file.write(data, **GRAY, planarconfig="separate")
     places = [[column, row] for row in range(3) for column in range(4)]
-    before = len(file.reader.lines)
+    before = file.reader.next_line()
     first = file.read(places)
     assert len(first.json["tiles"]) == 9
     assert file.reader.line(before)["answer_bytes"] <= 5_000_000
@@ -189,7 +189,7 @@ def test_a_read_of_another_form(file: File, asked: dict[str, Any]) -> None:
 def test_the_log_holds_no_name(file: File) -> None:
     data = np.stack([picture(1100, 600, seed=at) for at in range(2)])
     file.write(data, ome=True, metadata={"axes": "CYX", "Name": "Secret image", "Channel": {"Name": ["Secret A", "Secret B"]}}, **GRAY)
-    before = len(file.reader.lines)
+    before = file.reader.next_line()
     file.facts()
     file.read(image="Secret image", level=2)
     lines = [file.reader.line(before), file.reader.line(before + 1)]
