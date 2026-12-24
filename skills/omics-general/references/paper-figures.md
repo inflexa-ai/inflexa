@@ -233,7 +233,8 @@ save_figure("alluvial", function() {
 ```python
 order = neighborhoods.groupby("cell_type", observed=True).logFC.median().sort_values().index
 significant = neighborhoods.SpatialFDR < 0.1
-limit = neighborhoods.logFC.abs().max() or 1
+limit = neighborhoods.logFC.abs().max()
+limit = limit if limit > 0 else 1
 raster = len(neighborhoods) > 10_000
 fig, ax = plt.subplots(figsize=(89 * MM, (20 + 8 * len(order)) * MM))
 for row, cell_type in enumerate(order):

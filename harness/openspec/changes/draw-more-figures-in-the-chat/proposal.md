@@ -8,7 +8,7 @@ The chat draws six figures of a field with the code of the report. A volcano plo
 
 - The `figure` of `draw_chart` also takes the types volcano, MA, Manhattan, QQ, PCA, ROC, GSEA, and Sankey, with the builders of the report.
 - Each figure that takes a p value refuses a column with a value outside of 0 to 1, in the chat and in a report.
-- A GSEA plot and a Sankey diagram refuse more than 12 categories, because the legend then takes the room of the plot.
+- A GSEA plot refuses more than 8 gene sets, and a Sankey diagram more than 12 categories or names that are too long, because the legend then takes the room of the plot.
 - The omics skills state one style for the figure of a paper: a PDF and an SVG with editable text, 89 or 183 mm wide. **BREAKING** for the files of a step: a figure is no longer saved as a PNG and a PDF.
 - The omics skills give a recipe for each of ten charts that no builder draws: the spatial map, the communication chord, the waterfall, the swimmer plot, the significance marks, the alluvial plot, the differential-abundance beeswarm, the network of enriched sets, the tree with annotation rings, and the SHAP beeswarm.
 

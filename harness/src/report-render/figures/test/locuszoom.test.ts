@@ -399,11 +399,13 @@ describe("the refusals of the regional association plot", () => {
     });
 
     it("refuses a p column of logarithms", () => {
-        const logs = ROWS.map((row) => ({ ...row, pvalue: "7.3" }));
+        const withP = (pvalue: string) => ROWS.map((row) => ({ ...row, pvalue }));
 
-        expect(deriveChartOption(locuszoom(), logs, undefined, INPUTS, OPTS)._unsafeUnwrapErr().detail).toContain(
-            'The column "pvalue" holds 7.3, and a p value',
-        );
+        for (const p of ["7.3", "inf", "1e309"]) {
+            expect(deriveChartOption(locuszoom(), withP(p), undefined, INPUTS, OPTS)._unsafeUnwrapErr().detail).toBe(
+                `The column "pvalue" holds ${p}, and a p value is from 0 to 1. Give the p value itself, not its logarithm.`,
+            );
+        }
     });
 
     it("refuses a block with no r² column", () => {
