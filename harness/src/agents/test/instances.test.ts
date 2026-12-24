@@ -228,7 +228,6 @@ describe("the planner instance", () => {
         const planning = start.execute(plan("Which genes differ?"), contextOf(scope, "call-1"));
         const ask = await waitForItem(scope.threadId, "agent.ask");
         expect(ask.wake).toBe(true);
-        expect(woken).toEqual([scope.threadId]);
         const rendered = renderItems(kinds, [{ ...ask, threadId: scope.threadId, seq: 1, count: 1 }])[0]?.text ?? "";
         expect(rendered).toContain('<from agent="planner-1" kind="ask" generation="1">');
         expect(rendered).toContain("Which organism is the data from?\n</from>");
@@ -238,6 +237,8 @@ describe("the planner instance", () => {
         expect(answered).toMatchObject({ event: "answer_sent" });
 
         expect((await planning)._unsafeUnwrap()).toMatchObject({ event: "plan_complete", generation: 1 });
+        // The ask commits its item before it wakes the thread, thus only the end of the planner proves the wake.
+        expect(woken).toEqual([scope.threadId]);
         expect(model.calls).toHaveLength(2);
         expect(promptText(model.calls[1] ?? { prompt: null })).toContain("Mouse");
     });
