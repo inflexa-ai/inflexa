@@ -1,0 +1,79 @@
+# workbench-chart Specification
+
+## Purpose
+
+An app draws the open plot with the builder of the harness, thus the person and the agent see the same rows, names, and counts. This capability gives the chart of a view in the form for a live plot.
+
+## ADDED Requirements
+
+### Requirement: The plot of the app is the chart of the agent
+
+The harness MUST export a function that makes the chart of a view from the typed columns of its table, in a module that a browser can load. It MUST apply the filters of the view. Its facts MUST be equal to the facts that `draw_chart` gives for the same view and file. A view that `draw_chart` refuses for its columns, its values, or its filters MUST give the same reason.
+
+#### Scenario: A volcano plot with a filter
+
+- **GIVEN** a table of genes and a view with a volcano plot and a filter of the effect
+- **WHEN** the app makes the chart, and the agent draws the same view
+- **THEN** both have the same counts of the groups and the same named genes
+
+#### Scenario: Each filter together leaves no row
+
+- **WHEN** no row passes the filters of the view
+- **THEN** the function gives the reason with the count of the rows of the file
+
+### Requirement: The app draws the parts around the plot
+
+The option MUST have no legend, no tooltip, no tool buttons, and no axis titles. The result MUST give the title of each axis, the color of each group, the facts, and the thresholds that a volcano plot or an MA plot uses, also when the view sets none. The name of the series of a group MUST be the name of the group in the facts.
+
+#### Scenario: A volcano plot with no thresholds
+
+- **WHEN** the app makes a volcano plot of a view that sets no thresholds
+- **THEN** the result gives the significance 0.05 and the effect 1, and the series have the names `Down`, `Up`, and `Below a threshold`
+
+### Requirement: A place on the plot gives a value of the column
+
+The result MUST say for each axis if a coordinate is the value of the column on a straight axis, the value on a log axis, or `-log10` of the value. It MUST give the height at which a p value of 0 draws, when the plot has one.
+
+#### Scenario: A box on a volcano plot
+
+- **WHEN** a person draws a box on a volcano plot from the height 2 to the height 5
+- **THEN** the app can make the p values from 0.00001 to 0.01 from the scale of the y axis
+
+### Requirement: A worker can send the chart
+
+The result MUST be plain data, maps, and typed arrays, with no function in it.
+
+#### Scenario: The table is in a worker of the app
+
+- **WHEN** a worker makes the chart and sends it to the page
+- **THEN** the page gets an equal chart
+
+### Requirement: Each point finds its row
+
+For each layer whose items are rows, the result MUST give the place in the file of each point, in the order of the points. The place MUST count the rows that a filter removed. Two rows with one name MUST stay apart.
+
+#### Scenario: Two points with one name
+
+- **GIVEN** a table with two rows of the gene `TP53`, and a filter that removes a row before them
+- **WHEN** the app reads the row of each of the two points
+- **THEN** each point gives its own place in the file
+
+#### Scenario: A p value of 0
+
+- **GIVEN** a gene with a stored p value of 0, which the volcano plot draws as a triangle
+- **WHEN** the app reads the row of the triangle
+- **THEN** it gets the place of this gene
+
+### Requirement: A layer of points is one list of numbers
+
+A layer whose points have only a place and a name MUST be one flat list of numbers, and the runtime MUST draw it as one path above 2,000 points. A layer whose points have their own colors or sizes MUST keep them.
+
+#### Scenario: A scatter plot of 200,000 rows
+
+- **WHEN** the app makes a scatter plot of 200,000 rows
+- **THEN** the option holds one flat list of 400,000 numbers, and the chart runtime draws it
+
+#### Scenario: A scatter plot with a color for each point
+
+- **WHEN** the view colors the points by a column of numbers
+- **THEN** each point keeps its color

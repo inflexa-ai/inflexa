@@ -30,11 +30,14 @@ const BROWSER_MODULES = [
     "report-render/chart-export",
     "report-render/chart-renderers",
     "report-render/chart-zoom",
+    "report-render/derive-view",
     "report-render/design",
     "report-render/number-format",
     "report-render/references",
     "report-render/report-text",
+    "report-render/view-facts",
     "report-render/view-rows",
+    "report-render/workbench-chart",
 ];
 
 type Bundle = { readonly code: string; readonly nodeModules: readonly string[] };

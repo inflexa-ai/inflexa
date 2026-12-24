@@ -928,6 +928,12 @@ export function withFigureBody(option: EchartOption, bodyPx: number): EchartOpti
     return { ...option, [FIGURE_BODY_MEMBER]: Math.min(CHART_BODY_MAX_PX, Math.ceil(bodyPx)) };
 }
 
+/**
+ * The series member that gives the row of each item: `rows[i]` is the place of the item `i` in the rows of the chart.
+ * The render takes the member off the option, and gives it beside the option.
+ */
+export const SERIES_ROWS_MEMBER = "reportSeriesRows";
+
 /** The rows of one group of a chart. */
 export type ChartGroup = { readonly name: string; readonly rows: number };
 
