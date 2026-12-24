@@ -92,6 +92,9 @@ const SCORE_LINE_PX = 1.5;
 const TICK_LINE_PX = 1;
 const METRIC_LINE_PX = 0.5;
 
+/** Above it, the legend takes the room of the panels. */
+const LEGEND_SETS_MAX = 12;
+
 /** The members of a gsea block that the figure reads. */
 const GSEA_READS: ReadonlySet<FigureMember> = new Set<FigureMember>(["x", "y", "group", "hit", "metric", "statistics"]);
 
@@ -141,6 +144,14 @@ function deriveGsea(block: ChartBlock, rows: readonly ChartRow[], context: Figur
 
     const palette = categoricalPalette(sets.length);
     const colorOf = (index: number): string => palette[index % palette.length] ?? CHART_INK;
+    if (sets.length > LEGEND_SETS_MAX) {
+        return err(
+            chartProblem(
+                context.blockId,
+                `The table holds ${String(sets.length)} gene sets, and the legend has room for ${String(LEGEND_SETS_MAX)}. Keep the sets of the finding.`,
+            ),
+        );
+    }
     const legendLines = sets.length > 1 ? sets.length : 0;
     const grids = panelGrids(legendLines);
     const topPanel = grids[0];

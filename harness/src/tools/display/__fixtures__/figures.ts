@@ -171,13 +171,13 @@ export const FIGURE_CASES: readonly FigureCase[] = [
         },
     },
     {
-        figure: { type: "sankey", dataPath: "flows.csv", x: "from", y: "to", value: "patients" },
+        figure: { type: "sankey", dataPath: "flows.csv", x: "from", y: "to", value: "patients", group: "arm" },
         files: {
             "flows.csv": [
-                { from: "Baseline: responder", to: "Week 12: responder", patients: 30 },
-                { from: "Baseline: responder", to: "Week 12: progression", patients: 12 },
-                { from: "Baseline: stable", to: "Week 12: responder", patients: 8 },
-                { from: "Baseline: stable", to: "Week 12: progression", patients: 25 },
+                { from: "Baseline: responder", to: "Week 12: responder", patients: 30, arm: "Treatment" },
+                { from: "Baseline: responder", to: "Week 12: progression", patients: 12, arm: "Control" },
+                { from: "Baseline: stable", to: "Week 12: responder", patients: 8, arm: "Treatment" },
+                { from: "Baseline: stable", to: "Week 12: progression", patients: 25, arm: "Control" },
             ],
         },
     },

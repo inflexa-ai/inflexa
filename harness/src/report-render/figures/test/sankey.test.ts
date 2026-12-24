@@ -307,6 +307,23 @@ describe("the sankey refusals", () => {
         );
     });
 
+    it("names the first nodes only of a long cycle", () => {
+        const nodes = Array.from({ length: 500 }, (_, at) => `Node ${String(at)}`);
+        const reason = refusal(nodes.map((node, at) => flow(node, nodes[(at + 1) % nodes.length] ?? "", 1)));
+
+        expect(reason).toContain('"Node 0" → "Node 1"');
+        expect(reason).toContain("491 more");
+        expect(reason.length).toBeLessThan(400);
+    });
+
+    it("refuses more categories than its legend has room for", () => {
+        const rows = (count: number) => Array.from({ length: count }, (_, at) => ({ ...flow(`A${String(at)}`, "B", 1), arm: `Arm ${String(at)}` }));
+        const grouped: Encoding = { ...ENCODING, group: "arm" };
+
+        expect(deriveChartOption(sankey(grouped), rows(12)).isOk()).toBe(true);
+        expect(refusal(rows(13), grouped)).toContain("13 categories");
+    });
+
     it("refuses a flow from a node to itself", () => {
         expect(refusal([...ROWS, flow("Poor", "Poor", 1)])).toBe('The flow from "Poor" to "Poor" joins a node to itself. A Sankey flow joins two nodes.');
     });
