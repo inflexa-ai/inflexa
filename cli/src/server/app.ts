@@ -12,6 +12,7 @@ import { createLicenseGate, type LicenseGateOpts } from "../modules/license/gate
 import { createUpdateService, DEFAULT_UPDATE_OPTS, type UpdateOpts } from "../modules/update/service.ts";
 import { describeCause } from "../lib/cause.ts";
 import type { ServerBoot } from "./boot.ts";
+import type { DataReader } from "./data_reader.ts";
 import { SIGN_IN_AGAIN_MESSAGE, SIGN_IN_PATH, sessionCookieName, type BrowserSessionStore } from "./browser_session.ts";
 import { apiError, listenerPort, type ServerEnv } from "./http.ts";
 import type { ServerLifecycle } from "./lifecycle.ts";
@@ -34,6 +35,7 @@ import { pausedWorkCollectionRoutes, pausedWorkRoutes, workRoutes } from "./rout
 import { DEFAULT_PROJECT_ROUTE_OPTS, projectRoutes } from "./routes/projects.ts";
 import { DEFAULT_SOURCE_ROUTE_OPTS, sourceRoutes } from "./routes/sources.ts";
 import { provenanceRoutes } from "./routes/provenance.ts";
+import { readerRoutes } from "./routes/reader.ts";
 import { reportRoutes } from "./routes/reports.ts";
 import { DEFAULT_RUN_ROUTES_OPTS, runRoutes } from "./routes/runs.ts";
 import { serverRoutes } from "./routes/server.ts";
@@ -54,6 +56,7 @@ export type AppDeps = {
     readonly setup: SetupService;
     /** The browser sessions of the server. A restart hands their digests to the successor. */
     readonly sessions: BrowserSessionStore;
+    readonly reader: DataReader;
 };
 
 /** The license gate of the GUI and the updates in {@link buildApp}. A test replaces them. */
@@ -112,6 +115,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     // Each route group that reads the database mounts AFTER it.
     app.use("/api/v1/*", newerDatabaseGate());
     app.route("/api/v1/fs", fsRoutes(deps.boot));
+    app.route("/api/v1/reader", readerRoutes(deps.reader));
     app.route("/api/v1/projects", projectRoutes(DEFAULT_PROJECT_ROUTE_OPTS));
     app.route("/api/v1/projects/:projectId/sources", sourceRoutes(deps.boot, DEFAULT_SOURCE_ROUTE_OPTS));
     app.route("/api/v1/projects/:projectId/files", fileSearchRoutes(deps.boot));

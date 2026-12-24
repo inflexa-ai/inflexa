@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { ok } from "neverthrow";
+import { err, ok } from "neverthrow";
 
 import { API_VERSION, type BootRequest, type ServerBootState, type ServerDiscovery } from "../api/server.ts";
 import type { ClientOpts } from "../client/api.ts";
@@ -11,6 +11,7 @@ import { env } from "../lib/env.ts";
 import { ownProcessIdentity } from "../lib/lock.ts";
 import { buildApp, type AppDeps } from "../server/app.ts";
 import type { ServerBoot } from "../server/boot.ts";
+import { createDataReader, DEFAULT_DATA_READER_OPTS } from "../server/data_reader.ts";
 import type { HarnessRuntime } from "../modules/harness/runtime.ts";
 import type { ServerLifecycle } from "../server/lifecycle.ts";
 import { listen, writeServerDiscovery } from "../server/serve.ts";
@@ -84,6 +85,11 @@ export function idleAppDeps(token: string, over: Partial<AppDeps> = {}): AppDeps
         boot: idleBoot(),
         setup: idleSetup(),
         sessions: createBrowserSessionStore(),
+        reader: createDataReader({
+            ...DEFAULT_DATA_READER_OPTS,
+            start: () => Promise.resolve(err({ reason: "no_engine", message: "A test starts no container." })),
+            remove: () => Promise.resolve(),
+        }),
         ...over,
     };
 }
