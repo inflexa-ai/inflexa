@@ -383,7 +383,7 @@ export function parseDelimited(text: string, delimiter: string): Row[] | undefin
 type JsonTableRow = Record<string, string | number | boolean | null>;
 
 /** A cell of a JSON table: the scalars JSON carries. A non-finite number stays a cell — `JSON.parse`
- * reads an over-large literal as Infinity, and the coercion drops it. A nested value is structural doubt. */
+ * reads an over-large literal as Infinity, and the reader of the cells decides about it. A nested value is structural doubt. */
 function isJsonTableCell(cell: unknown): boolean {
     return cell === null || typeof cell === "number" || typeof cell === "string" || typeof cell === "boolean";
 }

@@ -178,8 +178,8 @@ async function viewFileRows({ files, view, budget }: ViewCardTask): Promise<View
     const rowsOf = async (file: ViewFile, columns: readonly string[]): Promise<ViewFileRows | FileRefusal | OverBudget> => {
         const { path, archive, format } = file;
         const refused = (refusal: TableRefusal): FileRefusal => ({ kind: "file", path, entry: archive?.entry, refusal });
-        const named = namedBytes(file.bytes, path, archive);
-        if ("kind" in named) return refused(named);
+        const named = namedBytes(file.bytes, path, archive && { ...archive, entryCap: Math.min(archive.entryCap, budget.bytes - bytes) });
+        if ("kind" in named) return named.refusal.kind === "too_large" && bytes > 0 ? { kind: "over_bytes" } : refused(named);
         bytes += named.byteLength;
         if (bytes > budget.bytes) return { kind: "over_bytes" };
         const decoded = await decodeTable(format, named, { columns, cellBudget: budget.cells - cells, numericText: false }, readTypedCell);

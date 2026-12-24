@@ -17,7 +17,7 @@ import { TOOL_OUTPUT_KEEP_MAX } from "../../loop/tool-output.js";
 import type { DrawView } from "../../report-render/picture.js";
 import type { ViewFiles } from "../../report-render/view-card.js";
 import { ViewFactsSchema, type ViewFacts } from "../../report-render/view-facts.js";
-import type { ViewFile } from "../../workspace/decode-tasks.js";
+import type { HostTaskAnswer, ViewCardTask, ViewFile } from "../../workspace/decode-tasks.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { readTableFile, TABLE_CELL_BUDGET, TABLE_READ_CAP_BYTES, tableRefusal } from "../script/file-tools.js";
 
@@ -34,18 +34,51 @@ export type ViewCard = z.infer<typeof viewCardSchema>;
 
 export type DrawnView = { readonly card: ViewCard; readonly png: Uint8Array; readonly facts: ViewFacts };
 
-const CardAnswerSchema = z.object({ card: z.string(), png: z.instanceof(Uint8Array), facts: ViewFactsSchema });
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const isPng = (bytes: Uint8Array): boolean => PNG_SIGNATURE.equals(bytes.subarray(0, PNG_SIGNATURE.length));
 
-/** The worker parses the bytes of a file, thus the host reads its answer as data from outside. */
-const drawnViewOf = Result.fromThrowable(
-    (answer: unknown): DrawnView => {
-        const { card, png, facts } = CardAnswerSchema.parse(answer);
-        return { card: parseJsonAs(card, viewCardSchema), png, facts };
-    },
-    () => "the picture did not draw, because the worker gave an answer in another form",
+const texts = z.array(z.string());
+const tableRefusalSchema = z.discriminatedUnion("kind", [
+    z.object({
+        kind: z.literal("entry"),
+        refusal: z.discriminatedUnion("kind", [
+            z.object({ kind: z.literal("not_found") }),
+            z.object({ kind: z.literal("too_large"), bytes: z.number().optional() }).transform(({ kind, bytes }) => ({ kind, bytes })),
+            z.object({ kind: z.literal("unparsable"), detail: z.string() }),
+        ]),
+    }),
+    z.object({ kind: z.literal("unparsable") }),
+    z.object({ kind: z.literal("missing_columns"), missing: texts, columns: texts }),
+    z.object({ kind: z.literal("over_budget"), cells: z.number(), budget: z.number(), columns: texts, totalRows: z.number() }),
+]);
+
+/** The worker parses the bytes of a file, thus the host reads each answer of it as data from outside. */
+const viewAnswerSchema = z.discriminatedUnion("kind", [
+    z.object({
+        kind: z.literal("card"),
+        card: z.string().max(TOOL_OUTPUT_KEEP_MAX),
+        png: z.instanceof(Uint8Array).refine(isPng),
+        facts: ViewFactsSchema,
+    }),
+    z.object({ kind: z.literal("unreadable"), detail: z.string() }),
+    z.object({ kind: z.literal("file"), path: z.string(), entry: z.string().optional(), refusal: tableRefusalSchema }),
+    z.object({ kind: z.literal("over_bytes") }),
+    z.object({ kind: z.literal("over_cells"), cells: z.number() }),
+]);
+
+const boundedCardSchema = viewCardSchema.refine(({ markup }) => Buffer.byteLength(markup) <= MARKUP_MAX_BYTES);
+
+const OTHER_FORM = "the picture did not draw, because the worker gave an answer in another form";
+const readAnswer = Result.fromThrowable(
+    (answer: HostTaskAnswer<ViewCardTask>) => viewAnswerSchema.parse(answer),
+    () => OTHER_FORM,
+);
+const readCard = Result.fromThrowable(
+    (card: string) => parseJsonAs(card, boundedCardSchema),
+    () => OTHER_FORM,
 );
 
-const OVER_BYTES = `the table and the trees of the view hold more than ${String(TABLE_READ_CAP_BYTES / (1024 * 1024))} MiB together; ${TOO_LARGE}`;
+const SHARED_BYTES = `the table and the trees of the view hold at most ${String(TABLE_READ_CAP_BYTES / (1024 * 1024))} MiB together; ${TOO_LARGE}`;
 
 /** Draw the chart of a view from its files. The error is a sentence for the agent. */
 export async function drawView(
@@ -56,21 +89,20 @@ export async function drawView(
     if (chart === null) return err("the view names no chart, because the app picked one from the columns; give `chart` with its type and its columns");
     const view = { ...rest, chart };
     const trees = chart.type === "heatmap" ? chart.trees : undefined;
-    const read = (path: string): Promise<Result<ViewFile, string>> =>
-        readTableFile({ workspaceFs: deps.workspaceFs, session: deps.session, path, tooLarge: TOO_LARGE });
+    const read = (path: string, maxBytes: number, tooLarge: string): Promise<Result<ViewFile, string>> =>
+        readTableFile({ workspaceFs: deps.workspaceFs, session: deps.session, path, maxBytes, tooLarge });
 
     const readFiles = async (): Promise<Result<ViewFiles<ViewFile>, string>> => {
-        const table = await read(view.source.path);
+        const table = await read(view.source.path, TABLE_READ_CAP_BYTES, TOO_LARGE);
         if (table.isErr()) return err(table.error);
         const files: { x?: ViewFile; y?: ViewFile } = {};
-        let held = table.value.bytes.byteLength;
+        let rest = TABLE_READ_CAP_BYTES - table.value.bytes.byteLength;
         for (const axis of ["x", "y"] as const) {
             const tree = trees?.[axis];
             if (tree === undefined) continue;
-            const file = await read(tree.dataPath);
+            const file = await read(tree.dataPath, rest, SHARED_BYTES);
             if (file.isErr()) return err(file.error);
-            held += file.value.bytes.byteLength;
-            if (held > TABLE_READ_CAP_BYTES) return err(OVER_BYTES);
+            rest -= file.value.bytes.byteLength;
             files[axis] = file.value;
         }
         return ok({ table: table.value, trees: files });
@@ -79,16 +111,16 @@ export async function drawView(
     const limits = { markupBytes: MARKUP_MAX_BYTES, cardChars: TOOL_OUTPUT_KEEP_MAX };
     const budget = { bytes: TABLE_READ_CAP_BYTES, cells: TABLE_CELL_BUDGET };
     const drawn = await deps.draw({ title, view, limits, budget }, readFiles, deps.signal);
-    return drawn.andThen((answer) => {
+    return drawn.andThen(readAnswer).andThen((answer): Result<DrawnView, string> => {
         switch (answer.kind) {
             case "card":
-                return drawnViewOf(answer);
+                return readCard(answer.card).map((card) => ({ card, png: answer.png, facts: answer.facts }));
             case "unreadable":
                 return err(answer.detail);
             case "file":
                 return err(tableRefusal({ path: answer.path, entry: answer.entry, tooLarge: TOO_LARGE }, answer.refusal));
             case "over_bytes":
-                return err(OVER_BYTES);
+                return err(SHARED_BYTES);
             case "over_cells":
                 return err(
                     `the table and the trees of the view hold ${String(answer.cells)} cells in the used columns, over the limit of ${String(TABLE_CELL_BUDGET)} cells; ${TOO_LARGE}`,
