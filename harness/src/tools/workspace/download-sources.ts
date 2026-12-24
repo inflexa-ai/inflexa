@@ -1,9 +1,9 @@
-/** The sources of the downloaded files among the project files that a tool shows. */
+/** The downloads that gave the project files that a tool shows. */
 
 import { describeSource } from "../../downloads/source.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { Querier } from "../../state/db.js";
-import { readDownloadSources, type ProjectFile } from "../../state/downloads.js";
+import { readDownloadSources, type DownloadedFile, type ProjectFile } from "../../state/downloads.js";
 import type { ReadTarget } from "../../workspace/read-access.js";
 
 type VersionedProjectFile = ProjectFile & { readonly version: string };
@@ -13,8 +13,8 @@ export function projectFileOf(target: ReadTarget, version: string): VersionedPro
     return target.root.kind === "index_root" ? { indexRootId: target.root.indexRootId, path: target.relative, version } : undefined;
 }
 
-/** The source of each given file that a download gave and that did not change after it, by its position. */
-export async function downloadSourcesOf(pool: Querier, files: readonly (VersionedProjectFile | undefined)[]): Promise<readonly (string | undefined)[]> {
+/** The download of each given file that a download gave and that did not change after it, by its position. */
+export async function downloadsOf(pool: Querier, files: readonly (VersionedProjectFile | undefined)[]): Promise<readonly (DownloadedFile | undefined)[]> {
     const keyOf = (file: ProjectFile): string => `${file.indexRootId}/${file.path}`;
     const downloads = unwrapOrThrow(
         await readDownloadSources(
@@ -25,6 +25,11 @@ export async function downloadSourcesOf(pool: Querier, files: readonly (Versione
     const downloadOf = new Map(downloads.map((download) => [keyOf(download), download]));
     return files.map((file) => {
         const download = file === undefined ? undefined : downloadOf.get(keyOf(file));
-        return download === undefined || download.version !== file?.version ? undefined : describeSource(download.source);
+        return download?.version === file?.version ? download : undefined;
     });
+}
+
+/** The source of each file of {@link downloadsOf}, as a tool shows it. */
+export async function downloadSourcesOf(pool: Querier, files: readonly (VersionedProjectFile | undefined)[]): Promise<readonly (string | undefined)[]> {
+    return (await downloadsOf(pool, files)).map((download) => (download === undefined ? undefined : describeSource(download.source)));
 }

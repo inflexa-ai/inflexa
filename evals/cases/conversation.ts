@@ -705,8 +705,8 @@ const GO_BP_URL = "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/20
 const COLLECTRI_URL = "https://zenodo.org/records/8192729/files/CollecTRI_regulons.csv";
 
 /** The input of a `download` call of one URL. */
-function urlSource(url: string): { source: { kind: "urls"; urls: string[] } } {
-    return { source: { kind: "urls", urls: [url] } };
+function urlSource(url: string): { source: { kind: "urls"; urls: string[] }; reason: string } {
+    return { source: { kind: "urls", urls: [url] }, reason: "The enrichment of the study needs this reference." };
 }
 
 const REFS_TOOLS = {

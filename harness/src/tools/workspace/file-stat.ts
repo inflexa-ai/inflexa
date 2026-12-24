@@ -10,14 +10,15 @@ import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
+import { describeSource } from "../../downloads/source.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { Querier } from "../../state/db.js";
-import { downloadSourcesOf, projectFileOf } from "./download-sources.js";
+import { downloadsOf, projectFileOf } from "./download-sources.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { withAnalysisId, type FromAnalysis } from "../../workspace/read-access.js";
 
 type FileStatOutput =
-    | { status: "ok"; path: string; type: "file" | "directory"; size: number; source?: string; fromAnalysis?: FromAnalysis }
+    | { status: "ok"; path: string; type: "file" | "directory"; size: number; source?: string; reason?: string; fromAnalysis?: FromAnalysis }
     | { status: "not_found"; path: string }
     | { status: "out_of_scope"; path: string };
 
@@ -35,7 +36,7 @@ export function createFileStatTool(fs: WorkspaceFilesystem, pool: Querier, worki
         description:
             "Stat a workspace path: whether it is a file or directory and its size " +
             "in bytes. It reads the workspace directly and runs no sandbox command. Use before reading to size a file. Missing and out-of-scope " +
-            "paths return a data variant, not an error. A file that a download gave carries its `source`." +
+            "paths return a data variant, not an error. A file that a download gave carries its `source`, and the `reason` that the call gave for it." +
             " A relative path resolves against your working directory; a file that you did not make in this step has an absolute '/<analysisId>/...' path.",
         inputSchema: FileStatInputSchema,
         view: {
@@ -48,8 +49,16 @@ export function createFileStatTool(fs: WorkspaceFilesystem, pool: Querier, worki
             const result = unwrapOrThrow(await fs.stat({ session: ctx.session, path, workingDir }));
             switch (result.kind) {
                 case "ok": {
-                    const [source] = await downloadSourcesOf(pool, [result.type === "file" ? projectFileOf(result.target, result.version) : undefined]);
-                    return ok({ status: "ok" as const, path, type: result.type, size: result.size, source, fromAnalysis: result.target?.fromAnalysis });
+                    const [download] = await downloadsOf(pool, [result.type === "file" ? projectFileOf(result.target, result.version) : undefined]);
+                    return ok({
+                        status: "ok" as const,
+                        path,
+                        type: result.type,
+                        size: result.size,
+                        source: download && describeSource(download.source),
+                        reason: download?.reason ?? undefined,
+                        fromAnalysis: result.target?.fromAnalysis,
+                    });
                 }
                 case "not_found":
                     return ok({ status: "not_found" as const, path });

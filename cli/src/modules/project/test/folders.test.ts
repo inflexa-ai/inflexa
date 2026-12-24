@@ -436,7 +436,7 @@ function memoryLedger(): ReturnType<typeof fakeTransactionalPool> {
     let ledger: readonly object[] = [];
     return fakeTransactionalPool(({ text, values }) => {
         if (text.includes("INSERT INTO cortex_downloads")) {
-            const [roots = [], paths = [], versions = [], sizes = [], , , , sources = []] = cells.parse(values);
+            const [roots = [], paths = [], versions = [], sizes = [], , , , sources = [], , reasons = []] = cells.parse(values);
             ledger = paths.map((path, row) => ({
                 index_root_id: roots[row],
                 path,
@@ -444,6 +444,7 @@ function memoryLedger(): ReturnType<typeof fakeTransactionalPool> {
                 size_bytes: String(sizes[row]),
                 source: parsedJson(String(sources[row]), DownloadSourceSchema),
                 downloaded_at: new Date(0),
+                reason: reasons[row],
             }));
         }
         return text.includes("JOIN cortex_downloads") ? ledger : [];
@@ -492,7 +493,7 @@ describe("the lineage of a download", () => {
                     pause: () => Promise.resolve(),
                 },
             });
-            const { downloads } = (await tool.execute({ source: { kind: "urls", urls: [url] } }, buildToolContext(session)))._unsafeUnwrap();
+            const { downloads } = (await tool.execute({ source: { kind: "urls", urls: [url] }, reason: "Compare the genes" }, buildToolContext(session)))._unsafeUnwrap();
             const downloaded = present(present(downloads[0]).path);
 
             const step = { runId: "run-1", stepId: "qc" };
