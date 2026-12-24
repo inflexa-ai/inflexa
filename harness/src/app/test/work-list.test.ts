@@ -81,10 +81,10 @@ async function startWaiting(spec: Waiting): Promise<string> {
     return workflowId;
 }
 
-async function waitForWaiting(expected: number): Promise<Work[]> {
+async function waitForWaiting(expected: number, analysisId?: string): Promise<Work[]> {
     const deadline = Date.now() + 15_000;
     for (;;) {
-        const listed = await work.list();
+        const listed = await work.list(analysisId);
         if (listed.flatMap((item) => item.waiting).length >= expected) return listed;
         if (Date.now() > deadline) throw new Error(`the list did not show ${expected} waiting workflows`);
         await Bun.sleep(25);
@@ -125,6 +125,24 @@ describe("the list of the active work", () => {
         expect(await work.resume(sessionOf("a-list-2"), runId)).toEqual({ kind: "resumed", workflows: 2 });
         await Promise.all([turnWorkflow, stepOne, stepTwo].map((id) => DBOS.retrieveWorkflow(id).getResult()));
         expect(await work.list()).toEqual([]);
+    }, 30_000);
+
+    it("refuses a resume of work whose waiting workflows do not all belong to the person", async () => {
+        const runId = rig.nextWorkflowId("run-mixed-");
+        const spec = { workId: runId, workKind: "run", waiter: { kind: "run" }, analysisId: "a-list-mixed" } as const;
+        const waits = [await startWaiting({ ...spec, userId: "u-1" }), await startWaiting({ ...spec, userId: "u-2" })];
+        await waitForWaiting(2, "a-list-mixed");
+
+        for (const user of ["u-1", "u-2"])
+            expect(await work.resume(sessionOf("a-list-mixed", user), runId)).toEqual({
+                kind: "refused",
+                reason: "only the person who started the work resumes it",
+            });
+
+        const sent = await rig.pool.query("SELECT 1 FROM dbos.notifications WHERE destination_uuid = ANY($1::text[])", [waits]);
+        expect(sent.rows).toEqual([]);
+        await Promise.all(waits.map((workflowId) => DBOS.cancelWorkflow(workflowId)));
+        expect(await work.list("a-list-mixed")).toEqual([]);
     }, 30_000);
 
     it("omits the waiter of a wait whose row has none", async () => {

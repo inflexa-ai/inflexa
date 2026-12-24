@@ -73,7 +73,7 @@ export type WorkStop = { readonly kind: "stopped"; readonly work: Work } | { rea
 export type WorkResume =
     | { readonly kind: "resumed"; readonly workflows: number }
     | { readonly kind: "not_found" }
-    /** The host refused to renew the run credential under the session, thus the work stays paused. */
+    /** Another person started the work, or the host refused to renew the run credential, thus the work stays paused. */
     | { readonly kind: "refused"; readonly reason: string };
 
 /** `workflows` is the count of waits in `retrying` that the hold reached. A wait in `paused` needs no hold. */
@@ -108,8 +108,8 @@ export type WorkSurface = {
     /**
      * Resume the work: each of its waiting workflows sends its request again. A wait in `retrying` ends at once, thus
      * the same call is "retry now". For a turn, the credential of the session goes to the turn first. For a
-     * run, the host renews the run credential under the session first, and a refusal sends nothing. Work of a
-     * different analysis than the session gives `not_found`.
+     * run, the host renews the run credential under the session first. Only the person who started the work resumes it.
+     * A refusal sends nothing. Work of a different analysis than the session gives `not_found`.
      */
     resume(session: ChatTurnSession, workId: string): Promise<WorkResume>;
     /**
@@ -327,16 +327,14 @@ export function createWork(deps: WorkDeps): WorkSurface {
         async resume(session, workId) {
             const records = unwrapOrThrow(await queryPausesOfWork(deps.pool, { analysisId: analysisScopeOf(session.scope).analysisId }, workId));
             if (records.length === 0) return { kind: "not_found" };
+            // The resumed work runs under the identity and the credential of this session, thus only the person of the work resumes
+            // it. Work with no recorded person has nobody who can resume it.
+            if (records.some((record) => record.userId !== session.identity.user)) {
+                logger.warn("work resume refused", { workId, reason: "not_person_of_work" });
+                return { kind: "refused", reason: "only the person who started the work resumes it" };
+            }
             // Each workflow of one work holds the same run credential, thus one renewal covers the work.
             const runSession = records.find((record) => record.runSession !== undefined)?.runSession;
-            // Only the launcher of a run resumes it, thus no person reaches the view of the run of another person. A run with no
-            // recorded launcher has nobody who can resume it.
-            const runRecord = records.find((record) => record.workKind === "run");
-            const launcher = runRecord === undefined ? undefined : (runSession?.identity.user ?? runRecord.userId);
-            if (runRecord !== undefined && launcher !== session.identity.user) {
-                logger.warn("work resume refused", { workId, reason: "not_launcher" });
-                return { kind: "refused", reason: "only the person who launched the run resumes it" };
-            }
             if (runSession !== undefined) {
                 const renewed = await passGate("RunAuthorizer.renew", deps.runAuthorizer.renew(runSession, session.auth));
                 if (renewed.isErr()) {

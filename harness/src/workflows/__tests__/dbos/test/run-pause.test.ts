@@ -489,7 +489,7 @@ describe("the pause of a run", () => {
         const other = { ...sessionOf(current.analysisId), identity: { user: "u-2", org: "org-1" } };
         expect(await createWork({ pool: rig.pool, ...WORK_DEPS }).resume(other, runId)).toEqual({
             kind: "refused",
-            reason: "only the person who launched the run resumes it",
+            reason: "only the person who started the work resumes it",
         });
         expect((await DBOS.getWorkflowStatus(row.workflowId))?.status).toBe("PENDING");
 
