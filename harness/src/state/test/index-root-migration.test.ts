@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Kysely, PostgresDialect } from "kysely";
 import type { Pool } from "pg";
 
-import { withSchema } from "../../__tests__/setup/postgres.js";
+import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { readIndexRootProfiles } from "../index-root-profiles.js";
 import { renameSourcesToIndexRoots } from "../migrations/20261217130000_rename_sources_to_index_roots.js";
 import { queryPausesOfWork } from "../paused-work.js";
@@ -28,17 +28,18 @@ const TABLES = [
 
 const HASH = "a".repeat(64);
 
+let rig: DbosTestRig;
 let pool: Pool;
 let schemaName: string;
-let drop: () => Promise<void>;
 
 beforeEach(async () => {
-    ({ pool, schemaName, drop } = await withSchema("index-root-migration"));
+    rig = await setupDbosForTests("index-root-migration");
+    ({ pool, schemaName } = rig);
     await restoreTheOldLedgers(pool);
 });
 
 afterEach(async () => {
-    await drop();
+    await rig.drop();
 });
 
 /** Run this migration alone. A later migration clears the profiles, thus a test of the kept rows does not run it. */
