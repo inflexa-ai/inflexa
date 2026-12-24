@@ -328,12 +328,12 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
         // recovered step reaches this line again. `capExecStreams` cuts the
         // streams and keeps every other field, thus the kernel accounting the
         // sandbox reported reaches the record intact.
-        exec: (ref, request, emit, deadline, givenExecId) =>
+        exec: (ref, request, emit, deadline, givenExecId, access) =>
             DBOS.runStep(
                 async () => {
                     const execId = givenExecId ?? stepExecId();
                     stableSpan("sandbox.exec", "sandbox.exec", { [ATTR_INFLEXA_EXEC_ID]: execId });
-                    const result = capExecStreams(await runExec(ref, execId, request, emit, deadline, execDeps), streamCap);
+                    const result = capExecStreams(await runExec(ref, execId, request, emit, deadline, execDeps, access), streamCap);
                     if (result.syntheticFailure !== undefined) recordSpanFailure(result.syntheticFailure.reason, { [ATTR_INFLEXA_SANDBOX_ID]: ref.sandboxId });
                     recordSandboxExec({
                         execId,

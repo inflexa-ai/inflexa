@@ -33,6 +33,7 @@ import type { Logger } from "../lib/logger.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { defineTool, type Tool, type ToolError } from "../tools/define-tool.js";
+import { findProviderError, modelFailureClass } from "../providers/errors.js";
 import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import { renderIndexRootWorkspace, renderSandbox, renderTurnBudget } from "../prompts/briefing.js";
 import type { BoundLease, SandboxLeases } from "../sandbox/leases.js";
@@ -528,6 +529,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             session: forStep(runSession, DATA_PROFILE_STEP_LITERAL),
             indexRootPath: workspaceRoot,
             work: { kind: "profile", id: workflowId },
+            pause,
             emit: (part) => DBOS.writeStream("events", part),
         });
         // The size of a profile is fixed: it reads headers and one example of each group, never a whole file.
@@ -637,7 +639,10 @@ const PROFILE_HEADER_RESULT_STEP = "profile-header-result";
  */
 const PROFILE_ERROR_MAX_LEN = 200;
 export function profileFailureReason(err: unknown): string {
-    const raw = errorMessageOf(err) ?? textOf(err);
+    const model = findProviderError(err);
+    // The message of a request that the host refused holds the reason of the host.
+    const refused = model !== undefined && (model.type !== "provider" || model.refusedByHost === true);
+    const raw = (refused ? modelFailureClass(err) : errorMessageOf(err)) ?? textOf(err);
     const firstLine = collapseWhitespace(presentFirst(raw.split("\n", 1), "the first line of the error"));
     return firstLine.length > PROFILE_ERROR_MAX_LEN ? firstLine.slice(0, PROFILE_ERROR_MAX_LEN - 1) + "…" : firstLine || "Data profiling failed";
 }

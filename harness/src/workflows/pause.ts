@@ -19,9 +19,11 @@ import { z } from "zod";
 
 import type { RunSession } from "../auth/types.js";
 import {
+    AccessRefused,
     agentOrThrow,
     CredentialRefused,
     CredentialSignInNeeded,
+    fatalHostFailureOf,
     hostFailureOf,
     HostOutage,
     type AgentBuild,
@@ -86,7 +88,8 @@ export function pauseTopic(pauseId: string): string {
 export function pauseCauseOf(failure: unknown): PauseCause | undefined {
     if (isTurnCredentialMissing(failure)) return { kind: "credential" };
     if (failure instanceof CredentialSignInNeeded) return { kind: "sign-in", target: failure.need.target, owner: failure.need.owner };
-    const hostFailure = hostFailureOf(failure);
+    const hostFailure = fatalHostFailureOf(failure);
+    if (hostFailure instanceof AccessRefused) return hostFailure.suspend ? { kind: "host", reason: hostFailure.reason } : undefined;
     if (hostFailure !== undefined) return { kind: hostFailure instanceof HostOutage ? "outage" : "credential" };
     const model = modelFailureOf(failure);
     switch (model.kind) {

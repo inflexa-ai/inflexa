@@ -93,7 +93,7 @@ export type {
     VersionRef,
 } from "./catalog/types.js";
 export { ownerOf, ownersOf, singleCatalog } from "./catalog/owner.js";
-export { CredentialRefused, HostOutage, SignInRequired } from "./catalog/sign-in.js";
+export { AccessRefused, CredentialRefused, HostOutage, SignInRequired } from "./catalog/sign-in.js";
 export type { AgentBuild, SignInNeed } from "./catalog/sign-in.js";
 // The shared import pipeline. `@inflexa-ai/harness/contracts/customization-import` gives the same module to a browser.
 export {
@@ -864,7 +864,9 @@ export type { AcquireOutcome, BoundLease, LeaseBinding, NoLease, SandboxLeases }
 // label set.
 // Hook: the read volume. An optional gate on the sandbox part of the assembly. It
 // gives a machine on Kubernetes a volume of the host for its read-only trees.
-export type { ResolveReadVolume, ResolveSandboxLabels, SandboxLabels, SandboxReadVolume, SandboxSpec } from "./sandbox/types.js";
+// Hook: the access of a command. An optional gate on the sandbox part of the assembly.
+// The sandbox module asks it before a command and while the command runs.
+export type { ConfirmAccess, ResolveReadVolume, ResolveSandboxLabels, SandboxLabels, SandboxReadVolume, SandboxSpec } from "./sandbox/types.js";
 export type { SpawnSession } from "./auth/types.js";
 // The throw of the client seam. An embedder matches the class and reads the
 // typed variant on `error`, instead of a string match on the message.

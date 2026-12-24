@@ -4,8 +4,10 @@
  * then removes the tools for an agent that a person answers, and pauses the work of an agent with no person.
  */
 
+import { z } from "zod";
+
 import type { CredentialOwnerLevel, CredentialTarget } from "../contracts/chat-parts.js";
-import { errorMessageOf, errorNameOf } from "../lib/thrown.js";
+import { errorMessageOf, errorNameOf, findInCauseChain } from "../lib/thrown.js";
 
 export class SignInRequired extends Error {
     override readonly name = "SignInRequired";
@@ -48,23 +50,59 @@ export class HostOutage extends Error {
     }
 }
 
+/**
+ * The host refused the access of a sandbox command (`ConfirmAccess`). With `suspend`, the work pauses with the cause `host`
+ * and the reason. Else the work fails. The message holds no reason, because a failed profile shows its message.
+ */
+export class AccessRefused extends Error {
+    override readonly name = "AccessRefused";
+
+    constructor(
+        readonly reason: string,
+        readonly suspend: boolean,
+        options?: ErrorOptions,
+    ) {
+        super("the host refused the access of a command", options);
+    }
+}
+
+/** An `AccessRefused` as DBOS gives it back from the record of a failed step. */
+const RecordedRefusalSchema = z.object({ name: z.literal("AccessRefused"), reason: z.string(), suspend: z.boolean() });
+
 /** The failures of the host that work waits for. */
 export type HostFailure = CredentialRefused | HostOutage;
 
 /**
- * The failure of the host in a thrown value, or `undefined` for each other failure. The name decides too, and not only
- * the class: a replay of DBOS gives a recorded error back as a plain `Error` with its name.
+ * The failure of the host in a thrown value or in its causes, or `undefined` for each other failure. A file store of the
+ * host gives its failure as the cause of a file error. The name decides too, and not only the class: a replay of DBOS
+ * gives a recorded error back as a plain `Error` with its name.
  */
 export function hostFailureOf(thrown: unknown): HostFailure | undefined {
-    if (thrown instanceof CredentialRefused || thrown instanceof HostOutage) return thrown;
-    switch (errorNameOf(thrown)) {
+    return findInCauseChain(thrown, hostFailureIn);
+}
+
+function hostFailureIn(link: object): HostFailure | undefined {
+    if (link instanceof CredentialRefused || link instanceof HostOutage) return link;
+    switch (errorNameOf(link)) {
         case "CredentialRefused":
-            return new CredentialRefused(errorMessageOf(thrown), { cause: thrown });
+            return new CredentialRefused(errorMessageOf(link), { cause: link });
         case "HostOutage":
-            return new HostOutage(errorMessageOf(thrown), { cause: thrown });
+            return new HostOutage(errorMessageOf(link), { cause: link });
         default:
             return undefined;
     }
+}
+
+/**
+ * The failure of the host that ends the series of a loop, and that no tool gives as its result: each {@link HostFailure},
+ * and a refused access of a command. The model must not read a refusal and go on.
+ */
+export function fatalHostFailureOf(thrown: unknown): HostFailure | AccessRefused | undefined {
+    return findInCauseChain<HostFailure | AccessRefused>(thrown, (link) => {
+        if (link instanceof AccessRefused) return link;
+        const recorded = RecordedRefusalSchema.safeParse(link);
+        return recorded.success ? new AccessRefused(recorded.data.reason, recorded.data.suspend, { cause: link }) : hostFailureIn(link);
+    });
 }
 
 /** An attached credential of an agent that needs a sign-in, and whose sign-in it is. */

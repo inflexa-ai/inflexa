@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
-import { err, ok } from "neverthrow";
+import { err, errAsync, ok } from "neverthrow";
 import { z } from "zod";
 
-import { HostOutage } from "../../../catalog/sign-in.js";
+import { CredentialRefused, HostOutage } from "../../../catalog/sign-in.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 
 import { runLoop, withRunScript } from "../../../loop/run-loop.js";
@@ -29,7 +29,9 @@ import { conversationSessionDir } from "../../../workspace/paths.js";
 import { createScriptFileTools } from "../file-tools.js";
 import { createScriptScratch } from "../scratch.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
-import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
+import { diskReads, memoryHost } from "../../../workspace/__fixtures__/read-access.js";
+import type { HostFiles } from "../../../workspace/host-files.js";
+import { createReadFileTool } from "../../workspace/read-file.js";
 
 const searchGene = defineTool({
     id: "search_gene",
@@ -73,6 +75,33 @@ describe("run_script", () => {
             cause: outage,
         });
     });
+
+    test("throws a refused credential that a nested call met, also when the script catches it", async () => {
+        const refused = new CredentialRefused("the mandate is closed");
+        const vault = defineTool({
+            id: "vault",
+            description: "Read a value of the host.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            execute: () => Promise.reject(refused),
+        });
+        await expect(run("try { await tools.vault({}); } catch {} return 1;", [vault])).rejects.toMatchObject({
+            name: "CredentialRefused",
+            message: refused.message,
+            cause: refused,
+        });
+    });
+
+    for (const failure of [new HostOutage("the file service restarts"), new CredentialRefused("the mandate is closed")]) {
+        test(`throws the ${failure.name} of a file read of the host, also when the script catches it`, async () => {
+            const { host } = memoryHost({ "notes.txt": "hello" });
+            const files: HostFiles = { ...host, read: () => errAsync({ type: "fetch_failed", op: "host.read", cause: failure }) };
+            const readFile = createReadFileTool(createWorkspaceFilesystem({ files, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }));
+            const code = 'try { await tools.read_file({ path: "notes.txt" }); } catch {} return 1;';
+            await expect(run(code, [readFile])).rejects.toMatchObject({ name: failure.name, message: failure.message, cause: failure });
+        });
+    }
 
     test("throws the outage also when the end of a call that still runs fails", async () => {
         const outage = new HostOutage("the vault does not answer");
@@ -524,13 +553,14 @@ describe("run_script with a scratch directory", () => {
         };
     }
 
+    let vaultFailure: Error = new HostOutage("the vault does not answer");
     const vault = defineTool({
         id: "vault",
         description: "Read a value of the host.",
         inputSchema: z.object({}),
         view: "none",
         describeCall: "none",
-        execute: () => Promise.reject(new HostOutage("the vault does not answer")),
+        execute: () => Promise.reject(vaultFailure),
     });
 
     const code = `
@@ -661,6 +691,32 @@ describe("run_script with a scratch directory", () => {
                 ok: false,
             },
         ]);
+    });
+
+    test("a script that meets a refused credential after a write gives its card and its record, and then the refusal", async () => {
+        const { tool, ctx, emitted } = setup();
+        const refusedCode =
+            'await tools.write_derived({ name: "top.csv", rows: [{ gene: "TP53" }] }); try { await tools.vault({}); } catch (failure) { await tools.write_derived({ name: "seen.csv", rows: [{ seen: String(failure.message) }] }); } return 1;';
+        const before = vaultFailure;
+        vaultFailure = new CredentialRefused("the mandate is closed");
+        try {
+            const failed: unknown = await tool.execute({ code: refusedCode }, ctx).then(
+                () => undefined,
+                (failure: unknown) => failure,
+            );
+            tool.foldCallRecord?.(readToolCallRecord(failed));
+
+            expect(failed).toMatchObject({ name: "CredentialRefused", message: "the mandate is closed" });
+            const dir = conversationSessionDir(THREAD);
+            const writes = [{ path: `${dir}/derived/top.csv` }, { path: `${dir}/derived/seen.csv` }];
+            const cards = emitted.filter((event) => z.object({ type: z.literal("data-file-reference") }).safeParse(event).success);
+            expect(cards).toMatchObject([{ data: { files: [...writes, { path: `${dir}/scripts/toolu_1.js` }] } }]);
+            expect(events).toMatchObject([{ type: "run-script", writes, ok: false }]);
+            // The reason of the host is for the log only, and the script can write what it catches.
+            expect(readFileSync(join(root, dir, "derived/seen.csv"), "utf8")).not.toContain("mandate");
+        } finally {
+            vaultFailure = before;
+        }
     });
 
     test("a card that does not reach the stream does not replace the outage, and the record stays", async () => {

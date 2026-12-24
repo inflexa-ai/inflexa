@@ -12,6 +12,7 @@ import {
     RequestTimeoutError,
     toProviderError,
 } from "../errors.js";
+import { headersRefusalError } from "../request-headers.js";
 import { presentAt } from "../../lib/present.js";
 
 /** Build a synthetic API error carrying an HTTP status, SDK-shaped. */
@@ -417,6 +418,12 @@ describe("modelFailureClass", () => {
             "the model endpoint could not be reached",
         );
         expect(modelFailureClass(toProviderError(new Error("Unexpected token"), "w"))).toBe("the reply of the model could not be read");
+    });
+
+    it("names a request that the host refused with no flag, and keeps the reason of the host out", () => {
+        const refused = headersRefusalError({ kind: "failed", gate: "resolveRequestHeaders", reason: "prompt is too long for u-1", transient: false }, "w");
+
+        expect(modelFailureClass(refused)).toBe("the host refused the model request");
     });
 
     it("keeps the free text of a host reason out of a suspend class", () => {

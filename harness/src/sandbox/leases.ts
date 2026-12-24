@@ -21,7 +21,7 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import type { SpawnSession } from "../auth/types.js";
-import { HostOutage } from "../catalog/sign-in.js";
+import { AccessRefused, CredentialRefused, HostOutage } from "../catalog/sign-in.js";
 import { clampResources, type ResourcePolicy, type ResourceSpec } from "../config/resource-limits.js";
 import type { PauseEnd, PausePart, PauseWaiter, WorkKind } from "../contracts/chat-parts.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
@@ -57,18 +57,18 @@ import {
     type LeaseOwnerId,
     type LeaseRecord,
 } from "../state/sandbox-leases.js";
-import { workPause } from "../workflows/pause.js";
+import { outageDelayMs, readWhenHostAnswers, workPause, type InPlacePause } from "../workflows/pause.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ResolveProjectView } from "../workspace/project-view.js";
 import type { SandboxClient } from "./client.js";
 import { noteExecOutcome, summarizeExec } from "./exec-outcome.js";
-import { leaseStepExecId } from "./exec.js";
+import { ACCESS_VALID_MS, leaseStepExecId, type ExecAccess } from "./exec.js";
 import { keyedSandboxIdentity } from "./identity.js";
 import { LEASE_OBJECT, leaseIdPrefix, leaseRecordsDirOf, leaseRecordTail, newLeaseId, withoutLeaseIds } from "./lease-names.js";
 import { readMountsOf } from "./read-mounts.js";
 import { registerSandboxReconciler } from "./reconciler.js";
 import { SandboxFailure } from "./sandbox-error.js";
-import type { ExecEmit, ExecRequest, ExecResult, ResolveReadVolume, SandboxReadMounts, SandboxRef, ToolchainSource } from "./types.js";
+import type { ConfirmAccess, ExecEmit, ExecRequest, ExecResult, ResolveReadVolume, SandboxReadMounts, SandboxRef, ToolchainSource } from "./types.js";
 
 /** The poll of a consumer that waits for its grant. */
 const GRANT_POLL_MS = 1_000;
@@ -110,6 +110,8 @@ export type LeaseBinding = {
     readonly indexRootPath?: string;
     /** The work of the consumer. A pause at the label gate belongs to it. */
     readonly work: { readonly kind: WorkKind; readonly id: string };
+    /** The pause of the work. An exec waits out an outage of the host with it. */
+    readonly pause: InPlacePause;
     readonly spawn?: LeaseSpawnSpec;
     /** Writes a part to the stream of the consumer. A wait mirrors the pause at the label gate through it. */
     readonly emit?: (part: PausePart) => Promise<void>;
@@ -169,6 +171,8 @@ export type SandboxLeasesConfig = {
     readonly resolveProjectView: ResolveProjectView;
     /** The volume of the host that takes the place of the sources and the other analyses. Kubernetes only. */
     readonly resolveReadVolume?: ResolveReadVolume;
+    /** Confirms the access of each command. Absent: each command runs to its end. */
+    readonly confirmAccess?: ConfirmAccess;
     readonly runAuthorizer: RunAuthorizer;
     /** Default {@link DEFAULT_IDLE_PERIOD_MS}. */
     readonly idlePeriodMs?: number;
@@ -176,6 +180,8 @@ export type SandboxLeasesConfig = {
     readonly logger?: Logger;
     /** The DBOS client of the mailbox. */
     readonly dbosClient: () => Promise<DBOSClient>;
+    /** The clock of the confirmations of the host. Defaults to `Date.now`. */
+    readonly nowMs?: () => number;
     /** The fetch of the health probe. Defaults to `globalThis.fetch`. */
     readonly fetch?: (url: string, init?: RequestInit) => Promise<Response>;
 };
@@ -191,6 +197,12 @@ type StartOutcome = { readonly kind: "ready" } | { readonly kind: "refused"; rea
 /** `suspended` and `outage`: the host refused the machine, and a person or time repairs it. */
 type SpawnOutcome = StartOutcome | { readonly kind: "suspended"; readonly reason: string } | { readonly kind: "outage"; readonly reason: string };
 type SpawnFailure = Exclude<SpawnOutcome, { readonly kind: "ready" }>;
+
+/** The answer of the access gate to one question. */
+type AccessAnswer =
+    | { readonly kind: "confirmed" }
+    | { readonly kind: "outage" }
+    | { readonly kind: "refused"; readonly refusal: AccessRefused | CredentialRefused };
 
 function sameSize(a: ResourceSpec, b: ResourceSpec): boolean {
     return a.cpu === b.cpu && a.memoryGb === b.memoryGb && (a.gpu?.count ?? 0) === (b.gpu?.count ?? 0);
@@ -216,6 +228,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
     const { pool, client } = config;
     const idlePeriodMs = config.idlePeriodMs ?? DEFAULT_IDLE_PERIOD_MS;
     const fetchImpl = config.fetch ?? fetch;
+    const nowMs = config.nowMs ?? Date.now;
 
     /** Remove a machine. The sweep removes a machine whose teardown failed, thus nothing leaks for long. */
     const teardownQuietly = async (sandboxId: string): Promise<void> => {
@@ -591,9 +604,92 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         }
     };
 
-    const exec = async (binding: LeaseBinding, request: ExecRequest, emit: ExecEmit, invocationId?: string): Promise<Result<ExecResult, NoLease>> => {
+    /** The questions of one exec to the access gate of the host. */
+    const accessOf = ({ session, pause }: LeaseBinding): ExecAccess | undefined => {
+        const { confirmAccess } = config;
+        if (confirmAccess === undefined) return undefined;
+        let confirmedAtMs = 0;
+        const ask = async (): Promise<AccessAnswer> => {
+            const askedAtMs = nowMs();
+            const asked = await passGate("confirmAccess", confirmAccess(session));
+            if (asked.isOk()) {
+                confirmedAtMs = askedAtMs;
+                return { kind: "confirmed" };
+            }
+            const { kind, reason } = asked.error;
+            if (kind === "failed" && asked.error.transient) return { kind: "outage" };
+            logger.warn("the host refused the access of a command", { runId: session.runFrame.runId, stepId: session.runFrame.stepId, kind, reason });
+            return { kind: "refused", refusal: kind === "credential" ? new CredentialRefused() : new AccessRefused(reason, kind === "suspended") };
+        };
+        return {
+            get confirmedAtMs() {
+                return confirmedAtMs;
+            },
+            check: async () => {
+                const answer = await ask();
+                if (answer.kind === "refused") throw answer.refusal;
+                return answer.kind === "confirmed";
+            },
+            wait: async () => {
+                // The refusal is a value inside the wait. The wait in place asks again after a `CredentialRefused` that it sees,
+                // and then the output that the host refused could go out.
+                const answer = await readWhenHostAnswers(pause, async () => {
+                    const given = await ask();
+                    if (given.kind === "outage") throw new HostOutage();
+                    return given;
+                });
+                if (answer.kind === "refused") throw answer.refusal;
+            },
+        };
+    };
+
+    /** The machine of an exec that the host confirmed. The wait for a machine can outlast the confirmation. */
+    const confirmedLeaseOfExec = async (
+        binding: LeaseBinding,
+        access: ExecAccess | undefined,
+        invocationId: string | undefined,
+    ): ReturnType<typeof leaseOfExec> => {
+        for (;;) {
+            await access?.wait();
+            const found = await leaseOfExec(binding, invocationId);
+            if (access === undefined || found.isErr() || nowMs() - access.confirmedAtMs < ACCESS_VALID_MS) return found;
+        }
+    };
+
+    /**
+     * End the lease of a command that the host no longer confirms. sandbox-server has no kill route, thus only the end of the
+     * machine ends the command. The release repeats until the database answers, because nothing else ends the lease while the
+     * work waits in a pause. The sweep repeats a teardown that failed.
+     */
+    const releaseUnconfirmed = async (leaseKey: string): Promise<void> => {
+        for (let attempt = 0; ; attempt += 1) {
+            try {
+                await throwIfCanceled();
+                await release(leaseKey);
+                return;
+            } catch (failure) {
+                if (isWorkflowCancellation(failure)) throw failure;
+                if (attempt === 0) logger.error("the release of a lease failed, and it repeats", { leaseKey, ...logger.errorFields(failure) });
+                await sleep(outageDelayMs(attempt));
+            }
+        }
+    };
+
+    const exec = async (...args: Parameters<typeof confirmedExec>): ReturnType<typeof confirmedExec> => {
+        try {
+            return await confirmedExec(...args);
+        } catch (failure) {
+            // Each failure ends the lease, and not only a refusal: after a lost answer to a submit, the command can run with no
+            // more questions to the host. A cancel ends the lease with its owner.
+            if (config.confirmAccess !== undefined && !isWorkflowCancellation(failure)) await releaseUnconfirmed(args[0].leaseKey);
+            throw failure;
+        }
+    };
+
+    const confirmedExec = async (binding: LeaseBinding, request: ExecRequest, emit: ExecEmit, invocationId?: string): Promise<Result<ExecResult, NoLease>> => {
         const { leaseKey } = binding;
-        const found = await leaseOfExec(binding, invocationId);
+        const access = accessOf(binding);
+        const found = await confirmedLeaseOfExec(binding, access, invocationId);
         if (found.isErr()) return err(found.error);
         const { lease, machine } = found.value;
         const timeoutSeconds = request.timeoutSeconds ?? DEFAULT_COMMAND_TIMEOUT_SECONDS;
@@ -603,6 +699,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
             emit,
             Date.now() + timeoutSeconds * 1000 + POLL_GRACE_MS,
             leaseStepExecId(lease.leaseId),
+            access,
         );
         noteExecOutcome(leaseKey, summarizeExec(result));
         const failure = result.syntheticFailure;

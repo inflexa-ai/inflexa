@@ -35,7 +35,8 @@ export type GateFailure = {
     /**
      * True when the host reports a failure that time can repair, for example an outage of a service or a failed
      * write of the host. The flags `suspend` and `credential` win over it. A refused model request and the
-     * start of a sandbox machine then wait with the cause `outage`, and each other gate fails.
+     * start of a sandbox machine then wait with the cause `outage`, the gate of a sandbox command waits in place, and
+     * each other gate fails.
      */
     readonly transient?: boolean;
 };
@@ -75,6 +76,7 @@ export type GateName =
     | "resolveRequestHeaders"
     | "resolveSandboxLabels"
     | "resolveReadVolume"
+    | "confirmAccess"
     | "resolveProjectView"
     | "ProjectDownloads.folderOf"
     | "ProjectDownloads.filesComplete";

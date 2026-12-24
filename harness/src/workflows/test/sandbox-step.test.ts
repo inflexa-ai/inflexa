@@ -45,6 +45,7 @@ import { classifyReadPath } from "../../provenance/collector.js";
 import type { ChatProvider, ChatUsage } from "../../providers/types.js";
 import type { SandboxClient } from "../../sandbox/client.js";
 import type { BoundLease } from "../../sandbox/leases.js";
+import { AccessRefused } from "../../catalog/sign-in.js";
 import { fakeLeases, leaseOverClient, type FakeLeases } from "../../sandbox/__fixtures__/leases.js";
 import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
@@ -1257,6 +1258,43 @@ describe("sandbox-step failure class", () => {
         const failed = statements.find((q) => STEP_EXECUTIONS_UPDATE.test(q.text) && q.values.includes("failed"));
         expect(failed?.values).toContain(expected);
         expect(JSON.stringify(failed?.values)).not.toContain("secret");
+    });
+});
+
+describe("sandbox-step refused model request", () => {
+    it("says that the host refused the request, and keeps the reason of the host out", async () => {
+        const { pool, statements } = statementPool();
+        const script = scriptedModel([], { resolveRequestHeaders: () => errAsync({ reason: "the account of u-1 is closed", suspend: false }) });
+        const deps: SandboxStepDeps = { ...usageStepDeps(undefined), pool, provider: script.provider };
+        await runInWorkflow();
+
+        const expected = "Step failed: the host refused the model request.";
+        await expect(runSandboxStepBody(usageStepInput(), deps)).rejects.toThrow(expected);
+
+        const failed = statements.find((q) => STEP_EXECUTIONS_UPDATE.test(q.text) && q.values.includes("failed"));
+        expect(failed?.values).toContain(expected);
+        expect(JSON.stringify(failed?.values)).not.toContain("the account of u-1 is closed");
+    });
+});
+
+describe("sandbox-step refused command", () => {
+    it("fails with a text that names the refusal and not the reason of the host", async () => {
+        const { pool, statements } = statementPool();
+        const refusing: BoundLease = {
+            ...leaseOverClient(makeSandboxClient(), SANDBOX_REF),
+            exec: () => Promise.reject(new AccessRefused("the account of u-1 is closed", false)),
+        };
+        const script = scriptedModel([callTools(toolCall("c1", "execute_command", { command: "ls" })), reply([text("never")])]);
+        const deps: SandboxStepDeps = { ...usageStepDeps(undefined), pool, provider: script.provider, leases: fakeLeases(refusing) };
+        await runInWorkflow();
+
+        const expected = "Step failed: the host refused the access of a command.";
+        await expect(runSandboxStepBody(usageStepInput(), deps)).rejects.toThrow(expected);
+
+        expect(script.calls).toHaveLength(1);
+        const failed = statements.find((q) => STEP_EXECUTIONS_UPDATE.test(q.text) && q.values.includes("failed"));
+        expect(failed?.values).toContain(expected);
+        expect(JSON.stringify(failed?.values)).not.toContain("the account of u-1 is closed");
     });
 });
 

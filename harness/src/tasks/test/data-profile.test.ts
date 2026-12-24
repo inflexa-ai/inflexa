@@ -25,6 +25,7 @@ import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory
 import type { DataProfileResult } from "../../contracts/data-profile.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 import { createDbosRunLauncher } from "../../execution/dbos-run-launcher.js";
+import type { ResolveRequestHeaders } from "../../providers/request-headers.js";
 import { fakeLeases, leaseOverClient, type FakeLease } from "../../sandbox/__fixtures__/leases.js";
 import type { ExecRequest, ExecResult, SandboxRef } from "../../sandbox/types.js";
 import { claimIndexRootProfile, readIndexRootProfiles, type IndexRootProfile } from "../../state/index-root-profiles.js";
@@ -112,6 +113,9 @@ type ProfileOpts = {
     readonly lease?: FakeLease;
     readonly embedding?: IndexRootProfileDeps["embedding"];
     readonly usageRecorder?: UsageRecorder;
+    readonly resolveRequestHeaders?: ResolveRequestHeaders;
+    /** Default: one short delay. With none, an outage fails the profile. */
+    readonly pauseRetryDelaysMs?: readonly number[];
 };
 
 type Started = {
@@ -141,7 +145,7 @@ async function start(script: (indexRootId: string) => readonly ScriptStep[], opt
         Promise.resolve({ project: { indexRoots: [{ indexRootId, name: "Study", root: { hostPath } }] }, output: null, siblings: [] });
     const resolveWorkspaceRoot = (id: string): Promise<string> => Promise.resolve(join(root, "analyses", id));
     const revoked: string[] = [];
-    let model = scriptedModel(script(indexRootId));
+    let model = scriptedModel(script(indexRootId), { resolveRequestHeaders: opts.resolveRequestHeaders });
     const depsOf = (): IndexRootProfileDeps => ({
         logger: silentLogger,
         provider: model.provider,
@@ -166,7 +170,7 @@ async function start(script: (indexRootId: string) => readonly ScriptStep[], opt
         services: testCatalogServices(createInMemoryCatalog()),
         embedding: opts.embedding ?? { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) },
         usageRecorder: opts.usageRecorder,
-        pauseRetryDelaysMs: [1_000],
+        pauseRetryDelaysMs: opts.pauseRetryDelaysMs ?? [1_000],
         runLauncher: createDbosRunLauncher({ pool: rig.pool }),
         queue: { name: `${rig.schemaName}-profiles`, globalConcurrency: 4 },
     });
@@ -349,6 +353,23 @@ describe("the submission that the profile records", () => {
         expect(run.end).toMatchObject({ status: "failed", error: "Data profiling failed: agent did not call submit_profile", result: null });
         expect(run.revoked).toEqual(["data-profile-failed"]);
     }, 30_000);
+
+    for (const { name, failure, error } of [
+        { name: "a refusal", failure: { suspend: false }, error: "the host refused the model request" },
+        { name: "a refusal with the suspend flag", failure: { suspend: true }, error: "the host refused the model request" },
+        { name: "a refused credential", failure: { suspend: false, credential: true }, error: "the model endpoint refused the credential" },
+        { name: "an outage that nothing waits for", failure: { suspend: false, transient: true }, error: "the host refused the model request" },
+    ]) {
+        it(`fails the profile at ${name} of the host for a model request, with no reason of the host`, async () => {
+            const run = await profile(() => [], {
+                resolveRequestHeaders: () => errAsync({ reason: "the account of u-1 is closed", ...failure }),
+                pauseRetryDelaysMs: [],
+            });
+
+            expect(run.end).toMatchObject({ status: "failed", error, result: null });
+            expect(run.revoked).toEqual(["data-profile-failed"]);
+        }, 30_000);
+    }
 
     it("fails the profile with the reason of a report, from the run or from its salvage", async () => {
         const reason = "The archive counts.tar.gz is corrupt: tar stops at an unexpected end of file.";

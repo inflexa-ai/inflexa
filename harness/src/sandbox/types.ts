@@ -356,6 +356,13 @@ export type ResolveReadVolume = (machine: {
     readonly sandboxId: string;
 }) => ResultAsync<SandboxReadVolume, GateFailure>;
 
+/**
+ * The gate (`lib/hooks.ts`) that confirms that a command can run for its session. The sandbox module calls it before each
+ * command, and each 30 s while the command runs. After an outage (`transient`), the command goes on and its output waits
+ * for the next answer. Each other failure ends the command, and removes its machine.
+ */
+export type ConfirmAccess = (session: SpawnSession) => ResultAsync<void, GateFailure>;
+
 /** The labels that the host adds to a sandbox. The harness stamps each one as the host gives it. */
 export type SandboxLabels = Readonly<Record<string, string>>;
 

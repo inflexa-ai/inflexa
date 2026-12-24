@@ -16,15 +16,19 @@ The output of a command leaves the harness in two ways only. The events go throu
 
 **5. The first answer decides.** After an outage, a refusal of each kind drops the held output, a refused credential too. A wait for a new credential and then a release of the output would give output that the host refused.
 
-**6. A refusal removes the machine.** sandbox-server has no kill route. The lease clears its machine and removes it, as it does for a lost one, and the next exec of the lease gets a new machine. A refusal before the submit does this too: after a restart of the host process, the command of the earlier attempt can still run. The files that the command wrote stay on the disk of the step, with no record. The harness cannot hold them, because the machine writes them.
+**6. A refusal releases the lease.** sandbox-server has no kill route, thus the machine must go. A cancel ends the lease too. A clear of the machine alone is not sufficient: the row keeps the name of the machine, thus the sweep reads a machine whose teardown failed as current, and the refused command goes on. The sweep removes each machine of a released lease. After a resume, the agent acquires a sandbox again. The release repeats until it lands, because the owner of the lease can wait in a pause, and then no sweep ends the lease. Each other failure of an exec releases the lease too: after a lost answer to the submit, the command can run, and nothing asks the host for it. A refusal before the submit does the same: after a restart of the host process, the command of the earlier attempt can still run. The files that the command wrote stay on the disk of the step, with no record. The harness cannot hold them, because the machine writes them.
 
 **7. A refusal is no result of a tool.** The model must not read it and go on. `credential` throws `CredentialRefused`, thus the work pauses with the cause `credential`. Each other refusal throws the new `AccessRefused`. With `suspend` it carries the reason, and the work pauses with the cause `host`. With no flag the work fails. The name of the error decides, because a replay gives a recorded error back as a plain `Error`. After a pause, the call has the result "not run", as each call has that met a failure of the host.
 
-**8. The held events have a cap.** The loop holds the last 10,000 events. It drops the oldest and logs one warning, as the ring of the sandbox does. The terminal result is the outcome, and the tree of the step comes from the disk at its end.
+**8. The held events have a cap.** The loop holds the events of at most 16 Mi characters of poll answers, because the command decides the size of an event. It drops the oldest and logs one warning, as the ring of the sandbox does. The terminal result is the outcome, and the tree of the step comes from the disk at its end.
 
 **9. The cause of an error counts.** `hostFailureOf` walks the causes of an error, as `findProviderError` does. A replay loses the cause of a `ResultError` and keeps its value, thus the walk reads the value too. A script records each failure of the host, and not only an outage. A direct call of the same tool pauses the work already.
 
 ## Risks
+
+- The question comes after the poll that runs. Thus it can come up to 10 s late, when the machine does not answer. No event goes out in that time.
+- sandbox-server writes the record of a command to the records directory of the lease, also during an outage. No tool and no client reads the directory, and the release deletes it.
+- A profile has no person who resumes it. Thus a refusal with a flag fails it, as a refused model request does.
 
 - A call that runs beside the command in the same reply of the model, for example `write_file`, is not held. It started on the confirmation of its model request.
 - A pause of a sibling step can suspend the credential of the run. Then the host refuses the command of each other step, and the command ends. Without the gate, it ended after its next model request.

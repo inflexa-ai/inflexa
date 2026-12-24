@@ -35,7 +35,7 @@ import { describeZodIssueShapes } from "../lib/zod-issue-shape.js";
 import { hintForZodIssue, repairToolInput } from "../lib/zod-issues.js";
 import { classifyProviderError } from "../providers/errors.js";
 import type { ProviderCapabilities } from "../providers/types.js";
-import { CredentialRefused, hostFailureOf, HostOutage } from "../catalog/sign-in.js";
+import { AccessRefused, CredentialRefused, fatalHostFailureOf, HostOutage } from "../catalog/sign-in.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { BackgroundedCallSignal, type Backgrounded, type BackgroundCalls, type TurnOfCall, type WorkEnd } from "../background/promote.js";
 import {
@@ -97,12 +97,30 @@ export type ToolCallOutput = z.infer<typeof ToolCallOutputSchema>;
  */
 const HostFailedCallSchema = z.object({
     kind: z.literal("host_failed"),
-    failure: z.enum(["CredentialRefused", "HostOutage"]),
-    message: z.string(),
+    failure: z.discriminatedUnion("name", [
+        z.object({ name: z.literal("AccessRefused"), reason: z.string(), suspend: z.boolean() }),
+        z.object({ name: z.literal("CredentialRefused"), message: z.string() }),
+        z.object({ name: z.literal("HostOutage"), message: z.string() }),
+    ]),
     record: JsonSchema.optional(),
 });
 
 type HostFailedCall = z.infer<typeof HostFailedCallSchema>;
+
+function hostErrorOf({ failure }: HostFailedCall): Error {
+    switch (failure.name) {
+        case "AccessRefused":
+            return new AccessRefused(failure.reason, failure.suspend);
+        case "CredentialRefused":
+            return new CredentialRefused(failure.message);
+        case "HostOutage":
+            return new HostOutage(failure.message);
+        default: {
+            const exhaustive: never = failure;
+            throw new Error(`unhandled failure of the host: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
 
 /** What the step of a call records. */
 const SettledStepSchema = z.union([ToolCallOutputSchema, HostFailedCallSchema]);
@@ -274,7 +292,7 @@ function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: Cal
                         // waits until each other call came back from its record or runs its body. A body cannot hold it.
                         decide();
                         await Promise.all([...undecided.values()].map((call) => call.decided));
-                        throw settled.failure === "HostOutage" ? new HostOutage(settled.message) : new CredentialRefused(settled.message);
+                        throw hostErrorOf(settled);
                     }
                     return settled;
                 } catch (err) {
@@ -532,15 +550,17 @@ async function settleCall(
         };
     } catch (err) {
         if (isFatalToolError(err)) throw err;
-        const hostFailure = hostFailureOf(err);
+        const hostFailure = fatalHostFailureOf(err);
         if (hostFailure !== undefined) {
             // The step records the message only, thus the causes of the failure are in this log.
             logToolFailure(tool, ctx.invocationId, err, run.log);
             const record = readToolCallRecord(err);
             return {
                 kind: "host_failed",
-                failure: hostFailure.name,
-                message: stripNulCharacters(hostFailure.message),
+                failure:
+                    hostFailure instanceof AccessRefused
+                        ? { name: hostFailure.name, reason: stripNulCharacters(hostFailure.reason), suspend: hostFailure.suspend }
+                        : { name: hostFailure.name, message: stripNulCharacters(hostFailure.message) },
                 record: record === undefined ? undefined : jsonValue(record),
             };
         }
