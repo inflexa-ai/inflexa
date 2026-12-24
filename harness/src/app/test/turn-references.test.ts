@@ -378,6 +378,17 @@ describe("the view of the app", () => {
         expect(view.cut).toEqual(["each part with a credential or a control character", "earlier notes on what is cut"]);
     });
 
+    it("tells of a removed credential also when the note itself passes the limit", () => {
+        const planOf = (length: number) => viewOf({ kind: "plan", planId: "p".repeat(length) }, { others: [secret], cut: ["n".repeat(970)] });
+        const room = MAX_VIEW_TEXT_CHARS - viewText(ViewTurnReferenceSchema.parse({ ...planOf(1), others: [] })).length;
+
+        const view = checked(planOf(room - 20));
+
+        expect(view.active?.view.kind).toBe("plan");
+        expect(view.cut).toEqual(["each part with a credential or a control character", "earlier notes on what is cut"]);
+        expect(viewText(view).length).toBeLessThanOrEqual(MAX_VIEW_TEXT_CHARS);
+    });
+
     it("loses a text that the database refuses", () => {
         const view = checked(viewOf(table(), { others: ["bad-\ud800.csv", "nul-\u0000.csv", "good.csv"] }));
 

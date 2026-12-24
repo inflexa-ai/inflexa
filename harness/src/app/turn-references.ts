@@ -210,12 +210,19 @@ function without(value: unknown, isGone: (path: Path, value: unknown) => boolean
 function heldPath(value: unknown, path: Path): Path {
     let inside = value;
     for (const [depth, key] of path.entries()) {
-        const members = isUnknownArray(inside) ? Object.fromEntries(inside.entries()) : parseUnknownRecord(inside);
+        if (isUnknownArray(inside)) {
+            if (typeof key !== "number" || key >= inside.length) return path.slice(0, depth);
+            inside = inside[key];
+            continue;
+        }
+        const members = parseUnknownRecord(inside);
         if (members === undefined || !Object.hasOwn(members, key)) return path.slice(0, depth);
         inside = members[String(key)];
     }
     return path;
 }
+
+const UNSAFE_NOTE = "each part with a credential or a control character";
 
 /** The most containers around a text of a view, with some to spare. */
 const VIEW_DEPTH = 12;
@@ -231,9 +238,10 @@ function sanitizeView(reference: ViewTurnReference): ViewTurnReference {
         const parsed = ViewTurnReferenceSchema.safeParse(clean);
         if (parsed.success) {
             const isWhole = JSON.stringify(parsed.data) === JSON.stringify(reference);
-            const fitted = fitView(parsed.data);
-            // The first fit can drop the notes of the app, thus the note about the removed text comes after it.
-            return isWhole ? fitted : fitView(withCuts(fitted, ["each part with a credential or a control character"]));
+            if (isWhole) return fitView(parsed.data);
+            const noted = fitView(withCuts(parsed.data, [UNSAFE_NOTE]));
+            // The fit drops long notes together, and this one with them. The second fit then finds only short notes.
+            return noted.cut.includes(UNSAFE_NOTE) ? noted : fitView(withCuts(noted, [UNSAFE_NOTE]));
         }
         const wrong = parsed.error.issues.map(({ path }) => heldPath(clean, path));
         if (wrong.some((path) => path.length === 0)) break;
