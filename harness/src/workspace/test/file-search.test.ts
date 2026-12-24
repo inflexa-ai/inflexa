@@ -94,7 +94,7 @@ async function pagesOf(rights: Rights, query: { text: string; limit: number }, m
 
 const pathsOf = (hits: readonly ReadableFileHit[]): string[] => hits.map(({ target }) => target.canonical);
 
-async function output(analysisId: string, path = DE, columns: readonly string[] | null = ["gene", "padj"]): Promise<void> {
+async function output(analysisId: string, path = DE, columns: readonly string[] | null = ["gene", "padj"], embedding = [1, 0, 0]): Promise<void> {
     const owner = { kind: "analysis", analysisId, projectId: "P" } as const;
     const origin = {
         by: "step",
@@ -108,7 +108,7 @@ async function output(analysisId: string, path = DE, columns: readonly string[] 
     } as const;
     (await upsertStepItems(pool, owner, [{ path, sizeBytes: 10, format: "csv", columns, kind: "file", origin }]))._unsafeUnwrap();
     const note = { target: "item", path, note: { description: "Treated against control", kind: "result-table" } } as const;
-    (await upsertNotes(pool, owner, [{ note, embedding: [1, 0, 0], textDigest: null }]))._unsafeUnwrap();
+    (await upsertNotes(pool, owner, [{ note, embedding, textDigest: null }]))._unsafeUnwrap();
 }
 
 async function driveFile(path: string): Promise<void> {
@@ -508,11 +508,11 @@ describe("a search by meaning is the choice of the caller", () => {
         for (const name of ["padj_1", "padj_2"]) await output("A", `runs/r1/de/output/${name}.csv`, null);
         const rights = { analyses: ["A"], drive: true };
 
-        const empty = await read(rights, { text: "padj", vector: [], limit: 1 });
+        const empty = await read(rights, { text: "padj", vector: [], minSimilarity: 0.6, limit: 1 });
 
         expect(empty).toEqual(await read(rights, { text: "padj", limit: 1 }));
         expect(empty.nextCursor).not.toBeNull();
-        expect(await read(rights, { text: "---", vector: [], limit: 1 })).toEqual({ hits: [], unread: [], nextCursor: null });
+        expect(await read(rights, { text: "---", vector: [], minSimilarity: 0.6, limit: 1 })).toEqual({ hits: [], unread: [], nextCursor: null });
     });
 
     it("A search with an embedding", async () => {
@@ -520,7 +520,7 @@ describe("a search by meaning is the choice of the caller", () => {
         await output("A");
         const rights = { analyses: ["A"] };
 
-        const byMeaning = await read(rights, { text: "padj", vector: [1, 0, 0], limit: 2 });
+        const byMeaning = await read(rights, { text: "padj", vector: [1, 0, 0], minSimilarity: null, limit: 2 });
         const byName = await read(rights, { text: "padj", limit: 2 });
 
         expect(byMeaning.hits.map(({ hit }) => [hit.entry, hit.why.map(({ place }) => place)])).toEqual([
@@ -529,6 +529,60 @@ describe("a search by meaning is the choice of the caller", () => {
         ]);
         expect(byMeaning.nextCursor).toBeNull();
         expect(byName.hits.map(({ hit }) => hit.why.map(({ place }) => place))).toEqual([["column"]]);
+    });
+});
+
+describe("a weak note is no hit by meaning", () => {
+    const entriesOf = ({ hits }: ReadableFilePage): string[] => hits.map(({ hit }) => hit.entry);
+
+    it("A person searches a project for a text that fits nothing", async () => {
+        await output("A", DE, null, [0.5, 0.8, 0]);
+        const query = { text: "lunch menu", vector: [1, 0, 0], limit: 50 };
+
+        expect(entriesOf(await read({ analyses: ["A"] }, { ...query, minSimilarity: 0.6 }))).toEqual([]);
+        expect(entriesOf(await read({ analyses: ["A"] }, { ...query, minSimilarity: 0.5 }))).toEqual([DE]);
+    });
+
+    it("A model with no value gives the 5 nearest notes", async () => {
+        for (let index = 0; index < 7; index++) await output("A", `runs/r1/de/output/${index}.csv`, null, [1, index / 10, 0]);
+
+        const page = await read({ analyses: ["A"] }, { text: "lunch menu", vector: [1, 0, 0], minSimilarity: null, limit: 50 });
+
+        expect(entriesOf(page)).toEqual([0, 1, 2, 3, 4].map((index) => `runs/r1/de/output/${index}.csv`));
+    });
+});
+
+describe("each hit names its owner", () => {
+    const ownersOf = ({ hits }: ReadableFilePage): unknown[] => hits.map(({ hit, ownerName }) => [hit.owner, ownerName]);
+    const drive = { kind: "index_root", indexRootId: "d1" };
+
+    beforeEach(async () => {
+        await output("A");
+        await output("B");
+        await driveFile("meta/padj.csv");
+    });
+
+    it("A search of a project", async () => {
+        const page = await read({ analyses: ["A"], unlisted: ["B"], drive: true }, { text: "padj", limit: 8 });
+
+        expect(ownersOf(page)).toEqual([
+            [drive, "Drive"],
+            [{ kind: "analysis", analysisId: "A" }, "Analysis A"],
+            [{ kind: "analysis", analysisId: "B" }, "Analysis B"],
+        ]);
+    });
+
+    it("A file of the own analysis", async () => {
+        const page = await read({ analyses: ["A", "B"] }, { text: "padj", limit: 8 }, IN_ANALYSIS);
+
+        expect(ownersOf(page)).toEqual([
+            [{ kind: "analysis", analysisId: "A" }, null],
+            [{ kind: "analysis", analysisId: "B" }, "Analysis B"],
+        ]);
+    });
+
+    it("A session of an index root", async () => {
+        expect(ownersOf(await read({ analyses: ["A"], drive: true }, { text: "padj", limit: 8 }, IN_DRIVE))).toEqual([[drive, "Drive"]]);
     });
 });
 

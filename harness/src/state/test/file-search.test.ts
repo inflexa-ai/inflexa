@@ -45,6 +45,8 @@ const DE = "runs/r1/de/output/de.csv";
 
 const NEAR: number[] = [1, 0, 0];
 const FAR: number[] = [0, 1, 0];
+/** No cosine similarity is below it, thus each note is a hit by meaning. */
+const EVERY_NOTE = -1;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("file_search"));
@@ -112,10 +114,11 @@ function reachOfA(outputs: FileSearchReach["outputs"] = []): FileSearchReach {
     return { analysisIds: ["A", "B"], indexRootIds: ["d1"], outputs };
 }
 
-type Query = Partial<Pick<FileSearchQuery, "reach" | "vector" | "limit" | "types">> & { readonly text?: string };
+type Query = Partial<Pick<FileSearchQuery, "reach" | "vector" | "limit" | "types">> & { readonly text?: string; readonly minSimilarity?: number | null };
 
-async function search({ text = "", ...query }: Query = {}): Promise<Awaited<ReturnType<typeof searchFiles>>> {
-    return searchFiles(pool, { reach: reachOfA(), vector: NEAR, limit: 10, ...searchedText(text), ...query });
+async function search({ text = "", vector = NEAR, minSimilarity = EVERY_NOTE, ...query }: Query = {}): Promise<Awaited<ReturnType<typeof searchFiles>>> {
+    const base = { reach: reachOfA(), limit: 10, ...searchedText(text), ...query };
+    return searchFiles(pool, vector === null ? { ...base, vector } : { ...base, vector, minSimilarity });
 }
 
 /** The places of the words of a hit, or `meaning` for a hit with no word. */
@@ -433,8 +436,8 @@ describe("searchFiles", () => {
     it("sends one statement, and none for a limit of 0", async () => {
         const { querier, calls } = countingQuerier(pool);
 
-        const none = await searchFiles(querier, { reach: reachOfA(), vector: NEAR, ...searchedText("x"), limit: 0 });
-        const empty = await searchFiles(querier, { reach: reachOfA(), vector: NEAR, ...searchedText("x"), limit: 5 });
+        const none = await searchFiles(querier, { reach: reachOfA(), vector: NEAR, minSimilarity: null, ...searchedText("x"), limit: 0 });
+        const empty = await searchFiles(querier, { reach: reachOfA(), vector: NEAR, minSimilarity: null, ...searchedText("x"), limit: 5 });
 
         expect(none._unsafeUnwrap()).toEqual({ hits: [], items: 0, last: null });
         expect(empty._unsafeUnwrap()).toEqual({ hits: [], items: 0, last: null });
@@ -504,6 +507,87 @@ describe("a search by meaning keeps places for the hits by meaning", () => {
     });
 });
 
+describe("a weak note is no hit by meaning", () => {
+    const ten = Array.from({ length: 10 }, (_, i) => i);
+
+    /** A file of the analysis `A` with no word of a text of these tests, and a note at about `similarity` to `NEAR`. */
+    async function noted(path: string, embedding: number[]): Promise<void> {
+        await output(A, path);
+        await notes(A, [itemNote(path, "a table", embedding)]);
+    }
+
+    const at = (similarity: number): number[] => [similarity, Math.sqrt(1 - similarity ** 2), 0];
+
+    it("gives no hit for a text that fits no note", async () => {
+        await noted("a.csv", at(0.5));
+        await noted("b.csv", FAR);
+
+        expect(await hits({ text: "liver", minSimilarity: 0.6 })).toEqual([]);
+    });
+
+    it("gives only the near notes, and keeps a note exactly at the value", async () => {
+        await noted("high.csv", at(0.9));
+        // The cosine of 3, 4 and `NEAR` is 3/5, which is the double of 0.6 with no rounding.
+        await noted("edge.csv", [3, 4, 0]);
+        await noted("low.csv", at(0.5));
+
+        const found = (await search({ minSimilarity: 0.6 }))._unsafeUnwrap().hits;
+
+        expect(found.map((hit) => hit.entry)).toEqual(["high.csv", "edge.csv"]);
+        expect(found[1]?.score).toBe(0.6);
+    });
+
+    it("keeps a note exactly at a value that `1 - (1 - value)` does not give back", async () => {
+        // The cosine of 1, 3, 3, 9 and the first axis is 1/10, and `1 - (1 - 0.1)` is below 0.1.
+        await noted("edge.csv", [1, 3, 3, 9]);
+
+        expect(await hits({ vector: [1, 0, 0, 0], minSimilarity: 0.1 })).toEqual([["A", "output", "edge.csv", "meaning"]]);
+    });
+
+    it("gives the places of the weak notes to the hits by words", async () => {
+        for (const i of ten) {
+            await output(A, `padj_${i}.csv`);
+            await noted(`m${i}.csv`, at(0.5));
+        }
+
+        const found = await hits({ text: "padj", limit: 8, minSimilarity: 0.6 });
+
+        expect(found.map(([, , entry, places]) => [entry, places])).toEqual(ten.slice(0, 8).map((i) => [`padj_${i}.csv`, "name"]));
+    });
+
+    it("keeps a weak hit by words, with its score", async () => {
+        await output(A, "padj.csv");
+        await notes(A, [itemNote("padj.csv", "a table", FAR)]);
+
+        const found = (await search({ text: "padj", minSimilarity: 0.6 }))._unsafeUnwrap().hits;
+
+        expect(found.map((hit) => [hit.entry, placesOf(hit), hit.score])).toEqual([["padj.csv", "name", 0]]);
+    });
+
+    it.each([
+        [50, 5],
+        [3, 3],
+    ])("gives with no value and a limit of %d the %d nearest notes, in their order", async (limit, count) => {
+        // The nearest note has the last path, thus only the distance gives this order.
+        for (const i of ten) await noted(`m${i}.csv`, [1, (10 - i) / 10, 0]);
+
+        const found = (await search({ limit, minSimilarity: null }))._unsafeUnwrap().hits;
+
+        expect(found.map((hit) => hit.entry)).toEqual([9, 8, 7, 6, 5].slice(0, count).map((i) => `m${i}.csv`));
+    });
+
+    it("gives with no value the other places to the hits by words", async () => {
+        for (const i of ten) {
+            await output(A, `padj_${i}.csv`);
+            await noted(`m${i}.csv`, NEAR);
+        }
+
+        const found = await hits({ text: "padj", limit: 14, minSimilarity: null });
+
+        expect(found.map(([, , , places]) => places)).toEqual([...Array<string>(9).fill("name"), ...Array<string>(5).fill("meaning")]);
+    });
+});
+
 describe("the pages of a search with no vector", () => {
     type Found = [string, string, string, string];
 
@@ -558,7 +642,7 @@ describe("the pages of a search with no vector", () => {
     it("give the position of the last hit only when a match follows it, with no vector", async () => {
         const page = (await searchFiles(pool, { reach: tied, vector: null, ...searchedText("padj"), limit: 2 }))._unsafeUnwrap();
         const short = (await searchFiles(pool, { reach: tied, vector: null, ...searchedText("padj"), limit: 8 }))._unsafeUnwrap();
-        const ranked = (await searchFiles(pool, { reach: tied, vector: NEAR, ...searchedText("padj"), limit: 2 }))._unsafeUnwrap();
+        const ranked = (await searchFiles(pool, { reach: tied, vector: NEAR, minSimilarity: EVERY_NOTE, ...searchedText("padj"), limit: 2 }))._unsafeUnwrap();
 
         expect(page.hits).toHaveLength(2);
         expect(page.last).toEqual({ rank: 0, key: "a_padj.txt", ownerId: "A", ownerKind: "analysis", scope: "item" });
@@ -675,7 +759,7 @@ describe("one file gives one hit", () => {
 
     it("changes no hit for a place in an index root outside the reach", async () => {
         const outside = { analysisId: "A", indexRootId: "other", folder: "out/A" };
-        const query = { vector: NEAR, ...searchedText("padj"), limit: 10 };
+        const query = { vector: NEAR, minSimilarity: EVERY_NOTE, ...searchedText("padj"), limit: 10 };
 
         expect(await hits({ reach: reachOfA([outside]), text: "padj" })).toEqual([
             ["A", "output", DE, "column"],
@@ -689,7 +773,7 @@ describe("one file gives one hit", () => {
         type PlanNode = { "Parent Relationship"?: string; "CTE Name"?: string; Plans?: PlanNode[] };
         const nodesOf = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
         const scansOfCovered = (nodes: PlanNode[]): number => nodes.filter((node) => node["CTE Name"] === "covered").length;
-        const statement = fileSearchStatement({ reach: reachOfA([place]), vector: NEAR, ...searchedText("padj"), limit: 10 });
+        const statement = fileSearchStatement({ reach: reachOfA([place]), vector: NEAR, minSimilarity: 0.6, ...searchedText("padj"), limit: 10 });
 
         const { rows } = await pool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (FORMAT JSON) ${statement.text}`, statement.values);
         const nodes = rows.flatMap((row) => nodesOf(row["QUERY PLAN"][0].Plan));

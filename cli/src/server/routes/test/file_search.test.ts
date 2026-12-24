@@ -82,7 +82,7 @@ function hitOf(over: Partial<Hit> = {}): ReadableFileHit {
             ? ({ kind: "sibling", analysisId: hit.owner.analysisId } as const)
             : ({ kind: "index_root", indexRootId: hit.owner.indexRootId } as const);
     const fromAnalysis = hit.owner.kind === "analysis" ? { analysisId: hit.owner.analysisId, name: "Study" } : undefined;
-    return { hit, target: { kind: "ok", root, relative: hit.entry, canonical: `/${hit.entry}`, fromAnalysis } };
+    return { hit, target: { kind: "ok", root, relative: hit.entry, canonical: `/${hit.entry}`, fromAnalysis }, ownerName: fromAnalysis?.name ?? "Local files" };
 }
 
 function localFile(entry: string, over: Partial<Hit> = {}): ReadableFileHit {
