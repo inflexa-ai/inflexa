@@ -26,7 +26,7 @@ export type ViewCardInput = {
     readonly fonts: readonly string[];
 };
 
-export type ViewFiles<File> = { readonly table: File; readonly trees: { readonly x?: File; readonly y?: File } };
+export type ViewFiles<File> = { readonly table: File; readonly trees: { readonly x?: File; readonly y?: File }; readonly tests?: File };
 
 /** `card` is the JSON of the title, the markup, and the figure where it fits. `png` is the picture that the agent sees. */
 export type ViewCardAnswer =
@@ -37,7 +37,11 @@ export type ViewCardAnswer =
 const POINT_MIN_CHARS = 6;
 
 export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInput, files: ViewFiles<ViewFileRows>): Promise<ViewCardAnswer> {
-    const tables = { table: tableOf(files.table), trees: { x: files.trees.x && tableOf(files.trees.x), y: files.trees.y && tableOf(files.trees.y) } };
+    const tables = {
+        table: tableOf(files.table),
+        trees: { x: files.trees.x && tableOf(files.trees.x), y: files.trees.y && tableOf(files.trees.y) },
+        tests: files.tests && tableOf(files.tests),
+    };
     const chart = deriveView(view, tables);
     if (chart.isErr()) return { kind: "unreadable", detail: chart.error };
     const { option, bodyPx, widthPx, facts } = chart.value;

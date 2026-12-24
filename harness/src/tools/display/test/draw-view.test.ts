@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -473,7 +473,7 @@ describe("a view that does not draw", () => {
         expect(await refusalOf(viewOf("past.csv", chart))).toStartWith("past.csv is 16777217 bytes, over the 16 MiB cap");
     });
 
-    const SHARED = "the table and the trees of the view hold at most 16 MiB together; nothing was drawn, and you did not see a picture";
+    const SHARED = "the files of the view hold at most 16 MiB together; nothing was drawn, and you did not see a picture";
     const heatmapWith = (table: string, tree: string) => viewOf(table, { ...HEATMAP, trees: { y: treeAt(tree) } });
 
     it("a table and its trees share the limit of the bytes", async () => {
@@ -509,7 +509,7 @@ describe("a view that does not draw", () => {
         await writeFile(join(root, "tree.csv"), csvOf(TREE_ROWS));
 
         expect(await refusalOf(viewOf("cells.csv", { ...HEATMAP, trees: { y: treeAt("tree.csv") } }))).toStartWith(
-            "the table and the trees of the view hold 500004 cells in the used columns, over the limit of 500000 cells; nothing was drawn, and you did not see a picture",
+            "the files of the view hold 500004 cells in the used columns, over the limit of 500000 cells; nothing was drawn, and you did not see a picture",
         );
     });
 
@@ -783,5 +783,71 @@ describe("a view has a bounded draw", () => {
         expect(Buffer.byteLength(card.markup)).toBeLessThanOrEqual(1_048_576);
         expect(JSON.stringify(card).length).toBeLessThanOrEqual(TOOL_OUTPUT_KEEP_MAX);
         expect(card.figure !== undefined).toBe(interactive);
+    });
+});
+
+describe("the tests of a run on a plot", () => {
+    const STEP = "runs/r1/T1S1/output";
+    const boxWith = (dataPath: string) => viewOf("values.csv", { type: "box", x: "arm", y: "value", tests: { dataPath, first: "a", second: "b", p: "p" } });
+    const values = ["ctrl", "drug"].flatMap((arm, i) => [1, 2, 3, 4, 5].map((value) => ({ arm, value: value + i })));
+
+    beforeAll(async () => {
+        await mkdir(join(root, STEP), { recursive: true });
+        await writeFile(join(root, "values.csv"), csvOf(values));
+        await writeFile(join(root, STEP, "tests.csv"), csvOf([{ a: "ctrl", b: "drug", p: 0.003, method: "Wilcoxon" }]));
+        await writeFile(join(root, "tests.csv"), csvOf([{ a: "ctrl", b: "drug", p: 0.003 }]));
+    });
+
+    it.each([`${STEP}/tests.csv`, `/analysis-a/${STEP}/tests.csv`])("draws the p value of %s", async (path) => {
+        const { markup, facts } = await drawnCard(boxWith(path));
+
+        expect(markup).toContain("p 0.003");
+        expect(facts.leftOut).toEqual([]);
+    });
+
+    it.each([
+        "tests.csv",
+        "conversation-sessions/t1/tests.csv",
+        "runs/r1/tests.csv",
+        "runs/r1/synthesis/tests.csv",
+        "runs/r 1/T1S1/tests.csv",
+        "runs/../tests.csv",
+        "/analysis-a/tests.csv",
+        "/project/runs/runs/r1/T1S1/tests.csv",
+    ])("scenario: A table that the agent wrote, at %s", async (path) => {
+        expect(await refusalOf(boxWith(path))).toContain("a file of a step of a run");
+    });
+
+    it("a filter picks the tests by a column that the chart does not read", async () => {
+        const tests = [0.003, 0.8].map((p, i) => ({ a: "ctrl", b: "drug", p, gene: `G${String(i)}` }));
+        await writeFile(join(root, STEP, "genes.csv"), csvOf(tests));
+        await writeFile(join(root, "gene-values.csv"), csvOf(values.map((row) => ({ ...row, gene: "G1" }))));
+        const filters = [{ kind: "set", column: "gene", values: ["G1"] }];
+
+        const { markup } = await drawnCard({ ...boxWith(`${STEP}/genes.csv`), source: { path: "gene-values.csv" }, filters });
+
+        expect(markup).toContain("p 0.8");
+        expect(markup).not.toContain("p 0.003");
+    });
+
+    it("the tests share the limits of the bytes and of the cells, with each column of their file", async () => {
+        const wide = Array.from({ length: 125_000 }, () => ({ a: "x", b: "y", p: 0.5, unused: 1 }));
+        await writeFile(join(root, STEP, "wide.csv"), csvOf(wide));
+        await writeFile(join(root, STEP, "padded.csv"), paddedCsv([{ a: "ctrl", b: "drug", p: 0.003 }], 16 * MIB));
+
+        expect(await refusalOf(boxWith(`${STEP}/wide.csv`))).toStartWith(
+            "the files of the view hold 500020 cells in the used columns and in each column of the tests",
+        );
+        expect(await refusalOf(boxWith(`${STEP}/padded.csv`))).toContain("the files of the view hold at most 16 MiB together");
+    });
+
+    it("the tests of an analysis that the session cannot read give a reason", async () => {
+        expect(await refusalOf(boxWith(`/analysis-b/${STEP}/tests.csv`))).toContain(`/analysis-b/${STEP}/tests.csv`);
+    });
+
+    it("a column that the table of the tests does not have gives a reason", async () => {
+        const view = viewOf("values.csv", { type: "box", x: "arm", y: "value", tests: { dataPath: `${STEP}/tests.csv`, first: "a", second: "b", p: "padj" } });
+
+        expect(await refusalOf(view)).toContain("padj");
     });
 });

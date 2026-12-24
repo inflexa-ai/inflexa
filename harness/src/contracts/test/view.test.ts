@@ -86,6 +86,25 @@ describe("a view", () => {
         expect(refusalOf(table({ chart: { type: "histogram", x: "depth", arrangement: "beside" } }))).toStartWith("chart.arrangement: ");
     });
 
+    const tests = { dataPath: "/a1/runs/r1/T1S1/output/tests.csv", first: "group1", second: "group2", p: "p.adj" };
+
+    it("scenario: A box plot with a test", () => {
+        for (const type of ["box", "bar"]) {
+            const chart = { type, x: "arm", y: "value", tests };
+
+            expect(ViewSchema.parse(table({ chart }))).toMatchObject({ chart });
+        }
+    });
+
+    it("scenario: A category with no group", () => {
+        for (const type of ["box", "bar"]) {
+            const chart = { type, x: "arm", y: "value", tests: { ...tests, category: "arm" } };
+
+            expect(refusalOf(table({ chart }))).toBe("chart.tests.category: A `category` of a test needs the `group` of the chart.");
+            expect(refusalOf(table({ chart: { ...chart, group: "dose" } }))).toBe("accepted");
+        }
+    });
+
     it("keeps a lasso in its bound", () => {
         const lasso = (corners: number): object =>
             table({ selection: { rule: { kind: "lasso", x: "a", y: "b", corners: Array.from({ length: corners }, (_, at) => [at, at * at]) } } });

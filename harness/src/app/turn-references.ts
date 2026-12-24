@@ -423,7 +423,9 @@ export function pathsOfView({ active }: ViewTurnReference): string[] {
     if (active === undefined) return [];
     return [active.view, ...(active.compare === null ? [] : [active.compare.view])].flatMap((shown) => {
         if (!("source" in shown)) return [];
-        const trees = shown.kind === "table" && shown.chart?.type === "heatmap" ? shown.chart.trees : undefined;
-        return [shown.source.path, ...[trees?.x, trees?.y].flatMap((tree) => (tree === undefined ? [] : [tree.dataPath]))];
+        const chart = shown.kind === "table" ? shown.chart : null;
+        const trees = chart?.type === "heatmap" ? chart.trees : undefined;
+        const tests = chart?.type === "bar" || chart?.type === "box" ? chart.tests : undefined;
+        return [shown.source.path, ...[trees?.x, trees?.y, tests].flatMap((file) => (file === undefined ? [] : [file.dataPath]))];
     });
 }

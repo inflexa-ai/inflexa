@@ -16,9 +16,12 @@ import { parseJsonAs } from "../../lib/parse-json.js";
 import { TOOL_OUTPUT_KEEP_MAX } from "../../loop/tool-output.js";
 import type { DrawView } from "../../report-render/picture.js";
 import type { ViewFiles } from "../../report-render/view-card.js";
+import { chartParts } from "../../report-render/view-rows.js";
 import { count, shortText, ViewFactsSchema, type ViewFacts } from "../../report-render/view-facts.js";
 import type { HostTaskAnswer, ViewCardTask, ViewFile } from "../../workspace/decode-tasks.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { isSafeId, RUNS_ROOT, SYNTHESIS_STEP_ID } from "../../workspace/paths.js";
+import { below, parseReadPath } from "../../workspace/read-access.js";
 import { archiveKindOf, gzipEntryName } from "../script/archive.js";
 import { readTableFile, TABLE_CELL_BUDGET, TABLE_READ_CAP_BYTES, tableRefusal } from "../script/file-tools.js";
 
@@ -101,7 +104,16 @@ const readCard = Result.fromThrowable(
 /** The host names the file inside a compressed one from its path, because a view reads no other compressed file. */
 const gzipEntryOf = (path: string): string | undefined => (archiveKindOf(path) === "gzip" ? gzipEntryName(path) : undefined);
 
-const SHARED_BYTES = `the table and the trees of the view hold at most ${String(TABLE_READ_CAP_BYTES / (1024 * 1024))} MiB together; ${TOO_LARGE}`;
+const SHARED_BYTES = `the files of the view hold at most ${String(TABLE_READ_CAP_BYTES / (1024 * 1024))} MiB together; ${TOO_LARGE}`;
+
+/** Whether a path names a file of a step of a run, in the own analysis or in another one. Only a step writes there. */
+function isStepFile(path: string): boolean {
+    const parsed = parseReadPath(path);
+    const inTree = parsed.kind === "relative" ? below(parsed.path) : parsed.kind === "tree" ? below(parsed.rest) : undefined;
+    const [root, runId, stepId, ...file] = inTree?.split("/") ?? [];
+    if (root !== RUNS_ROOT || runId === undefined || stepId === undefined || file.length === 0) return false;
+    return isSafeId(runId) && isSafeId(stepId) && stepId !== SYNTHESIS_STEP_ID;
+}
 
 /** Draw the chart of a view from its files. The error is a sentence for the agent. */
 export async function drawView(
@@ -111,7 +123,12 @@ export async function drawView(
 ): Promise<Result<DrawnView, string>> {
     if (chart === null) return err("the view names no chart, because the app picked one from the columns; give `chart` with its type and its columns");
     const view = { ...rest, chart };
-    const trees = chart.type === "heatmap" ? chart.trees : undefined;
+    const { trees, tests } = chartParts(chart);
+    if (tests !== undefined && !isStepFile(tests.dataPath)) {
+        return err(
+            "the `tests` of a chart come from a run: `dataPath` is a file of a step of a run, for example `runs/run-abc/step-2/output/tests.csv`; nothing was drawn",
+        );
+    }
     const read = (path: string, maxBytes: number, tooLarge: string): Promise<Result<ViewFile, string>> =>
         readTableFile({ workspaceFs: deps.workspaceFs, session: deps.session, path, maxBytes, tooLarge });
 
@@ -128,7 +145,9 @@ export async function drawView(
             rest -= file.value.bytes.byteLength;
             files[axis] = file.value;
         }
-        return ok({ table: table.value, trees: files });
+        if (tests === undefined) return ok({ table: table.value, trees: files });
+        const tested = await read(tests.dataPath, rest, SHARED_BYTES);
+        return tested.map((file) => ({ table: table.value, trees: files, tests: file }));
     };
 
     const limits = { markupBytes: MARKUP_MAX_BYTES, cardChars: TOOL_OUTPUT_KEEP_MAX };
@@ -141,13 +160,13 @@ export async function drawView(
             case "unreadable":
                 return err(answer.detail);
             case "file":
-                if (![view.source.path, trees?.x?.dataPath, trees?.y?.dataPath].includes(answer.path)) return err(OTHER_FORM);
+                if (![view.source.path, trees?.x?.dataPath, trees?.y?.dataPath, tests?.dataPath].includes(answer.path)) return err(OTHER_FORM);
                 return err(tableRefusal({ path: answer.path, entry: gzipEntryOf(answer.path), tooLarge: TOO_LARGE }, answer.refusal));
             case "over_bytes":
                 return err(SHARED_BYTES);
             case "over_cells":
                 return err(
-                    `the table and the trees of the view hold ${String(answer.cells)} cells in the used columns, over the limit of ${String(TABLE_CELL_BUDGET)} cells; ${TOO_LARGE}`,
+                    `the files of the view hold ${String(answer.cells)} cells in the used columns${tests === undefined ? "" : " and in each column of the tests"}, over the limit of ${String(TABLE_CELL_BUDGET)} cells; ${TOO_LARGE}`,
                 );
             default: {
                 const unhandled: never = answer;
