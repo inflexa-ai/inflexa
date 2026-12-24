@@ -250,7 +250,7 @@ columns of the header of a table, and `template` from the provenance record of a
 with one item for each dataset and none for its members, upsert them, and delete each other item of the step, in one transaction; (2) call the injected `ArtifactRegistry.register(input,
 session)`; (3) write the returned external ids back via `setArtifactIds` for
 paths that have an item, in one statement for each page of files. If `register` gives `ok`, `registerStepArtifacts` MUST return
-`{ entries, localCount, externalRegistered, externalFailed, failureDetails }` as an `ok` value, where `entries` holds the files and the datasets that the items stand for, `localCount` counts the files of the step, also the members of a dataset, and `externalRegistered` counts each path of the step one time. When the artifacts array is
+`{ entries, localCount, externalRegistered, externalFailed, failureDetails, notStored }` as an `ok` value, where `entries` holds the files and the datasets that the items stand for, `localCount` counts the files of the step, also the members of a dataset, and `externalRegistered` counts each path of the step one time. When the artifacts array is
 empty it SHALL return no entries and all-zero counts immediately and SHALL NOT call the registry.
 
 `ArtifactRegistry.register` MUST be a gate, as the host-hooks capability describes. It MUST return
@@ -275,9 +275,11 @@ the fail-fast message lists exactly the paths that cost the step something: a
 `failed` array padded with harmless rejections would name them, during an
 incident, in the same breath and the same format as the real ones.
 
+`notStored` holds the first 100 entries of `notCounted`, in the order of the registry. `registerStepArtifacts` MUST keep each path and each sentence as one line with no hidden character, a path with at most 500 characters and a sentence with at most 300. No later reader cleans them again. The registry gives there only a file whose content or record it does not hold, with a short sentence for an agent.
+
 A rejection the registry excludes SHALL still be reported, in `notCounted`, and
-`registerStepArtifacts` SHALL log a warn record naming each such path and the
-registry's reason for it. Excluding a rejection decides only that it is not
+`registerStepArtifacts` SHALL log each such path and the registry's reason for
+it in warn records of at most 100 paths, each with the count of all of them. Excluding a rejection decides only that it is not
 worth failing a step over; it is never licence to drop it silently, because that
 record is the only place a reader can check the verdict against what the
 external system actually said. The log SHALL be emitted by
@@ -303,7 +305,7 @@ because one implementation chose not to log it.
 #### Scenario: Empty artifact list short-circuits
 
 - **WHEN** `registerStepArtifacts` is called with an empty artifacts array
-- **THEN** it returns `{ entries: [], localCount: 0, externalRegistered: 0, externalFailed: 0, failureDetails: [] }` and the registry is NOT called
+- **THEN** it returns `{ entries: [], localCount: 0, externalRegistered: 0, externalFailed: 0, failureDetails: [], notStored: [] }` and the registry is NOT called
 
 #### Scenario: A register err fails the registration
 
@@ -331,7 +333,7 @@ from `register` or a non-zero `externalFailed` MUST fail the registration, with 
 failure detail. Then the sandbox-step body MUST remove the sandbox, mark the step failed, and throw, so that the
 fail-fast cascade of the parent starts. If the gate `err` has `suspend: true`, the step MUST pause in place of the
 failure, and it MUST register again after the resume, as the `work-pause`
-capability describes. The OSS `createNoopArtifactRegistry` returns `externalFailed: 0` and never
+capability describes. If the gate `err` is transient, the step MUST wait in `retrying` with the code of the outage, and it MUST register again after each delay. The schedule, a hold of a person, and an empty schedule act as for each other outage (see the work-pause spec). The agent of the step MUST NOT run again for it. The body MUST record how each registration ended. After a restart, it MUST obey that record, and it MUST NOT call `register` again for a registration that ended. The OSS `createNoopArtifactRegistry` returns `externalFailed: 0` and never
 trips this.
 
 The sandbox-step body MUST try the byte sync after each registration, also after a failed registration. Sync selects
@@ -389,6 +391,39 @@ only signal that degradation occurred.
 - **WHEN** the sandbox-step body registers the artifacts of the step, and the user resumes the run
 - **THEN** the step pauses with the cause `host` and the reason `r`, and it does not fail
 - **AND** after the resume, the body calls `register` again, and the step completes
+
+#### Scenario: An outage of the storage at the end of a step
+
+- **GIVEN** a registry whose `register` gives `errAsync({ reason: "r", suspend: false, transient: true, code: "storage_unavailable" })` two times, and then `ok`
+- **WHEN** the sandbox-step body registers the artifacts of the step
+- **THEN** the step waits in `retrying` with the cause `{ kind: "host", reason: "storage_unavailable" }`, with the attempt 0 and then the attempt 1
+- **AND** the step completes with no person, and its agent makes no more model request
+
+#### Scenario: A restart during the wait of a registration
+
+- **GIVEN** a step that waits because the host refused its registration, with `transient` or with `suspend`
+- **WHEN** the host process restarts, and the registry answers again
+- **THEN** the step keeps its wait, and it completes after the wait
+- **AND** the agent does not run again
+
+#### Scenario: A restart after a registration that passed
+
+- **GIVEN** a step whose registration passed, and that did not complete yet
+- **WHEN** the host process restarts, and the registry now refuses with `suspend` or with `transient`
+- **THEN** the step completes with the recorded files that the host did not store
+- **AND** the body does not call `register` again
+
+#### Scenario: A restart after a registration that failed
+
+- **GIVEN** a step whose registration failed with no wait, and that did not end yet
+- **WHEN** the host process restarts, and the registry now accepts the files
+- **THEN** the step fails, and the body does not call `register` again
+
+#### Scenario: A person holds and resumes the wait for the storage
+
+- **GIVEN** a step that waits in `retrying` for its registration with the attempt 1
+- **WHEN** a person holds the run and later resumes it, and the registry gives a transient refusal again
+- **THEN** the step waits in `retrying` with the attempt 0
 
 #### Scenario: A sync err does not fail the step
 
@@ -759,3 +794,35 @@ A file that the host does not hold SHALL lose its edge. A failure or a refusal o
 - **GIVEN** a stored file that the host lists at one version
 - **WHEN** another version is there at the read of its bytes
 - **THEN** the input is dropped with a warning
+
+### Requirement: The next agents know the files that are not stored
+
+A file of `notCounted` MUST NOT stop a step. A rejection in `failed` still fails it. The row of the step MUST keep the list `notStored` of its registration, thus a run that reuses the step still has it.
+
+The briefing of each step that depends on the step MUST name these files with the sentence of the registry, and it MUST say that the agent decides: go on, make the file again, or report that it cannot work. When the lists of the dependencies hold more than 100 files together, the briefing MUST name the first 100 and count the others of these lists. A step with no such file MUST add nothing to the briefing.
+
+The run agent MUST get the same files with the event of the step, because it can ask the person. The event of such a step MUST NOT replace, or be replaced by, the event of another step.
+
+#### Scenario: The next step reads the note
+
+- **GIVEN** a completed step `t1` whose registry gave `notCounted: [{ path: "runs/r/t1/work/a.csv", error: "The file is a link to a place outside of the step." }]`
+- **WHEN** the run starts `t2`, which depends on `t1`
+- **THEN** the first message of `t2` names `runs/r/t1/work/a.csv` with that sentence, and says that the agent decides
+
+#### Scenario: A retry reuses the step
+
+- **GIVEN** a retry of a run that reuses the completed step `t1`
+- **WHEN** the new run starts `t2`
+- **THEN** the first message of `t2` names the same file
+- **AND** the item of the end of the steps names it for the run agent of the new run
+
+#### Scenario: The run agent reads the note
+
+- **GIVEN** two steps that submit, where only the first has a file that is not stored
+- **WHEN** the run agent takes its items
+- **THEN** it reads the file and the sentence of the first step, and the submit of the second step
+
+#### Scenario: Each file is stored
+
+- **WHEN** a step completes and its registry gives no `notCounted`
+- **THEN** the briefing of the next step and the item of the run agent hold no note

@@ -9,8 +9,8 @@ Define how harness work pauses on a failure that a person or time can repair, ho
 
 Durable work MUST pause, and it MUST NOT fail, for these causes and only for these:
 
-- `outage`: a model request fails with a `provider` error with `retryable: true`, after the retries of the envelope. Or a service of the host does not answer: the request headers hook refuses with `transient: true`, the gate `resolveSandboxLabels` or `resolveReadVolume` refuses with `transient: true`, or the host throws `HostOutage` at a build or at a tool call.
-- `host`: a model request fails with a `suspend` error, or a gate inside a workflow gives an `err` with `suspend: true`, the gate of a sandbox command too. The cause carries the reason of the host.
+- `outage`: a model request fails with a `provider` error with `retryable: true`, after the retries of the envelope. Only the model provider gives this cause.
+- `host`: a model request fails with a `suspend` error, or a gate inside a workflow gives an `err` with `suspend: true`, the gate of a sandbox command too. The cause carries the reason of the host. Or a service of the host does not answer: the request headers hook, or the gate `resolveSandboxLabels`, `resolveReadVolume`, or `ArtifactRegistry.register`, refuses with `transient: true`, or the host throws `HostOutage` at a build or at a tool call. The cause then carries the code of the outage (see the host-hooks spec), and never the text of the host, because that text can name an address.
 - `credential`: a model request fails with an `auth` error, a chat turn has no credential before a model request, or the host refuses the credential of the work (`CredentialRefused`) at a build, at a tool call, or at the gate of a sandbox command.
 - `sign-in` with a target and an owner: the build of an agent with no person gives a need, because an attached MCP server needs a sign-in. The target is `{ kind: "mcp", url }`. The owner is `user`, `analysis`, or `org`: the level that the host named, else the level of the owner of the catalog. Only a host names `org`, for a credential that an admin of the organization signs in for each member. Thus the pause can tell the person that an admin must sign in.
 
@@ -56,14 +56,14 @@ Durable work is a chat turn, a sub-agent of a turn, a run with its steps and its
 
 - **GIVEN** a catalog of the host that throws `HostOutage`
 - **WHEN** a workflow builds its agent
-- **THEN** the work pauses in `retrying` with the cause `outage`
+- **THEN** the work pauses in `retrying` with the cause `{ kind: "host", reason: "service_unavailable" }`
 - **AND** the timer builds the agent again, with no person
 
 #### Scenario: An outage of the host at a tool call
 
 - **GIVEN** a tool whose credential read throws `HostOutage`
 - **WHEN** an agent calls the tool
-- **THEN** the work pauses with the cause `outage`, and the model gets no error of the tool
+- **THEN** the work pauses in `retrying` with the cause `host`, and the model gets no error of the tool
 - **AND** after the pause, the call has a result that says that it did not run, and the model decides to call again
 - **AND** the calls that completed before do not run again
 
@@ -71,13 +71,13 @@ Durable work is a chat turn, a sub-agent of a turn, a run with its steps and its
 
 - **GIVEN** an attached MCP server whose `token()` throws `HostOutage`
 - **WHEN** a workflow builds its agent, or the agent calls a tool of the server
-- **THEN** the work pauses with the cause `outage`, and the agent does not go on without the tools of the server
+- **THEN** the work pauses in `retrying` with the cause `host`, and the agent does not go on without the tools of the server
 
 #### Scenario: An outage and a refused credential at one time
 
 - **GIVEN** two turns, one that meets an outage of the host, and one whose credential the host refuses
 - **WHEN** the two turns pause
-- **THEN** the first waits in `retrying` with the cause `outage`, and it goes on with no person
+- **THEN** the first waits in `retrying` with the cause `host`, and it goes on with no person
 - **AND** the second waits in `paused` with the cause `credential` until a person resumes it
 
 #### Scenario: A restart during a pause of a tool call
@@ -90,7 +90,13 @@ Durable work is a chat turn, a sub-agent of a turn, a run with its steps and its
 
 - **GIVEN** a file store of the host whose read fails, with `HostOutage` as the cause
 - **WHEN** an agent calls `read_file`
-- **THEN** the work pauses with the cause `outage`, and the model gets no error of the tool
+- **THEN** the work pauses in `retrying` with the cause `host`, and the model gets no error of the tool
+
+#### Scenario: An outage of the host keeps its code after a restart
+
+- **GIVEN** a tool call that met `HostOutage` with the code `storage_unavailable`, and work that waits for it
+- **WHEN** the host restarts
+- **THEN** the work waits again with the cause `{ kind: "host", reason: "storage_unavailable" }`
 
 ### Requirement: The loop sends the failed request again after a resume
 
@@ -155,9 +161,9 @@ A gate that runs before the work starts MUST NOT pause. Its refusal stays a refu
 
 A pause MUST be in one of two states. In `retrying`, the system sends the request again at a deadline. In `paused`, only a resume ends the wait.
 
-A pause with the cause `outage` MUST start in `retrying`. The deadline MUST come from `DBOS.now()`, thus a recovery keeps it. The delays of the default schedule are 1, 5, 15, and 30 minutes. After the last delay, the pause MUST stay in `retrying` and use the last delay again, with no end. A person can hold the pause. A host MUST be able to give its own schedule. An empty schedule sends an outage to `paused` at once.
+A pause for an outage of the model provider or of the host MUST start in `retrying`. The deadline MUST come from `DBOS.now()`, thus a recovery keeps it. The delays of the default schedule are 1, 5, 15, and 30 minutes. After the last delay, the pause MUST stay in `retrying` and use the last delay again, with no end. A person can hold the pause. A host MUST be able to give its own schedule. An empty schedule sends an outage to `paused` at once.
 
-A pause with the cause `host` or `credential` MUST start in `paused`. The server MUST NOT end a wait in `paused` by itself.
+A pause for a refusal of the host, with the cause `host` too, and a pause with the cause `credential` or `sign-in` MUST start in `paused`. Thus the state, and not the cause, says if the work goes on with no person. The server MUST NOT end a wait in `paused` by itself.
 
 #### Scenario: An outage keeps the last delay after the schedule
 
@@ -802,13 +808,13 @@ A wait in `retrying`, a pause of a turn, a pause of a profile, and a pause with 
 
 ### Requirement: A long wait in place shows as `retrying`
 
-Work that waits in place for about 1 minute MUST show in the list of the active work as `retrying`, with the cause `outage` and the time of the next attempt. A shorter wait MUST show nothing. When the host answers, the work MUST show as active with no wait, also when the process that waited is gone. The wait MUST NOT change the row of a recorded pause of the same workflow. The row of the wait MUST hold no run session, thus the run credential does not read as suspended.
+Work that waits in place for about 1 minute MUST show in the list of the active work as `retrying`, with the cause `host`, the code of the outage, and the time of the next attempt. A shorter wait MUST show nothing. When the host answers, the work MUST show as active with no wait, also when the process that waited is gone. The wait MUST NOT change the row of a recorded pause of the same workflow. The row of the wait MUST hold no run session, thus the run credential does not read as suspended.
 
 #### Scenario: A long outage
 
 - **GIVEN** a recovered step that waits in place
 - **WHEN** the outage lasts longer than 1 minute
-- **THEN** the list gives the step as `retrying` with the cause `outage` and `retryAt`, and as active with no wait after the host answers
+- **THEN** the list gives the step as `retrying` with the cause `host` and `retryAt`, and as active with no wait after the host answers
 
 #### Scenario: A short outage
 
