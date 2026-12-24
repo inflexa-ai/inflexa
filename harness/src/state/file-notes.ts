@@ -462,8 +462,8 @@ export type FileNotesAccess = {
 /**
  * Whether the index root `indexRootId` lists the output of the item row `item` again: a file at the folder and the path of
  * the output, with its shape, the version of its stored copy, and its size. The search has the same rule, as a set for all
- * files of a reach (`fileSearchStatement`): change the two together. The `OFFSET 0` keeps the planner from a join, thus the
- * test is one probe of the primary key for each row, also with old statistics.
+ * files of a reach (`fileSearchStatement`): change the two together. The `OFFSET 0` keeps the planner from a hash of each
+ * listed file, thus each test is one probe of the primary key. It does not bound how many rows the caller tests.
  */
 function listedAgainSql(item: string, indexRootId: string, folder: string): string {
     return `EXISTS (SELECT FROM cortex_items f
@@ -497,11 +497,15 @@ export function queryFileNotes(
         tryQuery("fileNotes.queryFileNotes", async () => {
             const { rows } = await q.query({
                 // `scope` completes the prefix of the primary key, thus the index condition reaches down to the path.
+                // `ARRAY(...)` names no column of the note, thus it reads the items of the page one time. With no statistics,
+                // a join of the two tables can read each output of the analysis for each path.
                 text: `SELECT n.key AS path, n.title, n.words, n.kind, n.watch_out FROM cortex_file_notes n
-                       JOIN cortex_items i ON i.owner_id = n.owner_id AND i.owner_kind = n.owner_kind AND i.path = n.key
-                       WHERE n.owner_id = $1 AND n.owner_kind = 'analysis' AND n.scope = 'item' AND n.target = 'item' AND n.key = ANY($2::text[])
-                         AND (i.stored_index_root_id IS NULL OR i.stored_index_root_id = ANY($3::text[])
-                              OR (i.stored_index_root_id <> ALL($6::text[]) AND ${listedAgainSql("i", "$4::text", "$5::text")}))`,
+                       WHERE n.owner_id = $1 AND n.owner_kind = 'analysis' AND n.scope = 'item' AND n.target = 'item'
+                         AND n.key = ANY(ARRAY(
+                             SELECT i.path FROM cortex_items i
+                             WHERE i.owner_id = $1 AND i.owner_kind = 'analysis' AND i.path = ANY($2::text[])
+                               AND (i.stored_index_root_id IS NULL OR i.stored_index_root_id = ANY($3::text[])
+                                    OR (i.stored_index_root_id <> ALL($6::text[]) AND ${listedAgainSql("i", "$4::text", "$5::text")}))))`,
                 values: [analysisId, page, [...openIndexRootIds], output?.indexRootId ?? null, output?.folder ?? null, [...protectedIndexRootIds]],
             });
             return rows.map((row): [string, FileNote] => {

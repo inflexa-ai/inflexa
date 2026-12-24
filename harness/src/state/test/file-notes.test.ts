@@ -22,6 +22,7 @@ import {
     type StoredNote,
 } from "../file-notes.js";
 import { completeEmpty } from "../__fixtures__/index-root-profiles.js";
+import type { Querier } from "../db.js";
 import { deleteIndexRootProfiles } from "../index-root-profiles.js";
 import {
     deleteListedItems,
@@ -667,6 +668,63 @@ describe("queryFileNotes", () => {
         expect(calls()).toBe(1);
         expect((await queryFileNotes(querier, "a1", paths, reads()))._unsafeUnwrap().size).toBe(1001);
         expect(calls()).toBe(3);
+    });
+
+    it("reads the items of a page one time directly after a mass write, before the statistics know the analysis", async () => {
+        for (const table of ["cortex_items", "cortex_file_notes"]) await pool.query(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+        const outputs = Array.from({ length: 400 }, (_, i) => `runs/r1/s1/output/f${i}.csv`);
+        await stepItems(outputs);
+        (
+            await upsertNotes(
+                pool,
+                ANALYSIS,
+                outputs.map((path) => itemNote(path)),
+            )
+        )._unsafeUnwrap();
+        const stored = outputs.map((path) => ({ path, sizeBytes: 1, version: "v1" }));
+        (await recordStoredFiles(pool, { analysisId: "a1", indexRootId: "gone", folder: "out" }, stored))._unsafeUnwrap();
+        await listedItems(
+            ROOT,
+            outputs.map((path) => `out/${path}`),
+        );
+        const page = outputs.slice(-100);
+        const statements: { text: string; values: unknown[] | undefined }[] = [];
+        const querier: Querier = {
+            query: (queryTextOrConfig, values) => {
+                statements.push(
+                    typeof queryTextOrConfig === "string"
+                        ? { text: queryTextOrConfig, values }
+                        : { text: queryTextOrConfig.text, values: queryTextOrConfig.values },
+                );
+                return pool.query(queryTextOrConfig, values);
+            },
+        };
+        const access: FileNotesAccess = { indexRoots: [open("src1")], output: { indexRootId: "src1", folder: "out" }, outputsProtected: false };
+
+        const notes = (await queryFileNotes(querier, "a1", page, access))._unsafeUnwrap();
+
+        expect([...notes.keys()].sort()).toEqual([...page].sort());
+        expect(statements.length).toBe(1);
+        type PlanNode = {
+            Alias?: string;
+            "Rows Removed by Filter"?: number;
+            "Rows Removed by Join Filter"?: number;
+            "Actual Loops": number;
+            Plans?: PlanNode[];
+        };
+        const nodesOf = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
+        const explained = await Promise.all(
+            statements.map(({ text, values }) => pool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${text}`, values)),
+        );
+        const nodes = explained.flatMap(({ rows }) => rows.flatMap((row) => nodesOf(row["QUERY PLAN"][0].Plan)));
+        const thrownAway = nodes.reduce((sum, node) => sum + (node["Rows Removed by Join Filter"] ?? 0) * node["Actual Loops"], 0);
+        const probes = nodes.filter((node) => node.Alias === "f").reduce((sum, node) => sum + node["Actual Loops"], 0);
+        const itemScans = nodes.filter((node) => node.Alias === "i");
+        expect(thrownAway).toBe(0);
+        expect(itemScans.map((node) => node["Actual Loops"])).toEqual([1]);
+        expect(itemScans[0]?.["Rows Removed by Filter"] ?? 0).toBeLessThanOrEqual(outputs.length);
+        expect(probes).toBeGreaterThan(0);
+        expect(probes).toBeLessThanOrEqual(page.length);
     });
 
     describe("an output whose stored copy names an index root that is gone", () => {

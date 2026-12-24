@@ -788,17 +788,61 @@ describe("one file gives one hit", () => {
         expect(fileSearchStatement({ ...query, reach: reachOfA([outside]) })).toEqual(fileSearchStatement({ ...query, reach: reachOfA() }));
     });
 
-    it("reads the covered files in a join in each part, and in no SubPlan", async () => {
-        type PlanNode = { "Parent Relationship"?: string; "CTE Name"?: string; Plans?: PlanNode[] };
+    it("compares no set of rows with each file directly after a mass write, before the statistics know the project", async () => {
+        const count = 400;
+        for (const table of ["cortex_items", "cortex_file_notes"]) await pool.query(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+        await pool.query(
+            // A third of the outputs has its copy in the protected index root `d2`, and a third in a gone one, which the output
+            // place lists again.
+            `INSERT INTO cortex_items (owner_id, owner_kind, path, origin, shape, size_bytes, format, hash, run_id, step_id, step_title, role, artifact_type, group_key,
+                 stored_version, stored_index_root_id)
+             SELECT 'A', 'analysis', 'bulk/' || g || '.csv', 'step', 'file', 1, 'csv', 'h', 'r1', 's1', 'S', 'output', 'output', 'g' || g,
+                 CASE WHEN g % 3 < 2 THEN 'v1' END, CASE g % 3 WHEN 0 THEN 'd2' WHEN 1 THEN 'gone' END
+             FROM generate_series(1, $1::int) g`,
+            [count],
+        );
+        await pool.query(
+            `INSERT INTO cortex_items (owner_id, owner_kind, path, origin, shape, size_bytes, format, version, modified_at)
+             SELECT 'd1', 'index_root', 'out/A/bulk/' || g || '.csv', 'listed', 'file', 1, 'csv', 'v1', now() FROM generate_series(1, $1::int) g`,
+            [count],
+        );
+        await pool.query(
+            `INSERT INTO cortex_file_notes (owner_id, owner_kind, target, key, words, kind, embedding)
+             SELECT owner_id, owner_kind, 'item', path, 'a table', 'result-table', '[1,0,0]' FROM cortex_items WHERE path LIKE '%bulk/%'`,
+        );
+        await pool.query(
+            `INSERT INTO cortex_file_notes (owner_id, owner_kind, target, key, name, pattern, files, words, kind, embedding)
+             SELECT 'A', 'analysis', 'group', 'g' || g, 'tables', 'bulk/{n}.csv', 1, 'a group', 'result-table', '[1,0,0]' FROM generate_series(1, $1::int) g`,
+            [count],
+        );
+        await pool.query(
+            `INSERT INTO cortex_file_notes (owner_id, owner_kind, target, key, name, seen_in, embedding)
+             VALUES ('A', 'analysis', 'dimension', 'dimension/csv', 'csv', '[]', '[1,0,0]')`,
+        );
+        const reach: FileSearchReach = { ...reachOfA([place]), indexRootIds: ["d1", "d2"], namesOnly: { analysisIds: [], indexRootIds: ["d2"] } };
+        type PlanNode = {
+            "Subplan Name"?: string;
+            "Rows Removed by Filter"?: number;
+            "Rows Removed by Join Filter"?: number;
+            "Actual Loops": number;
+            Plans?: PlanNode[];
+        };
         const nodesOf = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
-        const scansOfCovered = (nodes: PlanNode[]): number => nodes.filter((node) => node["CTE Name"] === "covered").length;
-        const statement = fileSearchStatement({ reach: reachOfA([place]), vector: NEAR, minSimilarity: 0.6, ...searchedText("padj"), limit: 10 });
 
-        const { rows } = await pool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (FORMAT JSON) ${statement.text}`, statement.values);
-        const nodes = rows.flatMap((row) => nodesOf(row["QUERY PLAN"][0].Plan));
-        const subPlans = nodes.filter((node) => node["Parent Relationship"] === "SubPlan").flatMap(nodesOf);
+        for (const meaning of [{ vector: null }, { vector: NEAR, minSimilarity: 0.6 }]) {
+            const statement = fileSearchStatement({ reach, ...meaning, ...searchedText("csv"), limit: 10 });
+            const { rows } = await pool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${statement.text}`, statement.values);
+            const nodes = rows.flatMap((row) => nodesOf(row["QUERY PLAN"][0].Plan));
+            const thrownAway = nodes.reduce(
+                (sum, node) => sum + ((node["Rows Removed by Filter"] ?? 0) + (node["Rows Removed by Join Filter"] ?? 0)) * node["Actual Loops"],
+                0,
+            );
+            const loopsOf = (part: string): number | undefined => nodes.find((node) => node["Subplan Name"] === `CTE ${part}`)?.["Actual Loops"];
 
-        expect([scansOfCovered(nodes), scansOfCovered(subPlans)]).toEqual([2, 0]);
+            expect(loopsOf("reopened")).toBeGreaterThan(0);
+            expect(loopsOf("shielded")).toBeGreaterThan(0);
+            expect(thrownAway).toBeLessThan(10 * count);
+        }
     });
 
     it("takes a folder at the root of a drive", async () => {
@@ -809,6 +853,104 @@ describe("one file gives one hit", () => {
             ["A", "output", DE, "name+name"],
             ["d1", "project-file", COPY, "name+name"],
         ]);
+    });
+});
+
+describe("the folders of the output places", () => {
+    const FILE = "x.csv";
+    const at = (analysisId: string, folder: string) => ({ analysisId, indexRootId: "d1", folder });
+
+    /** The files of the drive that stay hits: each one that no output place covers. */
+    async function driveFiles(outputs: FileSearchReach["outputs"], paths: readonly string[]): Promise<{ words: string[]; meaning: string[] }> {
+        await listed(DRIVE, paths);
+        await notes(
+            DRIVE,
+            paths.map((path) => itemNote(path, "a copy on the drive")),
+        );
+        const reach = reachOfA(outputs);
+        const onDrive = async (query: Query): Promise<string[]> =>
+            (await search({ reach, limit: 50, ...query }))
+                ._unsafeUnwrap()
+                .hits.filter((hit) => hit.owner.kind === "index_root")
+                .map((hit) => hit.entry)
+                .sort();
+        return { words: await onDrive({ vector: null, text: "csv" }), meaning: await onDrive({}) };
+    }
+
+    const both = (entries: string[]) => ({ words: entries, meaning: entries });
+
+    it("gives a note of a group and of a dimension whose key is the path of a covered file", async () => {
+        await output(A, "cohort.csv");
+        await output(B, "visit");
+        await listed(DRIVE, ["group/cohort.csv", "dimension/visit"]);
+        await notes(DRIVE, [
+            groupNote("group/cohort.csv", { name: "cohort" }),
+            { note: { target: "dimension", key: "dimension/visit", name: "visit", seenIn: [] }, embedding: NEAR, textDigest: null },
+        ]);
+        const reach = reachOfA([at("A", "group"), at("B", "dimension")]);
+
+        expect(await hits({ reach, vector: null, text: "cohort" })).toEqual([
+            ["A", "output", "cohort.csv", "name"],
+            ["d1", "project-file-group", "group/cohort.csv", "name"],
+        ]);
+        expect(await hits({ reach, vector: null, text: "visit" })).toEqual([
+            ["d1", "dimension", "dimension/visit", "name"],
+            ["B", "output", "visit", "name"],
+        ]);
+        expect(await hits({ reach })).toEqual([
+            ["d1", "dimension", "dimension/visit", "meaning"],
+            ["d1", "project-file-group", "group/cohort.csv", "meaning"],
+        ]);
+    });
+
+    it("reads no output of an analysis outside the reach for the covered files", async () => {
+        await output(A, FILE);
+        // With one output place, the planner reads the outputs by the key from `p` alone, also with no list on `a`.
+        await output(B, "y.csv");
+        // Only a file of an index root asks for the covered set.
+        await listed(DRIVE, ["out/x.csv"]);
+        await pool.query(
+            `INSERT INTO cortex_items (owner_id, owner_kind, path, origin, shape, size_bytes, format, hash, run_id, step_id, step_title, role, artifact_type)
+             SELECT 'D', 'analysis', 'bulk/' || g || '.csv', 'step', 'file', 1, 'csv', 'h', 'r1', 's1', 'S', 'output', 'output' FROM generate_series(1, 2000) g`,
+        );
+        await pool.query("ANALYZE cortex_items, cortex_file_notes");
+        type PlanNode = { Alias?: string; "Actual Rows": number; "Rows Removed by Filter"?: number; "Actual Loops": number; Plans?: PlanNode[] };
+        const nodesOf = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
+        const statement = fileSearchStatement({ reach: reachOfA([at("A", "out"), at("B", "out-b")]), vector: null, ...searchedText("csv"), limit: 10 });
+
+        const { rows } = await pool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${statement.text}`, statement.values);
+        const scans = rows.flatMap((row) => nodesOf(row["QUERY PLAN"][0].Plan)).filter((node) => node.Alias === "a");
+        const read = scans.reduce((sum, node) => sum + (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0)) * node["Actual Loops"], 0);
+
+        expect(read).toBeGreaterThan(0);
+        expect(read).toBeLessThan(100);
+    });
+
+    it("covers the outputs of each of two analyses that name one folder", async () => {
+        await output(A, FILE);
+        await output(B, "y.csv");
+
+        expect(await driveFiles([at("A", "out"), at("B", "out")], ["out/x.csv", "out/y.csv", "out/z.csv"])).toEqual(both(["out/z.csv"]));
+    });
+
+    it("covers no file of a folder that only starts with the name of an output place", async () => {
+        await output(A, FILE);
+
+        expect(await driveFiles([at("A", "out")], ["out/x.csv", "out2/x.csv"])).toEqual(both(["out2/x.csv"]));
+    });
+
+    it("looks for the outputs of each of two nested folders below its own folder", async () => {
+        await output(A, FILE);
+        await output(B, "y.csv");
+        const paths = ["out/x.csv", "out/y.csv", "out/a/x.csv", "out/a/y.csv"];
+
+        expect(await driveFiles([at("A", "out"), at("B", "out/a")], paths)).toEqual(both(["out/a/x.csv", "out/y.csv"]));
+    });
+
+    it("covers only the files at the top for the folder of the root", async () => {
+        await output(A, FILE);
+
+        expect(await driveFiles([at("A", "")], ["x.csv", "out/x.csv"])).toEqual(both(["out/x.csv"]));
     });
 });
 
