@@ -7,6 +7,9 @@
 
 import { z } from "zod";
 
+import { parseUnknownRecord } from "../lib/unknown-containers.js";
+import { VIEW_VERSION, ViewSchema, type ViewOf } from "./view.js";
+
 export const MAX_TURN_REFERENCES = 32;
 export const MAX_REFERENCE_SELECTION_ITEMS = 64;
 export const MAX_REFERENCE_PATH_CHARS = 1024;
@@ -102,14 +105,175 @@ export const QuoteTurnReferenceSchema = z.object({
 
 export type QuoteTurnReference = z.infer<typeof QuoteTurnReferenceSchema>;
 
+/** The text of the view for the agent, in UTF-16 code units. It counts apart from {@link MAX_TURN_REFERENCES_PROMPT_CHARS}, thus a view takes no room from what a person attached. */
+export const MAX_VIEW_TEXT_CHARS = 8_000;
+/** The JSON text of a view that the check reads. A longer one keeps its screen only. */
+const MAX_VIEW_READ_CHARS = 64 * 1024;
+const MAX_VIEW_CUTS = 32;
+
+/** What the person sees beside the chat at the send of the message. The app attaches it, and the person does not. */
+export const ViewTurnReferenceSchema = z.strictObject({
+    kind: z.literal("view"),
+    version: z.literal(VIEW_VERSION),
+    /** The open tab. Absent when no tab is open. `compare` is the second side of the tab. */
+    active: z
+        .strictObject({
+            tab: z.string().min(1),
+            view: ViewSchema,
+            compare: z
+                .strictObject({ view: ViewSchema, linked: z.boolean().default(false) })
+                .nullable()
+                .default(null),
+        })
+        .optional(),
+    /** The names of the other tabs. */
+    others: z.array(z.string().min(1)).max(64).default([]),
+    /** What only the app knows of the drawing: its theme, and the size of the tab in CSS pixels. */
+    screen: z.strictObject({ theme: z.enum(["light", "dark"]), width: z.int().positive(), height: z.int().positive() }),
+    /** What the message does not hold, for example `names: 50 of 412`. */
+    cut: z.array(z.string().min(1)).max(MAX_VIEW_CUTS).default([]),
+});
+
+export type ViewTurnReference = z.infer<typeof ViewTurnReferenceSchema>;
+
 export const TurnReferenceSchema = z.discriminatedUnion("kind", [
     FileTurnReferenceSchema,
     RunTurnReferenceSchema,
     StepTurnReferenceSchema,
     FindingTurnReferenceSchema,
     QuoteTurnReferenceSchema,
+    ViewTurnReferenceSchema,
 ]);
 
 export type TurnReference = z.infer<typeof TurnReferenceSchema>;
 
-export const TurnReferencesSchema = z.array(TurnReferenceSchema).max(MAX_TURN_REFERENCES);
+/** The entries that a read walks at most. The references of a person, a view, and the kinds of a newer app are far below it. */
+export const MAX_REFERENCE_ENTRIES = 4 * MAX_TURN_REFERENCES;
+
+const KNOWN_KINDS: ReadonlySet<string> = new Set(TurnReferenceSchema.options.map(({ shape }) => shape.kind.value));
+
+const EntrySchema = z.looseObject({ kind: z.string() });
+
+export const withCuts = (view: ViewTurnReference, cuts: readonly string[]): ViewTurnReference => ({
+    ...view,
+    cut: [...cuts, ...view.cut].slice(0, MAX_VIEW_CUTS),
+});
+
+/** The part of a view reference that this build reads, or `undefined` when it reads none. */
+function readableView(entry: Record<string, unknown>): ViewTurnReference | undefined {
+    if (JSON.stringify(entry).length <= MAX_VIEW_READ_CHARS) {
+        const whole = ViewTurnReferenceSchema.safeParse(entry);
+        if (whole.success) return whole.data;
+    }
+    const screen = ViewTurnReferenceSchema.safeParse({ kind: "view", version: VIEW_VERSION, screen: entry.screen });
+    return screen.success ? withCuts(screen.data, ["the open tab: this server cannot read its view"]) : undefined;
+}
+
+/**
+ * The entries that this build knows. An app can be newer than its server, and a stored message can be newer than the
+ * reader, thus an unknown kind is no fault. The app sends a view with each message, and the person did not attach it,
+ * thus a view never fails the message. The first view counts.
+ */
+function knownEntries(value: unknown, ctx: z.core.$RefinementCtx): unknown {
+    if (!Array.isArray(value)) return value;
+    if (value.length > MAX_REFERENCE_ENTRIES) {
+        ctx.addIssue({ code: "custom", message: `at most ${String(MAX_REFERENCE_ENTRIES)} entries` });
+        return [];
+    }
+    let viewed = false;
+    return value.flatMap((entry: unknown) => {
+        const parsed = EntrySchema.safeParse(entry);
+        if (!parsed.success) return [entry];
+        if (!KNOWN_KINDS.has(parsed.data.kind)) return [];
+        if (parsed.data.kind !== "view") return [entry];
+        const view = viewed ? undefined : readableView(parsed.data);
+        viewed = true;
+        return view === undefined ? [] : [view];
+    });
+}
+
+/** The references of one message: at most {@link MAX_TURN_REFERENCES} that a person attached, and one view beside them. */
+export const TurnReferencesSchema = z.preprocess(
+    knownEntries,
+    z.array(TurnReferenceSchema).refine((references) => references.filter(({ kind }) => kind !== "view").length <= MAX_TURN_REFERENCES, {
+        message: `at most ${String(MAX_TURN_REFERENCES)} references`,
+    }),
+);
+
+/** The value with no member that is null or false, or that `isLeftOut` names. */
+function withoutMembers(value: unknown, isLeftOut: (member: unknown) => boolean): unknown {
+    if (Array.isArray(value)) return value.map((item) => withoutMembers(item, isLeftOut));
+    const members = parseUnknownRecord(value);
+    if (members === undefined) return value;
+    return Object.fromEntries(
+        Object.entries(members).flatMap(([key, member]) => {
+            const kept = withoutMembers(member, isLeftOut);
+            return kept === undefined || kept === null || kept === false || isLeftOut(kept) ? [] : [[key, kept]];
+        }),
+    );
+}
+
+const isEmptyRecord = (member: unknown): boolean => Object.keys(parseUnknownRecord(member) ?? { member }).length === 0;
+const isEmptyList = (member: unknown): boolean => Array.isArray(member) && member.length === 0;
+
+/**
+ * The view as the agent reads it: JSON with no member that holds its default. An empty list is the default of most lists,
+ * and it has its own meaning where the default is null, for example an image with no shown channel. Thus the text leaves
+ * the empty lists out only when the parse gives the same view back.
+ */
+export function viewText({ active, others, screen, cut }: ViewTurnReference): string {
+    const shown = { active, others, screen, cut };
+    const short = withoutMembers(shown, (member) => isEmptyRecord(member) || isEmptyList(member));
+    const parsed = ViewTurnReferenceSchema.omit({ kind: true, version: true }).safeParse(short);
+    const isSame = parsed.success && JSON.stringify(parsed.data.active) === JSON.stringify(active);
+    return JSON.stringify(isSame ? short : withoutMembers(shown, isEmptyRecord));
+}
+
+type Cut = { readonly view: ViewTurnReference; readonly what: string };
+
+/** The notes of the app that stay when a view is too long. */
+const MAX_CUT_CHARS = 1_000;
+
+/** The steps that make a view shorter, the least useful part first. A step gives `undefined` when it has nothing to cut. */
+const CUT_STEPS: readonly ((view: ViewTurnReference) => Cut | undefined)[] = [
+    (view) => (JSON.stringify(view.cut).length <= MAX_CUT_CHARS ? undefined : { view: { ...view, cut: [] }, what: "earlier notes on what is cut" }),
+    (view) =>
+        view.others.length === 0 ? undefined : { view: { ...view, others: [] }, what: `the names of the other tabs: 0 of ${String(view.others.length)}` },
+    ofTable((shown) => ({ shown: { ...shown, table: { ...shown.table, hidden: [] } }, count: shown.table.hidden.length, what: "the hidden columns" })),
+    ofTable(({ selection, ...shown }) => ({
+        shown: { ...shown, selection: selection && { ...selection, names: [] } },
+        count: selection === null || selection.names.length === 0 ? 0 : Math.max(selection.count ?? 0, selection.names.length),
+        what: "the names of the selection",
+    })),
+    ofTable((shown) => ({ shown: { ...shown, columnNames: [] }, count: shown.columnNames.length, what: "the names of the columns for a person" })),
+    (view) =>
+        view.active === undefined || view.active.compare === null
+            ? undefined
+            : { view: { ...view, active: { ...view.active, compare: null } }, what: "the second side of the comparison" },
+    ({ active, ...rest }) => (active === undefined ? undefined : { view: rest, what: `the open tab, a view of the kind ${active.view.kind}` }),
+];
+
+/** A step that empties one list of an open table. `count` is the length of the list. */
+function ofTable(
+    empty: (shown: ViewOf<"table">) => { readonly shown: ViewOf<"table">; readonly count: number; readonly what: string },
+): (view: ViewTurnReference) => Cut | undefined {
+    return (view) => {
+        if (view.active?.view.kind !== "table") return undefined;
+        const { shown, count, what } = empty(view.active.view);
+        return count === 0 ? undefined : { view: { ...view, active: { ...view.active, view: shown } }, what: `${what}: 0 of ${String(count)}` };
+    };
+}
+
+/**
+ * The view inside {@link MAX_VIEW_TEXT_CHARS}, with a note in `cut` for each part that is gone. The app and the server
+ * both use it, thus they cut the same parts.
+ */
+export function fitView(reference: ViewTurnReference): ViewTurnReference {
+    let fitted = reference;
+    for (const step of CUT_STEPS) {
+        if (viewText(fitted).length <= MAX_VIEW_TEXT_CHARS) break;
+        const cut = step(fitted);
+        if (cut !== undefined) fitted = withCuts(cut.view, [cut.what]);
+    }
+    return fitted;
+}

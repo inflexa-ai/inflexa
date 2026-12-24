@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { MockLanguageModelV4 } from "ai/test";
+import { errAsync } from "neverthrow";
 import type { Pool } from "pg";
 import { z } from "zod";
 
@@ -8,11 +10,11 @@ import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createNoopUsageRecorder } from "../../billing/noop-usage-recorder.js";
 import type { ChatFrame } from "../../contracts/chat-events.js";
 import { applyChatFrame, toChatFrame } from "../../contracts/chat-frame.js";
-import type { TurnReference } from "../../contracts/turn-references.js";
+import { ViewTurnReferenceSchema, type TurnReference } from "../../contracts/turn-references.js";
 import { createInboxHub } from "../../inbox/hub.js";
 import { putItem } from "../../inbox/items.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
-import { contextRecordOf, withTurnStart } from "../../memory/ai-sdk-message-storage.js";
+import { contextRecordMessage, contextRecordOf, withTurnStart } from "../../memory/ai-sdk-message-storage.js";
 import { createConversationDisplayRecorder } from "../../memory/conversation-display-recorder.js";
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
 import { conversationUIToChatMessages, envelopeDisplayMessages, parseStoredDisplayEnvelope } from "../../memory/conversation-display-storage.js";
@@ -21,11 +23,14 @@ import { createThreadStore } from "../../memory/thread-store.js";
 import { createThreadAgentResolver } from "../../runtime/assemble.js";
 import { upsertAnalysis } from "../../state/index.js";
 import { reply, scriptedModel, text } from "../../testing.js";
-import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { memoryHost, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
+import { createReadAccess } from "../../workspace/read-access.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import type { AgentDefinition } from "../../loop/types.js";
 import { runInProcessTurn } from "../in-process-turn.js";
+import { openViewGuard } from "../open-view.js";
 import { createTurnInbox } from "../turn-inbox.js";
-import { TURN_REFERENCES_HEADER } from "../turn-references.js";
+import { formatOpenView, OPEN_VIEW_HEADER, TURN_REFERENCES_HEADER, WITHHELD_VIEW } from "../turn-references.js";
 import type { ChatTurnSession, RunChatTurnDeps } from "../chat-turn.js";
 
 const ANALYSIS_ID = "analysis-refs-1";
@@ -60,11 +65,12 @@ const dummyAgent: AgentDefinition = {
     maxIterations: 4,
 };
 
-function makeDeps(replies: readonly string[]) {
+function makeDeps(replies: readonly string[], readAccess: RunChatTurnDeps["readAccess"] = refusingReadAccess) {
     const scripted = scriptedModel(replies.map((body) => reply([text(body)])));
     const deps: RunChatTurnDeps = {
         pool,
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+        readAccess,
         agents: createThreadAgentResolver({ conversation: fixedTurnAgent(dummyAgent) }),
         provider: scripted.provider,
         usageRecorder: createNoopUsageRecorder(),
@@ -312,5 +318,138 @@ describe("chat turn typed references", () => {
         const replayed = conversationUIToChatMessages(parsed.messages);
         expect(replayed).toHaveLength(1);
         expect(replayed[0]?.references).toEqual(refs);
+    });
+});
+
+describe("the view of the app in a chat turn", () => {
+    const INDEX_ROOT_ID = "drive-1";
+    const SCREEN = { theme: "light", width: 900, height: 600 } as const;
+    const viewOf = (path: string): TurnReference =>
+        ViewTurnReferenceSchema.parse({
+            kind: "view",
+            version: 1,
+            active: {
+                tab: "tab-1",
+                view: { kind: "table", source: { path }, selection: { rule: { kind: "row", row: 4, name: "ISG15" }, count: 1, names: ["ISG15"] } },
+            },
+            screen: SCREEN,
+        });
+    const holds = (drives: readonly string[]): ProjectView => ({
+        ...EMPTY_PROJECT_VIEW,
+        project: {
+            ...EMPTY_PROJECT_VIEW.project,
+            indexRoots: drives.map((indexRootId) => ({ indexRootId, name: "Drive", root: { hostPath: "/srv/drive" }, protected: false })),
+        },
+    });
+
+    /** The turns of one person whose drives are `drives.held` at the moment of each request. */
+    function turnsOver(replies: readonly string[], drives: { held: readonly string[] }) {
+        const host = memoryHost({}).host;
+        const { deps, scripted } = makeDeps(replies, createReadAccess({ files: host, resolveProjectView: () => Promise.resolve(holds(drives.held)) }));
+        const send = (userInput: string, references?: readonly TurnReference[]) =>
+            runInProcessTurn(deps, {
+                analysisId: ANALYSIS_ID,
+                threadId: THREAD_ID,
+                userInput,
+                references,
+                session: sessionFor(),
+                signal: new AbortController().signal,
+                emit: () => undefined,
+            });
+        const viewsOf = (call: number): string[] =>
+            (scripted.calls[call]?.prompt ?? []).filter((message) => contextRecordOf(message)?.kind === "open-view").map(userPromptText);
+        return { send, viewsOf, scripted };
+    }
+
+    it("reaches the model after the message, as context and not as an attached reference", async () => {
+        const { send, viewsOf, scripted } = turnsOver(["Yes."], { held: [] });
+
+        expect((await send("Is this plot right?", [viewOf(`/${ANALYSIS_ID}/runs/r1/T1S1/output/de.csv`)])).kind).toBe("ran");
+
+        const prompt = scripted.calls[0]?.prompt ?? [];
+        const at = prompt.findIndex((message) => userPromptText(message) === "Is this plot right?");
+        const record = prompt[at + 1];
+        expect(record && contextRecordOf(record)?.kind).toBe("open-view");
+        expect(viewsOf(0)).toHaveLength(1);
+        expect(viewsOf(0)[0]).toStartWith(OPEN_VIEW_HEADER);
+        expect(viewsOf(0)[0]).toContain("ISG15");
+        expect(prompt.some((message) => userPromptText(message).includes(TURN_REFERENCES_HEADER))).toBe(false);
+    });
+
+    it("of a drive that the person lost gives no name of its rows, also from an older message", async () => {
+        const drives = { held: [INDEX_ROOT_ID] };
+        const { send, viewsOf } = turnsOver(["Yes.", "No."], drives);
+
+        await send("Is this plot right?", [viewOf(`/project/${INDEX_ROOT_ID}/de.csv`)]);
+        expect(viewsOf(0)[0]).toContain("ISG15");
+        drives.held = [];
+        await send("And now?");
+
+        expect(viewsOf(1)).toEqual([WITHHELD_VIEW]);
+    });
+
+    const ownTable = { kind: "table", source: { path: `/${ANALYSIS_ID}/runs/r1/T1S1/output/de.csv` } };
+    const lostPath = `/project/${INDEX_ROOT_ID}/de.csv`;
+    const lostTree = { dataPath: lostPath, parent: "parent", child: "child", height: "height" };
+    const heatmap = { type: "heatmap", x: "sample", y: "gene", value: "z", trees: { y: lostTree } };
+
+    it.each([
+        ["the second side", { tab: "tab-1", view: ownTable, compare: { view: { kind: "table", source: { path: lostPath } }, linked: true } }],
+        ["a tree of a heatmap", { tab: "tab-1", view: { ...ownTable, chart: heatmap } }],
+    ])("is withheld when the person lost only the file of %s", async (_name, active) => {
+        const { send, viewsOf } = turnsOver(["Yes."], { held: [] });
+
+        await send("Is this plot right?", [ViewTurnReferenceSchema.parse({ kind: "view", version: 1, active, screen: SCREEN })]);
+
+        expect(viewsOf(0)).toEqual([WITHHELD_VIEW]);
+    });
+
+    it.each([
+        ["a run", { tab: "t", view: { kind: "run", runId: "run-7f3a" } }],
+        ["a plan", { tab: "t", view: { kind: "plan", planId: "plan-1" } }],
+        ["a report", { tab: "t", view: { kind: "report", threadId: "thread-r" } }],
+        ["an agent", { tab: "t", view: { kind: "agent", threadId: "thread-a" } }],
+        ["no open tab", undefined],
+    ])("of %s stays, because it names no file", async (_name, active) => {
+        const reference = ViewTurnReferenceSchema.parse({ kind: "view", version: 1, active, screen: SCREEN });
+        const { send, viewsOf } = turnsOver(["Yes."], { held: [] });
+
+        await send("What is this?", [reference]);
+
+        expect(viewsOf(0)).toEqual([formatOpenView(reference)]);
+    });
+
+    it.each<[string, "user" | "assistant", string | number[] | undefined]>([
+        ["no paths", "user", undefined],
+        ["paths that are no list", "user", "/a1/de.csv"],
+        ["a path that is no text", "user", [7]],
+        ["no paths, in a message of the assistant", "assistant", undefined],
+    ])("in a stored record with %s is withheld", async (_name, role, viewPaths) => {
+        const guard = openViewGuard({
+            readAccess: createReadAccess({ files: memoryHost({}).host, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
+            session: sessionFor(),
+        });
+        const { providerOptions } = contextRecordMessage("open-view", "the genes of a file");
+        const cortex = { ...providerOptions?.cortex, viewPaths };
+        const params = { prompt: [{ role, content: [{ type: "text" as const, text: "the genes of a file" }], providerOptions: { cortex } }] };
+
+        const guarded = await guard.transformParams?.({ type: "stream", params, model: new MockLanguageModelV4() });
+
+        expect(guarded?.prompt.map(userPromptText)).toEqual([WITHHELD_VIEW]);
+    });
+
+    it("is withheld while the host cannot decide the file", async () => {
+        const { deps, scripted } = makeDeps(["Yes."], { allows: () => errAsync({ type: "read_failed", op: "readAccess.view", cause: new Error("down") }) });
+        await runInProcessTurn(deps, {
+            analysisId: ANALYSIS_ID,
+            threadId: THREAD_ID,
+            userInput: "Is this plot right?",
+            references: [viewOf(`/project/${INDEX_ROOT_ID}/de.csv`)],
+            session: sessionFor(),
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+
+        expect(JSON.stringify(scripted.calls[0]?.prompt)).not.toContain("ISG15");
     });
 });

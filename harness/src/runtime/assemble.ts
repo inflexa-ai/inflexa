@@ -759,6 +759,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         logger: conversation.logger,
         provenance: deps.provenance,
         resolveProjectView: deps.resolveProjectView,
+        readAccess: conversation.workspaceFs.readAccess,
         agents: agentResolver,
         provider: conversation.provider,
         observer: conversation.observer,

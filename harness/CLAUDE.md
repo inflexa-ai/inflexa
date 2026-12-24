@@ -518,9 +518,12 @@ is an embedder concern.
   stream.
 - **Turn references** (`TurnReference`): a host attaches typed `references` to a
   chat turn, apart from the text of the message. A reference is a file (with an
-  optional selection of columns, rows, or a scope), a run, a step, or a finding.
-  The model gets them as structured context, never as text that the person
-  typed. These files hold the contract and its use:
+  optional selection of columns, rows, or a scope), a run, a step, a finding, or
+  a quote of a report. The model gets them as structured context, never as text
+  that the person typed. The app also adds one `view`: what the person has open
+  (`src/contracts/view.ts`). No person attached it, thus it never refuses a
+  message. A reader ignores a kind that it does not know. These files hold the
+  contract and its use:
   - `src/contracts/turn-references.ts` holds the wire contract: the Zod schemas
     and their bounds. It imports only `zod`, thus a browser can use it. To add a
     kind of reference, add its schema to the union here.
@@ -528,8 +531,9 @@ is an embedder concern.
     formats the context record that the model reads. Give each new kind its
     rules here. An identity field refuses an unsafe value, and a display field
     is cleaned.
-  - `src/app/message-assembly.ts` puts the references into the
-    `turn-references` context record after the user message of the turn.
+  - `src/app/open-view.ts` makes the context records after the user message:
+    `turn-references` and `open-view`. Before each model request, its guard
+    withholds a view whose file the person cannot read.
 
 ### Analysis Lifecycle
 

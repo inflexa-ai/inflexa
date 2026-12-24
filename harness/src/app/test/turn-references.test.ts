@@ -1,7 +1,28 @@
 import { describe, expect, it } from "bun:test";
 
-import { MAX_QUOTE_TEXT_CHARS, MAX_REFERENCE_TEXT_CHARS, MAX_TURN_REFERENCES, type TurnReference } from "../../contracts/turn-references.js";
-import { canonicalTurnReferences, formatTurnReferences, sanitizeTurnReferences, TURN_REFERENCES_HEADER } from "../turn-references.js";
+import {
+    fitView,
+    MAX_QUOTE_TEXT_CHARS,
+    MAX_REFERENCE_TEXT_CHARS,
+    MAX_TURN_REFERENCES,
+    MAX_VIEW_TEXT_CHARS,
+    TurnReferencesSchema,
+    ViewTurnReferenceSchema,
+    viewText,
+    type QuoteTurnReference,
+    type TurnReference,
+    type ViewTurnReference,
+} from "../../contracts/turn-references.js";
+import type { ViewInput } from "../../contracts/view.js";
+import { parseJsonAs } from "../../lib/parse-json.js";
+import {
+    canonicalTurnReferences,
+    formatTurnReferences,
+    parseStoredTurnReferences,
+    sanitizeTurnReferences,
+    splitReferences,
+    TURN_REFERENCES_HEADER,
+} from "../turn-references.js";
 
 describe("sanitizeTurnReferences", () => {
     it("returns undefined for absent or empty references", () => {
@@ -180,7 +201,7 @@ describe("formatTurnReferences", () => {
             { kind: "step", runId: "run-123", stepId: "T1S1", label: "DE step" },
             { kind: "finding", findingId: "mem-42", runId: "run-123", label: "TP53 hit" },
         ];
-        const formatted = formatTurnReferences(refs);
+        const formatted = formatTurnReferences(splitReferences(refs).attached);
         expect(formatted.startsWith(`${TURN_REFERENCES_HEADER}\n`)).toBe(true);
         for (const ref of refs) {
             expect(formatted).toContain(JSON.stringify(ref));
@@ -191,5 +212,216 @@ describe("formatTurnReferences", () => {
         const oneCol = formatTurnReferences([{ kind: "file", path: "/a1/t.csv", selection: { columns: ["a, b"] } }]);
         const twoCols = formatTurnReferences([{ kind: "file", path: "/a1/t.csv", selection: { columns: ["a", "b"] } }]);
         expect(oneCol).not.toBe(twoCols);
+    });
+});
+
+describe("a reference that this build does not know", () => {
+    const run: TurnReference = { kind: "run", runId: "run-1" };
+
+    it("is no fault, and the others stay", () => {
+        expect(sanitizeTurnReferences([{ kind: "hologram", selection: "all" }, run])._unsafeUnwrap()).toEqual([run]);
+        expect(sanitizeTurnReferences([{ kind: "hologram" }])._unsafeUnwrap()).toBeUndefined();
+        expect(parseStoredTurnReferences([{ kind: "hologram" }, run])).toEqual([run]);
+    });
+
+    it("differs from a reference with no kind, which is a fault", () => {
+        expect(sanitizeTurnReferences([{ runId: "run-1" }]).isErr()).toBe(true);
+    });
+});
+
+describe("the view of the app", () => {
+    const secret = "sk-ant-api03-123456789012345678901234";
+    const screen = { theme: "dark", width: 900, height: 600 } as const;
+    const chart = { type: "volcano", x: "log2FoldChange", y: "padj", label: "gene" } as const;
+    const table = (members: Omit<Extract<ViewInput, { kind: "table" }>, "kind" | "source"> = {}): ViewInput => ({
+        kind: "table",
+        source: { path: "/a1/runs/r1/T1S1/output/de.csv", version: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" },
+        chart,
+        ...members,
+    });
+    const viewOf = (shown: ViewInput, members: object = {}): object => ({
+        kind: "view",
+        version: 1,
+        active: { tab: "tab-1", view: shown },
+        screen,
+        ...members,
+    });
+
+    /** The one view that the check gives for `references`. */
+    function checked(...references: readonly object[]): ViewTurnReference {
+        const view = sanitizeTurnReferences(references)
+            ._unsafeUnwrap()
+            ?.find((reference) => reference.kind === "view");
+        if (view === undefined) throw new Error("the check gave no view");
+        return view;
+    }
+
+    it("comes back with each default, and nothing is cut", () => {
+        const given = viewOf(table({ selection: { rule: { kind: "row", row: 4, name: "ISG15" }, count: 1, names: ["ISG15"] } }), { others: ["qc.csv"] });
+
+        expect(checked(given)).toEqual(ViewTurnReferenceSchema.parse(given));
+    });
+
+    it("reads as short JSON, and the parse gives the whole view back", () => {
+        const view = checked(viewOf(table({ filters: [{ kind: "blank", column: "gene", exclude: true }] })));
+        const text = viewText(view);
+
+        expect(text).not.toContain("null");
+        expect(text.length).toBeLessThan(400);
+        expect(ViewTurnReferenceSchema.parse({ kind: "view", version: 1, ...parseJsonAs(text, ViewTurnReferenceSchema.partial()) })).toEqual(view);
+    });
+
+    it("tells no shown channel from the channels that the app picks", () => {
+        const image = (channels?: number[]): ViewInput => ({ kind: "image", source: { path: "/a1/data/inputs/f1/scan.ome.tiff" }, channels });
+
+        expect(viewText(checked(viewOf(image([]))))).toContain('"channels":[]');
+        expect(viewText(checked(viewOf(image())))).not.toContain("channels");
+    });
+
+    it("never takes room from the quotes of a person", () => {
+        const quotes = Array.from({ length: 7 }, (): QuoteTurnReference => ({ kind: "quote", reportId: "r1", blockId: "b1", text: "q".repeat(2000) }));
+        const names = Array.from({ length: 50 }, (_, at) => `gene-${String(at)}-${"n".repeat(90)}`);
+        const selection = { rule: { kind: "column", column: "gene" }, count: 412, names } as const;
+
+        expect(sanitizeTurnReferences([...quotes, viewOf(table({ selection }))])._unsafeUnwrap()).toHaveLength(8);
+    });
+
+    it("is cut to its limit, with a note of what is gone, and the chart stays", () => {
+        const names = Array.from({ length: 50 }, (_, at) => `gene-${String(at)}-${"n".repeat(300)}`);
+        const view = checked(viewOf(table({ selection: { rule: { kind: "column", column: "gene" }, count: 412, names } }), { others: ["qc.csv"] }));
+
+        expect(viewText(view).length).toBeLessThanOrEqual(MAX_VIEW_TEXT_CHARS);
+        expect(view.cut).toEqual(["the names of the selection: 0 of 412", "the names of the other tabs: 0 of 1"]);
+        expect(view.active?.view).toMatchObject({ chart, selection: { count: 412, names: [] } });
+        expect(fitView(view)).toEqual(view);
+    });
+
+    it("keeps the open tab when only the names of an empty selection, or only the notes, are too long", () => {
+        const names = Array.from({ length: 50 }, (_, at) => `gene-${String(at)}-${"n".repeat(300)}`);
+        const empty = checked(viewOf(table({ selection: { rule: { kind: "column", column: "gene" }, count: 0, names } })));
+        const noted = checked(viewOf({ kind: "plan", planId: "plan-1" }, { cut: Array.from({ length: 32 }, () => "n".repeat(300)) }));
+
+        expect(empty.active?.view).toMatchObject({ chart, selection: { count: 0, names: [] } });
+        expect(empty.cut).toEqual(["the names of the selection: 0 of 50"]);
+        expect(noted.active?.view).toEqual({ kind: "plan", planId: "plan-1" });
+        expect(noted.cut).toEqual(["earlier notes on what is cut"]);
+    });
+
+    it("is short beside a second side that does not follow it", () => {
+        const side = { kind: "table", source: { path: "/a1/b.csv" } };
+        const view = checked(viewOf(table(), { active: { tab: "tab-1", view: table(), compare: { view: side, linked: false } } }));
+
+        expect(viewText(view)).not.toContain("[]");
+        expect(ViewTurnReferenceSchema.parse({ kind: "view", version: 1, ...parseJsonAs(viewText(view), ViewTurnReferenceSchema.partial()) })).toEqual(view);
+    });
+
+    it("counts one time in a message, also when the first one cannot be read", () => {
+        const run = { kind: "run", runId: "r1" } as const;
+
+        expect(sanitizeTurnReferences([{ kind: "view", version: 1 }, viewOf(table()), run])._unsafeUnwrap()).toEqual([run]);
+    });
+
+    it("does not let a message grow with entries that this server cannot read", () => {
+        const many = (count: number) => Array.from({ length: count }, () => ({ kind: "view" }));
+
+        expect(TurnReferencesSchema.safeParse(many(128)).success).toBe(true);
+        expect(TurnReferencesSchema.safeParse(many(129)).error?.issues.map(({ message }) => message)).toEqual(["at most 128 entries"]);
+        expect(sanitizeTurnReferences(many(129))._unsafeUnwrapErr()).toBe("references exceeds maximum of 128 entries");
+    });
+
+    it("with one part over the limit still passes, with no open tab", () => {
+        const view = checked(viewOf(table({ filters: [{ kind: "text", column: "gene", test: "contains", value: "x".repeat(9_000) }] })));
+
+        expect(view.active).toBeUndefined();
+        expect(view.cut).toEqual(["the open tab, a view of the kind table"]);
+    });
+
+    it("loses a value with a credential, and the message stays", () => {
+        const view = checked(
+            viewOf(
+                table({
+                    filters: [
+                        { kind: "text", column: "gene", test: "contains", value: secret },
+                        { kind: "range", column: "padj", from: 0, to: 0.05 },
+                    ],
+                    selection: { rule: { kind: "column", column: "gene" }, count: 2, names: ["ISG15", secret] },
+                }),
+                { others: ["good.csv", secret] },
+            ),
+        );
+
+        expect(JSON.stringify(view)).not.toContain("sk-ant");
+        expect(view.cut).toEqual(["each part with a credential or a control character"]);
+        expect(view.active?.view).toMatchObject({ chart, filters: [{ kind: "range" }], selection: { names: ["ISG15"] } });
+        expect(view.others).toEqual(["good.csv"]);
+    });
+
+    it.each([
+        ["km", "low", "high", null],
+        ["qq", "low", "high", null],
+        ["bar", "low", "high", null],
+        ["km", "high", "low", { type: "km", x: "months", y: "survival" }],
+    ] as const)("of a %s chart with a credential in `%s` loses no more than the chart", (type, unsafe, clean, left) => {
+        const filters = [{ kind: "blank", column: "arm", exclude: true }] as const;
+        const limits = { type, x: "months", y: "survival", [unsafe]: secret, [clean]: "limit" } as const;
+        const view = checked(viewOf(table({ filters: [...filters], chart: limits }), { others: ["good.csv"] }));
+
+        expect(view.active?.view).toMatchObject({ kind: "table", chart: left, filters });
+        expect(JSON.stringify(view)).not.toContain('limit"');
+        expect(view.others).toEqual(["good.csv"]);
+        expect(view.cut).toEqual(["each part with a credential or a control character"]);
+    });
+
+    it("tells of a removed credential also beside long notes of the app", () => {
+        const view = checked(viewOf(table(), { others: [secret], cut: Array.from({ length: 32 }, () => "n".repeat(300)) }));
+
+        expect(view.cut).toEqual(["each part with a credential or a control character", "earlier notes on what is cut"]);
+    });
+
+    it("loses a text that the database refuses", () => {
+        const view = checked(viewOf(table(), { others: ["bad-\ud800.csv", "nul-\u0000.csv", "good.csv"] }));
+
+        expect(view.others).toEqual(["good.csv"]);
+    });
+
+    it("whose path holds a credential loses the open tab, and keeps the names of the others", () => {
+        const view = checked(viewOf({ kind: "file", source: { path: `/a1/${secret}.txt` } }, { others: ["good.csv", secret] }));
+
+        expect(view).toMatchObject({ screen, others: ["good.csv"] });
+        expect(view.active).toBeUndefined();
+        expect(view.cut).toHaveLength(1);
+    });
+
+    it("of a newer app says that the server cannot read it", () => {
+        const newer = checked({ ...viewOf(table()), version: 2 });
+        const strange = checked(viewOf(table(), { active: { tab: "tab-1", view: { kind: "hologram" } } }));
+
+        for (const view of [newer, strange]) {
+            expect(view.active).toBeUndefined();
+            expect(view.cut).toEqual(["the open tab: this server cannot read its view"]);
+        }
+    });
+
+    it("with no screen is ignored, and only the first of two views counts", () => {
+        const run: TurnReference = { kind: "run", runId: "run-1" };
+
+        expect(sanitizeTurnReferences([{ kind: "view", version: 1 }, run])._unsafeUnwrap()).toEqual([run]);
+        expect(sanitizeTurnReferences([viewOf(table()), viewOf({ kind: "plan", planId: "p1" })])._unsafeUnwrap()).toHaveLength(1);
+        expect(checked(viewOf(table()), viewOf({ kind: "plan", planId: "p1" })).active?.view.kind).toBe("table");
+    });
+
+    it("does not make a second send of the message a different message", () => {
+        const run: TurnReference = { kind: "run", runId: "run-1" };
+        const sent = (shown: ViewInput): string => canonicalTurnReferences(sanitizeTurnReferences([run, viewOf(shown)])._unsafeUnwrap());
+
+        expect(sent(table())).toBe(sent({ kind: "plan", planId: "p1" }));
+        expect(sent(table())).not.toBe(canonicalTurnReferences([]));
+    });
+
+    it("stays beside the most references of a person", () => {
+        const runs = Array.from({ length: MAX_TURN_REFERENCES }, (_, at) => ({ kind: "run", runId: `run-${String(at)}` }));
+
+        expect(sanitizeTurnReferences([...runs, viewOf(table())]).isOk()).toBe(true);
+        expect(sanitizeTurnReferences([...runs, { kind: "run", runId: "one-more" }]).isErr()).toBe(true);
     });
 });

@@ -1,5 +1,5 @@
 /**
- * A web client draws a report view with the modules of this list. The test bundles each one for a browser, and it runs
+ * A web client draws a report view, and keeps the view of a tab, with the modules of this list. The test bundles each one for a browser, and it runs
  * the bundle with no Node global.
  */
 
@@ -22,6 +22,8 @@ const BROWSER_MODULES = [
     "contracts/report-blocks",
     "contracts/report-reference",
     "contracts/report-view",
+    "contracts/turn-references",
+    "contracts/view",
     "report-render/chart",
     "report-render/chart-draw",
     "report-render/chart-export",

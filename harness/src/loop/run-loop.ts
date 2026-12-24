@@ -927,12 +927,12 @@ function openConversation(
             const ended = await observe(policy, tokens ?? unobserved, "turn-start");
             if (ended === "aborted") return end({ kind: "aborted" });
             // The records after a marker give the current context, thus a record of the input would only repeat one.
-            // Per-message `turn-references` belong to the current user message and are never rebuilt by compaction.
+            // Per-message `turn-references` and `open-view` records belong to the current user message and are never rebuilt by compaction.
             messages.push(
                 ...(observedLast
                     ? input.filter((message) => {
                           const record = contextRecordOf(message);
-                          return record === undefined || record.kind === "turn-references";
+                          return record === undefined || record.kind === "turn-references" || record.kind === "open-view";
                       })
                     : input),
             );
