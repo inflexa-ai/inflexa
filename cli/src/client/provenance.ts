@@ -1,7 +1,13 @@
 import type { ResultAsync } from "neverthrow";
 
-import type { ExportProvenanceRequest, ExportProvenanceResult, LineageView, ProvRunList, ProvRunSummaryView } from "../api/provenance.ts";
-import type { VerifyResult } from "../types/prov.ts";
+import type {
+    ExportProvenanceRequest,
+    ExportProvenanceResult,
+    LineageView,
+    ProvenanceVerification,
+    ProvRunList,
+    ProvRunSummaryView,
+} from "../api/provenance.ts";
 import { DEFAULT_CLIENT_OPTS, request, type ClientError, type ClientOpts } from "./api.ts";
 
 /** The path of the provenance routes of one analysis. */
@@ -22,8 +28,8 @@ export function createProvenanceExport(
 }
 
 /** `GET {A}/provenance/verify`: the check of the signed chain that the database holds. */
-export function fetchProvenanceVerification(analysisId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<VerifyResult, ClientError> {
-    return request<VerifyResult>("GET", provenancePath(analysisId, "verify"), {}, opts);
+export function fetchProvenanceVerification(analysisId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ProvenanceVerification, ClientError> {
+    return request<ProvenanceVerification>("GET", provenancePath(analysisId, "verify"), {}, opts);
 }
 
 /**
