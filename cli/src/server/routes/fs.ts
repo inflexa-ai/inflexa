@@ -92,8 +92,10 @@ import {
     closeHandle,
     contentTypeOf,
     DEFAULT_FILE_ROUTE_OPTS,
+    FORBIDDEN_MESSAGE,
     openPathWithNoLink,
     openRealPath,
+    openWithNoLink,
     serveHandle,
     unreadable,
     type FileResponseOpts,
@@ -456,17 +458,24 @@ async function locatePath(c: Context<ServerEnv>, path: string, field = "path"): 
 
 /**
  * The open of a preview or of a read of `path`. With an `analysisId`, a link that an agent can write must not lead outside
- * the project, and the open refuses a link that comes into the path after this test. The caller owns the handle. The
- * error channel holds the response to send.
+ * the project. With `within`, the path must be in that folder as text, and it must lead to that folder or below it. With one
+ * of the two, the open refuses a link that comes into the path after this test. The caller owns the handle. The error channel holds the response to send.
  */
 async function openTarget(
     c: Context<ServerEnv>,
     opts: FsRouteOpts,
     path: string,
     notAFile: (c: Context<ServerEnv>) => Response,
+    within?: string,
 ): Promise<Result<OpenedPath, Response>> {
+    // The text decides before the disk does, thus the answer for a path outside the folder does not tell whether it exists.
+    if (within !== undefined && !contains(within, path)) return err(apiError(c, "forbidden", FORBIDDEN_MESSAGE));
+    const root = within === undefined ? null : { text: within, canonical: await canonicalPathAsync(within) };
     const analysisId = filterValue(c.req.query("analysisId"));
-    if (analysisId === undefined) return openRealPath(c, opts, "unlimited", path, notAFile);
+    if (analysisId === undefined) {
+        if (root === null) return openRealPath(c, opts, "unlimited", path, notAFile);
+        return openRealPath(c, { ...opts, open: (real) => openWithNoLink(real, root.canonical) }, [root], path, notAFile);
+    }
     const found = await analysisPathOf(analysisId, path);
     if (found.isErr()) {
         const { error } = found;
@@ -477,7 +486,8 @@ async function openTarget(
     if (found.value.type === "outside_project") {
         return err(apiError(c, "forbidden", "The path goes through a link that leads outside the project.", { code: "outside_project" }));
     }
-    return openPathWithNoLink(c, found.value.path, notAFile);
+    if (root !== null && !contains(root.canonical, found.value.path)) return err(apiError(c, "forbidden", FORBIDDEN_MESSAGE));
+    return openPathWithNoLink(c, found.value.path, notAFile, root?.canonical);
 }
 
 /** How many entries of a folder the folder preview names. */
@@ -959,7 +969,7 @@ async function drivePlaces(opts: FsRouteOpts): Promise<PlaceItem[]> {
  * bytes of one file, the preview of one file or folder, and the pins (`/pins`), the recent files (`/recents`), and the
  * places (`/places`) of the picker, and the new folder of the picker (`POST /folders`).
  * They read each path of the machine with no root limit, except that a preview or a read of an analysis follows no link
- * of an agent out of the project. The only writes are the rows of the pins and of the recent
+ * of an agent out of the project, and that a read with `within` stays in the folder that the client names. The only writes are the rows of the pins and of the recent
  * files, and one new empty folder: it cannot change or remove data. The list, the recent-file read, and the places read use the harness runtime for the `origin` of their entries, and
  * the places read also for the runs, only when the boot is ready. Before that each `origin` is `null`, the places give no
  * run, and each route still answers.
@@ -1054,9 +1064,13 @@ export function fsRoutes(boot: ServerBoot<PoolRuntime>, opts: FsRouteOpts = DEFA
         if (download !== undefined && download !== "1") {
             return apiError(c, "validation_error", "`download` is 1 or absent.", { formErrors: [], fieldErrors: { download: ["must be 1"] } });
         }
+        // An empty `within` is an error and not an absent one: a client that sends it asks for a limit.
+        const withinQuery = c.req.query("within");
+        const within = withinQuery === undefined ? ok(undefined) : absolutePathFrom(c, withinQuery, "within");
+        if (within.isErr()) return within.error;
         // The real path of a file on a hung mount can take more than 10 s.
         holdConnection(c);
-        const opened = await openTarget(c, opts, path.value, READ_ROUTE_RESPONSE.notAFile);
+        const opened = await openTarget(c, opts, path.value, READ_ROUTE_RESPONSE.notAFile, within.value);
         if (opened.isErr()) return opened.error;
         return serveHandle(c, opts, opened.value.handle, path.value, { ...READ_ROUTE_RESPONSE, download: download === "1" });
     });
