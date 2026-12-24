@@ -332,7 +332,11 @@ def in_chunks(path: Path, layout: str, count: int, *, chunks: int = 1, shuffle: 
                 name, shape=shape, dtype="i4" if block is places else "f4", chunks=chunk, compression="gzip", shuffle=shuffle
             )
             pack, times = zlib.compressobj(1), count // chunks // 1_000
-            packed = b"".join([*(pack.compress(block * min(100, times - at)) for at in range(0, times, 100)), pack.flush()])
+            # A shuffle puts the first byte of each number of the chunk before the second bytes.
+            planes = [block[plane::4] for plane in range(4)] if shuffle else [block]
+            packed = b"".join(
+                [pack.compress(plane * min(100, times - at)) for plane in planes for at in range(0, times, 100)] + [pack.flush()]
+            )
             for at in range(chunks):
                 data.id.write_direct_chunk((at * chunk[0], *(0 for _ in shape[1:])), packed)
 
@@ -356,6 +360,7 @@ def test_a_matrix_with_a_chunk_above_the_bound(reader: Reader, host: Host, files
         ("dense", 78_000_000, {}, True),
         ("dense", 90_000_000, {"shuffle": True}, False),
         ("csc_matrix", 60_000_000, {}, True),
+        ("csc_matrix", 48_000_000, {"shuffle": True}, True),
         ("csc_matrix", 90_000_000, {"shuffle": True}, False),
         ("csr_matrix", 47_000_000, {}, True),
         ("csr_matrix", 78_000_000, {}, False),
@@ -376,8 +381,9 @@ def test_the_facts_promise_only_a_gene_that_fits(
         return
     at = reader.next_line()
     assert reader.read(grant, "feature", feature="7", part=0).refusal == (422, "too-large")
-    # The sparse files have more than 100 MiB of packed indices.
-    assert reader.line(at)["storage_bytes"] < 4 << 20
+    if not options:
+        # The packed chunks have most of the bytes of this file.
+        assert reader.line(at)["storage_bytes"] < (files / "chunk.h5ad").stat().st_size / 4
 
 
 def test_a_large_chunk_that_is_not_in_the_file(reader: Reader, host: Host, files: Path) -> None:
@@ -385,6 +391,15 @@ def test_a_large_chunk_that_is_not_in_the_file(reader: Reader, host: Host, files
         file["obs"], file["var"] = np.zeros(1_000, [("index", "S4")]), np.array([(b"g",)] * 175_000, [("index", "S1")])
         file.create_dataset("X", shape=(1_000, 175_000), dtype="f4", chunks=(1_000, 175_000), compression="gzip", fillvalue=2)
     np.testing.assert_array_equal(reader.feature(host.grant("empty.h5ad"), "g"), np.full(1_000, 2))
+
+
+def test_a_large_chunk_by_gene_that_is_not_in_the_file(reader: Reader, host: Host, files: Path) -> None:
+    in_chunks(files / "fill.h5ad", "csc_matrix", 1_000_000)
+    with h5py.File(files / "fill.h5ad", "r+") as file:
+        for name in ("X/data", "X/indices"):
+            del file[name]
+            file.create_dataset(name, shape=(1_000_000,), maxshape=(None,), dtype="i4", chunks=(175_000_000,), compression="gzip")
+    np.testing.assert_array_equal(reader.feature(host.grant("fill.h5ad"), "7"), np.zeros(1_000))
 
 
 def test_one_text_that_is_in_another_file(reader: Reader, host: Host, files: Path) -> None:

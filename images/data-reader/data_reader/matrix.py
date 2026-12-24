@@ -89,7 +89,7 @@ class SparseByCell:
             return [s for a, b in _runs(some) for d in both for s in self._hdf5.spans(d, ((a * self._unit, min(b * self._unit, length)),))]
 
         found = np.zeros(high - low, dtype=self._data.dtype)
-        for window in _windows(self._hdf5, units, spans, self._unit * self._indices.dtype.itemsize):
+        for window in _windows(self._hdf5, units, spans, self._unit * max(d.dtype.itemsize for d in both)):
             for a, b in _runs(window):
                 box = ((a * self._unit, min(b * self._unit, length)),)
                 places = np.flatnonzero(checked(self._hdf5.held(self._indices, box), 0, self._features - 1) == at)
@@ -170,7 +170,7 @@ def parts_of(matrix: Matrix, rows: Array) -> int:
     return 0
 
 
-def _windows(hdf5: Hdf5, units: Array, spans: Callable[[Array], list[Range]], unpacked: int = 0) -> Iterator[Array]:
+def _windows(hdf5: Hdf5, units: Array, spans: Callable[[Array], list[Range]], unpacked: int = 1) -> Iterator[Array]:
     """The units in pieces of a few bytes, each with its bytes fetched. A read above the bound is refused before its first piece.
 
     `unpacked` is what one unit adds to the memory of the read. Units that pack very well are few bytes, and much memory.
@@ -178,7 +178,8 @@ def _windows(hdf5: Hdf5, units: Array, spans: Callable[[Array], list[Range]], un
     needed = total(spans(units))
     if needed > READ_BYTES:
         raise ReadError("too-large", "source_bytes", needed=needed)
-    for window in np.array_split(units, max(1, math.ceil(max(needed, len(units) * unpacked / 2) / _WINDOW_BYTES))):
+    at_once = max(1, 2 * _WINDOW_BYTES // unpacked)
+    for window in np.array_split(units, max(1, math.ceil(needed / _WINDOW_BYTES), math.ceil(len(units) / at_once))):
         hdf5.remote.plan(spans(window))
         yield window
 

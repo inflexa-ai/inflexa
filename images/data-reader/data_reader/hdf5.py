@@ -70,14 +70,14 @@ class Hdf5:
         if isinstance(data, Field):
             return self._load_field(data, *box)
         whole = (*box, *((0, size) for size in data.shape[len(box) :]))
-        _bound(data, [max(0, b - a) for a, b in whole], data.dtype)
+        self._bound(data, [max(0, b - a) for a, b in whole], data.dtype)
         self.remote.plan(self.spans(data, whole))
         return self.held(data, whole)
 
     def _load_field(self, data: Field, *box: tuple[int, int]) -> Array:
         """The storage gives the whole records. The library also reads each text of a variable length in them, for each field."""
         rows, *inside = box or ((0, data.shape[0]),)
-        _bound(data.records, (max(0, rows[1] - rows[0]), *data.shape[1:]), data.dtype)
+        self._bound(data.records, (max(0, rows[1] - rows[0]), *data.shape[1:]), data.dtype)
         self.remote.plan(self.spans(data.records, (rows,)))
         found = np.asarray(data.records.fields(data.name)[slice(*rows)])
         return found[(slice(None), *(slice(*some) for some in inside))]
@@ -88,19 +88,29 @@ class Hdf5:
 
     def oversized_chunk(self, data: h5py.Dataset, copies: int = 0) -> int:
         """What the memory must hold to unpack the worst chunk, when this is too much, else 0. A read can hold more copies of it."""
-        unpacked = _unpacked_chunk(data)
+        unpacked = self._largest_chunk(data)
         # The packed bytes two times, a buffer of up to two times the chunk, the shuffle, and a copy. No index is necessary for these.
         if 6 * unpacked <= CHUNK_BYTES:
             return 0
+        if unpacked > READ_BYTES:
+            return unpacked
         packed = np.maximum(self._index(data).size, 1)
-        # A chunk that is not in the file has only the fill value, and HDF5 unpacks nothing.
-        if not len(packed) or unpacked > READ_BYTES:
-            return unpacked if len(packed) else 0
-        # The gzip of HDF5 starts with a buffer of the packed size, and doubles it until the chunk fits.
-        doublings = np.ceil(np.log2(np.maximum(unpacked / packed, 1)))
-        buffer = packed * 2**doublings if data.compression == "gzip" else np.full(len(packed), unpacked)
-        needed = int((2 * packed + buffer).max()) + (copies + bool(data.shuffle)) * unpacked
+        buffer = np.full(len(packed), unpacked)
+        if data.compression == "gzip":
+            # HDF5 starts with a buffer of the packed size, and doubles it until the chunk fits.
+            buffer = packed * 2 ** np.ceil(np.log2(np.maximum(unpacked / packed, 1)))
+        needed = int((2 * packed + buffer).max(initial=0)) + (copies + bool(data.shuffle)) * unpacked
         return needed if needed > CHUNK_BYTES else 0
+
+    def _bound(self, stored: h5py.Dataset, shape: Iterable[int], dtype: np.dtype[Any]) -> None:
+        """Refuse a read whose answer is too large, or one of whose chunks is. HDF5 unpacks a whole chunk, also for a small part of it."""
+        if max(math.prod(int(size) for size in shape) * dtype.itemsize, self._largest_chunk(stored)) > READ_BYTES:
+            raise ReadError("too-large", "address_space")
+
+    def _largest_chunk(self, data: h5py.Dataset) -> int:
+        """The bytes of a chunk, unpacked. A chunk that is not in the file has only the fill value, and HDF5 unpacks nothing."""
+        unpacked = math.prod(data.chunks) * data.dtype.itemsize if data.chunks else 0
+        return 0 if unpacked > READ_BYTES and not len(self._index(data).size) else unpacked
 
     def _index(self, data: h5py.Dataset) -> _Chunks:
         # One walk of the index. A lookup of one chunk at a time walks the index again for each chunk.
@@ -110,16 +120,6 @@ class Hdf5:
             table = np.array(rows, dtype=np.int64).reshape(len(rows), data.ndim + 2)
             self._chunks[data.id] = _Chunks(table[:, :-2], table[:, -2], table[:, -1])
         return self._chunks[data.id]
-
-
-def _bound(stored: h5py.Dataset, shape: Iterable[int], dtype: np.dtype[Any]) -> None:
-    """Refuse a read whose answer is too large, or one of whose chunks is. HDF5 unpacks a whole chunk, also for a small part of it."""
-    if max(math.prod(int(size) for size in shape) * dtype.itemsize, _unpacked_chunk(stored)) > READ_BYTES:
-        raise ReadError("too-large", "address_space")
-
-
-def _unpacked_chunk(data: h5py.Dataset) -> int:
-    return math.prod(data.chunks) * data.dtype.itemsize if data.chunks else 0
 
 
 def _refuse_what_no_read_can_do(data: h5py.Dataset) -> None:
