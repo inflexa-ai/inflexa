@@ -1500,7 +1500,7 @@ describe("a listing that is not complete deletes no note", () => {
                     vector: null,
                     words: searchWordsOf("samples")._unsafeUnwrap(),
                     phrase: needleOf("samples"),
-                    reach: { analysisIds: [], indexRootIds: [indexRootId], outputs: [], namesOnly: { analysisIds: [], indexRootIds: [] } },
+                    reach: { ownAnalysisId: null, analysisIds: [], indexRootIds: [indexRootId], outputs: [], namesOnly: { analysisIds: [], indexRootIds: [] } },
                     limit: 5,
                 })
             )
