@@ -2,7 +2,7 @@ name: Lint
 
 # Lints/typechecks the independent subsystems. cli/ has oxlint + the type check
 # command; harness/ and prov-kernel/ have oxlint + oxfmt + the type check
-# command; harness/ adds ruff over its Python package asset.
+# command; harness/ adds ruff over its Python sandbox decoder.
 #
 # Every subsystem that ships a lint config and a `lint` script gets a job step
 # for it. Without one, `bun run lint` fails on a developer machine while CI
@@ -10,7 +10,7 @@ name: Lint
 # names.
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
     branches: [main]
 
@@ -41,11 +41,12 @@ jobs:
 
       # The type check command runs under its Node shebang (its TypeScript 7
       # dependency reads Node child_process internals that Bun's spawn lacks),
-      # so the runner needs Node 22.18 or later — the same pin the release
-      # workflows use. The path resolves against the repo root like setup-bun's.
+      # so the runner needs Node 22.18 or later. It installs the Node that
+      # .node-version names, the same as the release check. The path resolves
+      # against the repo root like setup-bun's.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24"
+          node-version-file: .node-version
 
       # cli pins @inflexa-ai/harness to an exact published version and installs
       # it from npm (not file:../harness), so a plain install resolves it — no
@@ -107,11 +108,12 @@ jobs:
 
       # The type check command runs under its Node shebang (its TypeScript 7
       # dependency reads Node child_process internals that Bun's spawn lacks),
-      # so the runner needs Node 22.18 or later — the same pin the release
-      # workflows use. The path resolves against the repo root like setup-bun's.
+      # so the runner needs Node 22.18 or later. It installs the Node that
+      # .node-version names, the same as the release check. The path resolves
+      # against the repo root like setup-bun's.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24"
+          node-version-file: .node-version
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -131,7 +133,7 @@ jobs:
       - name: Copy detection
         run: bun run dupes
 
-      # The input-scan container decoder is Python shipped as a package asset, so
+      # The input-scan container decoder is a Python file, so
       # its linter is a source-validity gate like the typecheck above. Pinned into
       # a venv put on PATH, so `lint:python` resolves the same `ruff` here as on a
       # developer machine.
@@ -163,11 +165,12 @@ jobs:
 
       # The type check command runs under its Node shebang (its TypeScript 7
       # dependency reads Node child_process internals that Bun's spawn lacks),
-      # so the runner needs Node 22.18 or later — the same pin the release
-      # workflows use. The path resolves against the repo root like setup-bun's.
+      # so the runner needs Node 22.18 or later. It installs the Node that
+      # .node-version names, the same as the release check. The path resolves
+      # against the repo root like setup-bun's.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24"
+          node-version-file: .node-version
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
