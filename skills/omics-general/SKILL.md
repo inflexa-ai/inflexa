@@ -2,7 +2,7 @@
 name: omics-general
 description: Read before your first step on omics data. It gives the rules for all omics steps (language and container defaults, how to find and read reference data, what to do when a dataset is absent, gene identifier conversion without network access, output standards).
 metadata:
-  version: 2.0.0
+  version: 2.1.0
   tags: [omics, bioinformatics, general-principles, anndata, mudata, python-first]
   category: methods
 ---
@@ -51,7 +51,7 @@ When R produces objects (DESeqDataSet, phyloseq, SummarizedExperiment), extract 
 
 - **Intermediate data**: `.h5ad` or `.h5mu` (universal, travels with metadata)
 - **Tabular results**: descriptive column names (`log2_fold_change`, `adjusted_pvalue`)
-- **Figures**: PNG (300 DPI) + PDF (vector) with same base filename
+- **Figures**: a PDF and an SVG with the same base filename, 89 mm or 183 mm wide, with text of 5 to 7 points that an editor can change. No PNG: where an example of a skill saves a PNG, take its plot call and save the figure in this style. Before you draw a figure, read `references/paper-figures.md`: it gives the style blocks for Python and for R, and a recipe for a spatial map, a communication chord, a waterfall, a swimmer plot, significance marks, an alluvial plot, a differential-abundance beeswarm, a network of enriched sets, a tree with annotation rings, and a SHAP beeswarm.
 
 ## Regulons
 
