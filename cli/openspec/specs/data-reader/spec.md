@@ -1,0 +1,173 @@
+# data-reader Specification
+
+## Purpose
+Lets the local app show the parts of a large scientific file that a browser cannot read, through a reader container that the local server starts and gives one file at a time.
+
+## Requirements
+
+### Requirement: The first use starts the reader
+
+The local server SHALL start the reader container at the first grant or read, and not before. Each later use SHALL use the same container. A container that ended SHALL start again at the next use. A start SHALL replace a container of an earlier server.
+
+#### Scenario: No use
+
+- **WHEN** a server starts and stops, and no client asks for a grant
+- **THEN** the server starts no reader container
+
+#### Scenario: Two grants at the same time
+
+- **WHEN** two clients ask for a grant before the reader runs
+- **THEN** one container starts, and each client gets a grant
+
+#### Scenario: A container that ended
+
+- **GIVEN** a grant, and a container that ended after it
+- **WHEN** the client reads two times with this grant
+- **THEN** the first read gets 503 `busy` with `Retry-After`, the next use starts a container, and a later read with the same grant succeeds
+
+### Requirement: The reader ends with the server
+
+A stop of the local server SHALL remove the reader container, also a container whose start is in progress. The start of a server SHALL remove a container that a killed server left.
+
+#### Scenario: A stop
+
+- **GIVEN** a reader that runs
+- **WHEN** the server stops
+- **THEN** the container is removed, and the listener of the files is closed
+
+#### Scenario: A stop during a start
+
+- **GIVEN** a start of the reader in progress
+- **WHEN** the server stops
+- **THEN** no reader container stays
+
+### Requirement: The reader has no right on the machine
+
+The container SHALL have a read-only root, `/tmp` in memory only, no capability, no new privileges, no mount of a host path, and a memory limit of at most 4 GiB. Its port SHALL be reachable only on a loopback address of the machine.
+
+#### Scenario: An address of the local network
+
+- **GIVEN** a reader that runs
+- **WHEN** a client connects to the port of the reader on an address of the machine that is not a loopback address
+- **THEN** the connection is refused
+
+### Requirement: A client gets a grant for one file
+
+`POST /api/v1/reader/grants` SHALL take `{ path, analysisId?, within?, versionTag? }` and answer `{ readerUrl, grant, versionTag, expiresAt }`. The grant SHALL obey the contract of the data reader, name this file only, and end after 300 seconds. `readerUrl` SHALL be the path `/api/v1/reader/read`. The path, `analysisId`, and `within` SHALL have the rules and the errors of `GET /api/v1/fs/read`.
+
+#### Scenario: A file
+
+- **WHEN** a client asks for a grant for an existing file
+- **THEN** the reader reads the bytes of this file with the grant, and `versionTag` is the `ETag` that `GET /api/v1/fs/read` gives for the file
+
+#### Scenario: A link that leads outside the project
+
+- **GIVEN** a link of an agent in an analysis that leads outside the project
+- **WHEN** a client asks for a grant with the link and the `analysisId`
+- **THEN** the answer is 403 `forbidden` with `details.code` `outside_project`
+
+#### Scenario: A path outside of the folder
+
+- **WHEN** `within` names a folder that does not hold the path
+- **THEN** the answer is 403 `forbidden`
+
+#### Scenario: Another version
+
+- **WHEN** `versionTag` is not the version of the file on the disk
+- **THEN** the answer is 409 `conflict`
+
+#### Scenario: A folder
+
+- **WHEN** the path names a folder
+- **THEN** the answer is 400 `validation_error`
+
+### Requirement: The reader gets only the bytes of the granted file
+
+The server SHALL open the file when it makes the grant, and SHALL give its byte ranges to the reader at an address that nobody can guess. The address SHALL end soon after the grant. The listener of the files SHALL serve nothing else than these files and the public key of the grants.
+
+#### Scenario: A file that is replaced after the grant
+
+- **GIVEN** a grant for a file
+- **WHEN** a script replaces the path with a link to another file, and the client reads
+- **THEN** the reader gets the bytes of the granted file, and no byte of the other file
+
+#### Scenario: A file that changed
+
+- **GIVEN** a grant for a file
+- **WHEN** the content of the file changes, and the client reads
+- **THEN** the listener answers 412, and the reader gives `file_changed`
+
+#### Scenario: The end of a grant
+
+- **WHEN** the grant ended
+- **THEN** the address of the file answers 404, and the server holds the file open no longer
+
+#### Scenario: More than 64 open files
+
+- **GIVEN** 64 grants that did not end
+- **WHEN** a client asks for one more grant
+- **THEN** the client gets it, the server closes the file of the oldest grant, and a read with the oldest grant gives `file_changed`
+
+#### Scenario: Another path of the listener
+
+- **WHEN** a request to the listener names a path of the API, or an address of no grant
+- **THEN** the answer is 404
+
+### Requirement: The page reads through the local server
+
+`POST /api/v1/reader/read` SHALL pass the body to the reader and its answer back, with the status, the `Content-Type`, the `Content-Length`, and the `Retry-After` of the reader. An answer that ends early SHALL end early for the client too. The end of the request of the client SHALL end the read.
+
+#### Scenario: A read
+
+- **WHEN** a client sends a read with a grant
+- **THEN** the client gets the status and the bytes of the reader
+
+#### Scenario: A refusal of the reader
+
+- **WHEN** the reader answers 422 `unsupported`
+- **THEN** the client gets 422 and the same body
+
+#### Scenario: A read while the reader starts
+
+- **WHEN** the start of a reader takes longer than 5 seconds, and a client reads
+- **THEN** the answer is 503 `busy` with `Retry-After`
+
+#### Scenario: A read when the reader cannot run
+
+- **WHEN** a client reads, and the reader cannot run
+- **THEN** the answer is 404 `reader_unavailable`, the same as for a grant
+
+#### Scenario: No credential
+
+- **WHEN** a request to a route of the reader has no token and no session cookie
+- **THEN** the answer is 401
+
+### Requirement: The answer tells why the reader does not run
+
+When the reader cannot run, a grant SHALL get 404 `reader_unavailable` with `details.reason` and a message for the person. The reason is `no_engine`, `engine_stopped`, `no_image`, or `start_failed`. While a start takes longer than 5 seconds, a grant SHALL get 503 `reader_starting` with `Retry-After`. The next grant SHALL try again.
+
+#### Scenario: No container engine
+
+- **WHEN** no container engine is installed or selected
+- **THEN** the answer is 404 `reader_unavailable` with the reason `no_engine`
+
+#### Scenario: A stopped engine
+
+- **GIVEN** an engine that does not answer
+- **WHEN** a client asks for a grant, the person starts the engine, and the client asks again
+- **THEN** the first answer has the reason `engine_stopped`, and the second one is a grant
+
+#### Scenario: A build with no image
+
+- **WHEN** a release build that names no image of the reader gets a request for a grant
+- **THEN** the answer is 404 `reader_unavailable` with the reason `no_image`
+
+#### Scenario: A slow start
+
+- **WHEN** the start takes longer than 5 seconds
+- **THEN** the answer is 503 `reader_starting` with `Retry-After`, the start goes on, and a later grant succeeds
+
+#### Scenario: A bad path while the reader cannot run
+
+- **WHEN** no reader can run, and the path names no file
+- **THEN** the answer is the error of the path
