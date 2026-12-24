@@ -31,8 +31,7 @@ import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import TurndownService from "turndown";
 import { z } from "zod";
-import { presentLast } from "../../lib/present.js";
-import { hasWhitespace } from "../../lib/text.js";
+import { htmlNestingDepth, MAX_HTML_NESTING } from "../../lib/html-nesting.js";
 
 import { keptTextOf, pairSafeIndex, TOOL_RESULT_CAP, toolOutputRef, type ToolOutputStore } from "../../loop/tool-output.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "../define-tool.js";
@@ -374,129 +373,6 @@ function readBody(response: WebFetchHopResponse, encoding: string, limitBytes: n
             });
         }
     });
-}
-
-/** The nesting bound of the HTML extraction guard. Blink caps its parser DOM depth at the same number, so a page a browser flattens must not cost minutes here either. */
-const MAX_HTML_NESTING = 512;
-
-/** Elements that never take content: an opening tag opens no nesting level. */
-const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
-
-/** Elements whose content is raw text: the scanner skips to their close tag, because markup inside them is not structure. */
-const RAW_TEXT_TAGS = new Set(["script", "style", "textarea", "title", "xmp", "noscript", "iframe", "noembed"]);
-
-/** A raw-text close repeats the element name in any letter case and ends at whitespace, a slash, or the bracket. */
-function isRawTextClose(html: string, at: number, name: string): boolean {
-    if (html.slice(at + 2, at + 2 + name.length).toLowerCase() !== name) return false;
-    const next = html.charAt(at + 2 + name.length);
-    return next === ">" || next === "/" || hasWhitespace(next);
-}
-
-function isTagNameChar(char: string): boolean {
-    return (char >= "a" && char <= "z") || (char >= "A" && char <= "Z") || (char >= "0" && char <= "9") || char === ":" || char === "-";
-}
-
-/** An opening tag in a family closes its open peers before it nests — the implied-end rules that keep a list or a table row of any length flat. */
-const IMPLIED_CLOSE_PEERS: Readonly<Record<string, ReadonlySet<string>>> = {
-    li: new Set(["li"]),
-    dt: new Set(["dt", "dd"]),
-    dd: new Set(["dt", "dd"]),
-    p: new Set(["p"]),
-    option: new Set(["option"]),
-    optgroup: new Set(["option", "optgroup"]),
-    td: new Set(["td", "th"]),
-    th: new Set(["td", "th"]),
-    tr: new Set(["tr", "td", "th"]),
-    thead: new Set(["thead", "tbody", "tfoot", "tr", "td", "th"]),
-    tbody: new Set(["thead", "tbody", "tfoot", "tr", "td", "th"]),
-    tfoot: new Set(["thead", "tbody", "tfoot", "tr", "td", "th"]),
-};
-
-/**
- * Estimate the deepest element nesting of an HTML document in one linear scan, without building a DOM.
- * Deep nesting is the input shape that makes the linkedom/Readability pair burn CPU for minutes on a
- * body under the byte limit, and the extraction is synchronous, so no deadline can interrupt it — the
- * bound must gate the parse, not watch it. The estimate never parses: void elements and self-closing
- * tags open no level, raw-text elements skip to their close, quoted attribute values hide their `<`,
- * and an implied-close family pops its open peers, so a list or a table of any length stays flat and a
- * stray close tag pops to its nearest matching open.
- */
-export function htmlNestingDepth(html: string): number {
-    let max = 0;
-    const stack: string[] = [];
-    const tagName = (start: number, end: number): string => {
-        const text = html.slice(start, end);
-        const first = text.charAt(0);
-        const isLetter = (first >= "a" && first <= "z") || (first >= "A" && first <= "Z");
-        if (!isLetter) return "";
-        let at = 1;
-        while (at < text.length && isTagNameChar(text.charAt(at))) at++;
-        return text.slice(0, at).toLowerCase();
-    };
-    let i = 0;
-    while (i < html.length) {
-        if (html[i] !== "<") {
-            i++;
-            continue;
-        }
-        if (html.startsWith("<!--", i)) {
-            const end = html.indexOf("-->", i + 4);
-            i = end === -1 ? html.length : end + 3;
-            continue;
-        }
-        if (html.startsWith("<!", i) || html.startsWith("<?", i)) {
-            const end = html.indexOf(">", i);
-            i = end === -1 ? html.length : end + 1;
-            continue;
-        }
-        if (html.startsWith("</", i)) {
-            const end = html.indexOf(">", i);
-            const name = end === -1 ? "" : tagName(i + 2, end);
-            for (let k = stack.length - 1; k >= 0; k--) {
-                if (stack[k] === name) {
-                    stack.length = k;
-                    break;
-                }
-            }
-            i = end === -1 ? html.length : end + 1;
-            continue;
-        }
-        let j = i + 1;
-        let quote = "";
-        while (j < html.length) {
-            const c = html[j];
-            if (quote !== "") {
-                if (c === quote) quote = "";
-            } else if (c === '"' || c === "'") {
-                quote = c;
-            } else if (c === ">") {
-                break;
-            }
-            j++;
-        }
-        if (j >= html.length) break;
-        const name = tagName(i + 1, j);
-        const selfClosed = html[j - 1] === "/";
-        i = j + 1;
-        if (name === "") continue;
-        if (RAW_TEXT_TAGS.has(name)) {
-            let close = html.indexOf("</", i);
-            while (close !== -1 && !isRawTextClose(html, close, name)) close = html.indexOf("</", close + 1);
-            i = close === -1 ? html.length : close + 2 + name.length;
-            continue;
-        }
-        if (selfClosed || VOID_TAGS.has(name)) continue;
-        const peers = IMPLIED_CLOSE_PEERS[name];
-        if (peers !== undefined) {
-            while (stack.length > 0 && peers.has(presentLast(stack, "the top of the tag stack"))) stack.pop();
-        }
-        stack.push(name);
-        if (stack.length > max) {
-            max = stack.length;
-            if (max > MAX_HTML_NESTING) return max;
-        }
-    }
-    return max;
 }
 
 function htmlToMarkdown(body: Buffer): string {
