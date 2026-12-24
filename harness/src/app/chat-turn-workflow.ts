@@ -69,7 +69,7 @@ import { createBackgroundCalls, runOutside, signalTargetOfCall, type BackgroundC
 import { setSubAgentCalls } from "../loop/sub-agent.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
-import { buildPausing, workPause } from "../workflows/pause.js";
+import { buildPausing, readAfterOutage, workPause, type InPlacePause } from "../workflows/pause.js";
 import type { AskReply } from "../tools/approval/contract.js";
 import type { AnswerOutcome } from "../tools/approval/queries.js";
 import { DEFAULT_ASK_WAIT_SECONDS, sendAskAnswer, workflowApproval } from "../tools/approval/workflow-approval.js";
@@ -81,6 +81,7 @@ import {
     readTurnContext,
     runOpenTurn,
     userTextOf,
+    type ChatTurnOutcome,
     type ChatTurnRan,
     type ChatTurnRefusal,
     type ChatTurnSession,
@@ -93,6 +94,7 @@ import { assembleMessages, loadHistoryView, memoryOrgGuard, reauthorizeMemoryCar
 import { canonicalTurnReferences, parseStoredTurnReferences, sanitizeTurnReferences } from "./turn-references.js";
 import { analysisScopeOf, type AuthContext, type Identity, type RequestSession } from "../auth/types.js";
 import { followScopeProject } from "./analysis-project.js";
+import { HostOutage, hostFailureOf } from "../catalog/sign-in.js";
 
 /** The name of the turn workflow. */
 export const CHAT_TURN_WORKFLOW = "chat-turn";
@@ -153,7 +155,7 @@ export type ChatTurnEnd = {
  * The hook of the host at the start of a turn, a turn of a person and a wake turn alike. The process that runs the turn
  * calls it at least once, and once for each process that runs the turn, before the first model request. A throw at
  * the first call fails the turn before its open, and the turn writes no row. A recovery keeps the answer of the first
- * call.
+ * call. A `HostOutage` is no answer: the turn waits and calls the hook again.
  */
 export type OnTurnStarted = (turn: {
     readonly analysisId: string;
@@ -311,6 +313,18 @@ const WITHDRAW_CAUSE_TEXT: Readonly<Record<WithdrawCause, string>> = {
 /** The patch of the turn body that calls the turn-start hook. A turn that started before it replays with no call. */
 const TURN_STARTED_PATCH = "turn-started-hook";
 
+/** The step that records the answer of the host at the start of a turn. */
+const TURN_STARTED_STEP = "chat-turn.started";
+
+/** The first steps of a turn, which include the step of its start. */
+const START_STEPS = 5;
+
+/** Whether the host let the turn start. Before that, the turn did no work. */
+async function passedStart(turnId: string): Promise<boolean> {
+    const steps = await DBOS.listWorkflowSteps(turnId, { limit: START_STEPS });
+    return steps?.some((step) => step.name === TURN_STARTED_STEP && (step.output ?? null) === null && step.error === null) === true;
+}
+
 /** The patch of the turn body that takes the inbox. A turn that started before it replays with no take. */
 const THREAD_INBOX_PATCH = "thread-inbox";
 
@@ -323,7 +337,7 @@ const ACTIVE_STATUSES: ReadonlySet<string> = new Set(["PENDING", "ENQUEUED"]);
 const WAKE_CLAIM_PASSES = 10;
 
 /** The part of the stored input of a turn workflow that the stop of a turn reads. */
-const StoredTurnInputSchema = z.tuple([z.looseObject({ threadId: z.string(), openingItemId: z.string().optional() })]);
+const StoredTurnInputSchema = z.tuple([z.looseObject({ threadId: z.string(), openingItemId: z.string().optional(), wake: z.boolean().optional() })]);
 
 /** The chat turns of a runtime, and the background calls of their process, which the runtime sweeps and drains. */
 export type RegisteredChatTurns = ChatTurns & {
@@ -436,6 +450,13 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
     async function cancelTurn(turnId: string): Promise<void> {
         const status = await DBOS.getWorkflowStatus(turnId);
         if (status === null || !ACTIVE_STATUSES.has(status.status)) return;
+        const input = StoredTurnInputSchema.safeParse(status.input);
+        // A wake turn that did not pass its start waits for the host, and the next item would start the next waiting turn.
+        // The hold comes before the cancel, because a wake can claim the thread of a canceled turn. A failed hold fails the
+        // stop, and the turn waits on.
+        if (input.success && input.data[0].wake === true && !(await passedStart(turnId))) {
+            unwrapOrThrow(await holdWakeItems(deps.pool, input.data[0].threadId, turnId));
+        }
         // A promoted child continues after the stop of its turn, thus the cancel of the turn leaves its children, and
         // each child that the call table does not name gets its own cancel.
         await DBOS.cancelWorkflow(turnId);
@@ -453,7 +474,6 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         );
         const cleared = await clearPausesOfWork(deps.pool, turnId);
         if (cleared.isErr()) logger.warn("the pauses of a canceled turn did not clear", { turnId, op: cleared.error.op });
-        const input = StoredTurnInputSchema.safeParse(status.input);
         if (!input.success) return;
         const [{ threadId, openingItemId }] = input.data;
         // A stop before the first take finds the message of the turn new, and a wake must not run it again.
@@ -486,6 +506,9 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             if (!credential) credential = (await turnCredentials.resolve({ threadId }, { hostFirst: true })) !== undefined;
         } catch (error) {
             logger.warn("the credential of a thread could not be read", { threadId, ...logger.errorFields(error) });
+            // The turn reads the credential again and waits out the outage. Only a turn that starts can wait: the id of a
+            // wake turn comes from its item, thus a turn that ended cannot start again for the same item.
+            credential = hostFailureOf(error) instanceof HostOutage;
         }
         const hasCredential = (): boolean => credential;
         let turnId: string | undefined;
@@ -851,12 +874,29 @@ type TurnWorkflowDeps = ChatTurnWorkflowDeps & {
 async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, signal: AbortSignal): Promise<ChatTurnEnd> {
     // The sync reads of the turn, its tools, and its background calls take the credential from the cache of the process.
     // A host whose function is async fills that cache here. The read is not durable, thus a recovery reads it again.
+    const key = { threadId: input.threadId, turnId: input.turnId };
+    const pauseScope = {
+        pool: deps.pool,
+        workId: input.turnId,
+        workKind: "turn",
+        waiter: { kind: "turn" },
+        analysisId: input.analysisId,
+        threadId: input.threadId,
+        userId: input.userId,
+        retryDelaysMs: deps.pauseRetryDelaysMs,
+        logger: deps.logger,
+    } as const;
+    // A wait in place emits no part.
+    const startPause = workPause({ ...pauseScope, emit: () => Promise.resolve() });
     let credential: AuthContext | undefined;
+    let stopped = false;
     try {
-        credential = await turnCredentials.resolve({ threadId: input.threadId, turnId: input.turnId }, { hostFirst: isWakeTurn(input) });
+        credential = await readAfterOutage(startPause, turnCredentials.reader(key, { hostFirst: isWakeTurn(input) }), signal);
     } catch (error) {
+        if (isWorkflowCancellation(error)) throw error;
+        stopped = isStop(error, signal);
         const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
-        logger.warn("the credential of a turn could not be read", { threadId: input.threadId, turnId: input.turnId, ...logger.errorFields(error) });
+        if (!stopped) logger.warn("the credential of a turn could not be read", { ...key, ...logger.errorFields(error) });
     }
     const turnAgent = deps.agents.forThread(input.threadType);
     if (turnAgent.isErr()) throw new Error(`No agent is registered for the thread type "${input.threadType}".`);
@@ -878,9 +918,19 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     // work before this point, because the cache can still hold a credential that the host took away.
     if (await DBOS.patch(TURN_STARTED_PATCH)) {
         // The host can take the credential away after the claim of a wake. The turn of a person can start with none.
-        const answer = woken && credential === undefined ? "The thread has no credential." : await turnStartRefusal(deps, input);
-        const refusal = await DBOS.runStep(() => Promise.resolve(answer), { name: "chat-turn.started" });
+        const answer = stopped
+            ? STOPPED_AT_START
+            : woken && credential === undefined
+              ? refusedAtStart("The thread has no credential.")
+              : await turnStartRefusal(deps, input, startPause, signal);
+        const refusal = await DBOS.runStep(() => Promise.resolve(answer), { name: TURN_STARTED_STEP });
         if (refusal !== undefined) return refuseTurn(deps, input, rootSource, refusal);
+        if (answer === STOPPED_AT_START) {
+            // The step replays the start of an earlier process, thus the turn is open. A replay can record no new operation
+            // here, thus the close runs outside the workflow, as for a turn of no process.
+            await runOutside(() => deps.cancelTurn(input.turnId));
+            throw new Error("A person stopped the turn while it waited for the host.");
+        }
     }
     const history = createThreadHistory(deps.pool, deps.logger);
 
@@ -1012,18 +1062,10 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     });
 
     const turnPause = workPause({
-        pool: deps.pool,
-        workId: input.turnId,
-        workKind: "turn",
-        waiter: { kind: "turn" },
-        analysisId: input.analysisId,
-        threadId: input.threadId,
-        userId: input.userId,
+        ...pauseScope,
         emit: async (part) => {
             await writer.emit({ type: "data-pause", source: rootSource, data: part });
         },
-        retryDelaysMs: deps.pauseRetryDelaysMs,
-        logger: deps.logger,
     });
     const transport: TurnTransport = {
         signal,
@@ -1123,41 +1165,68 @@ function isWakeTurn(input: ChatTurnInput): boolean {
     return input.wake === true || input.origin === "notification";
 }
 
-/** The answer of the turn-start hook of the host: `undefined` when the turn can start, else the text of the refusal. */
-async function turnStartRefusal(deps: TurnWorkflowDeps, input: ChatTurnInput): Promise<string | undefined> {
-    if (deps.onTurnStarted === undefined) return undefined;
+/** The outcome of a turn that ends before its open. */
+type StartRefusal = Exclude<ChatTurnOutcome, { readonly status: "done" }>;
+
+const STOPPED_AT_START: StartRefusal = { status: "aborted" };
+
+/** Whether a read of the start failed because a person stopped the turn in its wait. */
+function isStop(failure: unknown, signal: AbortSignal): boolean {
+    return signal.aborted && failure === signal.reason;
+}
+
+function refusedAtStart(reason: string): StartRefusal {
+    return { status: "failed", reason, code: TURN_START_REFUSED, cause: undefined };
+}
+
+/** The answer of the turn-start hook of the host, after each outage of the host: `undefined` when the turn can start. */
+async function turnStartRefusal(deps: TurnWorkflowDeps, input: ChatTurnInput, pause: InPlacePause, signal: AbortSignal): Promise<StartRefusal | undefined> {
+    const { onTurnStarted } = deps;
+    if (onTurnStarted === undefined) return undefined;
+    const turn = { analysisId: input.analysisId, threadId: input.threadId, turnId: input.turnId, origin: input.origin ?? "user" };
     try {
-        await deps.onTurnStarted({ analysisId: input.analysisId, threadId: input.threadId, turnId: input.turnId, origin: input.origin ?? "user" });
+        await readAfterOutage(pause, async () => await onTurnStarted(turn), signal);
         return undefined;
     } catch (cause) {
+        if (isWorkflowCancellation(cause)) throw cause;
+        if (isStop(cause, signal)) return STOPPED_AT_START;
         const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
         logger.warn("the host refused the start of a turn", { threadId: input.threadId, turnId: input.turnId, ...logger.errorFields(cause) });
-        return "The host refused the start of the turn.";
+        return refusedAtStart("The host refused the start of the turn.");
     }
 }
 
 /**
- * End a turn that the host refused before its open: the turn wrote no row. The message of a person goes out of the
- * inbox, and the items of a wake turn wait for the next turn of a person, thus no wake starts the refused turn again.
+ * End a turn before its open, because the host refused it or a person stopped it: the turn wrote no row. The message of
+ * a person goes out of the inbox, and the items of a wake turn wait for the next turn of a person, thus no wake starts
+ * the ended turn again.
  */
-async function refuseTurn(deps: TurnWorkflowDeps, input: ChatTurnInput, rootSource: EventSource, reason: string): Promise<ChatTurnEnd> {
+async function refuseTurn(deps: TurnWorkflowDeps, input: ChatTurnInput, rootSource: EventSource, outcome: StartRefusal): Promise<ChatTurnEnd> {
+    const stopped = outcome.status === "aborted";
     const writer = createTurnStreamWriter(rootSource, () => undefined);
     await DBOS.runStep(
         async () => {
-            if (isWakeTurn(input)) unwrapOrThrow(await holdWakeItems(deps.pool, input.threadId));
-            else if (input.openingItemId !== undefined) unwrapOrThrow(await withdrawItem(deps.pool, input.threadId, input.openingItemId, { cause: "refused" }));
+            if (isWakeTurn(input)) unwrapOrThrow(await holdWakeItems(deps.pool, input.threadId, input.turnId));
+            else if (input.openingItemId !== undefined)
+                unwrapOrThrow(await withdrawItem(deps.pool, input.threadId, input.openingItemId, { cause: stopped ? "stop" : "refused" }));
+            // The list of the work also deletes a row of an ended workflow, thus a failed delete must not keep the thread held.
+            const cleared = await clearPausesOfWork(deps.pool, input.turnId);
+            if (cleared.isErr()) {
+                const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
+                logger.warn("the pauses of a refused turn did not clear", { turnId: input.turnId, op: cleared.error.op });
+            }
         },
         { name: "chat-turn.refused" },
     );
     const ran: ChatTurnRan = {
         kind: "ran",
-        outcome: { status: "failed", reason, code: TURN_START_REFUSED, cause: undefined },
+        outcome,
         opened: false,
         durationMs: Date.now() - input.startedAtMs,
     };
     await writer.write(endFrameOf(ran, rootSource));
     await writer.settle();
-    await closeDurableStream(CHAT_STREAM_KEY, "error");
+    await closeDurableStream(CHAT_STREAM_KEY, stopped ? "aborted" : "error");
     await DBOS.runStep(async () => void unwrapOrThrow(await releaseThread(deps.pool, input.threadId, input.turnId, "always")), { name: "chat-turn.release" });
     return chatTurnEndOf(ran);
 }

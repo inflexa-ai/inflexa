@@ -43,7 +43,7 @@ import { placeholderText } from "../background/kinds.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { addChatUsage, type AgentRunUsage } from "./metrics.js";
-import type { BuildPause } from "../workflows/pause.js";
+import { readAfterOutage, type BuildPause } from "../workflows/pause.js";
 import type { LoopOptions } from "./run-loop.js";
 import { credentialGuard, currentRootTurn, liveAuth, turnCredentials, withRootTurn } from "./turn-credentials.js";
 
@@ -179,9 +179,6 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
             // A child of a chat turn reads the credential of its thread, thus a promoted child keeps it after its turn ended.
             const threadId = input.scope.kind === "analysis" ? input.scope.threadId : undefined;
             const key = input.rootTurnId === undefined || threadId === undefined ? undefined : { threadId, turnId: input.rootTurnId };
-            // A child that a recovery runs in a new process finds no credential in the cache. An async function of the
-            // host fills the cache here, and the sync reads of the child take it there. The read is not durable.
-            if (input.auth === undefined && key !== undefined) await turnCredentials.resolve(key).catch(() => undefined);
             const authOf = (): AuthContext | undefined => input.auth ?? (key === undefined ? undefined : turnCredentials.of(key));
             const session: AgentSession = {
                 identity: input.identity,
@@ -216,8 +213,15 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
             const turnUsage: AgentRunUsage = {};
             // A stop of the caller cancels the child workflow, thus the child has no signal of its own.
             const signal = new AbortController().signal;
-            const run = (): Promise<R> =>
-                body({
+            const run = async (): Promise<R> => {
+                // A child that a recovery runs in a new process finds no credential in the cache. An async function of the
+                // host fills the cache here, and the sync reads of the child take it there. The read is not durable.
+                if (input.auth === undefined && key !== undefined) {
+                    await readAfterOutage(pause, () => turnCredentials.resolve(key)).catch((failure: unknown) => {
+                        if (isWorkflowCancellation(failure)) throw failure;
+                    });
+                }
+                return await body({
                     payload: input.payload,
                     ctx: { invocationId: input.invocationId, session, signal, emit: writer.emit, callLock: createCallLock(), turnUsage },
                     // The text of a sub-agent reaches no surface, thus its model calls write no text to the stream.
@@ -235,6 +239,7 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
                     patched: (patchName) => DBOS.patch(patchName),
                     call: input.call === undefined ? undefined : { callId: input.call.callId, threadId: input.call.threadId },
                 });
+            };
             const call = input.call;
             const childId = DBOS.workflowID;
             if (childId === undefined) throw new Error("A workflow body runs with no workflow id.");

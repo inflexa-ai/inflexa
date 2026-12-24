@@ -25,7 +25,8 @@ export type CredentialKey = { readonly threadId: string; readonly turnId?: strin
 /**
  * The function of the host that gives the credential of a thread that this process holds none for. An async function
  * serves the reads that await it: the claim of a wake turn and the start of a turn. Each other read takes the
- * credential that such a read put into the cache of the process.
+ * credential that such a read put into the cache of the process. A host that throws `HostOutage` makes the work wait, and
+ * the harness asks again. Each other throw counts as no credential.
  */
 export type CredentialFor = (key: CredentialKey) => AuthContext | undefined | Promise<AuthContext | undefined>;
 
@@ -90,16 +91,26 @@ export const turnCredentials = {
      * answer. The cache keeps its entry, because the turn of a person can run in the thread and need it.
      */
     async resolve(key: CredentialKey, options: { readonly hostFirst?: boolean } = {}): Promise<AuthContext | undefined> {
-        const live = credentials.get(key.threadId);
-        if (live !== undefined && options.hostFirst !== true) return live;
-        const readHost = hostCredential;
-        const given = await readHost?.(key);
-        // An open of a person can put a credential during the wait. That credential is newer than the answer of the host.
-        const now = credentials.get(key.threadId);
-        if (now !== undefined && now !== live) return now;
-        if (given === undefined) return readHost === undefined ? now : undefined;
-        turnCredentials.put(key.threadId, given);
-        return given;
+        return await turnCredentials.reader(key, options)();
+    },
+    /**
+     * The read of {@link turnCredentials.resolve}, for a caller that calls it again after an outage of the host. A person
+     * can put a credential at any time after the start of the reader, and that credential is newer than each answer of
+     * the host.
+     */
+    reader(key: CredentialKey, options: { readonly hostFirst?: boolean } = {}): () => Promise<AuthContext | undefined> {
+        const atStart = credentials.get(key.threadId);
+        return async () => {
+            const live = credentials.get(key.threadId);
+            if (live !== undefined && (options.hostFirst !== true || live !== atStart)) return live;
+            const readHost = hostCredential;
+            const given = await readHost?.(key);
+            const now = credentials.get(key.threadId);
+            if (now !== undefined && now !== atStart) return now;
+            if (given === undefined) return readHost === undefined ? now : undefined;
+            turnCredentials.put(key.threadId, given);
+            return given;
+        };
     },
     /** The function of the host for a thread that this process holds no credential for, and the log of its failures. */
     setHostCredential(credentialFor: CredentialFor | undefined, log?: Logger): void {

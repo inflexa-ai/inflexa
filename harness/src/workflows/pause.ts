@@ -461,6 +461,31 @@ export async function readWhenHostAnswers<T>(pause: InPlacePause | undefined, re
     return pause === undefined ? await reads() : await pause.inPlace(reads);
 }
 
+/**
+ * A read of the host in the body of a workflow that no step records: a recovery reads again. Only an outage makes it
+ * wait, in place, and each other failure fails it at once. An abort ends the wait with the reason of the signal.
+ */
+export async function readAfterOutage<T>(pause: InPlacePause | undefined, read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (pause === undefined) return await read();
+    return await pause.inPlace(async () => {
+        for (let outages = 0; ; outages += 1) {
+            let outage: HostFailure | undefined;
+            try {
+                const value = await read();
+                if (outages > 0) signal?.throwIfAborted();
+                return value;
+            } catch (failure) {
+                // A stop during a read after an outage is a stop of the wait, however that read ends.
+                if (outages > 0) signal?.throwIfAborted();
+                outage = hostFailureOf(failure);
+                if (!(outage instanceof HostOutage)) throw failure;
+            }
+            await pause.waitOut(outage, outages, signal);
+            signal?.throwIfAborted();
+        }
+    }, signal);
+}
+
 /** The project view of work that starts, through {@link readWhenHostAnswers}. */
 export async function viewWhenHostAnswers(pause: InPlacePause | undefined, read: () => ResultAsync<ProjectView, ProjectViewFailure>): Promise<ProjectView> {
     return await readWhenHostAnswers(pause, async () => {

@@ -18,7 +18,17 @@ import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView, type ProjectViewFailure } from "../../workspace/project-view.js";
-import { buildPausing, outageDelayMs, pauseCauseOf, pauseTopic, readWhenHostAnswers, viewWhenHostAnswers, workPause, type BuildPause } from "../pause.js";
+import {
+    buildPausing,
+    outageDelayMs,
+    pauseCauseOf,
+    pauseTopic,
+    readAfterOutage,
+    readWhenHostAnswers,
+    viewWhenHostAnswers,
+    workPause,
+    type BuildPause,
+} from "../pause.js";
 
 /** A pause whose reads of the host run with no row. */
 const inPlace = <T>(reads: () => Promise<T>): Promise<T> => reads();
@@ -140,6 +150,75 @@ describe("the delays of a wait that records no pause", () => {
         );
         expect(await read).toBe("read");
         expect(attempts).toEqual([0, 1]);
+    });
+});
+
+describe("a read of the body that no step records", () => {
+    const readOf = (failures: Error[]) => (): Promise<string> => {
+        const failure = failures.shift();
+        return failure === undefined ? Promise.resolve("read") : Promise.reject(failure);
+    };
+
+    it("waits out each outage, and counts the outages in a row", async () => {
+        const attempts: number[] = [];
+        const waitOut = (_failure: unknown, attempt: number): Promise<boolean> => {
+            attempts.push(attempt);
+            return Promise.resolve(true);
+        };
+        expect(await readAfterOutage({ inPlace, waitOut }, readOf([new HostOutage(), new HostOutage()]))).toBe("read");
+        expect(attempts).toEqual([0, 1]);
+    });
+
+    it("fails at once on a refused credential, and does not read again", async () => {
+        const failures: Error[] = [new CredentialRefused(), new CredentialRefused()];
+        const waitOut = (): Promise<boolean> => Promise.reject(new Error("the read waited"));
+        await expect(readAfterOutage({ inPlace, waitOut }, readOf(failures))).rejects.toBeInstanceOf(CredentialRefused);
+        expect(failures).toHaveLength(1);
+    });
+
+    it("ends with the reason of the signal when a stop ends the wait", async () => {
+        const controller = new AbortController();
+        const stop = new Error("the person stopped the work");
+        const waitOut = (): Promise<boolean> => {
+            controller.abort(stop);
+            return Promise.resolve(true);
+        };
+        await expect(readAfterOutage({ inPlace, waitOut }, readOf([new HostOutage()]), controller.signal)).rejects.toBe(stop);
+    });
+
+    it("ends with the reason of the signal when the stop comes during the read after an outage", async () => {
+        const controller = new AbortController();
+        const stop = new Error("the person stopped the work");
+        let reads = 0;
+        const read = (): Promise<string> => {
+            reads += 1;
+            if (reads === 1) return Promise.reject(new HostOutage());
+            controller.abort(stop);
+            return Promise.resolve("read");
+        };
+        await expect(readAfterOutage({ inPlace, waitOut: () => Promise.resolve(true) }, read, controller.signal)).rejects.toBe(stop);
+    });
+
+    for (const failure of [new CredentialRefused(), new HostOutage()]) {
+        it(`ends with the reason of the signal when the stop comes during a read that ends with ${failure.name}`, async () => {
+            const controller = new AbortController();
+            const stop = new Error("the person stopped the work");
+            let waits = 0;
+            const waitOut = (): Promise<boolean> => {
+                waits += 1;
+                return Promise.resolve(true);
+            };
+            const read = (): Promise<string> => {
+                if (waits === 1) controller.abort(stop);
+                return Promise.reject(waits === 0 ? new HostOutage() : failure);
+            };
+            await expect(readAfterOutage({ inPlace, waitOut }, read, controller.signal)).rejects.toBe(stop);
+            expect(waits).toBe(1);
+        });
+    }
+
+    it("fails on an outage when the work has no pause", async () => {
+        await expect(readAfterOutage(undefined, readOf([new HostOutage()]))).rejects.toBeInstanceOf(HostOutage);
     });
 });
 

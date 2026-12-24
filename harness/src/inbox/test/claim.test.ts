@@ -12,7 +12,7 @@ import { z } from "zod";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { unwrapOrThrow } from "../../lib/result.js";
-import { claimThreadForUser, claimThreadForWake, holdWakeItem, releaseThread, wakeTurnIdOf } from "../claim.js";
+import { claimThreadForUser, claimThreadForWake, holdWakeItem, holdWakeItems, releaseThread, wakeTurnIdOf } from "../claim.js";
 import { putItem, takeItems, type InboxItemInput } from "../items.js";
 
 setDefaultTimeout(600_000);
@@ -265,6 +265,17 @@ describe("the hold of a wake item", () => {
         const threadId = await newThread();
         unwrapOrThrow(await putItem(pool, doneItem(threadId, "done:c1")));
         unwrapOrThrow(await holdWakeItem(pool, threadId, "done:c1"));
+        expect(await waitsAndWakes(threadId)).toEqual({ waits: true, wake: [false] });
+    });
+
+    it("holds each item of a thread for the turn that holds it, and changes nothing for a turn that lost the thread", async () => {
+        const threadId = await newThread();
+        const stillRuns = (): Promise<boolean> => Promise.resolve(true);
+        unwrapOrThrow(await claimThreadForUser(pool, { threadId, turnId: "turn-2", userId: "u1", stillRuns }));
+        unwrapOrThrow(await putItem(pool, doneItem(threadId, "done:c1")));
+        unwrapOrThrow(await holdWakeItems(pool, threadId, "turn-1"));
+        expect(await waitsAndWakes(threadId)).toEqual({ waits: false, wake: [true] });
+        unwrapOrThrow(await holdWakeItems(pool, threadId, "turn-2"));
         expect(await waitsAndWakes(threadId)).toEqual({ waits: true, wake: [false] });
     });
 
