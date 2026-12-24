@@ -9,7 +9,7 @@ Define how harness work pauses on a failure that a person or time can repair, ho
 
 Durable work MUST pause, and it MUST NOT fail, for these causes and only for these:
 
-- `outage`: a model request fails with a `provider` error with `retryable: true`, after the retries of the envelope. Or a service of the host does not answer: the request headers hook refuses with `transient: true`, or the host throws `HostOutage` at a build or at a tool call.
+- `outage`: a model request fails with a `provider` error with `retryable: true`, after the retries of the envelope. Or a service of the host does not answer: the request headers hook refuses with `transient: true`, the gate `resolveSandboxLabels` or `resolveReadVolume` refuses with `transient: true`, or the host throws `HostOutage` at a build or at a tool call.
 - `host`: a model request fails with a `suspend` error, or a gate inside a workflow gives an `err` with `suspend: true`. The cause carries the reason of the host.
 - `credential`: a model request fails with an `auth` error, a chat turn has no credential before a model request, or the host refuses the credential of the work (`CredentialRefused`) at a build or at a tool call.
 - `sign-in` with a target and an owner: the build of an agent with no person gives a need, because an attached MCP server needs a sign-in. The target is `{ kind: "mcp", url }`. The owner is `user`, `analysis`, or `org`: the level that the host named, else the level of the owner of the catalog. Only a host names `org`, for a credential that an admin of the organization signs in for each member. Thus the pause can tell the person that an admin must sign in.
