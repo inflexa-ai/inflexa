@@ -239,13 +239,17 @@ const CUT_STEPS: readonly ((view: ViewTurnReference) => Cut | undefined)[] = [
     (view) => (JSON.stringify(view.cut).length <= MAX_CUT_CHARS ? undefined : { view: { ...view, cut: [] }, what: "earlier notes on what is cut" }),
     (view) =>
         view.others.length === 0 ? undefined : { view: { ...view, others: [] }, what: `the names of the other tabs: 0 of ${String(view.others.length)}` },
-    ofTable((shown) => ({ shown: { ...shown, table: { ...shown.table, hidden: [] } }, count: shown.table.hidden.length, what: "the hidden columns" })),
-    ofTable(({ selection, ...shown }) => ({
-        shown: { ...shown, selection: selection && { ...selection, names: [] } },
-        count: selection === null || selection.names.length === 0 ? 0 : Math.max(selection.count ?? 0, selection.names.length),
+    ofRows((shown) => ({ shown: { ...shown, table: { ...shown.table, hidden: [] } }, count: shown.table.hidden.length, what: "the hidden columns" })),
+    ofRows((shown) => ({
+        shown: withoutNames(shown),
+        count: shown.selection === null || shown.selection.names.length === 0 ? 0 : Math.max(shown.selection.count ?? 0, shown.selection.names.length),
         what: "the names of the selection",
     })),
-    ofTable((shown) => ({ shown: { ...shown, columnNames: [] }, count: shown.columnNames.length, what: "the names of the columns for a person" })),
+    ofRows((shown) =>
+        shown.kind === "table"
+            ? { shown: { ...shown, columnNames: [] }, count: shown.columnNames.length, what: "the names of the columns for a person" }
+            : undefined,
+    ),
     (view) =>
         view.active === undefined || view.active.compare === null
             ? undefined
@@ -253,15 +257,23 @@ const CUT_STEPS: readonly ((view: ViewTurnReference) => Cut | undefined)[] = [
     ({ active, ...rest }) => (active === undefined ? undefined : { view: rest, what: `the open tab, a view of the kind ${active.view.kind}` }),
 ];
 
-/** A step that empties one list of an open table. `count` is the length of the list. */
-function ofTable(
-    empty: (shown: ViewOf<"table">) => { readonly shown: ViewOf<"table">; readonly count: number; readonly what: string },
+type RowsView = ViewOf<"table" | "cells">;
+
+/** A step that empties one list of an open view of rows. `count` is the length of the list. */
+function ofRows(
+    empty: (shown: RowsView) => { readonly shown: RowsView; readonly count: number; readonly what: string } | undefined,
 ): (view: ViewTurnReference) => Cut | undefined {
     return (view) => {
-        if (view.active?.view.kind !== "table") return undefined;
-        const { shown, count, what } = empty(view.active.view);
-        return count === 0 ? undefined : { view: { ...view, active: { ...view.active, view: shown } }, what: `${what}: 0 of ${String(count)}` };
+        if (view.active?.view.kind !== "table" && view.active?.view.kind !== "cells") return undefined;
+        const emptied = empty(view.active.view);
+        if (emptied === undefined || emptied.count === 0) return undefined;
+        const { shown, count, what } = emptied;
+        return { view: { ...view, active: { ...view.active, view: shown } }, what: `${what}: 0 of ${String(count)}` };
     };
+}
+
+function withoutNames<Shown extends { readonly selection: { readonly names: string[] } | null }>(shown: Shown): Shown {
+    return { ...shown, selection: shown.selection && { ...shown.selection, names: [] } };
 }
 
 /**
