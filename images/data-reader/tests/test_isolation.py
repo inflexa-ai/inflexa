@@ -72,7 +72,7 @@ def test_the_service_does_not_trust_a_decoder(hostile: Reader, host: Host, files
 
 
 def test_no_text_of_a_decoder_goes_into_the_log(hostile: Reader, host: Host) -> None:
-    before = len(hostile.lines)
+    before = hostile.next_line()
     attempt(hostile, host, "false text")
     attempt(hostile, host, "false report")
     attempt(hostile, host, "false counts")
@@ -95,7 +95,7 @@ def test_hostile_files_do_not_stop_a_good_one(hostile: Reader, host: Host) -> No
 def test_more_reads_than_places(hostile: Reader, host: Host) -> None:
     grant = host.grant("by_cell.h5ad")
     with ThreadPoolExecutor(READS_AT_ONCE) as pool:
-        before = len(hostile.lines)
+        before = hostile.next_line()
         loops = [pool.submit(attempt, hostile, host, "loop") for _ in range(READS_AT_ONCE)]
         until(lambda: decoders(hostile) == READS_AT_ONCE)
         busy = hostile.read(grant, "facts")
@@ -117,7 +117,7 @@ def test_a_storage_that_is_too_slow(hostile: Reader, host: Host) -> None:
 def test_a_decoder_that_does_not_read_is_not_a_failure_of_the_storage(hostile: Reader, host: Host, files: Path) -> None:
     with (files / "large.bin").open("wb") as large:
         large.truncate(1 << 30)
-    at = len(hostile.lines)
+    at = hostile.next_line()
     assert attempt(hostile, host, "stall") == (422, "too-large")
     line = hostile.line(at)
     assert line["reason"] == "time"
@@ -156,7 +156,7 @@ def decoders(reader: Reader) -> int:
 
 
 def test_a_client_that_goes_away_ends_the_read(reader: Reader, host: Host) -> None:
-    before, waiting = len(reader.lines), len(host.requests)
+    before, waiting = reader.next_line(), len(host.requests)
 
     def slow(_: object) -> bool:
         time.sleep(1)

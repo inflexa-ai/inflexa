@@ -117,7 +117,7 @@ def test_a_storage_that_does_not_answer(reader: Reader, host: Host) -> None:
 
 
 def test_the_log_line_of_a_read(reader: Reader, host: Host) -> None:
-    grant, at = host.grant("by_cell.h5ad"), len(reader.lines)
+    grant, at = host.grant("by_cell.h5ad"), reader.next_line()
     answer = reader.post(json.dumps({"grant": grant, "limit": 100, "read": {"kind": "map", "map": "X_umap"}}).encode())
     line = reader.line(at)
     measured = {
@@ -140,7 +140,7 @@ def test_the_log_line_of_a_read(reader: Reader, host: Host) -> None:
 
 
 def test_the_log_holds_no_name_and_no_address(reader: Reader, host: Host) -> None:
-    at, grant = len(reader.lines), host.grant("by_cell.h5ad")
+    at, grant = reader.next_line(), host.grant("by_cell.h5ad")
     reader.read(grant, "column", column="cell_type")
     reader.read(grant, "feature", feature="CD3E", part=0)
     reader.read(grant, "features", text="secret text")

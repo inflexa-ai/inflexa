@@ -217,7 +217,7 @@ def test_a_client_that_goes_away_gives_its_place_back(
     small_machine: Reader, host: Host, column: str, file: str, fault: Callable[[object], bool] | None
 ) -> None:
     """The machine has room for one read. The read of the client that goes away would hold it for longer than the next one waits."""
-    at, requests = len(small_machine.lines), len(host.requests)
+    at, requests = small_machine.next_line(), len(host.requests)
     host.fault = fault
     running, waiting = (
         send_read(small_machine, host.grant(file), column),

@@ -48,7 +48,7 @@ def test_a_read_of_few_tiles_that_are_far_apart_reads_little(file: File) -> None
     file.path.write_bytes(tiff(WIDTH=side, HEIGHT=side, ROWS=side, COUNTS=side**2))
     with file.path.open("r+b") as out:
         out.truncate(300 + side**2)
-    before = len(file.reader.lines)
+    before = file.reader.next_line()
     assert file.read([[0, 0], [10, 10]], level=2).status == 200
     assert file.reader.line(before)["storage_bytes"] < 150 << 20
 
@@ -59,7 +59,7 @@ def test_one_tile_that_is_asked_many_times(file: File) -> None:
     file.path.write_bytes(tiff(WIDTH=side, HEIGHT=side, ROWS=side, COUNTS=side**2))
     with file.path.open("r+b") as out:
         out.truncate(300 + side**2)
-    before = len(file.reader.lines)
+    before = file.reader.next_line()
     file.read([[0, 0]] * 14 + [[4, 4]], level=2)
     assert file.reader.line(before)["storage_bytes"] < 150 << 20
 
