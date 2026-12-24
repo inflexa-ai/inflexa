@@ -65,7 +65,7 @@ export const figureInput = z.discriminatedUnion("type", [
         type: z.literal("upset").describe("One row for each member of each set. The figure counts the intersections."),
         ...common,
         x: column("The member, for example the gene."),
-        group: column("The set, at most 8."),
+        group: column("The set, at most 12."),
     }),
     z
         .strictObject({
@@ -168,7 +168,7 @@ export const figureInput = z.discriminatedUnion("type", [
         y: column("The running score."),
         hit: column("1 where the gene is in the set, else 0."),
         metric: column("The ranked metric, equal for each set."),
-        group: column("The gene set.").optional(),
+        group: column("The gene set, at most 8.").optional(),
     }),
     z.strictObject({
         type: z
