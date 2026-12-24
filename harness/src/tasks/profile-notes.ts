@@ -5,6 +5,8 @@
  * one. A variation has a note too, because a person asks for "the visits" and not for a file.
  */
 
+import { ok } from "neverthrow";
+
 import type { AgentSession } from "../auth/types.js";
 import type { DataProfileItem, DataProfileResult, DataProfileVariation, DataProfileVariationPlace } from "../contracts/data-profile.js";
 import { describeDbError, type DbError } from "../lib/db-result.js";
@@ -14,8 +16,8 @@ import { freeKey, slugify } from "../lib/slug.js";
 import { embeddedText, embedNotes, noteText, type NoteToEmbed } from "../notes/embed-notes.js";
 import type { EmbeddingProvider } from "../providers/types.js";
 import type { Querier } from "../state/db.js";
-import { replaceProfileNotes, setItemGroups } from "../state/file-notes.js";
-import { writeItemColumns, type WriteOwner } from "../state/items.js";
+import { hasUnembeddedNote, queryEmbeddedDigests, replaceProfileNotes, setItemGroups } from "../state/file-notes.js";
+import { isItemPath, writeItemColumns, type WriteOwner } from "../state/items.js";
 import { isTableFile, readColumnsOf, type ReadColumns } from "../workspace/table-columns.js";
 import type { ReadAccess } from "../workspace/read-access.js";
 
@@ -23,6 +25,9 @@ import type { ReadAccess } from "../workspace/read-access.js";
 export type NotedProfile = { readonly result: DataProfileResult; readonly memberPaths: ReadonlyMap<string, readonly string[]> } | "empty";
 
 type Columns = ReadonlyMap<string, ReadColumns>;
+
+/** Gives the path of a file below the root of its owner, or `undefined` for a path outside it. */
+type Below = (path: string) => string | undefined;
 
 /**
  * A place that shows a variation, with no cell of a column: its text goes to the embedding provider and to the agents of
@@ -50,26 +55,40 @@ function dimensionNote({ name, seenIn }: DataProfileVariation, used: Set<string>
     };
 }
 
+/**
+ * The key of the group note of an item, or `undefined` for an item with no group note. A folder that an agent calls a
+ * dataset, and that no metadata proves, has no item, thus its files have a group note.
+ */
+function groupKeyOf({ id, target, note }: DataProfileItem, members: readonly string[], below: Below): string | undefined {
+    if (target.kind === "group") return id;
+    if (target.kind !== "dataset" || note === null || members.includes(target.path)) return undefined;
+    const path = below(target.path);
+    const key = path === undefined ? "" : `dataset/${path}`;
+    return isItemPath(key) ? key : undefined;
+}
+
 /** The one file of a group whose header speaks for the group: the file that the scan read, else the first table. */
 function headerPathOf(item: DataProfileItem, members: readonly string[]): string | undefined {
     const read = item.facts.header?.path;
     return read !== undefined && isTableFile(read) ? read : members.find(isTableFile);
 }
 
-function itemNotes(item: DataProfileItem, members: readonly string[], below: (path: string) => string | undefined, columns: Columns): NoteToEmbed[] {
+function itemNotes(item: DataProfileItem, members: readonly string[], below: Below, columns: Columns): NoteToEmbed[] {
     const { target, note, facts } = item;
+    const groupKey = groupKeyOf(item, members, below);
     const format = facts.formats.length === 1 ? presentFirst(facts.formats, "the one format").format : null;
+    if (groupKey !== undefined) {
+        const name = target.kind === "group" ? target.name : (note?.title ?? groupKey);
+        const read = columns.get(headerPathOf(item, members) ?? "");
+        const header = read === undefined ? null : { path: read.path, columns: read.columns };
+        return [
+            {
+                note: { target: "group", key: groupKey, name, pattern: facts.pattern, files: facts.members, note, header },
+                text: note === null ? null : embeddedText([name, facts.pattern, note.kind, format, noteText(note), header?.columns.join(", ")]),
+            },
+        ];
+    }
     switch (target.kind) {
-        case "group": {
-            const read = columns.get(headerPathOf(item, members) ?? "");
-            const header = read === undefined ? null : { path: read.path, columns: read.columns };
-            return [
-                {
-                    note: { target: "group", key: item.id, name: target.name, pattern: facts.pattern, files: facts.members, note, header },
-                    text: note === null ? null : embeddedText([target.name, facts.pattern, note.kind, format, noteText(note), header?.columns.join(", ")]),
-                },
-            ];
-        }
         case "file":
         case "dataset": {
             const path = below(target.path);
@@ -81,6 +100,7 @@ function itemNotes(item: DataProfileItem, members: readonly string[], below: (pa
                 },
             ];
         }
+        case "group":
         case "unclassified":
             return [];
         default: {
@@ -91,17 +111,18 @@ function itemNotes(item: DataProfileItem, members: readonly string[], below: (pa
 }
 
 /** The tables whose header the notes of a profile need: each described table, and one file of each group. */
-function tablesOf({ result, memberPaths }: Exclude<NotedProfile, "empty">): string[] {
+function tablesOf({ result, memberPaths }: Exclude<NotedProfile, "empty">, below: Below): string[] {
     return result.items.flatMap((item) => {
-        if (item.target.kind === "group") return headerPathOf(item, memberPaths.get(item.id) ?? []) ?? [];
+        const members = memberPaths.get(item.id) ?? [];
+        if (groupKeyOf(item, members, below) !== undefined) return headerPathOf(item, members) ?? [];
         return item.target.kind === "file" && item.note !== null ? [item.target.path] : [];
     });
 }
 
-/** The notes of a profile, and the group of each file. `below` gives the path of a file below the root of its owner. */
+/** The notes of a profile, and the group of each file. */
 export function profileNotes(
     profile: NotedProfile,
-    below: (path: string) => string | undefined,
+    below: Below,
     columns: Columns,
 ): { readonly notes: NoteToEmbed[]; readonly groups: { readonly path: string; readonly key: string }[] } {
     if (profile === "empty") return { notes: [], groups: [] };
@@ -113,10 +134,12 @@ export function profileNotes(
             ...(result.overview?.varies ?? []).map((variation) => dimensionNote(variation, used)),
         ],
         groups: result.items.flatMap((item) => {
-            if (item.target.kind !== "group") return [];
-            return (memberPaths.get(item.id) ?? []).flatMap((member) => {
+            const members = memberPaths.get(item.id) ?? [];
+            const key = groupKeyOf(item, members, below);
+            if (key === undefined) return [];
+            return members.flatMap((member) => {
                 const path = below(member);
-                return path === undefined ? [] : [{ path, key: item.id }];
+                return path === undefined ? [] : [{ path, key }];
             });
         }),
     };
@@ -127,6 +150,9 @@ export function profileNotes(
  * Best-effort: a failure goes to the log and never fails the profile. After a failure, the notes of the earlier profile
  * stay next to those that landed, until the next profile of the owner deletes them. A replace that failed writes no
  * group.
+ *
+ * Only a text that the store has no vector of goes to the embedding provider. Gives `true` when each part landed and the
+ * store holds a vector for each text.
  */
 export async function writeProfileNotes(args: {
     readonly pool: Querier;
@@ -140,21 +166,29 @@ export async function writeProfileNotes(args: {
     /** The listing behind the profile does not prove that the files of the other notes are gone. */
     readonly keepsOlder: boolean;
     readonly logger: Logger;
-}): Promise<void> {
+}): Promise<boolean> {
     const { pool, embedding, readAccess, owner, root, session, profile, keepsOlder, logger } = args;
+    const lost: string[] = [];
     const failed = (part: string) => (error: DbError) => {
+        lost.push(part);
         logger.warn("a part of the notes of the profile did not land", { part, reason: describeDbError(error), ...logger.errorFields(error.cause) });
     };
-    const below = (path: string): string | undefined => {
+    const below: Below = (path) => {
         if (root === "") return path;
         return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : undefined;
     };
-    const columns: Columns = profile === "empty" ? new Map() : await readColumnsOf(readAccess, session, tablesOf(profile), logger);
+    const columns: Columns = profile === "empty" ? new Map() : await readColumnsOf(readAccess, session, tablesOf(profile, below), logger);
     const { notes, groups } = profileNotes(profile, below, columns);
 
     const ignore = (): void => undefined;
     (await writeItemColumns(pool, owner, [...columns.values()])).match(ignore, failed("columns"));
-    const generation = (await replaceProfileNotes(pool, owner, embedNotes({ embedding, logger }, session, notes), { keepsOlder })).match(
+    // With no digests, each note would go to the embedding provider again. The next attempt writes the notes.
+    const digests = notes.length === 0 ? ok(new Map<string, string>()) : await queryEmbeddedDigests(pool, owner);
+    if (digests.isErr()) {
+        failed("digests")(digests.error);
+        return false;
+    }
+    const generation = (await replaceProfileNotes(pool, owner, embedNotes({ embedding, logger }, session, notes, digests.value), { keepsOlder })).match(
         ({ written, refused, deleted, generation }) => {
             logger.info("the notes of the profile landed", { written, refused, deleted });
             return generation;
@@ -164,6 +198,9 @@ export async function writeProfileNotes(args: {
             return undefined;
         },
     );
-    if (generation === undefined) return;
+    if (generation === undefined) return false;
     (await setItemGroups(pool, owner, groups, { kind: "listed", generation })).match(ignore, failed("groups"));
+    const unembedded = await hasUnembeddedNote(pool, owner, generation);
+    if (unembedded.isErr()) failed("embeddings")(unembedded.error);
+    return lost.length === 0 && unembedded.isOk() && !unembedded.value;
 }

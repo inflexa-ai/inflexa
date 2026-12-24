@@ -208,6 +208,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261224120000_name_the_chat_of_a_plan_and_keep_the_pauses_of_a_run",
             "20261224140000_give_a_note_a_title",
             "20261224150000_keep_the_time_of_a_listing",
+            "20261224160000_keep_the_last_attempt_of_a_profile_and_the_digest_of_a_note",
         ]);
     }, 20_000);
 });

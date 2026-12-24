@@ -1233,7 +1233,7 @@ describe("generatePlan loop-driving tool", () => {
             const analysisId = "an-failed";
             await seedAnalysis(pool, analysisId);
             await startSourceProfile(pool, "plan-failed", "wf-failed");
-            await endSourceProfile(pool, "plan-failed", "wf-failed", { status: "failed", reason: "profiler ran out of memory" });
+            await endSourceProfile(pool, "plan-failed", "wf-failed", { status: "failed", reason: "profiler ran out of memory", failedListing: null });
             const model = blockImmediately();
 
             await awaitOk(toolFor(model.provider, over("plan-failed")).execute(INPUT, toolContext(analysisId)));

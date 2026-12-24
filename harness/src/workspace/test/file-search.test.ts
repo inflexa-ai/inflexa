@@ -107,7 +107,7 @@ async function output(analysisId: string, path = DE, columns: readonly string[] 
     } as const;
     (await upsertStepItems(pool, owner, [{ path, sizeBytes: 10, format: "csv", columns, kind: "file", origin }]))._unsafeUnwrap();
     const note = { target: "item", path, note: { description: "Treated against control", kind: "result-table" } } as const;
-    (await upsertNotes(pool, owner, [{ note, embedding: [1, 0, 0] }]))._unsafeUnwrap();
+    (await upsertNotes(pool, owner, [{ note, embedding: [1, 0, 0], textDigest: null }]))._unsafeUnwrap();
 }
 
 async function driveFile(path: string): Promise<void> {
@@ -406,7 +406,7 @@ describe("a search by name has pages", () => {
         for (const path of ["raw_counts.csv", "counts_raw.csv", "raw/counts.csv", "noted.csv"]) await output("A", path, null);
         await output("A", "table.csv", ["raw_counts"]);
         const note = { target: "item", path: "noted.csv", note: { description: "raw counts", kind: "count-matrix" } } as const;
-        (await upsertNotes(pool, { kind: "analysis", analysisId: "A", projectId: "P" }, [{ note, embedding: null }]))._unsafeUnwrap();
+        (await upsertNotes(pool, { kind: "analysis", analysisId: "A", projectId: "P" }, [{ note, embedding: null, textDigest: null }]))._unsafeUnwrap();
 
         const pages = await pagesOf({ analyses: ["A"] }, { text: "raw_counts", limit: 1 });
 

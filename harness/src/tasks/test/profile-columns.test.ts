@@ -24,7 +24,7 @@ it.each<[name: string, content: string | Uint8Array]>([
 ])("reads the column of a table that the listing did not reach, %s", async (_name, content) => {
     const { fs } = memoryWorkspace({ "in/readme.txt": "x", "late/chains.csv": content });
     const args = { session: SESSION, fs, root: "in" };
-    const unlisted = [{ path: "late/chains.csv", size: content.length }];
+    const unlisted = [{ path: "late/chains.csv", size: content.length, version: "1" }];
     const { files } = await scanListing(args, { ...(await listTree(args)), truncated: true, unlisted });
     const named = { path: "late/chains.csv", column: "chain id" };
 

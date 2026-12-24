@@ -36,8 +36,15 @@ import { defineTool, type Tool, type ToolError } from "../tools/define-tool.js";
 import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import { renderIndexRootWorkspace, renderSandbox, renderTurnBudget } from "../prompts/briefing.js";
 import type { BoundLease, SandboxLeases } from "../sandbox/leases.js";
-import { buildPausing, workPause } from "../workflows/pause.js";
-import { beginIndexRootProfile, readIndexRootProfiles } from "../state/index-root-profiles.js";
+import { buildPausing, pauseCauseOf, workPause } from "../workflows/pause.js";
+import {
+    beginIndexRootProfile,
+    readIndexRootProfiles,
+    readAttemptState,
+    type AttemptedListing,
+    type IndexRootProfileEnding,
+    type LastProfileAttempt,
+} from "../state/index-root-profiles.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { resolveSessionRoot } from "../workspace/disk-roots.js";
 import { toSandboxPath, type ResolveWorkspaceRoot } from "../workspace/paths.js";
@@ -54,7 +61,7 @@ import type { ReadoutTarget } from "../input-scan/readout-budget.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
 import { MAX_SCANNED_FILES, scanListing, type TreeListing } from "../input-scan/scan.js";
 import type { HeaderReadout } from "../input-scan/types.js";
-import { canonicalRootOf, listIndexRoot, syncIndexRootItems, type IndexRootSyncFailure } from "./index-root-items.js";
+import { canonicalRootOf, listIndexRoot, syncIndexRootItems, type IndexRootSyncFailure, type ListingSummary } from "./index-root-items.js";
 import { provesGone } from "./listed-items.js";
 import { writeProfileNotes, type NotedProfile } from "./profile-notes.js";
 import { absorbProfile, renderAbsorbDelta, replayReadoutTargets, type AbsorbKind, type AbsorbOutcome } from "./data-profile-absorb.js";
@@ -300,9 +307,6 @@ export function profilerSandboxAgentDeps(deps: DataProfileDeps, step: SandboxAge
     };
 }
 
-/** How a profile ends: completed with its result (none for an index root with no file to describe), or failed with its reason. */
-export type ProfileEnd = { readonly status: "completed"; readonly result: DataProfileResult | null } | { readonly status: "failed"; readonly reason: string };
-
 /** One attempt of the profile of an index root. */
 export type ProfileAttempt = {
     readonly indexRootId: string;
@@ -313,7 +317,7 @@ export type ProfileAttempt = {
     readonly deps: DataProfileDeps;
     readonly logger: Logger;
     /** Settle the row of the profile, and give up its run session. */
-    readonly settle: (end: ProfileEnd) => Promise<void>;
+    readonly settle: (end: IndexRootProfileEnding) => Promise<void>;
 };
 
 /** The revoke of the run authorization of a profile. */
@@ -342,11 +346,35 @@ function syncError(failure: IndexRootSyncFailure): Error {
 }
 
 /**
+ * The hours between two attempts over the same files after one, two, three, and more failures: 1, 2, 4, and 7 days of a
+ * daily trigger. Each is 4 hours less, because the listing of an attempt comes after its trigger, and the wait starts there.
+ */
+const WAIT_HOURS = [20, 44, 92] as const;
+const LONGEST_WAIT_HOURS = 164;
+
+/**
+ * Whether the files of the last attempt still have nothing to do: the attempt succeeded and each of its items is still
+ * there, or its wait is not over.
+ */
+function restsAfter(last: LastProfileAttempt | null, digest: string): boolean {
+    if (last === null || last.digest !== digest) return false;
+    if (last.failures === 0) return !last.hasNewerItem;
+    return last.hoursAgo < (WAIT_HOURS[last.failures - 1] ?? LONGEST_WAIT_HOURS);
+}
+
+/** Whether a failure after the first model request counts against the files (index-root-data-profile spec). */
+function countsAsFailure(err: unknown, hasPaidCall: boolean): boolean {
+    const cause = pauseCauseOf(err);
+    return cause === undefined || (cause.kind === "outage" && hasPaidCall);
+}
+
+/**
  * Run one attempt: find and scan the files, absorb an earlier profile when it covers them, and run the profiler agent over
- * the files that no template absorbs. `settle` ends each path but a cancel.
+ * the files that no template absorbs. An attempt over the files of the last one starts no work, or it waits after a failure
+ * ({@link restsAfter}). `settle` ends each path but a cancel.
  */
 export async function runProfileBody({ indexRootId, runSession, workflowId, deps, logger, settle }: ProfileAttempt): Promise<void> {
-    const writeNotes = (profile: NotedProfile, keepsOlder: boolean): Promise<void> =>
+    const writeNotes = (profile: NotedProfile, keepsOlder: boolean): Promise<boolean> =>
         writeProfileNotes({
             pool: deps.pool,
             embedding: deps.embedding,
@@ -358,17 +386,23 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             keepsOlder,
             logger,
         });
+    /** The listing since the first model request, and whether a model call finished. */
+    const asked: { listing: AttemptedListing | null; hasPaidCall: boolean } = { listing: null, hasPaidCall: false };
 
     try {
         // The listing of the sync, for the scan after it. A recovery replays the step of the sync, thus it lists again.
         let described: TreeListing | undefined;
         const summary = await DBOS.runStep(
-            async () => {
+            // The output of the earlier release has no `listedAt` and no `rests`.
+            async (): Promise<ListingSummary & { readonly listedAt?: string; readonly rests?: boolean }> => {
                 unwrapOrThrow(await beginIndexRootProfile(deps.pool, indexRootId, workflowId));
                 const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, runSession, indexRootId);
                 if (synced.isErr()) throw syncError(synced.error);
                 ({ described } = synced.value);
-                return synced.value.summary;
+                const { summary, outputFolders } = synced.value;
+                const { digest } = summary.signature;
+                const { now, last } = unwrapOrThrow(await readAttemptState(deps.pool, indexRootId, { digest, outputFolders }));
+                return { ...summary, listedAt: now, rests: restsAfter(last, digest) };
             },
             { name: "index-root-profile.items" },
         );
@@ -380,9 +414,16 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             logProfileMonitoring(logger, { repairRounds: 0, absorb: "none" });
             await writeNotes("empty", keepsOlder);
             const held = keepsOlder ? unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result : undefined;
-            await settle({ status: "completed", result: held ?? null });
+            await settle({ status: "completed", result: held ?? null, attempt: null });
             return;
         }
+        if (summary.rests) {
+            logger.info("the files did not change since the last attempt, thus the profile starts no work");
+            await settle({ status: "unchanged" });
+            return;
+        }
+        // An attempt whose listing has no time records nothing, thus the next trigger runs.
+        const listing: AttemptedListing | null = summary.listedAt === undefined ? null : { digest: summary.signature.digest, listedAt: summary.listedAt };
 
         // An outage waits in place, with the row `running`. No person resumes the profile, thus each other cause fails it.
         const pause = workPause({
@@ -430,9 +471,9 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             monitoring: { readonly repairRounds: number; readonly absorb: AbsorbKind },
         ): Promise<void> => {
             const result = buildDataProfileResult(resolution, summary.signature, new Date().toISOString());
-            await writeNotes({ result, memberPaths: resolution.memberPaths }, keepsOlder);
+            const succeeded = await writeNotes({ result, memberPaths: resolution.memberPaths }, keepsOlder);
             logProfileMonitoring(logger, { result, ...monitoring });
-            await settle({ status: "completed", result });
+            await settle({ status: "completed", result, attempt: listing === null ? null : { ...listing, succeeded } });
         };
 
         // The scan kept nothing, thus no file is there to describe. The accounting of the quarantine is the whole finding.
@@ -519,6 +560,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
                 absorb,
             });
 
+            asked.listing = listing;
             const run = await runWithSalvage(
                 agentDef,
                 [{ role: "user", content: prompt }],
@@ -526,7 +568,11 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
                 {
                     provider: deps.provider,
                     signal,
-                    emit: async () => {},
+                    // The loop gives an iteration for each finished call of the model, also for a reply with no tool call.
+                    emit: ({ type }) => {
+                        asked.hasPaidCall ||= type === "iteration";
+                        return Promise.resolve();
+                    },
                     invocationId: workflowId,
                     usageRecorder: deps.usageRecorder,
                     toolOutputStore: deps.toolOutputStore,
@@ -573,7 +619,8 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
         }
         // A failure with a cause of a pause waited in the loop, thus this one fails the profile.
         logger.error("profile failed", logger.errorFields(err));
-        await settle({ status: "failed", reason: profileFailureReason(err) });
+        const failedListing = countsAsFailure(err, asked.hasPaidCall) ? asked.listing : null;
+        await settle({ status: "failed", reason: profileFailureReason(err), failedListing });
     }
 }
 

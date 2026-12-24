@@ -423,6 +423,7 @@ describe("a second registration of a step", () => {
                 [`${folder}/matrix.mtx.gz`, table.path].map((path) => ({
                     note: { target: "item" as const, path, note: { description: "counts", kind: "count-matrix" as const } },
                     embedding: null,
+                    textDigest: null,
                 })),
             )
         )._unsafeUnwrap();
@@ -469,7 +470,7 @@ describe("the versions of stored files", () => {
         (await updateFileIds(pool, [{ artifactId: "art-stored", fileId: "file-stored" }]))._unsafeUnwrap();
         (
             await upsertNotes(pool, owner, [
-                { note: { target: "item", path: output.path, note: { description: "results", kind: "result-table" } }, embedding: null },
+                { note: { target: "item", path: output.path, note: { description: "results", kind: "result-table" } }, embedding: null, textDigest: null },
             ])
         )._unsafeUnwrap();
         const notes = () => pool.query("SELECT *, xmin::text FROM cortex_file_notes WHERE owner_id = $1", [owner.analysisId]);

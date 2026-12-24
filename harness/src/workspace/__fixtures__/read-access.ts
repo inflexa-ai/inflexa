@@ -82,10 +82,11 @@ export function endlessHost(
     files: Readonly<Record<string, string | Uint8Array>>,
     store: string,
     beyond: Readonly<Record<string, string | Uint8Array>> = {},
+    versions: Readonly<Record<string, string>> = {},
 ): HostFiles {
     const reached = { ...files, [`${store}/zarr.json`]: '{"zarr_format":3}' };
-    const { host } = memoryHost({ ...reached, ...beyond });
-    const start = memoryHost(reached).host;
+    const { host } = memoryHost({ ...reached, ...beyond }, versions);
+    const start = memoryHost(reached, versions).host;
     const chunksOf = (page: number, count: number): ListedFile[] =>
         Array.from({ length: count }, (_, i) => ({ path: `${store}/c/${page}-${i}`, version: "1", size: 1, modifiedAt: "2026-01-01T00:00:00.000Z" }));
     return {

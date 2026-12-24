@@ -8,7 +8,7 @@ import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { AgentSession } from "../../auth/types.js";
-import { MAX_SCANNED_FILES } from "../../input-scan/scan.js";
+import { MAX_SCANNED_FILES, type UnlistedFile } from "../../input-scan/scan.js";
 import { writeDownloads, type DownloadRow } from "../../state/downloads.js";
 import { presentAt } from "../../lib/present.js";
 import { replaceProfileNotes } from "../../state/file-notes.js";
@@ -70,6 +70,9 @@ async function rowVersions(indexRootId: string): Promise<unknown[]> {
     return rows;
 }
 
+/** The version of a dataset is a digest over its members, and a test of the paths does not name it. */
+const unversioned = (files: readonly UnlistedFile[]): Omit<UnlistedFile, "version">[] => files.map(({ version: _version, ...file }) => file);
+
 const pathsOf = async (indexRootId: string): Promise<string[]> => (await itemsOf(indexRootId)).map((row) => row.path);
 
 describe("the items of a drive follow its listing", () => {
@@ -116,7 +119,7 @@ describe("the items of a drive follow its listing", () => {
         const { result, records } = syncOver("cut", endlessHost({ "b.csv": "x" }, "cells"));
 
         const { described, summary } = (await result)._unsafeUnwrap();
-        expect(described.unlisted).toEqual([
+        expect(unversioned(described.unlisted)).toEqual([
             { path: "/project/cut/a.csv", size: 1 },
             { path: "/project/cut/z.csv", size: 1 },
             { path: "/project/cut/deep/s1.bam", size: 3 },
@@ -368,7 +371,7 @@ describe("a dataset of a drive", () => {
 
         expect((await itemsOf("part")).filter((row) => row.path !== "store")).toEqual(before);
         expect(described.files.map(({ path }) => path)).toEqual(["/project/part/cells/readme.md"]);
-        expect(described.unlisted).toEqual([{ path: "/project/part/cells", size: 23, dataset: { kind: "10x", members: 3 } }]);
+        expect(unversioned(described.unlisted)).toEqual([{ path: "/project/part/cells", size: 23, dataset: { kind: "10x", members: 3 } }]);
     });
 
     it("keeps its row when the store above it, with an item too, does not read, and the listing names the files of the two", async () => {
@@ -395,7 +398,7 @@ describe("a dataset of a drive", () => {
         const store = { "a/cells/zarr.json": '{"zarr_format":3}', "a/cells/c/0": "x" };
         await sync("above", store);
         const note = { target: "item", path: "a/cells", note: { description: "The cells.", kind: "single-cell" } } as const;
-        (await replaceProfileNotes(pool, { kind: "index_root", indexRootId: "above" }, [[{ note, embedding: null }]]))._unsafeUnwrap();
+        (await replaceProfileNotes(pool, { kind: "index_root", indexRootId: "above" }, [[{ note, textDigest: null, embedding: null }]]))._unsafeUnwrap();
         const { host } = memoryHost({ ...store, "a/zarr.json": '{"zarr_format":3}' });
         const down: HostFiles = {
             ...host,
@@ -423,7 +426,7 @@ describe("a dataset of a drive", () => {
         const { described } = (await syncOver("whole-pair", endlessHost(pair, "store")).result)._unsafeUnwrap();
 
         expect((await itemsOf("whole-pair")).filter((row) => row.path !== "store")).toEqual(before);
-        expect(described.unlisted).toEqual([]);
+        expect(unversioned(described.unlisted)).toEqual([]);
         expect(described.files.map(({ path }) => path)).toEqual(["/project/whole-pair/s1.bam", "/project/whole-pair/s1.bam.bai"]);
     });
 
@@ -446,7 +449,7 @@ describe("a dataset of a drive", () => {
         const { described } = (await syncOver(id, endlessHost(start, "store")).result)._unsafeUnwrap();
 
         expect((await itemsOf(id)).filter((row) => row.path !== "store")).toEqual(before);
-        expect(described.unlisted).toContainEqual({ path: `/project/${id}/s1.bam`, size: 3 });
+        expect(unversioned(described.unlisted)).toContainEqual({ path: `/project/${id}/s1.bam`, size: 3 });
         expect(described.files.map(({ path }) => path)).toEqual(reached.filter((path) => path === "a.csv").map((path) => `/project/${id}/${path}`));
     });
 
@@ -487,7 +490,7 @@ describe("a dataset of a drive", () => {
 
         const { described } = (await syncOver("own-index", endlessHost({}, "store")).result)._unsafeUnwrap();
 
-        expect(described.unlisted).toEqual([{ path: "/project/own-index/s1.bam", size: 3 }]);
+        expect(unversioned(described.unlisted)).toEqual([{ path: "/project/own-index/s1.bam", size: 3 }]);
     });
 
     it.each<[name: string, reached: string[]]>([
@@ -524,7 +527,7 @@ describe("a dataset of a drive", () => {
             ["zarr", "/project/proof/a", 1],
             ["zarr", "/project/proof/b", 1],
         ]);
-        expect(described.unlisted).toEqual([]);
+        expect(unversioned(described.unlisted)).toEqual([]);
         expect((await itemsOf("proof")).map((row) => [row.path, row.shape]).slice(0, 2)).toEqual([
             ["a", "zarr"],
             ["b", "zarr"],
@@ -585,8 +588,25 @@ describe("the outputs of a known analysis in a drive", () => {
 
         const { described } = (await syncOver("cut-outputs", endlessHost({}, "out/an-4/cells")).result)._unsafeUnwrap();
 
-        expect(described).toMatchObject({ files: [], datasets: [], unlisted: [{ path: "/project/cut-outputs/raw/a.csv", size: 1 }] });
+        expect(described).toMatchObject({ files: [], datasets: [], unlisted: [{ path: "/project/cut-outputs/raw/a.csv", size: 1, version: "1" }] });
         expect(await pathsOf("cut-outputs")).toEqual(["out/an-4/cells", path, "raw/a.csv"]);
+    });
+
+    it("move the place where a listing stops, and the digest of the described files stays", async () => {
+        await registerOutput("an-5", "signed", "out/an-5");
+        const tree = { "cells/c/0": "x", "cells/zarr.json": '{"zarr_format":3}', "raw/a.csv": "x", "raw/s1.bam": "xx", "raw/s1.bam.bai": "x" };
+        const whole = await sync("signed", tree);
+        const digestAfter = async (reached: readonly string[], versions: Readonly<Record<string, string>> = {}): Promise<unknown> => {
+            const part = (isReached: boolean) => Object.fromEntries(Object.entries(tree).filter(([path]) => reached.includes(path) === isReached));
+            const { result } = syncOver("signed", endlessHost(part(true), "out/an-5/cells", part(false), versions));
+            return (await result)._unsafeUnwrap().summary.signature.digest;
+        };
+
+        for (const reached of [[], ["cells/c/0"], ["cells/zarr.json", "raw/s1.bam.bai"], ["raw/a.csv", "raw/s1.bam"], Object.keys(tree)]) {
+            expect(await digestAfter(reached)).toBe(whole.summary.signature.digest);
+        }
+
+        expect(await digestAfter(["raw/a.csv"], { "raw/a.csv": "2" })).not.toBe(whole.summary.signature.digest);
     });
 
     it("get no columns when the bytes are not those of the step", async () => {

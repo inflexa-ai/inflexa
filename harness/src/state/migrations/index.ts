@@ -76,6 +76,7 @@ import { dropTheThreadIndexOfTheToolOutputs } from "./20261223150000_drop_the_th
 import { nameTheChatOfAPlanAndKeepThePausesOfARun } from "./20261224120000_name_the_chat_of_a_plan_and_keep_the_pauses_of_a_run.js";
 import { giveANoteATitle } from "./20261224140000_give_a_note_a_title.js";
 import { keepTheTimeOfAListing } from "./20261224150000_keep_the_time_of_a_listing.js";
+import { keepTheLastAttemptOfAProfileAndTheDigestOfANote } from "./20261224160000_keep_the_last_attempt_of_a_profile_and_the_digest_of_a_note.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -160,5 +161,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261224120000_name_the_chat_of_a_plan_and_keep_the_pauses_of_a_run": nameTheChatOfAPlanAndKeepThePausesOfARun,
         "20261224140000_give_a_note_a_title": giveANoteATitle,
         "20261224150000_keep_the_time_of_a_listing": keepTheTimeOfAListing,
+        "20261224160000_keep_the_last_attempt_of_a_profile_and_the_digest_of_a_note": keepTheLastAttemptOfAProfileAndTheDigestOfANote,
     };
 }
