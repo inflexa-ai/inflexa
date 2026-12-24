@@ -56,6 +56,36 @@ describe("a view", () => {
         expect(refusalOf(table({ chart: { type: "bar", x: "a", y: "b", low: "c" } }))).toContain("Give `low` and `high` together.");
     });
 
+    it("scenario: A bin that a person selects", () => {
+        const rule = { kind: "range", column: "depth", from: 2, to: 5 } as const;
+
+        const view = ViewSchema.parse(table({ filters: [rule], selection: { rule, count: 12 } }));
+
+        expect(view).toMatchObject({ filters: [rule], selection: { rule, count: 12 } });
+    });
+
+    it("scenario: A range with its ends exchanged", () => {
+        const rule = { kind: "range", column: "depth", from: 5, to: 2 };
+
+        expect(refusalOf(table({ selection: { rule } }))).toBe("selection.rule.from: `from` is at most `to`.");
+        expect(refusalOf(table({ filters: [rule] }))).toBe("filters.0.from: `from` is at most `to`.");
+    });
+
+    it("scenario: A histogram with groups", () => {
+        const chart = { type: "histogram", x: "depth", group: "arm", arrangement: "overlaid" };
+
+        expect(ViewSchema.parse(table({ chart }))).toMatchObject({ chart });
+        expect(ViewSchema.parse(table({ chart: { type: "histogram", x: "depth" } }))).toMatchObject({
+            chart: { type: "histogram", x: "depth" },
+            look: { samples: null },
+        });
+        expect(ViewSchema.parse(table({ look: { samples: false } }))).toMatchObject({ look: { samples: false } });
+    });
+
+    it("scenario: An unknown arrangement", () => {
+        expect(refusalOf(table({ chart: { type: "histogram", x: "depth", arrangement: "beside" } }))).toStartWith("chart.arrangement: ");
+    });
+
     it("keeps a lasso in its bound", () => {
         const lasso = (corners: number): object =>
             table({ selection: { rule: { kind: "lasso", x: "a", y: "b", corners: Array.from({ length: corners }, (_, at) => [at, at * at]) } } });

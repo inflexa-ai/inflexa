@@ -12,17 +12,17 @@ import type { Result } from "neverthrow";
 
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import type { EchartOption } from "./chart.js";
+import type { EchartOption, SeriesRows } from "./chart.js";
 import { VOLCANO_EFFECT_THRESHOLD, VOLCANO_P_THRESHOLD } from "./chart-presets.js";
 import { SIZED_SERIES_MEMBER } from "./chart-renderers.js";
 import { deriveView, type ViewTables } from "./derive-view.js";
 import { CHART_PALETTE } from "./design.js";
-import { itemPlace } from "./figures/common.js";
+import { itemPlace, toNumber } from "./figures/common.js";
 import { BELOW_RESOLUTION_SYMBOL } from "./figures/dense.js";
 import { MA_P_THRESHOLD } from "./figures/ma.js";
 import { shortText, type ViewFacts } from "./view-facts.js";
 import type { ChartSize } from "./view-look.js";
-import { chartScale, type AxisScale, type ChartView } from "./view-rows.js";
+import { cellOf, chartScale, type AxisScale, type ChartView, type ViewTable } from "./view-rows.js";
 
 /** The chart runtime draws a layer of this many points, and of more, as one path. */
 const LARGE_THRESHOLD = 2_000;
@@ -30,10 +30,18 @@ const LARGE_THRESHOLD = 2_000;
 export type WorkbenchAxis = { readonly title: string | undefined; readonly scale: AxisScale };
 
 export type WorkbenchChart = {
-    /** `option.series[i]` holds the points of `rows[i]`. The name of a series of a group is the name in `facts.groups`. */
+    /** `option.series[i]` draws the rows of `rows[i]`. The name of a series of a group is the name in `facts.groups`. */
     readonly option: EchartOption;
-    /** The place in the file of each point of a series, by its `dataIndex`. A series whose items are not single rows has none. */
-    readonly rows: readonly (Uint32Array | undefined)[];
+    /**
+     * The places in the file of the items of a series, by their `dataIndex`: one place for a point, and a list of places,
+     * in ascending order, for a bar, a bin, a box, or a whisker. A series whose items stand for no row has none.
+     */
+    readonly rows: readonly (SeriesRows | undefined)[];
+    /**
+     * For a histogram, the least and the greatest value in each bin, by its `dataIndex`, and `undefined` for an empty bin.
+     * A bin does not hold its upper edge, thus a range of its edges can hold a row of the next bin.
+     */
+    readonly bins: readonly ({ readonly from: number; readonly to: number } | undefined)[] | undefined;
     /** `zeroAt` is the height of the points whose p value is 0, because `neg_log10` gives them none. */
     readonly axes: { readonly x: WorkbenchAxis; readonly y: WorkbenchAxis & { readonly zeroAt: number | undefined } };
     /** The color of each named series, as the option holds it. `styledColor` gives the color of a theme. */
@@ -56,23 +64,29 @@ export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartS
         // A path draws a square for each point. The layers of a map are slices of one cloud, thus all of them draw as paths or none does.
         const cells = seriesRows.reduce((sum, rows) => sum + (rows?.length ?? 0), 0);
         const largeThreshold = view.chart.type === "embedding" && cells >= LARGE_THRESHOLD ? 1 : LARGE_THRESHOLD;
-        const layerOf = (entry: Record<string, unknown>, group: string | null | undefined): Record<string, unknown> => {
+        const layerOf = (entry: Record<string, unknown>, places: SeriesRows, group: string | null | undefined): Record<string, unknown> => {
             const name = group ?? entry.name;
-            const layer = { ...packed(entry, largeThreshold), name: typeof name === "string" ? shortText(name) : name };
+            const drawn = places instanceof Uint32Array ? packed(entry, largeThreshold) : entry;
+            const layer = { ...drawn, name: typeof name === "string" ? shortText(name) : name };
             if (hasColorScale || hasOwnColors(layer)) return layer;
             const style = parseUnknownRecord(entry.itemStyle);
-            const legendName = style?.color === undefined && typeof entry.name === "string" ? entry.name : undefined;
-            const known = style?.color ?? (legendName === undefined ? undefined : taken.get(legendName));
+            // The color of a box is its line, and its fill is the ground.
+            const paint = entry.type === "boxplot" ? "borderColor" : "color";
+            const legendName = style?.[paint] === undefined && typeof entry.name === "string" ? entry.name : undefined;
+            const known = style?.[paint] ?? (legendName === undefined ? undefined : taken.get(legendName));
             // The runtime takes the next color of the palette only for a series that has none.
             const color = known ?? palette[next++ % palette.length];
             if (legendName !== undefined) taken.set(legendName, color);
-            if (typeof layer.name === "string" && typeof color === "string") colors.set(layer.name, color);
-            return { ...layer, itemStyle: { ...style, color } };
+            // The samples of a group come after its bars, and they draw in the ink.
+            if (typeof layer.name === "string" && typeof color === "string" && !colors.has(layer.name)) colors.set(layer.name, color);
+            return { ...layer, itemStyle: { ...style, [paint]: color } };
         };
         const seriesOf = (entry: unknown, index: number): unknown => {
             const { tooltip: _hover, ...fields } = parseUnknownRecord(entry) ?? {};
-            return seriesRows[index] === undefined ? fields : layerOf(fields, seriesGroups[index]);
+            const places = seriesRows[index];
+            return places === undefined ? fields : layerOf(fields, places, seriesGroups[index]);
         };
+        const rows = seriesRows.map((places) => inFile(places, shown));
         const series = isUnknownArray(option.series) ? option.series : [];
         return {
             option: {
@@ -81,7 +95,8 @@ export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartS
                 yAxis: untitled(yAxis),
                 series: series.map(seriesOf),
             },
-            rows: seriesRows.map((places) => places?.map((place) => fileRow(shown, place))),
+            rows,
+            bins: view.chart.type === "histogram" ? binRanges(rows, tables.table, view.chart.x) : undefined,
             axes: {
                 x: { title: titleOf(xAxis), scale: scaleOf(xAxis, view.chart, "x") },
                 y: {
@@ -95,6 +110,30 @@ export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartS
             facts,
         };
     });
+}
+
+/** The rows of a series by their places in the file. The rows of a view keep the order of the file, thus a list stays in order. */
+function inFile(places: SeriesRows | undefined, shown: readonly number[]): SeriesRows | undefined {
+    const one = (place: number): number => fileRow(shown, place);
+    return places instanceof Uint32Array ? places.map(one) : places?.map((list) => list.map(one));
+}
+
+function binRanges(rows: WorkbenchChart["rows"], { columns }: ViewTable, name: string): NonNullable<WorkbenchChart["bins"]> {
+    const column = columns.get(name);
+    const ranges: ({ from: number; to: number } | undefined)[] = [];
+    for (const bins of rows) {
+        if (bins === undefined || bins instanceof Uint32Array) continue;
+        for (const [bin, places] of bins.entries()) {
+            let range = ranges[bin];
+            for (const place of places) {
+                const value = column === undefined ? null : toNumber(cellOf(column, place));
+                if (value === null) continue;
+                range = range === undefined ? { from: value, to: value } : { from: Math.min(range.from, value), to: Math.max(range.to, value) };
+            }
+            ranges[bin] = range;
+        }
+    }
+    return ranges;
 }
 
 function fileRow(shown: readonly number[], place: number): number {

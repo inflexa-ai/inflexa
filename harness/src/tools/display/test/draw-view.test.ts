@@ -396,7 +396,7 @@ describe("the rows and the facts of a view", () => {
 
         expect((await drawnCard(viewOf("genes.csv", VOLCANO, set))).facts.leftOut).toEqual(["selection"]);
         const bar = { type: "bar", x: "gene", y: "effect" };
-        expect((await drawnCard(viewOf("genes.csv", bar, set))).facts.leftOut).toEqual(["axes", "labels", "look", "selection"]);
+        expect((await drawnCard(viewOf("genes.csv", bar, set))).facts.leftOut).toEqual(["axes", "labels", "selection"]);
         expect((await drawnCard(viewOf("genes.csv", bar, { axes: set.axes }))).facts.leftOut).toEqual(["axes"]);
     });
 

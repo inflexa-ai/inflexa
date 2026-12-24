@@ -11,12 +11,12 @@ import type { ChartBlock } from "../contracts/report-blocks.js";
 import type { ArtifactTableReference } from "../contracts/report-reference.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { deriveChart, type DerivedChart, type EchartOption } from "./chart.js";
-import type { ChartGroup } from "./figures/common.js";
+import { deriveChart, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
+import { toNumber, type ChartGroup } from "./figures/common.js";
 import type { RenderTrack } from "./types.js";
 import { MAX_FACT_GROUPS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
 import { drawSettings, type ChartSize, type LookedChart } from "./view-look.js";
-import { cellOf, chartColumns, chartRows, shownRows, type ChartView, type ViewTable } from "./view-rows.js";
+import { cellOf, chartColumns, chartParts, chartRows, shownRows, type ChartView, type ViewTable } from "./view-rows.js";
 
 /** The tables of a view: its own, and the ones of the trees of a heatmap. */
 export type ViewTables = { readonly table: ViewTable; readonly trees: { readonly x?: ViewTable; readonly y?: ViewTable } };
@@ -24,13 +24,29 @@ export type ViewTables = { readonly table: ViewTable; readonly trees: { readonly
 /** `shown` is the place in the file of each row of the chart. */
 export type DerivedView = DerivedChart & Pick<LookedChart, "seriesGroups"> & { readonly shown: readonly number[]; readonly facts: ViewFacts };
 
+/** A bin of a chart of the page is about 3 pixels wide at this count. One far value can ask for many more. */
+const MAX_VIEW_BINS = 200;
+
+/** Each group of a histogram holds each bin. */
+const MAX_HISTOGRAM_GROUPS = 500;
+
 /** Derive the chart of a view from its tables. `size` is the size of the chart in an app, and the page has its own. The error is a sentence for the reader of a refusal. */
 export function deriveView(view: ChartView, { table, trees }: ViewTables, size?: ChartSize): Result<DerivedView, string> {
     const shown = shownRows(view, table);
     if (shown.isErr()) return err(shown.error);
     if (shown.value.length === 0) return err(`no row passes the filters of the view, and the file has ${String(table.rowCount)} rows; nothing was drawn`);
 
+    const fault = markFault(view, table, shown.value);
+    if (fault !== undefined) return err(fault);
+
+    const marks: MarkSettings = {
+        means: true,
+        samples: view.look.samples,
+        arrangement: chartParts(view.chart).arrangement ?? "stacked",
+        maxBins: MAX_VIEW_BINS,
+    };
     const inputs = {
+        marks,
         trees: { x: treeOf(trees.x), y: treeOf(trees.y) },
         file: { places: shown.value, groups: () => groupsOf(view, table, allRows(table)).map(({ name }) => name) },
     };
@@ -52,8 +68,37 @@ export function deriveView(view: ChartView, { table, trees }: ViewTables, size?:
     return ok({ ...derived.value, option, seriesRows, seriesGroups, shown: shown.value, facts });
 }
 
+/** The reason why the rows give no marks, or `undefined`. */
+function markFault(view: ChartView, table: ViewTable, shown: readonly number[]): string | undefined {
+    const { chart } = view;
+    if (chart.type === "histogram" && chart.group !== undefined) {
+        const column = table.columns.get(chart.group);
+        const hasBlank = column !== undefined && shown.some((index) => cellOf(column, index) === undefined);
+        const count = groupsOf(view, table, shown).length + (hasBlank ? 1 : 0);
+        if (count <= MAX_HISTOGRAM_GROUPS) return undefined;
+        return `the column ${shortText(chart.group, 80)} has ${String(count)} groups, and a histogram takes ${String(MAX_HISTOGRAM_GROUPS)} at most; nothing was drawn`;
+    }
+    if (chart.type !== "bar" || chart.low === undefined) return undefined;
+    const [x, y, group] = [chart.x, chart.y, chart.group].map((name) => (name === undefined ? undefined : table.columns.get(name)));
+    const counts = new Map<string, { readonly name: string; rows: number }>();
+    for (const index of shown) {
+        if (x === undefined || y === undefined || toNumber(cellOf(y, index)) === null) continue;
+        const cells = [x, group].map((column) => (column === undefined ? undefined : cellOf(column, index)));
+        const key = JSON.stringify(cells.map((cell) => cell ?? null));
+        const bar = counts.get(key) ?? {
+            name: cells.flatMap((cell) => (cell === undefined ? [] : [`"${shortText(String(cell), 80)}"`])).join(" of "),
+            rows: 0,
+        };
+        bar.rows += 1;
+        counts.set(key, bar);
+    }
+    const repeated = [...counts.values()].find(({ rows }) => rows > 1);
+    if (repeated === undefined) return undefined;
+    return `the bar ${repeated.name} has ${String(repeated.rows)} rows, and \`low\` and \`high\` are for one row for each bar; leave them out for the mean with its standard deviation; nothing was drawn`;
+}
+
 function blockOf({ chart, source, columnNames }: ChartView): ChartBlock & { readonly chartType: string } {
-    const { type, trees, thresholds, ...encoding } = { trees: undefined, thresholds: undefined, ...chart };
+    const { type, trees, thresholds, encoding } = chartParts(chart);
     const treeOn = (axis: "x" | "y"): NonNullable<ChartBlock["trees"]>["x"] => {
         const tree = trees?.[axis];
         if (tree === undefined) return undefined;

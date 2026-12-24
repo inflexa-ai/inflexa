@@ -1,0 +1,142 @@
+## RENAMED Requirements
+
+- FROM: `### Requirement: A chart of points draws the settings of its view`
+- TO: `### Requirement: A chart draws the settings of its view`
+
+## MODIFIED Requirements
+
+### Requirement: A chart draws the settings of its view
+
+A volcano plot, an MA plot, and a scatter plot MUST draw the axes, the labels, and the look of the view, in the picture of the agent and in the plot of the app. A bar chart, a line chart, a histogram, and a box plot MUST draw the axes and the look, but the parts that the next requirement names. A view that sets none of them MUST give the chart of its type with no settings. Each other type of chart MUST name the set members in `leftOut` and draw none of them.
+
+#### Scenario: A violin plot with a limit
+
+- **WHEN** a view of a violin plot sets the maximum of the y axis
+- **THEN** the picture draws the whole axis, and `leftOut` holds `axes`
+
+#### Scenario: A volcano plot with a limit
+
+- **WHEN** a view of a volcano plot sets the x axis from -2 to 2
+- **THEN** the axis ends at -2 and 2, and `leftOut` does not hold `axes`
+
+#### Scenario: A bar chart with a limit
+
+- **WHEN** a view of a bar chart sets the maximum of the y axis
+- **THEN** the axis ends at the maximum, and `leftOut` does not hold `axes`
+
+### Requirement: A hidden group leaves the plot and not the facts
+
+The points, the marks, the whiskers, the median lines, the samples, and the names of a hidden group MUST NOT draw. Two groups that have one name in the legend, for example `group_a` and `group a`, MUST stay apart. The other groups MUST keep their colors and their places, and the cut-off lines MUST stay. The legend of the picture MUST NOT name the hidden group. The facts MUST keep its count. A null in the list MUST hide the rows with no group. A hidden name that the chart does not have MUST change nothing. A chart whose groups are all hidden MUST draw with no point.
+
+#### Scenario: The group with the lines is hidden
+
+- **WHEN** a view of a volcano plot hides `Down`
+- **THEN** the plot has no point of `Down`, the points of `Up` keep their color, each cut-off line draws, and the facts give the count of `Down`
+
+#### Scenario: A hidden group of bars
+
+- **GIVEN** a bar chart of means with two groups
+- **WHEN** the view hides the first group
+- **THEN** no bar, whisker, or sample of the group draws, and the second group keeps its color and its place beside the empty one
+
+## ADDED Requirements
+
+### Requirement: A type names the settings that it cannot draw
+
+`leftOut` MUST hold `labels` when a view of a bar chart, a line chart, a histogram, or a box plot sets a label. It MUST hold `look` when the view sets a radius, or sets `samples` to true, and the chart draws no point for them. A view with `samples` false asks for no point, thus a type with no samples draws it whole. It MUST hold `axes` when the view sets an axis of categories, a log scale on an axis of a bar chart or a histogram, or a log scale on a box plot that has a value at 0 or less. The other settings MUST then still draw.
+
+#### Scenario: A histogram with a log scale and a limit
+
+- **WHEN** a view of a histogram sets the log scale of x and the maximum of y
+- **THEN** the y axis ends at the maximum, the x axis stays straight, and `leftOut` holds `axes`
+
+#### Scenario: A box plot with a value of 0 on a log axis
+
+- **GIVEN** a box plot with a value of 0
+- **WHEN** the view sets the log scale of y
+- **THEN** the axis stays straight, and `leftOut` holds `axes`
+
+#### Scenario: A line with a radius
+
+- **WHEN** a view of a line chart sets the radius and hides the grid
+- **THEN** no line of the grid draws, and `leftOut` holds `look`
+
+#### Scenario: A type with no samples
+
+- **WHEN** a view of a line chart sets `samples` to true, and then to false
+- **THEN** the first `leftOut` holds `look`, and the second one is empty
+
+### Requirement: The limits of an axis hold a mark
+
+When no mark is inside the limits, the result MUST be the reason that the axes of a chart of points give. A bin with no row is no mark. A line on a log axis MUST leave out its points at 0 or less, as a scatter plot does.
+
+#### Scenario: Limits in an empty bin
+
+- **GIVEN** a histogram with a bin that has no row
+- **WHEN** the view sets the limits of x inside this bin
+- **THEN** the result is the reason that no mark is inside the limits
+
+### Requirement: A bar of more rows is their mean
+
+In a view, when a bar has more than one row with a number, each bar of the chart MUST be the mean of its rows. Its whisker MUST go from one standard deviation under the mean to one over it, with the divisor n - 1. A bar with one row MUST have no whisker. The title of the axis MUST say that the bars are means with the standard deviation. When a mean or an end of a whisker is no finite number, the result MUST be a reason, and nothing is drawn.
+
+#### Scenario: Three samples of one condition
+
+- **GIVEN** a condition with the values 1, 2, and 6
+- **WHEN** the agent draws the view of a bar chart
+- **THEN** the bar ends at 3, the whisker goes from 0.354 to 5.646, and the title says mean and SD
+
+### Requirement: A bar of one row is its cell
+
+When each bar of a view has one row, the chart MUST be the bar chart of the cells. A view that names `low` and `high` for a bar with more than one row MUST give a reason, and nothing is drawn. A bar chart of a report MUST draw only the cells of its table.
+
+#### Scenario: One row for each bar
+
+- **WHEN** each category of the table has one row
+- **THEN** the chart is equal to the bar chart of a report, and the title is the name of the column
+
+#### Scenario: Limits for a bar of three rows
+
+- **WHEN** a view names `low` and `high`, and a category has three rows
+- **THEN** the result is a reason with the name of the category, and nothing is drawn
+
+### Requirement: A person shows or hides the samples
+
+A bar chart of means and a box plot MUST draw one point for each row over the marks when `samples` is true, and none when it is false. A null MUST draw them when each category, or each group in it, has at most 200 rows. A box plot with no samples MUST draw its outliers. The radius and the opacity of the look MUST apply to the samples.
+
+#### Scenario: A large category
+
+- **GIVEN** a box plot with a category of 201 rows
+- **WHEN** the view sets `samples` to null, and then to true
+- **THEN** the first chart has no sample, and the second one has a point for each row
+
+#### Scenario: No samples
+
+- **GIVEN** a box plot with a category of 10 rows, and one of them is an outlier
+- **WHEN** the view sets `samples` to false
+- **THEN** the plot draws the box and the outlier, and no other point
+
+### Requirement: A histogram stacks or overlays its groups
+
+A histogram of a view with groups MUST stack the groups in each bin, with the rows of no group as one of them, or draw them over each other from 0 when the arrangement is `overlaid`. The bins, the colors, and the legend MUST be the same in both. An absent arrangement MUST be `stacked`. A histogram of a report MUST be overlaid.
+
+#### Scenario: Stacked groups
+
+- **GIVEN** a bin with 3 rows of one group and 2 rows of the other
+- **WHEN** a view draws the histogram with no arrangement
+- **THEN** the bin is 5 high, and its two parts have the colors of their groups
+
+#### Scenario: The histogram of a report
+
+- **WHEN** a report draws a histogram with two groups, and a view draws the same columns with `overlaid`
+- **THEN** both charts are equal
+
+### Requirement: The histogram of a view has a limited count of bins
+
+A histogram of a view MUST have at most 200 bins. A histogram whose rule gives fewer bins MUST keep its count. A histogram with more than 500 groups, where the rows of no group count as one, MUST give a reason, and nothing is drawn.
+
+#### Scenario: One far value
+
+- **GIVEN** 1,000 values between 0 and 1, and one value of 1,000,000
+- **WHEN** a view draws the histogram
+- **THEN** it has 200 bins, and the counts of the bins add up to 1,001

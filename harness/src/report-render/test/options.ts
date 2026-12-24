@@ -10,7 +10,7 @@ import * as echarts from "echarts";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { textOf } from "../../lib/unknown-text.js";
-import type { EchartOption } from "../chart.js";
+import type { EchartOption, SeriesRows } from "../chart.js";
 import { renderChartSvg } from "../chart-export.js";
 import { CHART_BODY_PX, CHART_EXPORT_SIZES, exportSizeFor, type ChartExportSize } from "../design.js";
 
@@ -36,6 +36,12 @@ export function optionOf(value: unknown): EchartOption {
 export function seriesOf(option: EchartOption): EchartOption[] {
     if (!isUnknownArray(option.series)) fail("a series array", option.series);
     return option.series.map((entry) => optionOf(entry));
+}
+
+/** The rows of a series of points, or a failed test for a series of marks. */
+export function pointRows(rows: SeriesRows | undefined): number[] {
+    if (!(rows instanceof Uint32Array)) fail("the row of each point", rows);
+    return [...rows];
 }
 
 /** The array of option objects that the named member holds, each entry an option object. */
