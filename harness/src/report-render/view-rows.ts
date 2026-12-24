@@ -70,10 +70,23 @@ export function cellOf(column: ViewColumn, index: number): string | number | und
     return typeof value === "number" && Number.isNaN(value) ? undefined : value;
 }
 
+type ChartParts = {
+    readonly type: ViewChart["type"];
+    readonly trees: Extract<ViewChart, { type: "heatmap" }>["trees"];
+    readonly thresholds: { readonly significance: number; readonly effect?: number } | undefined;
+    readonly arrangement: Extract<ViewChart, { type: "histogram" }>["arrangement"];
+    /** The members that name a column of the table. */
+    readonly encoding: Readonly<Record<string, string | string[] | undefined>>;
+};
+
+export function chartParts(chart: ViewChart): ChartParts {
+    const { type, trees, thresholds, arrangement, ...encoding } = { trees: undefined, thresholds: undefined, arrangement: undefined, ...chart };
+    return { type, trees, thresholds, arrangement, encoding };
+}
+
 /** The columns that a chart reads from its table, without the ones of its trees. */
 export function chartColumns(chart: ViewChart): string[] {
-    const { type: _type, trees: _trees, thresholds: _thresholds, ...encoding } = { trees: undefined, thresholds: undefined, ...chart };
-    return [...new Set(Object.values<string | string[] | undefined>(encoding).flatMap((member) => member ?? []))];
+    return [...new Set(Object.values(chartParts(chart).encoding).flatMap((member) => member ?? []))];
 }
 
 /** The columns that a view reads: the ones of its chart, and the ones of its filters. */

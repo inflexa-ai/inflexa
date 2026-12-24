@@ -465,6 +465,29 @@ describe("deriveChartOption histogram", () => {
         ]);
     });
 
+    it("holds 1,000 bins at most, thus one far value cannot fill the memory", () => {
+        const far = [...Array.from({ length: 1_000 }, (_, i) => ({ n: i / 1_000 })), { n: 1_000_000 }];
+
+        const counts = asArr(asObj(asArr(derive(block, far).series)[0]).data).map((bin) => Number(asArr(bin)[1]));
+
+        expect(counts).toHaveLength(1_000);
+        expect(counts.reduce((sum, count) => sum + count, 0)).toBe(1_001);
+    });
+
+    it("refuses a range that is too large for finite bins, and names the column", () => {
+        const refused = deriveChartOption(block, [{ n: -1e308 }, { n: 1e308 }])._unsafeUnwrapErr();
+
+        expect(refused.detail).toContain('"n"');
+        expect(refused.detail).toContain("too large");
+    });
+
+    it("keeps the auto rule for the largest values that it takes", () => {
+        const wide = Array.from({ length: 100_000 }, (_, i) => ({ n: i % 2 === 0 ? -5e307 : 5e307 }));
+
+        // The IQR is the whole range, thus Freedman-Diaconis gives 100000^(1/3) / 2, thus 24 bins, and Sturges gives 18.
+        expect(asArr(asObj(asArr(derive(block, wide).series)[0]).data)).toHaveLength(24);
+    });
+
     it("gives the same edges on the same rows two times", () => {
         const first = derive(block, rows);
         const second = derive(block, rows);

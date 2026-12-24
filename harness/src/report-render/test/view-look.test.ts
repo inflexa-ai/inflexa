@@ -14,7 +14,7 @@ import type { ChartSize } from "../view-look.js";
 import { checkedRows, viewTable, type ChartView, type ViewTable } from "../view-rows.js";
 import { workbenchChart } from "../workbench-chart.js";
 import { coveredNames, drawnLayout } from "./drawn-layout.js";
-import { markLineData, optionArray, optionAt, optionList, seriesOf } from "./options.js";
+import { markLineData, optionArray, optionAt, optionList, pointRows, seriesOf } from "./options.js";
 
 type TableInput = Extract<ViewInput, { kind: "table" }>;
 
@@ -82,10 +82,10 @@ describe("a view with no settings", () => {
 });
 
 describe("the charts that draw no setting", () => {
-    const POINT_CHARTS = ["volcano", "ma", "scatter"];
-    const others = FIGURE_CASES.filter(({ view }) => !POINT_CHARTS.includes(view.chart.type));
+    const WITH_SETTINGS = ["volcano", "ma", "scatter", "bar", "line", "histogram", "box"];
+    const others = FIGURE_CASES.filter(({ view }) => !WITH_SETTINGS.includes(view.chart.type));
 
-    it.each(others.map((one) => [one.view.chart.type, one] as const))("scenario: A bar chart with a limit, for %s", (_type, { view, files }) => {
+    it.each(others.map((one) => [one.view.chart.type, one] as const))("scenario: A violin plot with a limit, for %s", (_type, { view, files }) => {
         const tableIn = (path: string): ViewTable => tableOf(files[path] ?? []);
         const parsed = ViewSchema.parse({
             ...view,
@@ -234,7 +234,7 @@ describe("the groups of a scatter plot", () => {
     const appOf = (chart: TableInput["chart"], more: Partial<TableInput>) => workbenchChart(viewOf(chart, more), { table, trees: {} }, PAGE)._unsafeUnwrap();
     /** The rows that draw, by the name of their series. */
     const drawnRows = ({ option, rows: places }: ReturnType<typeof appOf>): [unknown, number[]][] =>
-        seriesOf(option).flatMap(({ name }, index) => (places[index] === undefined ? [] : [[name, [...places[index]]]]));
+        seriesOf(option).flatMap(({ name }, index) => (places[index] === undefined ? [] : [[name, pointRows(places[index])]]));
 
     it.each([
         ["group_a", "group_a", [1, 2, 3, 4]],

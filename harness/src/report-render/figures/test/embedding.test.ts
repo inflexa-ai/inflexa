@@ -9,7 +9,7 @@ import { DRAW_SLICES, drawSliceOf } from "../../../contracts/cell-draw-order.js"
 import { deriveChartOption, deriveChart, type ChartRow, type DerivedChart, type EchartOption } from "../../chart.js";
 import { CHART_PALETTE, CHART_WIDE_PALETTE, SEQUENTIAL_RAMP } from "../../design.js";
 import { EMBEDDING_GROUND, EMBEDDING_LARGE_CELLS, EMBEDDING_OPACITY, embeddingPointPx, MAX_MIXED_LAYERS } from "../embedding.js";
-import { optionArray, optionAt, optionList, optionNumber, optionNumberRows, optionOf, optionsOf, seriesOf } from "../../test/options.js";
+import { optionArray, optionAt, optionList, optionNumber, optionNumberRows, optionOf, optionsOf, pointRows, seriesOf } from "../../test/options.js";
 
 type Encoding = NonNullable<ChartBlock["encoding"]>;
 
@@ -176,7 +176,7 @@ describe("the order of the cells of an embedding", () => {
             silent === true
                 ? []
                 : optionNumberRows(data).map((item, at) => ({
-                      row: seriesRows[index]?.[at] ?? -1,
+                      row: pointRows(seriesRows[index])[at] ?? -1,
                       place: item.slice(0, 2).join(" "),
                       name,
                       color: asObj(itemStyle).color,
@@ -252,7 +252,7 @@ describe("the order of the cells of an embedding", () => {
 
         for (const panel of [0, 1]) {
             const slices = seriesOf(map.option).flatMap(({ xAxisIndex, silent }, index) =>
-                xAxisIndex === panel && silent !== true ? [...(map.seriesRows[index] ?? [])].map(drawSliceOf) : [],
+                xAxisIndex === panel && silent !== true ? pointRows(map.seriesRows[index]).map(drawSliceOf) : [],
             );
             expect(slices).toHaveLength(300);
             expect(slices).toEqual([...slices].sort((a, b) => a - b));
