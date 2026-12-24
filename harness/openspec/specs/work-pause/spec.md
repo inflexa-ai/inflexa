@@ -10,11 +10,13 @@ Define how harness work pauses on a failure that a person or time can repair, ho
 Durable work MUST pause, and it MUST NOT fail, for these causes and only for these:
 
 - `outage`: a model request fails with a `provider` error with `retryable: true`, after the retries of the envelope. Or a service of the host does not answer: the request headers hook refuses with `transient: true`, the gate `resolveSandboxLabels` or `resolveReadVolume` refuses with `transient: true`, or the host throws `HostOutage` at a build or at a tool call.
-- `host`: a model request fails with a `suspend` error, or a gate inside a workflow gives an `err` with `suspend: true`. The cause carries the reason of the host.
-- `credential`: a model request fails with an `auth` error, a chat turn has no credential before a model request, or the host refuses the credential of the work (`CredentialRefused`) at a build or at a tool call.
+- `host`: a model request fails with a `suspend` error, or a gate inside a workflow gives an `err` with `suspend: true`, the gate of a sandbox command too. The cause carries the reason of the host.
+- `credential`: a model request fails with an `auth` error, a chat turn has no credential before a model request, or the host refuses the credential of the work (`CredentialRefused`) at a build, at a tool call, or at the gate of a sandbox command.
 - `sign-in` with a target and an owner: the build of an agent with no person gives a need, because an attached MCP server needs a sign-in. The target is `{ kind: "mcp", url }`. The owner is `user`, `analysis`, or `org`: the level that the host named, else the level of the owner of the catalog. Only a host names `org`, for a credential that an admin of the organization signs in for each member. Thus the pause can tell the person that an admin must sign in.
 
 `PauseCause` MUST be a discriminated union of the four kinds. The build of an agent MUST give `{ agent }` or `{ need }`, and one workflow helper (`buildPausing`) MUST pause on the need. `buildPausing` MUST take the pause and the abort signal of the work. A build that gives a need outside a workflow MUST fail. The build of a sub-agent MUST pause as each other build does.
+
+`HostOutage` and `CredentialRefused` count also as a cause of the thrown error, at each depth that the classification of a provider error reads. For example, a file read of the host fails with an error that has `HostOutage` as its cause.
 
 A pause that starts at a tool call MUST survive a restart of the host: the recovered work MUST return to the same wait.
 
@@ -84,6 +86,12 @@ Durable work is a chat turn, a sub-agent of a turn, a run with its steps and its
 - **WHEN** the host restarts
 - **THEN** the recovered work waits again, and it does not fail
 
+#### Scenario: A file read meets an outage
+
+- **GIVEN** a file store of the host whose read fails, with `HostOutage` as the cause
+- **WHEN** an agent calls `read_file`
+- **THEN** the work pauses with the cause `outage`, and the model gets no error of the tool
+
 ### Requirement: The loop sends the failed request again after a resume
 
 When the loop runs in workflow code and a request series fails with a cause, the loop MUST pause. After the resume, it MUST run the series again with the requests that the series did not use. The steps that completed before the failure MUST stay in the conversation, and the loop MUST NOT run their tool calls again.
@@ -131,6 +139,8 @@ When a gate inside a workflow gives an `err` with `suspend: true`, the work MUST
 - `ArtifactRegistry.register` in a sandbox step
 
 The `start` method of a lease waits under the work of the consumer of the lease, thus the resume of that work reaches it. After the resume, the method calls the gate again. The `acquire` of the consumer waits during the pause.
+
+The gate `confirmAccess` of a sandbox command is inside a tool call. Its refusal ends the command, and the work pauses with the same cause. After the resume, the call has the result that it did not run, and the next command asks the gate again.
 
 A gate that runs before the work starts MUST NOT pause. Its refusal stays a refusal.
 

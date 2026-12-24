@@ -272,10 +272,11 @@ A `202` is the ack. Any other status MUST throw, and the step fails.
 Then the exec MUST poll `GET /exec/{execId}?since={cursor}` from cursor 0. A
 response is `{ status, events, cursor, truncated?, result? }`, and `status` is one
 of `running`, `completed`, and `failed`. The exec MUST wait 1.5 s after each of
-the first 40 polls, and 10 s after each later poll.
+the first 40 polls, and 10 s after each later poll. A check of the access of the
+work can make a wait shorter.
 
 The exec MUST give each event whose sequence number is above its local cursor to
-`emit`, in sequence order. It MUST wait for each `emit` before the next poll. The
+`emit`, in sequence order, while the access of the work is confirmed. It MUST wait for each `emit` before the next poll. The
 exec MUST apply this filter itself, because a response can hold events at or
 below the cursor. The exec MUST return `result` when a response holds it.
 
@@ -660,3 +661,38 @@ within one minute.
 - **GIVEN** a Kubernetes Job that stays for longer than one minute after its deletion
 - **WHEN** a caller waits for its end
 - **THEN** the wait fails
+
+### Requirement: An exec with no confirmation of the host holds its output
+
+An exec whose lease gives the access of its work MUST ask for a new confirmation when the last one is 30 s old. It MUST ask before it gives the events of the poll. While the host confirms, the exec gives its events and its result with no change.
+
+When the answer is an outage, the command MUST go on to its own time limit, and the exec MUST continue to poll and to ask each 30 s. This is the one exception to the rule that work goes on only with a confirmation of at most 30 s. Until the host confirms, the exec MUST give no event to `emit`, and it MUST NOT return or throw the end of the command. This is true for a result, a synthetic failure, a passed deadline, and a refused exec token. Thus nothing of the command reaches the step cache, the model, the stream, or the provenance.
+
+When the command ended and the outage continues, the exec MUST wait for the host. The first answer after the outage decides. After a confirmation, the exec MUST give each held event one time and in order, and then the end of the command. After a refusal, the exec MUST throw the refusal, and the held output is lost. A cancel MUST end the exec at once, with no output.
+
+The exec MUST hold the events of at most 16 Mi characters of poll answers. It MUST drop the oldest ones past that size, and log one warning.
+
+#### Scenario: The output goes out after the outage
+
+- **GIVEN** a command that gives an event and ends during an outage of the host
+- **WHEN** the host confirms the access
+- **THEN** no event and no result went out before the confirmation
+- **AND** after it, each event goes out one time, and then the result
+
+#### Scenario: The host refuses after the outage
+
+- **GIVEN** a command that gives an event and ends during an outage of the host
+- **WHEN** the host refuses the access
+- **THEN** no event and no result goes out, and the exec throws the refusal
+
+#### Scenario: A short outage while the command runs
+
+- **GIVEN** a command that runs for longer than an outage of the host
+- **WHEN** the host confirms the access while the command runs
+- **THEN** the held events go out, and the later events go out with no delay
+
+#### Scenario: A command that dies or passes its deadline during an outage
+
+- **GIVEN** an outage of the host, and a machine that dies or a command that passes the deadline
+- **WHEN** the exec finds the end of the command
+- **THEN** the exec gives that end only after the host confirms
