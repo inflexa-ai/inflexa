@@ -10,6 +10,7 @@
 
 import { Gunzip } from "fflate";
 
+import { readTypedCell } from "../contracts/table-cell.js";
 import { readContainer, type HostContainerFormat } from "../input-scan/container-readout.js";
 import type { PrefixReadout } from "../input-scan/readout.js";
 import { readPdfText, type PdfText } from "../lib/pdf-text.js";
@@ -75,11 +76,14 @@ export type CardPngTask = {
     readonly fonts: readonly string[];
 };
 
-/** One file of a view, and the most cells that the view reads from it. */
-export type ViewFile = Pick<TableTask, "path" | "bytes" | "archive" | "format"> & { readonly cellBudget: number };
+/** One file of a view. */
+export type ViewFile = Pick<TableTask, "path" | "bytes" | "archive" | "format">;
+
+/** The most decompressed bytes and the most cells of the used columns, over all files of a view. */
+export type ViewBudget = { readonly bytes: number; readonly cells: number };
 
 /** The card of a view from its file and the files of its trees. The rows stay in the worker. */
-export type ViewCardTask = { readonly kind: "view-card"; readonly files: ViewFiles<ViewFile> } & ViewCardInput;
+export type ViewCardTask = { readonly kind: "view-card"; readonly files: ViewFiles<ViewFile>; readonly budget: ViewBudget } & ViewCardInput;
 
 /** The columns and the count of the rows of a Parquet file, from the bytes of its footer. */
 export type ParquetColumnsTask = { readonly kind: "parquet-columns"; readonly bytes: ArrayBuffer };
@@ -127,11 +131,14 @@ export type HostTaskAnswer<T extends HostTask> = T extends TableTask
               : T extends SvgPngTask | CardPngTask
                 ? SvgPng
                 : T extends ViewCardTask
-                  ? ViewCardAnswer | FileRefusal
+                  ? ViewCardAnswer | FileRefusal | OverBudget
                   : never;
 
-/** The file of a view that gave no row, and why. */
-type FileRefusal = { readonly kind: "file"; readonly path: string; readonly refusal: TableRefusal };
+/** The file of a view that gave no row, and why. `entry` is the file inside a compressed one. */
+type FileRefusal = { readonly kind: "file"; readonly path: string; readonly entry: string | undefined; readonly refusal: TableRefusal };
+
+/** The files of a view that fit one by one, and not together. */
+type OverBudget = { readonly kind: "over_bytes" } | { readonly kind: "over_cells"; readonly cells: number };
 
 /** The bytes that a read names: the file itself, or its named entry. */
 function namedBytes(bytes: ArrayBuffer, path: string, archive: ArchiveEntryRef | undefined): Buffer | EntryAnswer {
@@ -164,12 +171,36 @@ function gzipStart(start: Uint8Array, cap: number): Uint8Array | undefined {
     return size === 0 ? undefined : Buffer.concat(chunks).subarray(0, cap);
 }
 
-async function fileRows({ path, bytes, archive, format, cellBudget }: ViewFile, columns: readonly string[]): Promise<ViewFileRows | FileRefusal> {
-    const named = namedBytes(bytes, path, archive);
-    if ("kind" in named) return { kind: "file", path, refusal: named };
-    const decoded = await decodeTable(format, named, { columns, cellBudget, numericText: false });
-    if (decoded.kind !== "rows") return { kind: "file", path, refusal: decoded };
-    return { columns: decoded.columns, rows: decoded.rows, hasTypes: format === "parquet" || format === "json" };
+/** The rows of the files of a view. Each file takes its part of the one budget. */
+async function viewFileRows({ files, view, budget }: ViewCardTask): Promise<ViewFiles<ViewFileRows> | FileRefusal | OverBudget> {
+    let bytes = 0;
+    let cells = 0;
+    const rowsOf = async (file: ViewFile, columns: readonly string[]): Promise<ViewFileRows | FileRefusal | OverBudget> => {
+        const { path, archive, format } = file;
+        const refused = (refusal: TableRefusal): FileRefusal => ({ kind: "file", path, entry: archive?.entry, refusal });
+        const named = namedBytes(file.bytes, path, archive);
+        if ("kind" in named) return refused(named);
+        bytes += named.byteLength;
+        if (bytes > budget.bytes) return { kind: "over_bytes" };
+        const decoded = await decodeTable(format, named, { columns, cellBudget: budget.cells - cells, numericText: false }, readTypedCell);
+        if (decoded.kind === "over_budget" && cells > 0) return { kind: "over_cells", cells: cells + decoded.cells };
+        if (decoded.kind !== "rows") return refused(decoded);
+        cells += decoded.rows.length * decoded.columns.length;
+        return { columns: decoded.columns, rows: decoded.rows, hasTypes: format === "parquet" || format === "json" };
+    };
+
+    const table = await rowsOf(files.table, viewColumns(view));
+    if ("kind" in table) return table;
+    const trees: { x?: ViewFileRows; y?: ViewFileRows } = {};
+    for (const axis of ["x", "y"] as const) {
+        const file = files.trees[axis];
+        const tree = view.chart.type === "heatmap" ? view.chart.trees?.[axis] : undefined;
+        if (file === undefined || tree === undefined) continue;
+        const rows = await rowsOf(file, [tree.parent, tree.child, tree.height]);
+        if ("kind" in rows) return rows;
+        trees[axis] = rows;
+    }
+    return { table, trees };
 }
 
 /** Run one decode task. The worker entry calls it, and a test can call it in its own process. */
@@ -209,20 +240,8 @@ export async function runDecodeTask(task: HostTask): Promise<HostTaskAnswer<Host
             return svgPng({ svg: new TextEncoder().encode(svg.value), widthPx: task.size.widthPx, wasm: task.wasm, fonts: task.fonts });
         }
         case "view-card": {
-            const { files, ...input } = task;
-            const { trees } = input.view.chart.type === "heatmap" ? input.view.chart : { trees: undefined };
-            const table = await fileRows(files.table, viewColumns(input.view));
-            if ("kind" in table) return table;
-            const rowsOfTrees: { x?: ViewFileRows; y?: ViewFileRows } = {};
-            for (const axis of ["x", "y"] as const) {
-                const file = files.trees[axis];
-                const tree = trees?.[axis];
-                if (file === undefined || tree === undefined) continue;
-                const rows = await fileRows(file, [tree.parent, tree.child, tree.height]);
-                if ("kind" in rows) return rows;
-                rowsOfTrees[axis] = rows;
-            }
-            return viewCard(input, { table, trees: rowsOfTrees });
+            const files = await viewFileRows(task);
+            return "kind" in files ? files : viewCard(task, files);
         }
         default: {
             const unhandled: never = task;

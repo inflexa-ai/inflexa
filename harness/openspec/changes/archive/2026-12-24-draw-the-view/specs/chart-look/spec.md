@@ -42,7 +42,7 @@
 
 ### Requirement: A picture has limits, and the agent knows when there is none
 
-A view MUST read a file of at most 16 MiB with at most 500,000 cells in the columns that the view uses. Above a limit, the result MUST give the size with the limit and say that nothing was drawn. A draw that passes the memory or the time of its worker MUST give this as the reason. In each of these cases, the result MUST have no picture and no `chartId`. A picture of more than 10,000 points MUST keep one point for each pixel and the points at the ends of each axis, and each count MUST come from all rows.
+A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it uses. The table and the trees of a heatmap MUST share both limits, and a compressed file MUST count with its decompressed bytes. Above a limit, the result MUST name the limit and say that nothing was drawn. The reason for a compressed file MUST name the format of the file inside. A draw that passes the memory or the time of its worker MUST give this as the reason. An answer of the worker in another form MUST be a reason too. In each of these cases, the result MUST have no picture and no `chartId`. A picture of more than 10,000 points MUST keep one point for each pixel and the points at the ends of each axis, also of a log axis. A layer whose points have their own colors or sizes MUST keep them. Each count MUST come from all rows.
 
 #### Scenario: A volcano plot of 60,000 genes
 
@@ -54,6 +54,12 @@ A view MUST read a file of at most 16 MiB with at most 500,000 cells in the colu
 
 - **WHEN** a view uses 3 columns of a file with 200,000 rows
 - **THEN** the result holds a reason with 600,000 and 500,000 cells, and it has no picture
+
+#### Scenario: A heatmap whose files fit only one by one
+
+- **GIVEN** a table of 9 MiB and a tree of 9 MiB
+- **WHEN** the agent draws the heatmap with this tree
+- **THEN** the result holds a reason with the limit of 16 MiB for the files together, and it has no picture
 
 ### Requirement: A look gives facts beside the picture
 

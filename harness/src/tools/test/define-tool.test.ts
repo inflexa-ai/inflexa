@@ -35,6 +35,35 @@ describe("defineTool", () => {
         expect(tool.jsonSchema.$schema).toBeUndefined();
     });
 
+    it("asks for no member with a default, at each depth", () => {
+        const { jsonSchema } = defineTool({
+            id: "search-thing",
+            description: "Search for a thing.",
+            inputSchema: z.object({
+                query: z.string(),
+                limit: z.number().default(10),
+                page: z.object({ size: z.number().default(5) }),
+                sort: z.array(z.object({ column: z.string(), isDescending: z.boolean().default(false) })),
+            }),
+            view: "none",
+            describeCall: (input) => input.query,
+            execute: (input) => Promise.resolve(ok({ found: input.query })),
+        });
+
+        const { required, properties } = z
+            .object({
+                required: z.array(z.string()),
+                properties: z.object({
+                    page: z.object({ required: z.array(z.string()).optional() }),
+                    sort: z.object({ items: z.object({ required: z.array(z.string()) }) }),
+                }),
+            })
+            .parse(jsonSchema);
+        expect(required).toEqual(["query", "page", "sort"]);
+        expect(properties.page.required).toBeUndefined();
+        expect(properties.sort.items.required).toEqual(["column"]);
+    });
+
     it("throws at construction for a discriminated-union schema", () => {
         const unionSchema = z.discriminatedUnion("kind", [
             z.object({ kind: z.literal("a"), a: z.string() }),

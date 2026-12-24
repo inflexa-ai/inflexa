@@ -288,7 +288,7 @@ export const ViewFilterSchema = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("number"), column: column(), test: z.enum(NUMBER_TESTS), value: z.number() }),
     z
         .strictObject({
-            kind: z.literal("range").describe("The numbers between the two ends, without the ends."),
+            kind: z.literal("range").describe("The numbers from one end to the other, with both ends."),
             column: column(),
             from: z.number(),
             to: z.number(),
@@ -301,6 +301,11 @@ export const ViewFilterSchema = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("region"), region: ViewRegionSchema, exclude }),
 ]);
 export type ViewFilter = z.infer<typeof ViewFilterSchema>;
+
+/** The rule of a range and of each side of a box: both ends are in it. A missing number is in no range. */
+export function isInRange(value: number, { from, to }: { readonly from: number; readonly to: number }): boolean {
+    return value >= from && value <= to;
+}
 
 /** What the person selected. A rule names it, thus a selection of any size has one length. */
 export const ViewSelectionRuleSchema = z.discriminatedUnion("kind", [
