@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
     applyProvEvent,
+    applyProvEventDelta,
     auditProvPhi,
     buildAttestation,
     computePayloadDigest,
@@ -13,9 +14,11 @@ import {
     PROV_UNIFY_OPTIONS,
     verifyAttestation,
     type ProvActor,
+    type ProvEvent,
     type ProvSubject,
 } from "../index.js";
-import { storedDocument } from "./prov-json.js";
+import { goldenEvents, logEvents, otherEvents } from "./golden_history.js";
+import { parseProvJson, relationRecords, storedDocument } from "./prov-json.js";
 
 // The golden history as the kernel 0.12.0 stored it, with an email and an input.
 const STORED_0_12_JSON = storedDocument("0.12.0");
@@ -182,6 +185,132 @@ describe("auditProvPhi", () => {
                 ._unsafeUnwrap()
                 .findings.map((f) => [f.rule, f.section]),
         ).toEqual([["forbidden_pattern", "agent"]]);
+    });
+
+    test("a pattern of a caller for a name with its digest finds the person", () => {
+        const json = buildDoc((doc, model) => {
+            applyProvEvent(model, doc, { type: "analysis_created", analysisId: "a1", actor: { kind: "user", id: "ward|0042" } });
+        });
+        expect(
+            auditProvPhi(json, { forbiddenPatterns: ["^ward_0042\\.[0-9a-z]+$"] })
+                ._unsafeUnwrap()
+                .findings.map((f) => f.rule),
+        ).toEqual(["forbidden_pattern"]);
+    });
+
+    /** A document with one attribute, as text that a writer signed. */
+    const withAttribute = (name: string, value: unknown): string =>
+        JSON.stringify({ prefix: { inflexa: "https://inflexa.ai/prov#" }, activity: { "inflexa:call-1": { [name]: value } } });
+    const rulesOf = (json: string, forbiddenPatterns: string[] = []): string[] =>
+        auditProvPhi(json, { forbiddenPatterns })
+            ._unsafeUnwrap()
+            .findings.map((f) => f.rule);
+
+    test.each<[string, string, unknown, string[]]>([
+        ["a label that is a key", "inflexa:templateSettings", { mrn: "12345" }, ["mrn_identifier"]],
+        ["a value that is a number", "inflexa:templateSettings", { mrn: 12345 }, ["mrn_identifier"]],
+        ["a label that is the name of a setting", "inflexa:templateSettings", [{ name: "mrn", value: "12345", source: "plan" }], ["mrn_identifier"]],
+        ["a key and not the name beside it", "inflexa:templateSettings", [{ name: "x", mrn: "12345" }], ["mrn_identifier"]],
+        ["a list of values", "inflexa:templateSettings", [{ name: "phone", value: ["x", "5551234567"], source: "plan" }], ["phone_identifier"]],
+        ["a label that is the slot of an override", "inflexa:templateOverrides", [{ slot: "dob", reason: "1980-01-02" }], ["dob_identifier"]],
+        ["a setting with no personal data", "inflexa:templateSettings", [{ name: "alpha", value: 0.05, source: "plan", lines: [12345, 40] }], []],
+    ])("reads the JSON of a template: %s", (_name, attribute, value, rules) => {
+        expect(rulesOf(withAttribute(attribute, JSON.stringify(value)))).toEqual(rules);
+    });
+
+    test("a pattern of a caller finds a whole value of the JSON of a template, without the quotes and the escapes", () => {
+        const text = JSON.stringify([{ name: "title", value: 'the "Oslo" cohort', source: "plan" }]);
+        expect(rulesOf(withAttribute("inflexa:templateSettings", text), ['^the "Oslo" cohort$'])).toEqual(["forbidden_pattern"]);
+    });
+
+    test("the JSON of a template can be wrong or very deep, and the audit still reads its text", () => {
+        const deep = `${"[".repeat(100_000)}"mrn 12345"${"]".repeat(100_000)}`;
+        for (const text of ["{ mrn 12345", deep]) expect(rulesOf(withAttribute("inflexa:templateSettings", text))).toEqual(["mrn_identifier"]);
+    });
+
+    test("the audit reads each member of a nested setting one time", () => {
+        // Two visits for each level are 2^26 visits, and the test then runs above its time limit.
+        const nested = Array.from({ length: 26 }).reduce<unknown>((value) => ({ name: "x", value }), "mrn 12345");
+        expect(rulesOf(withAttribute("inflexa:templateSettings", JSON.stringify(nested)))).toEqual(["mrn_identifier"]);
+    });
+
+    const digits = "1".repeat(64);
+    const onDisk = "version:12345678:1024:1735000000000000000:1735000000000000001";
+    test.each([
+        ["inflexa:digest", `blake3-blocks-256k:${digits}`, `phone-5551234567:${digits}`],
+        ["inflexa:ranges", "bytes=0-123456,200000-300000", "bytes=0-123456,x"],
+        // The text is longer than an entry of a log, thus it is not from the kernel.
+        ["inflexa:ranges", "bytes=0-123456", `bytes=${"100000-200000,".repeat(2 ** 17)}0-1`],
+        ["inflexa:version", `sha256:${digits}`, "version:123456"],
+        ["inflexa:version", onDisk, `${onDisk} of 123456`],
+        ["inflexa:hash", `sha256:${digits}`, `sha256:${digits} of 123456`],
+        ["inflexa:hash", onDisk, "version:123456"],
+        ["inflexa:commit", "1".repeat(40), "123456"],
+    ])("a value of %s with its fixed form is no text, and each other value is (%#)", (attribute, formed, free) => {
+        expect(rulesOf(withAttribute(attribute, formed), ["[0-9]{6}"])).toEqual([]);
+        expect(rulesOf(withAttribute(attribute, free), ["[0-9]{6}"])).toContain("forbidden_pattern");
+    });
+
+    test("no pattern finds the scheme of a SHA-256, which each file has", () => {
+        expect(rulesOf(withAttribute("inflexa:hash", `sha256:${digits}`), ["[0-9]{3}"])).toEqual([]);
+    });
+
+    test("no text of an event is in its delta and hidden from the audit", () => {
+        const model = createProvDocumentModel({ mintActionId: () => "action", now: () => new Date(0) });
+        const free = (old: string): string[] => [
+            "mrn 12345678",
+            `${old.split(":")[0]}:mrn 12345678`,
+            "mrn:12345678",
+            `mrn-12345678:${digits}`,
+            "version:mrn-12345678",
+            "/project/mrn-12345678",
+        ];
+        const seen = new Set<string>();
+        const read = new Set<string>();
+        const hidden = new Set<string>();
+        for (const event of [...goldenEvents, ...otherEvents, ...logEvents]) {
+            let isLast = false;
+            for (let place = 0; !isLast; place++) {
+                isLast = true;
+                for (const [index] of free("").entries()) {
+                    let at = 0;
+                    const changed = JSON.stringify(event, (name, value: unknown) => {
+                        if (typeof value !== "string" || name === "type" || at++ !== place) return value;
+                        isLast = false;
+                        return free(value)[index];
+                    });
+                    // SAFETY: the event keeps its shape, because only one of its texts has another value. An event that is wrong now
+                    // is the case under test: the kernel refuses it.
+                    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- no schema of the events exists (see SAFETY)
+                    const delta = applyProvEventDelta(model, JSON.parse(changed) as ProvEvent);
+                    if (delta.isErr()) continue;
+                    const { prefix: _, ...doc } = parseProvJson(JSON.stringify(delta.value));
+                    for (const section of Object.keys(doc)) {
+                        for (const [name, value] of relationRecords(doc, section).flatMap((record) => Object.entries(record))) {
+                            const text = JSON.stringify(value);
+                            // Each other `prov:` attribute of a delta is a pointer, a type, or a time. A pointer holds the name of a
+                            // record, and a name can hold an id. The audit reads only the name of a person.
+                            if (!text.includes("12345678") || (name.startsWith("prov:") && name !== "prov:label")) continue;
+                            seen.add(name);
+                            if (read.has(name + text)) continue;
+                            read.add(name + text);
+                            if (rulesOf(withAttribute(name, value)).length === 0) hidden.add(name);
+                        }
+                    }
+                }
+            }
+        }
+        expect([...hidden]).toEqual([]);
+        for (const name of ["digest", "version", "hash", "commit", "documentHash", "folder", "templateSettings"]) expect(seen).toContain(`inflexa:${name}`);
+    });
+
+    test("a folder is a path for the allowlist, and the words that a run gives in its place are not", () => {
+        const rules = (folder: string): string[] =>
+            auditProvPhi(withAttribute("inflexa:folder", folder), { allowedPathPrefixes: ["/project"] })
+                ._unsafeUnwrap()
+                .findings.map((f) => f.rule);
+        expect(rules("/home/jane/ward")).toEqual(["path_not_allowlisted"]);
+        for (const folder of ["/project/p1", "none", "unknown"]) expect(rules(folder)).toEqual([]);
     });
 
     test("flags email, MRN, DOB, SSN, phone, patient name, and DICOM PHI tag across inflexa:path, inflexa:args, inflexa:planSummary, and inflexa:title", () => {

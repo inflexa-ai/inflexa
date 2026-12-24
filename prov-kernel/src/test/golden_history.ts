@@ -139,7 +139,7 @@ export const goldenEvents: ProvEvent[] = [
 ];
 
 /** The event types and the attributes that the golden document does not have. Only the corpus of the fold holds their bytes. */
-const otherEvents: ProvEvent[] = [
+export const otherEvents: ProvEvent[] = [
     {
         type: "report_previewed",
         analysisId: GOLDEN_ANALYSIS,
@@ -222,6 +222,199 @@ const otherEvents: ProvEvent[] = [
     { type: "report_version_recorded", ...byUser, model, version: { threadId: "t-report", versionId: "v-2", replaced: true } },
 ];
 
+const callKey = (digit: string): string => digit.repeat(64);
+const madeInRun = { analysisId: GOLDEN_ANALYSIS, runId: "r1" };
+const reference = { path: "/project/s1/genes.gtf", identity: { version: "version:7" } } as const;
+
+/** The events and the attributes that only the recorder of a log gives. */
+export const logEvents: ProvEvent[] = [
+    { type: "run_started", ...bySystem, run: { runId: "r1", startedAtMs: 1_700_000_000_000, folders: ["/project/s1", "/project/s2"] } },
+    {
+        type: "command_executed",
+        ...bySystem,
+        step,
+        model,
+        command: {
+            kind: "command",
+            callKey: callKey("1"),
+            command: "Rscript de.R",
+            exitCode: 0,
+            scriptPath: "runs/r1/s1/scripts/de.R",
+            outputs: [
+                { path: "runs/r1/s1/output/de.csv", hash: "sha256:0000000000000000000000000000000000000000000000000000000000000b01", identity: madeInRun },
+            ],
+            inputs: [
+                {
+                    path: "runs/r1/s1/scripts/de.R",
+                    hash: "sha256:0000000000000000000000000000000000000000000000000000000000000b02",
+                    identity: { ...madeInRun, version: "sha256:0000000000000000000000000000000000000000000000000000000000000b02" },
+                    read: { digest: "sha256:0000000000000000000000000000000000000000000000000000000000000b02" },
+                    source: "own",
+                },
+                { ...reference, source: "project" },
+            ],
+        },
+    },
+    {
+        type: "command_executed",
+        ...bySystem,
+        step,
+        model,
+        command: { kind: "command", callKey: callKey("2"), command: "ls", exitCode: 0, outputs: [], inputs: [] },
+    },
+    {
+        type: "file_written",
+        ...bySystem,
+        model,
+        generation: "command",
+        file: {
+            path: "runs/r1/s1/output/de.csv",
+            hash: "sha256:0000000000000000000000000000000000000000000000000000000000000b01",
+            identity: madeInRun,
+            size: 20,
+            producer: "command",
+        },
+    },
+    {
+        type: "input_used",
+        ...bySystem,
+        step,
+        input: {
+            ...reference,
+            read: {
+                ranges: {
+                    unit: "bytes",
+                    spans: [
+                        [0, 262_143],
+                        [524_288, 600_000],
+                    ],
+                },
+                digest: "sha256:0000000000000000000000000000000000000000000000000000000000000b03",
+            },
+            source: "project",
+        },
+    },
+    {
+        type: "input_used",
+        ...bySystem,
+        step,
+        input: {
+            path: "/project/s1/samples.csv",
+            identity: { version: "unknown:r1/s1" },
+            read: { unidentified: "version-changed" },
+            source: "project",
+        },
+    },
+    { type: "step_reads", ...bySystem, step, reads: "complete" },
+    {
+        type: "step_completed",
+        ...bySystem,
+        model: ["anthropic/golden-model", "openai/golden-fallback"],
+        outcome: { ...step, status: "completed", completedAtMs: 1_700_000_100_000 },
+    },
+    { type: "session_created", ...byUser, session: { threadId: "t-chat", kind: "conversation" } },
+    {
+        type: "file_read",
+        ...byUser,
+        model,
+        call: { invocationId: "call-1", callKey: callKey("3"), startedAtMs: 1_700_000_210_000, tool: "read_pdf", threadId: "t-chat" },
+        input: {
+            path: "runs/r1/s1/output/report.pdf",
+            identity: madeInRun,
+            read: { version: "version:8", ranges: { unit: "pages", spans: [[2, 4]] } },
+            source: "artifact",
+        },
+    },
+    {
+        type: "file_written",
+        ...byUser,
+        model,
+        generation: "call",
+        call: { invocationId: "call-1", callKey: callKey("4"), startedAtMs: 1_700_000_220_000, tool: "write_file", threadId: "t-chat" },
+        file: {
+            path: "notes/summary.md",
+            hash: "sha256:0000000000000000000000000000000000000000000000000000000000000b04",
+            identity: { analysisId: GOLDEN_ANALYSIS, version: "sha256:0000000000000000000000000000000000000000000000000000000000000b04" },
+            size: 9,
+            producer: "file_tool",
+        },
+    },
+    {
+        type: "script_run",
+        ...byUser,
+        model,
+        script: {
+            invocationId: "call-2",
+            callKey: callKey("5"),
+            startedAtMs: 1_700_000_230_000,
+            threadId: "t-chat",
+            script: {
+                path: "conversation-sessions/t-chat/scripts/call-2.js",
+                hash: "sha256:0000000000000000000000000000000000000000000000000000000000000b05",
+                identity: { analysisId: GOLDEN_ANALYSIS, version: "sha256:0000000000000000000000000000000000000000000000000000000000000b05" },
+                read: { digest: "sha256:0000000000000000000000000000000000000000000000000000000000000b05" },
+                size: 40,
+            },
+            reads: [
+                {
+                    ...reference,
+                    read: { ranges: { unit: "bytes", spans: [[0, 9]] }, digest: "sha256:0000000000000000000000000000000000000000000000000000000000000b06" },
+                    source: "project",
+                },
+                {
+                    ...reference,
+                    read: { ranges: { unit: "bytes", spans: [[20, 29]] }, digest: "sha256:0000000000000000000000000000000000000000000000000000000000000b08" },
+                    source: "project",
+                },
+            ],
+            writes: [
+                {
+                    path: "conversation-sessions/t-chat/derived/genes.csv",
+                    hash: "sha256:0000000000000000000000000000000000000000000000000000000000000b07",
+                    identity: { analysisId: GOLDEN_ANALYSIS, version: "sha256:0000000000000000000000000000000000000000000000000000000000000b07" },
+                    size: 12,
+                },
+            ],
+            tools: ["read_text", "write_derived"],
+            ok: true,
+        },
+    },
+    {
+        type: "files_downloaded",
+        ...bySystem,
+        model,
+        download: {
+            invocationId: "call-3",
+            callKey: callKey("6"),
+            startedAtMs: 1_700_000_050_000,
+            step,
+            files: [
+                {
+                    path: "/project/s1/downloads/reference.tsv",
+                    identity: { version: "version:1" },
+                    size: 5,
+                    source: { kind: "url", url: "https://example.org/reference.tsv" },
+                },
+            ],
+        },
+    },
+    // A second call that writes the bytes of the first one.
+    {
+        type: "file_written",
+        ...byUser,
+        model,
+        generation: "call",
+        call: { invocationId: "call-1", callKey: callKey("7"), startedAtMs: 1_700_000_240_000, tool: "write_file", threadId: "t-chat" },
+        file: {
+            path: "notes/summary.md",
+            hash: "sha256:0000000000000000000000000000000000000000000000000000000000000b04",
+            identity: { analysisId: GOLDEN_ANALYSIS, version: "sha256:0000000000000000000000000000000000000000000000000000000000000b04" },
+            size: 9,
+            producer: "file_tool",
+        },
+    },
+];
+
 /** The entry of an event, as a recorder makes it: the action id and the clock come from the event. */
 export function entryOf(event: ProvEvent, scope: string, order: number): FoldEntry {
     const eventId = `${scope}/${String(order)}`;
@@ -238,6 +431,7 @@ const RUN_EVENTS: ReadonlySet<ProvEvent["type"]> = new Set([
     "command_executed",
     "file_written",
     "input_used",
+    "step_reads",
     "step_completed",
     "run_completed",
 ]);
@@ -247,3 +441,4 @@ const entriesOf = (events: ProvEvent[]): FoldEntry[] =>
 
 export const goldenEntries = (): FoldEntry[] => entriesOf(goldenEvents);
 export const otherEntries = (): FoldEntry[] => entriesOf(otherEvents);
+export const logEntries = (): FoldEntry[] => entriesOf(logEvents);

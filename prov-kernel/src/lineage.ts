@@ -26,7 +26,7 @@ import type { ProvFileKey, ProvTemplateRender } from "./types.js";
 // node/edge model. `computeLineage` walks the generation/usage edges with the canonical traversal
 // semantics and reports its own depth truncation. `computeReachable` is the unbounded reachability
 // closure over a chosen edge-kind set, for subgraph and highlight consumers. `findFileEntity` is
-// the `(path, hash)` identity lookup that cross-links an external artifact record to its entity. A
+// the identity lookup that cross-links an external artifact record to its entity. A
 // consumer that interprets the bytes itself can drift, and two drifted readers show two different
 // lineages for one signed document — thus the interpretation is format and lives in the kernel.
 
@@ -52,6 +52,8 @@ export type LineageFileNode = {
     /** The read classification (`data`/`upstream`/`prior`/`step`) — present on a read input. */
     source?: string;
     fileId?: string;
+    /** Present on a file that its identity names. */
+    identity?: { analysisId?: string; runId?: string; version?: string };
 };
 
 export type LineageActivityKind = "run" | "step" | "command" | "file_tool" | "script" | "action";
@@ -222,6 +224,13 @@ function toEntityNode(record: ProvEntity): LineageNode {
     if (producer !== undefined) node.producer = producer;
     if (source !== undefined) node.source = source;
     if (fileId !== undefined) node.fileId = fileId;
+    if (localpart(qn).startsWith("file-id-")) {
+        node.identity = {};
+        for (const member of ["analysisId", "runId", "version"] as const) {
+            const text = attrString(record, member);
+            if (text !== undefined) node.identity[member] = text;
+        }
+    }
     return node;
 }
 
@@ -573,9 +582,17 @@ export function computeReachable(
 }
 
 /**
- * Find the file entity for a `(path, content hash)` key — the identity that cross-links an external
- * artifact record to its entity in the model (entity QNames are document-internal).
+ * Find the file entity of a key — the identity that cross-links an external artifact record to its entity in the model
+ * (entity QNames are document-internal). A key with an identity finds the file by the members of its name. Each other key
+ * finds the first file with its path and its content hash: two analyses can each have such a file, and only an identity tells
+ * them apart.
  */
 export function findFileEntity(model: LineageModel, key: ProvFileKey): LineageFileNode | undefined {
-    return model.nodes.find((n: LineageNode): n is LineageFileNode => n.kind === "file" && n.path === key.path && n.hash === key.hash);
+    const { path, hash, identity } = key;
+    const isMatch = (n: LineageFileNode): boolean => {
+        if (n.path !== path) return false;
+        if (identity === undefined) return n.hash === hash;
+        return n.identity !== undefined && n.identity.analysisId === identity.analysisId && n.identity.version === identity.version;
+    };
+    return model.nodes.find((n: LineageNode): n is LineageFileNode => n.kind === "file" && isMatch(n));
 }

@@ -54,17 +54,41 @@ host must hold them, because the kernel does not check them:
 
 - The `runId` is a UUID. The name of a step joins the run id and the step id with `-`,
   thus only a fixed length keeps the two apart.
-- The hash of a file has no `|`. A hash is `sha256:{hex}`, or `version:{version}` with
-  the text that the host gives as the version.
-- The thread id is not empty, it has no `|`, and it is not the id of a run.
+- The hash of a file with no identity has no `|`. A hash is `sha256:{hex}`, or
+  `version:{version}` with the text that the host gives as the version.
+- For a call with no key, the thread id is not empty, it has no `|`, and it is not the id
+  of a run.
+- The key of a call is a SHA-256 over the turn or the step of the call, and the call id.
+- One identity of a file has one content and one run. If a path held two contents, the
+  identity has a version. Else the file has two values of `inflexa:hash`, and nothing
+  reports it.
+- A step has one `step_reads` event.
+- A `stepId` does not end with the text `-id-` and the digest of a file. No plan gives such
+  an id. With it, a read of another step can have the same relation id.
 - The digest function gives only the characters `0-9a-z`. The PHI audit finds the id of a
   person before the digest.
 
 Some facts share one name also under these conditions:
 
 - A program is one agent for all its versions.
-- Two commands with one set of outputs in one step are one activity.
-- Two calls with one id in one thread are one activity.
+- Two commands with no key and with one set of outputs in one step are one activity.
+- Two calls with no key and with one id in one thread, or in one step, are one activity.
+
+Some texts of a host have a fixed form. A producer must refuse an event with another text,
+because a log entry is permanent, and the message of an error can hold the name of a person:
+
+| Text | Form |
+|-|-|
+| the key of a call | 64 lowercase hex characters |
+| the version of a file | `sha256:` and 64 lowercase hex characters, or `version:` and a text that is not empty, or `unknown:` and characters of `[A-Za-z0-9._/-]` |
+| the digest of a read | `{scheme}:{hex}`, with 64 to 128 lowercase hex characters, or `none`. The scheme has lowercase letters, digits, and single hyphens |
+| the ranges of a read | `bytes=` or `pages=`, and a list of `{first}-{last}` with commas |
+| the reason of an unidentified read, and `inflexa:reads` | at most 64 lowercase letters, hyphens, and underscores, with a letter at each end |
+| a folder of a run | `/project/{sourceId}`. The id has characters of `[A-Za-z0-9._-]`, and it is not `.` or `..` |
+
+A producer of a log entry must also refuse an event with a text that is not well-formed
+Unicode. The digest function reads each lone surrogate as U+FFFD, thus two such paths have
+one name.
 
 The id of a user actor can have each character:
 
@@ -99,7 +123,7 @@ The model identifier is the vendor-qualified `{provider}/{model}` name.
 | Kind | QName | Attributes |
 |-|-|-|
 | analysis subject | `inflexa:analysis-{analysisId}` | `prov:type` `inflexa:Analysis`, optional `inflexa:name`, optional `inflexa:slug` |
-| file | `inflexa:file-{digest("{path}\|{hash}")}` | see below |
+| file | `inflexa:file-{fileDigest}` | see below |
 | report | `inflexa:report-{digest(threadId)}` | `prov:type` `inflexa:Report`, `inflexa:threadId`, optional `inflexa:parentThreadId` |
 | report version | `inflexa:report-version-{digest(versionId)}` | `prov:type` `inflexa:ReportVersion`, `inflexa:versionId`, `inflexa:threadId` |
 | repository commit | `inflexa:commit-{digest("{host}\|{repository}\|{commit}")}` | `prov:type` `inflexa:RepositoryCommit`, `prov:label` `{host}/{repository}@{commit}`, `inflexa:host`, `inflexa:repository`, `inflexa:commit` |
@@ -111,10 +135,32 @@ such a field, thus no two sources give one entity. `applyProvEventDelta` then gi
 error and no delta. `applyProvEvent` throws, and the document of the caller can keep a
 part of the statements of the event.
 
-The file digest is `fileDigest = digest("{path}|{hash}")` over the
-analysis-relative path and the content hash. A written file and an input read
-key into the **same** space, thus a read of a prior run's output resolves to
-the entity that the write generated.
+The file digest has two forms:
+
+```
+fileDigest = digest( "{path}|{hash}" )                              with no identity
+fileDigest = "id-" + digest( RFC8785([analysisId, path, version]) ) with an identity
+```
+
+A digest has no hyphen, thus the marker `id-` keeps the names of the two forms apart.
+
+The path is relative to the analysis, and the hash is the content hash. A written file
+and an input read key into the **same** space, thus a read of a prior run's output
+resolves to the entity that the write generated.
+
+An identity is for a producer of a provenance log. A reader does not always know the
+hash of a file, but it knows the members of the identity:
+
+- `analysisId` is the analysis that made the file. It is absent for a file of a project.
+- `version` tells apart the files that one path held: `sha256:{hex}`,
+  `version:{version of the host}`, or `unknown:{place of the read}` for a read that nobody
+  can identify. It is absent when the path holds one file only.
+- `runId` is the run that made the file. It is an attribute only, and not in the digest.
+
+An absent member is `null` in the list. Thus the output `runs/r1/s1/x.csv` of the analysis
+`a1` has the text `["a1","runs/r1/s1/x.csv",null]`. The members are on the entity as
+`inflexa:analysisId`, `inflexa:runId`, and `inflexa:version`. The hash is an attribute,
+when the event gives it. A producer must refuse a file with no hash and no identity.
 
 A written file carries `prov:type` `inflexa:File`, `inflexa:path`,
 `inflexa:hash`, `inflexa:size`, and `inflexa:producer` (`command`,
@@ -126,6 +172,39 @@ thus two analyses that read one project file key one entity. The path of an
 input of another analysis is relative to that analysis, and `inflexa:analysisId`
 names it, thus the read keys the entity that the producing analysis generated.
 
+**One read is one relation.** The facts of a read of a file with an identity are on its
+`used` relation. They are never in the name of the file or on its entity:
+
+| Attribute | Value |
+|-|-|
+| `inflexa:version` | optional, the version that the reader received, in the form of the identity. If the event gives none, it is the version of the identity |
+| `inflexa:ranges` | optional, the parts that the reader received: `{unit}={first}-{last},...`. The unit is `bytes`, from 0, or `pages`, from 1. The first and the last unit are in the part. A read that received no part has no text after the `=` |
+| `inflexa:digest` | `{scheme}:{hex}` over the received parts, or `none`. The host owns the scheme |
+| `inflexa:unidentified` | optional, a word that says why nobody can identify the file |
+
+Each such read has `inflexa:digest`. A read of a file with no identity has none of the
+four, and a producer must refuse an event that gives them. The ranges and the digest
+together say what the reader received:
+
+- Ranges: these parts.
+- No ranges, and a digest: the whole file.
+- No ranges, and the digest `none`: the record does not say the parts. Nobody knows them, or
+  they are too many for one log entry. A producer that knows that the reader received the
+  whole file, and that has no digest, gives the full range.
+
+A host joins the ranges that touch. If the relation is still too long for one log entry, the
+event gives no ranges and no digest.
+
+The id of the relation has the digest of the facts:
+
+```
+readDigest = digest( RFC8785([version, ranges, digest, unidentified]) )
+```
+
+An absent member is `null`. Thus an activity can read two parts of one file, and each
+part keeps its own digest. With one id, a merge gives a set of ranges and a set of
+digests, and nobody can tell which ones belong together.
+
 ### Activities
 
 | Kind | QName | Formal times |
@@ -135,9 +214,9 @@ names it, thus the read keys the entity that the producing analysis generated.
 | run | `inflexa:run-{runId}` | start from `startedAtMs`, end from `completedAtMs` |
 | step | `inflexa:step-{runId}-{stepId}` | end from `completedAtMs` |
 | command | `inflexa:cmd-{runId}-{stepId}-{groupDigest}` | none |
-| call | `inflexa:call-{callDigest}` | none |
-| script run | `inflexa:script-{scriptDigest}` | none |
-| download | `inflexa:download-{downloadDigest}` | none |
+| call | `inflexa:call-{callDigest}` | start from `startedAtMs`, else none |
+| script run | `inflexa:script-{scriptDigest}` | start from `startedAtMs`, else none |
+| download | `inflexa:download-{downloadDigest}` | start from `startedAtMs`, else none |
 
 `mintActionId` mints one fresh id per genuine user action. The default minter
 is a random UUID. The model clock (`now`) defaults to the wall clock. Both are
@@ -150,7 +229,8 @@ times from the payload and not from the model clock.
 The command group digest is:
 
 ```
-groupDigest = digest( sort(map(outputs, fileDigest)).join("|") )
+groupDigest = digest( callKey )                                     with a key
+groupDigest = digest( sort(map(outputs, fileDigest)).join("|") )    with no key
 ```
 
 Sort the per-output `fileDigest` strings lexicographically, join them with
@@ -175,61 +255,64 @@ A call activity records one file-tool invocation (for example `write_file`).
 The call digest is:
 
 ```
+callDigest = digest( callKey )                             with a key
 callDigest = digest( "{runId}|{stepId}|{invocationId}" )   with a step ref
 callDigest = digest( "{threadId}|{invocationId}" )         without a step ref
 ```
 
 Without a step ref, an absent thread id contributes the empty string. An
 invocation id is replay-stable, but it is unique per agent loop only. Thus
-the digest mixes in a scope disambiguator. The call activity carries
-`prov:type` `inflexa:FileToolWrite`, `inflexa:tool`, `inflexa:invocationId`,
-and the optional `inflexa:threadId`. A call activity carries **no formal
-time**, for the same reason as a command activity.
+the digest mixes in a scope disambiguator. The thread is the same for two turns, and only a
+key tells the two apart. The call activity carries
+`prov:type` `inflexa:FileToolWrite` for a call that wrote a file and
+`inflexa:FileToolRead` for a call that read one, `inflexa:tool`, `inflexa:invocationId`,
+and the optional `inflexa:threadId`.
+
+A call, a script run, and a download have a start time only when the event gives
+`startedAtMs`, and they never have an end time. Only a producer that keeps its first event
+for good can give it, because a call that runs again has another time. For each other
+producer the time is replay-unstable, as for a command. If two events of one call give two
+times, the fold keeps the first one.
 
 A script run activity records one script that an agent ran in a session
-(`run_script`). The script digest is:
-
-```
-scriptDigest = digest( "{threadId}|{invocationId}" )
-```
-
-An absent thread id contributes the empty string. The activity carries
+(`run_script`). Its `scriptDigest` is the call digest with no step ref. The activity carries
 `prov:type` `inflexa:ScriptRun`, `inflexa:invocationId`, the optional
 `inflexa:threadId`, one `inflexa:tool` value for each different tool that the
 script called, and `inflexa:ok`. An attribute holds a set of values, thus it does not
 give the number or the order of the calls. The activity carries no `inflexa:tool` when
-the script called no tool. It carries **no formal time**, for the same reason as a
-command activity.
+the script called no tool.
 
-A download activity records one call that wrote files from the internet. The
-download digest is:
-
-```
-downloadDigest = digest( "{threadId}|{invocationId}" )
-```
-
-An absent thread id contributes the empty string. The activity carries
+A download activity records one call that wrote files from the internet. Its
+`downloadDigest` is the call digest, with the step ref when a step asked. The activity carries
 `prov:type` `inflexa:Download`, `inflexa:invocationId`, and the optional
-`inflexa:threadId`. The activity carries **no formal time**, for the same
-reason as a command activity. It has no edge to a source, because the files of
+`inflexa:threadId`. It has no edge to a source, because the files of
 one download can have different sources.
 
 Run and step activities carry terminal attributes on completion:
 `inflexa:status` and optional `inflexa:durationMs`. A run also carries
-`inflexa:runId` and optional `inflexa:planSummary`. A step also carries
-`prov:type` `inflexa:Step`, `inflexa:runId`, and `inflexa:stepId`.
+`inflexa:runId`, optional `inflexa:planSummary`, and optional `inflexa:folder`. A step
+also carries `prov:type` `inflexa:Step`, `inflexa:runId`, `inflexa:stepId`, and optional
+`inflexa:reads`.
+
+`inflexa:folder` has one value for each source folder that the run can see: its canonical
+path `/project/{sourceId}`. It is `none` when the run can see no folder, and `unknown`
+when the host did not say it. No value has the name of a folder.
+
+`inflexa:reads` is `complete` when the document has each read of the step. Else it is the
+reason, a word. A step with no `inflexa:reads` says nothing about its reads.
 
 ### Script resolution
 
 A command ref can name a `scriptPath` with no hash. The builder resolves the
-path against `(path, hash)` pairs that it already holds: first the group's
-**outputs**, then its **inputs**, first match wins. A resolved script adds a
-`used` edge from the command activity to the script's file entity, under the
-same `inflexa:used-cmd-…-{fileDigest}` id scheme as every other command read.
-Thus a script that is also a listed input gets **one** merged `used` edge, not
-two. A path that matches neither list has no `(path, hash)` key, so it seeds
-no entity and no edge — the path instead rides the command activity as the
-`inflexa:unresolvedScript` attribute.
+path against the file keys that it already holds: the group's **outputs** and its
+**inputs**. A resolved script has one `used` edge from the command activity to the
+script's file entity, under the same `inflexa:used-cmd-…-{fileDigest}` id scheme as
+every other command read. The edge of an input is there already. If an input and an output
+have the path and one analysis, the command read the input and wrote a later version. Thus an
+output with an identity gets the edge only when no input has the path and the analysis of the
+output. An output with no identity always gets it, as in each stored document. A
+path that matches neither list has no key, thus it gives no entity and no edge. The path
+is then on the command activity as the `inflexa:unresolvedScript` attribute.
 
 ## Time serialization
 
@@ -257,11 +340,11 @@ PROV-JSON attribute values encode per JSON type of the supplied value:
 
 | Value type | Encoding | Dialect attributes |
 |-|-|-|
-| string | plain JSON string | `inflexa:path`, `inflexa:hash`, `inflexa:name`, `inflexa:slug`, `inflexa:command`, `inflexa:args`, `inflexa:tool`, `inflexa:source`, `inflexa:fileId`, `inflexa:analysisId`, `inflexa:status`, `inflexa:runId`, `inflexa:stepId`, `inflexa:planSummary`, `inflexa:unresolvedScript`, `inflexa:invocationId`, `inflexa:version`, `inflexa:commit`, `inflexa:model`, `inflexa:threadId`, `inflexa:parentThreadId`, `inflexa:sessionKind`, `inflexa:blockId`, `inflexa:blockKind`, `inflexa:title`, `inflexa:outputPath`, `inflexa:outputHash`, `inflexa:scriptHash`, `inflexa:documentHash`, `inflexa:versionId`, `prov:label`, `prov:type` (the type name is a plain string) |
+| string | plain JSON string | `inflexa:path`, `inflexa:hash`, `inflexa:name`, `inflexa:slug`, `inflexa:command`, `inflexa:args`, `inflexa:tool`, `inflexa:source`, `inflexa:fileId`, `inflexa:analysisId`, `inflexa:status`, `inflexa:runId`, `inflexa:stepId`, `inflexa:planSummary`, `inflexa:unresolvedScript`, `inflexa:invocationId`, `inflexa:version`, `inflexa:commit`, `inflexa:model`, `inflexa:threadId`, `inflexa:parentThreadId`, `inflexa:sessionKind`, `inflexa:blockId`, `inflexa:blockKind`, `inflexa:title`, `inflexa:outputPath`, `inflexa:outputHash`, `inflexa:scriptHash`, `inflexa:documentHash`, `inflexa:versionId`, `inflexa:digest`, `inflexa:ranges`, `inflexa:unidentified`, `inflexa:reads`, `inflexa:folder`, `prov:label`, `prov:type` (the type name is a plain string) |
 | boolean | plain JSON boolean | `inflexa:replaced`, `inflexa:ok` |
 | integral number | `{"$": "n", "type": T}`, where T is the integer type below | `inflexa:size`, `inflexa:exitCode`, `inflexa:durationMs` |
 | non-integral number | `{"$": "n", "type": "xsd:double"}` | none in the dialect |
-| multiple values | JSON array of the encoded values | the model agent's `prov:type`, a derivation's `inflexa:source`, a script run's `inflexa:tool` |
+| multiple values | JSON array of the encoded values | the model agent's `prov:type`, a derivation's `inflexa:source`, a script run's `inflexa:tool`, a run's `inflexa:folder` |
 
 The value `$` is always a JSON string. An integral number has all its digits,
 no exponent, and the first of these types whose range holds it: `xsd:int`
@@ -311,18 +394,24 @@ the formal time argument. `aDigest = digest(agentQName)`.
 | command associated with agent | `inflexa:assoc-cmd-{runId}-{stepId}-{groupDigest}-{aDigest}` |
 | call informed by step | `inflexa:informed-call-{callDigest}` |
 | call associated with agent | `inflexa:assoc-call-{callDigest}-{aDigest}` |
+| call used file | `inflexa:used-call-{callDigest}-{readKey}` |
 | script run associated with agent | `inflexa:assoc-script-{scriptDigest}-{aDigest}` |
-| script run used file | `inflexa:used-script-{scriptDigest}-{fileDigest}` |
+| script run used file | `inflexa:used-script-{scriptDigest}-{readKey}` |
+| download informed by step | `inflexa:informed-download-{downloadDigest}` |
 | download associated with agent | `inflexa:assoc-download-{downloadDigest}-{aDigest}` |
 | file derived from source | `inflexa:deriv-source-{fileDigest}-{digest(sourceKey)}` |
 | run informed by plan approval | `inflexa:informed-approval-{runId}` |
 | model delegation | `inflexa:delegation-{digest(modelQn)}-{digest(responsibleQn)}` |
 | model association | `{assocIdBase}-{digest(modelQn)}` |
-| file generation | `inflexa:gen-{fileDigest}` |
+| file generation, with no identity and no key | `inflexa:gen-{fileDigest}` |
+| file generation, with an identity or a key | `inflexa:gen-{fileDigest}-{digest(activityQn)}` |
 | file attribution | `inflexa:attr-{fileDigest}-{aDigest}` |
 | file derived from analysis | `inflexa:deriv-{fileDigest}` |
-| command used input | `inflexa:used-cmd-{runId}-{stepId}-{groupDigest}-{fileDigest}` |
-| step used input | `inflexa:used-input-{runId}-{stepId}-{fileDigest}` |
+| command used input | `inflexa:used-cmd-{runId}-{stepId}-{groupDigest}-{readKey}` |
+| step used input | `inflexa:used-input-{runId}-{stepId}-{readKey}` |
+
+`readKey` is `{fileDigest}` for a file with no identity, and `{fileDigest}-{readDigest}` for
+a file with an identity.
 
 `sourceKey` is the QName of the source entity. For a repository it is the QName of
 the commit, `|`, and the path of the file in the repository. Thus two sources of
@@ -332,13 +421,19 @@ one file give two derivations.
 `-{aDigest}` suffix. Thus the actor association and the model association of
 one activity share one base and differ in the agent digest.
 
-Exactly **one generation edge exists per file entity**. A file that a command
+With no identity and no key, exactly **one generation edge exists per file entity**. A file that a command
 produced gets its `inflexa:gen-{fileDigest}` edge from the command activity. A
 file that a file-tool call wrote gets the same id from its call activity. A
 file that a script wrote gets the same id from its script run activity. A file
 that a download wrote gets the same id from its download activity. A leaf file with
 no producing activity gets the same id from its step activity. The five
 authorities write the same identifier, thus re-emission merges.
+
+For a file with an identity, and for an act with a key, `genId` is the id with the digest of
+the QName of the activity. Two calls can write the same bytes to one path, and each one
+generated the file. Thus the file then has one generation for each of the two. One call can
+also make two activities, for example a call that writes a script and then runs it. In the
+sections below, `genId` is the id that the table gives.
 
 A relation of the analysis creation carries no explicit identifier, and neither
 does a relation of the session and report family. Only
@@ -392,9 +487,9 @@ event except `run_completed` first declares (re-declares) the actor agent per
 the agent table, before its own statements. Re-declaration is harmless:
 `unified()` collapses same-QName records.
 
-A model-driven event (`step_completed`, `command_executed`, `script_run`, and
-a `file_written` with the `call` authority) also appends the model-agent
-statements, after the actor association of its activity:
+A model-driven event (`step_completed`, `command_executed`, `file_read`, `script_run`,
+`files_downloaded`, and a `file_written` with the `call` authority) also appends the
+model-agent statements, after the actor association of its activity:
 
 1. the agent `inflexa:agent-model-{digest(model)}`
 2. `actedOnBehalfOf(model, actor)`, id
@@ -417,11 +512,11 @@ No payload beyond the common fields.
 
 ### run_started
 
-Payload: `runId`, optional `planSummary`, `startedAtMs`.
+Payload: `runId`, optional `planSummary`, `startedAtMs`, optional `folders`.
 
 1. the run activity `inflexa:run-{runId}`, `prov:startTime` from
    `startedAtMs` under the first-wins guard, `prov:type` `inflexa:Run`,
-   `inflexa:runId`, optional `inflexa:planSummary`
+   `inflexa:runId`, optional `inflexa:planSummary`, optional `inflexa:folder`
 2. `wasAssociatedWith(run, actor)`, id `inflexa:assoc-run-{runId}-{aDigest}`
 3. `used(run, analysis)`, id `inflexa:used-run-{runId}`
 
@@ -460,7 +555,8 @@ plan entity, thus `inflexa:planId` carries the plan.
 ### step_completed
 
 Payload: `runId`, `stepId`, `status`, `completedAtMs`, optional `durationMs`,
-and the model id.
+and one model id or a list of model ids. The list is empty for a step that ended before
+the first reply of a model.
 
 1. the step activity `inflexa:step-{runId}-{stepId}`, `prov:endTime` from
    `completedAtMs`, `prov:type` `inflexa:Step`, `inflexa:runId`,
@@ -468,8 +564,19 @@ and the model id.
 2. `wasInformedBy(step, run)`, id `inflexa:informed-{runId}-{stepId}`
 3. `wasAssociatedWith(step, actor)`, id
    `inflexa:assoc-step-{runId}-{stepId}-{aDigest}`
-4. the model-agent statements, with
+4. for each model, the model-agent statements, with
    `assocIdBase = inflexa:assoc-step-{runId}-{stepId}`
+
+### step_reads
+
+Payload: the step ref and the word `reads`.
+
+1. the step activity `inflexa:step-{runId}-{stepId}` again, `prov:type` `inflexa:Step`,
+   `inflexa:runId`, `inflexa:stepId`, `inflexa:reads`
+
+The event is not a part of `step_completed`, because the writer of the end of a step does
+not always know its reads. It declares the actor agent and the analysis too, although its
+own statements refer to neither.
 
 ### command_executed
 
@@ -483,15 +590,25 @@ Payload: the step ref, the command ref, and the model id.
    `inflexa:assoc-cmd-{runId}-{stepId}-{groupDigest}-{aDigest}`
 4. the model-agent statements, with
    `assocIdBase = inflexa:assoc-cmd-{runId}-{stepId}-{groupDigest}`
-5. per output: `wasGeneratedBy(file, command)`, id
-   `inflexa:gen-{fileDigest}`
-6. per input: `used(command, file)`, id
-   `inflexa:used-cmd-{runId}-{stepId}-{groupDigest}-{fileDigest}`, then the
+5. per output: only with an identity, the file entity with `inflexa:path`, optional
+   `inflexa:hash`, and the members of the identity. Then `wasGeneratedBy(file, command)`,
+   id `genId`
+6. per input: the statements of a read, id
+   `inflexa:used-cmd-{runId}-{stepId}-{groupDigest}-{readKey}`, then the
    resolved script edge per the script-resolution rules
 
-The event references each file entity by QName only. The entity declaration
-comes from the `file_written` or `input_used` event for the same
-`(path, hash)` key.
+**The statements of a read** of a command and of a script run depend on the key of the
+file:
+
+- With no identity, the event gives `used(activity, file)` only, and it references the
+  file entity by QName. The entity declaration comes from the `file_written` or
+  `input_used` event for the same key.
+- With an identity, it gives the statements 1 to 3 of `input_used`, with its own activity
+  and its own id. In a log, this read can be the only record that names the file.
+
+An input with the source `own` is an output of the same step. Its entity gets no
+`inflexa:source`. The event references an output with no identity by QName only, because
+the `file_written` event declares it.
 
 ### file_written
 
@@ -504,8 +621,8 @@ ref.
 Only when the authority is `call`, the producer first appends the call
 activity, before the file entity:
 
-1. the call activity `inflexa:call-{callDigest}` with the call attributes and
-   no formal time
+1. the call activity `inflexa:call-{callDigest}` with the call attributes, and the
+   start time when the call has one
 2. only when the payload holds a step ref: `wasInformedBy(call, step)`, id
    `inflexa:informed-call-{callDigest}`
 3. `wasAssociatedWith(call, actor)`, id
@@ -516,17 +633,15 @@ activity, before the file entity:
 Every authority then appends:
 
 5. the file entity `inflexa:file-{fileDigest}`, `prov:type` `inflexa:File`,
-   `inflexa:path`, `inflexa:hash`, `inflexa:size`, `inflexa:producer`
-6. only when the authority is `step`: `wasGeneratedBy(file, step)`, id
-   `inflexa:gen-{fileDigest}`
-7. only when the authority is `call`: `wasGeneratedBy(file, call)`, the same
-   id `inflexa:gen-{fileDigest}`
+   `inflexa:path`, `inflexa:hash`, the members of the identity, `inflexa:size`,
+   `inflexa:producer`
+6. only when the authority is `step`: `wasGeneratedBy(file, step)`, id `genId`
+7. only when the authority is `call`: `wasGeneratedBy(file, call)`, id `genId`
 8. `wasAttributedTo(file, actor)`, id `inflexa:attr-{fileDigest}-{aDigest}`
 9. `wasDerivedFrom(file, analysis)`, id `inflexa:deriv-{fileDigest}`
 
 When the authority is `command`, the generation edge comes from the
-`command_executed` event under the same id. Thus exactly one generation edge
-exists per file entity. The model id enters the document only through the
+`command_executed` event. The model id enters the document only through the
 `call` authority. The other two authorities carry it and do not use it.
 
 ### input_used
@@ -534,22 +649,36 @@ exists per file entity. The model id enters the document only through the
 Payload: the step ref and the used-input ref.
 
 1. the read-input file entity `inflexa:file-{fileDigest}`, `inflexa:path`,
-   `inflexa:hash`, `inflexa:source`, optional `inflexa:fileId`, optional
-   `inflexa:analysisId`, no `prov:type`
-2. `used(step, file)`, id `inflexa:used-input-{runId}-{stepId}-{fileDigest}`
+   optional `inflexa:hash`, `inflexa:source`, optional `inflexa:fileId`, optional
+   `inflexa:analysisId`, `inflexa:runId`, and `inflexa:version`, no `prov:type`
+2. `used(step, file)`, id `inflexa:used-input-{runId}-{stepId}-{readKey}`, with the
+   facts of the read
+3. only when the input names the source of a download: the source entity, and
+   `wasDerivedFrom(file, source)`. Refer to `files_downloaded`
 
 The event declares the actor agent too, although its own statements carry no
 agent reference.
 
+### file_read
+
+Payload: the call ref, the used-input ref, and the model id. The event says that an agent
+read a file with a file tool outside a step, for example in a chat.
+
+1. the call activity `inflexa:call-{callDigest}` with `prov:type`
+   `inflexa:FileToolRead`, its associations, and its model-agent statements, as for a
+   `file_written` with the `call` authority and no step ref
+2. the statements 1 to 3 of `input_used`, with the call activity and the id
+   `inflexa:used-call-{callDigest}-{readKey}`
+
 ### script_run
 
 Payload: the model id and the script run ref: the invocation id, the optional
-thread id, the optional saved script (path, hash, size), the files that the
-script read (path, hash), the files that it wrote (path, hash, size), the
-tools that it called, and `ok`.
+key and time, the optional thread id, the optional saved script (its key, its size, and
+the facts of its read), the files that the script read, the files that it wrote (key,
+size), the tools that it called, and `ok`.
 
 1. the script run activity `inflexa:script-{scriptDigest}` with the script
-   run attributes and no formal time
+   run attributes, and the start time when the run has one
 2. `wasAssociatedWith(scriptRun, actor)`, id
    `inflexa:assoc-script-{scriptDigest}-{aDigest}`
 3. the model-agent statements, with
@@ -558,33 +687,36 @@ tools that it called, and `ok`.
 Only when the payload holds the saved script:
 
 4. the file entity of the script, `prov:type` `inflexa:File`,
-   `inflexa:path`, `inflexa:hash`, `inflexa:size`, `inflexa:producer`
-   `file_tool`
+   `inflexa:path`, `inflexa:hash`, the members of the identity, `inflexa:size`,
+   `inflexa:producer` `file_tool`
 5. `wasAttributedTo(script, actor)`, id `inflexa:attr-{fileDigest}-{aDigest}`
 6. `wasDerivedFrom(script, analysis)`, id `inflexa:deriv-{fileDigest}`
-7. `used(scriptRun, script)`, id `inflexa:used-script-{scriptDigest}-{fileDigest}`
+7. `used(scriptRun, script)`, id `inflexa:used-script-{scriptDigest}-{readKey}`,
+   with the facts of the read
 
 For each file that the script read, in payload order:
 
-8. `used(scriptRun, file)`, id `inflexa:used-script-{scriptDigest}-{fileDigest}`
+8. the statements of a read, id `inflexa:used-script-{scriptDigest}-{readKey}`. Refer
+   to `command_executed`
 
 For each file that the script wrote, in payload order:
 
 9. the file entity, `prov:type` `inflexa:File`, `inflexa:path`,
-   `inflexa:hash`, `inflexa:size`, `inflexa:producer` `script`
-10. `wasGeneratedBy(file, scriptRun)`, id `inflexa:gen-{fileDigest}`
+   `inflexa:hash`, the members of the identity, `inflexa:size`, `inflexa:producer`
+   `script`
+10. `wasGeneratedBy(file, scriptRun)`, id `genId`
 11. `wasAttributedTo(file, actor)`, id `inflexa:attr-{fileDigest}-{aDigest}`
 12. `wasDerivedFrom(file, analysis)`, id `inflexa:deriv-{fileDigest}`
 
-A read keys into the shared file space and declares no entity, the same as a
-command input. Thus a read of a run output resolves to the entity that the run
-generated. The script entity has no generation edge: the agent wrote the code
+A read keys into the shared file space, thus a read of a run output resolves to the
+entity that the run generated. The script entity has no generation edge: the agent wrote the code
 in the call itself.
 
 ### files_downloaded
 
 Payload: the model id and the download ref: the invocation id, the optional
-thread id, and the files that the download wrote (path, hash, size, source).
+key and time, the optional thread id, the optional step whose agent asked, and the files
+that the download wrote (key, size, source).
 The source is one of these:
 
 - a URL
@@ -594,34 +726,38 @@ The source is one of these:
   the file in the repository
 
 1. the download activity `inflexa:download-{downloadDigest}` with the download
-   attributes and no formal time
-2. `wasAssociatedWith(download, actor)`, id
+   attributes, and the start time when the download has one
+2. only when the payload holds a step ref: `wasInformedBy(download, step)`, id
+   `inflexa:informed-download-{downloadDigest}`
+3. `wasAssociatedWith(download, actor)`, id
    `inflexa:assoc-download-{downloadDigest}-{aDigest}`
-3. the model-agent statements, with
+4. the model-agent statements, with
    `assocIdBase = inflexa:assoc-download-{downloadDigest}`
 
 For each file that the download wrote, in payload order:
 
-4. the file entity, `prov:type` `inflexa:File`, `inflexa:path`,
-   `inflexa:hash`, `inflexa:size`, `inflexa:producer` `download`
-5. `wasGeneratedBy(file, download)`, id `inflexa:gen-{fileDigest}`
-6. `wasAttributedTo(file, actor)`, id `inflexa:attr-{fileDigest}-{aDigest}`
-7. the source entity: the commit entity for a repository, else the download
+5. the file entity, `prov:type` `inflexa:File`, `inflexa:path`,
+   optional `inflexa:hash`, the members of the identity, `inflexa:size`,
+   `inflexa:producer` `download`
+6. `wasGeneratedBy(file, download)`, id `genId`
+7. `wasAttributedTo(file, actor)`, id `inflexa:attr-{fileDigest}-{aDigest}`
+8. the source entity: the commit entity for a repository, else the download
    source entity
-8. `wasDerivedFrom(file, source)`, id
+9. `wasDerivedFrom(file, source)`, id
    `inflexa:deriv-source-{fileDigest}-{digest(sourceKey)}`, with
    `inflexa:repositoryPath` for a repository
-9. `wasDerivedFrom(file, analysis)`, id `inflexa:deriv-{fileDigest}`
+10. `wasDerivedFrom(file, analysis)`, id `inflexa:deriv-{fileDigest}`
 
 An `input_used` whose input names the source of a download writes the
-statements 7 and 8 after its own statements. Thus a document with no
+statements 8 and 9 after its own statements. Thus a document with no
 `files_downloaded` of the file still names its source, and a document with the
 two holds one source entity and one derivation.
 
 ### The session and report family
 
 Nine members record a started session and the acts on its report document.
-Each one carries the model id. Each one mints one lifecycle action activity,
+Each one carries the model id, but a `session_created` has none when a person opened the
+session. Each one mints one lifecycle action activity,
 and the data of the act rides that activity as attributes.
 
 | Member | Activity type | Attributes after `inflexa:threadId` |
@@ -649,8 +785,9 @@ Every member appends these statements, in this order:
 3. the SAME action activity again, with the attributes from the table and with
    **no** formal time. Both time slots hold the model clock already, and a
    second stamp is a merge hazard.
-4. the model agent and its delegation, per the model-agent statements above
-5. `wasAssociatedWith(action, model)` — anonymous. An action takes a fresh id
+4. only with a model id: the model agent and its delegation, per the model-agent
+   statements above
+5. only with a model id: `wasAssociatedWith(action, model)` — anonymous. An action takes a fresh id
    per act, thus it is never re-emitted and an identifier would dedupe nothing.
 
 Every member except `session_created` then appends:
