@@ -40,7 +40,7 @@ from data_reader.r import (
 from data_reader.request import Read
 
 # The largest integer that a browser holds exactly.
-_EXACT = 1 << 53
+EXACT = 1 << 53
 # The bits of the one number that is `NA_real_`, below the bits that each NaN has.
 _NA_BITS = 1954
 # No column has a shorter description in the facts.
@@ -116,20 +116,23 @@ def _table(file: RFile, name: str, part: Part) -> Table | None:
 
 
 def _rows(file: RFile, one: Table, read: Read) -> bytes:
-    """As many of the asked rows as the answer can hold. Only one row more is ever in memory."""
     count = max(0, min(read.count, one.rows - read.first))
-    cells = [_cells(file, one.columns[at], read.first, count) for at in read.columns]
-    out: list[list[bytes]] = [[] for _ in cells]
-    left, given = ANSWER_BYTES - 100 - 3 * len(cells), 0
-    for row in zip(*cells, strict=True):
-        encoded = [json.dumps(cell, ensure_ascii=False).encode() for cell in row]
-        left -= sum(len(cell) + 1 for cell in encoded)
+    return encoded(read, one.rows, zip(*(_cells(file, one.columns[at], read.first, count) for at in read.columns), strict=True))
+
+
+def encoded(read: Read, total: int, rows: Iterable[Iterable[Any]]) -> bytes:
+    """As many of the asked rows as the answer can hold. Only one row more is ever in memory."""
+    out: list[list[bytes]] = [[] for _ in read.columns]
+    left, given = ANSWER_BYTES - 100 - 3 * len(out), 0
+    for row in rows:
+        texts = [json.dumps(cell, ensure_ascii=False).encode() for cell in row]
+        left -= sum(len(text) + 1 for text in texts)
         if left < 0:
             break
-        for column, cell in zip(out, encoded, strict=True):
-            column.append(cell)
+        for column, text in zip(out, texts, strict=True):
+            column.append(text)
         given += 1
-    if count and not given:
+    if read.first < total and not given:
         raise ReadError("too-large", "answer_size")
     columns = b",".join(b"[" + b",".join(column) + b"]" for column in out)
     return b'{"from":%d,"count":%d,"columns":[%b]}' % (read.first, given, columns)
@@ -152,7 +155,7 @@ def _kind(file: RFile, column: Column) -> str:
 
 
 def _is_exact(numbers: Array) -> bool:
-    return not ((numbers != MISSING_64) & ((numbers > _EXACT) | (numbers < -_EXACT))).any()
+    return not ((numbers != MISSING_64) & ((numbers > EXACT) | (numbers < -EXACT))).any()
 
 
 def _cells(file: RFile, column: Column, first: int, count: int) -> Iterable[Any]:
@@ -166,7 +169,7 @@ def _cells(file: RFile, column: Column, first: int, count: int) -> Iterable[Any]
         case "number":
             numbers = file.view(part, start, end)
             absent = np.isnan(numbers) & (numbers.view(">u8") & 0xFFFFFFFF == _NA_BITS)
-            return (None if missing else _number(number) for number, missing in zip(numbers.tolist(), absent.tolist(), strict=True))
+            return (None if missing else number(one) for one, missing in zip(numbers.tolist(), absent.tolist(), strict=True))
         case "integer64":
             shown: type[int] | type[str] = int if _is_exact(objects.large_integers(file, part)) else str
             return (None if number == MISSING_64 else shown(number) for number in objects.large_integers(file, part, start, end).tolist())
@@ -181,9 +184,9 @@ def _cells(file: RFile, column: Column, first: int, count: int) -> Iterable[Any]
             return repeat(f"<{_type(file, part)}>", count)
 
 
-def _number(number: float) -> float | str:
+def number(value: float) -> float | str:
     # JSON has no form for these numbers.
-    return number if math.isfinite(number) else "NaN" if math.isnan(number) else "Infinity" if number > 0 else "-Infinity"
+    return value if math.isfinite(value) else "NaN" if math.isnan(value) else "Infinity" if value > 0 else "-Infinity"
 
 
 def _names(groups: table.Groups, names: list[str]) -> Iterator[str | None]:

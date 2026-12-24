@@ -107,14 +107,23 @@ type TilesHeader = {
 
 ### The tables
 
-The files with a table are RDS and RData files with a data frame or a matrix.
+The files with a table are RDS and RData files with a data frame or a matrix, and workbooks: XLSX, XLSM, XLSB, XLS, and ODS.
 
-- The names of the rows are the first column, with the name `""`. Rows without names have no such column. Two columns can have one name, thus a read names a column by its place, from 0. A read names each place one time.
+- In a table of R, the names of the rows are the first column, with the name `""`. Rows without names have no such column. Two columns can have one name, thus a read names a column by its place, from 0. A read names each place one time.
 - `from` is the first row, from 0. The answer has at most 5 MB, thus `count` of the answer can be smaller than the asked one. The next read starts at `from + count`. A row that alone is larger than 5 MB gives `too-large`. A `from` after the last row gives 0 rows.
 - A missing entry is `null`. A column of numbers can have the texts `Infinity`, `-Infinity`, and `NaN`, because JSON has no such numbers.
-- A column with an integer above 2^53 is text, thus each digit is exact. A flag is the text `true` or `false`. A date is `2026-01-31`, and a time is in UTC as `2026-01-31T12:00:00Z`.
+- In a table of R, a column with an integer above 2^53 is text, thus each digit is exact. A flag is the text `true` or `false`. A date is `2026-01-31`. A time of R is in UTC: `2026-01-31T12:00:00Z`.
 - An entry of a type that the reader does not know is the name of the type, for example `<list>`. It is never a number.
 - Each read unpacks the whole file, which can take seconds. Read only the rows that a person sees.
+
+The tables of a workbook are its sheets, also the hidden ones. A chart and a sheet with no cell are not there, thus `tables` can be empty.
+
+- The first row with a cell gives the names of the columns when each of its cells is text or empty, and more than half of them are text. A column with no text there has its letter as its name, for example `B`. In each other case, for example with a title above the table, all columns have their letters, and the first row is data.
+- `from` counts the rows of data, from 0. The row of the names is not one of them.
+- A column is `number` or `integer` only when all its cells with a value are numbers. In a column of texts, a number is a text with all its digits. The numbers are the stored ones. A percent of 25 is `0.25`. A workbook has no more than 64 bits for a number, thus a whole number above 2^53 is in a column of the kind `number`.
+- A time has no zone, because a workbook stores none: `2026-01-31T12:00:05`. A time of a day is `08:30:00`, and a duration is in hours: `30:00:00`. In an ODS file, a duration of a day or more is the text of the file: `PT30H00M00S`. The times of an Excel file are rounded to a millisecond. **A negative time in an Excel file comes without its sign or as another time, because the library gives no more.** Excel shows `####` for most of them.
+- An empty cell, an error such as `#N/A`, and a formula with no stored result are `null`. Rows and columns with only such cells at the edge of a sheet are not there.
+- A workbook above 128 MiB, or with a part that unpacks to more than 256 MiB, gives `too-large`. A text file with the name `.xls` gives `unsupported`.
 
 ### The images
 

@@ -10,6 +10,7 @@ import io
 import lzma
 import struct
 from collections.abc import Sequence
+from zipfile import ZipFile
 
 import h5py
 import numpy as np
@@ -86,9 +87,36 @@ def _image() -> bytes:
     return b"II*\0" + struct.pack("<IQH", 16, 0, len(tags)) + b"".join(struct.pack("<HHII", tag, 4, 1, n) for tag, n in tags) + bytes(4)
 
 
+def _workbook() -> bytes:
+    """A sheet with a date, because the library loads the dates of Python at the first one."""
+    form = "http://schemas.openxmlformats.org/"
+    main, office = f"{form}spreadsheetml/2006/main", f"{form}officeDocument/2006/relationships"
+
+    def relation(kind: str, target: str) -> str:
+        one = f'<Relationship Id="a" Type="{office}/{kind}" Target="{target}"/>'
+        return f'<Relationships xmlns="{form}package/2006/relationships">{one}</Relationships>'
+
+    sheets = '<sheets><sheet name="a" sheetId="1" r:id="a"/></sheets>'
+    parts = {
+        "_rels/.rels": relation("officeDocument", "xl/workbook.xml"),
+        "xl/_rels/workbook.xml.rels": relation("worksheet", "worksheets/a.xml"),
+        "xl/workbook.xml": f'<workbook xmlns="{main}" xmlns:r="{office}">{sheets}</workbook>',
+        "xl/styles.xml": f'<styleSheet xmlns="{main}"><cellXfs><xf numFmtId="14"/></cellXfs></styleSheet>',
+        "xl/worksheets/a.xml": f'<worksheet xmlns="{main}"><sheetData><row><c s="0"><v>2</v></c></row></sheetData></worksheet>',
+    }
+    out = io.BytesIO()
+    with ZipFile(out, "w") as file:
+        for name, text in parts.items():
+            file.writestr(name, text)
+    return out.getvalue()
+
+
 for _pack in (bytes, gzip.compress, bz2.compress, lzma.compress):
     for _read in (Read("facts", 1), Read("rows", 1, columns=(0, 1), count=1)):
         answer_of(Held(_pack(_r_file())), True, _read, Report())
+
+if b"1900-01-02" not in answer_of(Held(_workbook()), False, Read("rows", 1, None, "a", columns=(0,), count=1), Report()):
+    raise RuntimeError("the date of the workbook did not load")
 
 for _layout in ("dense", "csr_matrix", "csc_matrix"):
     for _kind, _name in _READS:
