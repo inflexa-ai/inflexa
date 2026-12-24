@@ -1,0 +1,259 @@
+{
+    "type": "data-presentation",
+    "id": "figure-forest",
+    "title": "A forest figure",
+    "content": {
+        "kind": "svg",
+        "markup": "<svg width=\"600\" height=\"400\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" baseProfile=\"full\" viewBox=\"0 0 600 400\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n<rect width=\"600\" height=\"400\" x=\"0\" y=\"0\" fill=\"none\"></rect>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;font-weight:bold;\" y=\"-6.8999999999999995\" transform=\"translate(419.736 42.8)\" fill=\"#6b7280\">hazard_ratio</text>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;font-weight:bold;\" y=\"-6.8999999999999995\" transform=\"translate(551.736 42.8)\" fill=\"#6b7280\">p</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(251.14 373.8)\" fill=\"#6b7280\">hazard_ratio</text>\n<path d=\"M94.5 340L407.7 340\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<path d=\"M95 339.8L95 344.8\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M219 339.8L219 344.8\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M408 339.8L408 344.8\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" transform=\"translate(86.544 104.8)\" fill=\"#6b7280\">Age over 65</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" transform=\"translate(86.544 198.8)\" fill=\"#6b7280\">Stage III</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(86.544 292.8)\" fill=\"#6b7280\">Treatment</text>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" transform=\"translate(419.736 104.8)\" fill=\"#6b7280\">1.42 (1.10–1.83)</text>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" transform=\"translate(419.736 198.8)\" fill=\"#6b7280\">2.05 (1.48–2.84)</text>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" transform=\"translate(419.736 292.8)\" fill=\"#6b7280\">0.64 (0.47–0.87)</text>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(551.736 104.8)\" fill=\"#6b7280\">0.007</text>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(551.736 198.8)\" fill=\"#6b7280\">2e-5</text>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(551.736 292.8)\" fill=\"#6b7280\">0.004</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(94.544 347.8)\" fill=\"#6b7280\">0.4</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(219.1756 347.8)\" fill=\"#6b7280\">1</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(407.736 347.8)\" fill=\"#6b7280\">4</text>\n<path d=\"M232.1 104.8L301.4 104.8\" fill=\"#000\" stroke=\"#111827\" stroke-width=\"1.5\" ecmeta_series_index=\"1\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M232.1 100.8L232.1 108.8\" fill=\"#000\" stroke=\"#111827\" stroke-width=\"1.5\" ecmeta_series_index=\"1\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M301.4 100.8L301.4 108.8\" fill=\"#000\" stroke=\"#111827\" stroke-width=\"1.5\" ecmeta_series_index=\"1\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M272.5 198.8L361.2 198.8\" fill=\"#000\" stroke=\"#111827\" stroke-width=\"1.5\" ecmeta_series_index=\"1\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M272.5 194.8L272.5 202.8\" fill=\"#000\" stroke=\"#111827\" stroke-width=\"1.5\" ecmeta_series_index=\"1\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M361.2 194.8L361.2 202.8\" fill=\"#000\" stroke=\"#111827\" stroke-width=\"1.5\" ecmeta_series_index=\"1\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M116.5 292.8L200.2 292.8\" fill=\"#000\" stroke=\"#111827\" stroke-width=\"1.5\" ecmeta_series_index=\"1\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M116.5 288.8L116.5 296.8\" fill=\"#000\" stroke=\"#111827\" stroke-width=\"1.5\" ecmeta_series_index=\"1\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M200.2 288.8L200.2 296.8\" fill=\"#000\" stroke=\"#111827\" stroke-width=\"1.5\" ecmeta_series_index=\"1\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M-1 -1l2 0l0 2l-2 0Z\" transform=\"matrix(4.5,0,0,4.5,266.8711,104.8)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M-1 -1l2 0l0 2l-2 0Z\" transform=\"matrix(4.5,0,0,4.5,316.8144,198.8)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M-1 -1l2 0l0 2l-2 0Z\" transform=\"matrix(4.5,0,0,4.5,158.4727,292.8)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M219.5 57.8L219.5 339.8\" fill=\"none\" pointer-events=\"visible\" stroke=\"#8c8c8c\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<style ><![CDATA[\n.zr0-cls-0:hover {\npointer-events:none;\n}\n.zr0-cls-1:hover {\ncursor:pointer;\nfill:rgba(18,26,42,1);\n}\n\n]]>\n\n</style>\n</svg>",
+        "figure": {
+            "type": "forest",
+            "option": {
+                "legend": {
+                    "show": false
+                },
+                "grid": {
+                    "top": 29,
+                    "bottom": "2%",
+                    "left": "2%",
+                    "right": "2%",
+                    "outerBoundsMode": "same",
+                    "outerBoundsContain": "all"
+                },
+                "xAxis": {
+                    "type": "log",
+                    "min": 0.4,
+                    "max": 4,
+                    "name": "hazard_ratio",
+                    "nameLocation": "middle",
+                    "nameGap": 34,
+                    "axisLabel": {
+                        "interval": 0
+                    }
+                },
+                "yAxis": [
+                    {
+                        "type": "category",
+                        "data": [
+                            "Age over 65",
+                            "Stage III",
+                            "Treatment"
+                        ],
+                        "inverse": true,
+                        "axisLine": {
+                            "show": false
+                        },
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLabel": {
+                            "interval": 0
+                        }
+                    },
+                    {
+                        "type": "category",
+                        "position": "right",
+                        "inverse": true,
+                        "offset": 12,
+                        "data": [
+                            "1.42 (1.10–1.83)",
+                            "2.05 (1.48–2.84)",
+                            "0.64 (0.47–0.87)"
+                        ],
+                        "name": "hazard_ratio",
+                        "nameLocation": "start",
+                        "nameTextStyle": {
+                            "align": "left",
+                            "fontWeight": "bold"
+                        },
+                        "axisLine": {
+                            "show": false
+                        },
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLabel": {
+                            "align": "left",
+                            "margin": 0,
+                            "interval": 0
+                        },
+                        "splitLine": {
+                            "show": false
+                        }
+                    },
+                    {
+                        "type": "category",
+                        "position": "right",
+                        "inverse": true,
+                        "offset": 144,
+                        "data": [
+                            "0.007",
+                            "2e-5",
+                            "0.004"
+                        ],
+                        "name": "p",
+                        "nameLocation": "start",
+                        "nameTextStyle": {
+                            "align": "left",
+                            "fontWeight": "bold"
+                        },
+                        "axisLine": {
+                            "show": false
+                        },
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLabel": {
+                            "align": "left",
+                            "margin": 0,
+                            "interval": 0
+                        },
+                        "splitLine": {
+                            "show": false
+                        }
+                    }
+                ],
+                "series": [
+                    {
+                        "type": "scatter",
+                        "symbol": "rect",
+                        "itemStyle": {
+                            "color": "#222222"
+                        },
+                        "z": 4,
+                        "data": [
+                            {
+                                "name": "Age over 65",
+                                "value": [
+                                    1.42,
+                                    0
+                                ],
+                                "symbolSize": 9
+                            },
+                            {
+                                "name": "Stage III",
+                                "value": [
+                                    2.05,
+                                    1
+                                ],
+                                "symbolSize": 9
+                            },
+                            {
+                                "name": "Treatment",
+                                "value": [
+                                    0.64,
+                                    2
+                                ],
+                                "symbolSize": 9
+                            }
+                        ],
+                        "markLine": {
+                            "silent": true,
+                            "symbol": "none",
+                            "label": {
+                                "show": false
+                            },
+                            "lineStyle": {
+                                "color": "#8c8c8c",
+                                "width": 1,
+                                "type": "solid"
+                            },
+                            "data": [
+                                {
+                                    "xAxis": 1
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "type": "custom",
+                        "renderItem": "interval",
+                        "silent": true,
+                        "z": 3,
+                        "encode": {
+                            "x": [
+                                0,
+                                2,
+                                3
+                            ],
+                            "y": 1
+                        },
+                        "data": [
+                            [
+                                1.42,
+                                0,
+                                1.1,
+                                1.83,
+                                0,
+                                0,
+                                0,
+                                0
+                            ],
+                            [
+                                2.05,
+                                1,
+                                1.48,
+                                2.84,
+                                0,
+                                0,
+                                0,
+                                0
+                            ],
+                            [
+                                0.64,
+                                2,
+                                0.47,
+                                0.87,
+                                0,
+                                0,
+                                0,
+                                0
+                            ]
+                        ]
+                    }
+                ],
+                "media": [
+                    {
+                        "query": {
+                            "minWidth": 336,
+                            "maxWidth": 336,
+                            "minHeight": 253,
+                            "maxHeight": 253
+                        },
+                        "option": {
+                            "grid": {
+                                "top": "2%"
+                            }
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 692,
+                            "maxWidth": 692,
+                            "minHeight": 348,
+                            "maxHeight": 348
+                        },
+                        "option": {
+                            "grid": {
+                                "top": "2%"
+                            }
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 1920,
+                            "maxWidth": 1920,
+                            "minHeight": 1080,
+                            "maxHeight": 1080
+                        },
+                        "option": {
+                            "grid": {
+                                "top": "2%"
+                            }
+                        }
+                    }
+                ]
+            },
+            "heightPx": 400
+        }
+    }
+}

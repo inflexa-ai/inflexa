@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { trialOf } from "../lib/case.js";
-import { labelDefect, shownChartReadable } from "../lib/chart.js";
+import { drawsFigure, labelDefect, shownChartReadable } from "../lib/chart.js";
 
 const names = (count: number, length: number): string[] => Array.from({ length: count }, (_, i) => `N${i}_`.padEnd(length, "X"));
 const bars = (categories: string[], horizontal: boolean) => {
@@ -97,5 +97,26 @@ describe("shownChartReadable", () => {
         expect(gradeOf("chart_good").pass).toBe(true);
         expect(gradeOf("chart_bad").detail).toContain("leaves the picture");
         expect(gradeOf("chart_none").detail).toBe("the agent shows a chart that it did not draw");
+    });
+});
+
+describe("drawsFigure", () => {
+    const grade = drawsFigure({ type: "heatmap", value: "zscore" });
+    const drawWith = (input?: unknown, output: unknown = { outcome: "ok", value: {} }) => {
+        const calls = input === undefined ? [] : [{ toolCallId: "c1", toolName: "draw_chart", input, refused: false, output }];
+        // The grader reads only the calls of a step.
+        const steps = [{ calls, finishReason: "stop" }] as unknown as Parameters<typeof trialOf>[0];
+        return trialOf(steps, [], "", "stop");
+    };
+
+    test("takes a figure with these members", () => {
+        expect(grade(drawWith({ figure: { type: "heatmap", dataPath: "a.csv", x: "sample", y: "gene", value: "zscore" } })).pass).toBe(true);
+    });
+
+    test("refuses another figure, no call, a call whose input did not parse, and an option that holds the same words", () => {
+        expect(grade(drawWith({ figure: { type: "heatmap", value: "zscore" } }, null)).pass).toBe(false);
+        expect(grade(drawWith({ figure: { type: "dotplot", value: "zscore" } })).pass).toBe(false);
+        expect(grade(drawWith()).pass).toBe(false);
+        expect(grade(drawWith({ spec: { series: [{ type: "heatmap", encode: { value: "zscore" } }] } })).pass).toBe(false);
     });
 });

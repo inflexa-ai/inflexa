@@ -284,6 +284,13 @@ describe("the host reads a reply as untrusted, more cases", () => {
         expect(unpackAnswer(tableOf(2), packed)).toBeUndefined();
     });
 
+    test("a table answer whose list of rows has an empty place is no answer", () => {
+        const cells: unknown[] = [["1"]];
+        cells.length = 2;
+
+        expect(unpackAnswer(tableOf(10), { kind: "rows", columns: ["a"], cells, totalRows: 2, cut: false })).toBeUndefined();
+    });
+
     test("a table answer that is not packed is no answer", () => {
         expect(unpackAnswer(tableOf(10), { kind: "rows", columns: ["a"], rows: [{ a: 1 }], totalRows: 1, cut: false })).toBeUndefined();
     });

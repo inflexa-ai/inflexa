@@ -86,13 +86,29 @@ export type PlanStep = {
     caveats?: string[];
 };
 
+/**
+ * A figure of the report as a chart that a client draws. The chart runtime draws nothing for a series type or a renderer
+ * that it does not know, thus a client compares the names in `option` with its own before it draws, and else shows the
+ * `markup`.
+ */
+export type PresentationFigure = {
+    /** The name of the figure type, for example `heatmap`. */
+    type: string;
+    /** The option with its rows, in the form of `ReportViewChart.option`. It holds no title. */
+    option: Record<string, unknown>;
+    /** The box of the layout, with the meaning of `ReportViewChart`. */
+    heightPx: number;
+    widthPx?: number;
+};
+
 export type PresentationContent =
     /** `dataPath` (optional): an analysis-rooted CSV artifact path the host loads and injects as the
      *  chart's `dataset.source` at render time — the data never rides through the context window. */
     | { kind: "echart"; spec: Record<string, unknown>; dataPath?: string }
     | { kind: "markdown"; body: string }
     | { kind: "code"; code: string; language: string }
-    | { kind: "svg"; markup: string }
+    /** `markup` is always the complete picture. `figure` is the same picture as a chart, for a client that has its renderers. */
+    | { kind: "svg"; markup: string; figure?: PresentationFigure }
     | { kind: "table"; headers: string[]; rows: string[][]; caption?: string }
     /** A versioned AlphaFold DB model file, normalized by the harness from the URL the agent named
      *  (`contracts/structure-source.ts`). `version` is the model version that was shown — a host that

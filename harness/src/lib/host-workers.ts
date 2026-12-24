@@ -33,7 +33,9 @@ import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
 import type { HostTask, HostTaskAnswer } from "../workspace/decode-tasks.js";
+import { packRows, unpackRows } from "./packed-rows.js";
 import { errorMessageOf } from "./thrown.js";
+import { isUnknownArray } from "./unknown-array.js";
 
 /**
  * The wall-clock deadline of each decode task. The memory limit does not bound the CPU time of a decode, for example a
@@ -155,15 +157,11 @@ const RowsAnswerSchema = z.looseObject({ kind: z.literal("rows") });
 /** A table answer as the channel carries it: the cells of each row under `columns`. */
 const PackedRowsSchema = z.looseObject({ kind: z.literal("rows"), columns: z.array(z.string()), cells: z.custom<unknown[]>(Array.isArray) });
 
-/**
- * The answer as the channel of a decode worker carries it. The serializer of Node writes each key of each object, thus
- * a table answer sends its rows as cells under `columns`, and each column name goes one time only.
- */
+/** The answer as the channel of a decode worker carries it: a table answer sends its rows packed. */
 export function packAnswer(answer: HostTaskAnswer<HostTask>): unknown {
     if (answer.kind !== "rows") return answer;
     const { rows, ...rest } = answer;
-    // A cell that the row leaves out reads as no cell, not as a member that each object inherits.
-    return { ...rest, cells: rows.map((row) => answer.columns.map((column) => (Object.hasOwn(row, column) ? row[column] : undefined))) };
+    return { ...rest, cells: packRows(rows, answer.columns).cells };
 }
 
 /**
@@ -176,16 +174,10 @@ export function unpackAnswer(task: HostTask, wire: unknown): unknown {
     const { columns, cells, ...rest } = packed.data;
     // A row with no column still makes one object, thus it counts as one cell.
     if (task.kind !== "table" || cells.length * Math.max(columns.length, 1) > task.options.cellBudget) return undefined;
-    const rows: Record<string, unknown>[] = [];
-    for (const row of cells) {
-        if (!Array.isArray(row)) return undefined;
-        const kept: Record<string, unknown> = {};
-        // A definition, not an assignment, thus a column named `__proto__` is a cell and not the prototype of the row.
-        for (const [index, column] of columns.entries())
-            if (row[index] !== undefined) Object.defineProperty(kept, column, { value: row[index], enumerable: true, writable: true, configurable: true });
-        rows.push(kept);
-    }
-    return { ...rest, columns, rows };
+    // A spread makes each empty place of the list `undefined`, and `every` skips an empty place.
+    const listed = [...cells];
+    if (!listed.every(isUnknownArray)) return undefined;
+    return { ...rest, columns, rows: unpackRows({ columns, cells: listed }) };
 }
 
 /** A reply that carries an answer, before the answer unpacks. */

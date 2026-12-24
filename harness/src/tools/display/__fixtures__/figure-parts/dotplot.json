@@ -1,0 +1,227 @@
+{
+    "type": "data-presentation",
+    "id": "figure-dotplot",
+    "title": "A dotplot figure",
+    "content": {
+        "kind": "svg",
+        "markup": "<svg width=\"600\" height=\"400\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" baseProfile=\"full\" viewBox=\"0 0 600 400\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n<rect width=\"600\" height=\"400\" x=\"0\" y=\"0\" fill=\"none\"></rect>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(536.128 317)\" fill=\"#111827\">count</text>\n<circle cx=\"12\" cy=\"21\" r=\"3\" transform=\"translate(536.128 317)\" fill=\"#94a3b8\" class=\"zr0-cls-0\"></circle>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(566.128 338)\" fill=\"#111827\">15</text>\n<circle cx=\"12\" cy=\"37.5\" r=\"7.5\" transform=\"translate(536.128 317)\" fill=\"#94a3b8\" class=\"zr0-cls-0\"></circle>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(566.128 354.5)\" fill=\"#111827\">28.5</text>\n<circle cx=\"12\" cy=\"63\" r=\"12\" transform=\"translate(536.128 317)\" fill=\"#94a3b8\" class=\"zr0-cls-0\"></circle>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(566.128 380)\" fill=\"#111827\">42</text>\n<path d=\"M126 48L126 320\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-1\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(278.986 354)\" fill=\"#6b7280\">gene_ratio</text>\n<path d=\"M126 320L432 320\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-1\"></path>\n<path d=\"M126 116L121 116\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-1\"></path>\n<path d=\"M126 184L121 184\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-1\"></path>\n<path d=\"M126 252L121 252\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-1\"></path>\n<path d=\"M126 320L121 320\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-1\"></path>\n<path d=\"M126 252L121 252\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-1\"></path>\n<path d=\"M126 320L126 325\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-1\"></path>\n<path d=\"M187 320L187 325\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-1\"></path>\n<path d=\"M249 320L249 325\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-1\"></path>\n<path d=\"M310 320L310 325\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-1\"></path>\n<path d=\"M371 320L371 325\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-1\"></path>\n<path d=\"M432 320L432 325\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-1\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" transform=\"translate(117.972 82)\" fill=\"#6b7280\">Interferon response</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" transform=\"translate(117.972 150)\" fill=\"#6b7280\">Cell cycle</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(117.972 218)\" fill=\"#6b7280\">Hypoxia</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(117.972 286)\" fill=\"#6b7280\">Apoptosis</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(125.972 328)\" fill=\"#6b7280\">0.1</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(187.1776 328)\" fill=\"#6b7280\">0.15</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(248.3832 328)\" fill=\"#6b7280\">0.2</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(309.5888 328)\" fill=\"#6b7280\">0.25</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(370.7944 328)\" fill=\"#6b7280\">0.3</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(432 328)\" fill=\"#6b7280\">0.35</text>\n<path d=\"M1 0A1 1 0 1 1 1 -0.01\" transform=\"matrix(12,0,0,12,383.0355,82)\" fill=\"rgb(68,1,84)\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(9,0,0,9,309.5888,150)\" fill=\"rgb(69,9,91)\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(6,0,0,6,236.1421,218)\" fill=\"rgb(67,55,127)\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-4\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(3,0,0,3,162.6954,286)\" fill=\"rgb(253,231,37)\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-5\"></path>\n<path d=\"M-45.3 -147.4l70.7 0l0 185.6l-70.7 0Z\" transform=\"translate(574.672 179.4)\" fill=\"rgb(0,0,0)\" fill-opacity=\"0\" stroke=\"#cfd2d7\" stroke-width=\"0\" class=\"zr0-cls-1\"></path>\n<g clip-path=\"url(#zr0-c-6)\">\n<polygon points=\"0 0 20 0 20 96 0 96\" transform=\"matrix(-1,0,0,-1,574.672,179.4)\" fill=\"url(#zr0-g-7)\" class=\"zr0-cls-8\"></polygon>\n<polygon points=\"0 0 20 0 20 96 0 96\" transform=\"matrix(-1,0,0,-1,574.672,179.4)\" fill=\"url(#zr0-g-9)\" class=\"zr0-cls-10\"></polygon>\n</g>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" x=\"-10\" y=\"16.6\" transform=\"translate(574.672 179.4)\" fill=\"#6b7280\">0.0004</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" x=\"-10\" y=\"-125.80000000000001\" transform=\"translate(574.672 179.4)\" fill=\"#6b7280\">padj</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" x=\"-10\" y=\"-112.60000000000001\" transform=\"translate(574.672 179.4)\" fill=\"#6b7280\">0.0864</text>\n<defs >\n<clipPath id=\"zr0-c-6\">\n<path d=\"M3 0L17 0A3 3 0 0 1 20 3L20 93A3 3 0 0 1 17 96L3 96A3 3 0 0 1 0 93L0 3A3 3 0 0 1 3 0Z\" transform=\"matrix(-1,0,0,-1,574.672,179.4)\" fill=\"#000\" class=\"zr0-cls-11\"></path>\n</clipPath>\n<linearGradient gradientUnits=\"objectBoundingBox\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\" id=\"zr0-g-7\">\n<stop offset=\"0%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"1%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"2%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"3%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"4%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"5%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"6%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"7.000000000000001%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"8%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"9%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"10%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"11%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"12%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"13%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"14.000000000000002%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"15%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"16%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"17%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"18%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"19%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"20%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"21%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"22%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"23%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"24%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"25%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"26%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"27%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"28.000000000000004%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"28.999999999999996%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"30%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"31%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"32%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"33%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"34%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"35%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"36%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"37%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"38%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"39%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"40%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"41%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"42%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"43%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"44%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"45%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"46%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"47%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"48%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"49%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"50%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"51%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"52%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"53%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"54%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"55.00000000000001%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"56.00000000000001%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"56.99999999999999%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"57.99999999999999%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"59%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"60%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"61%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"62%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"63%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"64%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"65%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"66%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"67%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"68%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"69%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"70%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"71%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"72%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"73%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"74%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"75%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"76%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"77%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"78%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"79%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"80%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"81%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"82%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"83%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"84%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"85%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"86%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"87%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"88%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"89%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"90%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"91%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"92%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"93%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"94%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"95%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"96%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"97%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"98%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"99%\" stop-color=\"rgb(207,210,215)\"></stop>\n<stop offset=\"100%\" stop-color=\"rgb(207,210,215)\"></stop>\n</linearGradient>\n<linearGradient gradientUnits=\"objectBoundingBox\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\" id=\"zr0-g-9\">\n<stop offset=\"0%\" stop-color=\"rgb(68,1,84)\"></stop>\n<stop offset=\"1%\" stop-color=\"rgb(68,4,87)\"></stop>\n<stop offset=\"2%\" stop-color=\"rgb(69,8,90)\"></stop>\n<stop offset=\"3%\" stop-color=\"rgb(69,11,93)\"></stop>\n<stop offset=\"4%\" stop-color=\"rgb(69,15,97)\"></stop>\n<stop offset=\"5%\" stop-color=\"rgb(70,18,100)\"></stop>\n<stop offset=\"6%\" stop-color=\"rgb(70,22,103)\"></stop>\n<stop offset=\"7.000000000000001%\" stop-color=\"rgb(71,25,106)\"></stop>\n<stop offset=\"8%\" stop-color=\"rgb(71,28,109)\"></stop>\n<stop offset=\"9%\" stop-color=\"rgb(71,32,112)\"></stop>\n<stop offset=\"10%\" stop-color=\"rgb(72,35,116)\"></stop>\n<stop offset=\"11%\" stop-color=\"rgb(72,39,119)\"></stop>\n<stop offset=\"12%\" stop-color=\"rgb(71,42,120)\"></stop>\n<stop offset=\"13%\" stop-color=\"rgb(70,45,122)\"></stop>\n<stop offset=\"14.000000000000002%\" stop-color=\"rgb(69,48,124)\"></stop>\n<stop offset=\"15%\" stop-color=\"rgb(69,51,125)\"></stop>\n<stop offset=\"16%\" stop-color=\"rgb(68,54,127)\"></stop>\n<stop offset=\"17%\" stop-color=\"rgb(67,57,129)\"></stop>\n<stop offset=\"18%\" stop-color=\"rgb(66,60,130)\"></stop>\n<stop offset=\"19%\" stop-color=\"rgb(65,63,132)\"></stop>\n<stop offset=\"20%\" stop-color=\"rgb(64,66,133)\"></stop>\n<stop offset=\"21%\" stop-color=\"rgb(63,69,135)\"></stop>\n<stop offset=\"22%\" stop-color=\"rgb(62,72,137)\"></stop>\n<stop offset=\"23%\" stop-color=\"rgb(61,75,137)\"></stop>\n<stop offset=\"24%\" stop-color=\"rgb(60,78,138)\"></stop>\n<stop offset=\"25%\" stop-color=\"rgb(59,81,138)\"></stop>\n<stop offset=\"26%\" stop-color=\"rgb(58,84,139)\"></stop>\n<stop offset=\"27%\" stop-color=\"rgb(56,86,139)\"></stop>\n<stop offset=\"28.000000000000004%\" stop-color=\"rgb(55,89,140)\"></stop>\n<stop offset=\"28.999999999999996%\" stop-color=\"rgb(54,92,140)\"></stop>\n<stop offset=\"30%\" stop-color=\"rgb(53,95,141)\"></stop>\n<stop offset=\"31%\" stop-color=\"rgb(52,97,141)\"></stop>\n<stop offset=\"32%\" stop-color=\"rgb(51,100,141)\"></stop>\n<stop offset=\"33%\" stop-color=\"rgb(49,103,142)\"></stop>\n<stop offset=\"34%\" stop-color=\"rgb(48,106,142)\"></stop>\n<stop offset=\"35%\" stop-color=\"rgb(47,108,142)\"></stop>\n<stop offset=\"36%\" stop-color=\"rgb(46,110,142)\"></stop>\n<stop offset=\"37%\" stop-color=\"rgb(45,113,142)\"></stop>\n<stop offset=\"38%\" stop-color=\"rgb(44,115,142)\"></stop>\n<stop offset=\"39%\" stop-color=\"rgb(43,117,142)\"></stop>\n<stop offset=\"40%\" stop-color=\"rgb(42,120,142)\"></stop>\n<stop offset=\"41%\" stop-color=\"rgb(41,122,142)\"></stop>\n<stop offset=\"42%\" stop-color=\"rgb(40,124,142)\"></stop>\n<stop offset=\"43%\" stop-color=\"rgb(39,127,142)\"></stop>\n<stop offset=\"44%\" stop-color=\"rgb(38,129,142)\"></stop>\n<stop offset=\"45%\" stop-color=\"rgb(38,131,142)\"></stop>\n<stop offset=\"46%\" stop-color=\"rgb(37,134,141)\"></stop>\n<stop offset=\"47%\" stop-color=\"rgb(36,136,141)\"></stop>\n<stop offset=\"48%\" stop-color=\"rgb(36,139,140)\"></stop>\n<stop offset=\"49%\" stop-color=\"rgb(35,141,140)\"></stop>\n<stop offset=\"50%\" stop-color=\"rgb(35,144,140)\"></stop>\n<stop offset=\"51%\" stop-color=\"rgb(34,147,139)\"></stop>\n<stop offset=\"52%\" stop-color=\"rgb(33,149,139)\"></stop>\n<stop offset=\"53%\" stop-color=\"rgb(33,152,138)\"></stop>\n<stop offset=\"54%\" stop-color=\"rgb(32,154,138)\"></stop>\n<stop offset=\"55.00000000000001%\" stop-color=\"rgb(31,157,137)\"></stop>\n<stop offset=\"56.00000000000001%\" stop-color=\"rgb(32,159,136)\"></stop>\n<stop offset=\"56.99999999999999%\" stop-color=\"rgb(34,161,135)\"></stop>\n<stop offset=\"57.99999999999999%\" stop-color=\"rgb(36,164,133)\"></stop>\n<stop offset=\"59%\" stop-color=\"rgb(38,166,132)\"></stop>\n<stop offset=\"60%\" stop-color=\"rgb(40,168,131)\"></stop>\n<stop offset=\"61%\" stop-color=\"rgb(42,170,129)\"></stop>\n<stop offset=\"62%\" stop-color=\"rgb(44,173,128)\"></stop>\n<stop offset=\"63%\" stop-color=\"rgb(46,175,126)\"></stop>\n<stop offset=\"64%\" stop-color=\"rgb(48,177,125)\"></stop>\n<stop offset=\"65%\" stop-color=\"rgb(50,179,123)\"></stop>\n<stop offset=\"66%\" stop-color=\"rgb(52,182,122)\"></stop>\n<stop offset=\"67%\" stop-color=\"rgb(55,184,120)\"></stop>\n<stop offset=\"68%\" stop-color=\"rgb(60,186,117)\"></stop>\n<stop offset=\"69%\" stop-color=\"rgb(65,188,114)\"></stop>\n<stop offset=\"70%\" stop-color=\"rgb(70,190,111)\"></stop>\n<stop offset=\"71%\" stop-color=\"rgb(75,192,108)\"></stop>\n<stop offset=\"72%\" stop-color=\"rgb(80,194,105)\"></stop>\n<stop offset=\"73%\" stop-color=\"rgb(85,196,102)\"></stop>\n<stop offset=\"74%\" stop-color=\"rgb(91,198,99)\"></stop>\n<stop offset=\"75%\" stop-color=\"rgb(96,200,96)\"></stop>\n<stop offset=\"76%\" stop-color=\"rgb(101,202,93)\"></stop>\n<stop offset=\"77%\" stop-color=\"rgb(106,204,90)\"></stop>\n<stop offset=\"78%\" stop-color=\"rgb(111,206,87)\"></stop>\n<stop offset=\"79%\" stop-color=\"rgb(118,208,83)\"></stop>\n<stop offset=\"80%\" stop-color=\"rgb(124,209,79)\"></stop>\n<stop offset=\"81%\" stop-color=\"rgb(131,211,75)\"></stop>\n<stop offset=\"82%\" stop-color=\"rgb(137,212,71)\"></stop>\n<stop offset=\"83%\" stop-color=\"rgb(143,214,67)\"></stop>\n<stop offset=\"84%\" stop-color=\"rgb(150,215,63)\"></stop>\n<stop offset=\"85%\" stop-color=\"rgb(156,216,59)\"></stop>\n<stop offset=\"86%\" stop-color=\"rgb(163,218,55)\"></stop>\n<stop offset=\"87%\" stop-color=\"rgb(169,219,51)\"></stop>\n<stop offset=\"88%\" stop-color=\"rgb(175,221,47)\"></stop>\n<stop offset=\"89%\" stop-color=\"rgb(182,222,43)\"></stop>\n<stop offset=\"90%\" stop-color=\"rgb(188,223,42)\"></stop>\n<stop offset=\"91%\" stop-color=\"rgb(195,224,42)\"></stop>\n<stop offset=\"92%\" stop-color=\"rgb(201,225,41)\"></stop>\n<stop offset=\"93%\" stop-color=\"rgb(208,225,41)\"></stop>\n<stop offset=\"94%\" stop-color=\"rgb(214,226,40)\"></stop>\n<stop offset=\"95%\" stop-color=\"rgb(221,227,40)\"></stop>\n<stop offset=\"96%\" stop-color=\"rgb(227,228,39)\"></stop>\n<stop offset=\"97%\" stop-color=\"rgb(234,229,39)\"></stop>\n<stop offset=\"98%\" stop-color=\"rgb(240,229,38)\"></stop>\n<stop offset=\"99%\" stop-color=\"rgb(247,230,38)\"></stop>\n<stop offset=\"100%\" stop-color=\"rgb(253,231,37)\"></stop>\n</linearGradient>\n</defs>\n<style ><![CDATA[\n.zr0-cls-0:hover {\ncursor:pointer;\nfill:rgba(162,179,202,1);\n}\n.zr0-cls-1:hover {\npointer-events:none;\n}\n.zr0-cls-2:hover {\ncursor:pointer;\nfill:rgba(74,1,92,1);\n}\n.zr0-cls-3:hover {\ncursor:pointer;\nfill:rgba(75,9,100,1);\n}\n.zr0-cls-4:hover {\ncursor:pointer;\nfill:rgba(73,60,139,1);\n}\n.zr0-cls-5:hover {\ncursor:pointer;\nfill:rgba(255,254,40,1);\n}\n.zr0-cls-11:hover {\ncursor:pointer;\nfill:rgba(0,0,0,1);\n}\n.zr0-cls-8:hover {\ncursor:pointer;\nfill:[object Object];\n}\n.zr0-cls-10:hover {\ncursor:pointer;\nfill:[object Object];\n}\n\n]]>\n\n</style>\n</svg>",
+        "figure": {
+            "type": "dotplot",
+            "option": {
+                "tooltip": {
+                    "trigger": "item",
+                    "formatter": "{a}: {c}"
+                },
+                "xAxis": {
+                    "type": "value",
+                    "scale": true,
+                    "name": "gene_ratio",
+                    "nameLocation": "middle",
+                    "nameGap": 34,
+                    "boundaryGap": [
+                        "6%",
+                        "6%"
+                    ],
+                    "axisLabel": {
+                        "hideOverlap": true,
+                        "interval": 0
+                    }
+                },
+                "yAxis": {
+                    "type": "category",
+                    "data": [
+                        "Interferon response",
+                        "Cell cycle",
+                        "Hypoxia",
+                        "Apoptosis"
+                    ],
+                    "inverse": true,
+                    "axisLabel": {
+                        "interval": 0
+                    }
+                },
+                "series": [
+                    {
+                        "type": "scatter",
+                        "name": "pathway",
+                        "data": [
+                            [
+                                0.31,
+                                0,
+                                0.0004,
+                                42
+                            ],
+                            [
+                                0.25,
+                                1,
+                                0.0024000000000000002,
+                                33
+                            ],
+                            [
+                                0.19,
+                                2,
+                                0.014400000000000001,
+                                24
+                            ],
+                            [
+                                0.13,
+                                3,
+                                0.0864,
+                                15
+                            ]
+                        ]
+                    }
+                ],
+                "visualMap": [
+                    {
+                        "type": "continuous",
+                        "seriesIndex": [
+                            0
+                        ],
+                        "dimension": 2,
+                        "min": 0.0004,
+                        "max": 0.0864,
+                        "calculable": false,
+                        "orient": "vertical",
+                        "right": 0,
+                        "top": "8%",
+                        "text": [
+                            "padj\n0.0864",
+                            "0.0004"
+                        ],
+                        "inRange": {
+                            "color": [
+                                "#440154",
+                                "#482777",
+                                "#3e4989",
+                                "#31688e",
+                                "#26828e",
+                                "#1f9e89",
+                                "#35b779",
+                                "#6ece58",
+                                "#b5de2b",
+                                "#fde725"
+                            ]
+                        },
+                        "itemHeight": 100
+                    },
+                    {
+                        "type": "continuous",
+                        "show": false,
+                        "seriesIndex": [
+                            0
+                        ],
+                        "dimension": 3,
+                        "min": 15,
+                        "max": 42,
+                        "inRange": {
+                            "symbolSize": [
+                                6,
+                                24
+                            ]
+                        }
+                    }
+                ],
+                "grid": {
+                    "right": "28%",
+                    "top": "12%",
+                    "bottom": "20%",
+                    "left": "10%"
+                },
+                "graphic": [
+                    {
+                        "type": "group",
+                        "right": 8,
+                        "bottom": 8,
+                        "children": [
+                            {
+                                "type": "text",
+                                "x": 0,
+                                "y": 0,
+                                "style": {
+                                    "text": "count",
+                                    "fill": "#222222",
+                                    "fontFamily": "Helvetica, Arial, sans-serif",
+                                    "fontSize": 12
+                                }
+                            },
+                            {
+                                "type": "circle",
+                                "shape": {
+                                    "cx": 12,
+                                    "cy": 21,
+                                    "r": 3
+                                },
+                                "style": {
+                                    "fill": "#94a3b8"
+                                }
+                            },
+                            {
+                                "type": "text",
+                                "x": 30,
+                                "y": 21,
+                                "style": {
+                                    "text": "15",
+                                    "fill": "#222222",
+                                    "fontFamily": "Helvetica, Arial, sans-serif",
+                                    "fontSize": 12,
+                                    "verticalAlign": "middle"
+                                }
+                            },
+                            {
+                                "type": "circle",
+                                "shape": {
+                                    "cx": 12,
+                                    "cy": 37.5,
+                                    "r": 7.5
+                                },
+                                "style": {
+                                    "fill": "#94a3b8"
+                                }
+                            },
+                            {
+                                "type": "text",
+                                "x": 30,
+                                "y": 37.5,
+                                "style": {
+                                    "text": "28.5",
+                                    "fill": "#222222",
+                                    "fontFamily": "Helvetica, Arial, sans-serif",
+                                    "fontSize": 12,
+                                    "verticalAlign": "middle"
+                                }
+                            },
+                            {
+                                "type": "circle",
+                                "shape": {
+                                    "cx": 12,
+                                    "cy": 63,
+                                    "r": 12
+                                },
+                                "style": {
+                                    "fill": "#94a3b8"
+                                }
+                            },
+                            {
+                                "type": "text",
+                                "x": 30,
+                                "y": 63,
+                                "style": {
+                                    "text": "42",
+                                    "fill": "#222222",
+                                    "fontFamily": "Helvetica, Arial, sans-serif",
+                                    "fontSize": 12,
+                                    "verticalAlign": "middle"
+                                }
+                            }
+                        ]
+                    }
+                ],
+                "legend": {
+                    "show": false
+                }
+            },
+            "heightPx": 400
+        }
+    }
+}

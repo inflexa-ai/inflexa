@@ -1,8 +1,9 @@
 /**
  * The look of the chat agent at a chart, before the person sees it.
  *
- * `draw_chart` draws an ECharts option, gives the picture to the model, and keeps the chart under an id. `show_user`
- * shows a chart by this id only, thus no chart reaches the person before the agent had its picture.
+ * `draw_chart` draws an ECharts option of the agent or a figure of the report (`draw-figure.ts`), gives the picture to
+ * the model, and keeps the chart under an id. `show_user` shows a chart by this id only, thus no chart reaches the person
+ * before the agent had its picture.
  */
 
 import { createHash } from "node:crypto";
@@ -17,11 +18,12 @@ import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { TOOL_OUTPUT_KEEP_MAX, type ToolOutputStore } from "../../loop/tool-output.js";
 import { chartPageSize } from "../../report-render/design.js";
-import { createDrawCard } from "../../report-render/picture.js";
+import { createDrawCard, createDrawFigure } from "../../report-render/picture.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import type { TableRows } from "../script/file-tools.js";
+import { readChartTable } from "./chart-table.js";
+import { drawFigure, figureCardSchema, figureInput } from "./draw-figure.js";
 import { defineTool, withToolResultImage, type Tool, type ToolError } from "../define-tool.js";
-import { validatePath } from "../lib/path-validation.js";
-import { readTableRows } from "../script/file-tools.js";
 import { headerRowCount, normalizeEchartSpec } from "./normalize-echart-spec.js";
 
 export const DRAW_CHART_TOOL_ID = "draw_chart";
@@ -29,10 +31,7 @@ export const DRAW_CHART_TOOL_ID = "draw_chart";
 /** The size of a chart in a chat: the hosts draw it 320 pixels high. */
 const CARD_SIZE = chartPageSize(320);
 
-/** A scatter of 40,000 rows can pass the memory of a decode worker. */
-export const PICTURE_ROW_LIMIT = 20_000;
-
-const drawChartInput = z.object({
+const chartOption = z.object({
     title: z.string().optional().describe("The heading of the card, and the only title of the chart. It also gives the name of the PNG download."),
     spec: z
         // oxlint-disable-next-line @inflexa-ai/no-empty-schema -- the chart runtime owns the shape of its option
@@ -48,7 +47,19 @@ const drawChartInput = z.object({
         ),
 });
 
-export type DrawnChart = z.infer<typeof drawChartInput>;
+const ONE_FORM = "Give `spec`, with an optional `dataPath`, or `figure`, which has its own `dataPath`. Never both.";
+
+const drawChartInput = chartOption
+    .partial({ spec: true })
+    .extend({ figure: figureInput.optional().describe("A canonical figure of its field, drawn from the columns of a CSV file. Give it in place of `spec`.") })
+    .refine(({ spec, dataPath, figure }) => (figure === undefined ? spec !== undefined : spec === undefined && dataPath === undefined), { message: ONE_FORM });
+
+export type DrawChartInput = z.infer<typeof drawChartInput>;
+
+/** A chart as the store keeps it: the option of the agent, or the finished card of a figure. */
+const drawnChart = z.union([chartOption, figureCardSchema]);
+
+export type DrawnChart = z.infer<typeof drawnChart>;
 
 export type DrawChartResult =
     | { outcome: "refused"; reason: string }
@@ -68,11 +79,12 @@ export async function readDrawnChart(store: ToolOutputStore, analysisId: string,
     const kept = unwrapOrThrow(await store.get(analysisId, chartId));
     // The store also holds the long results of other tools.
     if (kept?.toolName !== DRAW_CHART_TOOL_ID) return undefined;
-    return parseJsonAs(kept.content, drawChartInput);
+    return parseJsonAs(kept.content, drawnChart);
 }
 
-export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawnChart, DrawChartResult> {
+export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInput, DrawChartResult> {
     const draw = createDrawCard();
+    const drawCanonical = createDrawFigure();
     return defineTool({
         id: DRAW_CHART_TOOL_ID,
         description:
@@ -80,35 +92,55 @@ export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawnChart, D
             "Look for labels that overlap or are cut, for an empty plot, for marks that hide each other, and for a wrong scale. Correct the option and draw again until a person can read it, then show only the last one. " +
             "`missingColumns` names each column of an `encode` that the data does not have: such a chart draws other data than you mean. " +
             "The colors of the app can differ from the picture. " +
+            "For a heatmap of a matrix, the intersections of sets, a survival curve, a distribution in each group (violin), a forest plot, and an enrichment or marker dot plot, give `figure`: it draws the canonical form, with its risk table, trees, or legend. For each other chart, author `spec`. " +
             "For a chart file in a document, use `render_chart` in a script.",
         inputSchema: drawChartInput,
         view: "none",
         describeCall: ({ title }) => title ?? "chart",
         describeResult: (_input, result) => result.outcome,
-        execute: async (chart, ctx): Promise<Result<DrawChartResult, ToolError>> => {
-            const content = JSON.stringify(chart);
-            if (content.length > TOOL_OUTPUT_KEEP_MAX) {
+        execute: async ({ title, spec, dataPath, figure }, ctx): Promise<Result<DrawChartResult, ToolError>> => {
+            const readTable = (path: string, columns?: readonly string[]): Promise<Result<TableRows, string>> =>
+                readChartTable({ workspaceFs: deps.workspaceFs, session: ctx.session, path, columns, signal: ctx.signal });
+            const keep = async (chart: DrawnChart): Promise<string> => {
+                const content = JSON.stringify(chart);
+                // The order of the members stays, because the members of a row object give its columns in their order.
+                const chartId = `chart_${createHash("sha256").update(content).digest("hex").slice(0, 20)}`;
+                const { analysisId, threadId } = analysisScopeOf(ctx.session.scope);
+                unwrapOrThrow(
+                    await deps.toolOutputStore.put({
+                        analysisId,
+                        ref: chartId,
+                        toolName: DRAW_CHART_TOOL_ID,
+                        toolCallId: ctx.invocationId,
+                        threadId,
+                        content,
+                        totalLength: content.length,
+                    }),
+                );
+                return chartId;
+            };
+
+            if (figure !== undefined) {
+                const drawn = await drawFigure(figure, title, { readTable, draw: drawCanonical, signal: ctx.signal });
+                if (drawn.isErr()) return refused(drawn.error);
+                const { card, png } = drawn.value;
+                return withPicture({ outcome: "drawn", chartId: await keep(card), missingColumns: undefined, note: undefined }, png);
+            }
+            if (spec === undefined) return refused(ONE_FORM);
+
+            const chart = { title, spec, dataPath };
+            const { length } = JSON.stringify(chart);
+            if (length > TOOL_OUTPUT_KEEP_MAX) {
                 return refused(
-                    `the option holds ${String(content.length)} characters, over the limit of ${String(TOOL_OUTPUT_KEEP_MAX)}; put its rows into a CSV file and pass \`dataPath\``,
+                    `the option holds ${String(length)} characters, over the limit of ${String(TOOL_OUTPUT_KEEP_MAX)}; put its rows into a CSV file and pass \`dataPath\``,
                 );
             }
             // The card gets this option, and the host adds the rows. Thus the layout does not read the rows here either.
-            let option = normalizeEchartSpec(chart.spec, { title: chart.title });
+            let option = normalizeEchartSpec(spec, { title });
             let dataColumns: string[] | undefined;
             let note: string | undefined;
-            const { dataPath } = chart;
             if (dataPath !== undefined) {
-                if (validatePath(dataPath) !== null) return refused(`${dataPath} is not an analysis-rooted path`);
-                if (!dataPath.toLowerCase().endsWith(".csv")) return refused(`${dataPath} is not a CSV file, and the chat draws a chart from a CSV file only`);
-                const table = await readTableRows({
-                    workspaceFs: deps.workspaceFs,
-                    session: ctx.session,
-                    path: dataPath,
-                    columns: undefined,
-                    limit: PICTURE_ROW_LIMIT,
-                    tooLarge: "make a smaller CSV with run_script",
-                    signal: ctx.signal,
-                });
+                const table = await readTable(dataPath);
                 if (table.isErr()) return refused(table.error);
                 const { columns, rows, totalRows } = table.value;
                 dataColumns = columns;
@@ -122,24 +154,14 @@ export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawnChart, D
             const picture = await draw(option, CARD_SIZE, ctx.signal);
             if (picture.isErr()) return refused(picture.error);
 
-            // The order of the members stays, because the members of a row object give its columns in their order.
-            const chartId = `chart_${createHash("sha256").update(content).digest("hex").slice(0, 20)}`;
-            const { analysisId, threadId } = analysisScopeOf(ctx.session.scope);
-            unwrapOrThrow(
-                await deps.toolOutputStore.put({
-                    analysisId,
-                    ref: chartId,
-                    toolName: DRAW_CHART_TOOL_ID,
-                    toolCallId: ctx.invocationId,
-                    threadId,
-                    content,
-                    totalLength: content.length,
-                }),
-            );
-            const result: DrawChartResult = { outcome: "drawn", chartId, missingColumns: missingColumnsOf(option, dataColumns), note };
-            return ok(withToolResultImage(result, { base64: Buffer.from(picture.value).toString("base64"), mediaType: "image/png" }));
+            const missingColumns = missingColumnsOf(option, dataColumns);
+            return withPicture({ outcome: "drawn", chartId: await keep(chart), missingColumns, note }, picture.value);
         },
     });
+}
+
+function withPicture(result: DrawChartResult, png: Uint8Array): Result<DrawChartResult, ToolError> {
+    return ok(withToolResultImage(result, { base64: Buffer.from(png).toString("base64"), mediaType: "image/png" }));
 }
 
 function refused(reason: string): Result<DrawChartResult, ToolError> {

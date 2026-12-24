@@ -46,6 +46,27 @@ describe("PresentationContentSchema — echart dataPath", () => {
     });
 });
 
+describe("PresentationContentSchema — the figure of an svg", () => {
+    const figure = { type: "km", option: { series: [{ type: "custom", renderItem: "interval" }] }, heightPx: 400, widthPx: 480 };
+    const card = (member: unknown) => ({ type: "data-presentation", id: "p1", title: "Survival", content: { kind: "svg", markup: "<svg/>", figure: member } });
+
+    test("keeps the figure, also one with no width", () => {
+        const { widthPx: _width, ...full } = figure;
+        for (const kept of [figure, full]) expect(PresentationPartSchema.parse(card(kept)).content).toEqual({ kind: "svg", markup: "<svg/>", figure: kept });
+    });
+
+    test("scenario: A figure with a wrong shape", () => {
+        for (const bad of [{ ...figure, option: undefined }, { ...figure, heightPx: "400" }, "km", null]) {
+            expect(PresentationPartSchema.parse(card(bad))).toEqual({
+                type: "data-presentation",
+                id: "p1",
+                title: "Survival",
+                content: { kind: "svg", markup: "<svg/>", figure: undefined },
+            });
+        }
+    });
+});
+
 describe("PresentationContentSchema — structure", () => {
     const structure = {
         kind: "structure" as const,
