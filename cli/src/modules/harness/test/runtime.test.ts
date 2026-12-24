@@ -241,6 +241,7 @@ function recordingSeams(calls: string[]): BootSeams {
                 usageRecorder: deps.core.usageRecorder ?? createNoopUsageRecorder(),
                 askGateway,
                 resolveProjectView: deps.core.resolveProjectView,
+                readAccess: conversation.workspaceFs.readAccess,
             });
             lastChatTurns = chatTurns;
             return {
