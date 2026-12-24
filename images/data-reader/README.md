@@ -63,6 +63,14 @@ there too. Without this, the read fails only in the locked process.
 Do not read pixels of an image there. The library of the images starts its threads at the
 first pixels, and a fork has no threads. A decoder would then wait without end.
 
+### A known limit
+
+A read of a gene can need more memory than its decoder has. The answer is then
+`too-large` or `unsupported`, although the file is correct and the facts give parts for
+the gene. The library that reads HDF5 gives the same error for a broken file, thus the
+service cannot always select the correct word. No answer has a wrong number, and the maps
+and the columns of the file still open.
+
 ## The log
 
 The service writes one JSON line for each read. The line holds sizes, times, and the
