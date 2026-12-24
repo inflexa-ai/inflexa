@@ -6,6 +6,7 @@ usage: python -m tests.host <folder> [--delay <ms>] [--mbit <n>]
 import argparse
 import json
 import re
+import socket
 import threading
 import time
 from collections.abc import Callable
@@ -27,6 +28,13 @@ def new_key() -> rsa.RSAPrivateKey:
 
 def public(key: rsa.RSAPrivateKey, kid: str) -> dict[str, Any]:
     return {**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key())), "kid": kid, "use": "sig", "alg": "RS256"}
+
+
+def network_address() -> str:
+    """The address of this container in its private network. The reader goes there for each host."""
+    address = socket.gethostbyname(socket.gethostname())
+    assert not address.startswith("127."), "the tests need a network"
+    return address
 
 
 class Host:

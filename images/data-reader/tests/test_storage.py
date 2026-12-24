@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.client import Reader
-from tests.host import Host, send
+from tests.host import Host, network_address, send
 
 Fault = Callable[[BaseHTTPRequestHandler], bool]
 
@@ -112,8 +112,10 @@ def test_one_failure_of_the_storage_is_repaired(reader: Reader, host: Host, file
 
 
 def test_a_storage_that_does_not_answer(reader: Reader, host: Host) -> None:
-    grant = host.grant("by_cell.h5ad", files=[{**host.file("by_cell.h5ad"), "url": "http://127.0.0.1:9/file"}])
+    at = len(reader.lines)
+    grant = host.grant("by_cell.h5ad", files=[{**host.file("by_cell.h5ad"), "url": f"http://{network_address()}:9/file"}])
     assert reader.read(grant, "facts").refusal == (502, "storage_failed")
+    assert reader.line(at)["reason"] == "storage"
 
 
 def test_the_log_line_of_a_read(reader: Reader, host: Host) -> None:
