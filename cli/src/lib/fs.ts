@@ -12,7 +12,7 @@ import {
     writeFileSync,
     type Stats,
 } from "node:fs";
-import { access, mkdir, open, readlink, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, open, opendir, readlink, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { type Result, ResultAsync, ok, err } from "neverthrow";
 import PQueue from "p-queue";
 
@@ -200,6 +200,80 @@ export function pathExistsAsync(path: string): Promise<boolean> {
         () => true,
         () => false,
     );
+}
+
+/** What a look at a path found. `unreadable`: the system gave a failure that does not say that nothing is there. */
+export type PathLook = "there" | "gone" | "unreadable";
+
+/**
+ * The read of `path` in `pending`, or a new one from `start`. A read on a hung mount cannot be canceled and keeps its
+ * thread until the mount answers, thus each later read of the path joins it.
+ */
+function joinPending<T>(pending: Map<string, Promise<T>>, path: string, start: () => Promise<T>): Promise<T> {
+    const running = pending.get(path);
+    if (running !== undefined) return running;
+    const started = start();
+    pending.set(path, started);
+    const drop = (): boolean => pending.delete(path);
+    void started.then(drop, drop);
+    return started;
+}
+
+/** The looks of {@link lookAtPath} that have not settled, by path. */
+const pendingLooks = new Map<string, Promise<PathLook>>();
+
+/**
+ * What the system says about `path`. Only its answer that nothing is there is `gone`. Each other failure, for example no
+ * permission or a stale mount, is `unreadable`: a caller that deletes data must not read it as an absent path. A second
+ * look at a path that does not answer joins the first one.
+ */
+export function lookAtPath(path: string, look: (path: string) => Promise<unknown> = stat): Promise<PathLook> {
+    return joinPending(pendingLooks, path, () =>
+        look(path).then(
+            (): PathLook => "there",
+            (cause: unknown): PathLook => (isAbsence(cause) ? "gone" : "unreadable"),
+        ),
+    );
+}
+
+/** Whether a thrown file system error says that nothing is at the path. */
+export function isAbsence(cause: unknown): boolean {
+    return ["ENOENT", "ENOTDIR"].includes(errnoCode(cause) ?? "");
+}
+
+/** The reads of {@link isLink} that have not settled, by path. */
+const pendingLinks = new Map<string, Promise<Result<boolean, FsError>>>();
+
+/** Whether a link is at `path`, also when nothing is at its target. An absent path is `false`. */
+export function isLink(path: string, op: string): ResultAsync<boolean, FsError> {
+    const read = async (): Promise<Result<boolean, FsError>> => {
+        try {
+            return ok((await lstat(path)).isSymbolicLink());
+        } catch (cause) {
+            return isAbsence(cause) ? ok(false) : err({ type: "io_failed", op, cause });
+        }
+    };
+    return new ResultAsync(joinPending(pendingLinks, path, read));
+}
+
+/** The reads of {@link isEmptyFolder} that have not settled, by path. */
+const pendingFolders = new Map<string, Promise<Result<boolean, FsError>>>();
+
+/** Whether the folder at `path` holds nothing. It reads one entry at most. */
+export function isEmptyFolder(path: string, op: string): ResultAsync<boolean, FsError> {
+    const read = async (): Promise<Result<boolean, FsError>> => {
+        try {
+            const folder = await opendir(path);
+            try {
+                return ok((await folder.read()) === null);
+            } finally {
+                await folder.close();
+            }
+        } catch (cause) {
+            return err({ type: "io_failed", op, cause });
+        }
+    };
+    return new ResultAsync(joinPending(pendingFolders, path, read));
 }
 
 /**

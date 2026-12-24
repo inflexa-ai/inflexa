@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { errAsync, okAsync } from "neverthrow";
@@ -9,15 +9,15 @@ import type { BusyReason } from "../../../api/analyses.ts";
 import { runCliAsync } from "../../../test_support/cli.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { startTestServer, type TestServer } from "../../../test_support/server.ts";
-import { insertAnchor } from "../../../db/primary_mutation.ts";
-import { getAnchor, listAnalysesByAnchor } from "../../../db/primary_query.ts";
+import { insertAnchor, updateAnchorCachedPath } from "../../../db/primary_mutation.ts";
+import { getAnchor, listAnalysesByAnchor, listAnchorHomes, type AnchorHome } from "../../../db/primary_query.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import type { Anchor } from "../../../types/anchor.ts";
+import type { PathLook } from "../../../lib/fs.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { canonicalPathAsync } from "../../../lib/paths.ts";
-import { reclaimDeadAnchors, type PurgeAnalysisFn } from "../backstop.ts";
+import { reclaimDeadAnchors, stillDeadAnchors, type PurgeAnalysisFn } from "../backstop.ts";
 import { writeMarker } from "../marker.ts";
-import { present } from "../../../lib/present.ts";
 
 const created: string[] = [];
 
@@ -67,6 +67,25 @@ describe("inflexa repair and prune (e2e)", () => {
         expect(result.stdout).toContain("Nothing to prune.");
     });
 
+    test("with no terminal, a piped yes deletes only the anchors with no warning, and the command names what it kept (scenario: A prune with no terminal)", async () => {
+        const lived = tmp();
+        writeFileSync(join(lived, "notes.txt"), "x");
+        const mountPoint = tmp();
+        for (const [id, cachedPath] of [
+            ["clear", join(lived, "study")],
+            ["warned", join(mountPoint, "study")],
+        ] as const)
+            insertAnchor({ id, createdAt: 1, updatedAt: 1, cachedPath, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+
+        const result = await runCliAsync(["prune"], { env: server.childEnv, stdin: "y\n" });
+
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout).toContain("Pruned 1 anchor(s).");
+        expect(result.stdout).toContain(`Kept anchor warned  ${join(mountPoint, "study")}: ${mountPoint} can be the place of a drive that is not connected.`);
+        expect(getAnchor("clear")._unsafeUnwrap()).toBeNull();
+        expect(getAnchor("warned")._unsafeUnwrap()).not.toBeNull();
+    });
+
     test("fails when there is no marker at the path", async () => {
         const empty = tmp();
         const result = await runCliAsync(["repair", empty], { env: server.childEnv });
@@ -110,6 +129,11 @@ describe("prune reclaims Postgres before it touches SQLite", () => {
         return getAnchor(DEAD_ANCHOR)._unsafeUnwrap();
     }
 
+    /** The dead anchor with its analyses, as the prune route reads them before the reclaim. */
+    function listed(): AnchorHome[] {
+        return listAnchorHomes([DEAD_ANCHOR])._unsafeUnwrap();
+    }
+
     /** The busy gate of an analysis that no work holds. */
     const idle = (): Promise<BusyReason[]> => Promise.resolve([]);
 
@@ -140,7 +164,7 @@ describe("prune reclaims Postgres before it touches SQLite", () => {
         const seeded = seedDeadAnchor(2);
         const t = recordingPurge();
 
-        const outcome = await reclaimDeadAnchors([present(deadAnchor())], t.purge, idle);
+        const outcome = await reclaimDeadAnchors(listed(), t.purge, idle);
 
         expect(outcome.isOk()).toBe(true);
         expect(t.purged.toSorted()).toEqual(seeded.map((a) => a.id).toSorted());
@@ -150,19 +174,19 @@ describe("prune reclaims Postgres before it touches SQLite", () => {
         // And afterwards the rows and the anchor are gone, so the prune did complete.
         expect(survivingAnalysisIds()).toEqual([]);
         expect(deadAnchor()).toBeNull();
-        expect(outcome._unsafeUnwrap()).toEqual({ purged: seeded.length });
+        expect(outcome._unsafeUnwrap()).toEqual({ pruned: [DEAD_ANCHOR], purged: seeded.length });
     });
 
     test("an anchor that held no analyses is pruned with no purge at all", async () => {
         insertAnchor({ id: DEAD_ANCHOR, createdAt: 1, updatedAt: 1, cachedPath: "/gone/forever", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
         const t = recordingPurge();
 
-        const outcome = await reclaimDeadAnchors([present(deadAnchor())], t.purge, idle);
+        const outcome = await reclaimDeadAnchors(listed(), t.purge, idle);
 
         // Nothing to reclaim ⇒ the purge, and with it the need for a booted runtime, never comes.
         expect(t.purged).toEqual([]);
         // The anchor is still pruned; skipping the reclaim skips only the reclaim.
-        expect(outcome._unsafeUnwrap()).toEqual({ purged: 0 });
+        expect(outcome._unsafeUnwrap()).toEqual({ pruned: [DEAD_ANCHOR], purged: 0 });
         expect(deadAnchor()).toBeNull();
     });
 
@@ -172,7 +196,7 @@ describe("prune reclaims Postgres before it touches SQLite", () => {
         // ahead of the purges for every analysis but that one.
         const failing = recordingPurge((attempt) => attempt === 2);
 
-        const aborted = await reclaimDeadAnchors([present(deadAnchor())], failing.purge, idle);
+        const aborted = await reclaimDeadAnchors(listed(), failing.purge, idle);
 
         expect(aborted._unsafeUnwrapErr()).toMatchObject({ type: "purge_failed", cause: pgErr });
         // Including the analysis whose purge DID succeed: the anchor is deleted as a unit, so keeping
@@ -183,11 +207,33 @@ describe("prune reclaims Postgres before it touches SQLite", () => {
         // The recovery the abort promises: the anchor is still dead, the analyses are still listed, and
         // the purge is idempotent — so running it again is all it takes.
         const retry = recordingPurge();
-        const outcome = await reclaimDeadAnchors([present(deadAnchor())], retry.purge, idle);
+        const outcome = await reclaimDeadAnchors(listed(), retry.purge, idle);
 
         expect(outcome.isOk()).toBe(true);
         expect(retry.purged.toSorted()).toEqual(seeded.map((a) => a.id).toSorted());
         expect(survivingAnalysisIds()).toEqual([]);
         expect(deadAnchor()).toBeNull();
+    });
+});
+
+describe("stillDeadAnchors", () => {
+    test("keeps only the anchors whose folder is gone and that got no new folder, and ends at the deadline", async () => {
+        const ids = ["gone", "back", "hung", "repaired", "locked"];
+        for (const id of ids) insertAnchor({ id, createdAt: 1, updatedAt: 1, cachedPath: `/x/${id}`, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        const listed = listAnchorHomes(ids)._unsafeUnwrap();
+        const lookAt = (path: string): Promise<PathLook> => {
+            if (path === "/x/hung") return new Promise<PathLook>(() => undefined);
+            if (path === "/x/repaired") updateAnchorCachedPath("repaired", "/x/new")._unsafeUnwrap();
+            if (path === "/x/locked") return Promise.resolve("unreadable");
+            return Promise.resolve(path === "/x/back" ? "there" : "gone");
+        };
+
+        const still = (await stillDeadAnchors(listed, lookAt, 20))._unsafeUnwrap();
+
+        expect(still.dead.map((a) => a.anchorId)).toEqual(["gone"]);
+        expect(still.kept.toSorted((a, b) => a.anchorId.localeCompare(b.anchorId))).toEqual([
+            { anchorId: "hung", path: "/x/hung", places: [{ path: "/x/hung", reason: "no_answer" }] },
+            { anchorId: "locked", path: "/x/locked", places: [{ path: "/x/locked", reason: "unreadable" }] },
+        ]);
     });
 });
