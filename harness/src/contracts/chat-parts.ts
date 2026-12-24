@@ -187,8 +187,11 @@ export type FileReferenceEntry = {
     path: string;
     runId?: string;
     caption?: string;
-    /** Present for a file of another analysis of the project. A host renders it apart, and resolves `path` in that analysis. */
-    fromAnalysis?: { analysisId: string; name: string };
+    /**
+     * Present for a file of another analysis of the project. A host renders it apart, and resolves `path` in that
+     * analysis. A host can give only the id, and the reader then finds the name with its own right.
+     */
+    fromAnalysis?: { analysisId: string; name?: string };
 };
 
 export type FileReferencePart = {

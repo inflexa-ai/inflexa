@@ -14,7 +14,7 @@ import { unwrapOrThrow } from "../../lib/result.js";
 import type { Querier } from "../../state/db.js";
 import { downloadSourcesOf, projectFileOf } from "./download-sources.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
-import type { FromAnalysis } from "../../workspace/read-access.js";
+import { withAnalysisId, type FromAnalysis } from "../../workspace/read-access.js";
 
 type FileStatOutput =
     | { status: "ok"; path: string; type: "file" | "directory"; size: number; source?: string; fromAnalysis?: FromAnalysis }
@@ -40,7 +40,7 @@ export function createFileStatTool(fs: WorkspaceFilesystem, pool: Querier, worki
         inputSchema: FileStatInputSchema,
         view: {
             input: (input) => input,
-            result: (_input, result) => result,
+            result: (_input, result) => (result.status === "ok" ? withAnalysisId(result) : result),
             error: true,
         },
         describeCall: "none",

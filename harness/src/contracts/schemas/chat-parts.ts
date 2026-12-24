@@ -178,7 +178,7 @@ export const FileReferenceEntrySchema = z.object({
     path: z.string().min(1),
     runId: z.string().optional(),
     caption: z.string().optional(),
-    fromAnalysis: z.object({ analysisId: z.string().refine(namesAnalysisRoot), name: z.string() }).optional(),
+    fromAnalysis: z.object({ analysisId: z.string().refine(namesAnalysisRoot), name: z.string().optional() }).optional(),
     // The parse drops a field that the schema does not have, thus a field with no schema must not compile.
 } satisfies Record<keyof FileReferenceEntry, z.ZodType>);
 

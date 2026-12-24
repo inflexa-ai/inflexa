@@ -27,7 +27,7 @@ import {
     type ReadableFileSearchDeps,
     type UnreadIndexRoot,
 } from "../../workspace/file-search.js";
-import type { FromAnalysis, ReadAccess } from "../../workspace/read-access.js";
+import { withAnalysisId, type FromAnalysis, type ReadAccess } from "../../workspace/read-access.js";
 import { defineTool, type Tool } from "../define-tool.js";
 import { downloadSourcesOf, projectFileOf } from "./download-sources.js";
 
@@ -165,7 +165,7 @@ export function createWorkspaceSearchTool(
         inputSchema: WorkspaceSearchInputSchema,
         view: {
             input: (input) => input,
-            result: (_input, result) => result,
+            result: (_input, result) => ({ ...result, results: result.results.map(withAnalysisId) }),
             error: true,
         },
         describeCall: ({ query, type }) => (type === undefined ? query : `${query} (${type})`),

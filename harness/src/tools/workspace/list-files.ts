@@ -16,7 +16,7 @@ import type { Querier } from "../../state/db.js";
 import { downloadSourcesOf, projectFileOf } from "./download-sources.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { MAX_LIST_PAGE } from "../../workspace/host-files.js";
-import type { FromAnalysis } from "../../workspace/read-access.js";
+import { withAnalysisId, type FromAnalysis } from "../../workspace/read-access.js";
 
 type ListedEntry =
     | { readonly name: string; readonly type: "directory" }
@@ -59,7 +59,7 @@ export function createListFilesTool(fs: WorkspaceFilesystem, pool: Querier, work
         inputSchema: ListFilesInputSchema,
         view: {
             input: (input) => input,
-            result: (_input, result) => result,
+            result: (_input, result) => (result.status === "ok" ? withAnalysisId(result) : result),
             error: true,
         },
         // The directory IS the call — two listings differ by nothing else.
