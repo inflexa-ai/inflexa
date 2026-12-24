@@ -9,7 +9,17 @@ import type { Pool } from "pg";
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import type { FileNote } from "../../contracts/file-notes.js";
-import { queryFileNotes, replaceProfileNotes, setItemGroups, upsertNotes, type NoteWrite, type StoredNote } from "../file-notes.js";
+import {
+    hasUnembeddedNote,
+    noteKeyOf,
+    queryEmbeddedDigests,
+    queryFileNotes,
+    replaceProfileNotes,
+    setItemGroups,
+    upsertNotes,
+    type NoteWrite,
+    type StoredNote,
+} from "../file-notes.js";
 import { completeEmpty } from "../__fixtures__/index-root-profiles.js";
 import { deleteIndexRootProfiles } from "../index-root-profiles.js";
 import { deleteListedItems, upsertListedItems, upsertStepItems, upsertSynthesisItem, type AnalysisOwner, type WriteOwner } from "../items.js";
@@ -67,7 +77,7 @@ async function stepItems(paths: readonly string[]): Promise<void> {
 }
 
 function itemNote(path: string, description = `the file ${path}`, embedding: number[] | null = [1, 0, 0]): NoteWrite {
-    return { note: { target: "item", path, note: { description, kind: "result-table" } }, embedding };
+    return { note: { target: "item", path, note: { description, kind: "result-table" } }, embedding, textDigest: null };
 }
 
 function groupNote(key: string, over: Partial<Extract<StoredNote, { target: "group" }>> = {}): NoteWrite {
@@ -83,6 +93,7 @@ function groupNote(key: string, over: Partial<Extract<StoredNote, { target: "gro
             ...over,
         },
         embedding: [0, 1, 0],
+        textDigest: null,
     };
 }
 
@@ -95,6 +106,7 @@ function dimensionNote(key: string): NoteWrite {
             seenIn: [{ kind: "name", template: "{visit}.csv", slotIndex: 0, items: ["g1"], values: { distinct: 2, sample: ["v1", "v2\u0007"] } }],
         },
         embedding: [0, 0, 1],
+        textDigest: null,
     };
 }
 
@@ -184,7 +196,7 @@ describe("upsertNotes", () => {
         )._unsafeUnwrap();
 
         const written = await upsertNotes(pool, ANALYSIS, [
-            { note: { target: "text", path: "runs/r1/synthesis.json", words: "what the run found\u0000" }, embedding: null },
+            { note: { target: "text", path: "runs/r1/synthesis.json", words: "what the run found\u0000" }, embedding: null, textDigest: null },
             { ...groupNote("g-null", { note: null, header: null }), embedding: null },
         ]);
 
@@ -326,7 +338,7 @@ describe("replaceProfileNotes", () => {
             [
                 itemNote("runs/r1/s1/output/a.csv", "of the profile"),
                 groupNote("g"),
-                { note: { target: "text", path: "runs/r1/s1/output/a.csv", words: "w" }, embedding: null },
+                { note: { target: "text", path: "runs/r1/s1/output/a.csv", words: "w" }, embedding: null, textDigest: null },
             ],
         ]);
 
@@ -387,6 +399,133 @@ describe("replaceProfileNotes", () => {
     });
 });
 
+describe("the vector of a note with an equal digest", () => {
+    const writers: [string, (writes: NoteWrite[]) => Promise<unknown>][] = [
+        ["upsertNotes", async (writes) => (await upsertNotes(pool, ROOT, writes))._unsafeUnwrap()],
+        ["replaceProfileNotes", async (writes) => (await replaceProfileNotes(pool, ROOT, [writes]))._unsafeUnwrap()],
+    ];
+
+    const write = (embedding: number[] | null, textDigest: string | null): NoteWrite => ({ ...itemNote("a.csv", "w", embedding), textDigest });
+
+    async function vector(): Promise<string | null | undefined> {
+        const { rows } = await pool.query<{ embedding: string | null }>("SELECT embedding::text AS embedding FROM cortex_file_notes WHERE key = 'a.csv'");
+        return rows[0]?.embedding;
+    }
+
+    it.each(writers)("%s keeps it for the same digest, drops it for another one, and takes a new one", async (_name, send) => {
+        await listedItems(ROOT, ["a.csv"]);
+        await send([write([1, 0, 0], "d1")]);
+
+        await send([write(null, "d1")]);
+        expect(await vector()).toBe("[1,0,0]");
+
+        await send([write(null, "d2")]);
+        expect(await vector()).toBeNull();
+
+        await send([write([0, 1, 0], "d2")]);
+        expect(await vector()).toBe("[0,1,0]");
+
+        await send([write(null, null)]);
+        expect(await vector()).toBeNull();
+    });
+
+    it("stays through a replace, which deletes the notes of the older generation", async () => {
+        await listedItems(ROOT, ["a.csv", "b.csv"]);
+        (await replaceProfileNotes(pool, ROOT, [[write([1, 0, 0], "d1"), itemNote("b.csv")]]))._unsafeUnwrap();
+
+        const replaced = (await replaceProfileNotes(pool, ROOT, [[write(null, "d1")]]))._unsafeUnwrap();
+
+        expect(replaced).toMatchObject({ written: 1, deleted: 1 });
+        expect(await keysOf("src1")).toEqual(["a.csv"]);
+        expect(await vector()).toBe("[1,0,0]");
+    });
+});
+
+describe("queryEmbeddedDigests", () => {
+    it("gives the digest of each note of the profile of the owner that has a vector", async () => {
+        const other = { kind: "index_root", indexRootId: "src2" } as const;
+        await listedItems(ROOT, ["a.csv", "b.csv"]);
+        await listedItems(other, ["a.csv"]);
+        const item: NoteWrite = { ...itemNote("a.csv"), textDigest: "d-item" };
+        const group: NoteWrite = { ...groupNote("a.csv"), textDigest: "d-group" };
+        const bare: NoteWrite = { ...itemNote("b.csv", "w", null), textDigest: "d-bare" };
+        (await replaceProfileNotes(pool, ROOT, [[item, group, bare]]))._unsafeUnwrap();
+        (await replaceProfileNotes(pool, other, [[{ ...itemNote("a.csv"), textDigest: "d-other" }]]))._unsafeUnwrap();
+
+        const digests = (await queryEmbeddedDigests(pool, ROOT))._unsafeUnwrap();
+
+        expect(digests).toEqual(
+            new Map([
+                [noteKeyOf(item.note), "d-item"],
+                [noteKeyOf(group.note), "d-group"],
+            ]),
+        );
+    });
+
+    it("leaves out the note of a step of an analysis, and reads past one page", async () => {
+        const paths = Array.from({ length: 1001 }, (_, i) => `data/inputs/f1/${i}.csv`);
+        await listedItems(ANALYSIS, paths);
+        await stepItems(["runs/r1/s1/output/a.csv"]);
+        (await upsertNotes(pool, ANALYSIS, [{ ...itemNote("runs/r1/s1/output/a.csv"), textDigest: "d-step" }]))._unsafeUnwrap();
+        (await replaceProfileNotes(pool, ANALYSIS, [paths.map((path) => ({ ...itemNote(path), textDigest: path }))]))._unsafeUnwrap();
+        const { querier, calls } = countingQuerier(pool);
+
+        const digests = (await queryEmbeddedDigests(querier, ANALYSIS))._unsafeUnwrap();
+
+        expect(digests.size).toBe(1001);
+        expect(calls()).toBe(2);
+    });
+});
+
+describe("hasUnembeddedNote", () => {
+    const unembedded = async (owner: WriteOwner, generation: string): Promise<boolean> => (await hasUnembeddedNote(pool, owner, generation))._unsafeUnwrap();
+    const replaced = async (owner: WriteOwner, notes: readonly NoteWrite[]): Promise<string> =>
+        (await replaceProfileNotes(pool, owner, [notes]))._unsafeUnwrap().generation;
+
+    it("is false with no note, with a vector, and with no text to embed", async () => {
+        await listedItems(ROOT, ["a.csv", "b.csv"]);
+        expect(await unembedded(ROOT, await replaced(ROOT, []))).toBe(false);
+
+        const generation = await replaced(ROOT, [{ ...itemNote("a.csv"), textDigest: "d" }, itemNote("b.csv", "w", null)]);
+
+        expect(await unembedded(ROOT, generation)).toBe(false);
+    });
+
+    it("is true for a failed embedding, and only for its owner", async () => {
+        await listedItems(ROOT, ["a.csv"]);
+        const generation = await replaced(ROOT, [{ ...itemNote("a.csv", "w", null), textDigest: "d" }]);
+
+        expect(await unembedded(ROOT, generation)).toBe(true);
+        expect(await unembedded({ kind: "index_root", indexRootId: "src2" }, generation)).toBe(false);
+    });
+
+    it("leaves out the note of a step of an analysis, and counts a note of its profile", async () => {
+        await stepItems(["runs/r1/s1/output/a.csv"]);
+        (await upsertNotes(pool, ANALYSIS, [{ ...itemNote("runs/r1/s1/output/a.csv", "w", null), textDigest: "d-step" }]))._unsafeUnwrap();
+        expect(await unembedded(ANALYSIS, await replaced(ANALYSIS, []))).toBe(false);
+
+        await listedItems(ANALYSIS, ["data/inputs/f1/a.csv"]);
+        const generation = await replaced(ANALYSIS, [{ ...itemNote("data/inputs/f1/a.csv", "w", null), textDigest: "d" }]);
+
+        expect(await unembedded(ANALYSIS, generation)).toBe(true);
+    });
+
+    it("leaves out a failed note that a replace with `keepsOlder` kept, until a replace writes it again", async () => {
+        await listedItems(ROOT, ["a.csv", "b.csv"]);
+        const failed = { ...itemNote("a.csv", "w", null), textDigest: "d-a" };
+        (await replaceProfileNotes(pool, ROOT, [[failed]]))._unsafeUnwrap();
+
+        const later = (await replaceProfileNotes(pool, ROOT, [[{ ...itemNote("b.csv"), textDigest: "d-b" }]], { keepsOlder: true }))._unsafeUnwrap();
+
+        expect(await keysOf("src1")).toEqual(["a.csv", "b.csv"]);
+        expect((await hasUnembeddedNote(pool, ROOT, later.generation))._unsafeUnwrap()).toBe(false);
+
+        const again = (await replaceProfileNotes(pool, ROOT, [[failed]], { keepsOlder: true }))._unsafeUnwrap();
+
+        expect((await hasUnembeddedNote(pool, ROOT, again.generation))._unsafeUnwrap()).toBe(true);
+    });
+});
+
 describe("queryFileNotes", () => {
     const TABLE = "runs/r1/s1/output/de.csv";
     const PLOT = "runs/r1/s1/figures/gene1.png";
@@ -396,7 +535,7 @@ describe("queryFileNotes", () => {
         const warned = { description: "the statistics of each gene", kind: "result-table", watchOut: "log scale" } as const;
         (
             await upsertNotes(pool, ANALYSIS, [
-                { note: { target: "item", path: TABLE, note: warned }, embedding: null },
+                { note: { target: "item", path: TABLE, note: warned }, embedding: null, textDigest: null },
                 itemNote(PLOT, "the volcano plot"),
                 { ...groupNote("g1"), step: STEP },
             ])
@@ -415,6 +554,7 @@ describe("queryFileNotes", () => {
         const plot = (title: string): NoteWrite => ({
             note: { target: "item", path: PLOT, note: { title, description: "the volcano plot", kind: "figure" } },
             embedding: null,
+            textDigest: null,
         });
         (
             await upsertNotes(pool, ANALYSIS, [itemNote(TABLE, "from before the titles"), plot("\u0007 Volcano,\n basaloid\u202e vs SCC\u0007 ")])
@@ -431,7 +571,7 @@ describe("queryFileNotes", () => {
         ["a title of control characters and spaces only", " \u0007 \u202e"],
     ])("gives no title after a new note with %s", async (_what, title) => {
         await stepItems([PLOT]);
-        const plot = (note: FileNote): NoteWrite => ({ note: { target: "item", path: PLOT, note }, embedding: null });
+        const plot = (note: FileNote): NoteWrite => ({ note: { target: "item", path: PLOT, note }, embedding: null, textDigest: null });
         const words = { description: "the volcano plot", kind: "figure" } as const;
         (await upsertNotes(pool, ANALYSIS, [plot({ ...words, title: "Volcano" })]))._unsafeUnwrap();
 
@@ -449,7 +589,7 @@ describe("queryFileNotes", () => {
         (
             await upsertNotes(pool, ANALYSIS, [
                 { ...groupNote("g1"), step: STEP },
-                { note: { target: "text", path: summary, words: "what the step did" }, embedding: null },
+                { note: { target: "text", path: summary, words: "what the step did" }, embedding: null, textDigest: null },
             ])
         )._unsafeUnwrap();
         (await setItemGroups(pool, ANALYSIS, [{ path: PLOT, key: "g1" }], { kind: "step", runId: "r1", stepId: "s1" }))._unsafeUnwrap();

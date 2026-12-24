@@ -5,7 +5,8 @@ import { silentLogger } from "../../__tests__/setup/logger.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { AgentSession } from "../../auth/types.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
-import { embedNotes, NOTE_EMBED_BATCH, type NoteToEmbed } from "../embed-notes.js";
+import { noteKeyOf } from "../../state/file-notes.js";
+import { embedNotes, NOTE_EMBED_BATCH, textDigestOf, type NoteToEmbed } from "../embed-notes.js";
 
 const session: AgentSession = {
     identity: { user: "u", org: "o" },
@@ -34,9 +35,13 @@ function provider(refused: (text: string) => boolean): { readonly embedding: Emb
     };
 }
 
-async function embeddingsOf(embedding: EmbeddingProvider, notes: readonly NoteToEmbed[]): Promise<(readonly number[] | null)[]> {
+async function embeddingsOf(
+    embedding: EmbeddingProvider,
+    notes: readonly NoteToEmbed[],
+    held?: ReadonlyMap<string, string>,
+): Promise<(readonly number[] | null)[]> {
     const written: (readonly number[] | null)[] = [];
-    for await (const page of embedNotes({ embedding, logger: silentLogger }, session, notes)) written.push(...page.map((write) => write.embedding));
+    for await (const page of embedNotes({ embedding, logger: silentLogger }, session, notes, held)) written.push(...page.map((write) => write.embedding));
     return written;
 }
 
@@ -46,6 +51,16 @@ describe("embedNotes", () => {
         const embeddings = await embeddingsOf(embedding, [noteOf("a", "one"), noteOf("b", "bad"), noteOf("c", null), noteOf("d", "four")]);
         expect(embeddings).toEqual([[3], null, null, [4]]);
         expect(requests).toEqual([3, 1, 1, 1]);
+    });
+
+    it("sends no text of a held digest, and sends it again for another width of the vectors", async () => {
+        const { embedding, requests } = provider(() => false);
+        const note = noteOf("a", "one");
+        const held = new Map([[noteKeyOf(note.note), textDigestOf(embedding, "one")]]);
+
+        expect(await embeddingsOf(embedding, [note], held)).toEqual([null]);
+        expect(requests).toEqual([]);
+        expect(await embeddingsOf({ ...embedding, dimensions: 2 }, [note], held)).toEqual([[3]]);
     });
 
     it("asks a provider that is down for no page after the first", async () => {

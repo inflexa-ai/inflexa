@@ -146,7 +146,7 @@ async function output(analysisId: string, projectId: string, path: string, more:
     const owner = { kind: "analysis", analysisId, projectId } as const;
     const origin = { by: "step", runId: "r1", stepId: "de", stepTitle, role: "output", hash: "sha256:h", artifactType: "output", template: null } as const;
     (await upsertStepItems(pool, owner, [{ path, sizeBytes, format, columns, kind: "file", origin }]))._unsafeUnwrap();
-    if (note !== null) (await upsertNotes(pool, owner, [{ note: { target: "item", path, note }, embedding: vector }]))._unsafeUnwrap();
+    if (note !== null) (await upsertNotes(pool, owner, [{ note: { target: "item", path, note }, embedding: vector, textDigest: null }]))._unsafeUnwrap();
 }
 
 /** Files of an index root, as a sync writes them. */
@@ -272,7 +272,9 @@ describe("workspace_search over the view of the session", () => {
     it("finds the group of a drive with its facts, and one file of it by its name", async () => {
         await driveFiles("src1", [{ path: "raw/s1.fastq", format: "fastq" }]);
         const group = { target: "group", key: "group/raw", name: "Raw reads", pattern: "raw/{sample}.fastq", files: 4, header: null } as const;
-        await driveNotes("src1", [{ note: { ...group, note: { description: "One file for each sample", kind: "reads" } }, embedding: [1, 0, 0] }]);
+        await driveNotes("src1", [
+            { note: { ...group, note: { description: "One file for each sample", kind: "reads" } }, embedding: [1, 0, 0], textDigest: null },
+        ]);
 
         const byMeaning = await search({ indexRoots: ["src1"] }, { query: "sequencing data" });
         const byName = await search({ indexRoots: ["src1"] }, { query: "s1.fastq" });
@@ -311,7 +313,7 @@ describe("workspace_search over the view of the session", () => {
         await driveFiles("src1", [{ path: "de/s1.csv" }, { path: "de/s2.csv" }]);
         const header = { path: "de/s1.csv", columns: ["gene", "padj"] };
         const group = { target: "group", key: "group/de", name: "Contrasts", pattern: "de/{sample}.csv", files: 2, note: null, header } as const;
-        await driveNotes("src1", [{ note: group, embedding: null }]);
+        await driveNotes("src1", [{ note: group, embedding: null, textDigest: null }]);
 
         const hits = await search({ indexRoots: ["src1"] }, { query: "padj" });
 
@@ -332,7 +334,9 @@ describe("workspace_search over the view of the session", () => {
         const step = { runId: "r1", stepId: "de", stepTitle: "DE" };
         const group = { target: "group", key: "runs/r1/de/group/umap", name: "UMAPs", pattern: "umap_<n>.png", files: 40, header: null } as const;
         (
-            await upsertNotes(pool, owner, [{ note: { ...group, note: { description: "One gene each", kind: "figure" } }, step, embedding: [1, 0, 0] }])
+            await upsertNotes(pool, owner, [
+                { note: { ...group, note: { description: "One gene each", kind: "figure" } }, step, embedding: [1, 0, 0], textDigest: null },
+            ])
         )._unsafeUnwrap();
         (await setItemGroups(pool, owner, [{ path, key: "runs/r1/de/group/umap" }], { kind: "step", runId: "r1", stepId: "de" }))._unsafeUnwrap();
 
@@ -533,7 +537,9 @@ describe("the hits of an agent over a project with each kind of file", () => {
         await driveFiles("src1", [{ path: "meta/padj_limits.csv" }, { path: "raw/s1.fastq" }]);
         await driveFiles("src2", [{ path: "padj_elsewhere.csv" }]);
         const reads = { target: "group", key: "group/raw", name: "Raw reads", pattern: "raw/{sample}.fastq", files: 4, header: null } as const;
-        await driveNotes("src1", [{ note: { ...reads, note: { description: "One file for each sample", kind: "reads" } }, embedding: [0.5, 0.5, 0] }]);
+        await driveNotes("src1", [
+            { note: { ...reads, note: { description: "One file for each sample", kind: "reads" } }, embedding: [0.5, 0.5, 0], textDigest: null },
+        ]);
     });
 
     const lineOf = (hit: WorkspaceSearchHit): string =>

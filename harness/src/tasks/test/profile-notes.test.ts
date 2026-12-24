@@ -16,7 +16,7 @@ import { presentAt } from "../../lib/present.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
 import type { Querier } from "../../state/db.js";
 import { ensureIndexRootRow } from "../../state/index-root-profiles.js";
-import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ResolveProjectView } from "../../workspace/project-view.js";
 import { memoryHost, memoryWorkspace } from "../../workspace/__fixtures__/read-access.js";
 import { syncIndexRootItems } from "../index-root-items.js";
@@ -64,6 +64,25 @@ describe("the notes of a profile", () => {
             { target: "item", path: "meta/sheet.csv", note: SHEET_NOTE },
         ]);
         expect(groups).toEqual([{ path: "cgm/subject_1.csv", key: group.id }]);
+    });
+
+    it("hold one group note for a folder that no metadata proves as a dataset, and one note on the item of a proven one", () => {
+        const folder = `${ROOT}/slides`;
+        const item = { ...fileItem(folder, SHEET_NOTE), id: `dataset/${folder}`, target: { kind: "dataset" as const, path: folder } };
+        const members = [`${folder}/a.tif`, `${folder}/b.tif`];
+        const unproven = profileNotes(profileOf(profileResult([item]), { [item.id]: members }), below, new Map());
+        const proven = profileNotes(profileOf(profileResult([item]), { [item.id]: [folder] }), below, new Map());
+
+        expect(unproven.notes.map(({ note }) => note)).toMatchObject([{ target: "group", key: "dataset/slides", name: SHEET_NOTE.title, note: SHEET_NOTE }]);
+        expect(unproven.groups).toEqual(["slides/a.tif", "slides/b.tif"].map((path) => ({ path, key: "dataset/slides" })));
+        expect(proven.notes.map(({ note }) => note)).toEqual([{ target: "item", path: "slides", note: SHEET_NOTE }]);
+        expect(proven.groups).toEqual([]);
+
+        const long = `${ROOT}/${"d".repeat(250)}/`.concat(`${"e".repeat(250)}/`.repeat(3), "f".repeat(15));
+        const longItem = { ...item, id: `dataset/${long}`, target: { kind: "dataset" as const, path: long } };
+        const tooLong = profileNotes(profileOf(profileResult([longItem]), { [longItem.id]: [`${long}/a`] }), below, new Map());
+        expect(tooLong.groups).toEqual([]);
+        expect(tooLong.notes.filter(({ note }) => note.target === "group")).toEqual([]);
     });
 
     it("embed the path, the kind, the format, the title, the words with the warning, and the columns of a table", () => {
@@ -119,24 +138,41 @@ describe("the write of the notes of a profile", () => {
         auth: makeLocalAuth(),
     });
 
-    async function write(indexRootId: string, embedding: EmbeddingProvider, querier: Querier = pool): Promise<void> {
+    const membersOf = (root: string): string[] => Array.from({ length: 40 }, (_, i) => `${root}/t/t${i}.csv`);
+
+    function tablesAndSheet(root: string): NotedProfile {
+        const group = groupItem("tables", `${root}/t/t{}.csv`, GROUP_NOTE, { members: 40, files: 40 });
+        return profileOf(profileResult([group, fileItem(`${root}/meta/sheet.csv`, SHEET_NOTE)]), { [group.id]: membersOf(root) });
+    }
+
+    /** Write the items of the files, and give the workspace that holds them. */
+    async function syncItems(indexRootId: string): Promise<WorkspaceFilesystem> {
         const resolveProjectView: ResolveProjectView = () =>
             Promise.resolve({ project: { indexRoots: [{ indexRootId, name: "d", root: { hostPath: "/unused" } }] }, output: null, siblings: [] });
         const workspaceFs = createWorkspaceFilesystem({ files: memoryHost(FILES).host, resolveProjectView });
-        const root = `/project/${indexRootId}`;
         (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
         (await syncIndexRootItems({ pool, workspaceFs, logger: silentLogger }, session(indexRootId), indexRootId))._unsafeUnwrap();
-        const group = groupItem("tables", `${root}/t/t{}.csv`, GROUP_NOTE, { members: 40, files: 40 });
-        const members = Array.from({ length: 40 }, (_, i) => `${root}/t/t${i}.csv`);
-        await writeProfileNotes({
-            keepsOlder: false,
+        return workspaceFs;
+    }
+
+    async function write(
+        indexRootId: string,
+        embedding: EmbeddingProvider,
+        querier: Querier = pool,
+        profileUnder: (root: string) => NotedProfile = tablesAndSheet,
+        keepsOlder = false,
+    ): Promise<boolean> {
+        const workspaceFs = await syncItems(indexRootId);
+        const root = `/project/${indexRootId}`;
+        return writeProfileNotes({
+            keepsOlder,
             pool: querier,
             embedding,
             readAccess: workspaceFs.readAccess,
             owner: { kind: "index_root", indexRootId },
             root,
             session: session(indexRootId),
-            profile: profileOf(profileResult([group, fileItem(`${root}/meta/sheet.csv`, SHEET_NOTE)]), { [group.id]: members }),
+            profile: profileUnder(root),
             logger: silentLogger,
         });
     }
@@ -160,6 +196,106 @@ describe("the write of the notes of a profile", () => {
         ]);
         const { rows } = await pool.query("SELECT header_path, header_columns FROM cortex_file_notes WHERE owner_id = 'd-columns' AND target = 'group'");
         expect(rows).toEqual([{ header_path: "t/t0.csv", header_columns: ["gene", "count"] }]);
+    });
+
+    it("keeps the note of a folder that no metadata proves, and a note on a file with no item is no failure", async () => {
+        const embedding: EmbeddingProvider = { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) };
+        const profileUnder = (root: string): NotedProfile => {
+            const folder = { ...fileItem(`${root}/t`, SHEET_NOTE), id: `dataset/${root}/t`, target: { kind: "dataset" as const, path: `${root}/t` } };
+            return profileOf(profileResult([folder, fileItem(`${root}/no-item.csv`, SHEET_NOTE)]), { [folder.id]: membersOf(root) });
+        };
+
+        expect(await write("d-folder", embedding, pool, profileUnder)).toBe(true);
+
+        const { rows } = await pool.query("SELECT target, key, name, embedding IS NOT NULL AS embedded FROM cortex_file_notes WHERE owner_id = 'd-folder'");
+        expect(rows).toEqual([{ target: "group", key: "dataset/t", name: SHEET_NOTE.title, embedded: true }]);
+        expect((await itemsOf("d-folder")).filter((item) => item.group_key === "dataset/t")).toHaveLength(40);
+    });
+
+    it("counts no failed embedding of a note that the store refuses", async () => {
+        const lost = { ...SHEET_NOTE, description: "A file with no item." };
+        const embedding: EmbeddingProvider = {
+            dimensions: 3,
+            embed: (texts) =>
+                texts.some((text) => text.includes(lost.description))
+                    ? errAsync({ type: "provider", retryable: false, message: "refused" })
+                    : okAsync(texts.map(() => [1, 0, 0])),
+        };
+        const profileUnder = (root: string): NotedProfile =>
+            profileOf(profileResult([fileItem(`${root}/meta/sheet.csv`, SHEET_NOTE), fileItem(`${root}/no-item.csv`, lost)]), {});
+
+        expect(await write("d-refused", embedding, pool, profileUnder)).toBe(true);
+        const { rows } = await pool.query("SELECT key, embedding IS NOT NULL AS embedded FROM cortex_file_notes WHERE owner_id = 'd-refused'");
+        expect(rows).toEqual([{ key: "meta/sheet.csv", embedded: true }]);
+    });
+
+    it("reports a failure when an item goes and comes back after the read of its digest, and the next write embeds its note", async () => {
+        const embedding: EmbeddingProvider = { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) };
+        const sheetOnly = (root: string): NotedProfile => profileOf(profileResult([fileItem(`${root}/meta/sheet.csv`, SHEET_NOTE)]), {});
+        const embedded = async (): Promise<unknown> =>
+            (await pool.query("SELECT key, embedding IS NOT NULL AS embedded FROM cortex_file_notes WHERE owner_id = 'd-stale'")).rows;
+        expect(await write("d-stale", embedding, pool, sheetOnly)).toBe(true);
+        const replacing: Querier = {
+            query: async (...args) => {
+                const result = await pool.query(...args);
+                const text = typeof args[0] === "string" ? args[0] : args[0].text;
+                if (text.startsWith("SELECT scope, key, text_digest")) {
+                    await pool.query("DELETE FROM cortex_items WHERE owner_id = 'd-stale'");
+                    await syncItems("d-stale");
+                }
+                return result;
+            },
+        };
+
+        expect(await write("d-stale", embedding, replacing, sheetOnly)).toBe(false);
+        expect(await embedded()).toEqual([{ key: "meta/sheet.csv", embedded: false }]);
+
+        expect(await write("d-stale", embedding, pool, sheetOnly)).toBe(true);
+        expect(await embedded()).toEqual([{ key: "meta/sheet.csv", embedded: true }]);
+    });
+
+    it("counts no failed embedding of an older note that the write keeps and does not hold", async () => {
+        const refusing: EmbeddingProvider = { dimensions: 3, embed: () => errAsync({ type: "provider", retryable: false, message: "refused" }) };
+        const embedding: EmbeddingProvider = { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) };
+        const only =
+            (path: string) =>
+            (root: string): NotedProfile =>
+                profileOf(profileResult([fileItem(`${root}/${path}`, SHEET_NOTE)]), {});
+        expect(await write("d-older", refusing, pool, only("meta/sheet.csv"), true)).toBe(false);
+
+        expect(await write("d-older", embedding, pool, only("meta/other.csv"), true)).toBe(true);
+
+        const { rows } = await pool.query("SELECT key, embedding IS NOT NULL AS embedded FROM cortex_file_notes WHERE owner_id = 'd-older' ORDER BY key");
+        expect(rows).toEqual([
+            { key: "meta/other.csv", embedded: true },
+            { key: "meta/sheet.csv", embedded: false },
+        ]);
+    });
+
+    it("embeds nothing and reports a failure when the stored digests do not read", async () => {
+        let requests = 0;
+        const embedding: EmbeddingProvider = {
+            dimensions: 3,
+            embed: (texts) => {
+                requests += 1;
+                return okAsync(texts.map(() => [1, 0, 0]));
+            },
+        };
+        const failing: Querier = {
+            query: (...args) => {
+                const text = typeof args[0] === "string" ? args[0] : args[0].text;
+                return text.startsWith("SELECT scope, key, text_digest") ? Promise.reject(new Error("the database is down")) : pool.query(...args);
+            },
+        };
+
+        expect(await write("d-digests", embedding, failing)).toBe(false);
+        expect(requests).toBe(0);
+
+        // An index root with no file has no text, thus its old notes go also now.
+        await write("d-digests", embedding);
+        expect(await write("d-digests", embedding, failing, () => "empty")).toBe(true);
+        const { rows } = await pool.query("SELECT key FROM cortex_file_notes WHERE owner_id = 'd-digests'");
+        expect(rows).toEqual([]);
     });
 
     it("names no group when the replace of the notes fails", async () => {

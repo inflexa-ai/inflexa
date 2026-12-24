@@ -88,7 +88,7 @@ async function notes(owner: WriteOwner, writes: readonly NoteWrite[]): Promise<v
 }
 
 function itemNote(path: string, description: string, embedding: number[] | null = NEAR): NoteWrite {
-    return { note: { target: "item", path, note: { description, kind: "result-table" } }, embedding };
+    return { note: { target: "item", path, note: { description, kind: "result-table" } }, embedding, textDigest: null };
 }
 
 function groupNote(key: string, over: Partial<Extract<StoredNote, { target: "group" }>> = {}, embedding: number[] | null = NEAR): NoteWrite {
@@ -104,6 +104,7 @@ function groupNote(key: string, over: Partial<Extract<StoredNote, { target: "gro
             ...over,
         },
         embedding,
+        textDigest: null,
     };
 }
 
@@ -201,7 +202,11 @@ describe("searchFiles", () => {
         const [titled, older, grouped] = [`${key}/titled.png`, `${key}/older.png`, `${key}/grouped.png`];
         for (const path of [titled, older, grouped]) await output(A, path);
         await notes(A, [
-            { note: { target: "item", path: titled, note: { title: "Volcano of TP53", description: "a plot", kind: "figure" } }, embedding: NEAR },
+            {
+                note: { target: "item", path: titled, note: { title: "Volcano of TP53", description: "a plot", kind: "figure" } },
+                embedding: NEAR,
+                textDigest: null,
+            },
             itemNote(older, "a plot"),
             { ...groupNote(key), step: STEP },
         ]);
@@ -377,7 +382,7 @@ describe("searchFiles", () => {
         await listed(A, ["data/inputs/in.csv"]);
         await listed(DRIVE, ["drive.csv"]);
         await notes(A, [itemNote("out.csv", "o"), { ...groupNote("step-g"), step: STEP }, groupNote("profile-g")]);
-        await notes(DRIVE, [{ note: { target: "dimension", key: "dimension/visit", name: "visit", seenIn: [] }, embedding: NEAR }]);
+        await notes(DRIVE, [{ note: { target: "dimension", key: "dimension/visit", name: "visit", seenIn: [] }, embedding: NEAR, textDigest: null }]);
 
         const types = async (selected: FileSearchQuery["types"]): Promise<string[]> =>
             (await hits({ types: selected, text: ".csv" })).map(([, , entry]) => entry).sort();
@@ -412,7 +417,11 @@ describe("searchFiles", () => {
             ])
         )._unsafeUnwrap();
         await notes(DRIVE, [
-            { note: { target: "item", path: "cells", note: { description: "x".repeat(395), kind: "single-cell", watchOut: "batch" } }, embedding: NEAR },
+            {
+                note: { target: "item", path: "cells", note: { description: "x".repeat(395), kind: "single-cell", watchOut: "batch" } },
+                embedding: NEAR,
+                textDigest: null,
+            },
         ]);
 
         const [hit] = (await search())._unsafeUnwrap().hits;
@@ -860,6 +869,7 @@ describe("the reason of a hit", () => {
             {
                 note: { target: "item", path: "liver/de.csv", note: { description: "Genes. Fold changes", kind: "result-table", watchOut: "Batch of two" } },
                 embedding: NEAR,
+                textDigest: null,
             },
         ]);
 
@@ -883,6 +893,7 @@ describe("the reason of a hit", () => {
                     seenIn: [{ kind: "column", path: "samples.csv", column: "Timepoint", values: null }],
                 },
                 embedding: NEAR,
+                textDigest: null,
             },
         ]);
 
@@ -912,7 +923,10 @@ describe("the time of a file", () => {
         await listed(DRIVE, ["drive.csv"]);
         await output(A, "out.csv");
         await pool.query("UPDATE cortex_items SET created_at = '2026-11-01T00:00:00Z' WHERE path = 'out.csv'");
-        await notes(DRIVE, [groupNote("g"), { note: { target: "dimension", key: "dimension/visit", name: "visit", seenIn: [] }, embedding: NEAR }]);
+        await notes(DRIVE, [
+            groupNote("g"),
+            { note: { target: "dimension", key: "dimension/visit", name: "visit", seenIn: [] }, embedding: NEAR, textDigest: null },
+        ]);
 
         const found = (await search({ text: "csv" }))._unsafeUnwrap().hits;
 

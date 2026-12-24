@@ -62,14 +62,26 @@ export type NoteWrite = {
     readonly note: StoredNote;
     /** The step of a group note of a step. Each other note takes none. */
     readonly step?: { readonly runId: string; readonly stepId: string; readonly stepTitle: string };
-    /** `null`: the embedding failed. A search finds the file by its path and its columns. */
+    /** `null`: the embedding failed, or the write sends none. A search finds the file by its path and its columns. */
     readonly embedding: readonly number[] | null;
+    /** The digest of the embedded text. `null`: the note has no text to embed, or its writer keeps no digest. */
+    readonly textDigest: string | null;
 };
 
 type Step = NoteWrite["step"];
 
 function keyOf(note: StoredNote): string {
     return note.target === "item" || note.target === "text" ? note.path : note.key;
+}
+
+/** The identity of a row below its owner: the scope that the table generates from the target, and the key. */
+function identityOf(scope: string, key: string): string {
+    return `${scope}\u0000${key}`;
+}
+
+/** The scope and the key of the row of a note as one string, the key of {@link queryEmbeddedDigests}. */
+export function noteKeyOf(note: StoredNote): string {
+    return identityOf(note.target === "text" ? "item" : note.target, keyOf(note));
 }
 
 /** Each text of the facts of a dimension, keys and values, at each depth. */
@@ -117,19 +129,14 @@ function targetColumns(note: StoredNote, step: Step): Record<string, unknown> {
     }
 }
 
-function noteRecord({ note, step, embedding }: NoteWrite): Record<string, unknown> {
-    return { target: note.target, key: keyOf(note), embedding, ...targetColumns(note, step) };
+function noteRecord({ note, step, embedding, textDigest }: NoteWrite): Record<string, unknown> {
+    return { target: note.target, key: keyOf(note), embedding, text_digest: textDigest, ...targetColumns(note, step) };
 }
 
 /** The last write of each key, because one statement can change a row only once. An item has one note. */
 function writableNotes(notes: readonly NoteWrite[]): { readonly kept: NoteWrite[]; readonly refused: number } {
     const accepted = notes.filter((write) => isItemPath(keyOf(write.note)));
-    const latest = new Map(
-        accepted.map((write) => {
-            const scope = write.note.target === "text" ? "item" : write.note.target;
-            return [`${scope}\u0000${keyOf(write.note)}`, write] as const;
-        }),
-    );
+    const latest = new Map(accepted.map((write) => [noteKeyOf(write.note), write] as const));
     return { kept: [...latest.values()], refused: notes.length - accepted.length };
 }
 
@@ -148,10 +155,11 @@ const FIELDS = [
     "run_id",
     "step_id",
     "step_title",
+    "text_digest",
 ];
 
 const RECORD_COLUMNS = `key text, target text, title text, words text, kind text, watch_out text, name text, pattern text, files int,
-    header_path text, header_columns text[], seen_in jsonb, run_id text, step_id text, step_title text, embedding real[]`;
+    header_path text, header_columns text[], seen_in jsonb, run_id text, step_id text, step_title text, text_digest text, embedding real[]`;
 
 type WriteKind = { readonly kind: "upsert" } | { readonly kind: "replace"; readonly generation: string };
 
@@ -177,6 +185,8 @@ function generationHeld(kind: ItemOwner["kind"], generation: string): string {
  * `held` takes a share of the lock of each item of a note, thus a delete of an item between the read and the insert
  * cannot fail the whole page. A replace takes only listed items, it writes only under {@link generationHeld}, and it
  * never changes a note of a step, of a run, or of a text.
+ *
+ * A row with no embedding keeps the stored vector when the two digests are equal. A `NULL` digest equals nothing.
  */
 function writePageText(owner: WriteOwner, write: WriteKind): string {
     const recorded = owner.kind === "analysis" && write.kind === "upsert";
@@ -202,7 +212,9 @@ function writePageText(owner: WriteOwner, write: WriteKind): string {
             ORDER BY r.key
             ON CONFLICT (owner_id, owner_kind, scope, key) DO UPDATE SET
               ${FIELDS.map((field) => `${field} = EXCLUDED.${field}`).join(", ")},
-              embedding = EXCLUDED.embedding, generation = EXCLUDED.generation, updated_at = now()
+              embedding = CASE WHEN EXCLUDED.embedding IS NULL AND EXCLUDED.text_digest = cortex_file_notes.text_digest
+                THEN cortex_file_notes.embedding ELSE EXCLUDED.embedding END,
+              generation = EXCLUDED.generation, updated_at = now()
             ${keep}
             RETURNING 1)
         SELECT (SELECT count(*) FROM written)::int AS written,
@@ -296,7 +308,9 @@ async function replace(
     let refused = 0;
     for await (const page of pages) {
         // A profile writes no text of a step or a run, and no note of a step.
-        const ofProfile = page.filter((write) => write.note.target !== "text").map((write) => ({ note: write.note, embedding: write.embedding }));
+        const ofProfile = page
+            .filter((write) => write.note.target !== "text")
+            .map((write) => ({ note: write.note, embedding: write.embedding, textDigest: write.textDigest }));
         const result = await writeNotes(q, owner, ofProfile, { kind: "replace", generation: generation.value });
         if (result.isErr()) return err(result.error);
         written += result.value.written;
@@ -416,6 +430,25 @@ const ItemNoteRowSchema = z.object({
     watch_out: z.string().nullable(),
 });
 
+const DigestRowSchema = z.object({ scope: z.string(), key: z.string(), text_digest: z.string() });
+
+/**
+ * Whether a note that holds `generation`, the generation of one replace of the notes of the owner, has a text to embed
+ * and no vector. A note that a replace with `keepsOlder` kept and did not write holds an older generation, and a note of
+ * a step or a run holds none, thus neither counts.
+ */
+export function hasUnembeddedNote(q: Querier, owner: ItemOwner, generation: string): ResultAsync<boolean, DbError> {
+    return tryQuery("fileNotes.hasUnembeddedNote", async () => {
+        const { rows } = await q.query<{ found: boolean }>({
+            text: `SELECT EXISTS (SELECT FROM cortex_file_notes
+                                  WHERE owner_id = $1 AND owner_kind = $2 AND generation = $3::bigint
+                                    AND text_digest IS NOT NULL AND embedding IS NULL) AS found`,
+            values: [ownerIdOf(owner), owner.kind, generation],
+        });
+        return presentFirst(rows, "the row of an EXISTS").found;
+    });
+}
+
 /**
  * The own note of each file of `paths` in an analysis, by path. A file with no own note has no entry, because the words
  * of its group do not say what the one file is.
@@ -438,4 +471,29 @@ export function queryFileNotes(q: Querier, analysisId: string, paths: readonly s
             });
         }),
     ).map((pages) => new Map(pages.flat()));
+}
+
+/** The digest of each note of the profile of an owner that has an embedding, by its target and its key. */
+export function queryEmbeddedDigests(q: Querier, owner: ItemOwner): ResultAsync<ReadonlyMap<string, string>, DbError> {
+    // An analysis also holds the notes of its steps and its runs, which have no generation.
+    const ofProfile = owner.kind === "analysis" ? "AND generation IS NOT NULL" : "";
+    return tryQuery("fileNotes.queryEmbeddedDigests", async () => {
+        const digests = new Map<string, string>();
+        // No scope is empty, thus this pair sorts before each row.
+        let after = { scope: "", key: "" };
+        for (;;) {
+            const { rows } = await q.query({
+                text: `SELECT scope, key, text_digest FROM cortex_file_notes
+                       WHERE owner_id = $1 AND owner_kind = $2 AND (scope, key) > ($3, $4)
+                         AND embedding IS NOT NULL AND text_digest IS NOT NULL ${ofProfile}
+                       ORDER BY scope, key LIMIT ${ITEM_PAGE_ROWS}`,
+                values: [ownerIdOf(owner), owner.kind, after.scope, after.key],
+            });
+            const page = rows.map((row) => DigestRowSchema.parse(row));
+            for (const { scope, key, text_digest } of page) digests.set(identityOf(scope, key), text_digest);
+            const last = page.at(-1);
+            if (page.length < ITEM_PAGE_ROWS || last === undefined) return digests;
+            after = last;
+        }
+    });
 }

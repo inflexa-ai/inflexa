@@ -176,7 +176,7 @@ describe("scanInputTree", () => {
         const args = { session: SESSION, fs, root: "in" };
         const listing = await listTree(args);
         const listsOfListing = calls.lists.length;
-        const unlisted = ["in/a_2.dat", "in/late/y.csv"].map((path) => ({ path, size: 5 }));
+        const unlisted = ["in/a_2.dat", "in/late/y.csv"].map((path) => ({ path, size: 5, version: "1" }));
 
         const scan = await scanListing(args, { ...listing, truncated: true, unlisted });
 
