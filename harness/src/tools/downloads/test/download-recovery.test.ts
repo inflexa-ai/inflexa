@@ -55,9 +55,10 @@ const callInWorkflow = DBOS.registerWorkflow(
         });
         const { ctx } = makeToolContext();
         const source = { kind: "github", repository: "acme/tools", ref: "main" } as const;
-        asked.push((await tool.approval?.({ source }, ctx))?.command);
+        const reason = "Run the tool of the paper";
+        asked.push((await tool.approval?.({ source, reason }, ctx))?.command);
         await crashPoint();
-        await DBOS.runStep(async () => void (await tool.execute({ source }, ctx)), { name: "test.call" });
+        await DBOS.runStep(async () => void (await tool.execute({ source, reason }, ctx)), { name: "test.call" });
     },
     { name: "test-download-recovery" },
 );

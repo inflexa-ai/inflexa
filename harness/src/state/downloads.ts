@@ -35,6 +35,8 @@ export type DownloadRow = {
     readonly requestFiles: number;
     readonly source: DownloadSource;
     readonly analysisId: string;
+    /** Why the project needs the file. The write does not clean it, thus the caller gives the clean text. */
+    readonly reason: string;
 };
 
 /** A request that has a row for each of its files, with each file at the version of its row. */
@@ -55,6 +57,7 @@ export type DownloadedFile = ProjectFile & {
     readonly source: DownloadSource;
     /** ISO 8601, from the database clock. */
     readonly downloadedAt: string;
+    readonly reason: string | null;
 };
 
 /**
@@ -121,15 +124,15 @@ export function writeDownloads(pool: Connectable, rows: readonly DownloadRow[]):
             tryMutation("downloads.write", async () => {
                 await client.query({
                     text: `INSERT INTO cortex_downloads
-                             (index_root_id, path, version, size_bytes, request_key, request_path, request_files, source, analysis_id)
+                             (index_root_id, path, version, size_bytes, request_key, request_path, request_files, source, analysis_id, reason)
                            SELECT r.index_root_id, r.path, r.version, r.size_bytes, r.request_key, r.request_path, r.request_files,
-                                  r.source::jsonb, r.analysis_id
-                           FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::text[], $7::int[], $8::text[], $9::text[])
-                                  AS r(index_root_id, path, version, size_bytes, request_key, request_path, request_files, source, analysis_id)
+                                  r.source::jsonb, r.analysis_id, r.reason
+                           FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::text[], $7::int[], $8::text[], $9::text[], $10::text[])
+                                  AS r(index_root_id, path, version, size_bytes, request_key, request_path, request_files, source, analysis_id, reason)
                            ON CONFLICT (index_root_id, path) DO UPDATE SET
                              version = EXCLUDED.version, size_bytes = EXCLUDED.size_bytes, request_key = EXCLUDED.request_key,
                              request_path = EXCLUDED.request_path, request_files = EXCLUDED.request_files, source = EXCLUDED.source,
-                             analysis_id = EXCLUDED.analysis_id, downloaded_at = EXCLUDED.downloaded_at`,
+                             analysis_id = EXCLUDED.analysis_id, reason = EXCLUDED.reason, downloaded_at = EXCLUDED.downloaded_at`,
                     values: [
                         page.map((row) => row.indexRootId),
                         page.map((row) => row.path),
@@ -140,6 +143,7 @@ export function writeDownloads(pool: Connectable, rows: readonly DownloadRow[]):
                         page.map((row) => row.requestFiles),
                         page.map((row) => JSON.stringify(row.source)),
                         page.map((row) => row.analysisId),
+                        page.map((row) => row.reason),
                     ],
                 });
             });
@@ -228,8 +232,9 @@ export function readDownloadSources(q: Querier, files: readonly ProjectFile[]): 
                 size_bytes: string;
                 source: unknown;
                 downloaded_at: Date;
+                reason: string | null;
             }>({
-                text: `SELECT d.index_root_id, d.path, d.version, d.size_bytes::text AS size_bytes, d.source, d.downloaded_at
+                text: `SELECT d.index_root_id, d.path, d.version, d.size_bytes::text AS size_bytes, d.source, d.downloaded_at, d.reason
                        FROM unnest($1::text[], $2::text[]) AS k(index_root_id, path)
                        JOIN cortex_downloads d ON d.index_root_id = k.index_root_id AND d.path = k.path`,
                 values: [page.map((file) => file.indexRootId), page.map((file) => file.path)],
@@ -241,6 +246,7 @@ export function readDownloadSources(q: Querier, files: readonly ProjectFile[]): 
                 sizeBytes: Number(row.size_bytes),
                 source: DownloadSourceSchema.parse(row.source),
                 downloadedAt: row.downloaded_at.toISOString(),
+                reason: row.reason,
             }));
         }),
     ).map((pages) => pages.flat());

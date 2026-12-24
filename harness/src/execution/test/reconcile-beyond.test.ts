@@ -333,6 +333,7 @@ describe("the reconcile of a read of a downloaded file", () => {
         requestFiles: 1,
         source: { kind: "url", url: `https://example.org/${path}` },
         analysisId: "B",
+        reason: "A reference",
     });
 
     it("names the source, also for a file that the step downloaded, and no source for a file that changed after its download", async () => {

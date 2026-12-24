@@ -46,6 +46,7 @@ import {
 } from "../../downloads/request.js";
 import type { DownloadSource } from "../../downloads/source.js";
 import { formatBytes } from "../../input-scan/scan.js";
+import { hasHiddenCharacter, redactSecretForms, redactSecrets, redactSplitSecrets } from "../../input-sanitization.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { computeSha256File } from "../../lib/fs-helpers.js";
@@ -53,6 +54,7 @@ import type { Connectable } from "../../lib/db-result.js";
 import { errnoOf, isAbsent } from "../../lib/fs-result.js";
 import { passGate } from "../../lib/hooks.js";
 import type { Logger } from "../../lib/logger.js";
+import { collapseWhitespace } from "../../lib/text.js";
 import { errorMessageOf } from "../../lib/thrown.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
 import { projectFileHash } from "../../provenance/types.js";
@@ -104,7 +106,33 @@ const sourceSchema = z.discriminatedUnion("kind", [
     }),
 ]);
 
-const inputSchema = z.object({ source: sourceSchema });
+const MAX_REASON_CHARS = 300;
+
+/**
+ * Each analysis of the project reads a reason, thus it holds no secret. The rule for a split key needs each gap as the
+ * agent wrote it. The other rules read the one line that the row stores.
+ */
+function cleanReason(reason: string): string {
+    return redactSecretForms(redactSecrets(collapseWhitespace(redactSplitSecrets(reason.normalize("NFC")))));
+}
+
+const inputSchema = z.object({
+    source: sourceSchema,
+    reason: z
+        .string()
+        .max(MAX_REASON_CHARS, { abort: true })
+        // Such a character can join two words or stand for a gap, thus a text without it can show a secret that no rule finds.
+        .refine((reason) => !hasHiddenCharacter(reason), {
+            abort: true,
+            message: "The reason holds a character that a person does not see. Write the sentence again in plain text.",
+        })
+        .overwrite(cleanReason)
+        .min(1)
+        .describe(
+            "One sentence for a person who finds these files months later: what the data is for in the study. " +
+                "Say it in words, with no step id and no word about an earlier try, because that person knows neither.",
+        ),
+});
 
 type DownloadInput = z.infer<typeof inputSchema>;
 type SourceInput = DownloadInput["source"];
@@ -697,7 +725,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
     };
 
     /** Give the files of a job to the host, and record what an agent can read. */
-    const publish = async (job: Job, folder: DownloadFolder, arrived: Arrived, ctx: ToolContext): Promise<Result<DownloadedItem, string>> => {
+    const publish = async (job: Job, reason: string, folder: DownloadFolder, arrived: Arrived, ctx: ToolContext): Promise<Result<DownloadedItem, string>> => {
         const files = arrived.files.map((file) => ({ ...file, path: file.target.join("/") }));
         const gate = await passGate(
             "ProjectDownloads.filesComplete",
@@ -744,6 +772,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             requestPath,
             requestFiles,
             source,
+            reason,
             analysisId,
         }));
         unwrapOrThrow(await writeDownloads(deps.pool, rows));
@@ -773,7 +802,14 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
         });
     };
 
-    const runJob = async (job: Job, folder: DownloadFolder, allowance: ByteAllowance, ctx: ToolContext, progress: ReportProgress): Promise<DownloadedItem> => {
+    const runJob = async (
+        job: Job,
+        reason: string,
+        folder: DownloadFolder,
+        allowance: ByteAllowance,
+        ctx: ToolContext,
+        progress: ReportProgress,
+    ): Promise<DownloadedItem> => {
         const held = await inProject(ctx.session, job.requestKey);
         if (held !== undefined) return { ...held, source: job.label, notes: job.notes };
         const partial = join(folder.hostPath, `${PARTIAL_PREFIX}${randomUUID()}`);
@@ -785,7 +821,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             if (arrived.isErr()) return failed(arrived.error);
             const landed = await land(folder.hostPath, arrived.value.files, deps.publish ?? publishFile);
             if (landed.isErr()) return failed(landed.error);
-            return (await publish(job, folder, arrived.value, ctx)).match((item) => item, failed);
+            return (await publish(job, reason, folder, arrived.value, ctx)).match((item) => item, failed);
         } catch (cause) {
             if (ctx.signal.aborted) throw cause;
             return { source: job.label, status: "failed", error: errorMessageOf(cause) ?? "the download failed" };
@@ -839,7 +875,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             waitingPlans.set(ctx.invocationId, plan.value);
             return plan.value.ask;
         },
-        execute: async ({ source }, ctx): Promise<Result<DownloadOutput, ToolError>> => {
+        execute: async ({ source, reason }, ctx): Promise<Result<DownloadOutput, ToolError>> => {
             const approved = waitingPlans.get(ctx.invocationId);
             waitingPlans.delete(ctx.invocationId);
             const plan = approved === undefined ? await planOf(source, ctx.session, ctx.invocationId, ctx.signal) : ok(approved);
@@ -857,7 +893,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             for (const [index, job] of jobs.entries()) {
                 const position = jobs.length > 1 ? `, file ${index + 1} of ${jobs.length}` : "";
                 const progress: ReportProgress = (text, force) => report(`${text}${position}`, force);
-                downloads.push(await alone(`${hostPath}\0${job.requestKey}`, () => runJob(job, folder, allowance, ctx, progress)));
+                downloads.push(await alone(`${hostPath}\0${job.requestKey}`, () => runJob(job, reason, folder, allowance, ctx, progress)));
             }
             const [only] = downloads;
             // Each URL has its own result, and each other source is one download that fails as a whole.

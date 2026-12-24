@@ -147,6 +147,7 @@ describe("list_files", () => {
                     requestFiles: 1,
                     source: { kind: "url", url },
                     analysisId: "B",
+                    reason: "A reference",
                 },
             ])
         )._unsafeUnwrap();
