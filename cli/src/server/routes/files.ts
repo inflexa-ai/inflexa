@@ -58,7 +58,8 @@ type ByteRange = { start: number; end: number };
 /** What the `Range` header asks for: one range, nothing (absent, ignored, or a form that the route does not serve), or a range that no byte satisfies. */
 type RangeRequest = ByteRange | "none" | "unsatisfiable";
 
-const FORBIDDEN_MESSAGE = "The path is outside the folders that the server serves.";
+/** The message of a 403 for a path outside the roots of a read. */
+export const FORBIDDEN_MESSAGE = "The path is outside the folders that the server serves.";
 
 /** What differs between the callers of {@link serveFile}. */
 export type FileResponseOpts = {
@@ -233,10 +234,10 @@ async function absentCode(path: string): Promise<string> {
 /**
  * Open the file or the folder at `path`, a path with no link. A script can put a link at each place of the path after the
  * test of the path, thus the open proves the path of the open descriptor, and it fails with `ELOOP` when the path has a
- * link now.
+ * link now. `root` is a real path that holds `path`, and the open also proves that the file is below it. On Windows this is
+ * the one proof after the open, and `openBelow` has it only when the runtime gives the final path of the descriptor.
  */
-export function openWithNoLink(path: string): Promise<OpenFile> {
-    const { root } = parse(path);
+export function openWithNoLink(path: string, root: string = parse(path).root): Promise<OpenFile> {
     return new Promise((resolve, reject) => {
         const settled = openBelow(root, relative(root, path).split(sep).join("/"), "any", (opened) => {
             if (opened.realPath !== path) throw errno("ELOOP", `${path} leads to a different place now`);
@@ -268,8 +269,9 @@ export async function openPathWithNoLink(
     c: Context<ServerEnv>,
     path: string,
     notAFile: (c: Context<ServerEnv>) => Response,
+    root?: string,
 ): Promise<Result<OpenedPath, Response>> {
-    return ResultAsync.fromPromise(openWithNoLink(path), (cause) => cause)
+    return ResultAsync.fromPromise(openWithNoLink(path, root), (cause) => cause)
         .map((handle): OpenedPath => ({ handle, realPath: path }))
         .mapErr((cause) => openFailure(c, cause, notAFile));
 }
