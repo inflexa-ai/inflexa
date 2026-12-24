@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { fromSafePromise, okAsync } from "neverthrow";
+import { fromSafePromise } from "neverthrow";
 import type { Pool } from "pg";
 
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
@@ -38,8 +38,8 @@ import { absorbProfile } from "../data-profile-absorb.js";
 import { resolveProfile } from "../data-profile-resolve.js";
 import { buildDataProfileResult } from "../data-profile.js";
 import { factsProfile, indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFacts } from "../index-root-facts.js";
-import { MAX_LIST_PAGE, type HostFiles } from "../../workspace/host-files.js";
-import { diskReads, memoryHost } from "../../workspace/__fixtures__/read-access.js";
+import type { HostFiles } from "../../workspace/host-files.js";
+import { diskReads, endlessHost, memoryHost } from "../../workspace/__fixtures__/read-access.js";
 
 const ROOT = "/project/src1";
 
@@ -310,18 +310,15 @@ describe("refreshIndexRootFacts over a staged folder", () => {
         expect(presentResult(await rowOf("src2"))).toEqual(newer);
     });
 
-    it.each<[string, number, [string, UnreadIndexRootReason][]]>([
-        ["complete", 1, []],
-        ["truncated", MAX_LIST_PAGE + 1, [["dead-truncated", "failed"]]],
+    it.each<[string, HostFiles, [string, UnreadIndexRootReason][]]>([
+        ["complete", memoryHost({ "f0.csv": "x" }).host, []],
+        ["truncated", endlessHost({ "f0.csv": "x" }, "cells"), [["dead-truncated", "failed"]]],
     ])("after a %s listing over a dead attempt that never started, gives the index root to a search as it should", async (kind, files, found) => {
         const indexRootId = `dead-${kind}`;
         (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
         (await recordIndexRootListing(pool, indexRootId, "2026-01-01T00:00:00.000Z"))._unsafeUnwrap();
         await startSourceProfile(pool, indexRootId);
         await pool.query("UPDATE dbos.workflow_status SET status = 'ERROR' WHERE workflow_uuid = $1", [`wf-${indexRootId}`]);
-        const { host } = memoryHost(Object.fromEntries(Array.from({ length: files }, (_, i) => [`f${i}.csv`, "x"])));
-        // The host refuses each page after the first one, thus a listing of more than one page is truncated.
-        const cut: HostFiles = { ...host, list: (session, query) => (query.cursor === null ? host.list(session, query) : okAsync({ kind: "refused" })) };
         const view: ResolveProjectView = () =>
             Promise.resolve({
                 project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: "/unused" } }] },
@@ -330,7 +327,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
             });
         const deps = {
             pool,
-            workspaceFs: createWorkspaceFilesystem({ files: cut, resolveProjectView: view }),
+            workspaceFs: createWorkspaceFilesystem({ files, resolveProjectView: view }),
             resolveProjectView: view,
             runAuthorizer: createLocalRunAuthorizer(),
         };

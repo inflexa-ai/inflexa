@@ -18,19 +18,20 @@ function dicom(series: string, implicit = false): Buffer {
     return Buffer.concat([Buffer.alloc(128), Buffer.from("DICM"), Buffer.from([0x20, 0x00, 0x0e, 0x00]), length, value]);
 }
 
-async function find(tree: Readonly<Record<string, string | Buffer>>) {
+async function find(tree: Readonly<Record<string, string | Buffer>>, failing: readonly string[] = []) {
     const reads: string[] = [];
+    const below = (path: string): string => path.slice(ROOT.length + 1);
     const content = new Map(Object.entries(tree).map(([path, bytes]) => [`${ROOT}/${path}`, Buffer.from(bytes)]));
     const files = [...content.keys()].map((path) => ({ path }));
     const found = await findDatasets({ root: ROOT, files }, (wanted, length) => {
         reads.push(...wanted.map((file) => file.path));
-        return Promise.resolve(wanted.map((file) => content.get(file.path)?.subarray(0, length)));
+        return Promise.resolve(wanted.map((file) => (failing.includes(below(file.path)) ? undefined : content.get(file.path)?.subarray(0, length))));
     });
-    const below = (path: string): string => path.slice(ROOT.length + 1);
     return {
         datasets: found.datasets.map(({ kind, path, members }) => ({ kind, path: below(path), members: members.length })),
         files: found.files.map((file) => below(file.path)).sort(),
         reads: reads.map(below),
+        unread: found.unread.map(below),
     };
 }
 
@@ -53,6 +54,14 @@ describe("a Zarr store", () => {
         ]);
         expect(found.files).toEqual(["notes.md"]);
         expect(found.reads).toEqual(["cells/zarr.json", "old/.zgroup"]);
+    });
+
+    it("is unread when its metadata does not read, and not when the metadata proves nothing", async () => {
+        const tree = { "down/zarr.json": '{"zarr_format":3}', "down/c/0": "x", "text/zarr.json": "no format", "ok/zarr.json": '{"zarr_format":3}' };
+        const found = await find(tree, ["down/zarr.json"]);
+        expect(found.unread).toEqual(["down"]);
+        expect(found.datasets.map(({ path }) => path)).toEqual(["ok"]);
+        expect(found.files).toEqual(["down/c/0", "down/zarr.json", "text/zarr.json"]);
     });
 
     it("needs its metadata, and not only its name", async () => {

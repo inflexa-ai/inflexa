@@ -11,6 +11,7 @@ import { lstat, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
@@ -30,13 +31,16 @@ import type { LaunchQueue, RunLauncher } from "../../execution/run-launcher.js";
 import type { RunAuthorizer } from "../../execution/run-authorizer.js";
 import { buildSetMenu } from "../../input-scan/menu.js";
 import { detectSets } from "../../input-scan/detect-sets.js";
-import { scanInputTree } from "../../input-scan/scan.js";
-import { presentAt, presentFind } from "../../lib/present.js";
+import type { DetectedSet } from "../../input-scan/set-types.js";
+import { MAX_SCANNED_FILES, scanInputTree } from "../../input-scan/scan.js";
+import { presentAt, presentFind, presentFirst } from "../../lib/present.js";
 import type { ChatProvider, EmbeddingProvider } from "../../providers/types.js";
 import { fakeLeases, leaseOverClient, type FakeLeases } from "../../sandbox/__fixtures__/leases.js";
 import type { Connectable } from "../../lib/db-result.js";
 import { replaceProfileNotes, upsertNotes, type NoteWrite } from "../../state/file-notes.js";
 import type { Querier } from "../../state/db.js";
+import { searchFiles } from "../../state/file-search.js";
+import { needleOf, searchWordsOf } from "../../state/search-words.js";
 import { recordStoredFiles, upsertStepItems } from "../../state/items.js";
 import {
     claimIndexRootProfile,
@@ -49,7 +53,7 @@ import { recordPause } from "../../state/paused-work.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../testing.js";
 import { diskVersionOf } from "../../workspace/confined-open.js";
 import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../workspace/filesystem.js";
-import type { HostFiles } from "../../workspace/host-files.js";
+import { MAX_LIST_PAGE, type HostFiles } from "../../workspace/host-files.js";
 import type { ProjectView, ResolveProjectView } from "../../workspace/project-view.js";
 import {
     profileQueueOf,
@@ -62,7 +66,7 @@ import {
     type IndexRootProfileWorkflowInput,
 } from "../index-root-profile.js";
 import { indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFactsDeps } from "../index-root-facts.js";
-import { diskReads, memoryHost } from "../../workspace/__fixtures__/read-access.js";
+import { diskReads, endlessHost, memoryHost } from "../../workspace/__fixtures__/read-access.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -272,6 +276,21 @@ async function newSource(files: Record<string, string>): Promise<string> {
     return indexRootId;
 }
 
+/** An analysis with one output, thus a folder with its id holds outputs. */
+async function knownAnalysis(): Promise<string> {
+    const analysisId = rig.nextWorkflowId("an-");
+    const origin = { by: "step", runId: "r1", stepId: "de", stepTitle: "DE", role: "output", hash: "h", artifactType: "output", template: null } as const;
+    const output = { path: "runs/r1/de/output/t.csv", sizeBytes: 5, format: "csv", columns: null, kind: "file" as const, origin };
+    (await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "p1" }, [output]))._unsafeUnwrap();
+    return analysisId;
+}
+
+/** Leave a source with no file to describe: it holds only an output of a known analysis. */
+async function leaveOnlyOutputs(indexRootId: string): Promise<void> {
+    await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
+    await stage(indexRootId, { [`out/${await knownAnalysis()}/t.csv`]: "a,b\n" });
+}
+
 /** Put files of a source on the disk of the host. */
 async function stage(indexRootId: string, files: Record<string, string>): Promise<void> {
     for (const [path, content] of Object.entries(files)) {
@@ -285,18 +304,23 @@ function fastq(sample: string): string {
     return `@${sample}.1\nACGT\n+\nIIII\n`;
 }
 
-/** The menu id of the set of the staged tree whose template holds `fragment`, as the body scans it. */
-async function setIdOf(indexRootId: string, fragment: string): Promise<string> {
+/** The set of the tree whose template holds `fragment`, as the body scans it. */
+async function setOf(indexRootId: string, fragment: string, workspaceFs?: WorkspaceFilesystem): Promise<DetectedSet> {
     const session: AgentSession = {
         identity: { user: BACKGROUND_USER, org: "org-1" },
         scope: { kind: "index_root", indexRootId },
         provenance: { agentId: "test", callPath: ["test"] },
         auth: makeLocalAuth(),
     };
-    const fs = createWorkspaceFilesystem(diskReads({ resolveProjectView, resolveWorkspaceRoot: () => Promise.reject(new Error("no analysis")) }));
+    const fs =
+        workspaceFs ?? createWorkspaceFilesystem(diskReads({ resolveProjectView, resolveWorkspaceRoot: () => Promise.reject(new Error("no analysis")) }));
     const scan = await scanInputTree({ session, fs, root: `/project/${indexRootId}` });
     const menu = buildSetMenu(detectSets(scan.files));
-    return presentFind(menu.sets, (set) => set.pathTemplate.includes(fragment), "the set of the fragment").id;
+    return presentFind(menu.sets, (set) => set.pathTemplate.includes(fragment), "the set of the fragment");
+}
+
+async function setIdOf(indexRootId: string, fragment: string): Promise<string> {
+    return (await setOf(indexRootId, fragment)).id;
 }
 
 /** The accepted submission of a profiler that groups the set of the reads and describes the sample sheet. */
@@ -492,7 +516,7 @@ describe("a listing that takes longer than a trigger can wait", () => {
         expect(await trigger(indexRootId)).toBe("started");
         const row = await settled(indexRootId, await runningWorkflowOf(indexRootId));
 
-        expect(row).toMatchObject({ status: "failed", error: "the files of the index root did not list" });
+        expect(row).toMatchObject({ status: "failed", error: "This drive is not reachable: its files did not list. Its notes stay." });
         expect(before).toHaveLength(3);
         expect(await itemsOf()).toEqual(before);
     }, 30_000);
@@ -707,35 +731,51 @@ describe("the profile of a source", () => {
         expect(rows).toEqual([{ n: 0 }]);
     });
 
-    it("deletes the notes of the earlier profile when a trigger finds no file", async () => {
+    it.each([
+        ["is not there", false, "This drive is not reachable: its files did not list. Its notes stay."],
+        ["shows no file", true, "This drive shows no file now, but it had files. Its notes stay, because a drive that is not mounted looks the same."],
+    ])(
+        "A drive whose folder %s: the profile says why, each note and item stays, and they serve again when the files are back",
+        async (_what, isThere, error) => {
+            const indexRootId = await newSource(READS);
+            const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+            expect(await trigger(indexRootId)).toBe("started");
+            const first = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+            const heldNow = async (): Promise<unknown> => [
+                await notesOf(indexRootId),
+                (await pool.query("SELECT path, group_key FROM cortex_items WHERE owner_id = $1 ORDER BY path", [indexRootId])).rows,
+            ];
+            const before = await heldNow();
+            expect(await notesOf(indexRootId)).toHaveLength(3);
+            const calls = run.calls.length;
+            const files = join(indexRootPath(indexRootId), "files");
+
+            await rm(files, { recursive: true });
+            if (isThere) await mkdir(files);
+
+            expect(await emptied(indexRootId)).toMatchObject({ status: "failed", error, result: first.result });
+            expect(await heldNow()).toEqual(before);
+
+            await stage(indexRootId, READS);
+            expect((await emptied(indexRootId)).status).toBe("completed");
+            expect(await heldNow()).toEqual(before);
+            expect(run.calls).toHaveLength(calls);
+        },
+        30_000,
+    );
+
+    it("deletes the notes and the items of the files that a complete listing with other files does not name", async () => {
         const indexRootId = await newSource(READS);
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
         await settled(indexRootId, await runningWorkflowOf(indexRootId));
         expect(await notesOf(indexRootId)).not.toEqual([]);
 
-        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
+        await leaveOnlyOutputs(indexRootId);
 
         expect(await emptied(indexRootId)).toMatchObject({ status: "completed", result: null });
         expect(await notesOf(indexRootId)).toEqual([]);
-        expect((await pool.query("SELECT path FROM cortex_items WHERE owner_id = $1", [indexRootId])).rows).toEqual([]);
-    }, 30_000);
-
-    it("deletes the notes of the earlier profile when the next attempt finds no file", async () => {
-        const indexRootId = await newSource(READS);
-        const held = gate();
-        caseOf(indexRootId, [held.step(submission(indexRootId, await setIdOf(indexRootId, "raw/"))), reply([text("done")])]);
-        expect(await trigger(indexRootId)).toBe("started");
-        const first = await runningWorkflowOf(indexRootId);
-        await held.entered;
-        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
-        expect(await trigger(indexRootId)).toBe("requested");
-
-        held.open();
-        await settled(indexRootId, first);
-        await nextSettled(indexRootId, first);
-
-        expect(await notesOf(indexRootId)).toEqual([]);
+        expect((await pool.query("SELECT path FROM cortex_items WHERE owner_id = $1 AND path !~ '^out/'", [indexRootId])).rows).toEqual([]);
     }, 30_000);
 
     it("cancels a profile that a removal meets, and leaves no row", async () => {
@@ -991,7 +1031,7 @@ describe("a profile whose workflow DBOS gave up", () => {
         expect(read?.error).not.toBeNull();
         expect(indexRootNeedsProfile(read)).toBe(true);
 
-        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
+        await leaveOnlyOutputs(indexRootId);
         expect(await trigger(indexRootId)).toBe("started");
         expect(revoked.get(indexRootId)).toEqual([presentAt(authorized.get(indexRootId) ?? [], 0)]);
         const next = await nextSettled(indexRootId, dead.workflowId);
@@ -1002,6 +1042,304 @@ describe("a profile whose workflow DBOS gave up", () => {
         await until("the end of the dead body", () => (revoked.get(indexRootId) ?? []).length === 3);
         expect(await rowOf(indexRootId)).toEqual(next);
     }, 40_000);
+});
+
+describe("a listing that is not complete deletes no note", () => {
+    const JUNK = ".DS_Store";
+    const STUDY: Readonly<Record<string, string | Uint8Array>> = {
+        ...Object.fromEntries(["s1", "s2", "s3", "s4"].map((sample) => [`raw/${sample}.fastq`, fastq(sample)])),
+        "tables/counts.tsv": "gene\tcount\nTP53\t7\n",
+        "tables/design.tsv": "sample\tbatch\ns1\t1\n",
+        "meta/samples.csv": READS["meta/samples.csv"],
+        "notes/left.txt": "nothing to see",
+        // A compressed table whose name does not say so.
+        "visits/all.csv": gzipSync("visit,day\nbaseline,1\nweek4,28\n"),
+        "cells/zarr.json": '{"zarr_format":3}',
+        "cells/c/0": "x",
+        "cells/c/1": "x",
+        "cells/counts/c/0": "x",
+        "cells/counts/zarr.json": '{"zarr_format":3}',
+        [JUNK]: "x",
+    };
+
+    const overHost = (files: HostFiles): WorkspaceFilesystem => createWorkspaceFilesystem({ files, resolveProjectView });
+
+    /**
+     * A source whose host gives `STUDY`, described by a model: two groups that share a slug, each by the values of a slot, a
+     * group of paths, a file, a dataset, a variation of a column, and a variation of a file name. The agent left one file out.
+     */
+    async function describedSource() {
+        const indexRootId = rig.nextWorkflowId("src-cut-");
+        held.add(indexRootId);
+        const workspaceFs = overHost(memoryHost(STUDY).host);
+        const { id: setId, slots } = await setOf(indexRootId, "raw/", workspaceFs);
+        const slotId = presentFirst(slots, "the slot of the reads").id;
+        const at = (path: string): string => `/project/${indexRootId}/${path}`;
+        const submit = callTools(
+            toolCall("s1", "submit_profile", {
+                notes: [
+                    {
+                        target: { kind: "group", name: "Raw reads", members: [{ kind: "slot", setId, slotId, values: ["1", "2"] }] },
+                        description: "Reads of the cases.",
+                        kind: "reads",
+                    },
+                    {
+                        target: { kind: "group", name: "raw-reads", members: [{ kind: "slot", setId, slotId, values: ["3", "4"] }] },
+                        description: "Reads of the controls.",
+                        kind: "reads",
+                    },
+                    {
+                        target: { kind: "group", name: "tables", members: [{ kind: "paths", paths: [at("tables/counts.tsv"), at("tables/design.tsv")] }] },
+                        description: "The tables of the counts.",
+                        kind: "result-table",
+                    },
+                    { target: { kind: "file", path: at("meta/samples.csv"), title: "Sample sheet" }, description: "The samples.", kind: "sample-sheet" },
+                    { target: { kind: "dataset", path: at("cells"), title: "Cells" }, description: "The cells.", kind: "single-cell" },
+                ],
+                summary: "Raw reads of the samples.",
+                varies: [
+                    { name: "condition", seenIn: [{ kind: "column", path: at("meta/samples.csv"), column: "condition" }] },
+                    { name: "sample", seenIn: [{ kind: "name", setId, slotId }] },
+                    { name: "visit", seenIn: [{ kind: "column", path: at("visits/all.csv"), column: "visit" }] },
+                ],
+                organism: null,
+            }),
+        );
+        // The submission leaves a file out, thus no call accepts it, and the last one of the salvage is the profile.
+        const run = caseOf(indexRootId, [submit, reply([text("done")]), submit, reply([text("done")])]);
+        const { result } = await profileOver(indexRootId, workspaceFs);
+        const callsOfFirst = run.calls.length;
+
+        const heldNow = async (): Promise<unknown> => {
+            const row = await rowOf(indexRootId);
+            const items = await pool.query(
+                `SELECT path, group_key, shape, members, size_bytes, format, columns, version FROM cortex_items
+                 WHERE owner_id = $1 AND path !~ '^(out|old)/' ORDER BY path`,
+                [indexRootId],
+            );
+            const notes = await pool.query(
+                `SELECT target, key, name, words, kind, pattern, files, header_path, header_columns, seen_in, embedding IS NOT NULL AS embedded
+                 FROM cortex_file_notes WHERE owner_id = $1 ORDER BY target, key NULLS LAST, words`,
+                [indexRootId],
+            );
+            const search = (
+                await searchFiles(pool, {
+                    vector: null,
+                    words: searchWordsOf("samples")._unsafeUnwrap(),
+                    phrase: needleOf("samples"),
+                    reach: { analysisIds: [], indexRootIds: [indexRootId], outputs: [] },
+                    limit: 5,
+                })
+            )
+                ._unsafeUnwrap()
+                .hits.map(({ entry, words }) => [entry, words]);
+            return { items: items.rows, notes: notes.rows, search, profile: row?.result?.items, overview: row?.result?.overview };
+        };
+        const before = await heldNow();
+        expect(result?.items.map((item) => item.id).sort()).toEqual(
+            ["group/raw-reads", "group/raw-reads-2", "group/tables", at("meta/samples.csv"), `dataset/${at("cells")}`, "unclassified"].sort(),
+        );
+        expect(before).toMatchObject({ search: [["meta/samples.csv", "The samples."]] });
+        expect(result?.overview?.varies.map(({ name }) => name)).toEqual(["condition", "sample", "visit"]);
+        expect(JSON.stringify(result?.overview?.varies.at(-1))).toContain('"sample":["baseline","week4"]');
+        return { indexRootId, before, heldNow, modelCalls: () => run.calls.length - callsOfFirst };
+    }
+
+    /** A host whose listing stops at its ceiling after the files `reached` of the study and the outputs of a known analysis. */
+    async function cutAfter(reached: readonly string[]): Promise<WorkspaceFilesystem> {
+        const part = (isReached: boolean) => Object.fromEntries(Object.entries(STUDY).filter(([path]) => reached.includes(path) === isReached));
+        return overHost(endlessHost(part(true), `out/${await knownAnalysis()}/cells`, part(false)));
+    }
+
+    const refresh = (indexRootId: string, workspaceFs: WorkspaceFilesystem): ReturnType<typeof refreshIndexRootFacts> => {
+        const params = { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId };
+        return refreshIndexRootFacts({ pool, workspaceFs, resolveProjectView, runAuthorizer }, params);
+    };
+
+    async function profileOver(indexRootId: string, workspaceFs: WorkspaceFilesystem): Promise<IndexRootProfile> {
+        cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs });
+        expect(await trigger(indexRootId)).toBe("started");
+        return settled(indexRootId, await runningWorkflowOf(indexRootId));
+    }
+
+    it.each<[name: string, reached: string[]]>([
+        ["only the outputs of a known analysis", []],
+        ["only a file that the scan puts aside", [JUNK]],
+        ["the first part of a group of a slot", ["raw/s1.fastq"]],
+        ["the second of two groups that share a slug", ["raw/s3.fastq", "raw/s4.fastq"]],
+        ["the first part of a group of paths", ["tables/counts.tsv"]],
+        ["a file that the agent described, and not the one that it left out", ["meta/samples.csv"]],
+        ["the chunks of a store and not its metadata", ["cells/c/0", "cells/c/1"]],
+        ["the metadata of a store and not its chunks", ["cells/zarr.json"]],
+        ["a subfolder of a store that has its own metadata", ["cells/c/0", "cells/counts/c/0", "cells/counts/zarr.json"]],
+    ])(
+        "a listing that stops at its ceiling after %s: a refresh and a profile change nothing, with no model call",
+        async (_name, reached) => {
+            const { indexRootId, before, heldNow, modelCalls } = await describedSource();
+            const workspaceFs = await cutAfter(reached);
+
+            expect((await refresh(indexRootId, workspaceFs))._unsafeUnwrap()).toEqual({ kind: "updated", undescribed: 0 });
+            expect(await heldNow()).toEqual(before);
+
+            expect(await profileOver(indexRootId, workspaceFs)).toMatchObject({ status: "completed", error: null });
+            expect(await heldNow()).toEqual(before);
+            expect(modelCalls()).toBe(0);
+        },
+        60_000,
+    );
+
+    const notesNow = async (indexRootId: string): Promise<{ target: string; key: string | null; words: string }[]> =>
+        (
+            await pool.query<{ target: string; key: string | null; words: string }>(
+                "SELECT target, key, words FROM cortex_file_notes WHERE owner_id = $1 ORDER BY target, key",
+                [indexRootId],
+            )
+        ).rows;
+
+    it("A cut listing with only outputs, after the items of the described files went: the notes and the result stay", async () => {
+        const { indexRootId, modelCalls } = await describedSource();
+        await pool.query("DELETE FROM cortex_items WHERE owner_id = $1", [indexRootId]);
+        const [notes, result] = [await notesNow(indexRootId), (await rowOf(indexRootId))?.result];
+        expect(notes.length).toBeGreaterThan(0);
+        const workspaceFs = await cutAfter([]);
+
+        expect((await refresh(indexRootId, workspaceFs))._unsafeUnwrap()).toEqual({ kind: "empty" });
+        expect(await notesNow(indexRootId)).toEqual(notes);
+        expect((await rowOf(indexRootId))?.result).toEqual(result);
+
+        expect(await profileOver(indexRootId, workspaceFs)).toMatchObject({ status: "completed", error: null, result });
+        expect(await notesNow(indexRootId)).toEqual(notes);
+        expect(modelCalls()).toBe(0);
+    }, 60_000);
+
+    it("A recovery lists again, and the new listing stops at its ceiling: each older note stays", async () => {
+        const { indexRootId } = await describedSource();
+        const notes = await notesNow(indexRootId);
+        const store = { "meta/samples.csv": READS["meta/samples.csv"], "meta/zarr.json": '{"zarr_format":3}' };
+        const submit = callTools(
+            toolCall("s1", "submit_profile", {
+                notes: [{ target: { kind: "dataset", path: `/project/${indexRootId}/meta`, title: "Meta" }, description: "The new store.", kind: "other" }],
+                summary: "A store.",
+                varies: [],
+                organism: null,
+            }),
+        );
+        const { "meta/samples.csv": _sheet, ...rest } = STUDY;
+        const held = gate();
+        const done = reply([text("done")]);
+        caseOf(indexRootId, [held.step(submit), submit, done, submit, done, done]);
+        cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs: overHost(memoryHost({ ...STUDY, ...store }).host) });
+        const ended = bodyEnd(indexRootId);
+        expect(await trigger(indexRootId)).toBe("started");
+        await held.entered;
+        const workflowId = await runningWorkflowOf(indexRootId);
+        // The cancel is the crash.
+        await DBOS.cancelWorkflow(workflowId);
+        held.open();
+        await ended;
+        cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs: overHost(endlessHost(store, "late", rest)) });
+
+        await DBOS.resumeWorkflow(workflowId);
+
+        expect(await settled(indexRootId, workflowId)).toMatchObject({ status: "completed", error: null });
+        const after = await notesNow(indexRootId);
+        for (const note of notes.filter(({ key }) => key !== "meta/samples.csv")) expect(after).toContainEqual(note);
+        expect(after.length).toBeGreaterThan(notes.length - 1);
+    }, 60_000);
+
+    it("A cut listing whose new dataset holds a described file: the agent runs again, and each older note stays", async () => {
+        const { indexRootId } = await describedSource();
+        const notes = await notesNow(indexRootId);
+        const store = { "meta/samples.csv": READS["meta/samples.csv"], "meta/zarr.json": '{"zarr_format":3}' };
+        const submit = callTools(
+            toolCall("s1", "submit_profile", {
+                notes: [{ target: { kind: "dataset", path: `/project/${indexRootId}/meta`, title: "Meta" }, description: "The new store.", kind: "other" }],
+                summary: "A store.",
+                varies: [],
+                organism: null,
+            }),
+        );
+        const { "meta/samples.csv": _sheet, ...rest } = STUDY;
+        const run = caseOf(indexRootId, [submit, reply([text("done")]), submit, reply([text("done")])]);
+
+        expect(await profileOver(indexRootId, overHost(endlessHost(store, "late", rest)))).toMatchObject({ status: "completed", error: null });
+
+        expect(run.calls.length).toBeGreaterThan(0);
+        const after = await notesNow(indexRootId);
+        for (const note of notes) expect(after).toContainEqual(note);
+        expect(after.length).toBeGreaterThan(notes.length);
+    }, 60_000);
+
+    it("The metadata of a dataset does not read: its item, its note, and its members stay", async () => {
+        const { indexRootId, before, heldNow, modelCalls } = await describedSource();
+        const { host } = memoryHost(STUDY);
+        const failed = { kind: "failed", error: { type: "read_failed", op: "hostFiles.read", cause: new Error("the host is down") } } as const;
+        const workspaceFs = overHost({
+            ...host,
+            read: (session, hostRoot, ranges) =>
+                host
+                    .read(session, hostRoot, ranges)
+                    .map((outcomes) => outcomes.map((outcome, index) => (ranges[index]?.file.path === "cells/zarr.json" ? failed : outcome))),
+        });
+
+        expect((await refresh(indexRootId, workspaceFs))._unsafeUnwrap()).toEqual({ kind: "updated", undescribed: 0 });
+        expect(await heldNow()).toEqual(before);
+
+        expect((await profileOver(indexRootId, workspaceFs)).status).toBe("completed");
+        expect(await heldNow()).toEqual(before);
+        expect(modelCalls()).toBe(0);
+    }, 60_000);
+
+    it("A drive that is too large to refresh: the failure names the cause, no model runs, and the search finds the old notes", async () => {
+        const { indexRootId, before, heldNow, modelCalls } = await describedSource();
+        await pool.query(
+            `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, version, modified_at)
+             SELECT 'index_root', $1, 'old/' || n || '.csv', 'listed', 'file', 1, '1', now() FROM generate_series(1, $2::int) AS n`,
+            [indexRootId, MAX_SCANNED_FILES + 1],
+        );
+        const workspaceFs = await cutAfter(["meta/samples.csv"]);
+
+        expect((await refresh(indexRootId, workspaceFs))._unsafeUnwrapErr()).toEqual({ kind: "too_large" });
+        expect(await heldNow()).toEqual(before);
+
+        expect(await profileOver(indexRootId, workspaceFs)).toMatchObject({
+            status: "failed",
+            error: "This drive is too large to refresh: more than 100,000 of its known files are past the part that one listing reaches.",
+        });
+        expect(await heldNow()).toEqual(before);
+        expect(modelCalls()).toBe(0);
+    }, 60_000);
+
+    it.each<[name: string, second: HostFiles["list"]]>([
+        ["is refused", () => okAsync({ kind: "refused" })],
+        ["fails", () => errAsync({ type: "read_failed", op: "hostFiles.list", cause: new Error("the host is down") })],
+    ])(
+        "a listing whose second page %s: a refresh and a profile fail, and change nothing",
+        async (_name, second) => {
+            const { indexRootId, before, heldNow, modelCalls } = await describedSource();
+            // The read access joins the short pages of a host, thus the first page of the scan ends only when it is full.
+            const { host } = memoryHost(Object.fromEntries(Array.from({ length: MAX_LIST_PAGE }, (_, i) => [`raw/s${i + 1}.fastq`, fastq("s")])));
+            const workspaceFs = overHost({
+                ...host,
+                list: (session, query) => {
+                    if (!query.recursive) return host.list(session, query);
+                    if (query.cursor !== null) return second(session, query);
+                    return host.list(session, query).map((page) => (page.kind === "ok" ? { ...page, nextCursor: "1" } : page));
+                },
+            });
+
+            expect((await refresh(indexRootId, workspaceFs))._unsafeUnwrapErr()).toMatchObject({ kind: "scan_failed" });
+            expect(await heldNow()).toEqual(before);
+
+            expect(await profileOver(indexRootId, workspaceFs)).toMatchObject({
+                status: "failed",
+                error: "This drive is not reachable: its files did not list. Its notes stay.",
+            });
+            expect(await heldNow()).toEqual(before);
+            expect(modelCalls()).toBe(0);
+        },
+        30_000,
+    );
 });
 
 describe("the facts of an index root whose workflow is dead", () => {
@@ -1035,7 +1373,7 @@ describe("the facts of an index root whose workflow is dead", () => {
 
     it("An index root with no file: the completion revokes the dead session, and keeps the row when the session does not read", async () => {
         const { indexRootId, workflowId, open } = await deadProfile();
-        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
+        await leaveOnlyOutputs(indexRootId);
 
         const unread = await withFailing("listWorkflows", () => refresh(indexRootId));
         expect(unread._unsafeUnwrapErr()).toMatchObject({ kind: "store_failed", cause: { op: "indexRootProfiles.sessions" } });
@@ -1052,7 +1390,7 @@ describe("the facts of an index root whose workflow is dead", () => {
 
     it("The commit of an empty completion gives no answer: revokes the dead session", async () => {
         const { indexRootId, workflowId, open } = await deadProfile();
-        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
+        await leaveOnlyOutputs(indexRootId);
 
         expect((await refresh(indexRootId, answerlessPool("DELETE FROM cortex_file_notes")))._unsafeUnwrapErr()).toMatchObject({ kind: "store_failed" });
 

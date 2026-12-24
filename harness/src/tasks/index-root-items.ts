@@ -9,7 +9,7 @@ import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
 import type { DataProfileInputSignature } from "../contracts/data-profile.js";
-import { listTree, type TreeListing } from "../input-scan/scan.js";
+import { listTree, type TreeListing, type UnlistedFile } from "../input-scan/scan.js";
 import { dirnameOf } from "../input-scan/tokens.js";
 import { tryQuery, type DbError } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
@@ -17,10 +17,11 @@ import { presentFirst } from "../lib/present.js";
 import type { Querier } from "../state/db.js";
 import { deleteDownloads, readDownloadPage } from "../state/downloads.js";
 import { recordIndexRootListing } from "../state/index-root-profiles.js";
-import { copyOutputColumns, ITEM_PAGE_ROWS, knownAnalyses } from "../state/items.js";
+import { copyOutputColumns, ITEM_PAGE_ROWS, knownAnalyses, readListedPage } from "../state/items.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { PROJECT_ROOT } from "../workspace/read-access.js";
-import { belowRoot, bytesOf, digestOf, writeListedItems } from "./listed-items.js";
+import { belowRoot, bytesOf, digestOf, provesGone, writeListedItems } from "./listed-items.js";
+import { withStoredItems } from "./stored-listing.js";
 
 export type IndexRootItemsDeps = {
     readonly pool: Querier;
@@ -38,8 +39,17 @@ type IndexRootListing = {
     readonly places: readonly OutputPlace[];
 };
 
-/** The files that a profile of the index root covers, each member of a dataset included. */
-export type ListingSummary = { readonly count: number; readonly totalBytes: number; readonly signature: DataProfileInputSignature };
+/**
+ * The files that a profile of the index root covers, each member of a dataset included. The signature holds only the files
+ * that the listing named.
+ */
+export type ListingSummary = {
+    readonly count: number;
+    readonly totalBytes: number;
+    readonly signature: DataProfileInputSignature;
+    /** See {@link provesGone}, over the whole listing. */
+    readonly provesGone: boolean;
+};
 
 /** What a profile of the index root covers, from the listing of the sync. */
 export type SyncedIndexRoot = { readonly described: TreeListing; readonly summary: ListingSummary };
@@ -47,7 +57,11 @@ export type SyncedIndexRoot = { readonly described: TreeListing; readonly summar
 export type IndexRootSyncFailure =
     | { readonly kind: "store_failed"; readonly cause: DbError }
     /** The host gave no listing. No item changed. */
-    | { readonly kind: "scan_failed"; readonly cause: unknown };
+    | { readonly kind: "scan_failed"; readonly cause: unknown }
+    /** The listing stopped at its ceiling, and the items that it does not name are more than a scan can hold. No item changed. */
+    | { readonly kind: "too_large" }
+    /** The listing names no file, and the index root has items. A root that is not mounted looks the same. No item changed. */
+    | { readonly kind: "emptied" };
 
 export function canonicalRootOf(indexRootId: string): string {
     return `${PROJECT_ROOT}/${indexRootId}`;
@@ -70,20 +84,39 @@ export function listIndexRoot(
     const root = canonicalRootOf(indexRootId);
     const listed = ResultAsync.fromPromise(listTree({ session, fs: workspaceFs, root }), (cause): IndexRootSyncFailure => ({ kind: "scan_failed", cause }));
     return listed.andThen((all) => {
-        // An empty listing would delete each item, and a refusal does not say that the index root is empty.
+        // A listing deletes each item that it does not hold, and a refusal does not say that the files are gone.
         if (all.refused) return errAsync<IndexRootListing, IndexRootSyncFailure>({ kind: "scan_failed", cause: new Error("the host refuses the listing") });
-        return knownAnalyses(pool, folderNames(root, all))
-            .map((known) => splitListing(root, all, known))
-            .mapErr((cause): IndexRootSyncFailure => ({ kind: "store_failed", cause }));
+        const storeFailed = (cause: DbError): IndexRootSyncFailure => ({ kind: "store_failed", cause });
+        const owner = { kind: "index_root", indexRootId } as const;
+        if (all.files.length + all.datasets.length === 0) {
+            return readListedPage(pool, owner, null)
+                .mapErr(storeFailed)
+                .andThen((items) => (items.length > 0 ? err({ kind: "emptied" } as const) : ok({ all, described: all, places: [] })));
+        }
+        return new ResultAsync(withStoredItems(pool, owner, root, all)).mapErr(storeFailed).andThen((whole) => {
+            if (whole === "too_large") return errAsync<IndexRootListing, IndexRootSyncFailure>({ kind: "too_large" });
+            return knownAnalyses(pool, folderNames(root, whole))
+                .map((known) => splitListing(root, whole, known))
+                .mapErr(storeFailed);
+        });
     });
 }
 
 /** The folders of each file and the path of each dataset, below the root. */
-function folderNames(root: string, { files, datasets }: TreeListing): string[] {
-    const folders = new Set([...files.map(({ path }) => dirnameOf(belowRoot(root, path))), ...datasets.map(({ path }) => belowRoot(root, path))]);
+function folderNames(root: string, { files, datasets, unlisted }: TreeListing): string[] {
+    const folders = new Set([
+        ...files.map(({ path }) => dirnameOf(belowRoot(root, path))),
+        ...datasets.map(({ path }) => belowRoot(root, path)),
+        ...unlisted.map((file) => foldersOf(root, file)),
+    ]);
     const names = new Set([...folders].flatMap((folder) => folder.split("/")));
     names.delete("");
     return [...names];
+}
+
+/** The folders of a file, or the path of a dataset, below the root. */
+function foldersOf(root: string, { path, dataset }: UnlistedFile): string {
+    return dataset === undefined ? dirnameOf(belowRoot(root, path)) : belowRoot(root, path);
 }
 
 function splitListing(root: string, all: TreeListing, known: ReadonlySet<string>): IndexRootListing {
@@ -97,13 +130,19 @@ function splitListing(root: string, all: TreeListing, known: ReadonlySet<string>
         ...all,
         files: all.files.filter(({ path }) => isDescribed(dirnameOf(belowRoot(root, path)))),
         datasets: all.datasets.filter(({ path }) => isDescribed(belowRoot(root, path))),
+        unlisted: all.unlisted.filter((file) => isDescribed(foldersOf(root, file))),
     };
     return { all, described, places: [...places.values()] };
 }
 
-function summaryOf({ files, datasets }: TreeListing): ListingSummary {
+function summaryOf({ all, described: { files, datasets, unlisted } }: IndexRootListing): ListingSummary {
     const inputs = [...files, ...datasets.flatMap(({ members }) => members)];
-    return { count: inputs.length, totalBytes: bytesOf(inputs), signature: { count: inputs.length, digest: digestOf(inputs) } };
+    return {
+        count: unlisted.reduce((sum, { dataset }) => sum + (dataset?.members ?? 1), inputs.length),
+        totalBytes: unlisted.reduce((sum, { size }) => sum + size, bytesOf(inputs)),
+        signature: { count: inputs.length, digest: digestOf(inputs) },
+        provesGone: provesGone(all),
+    };
 }
 
 /** Delete the download rows of the files that a complete listing does not name. A member of a dataset is a file here. */
@@ -144,7 +183,7 @@ async function writeListing(
     const copied = await copyOutputColumns(pool, indexRootId, places);
     if (copied.isErr()) return err(copied.error);
     if (all.truncated) return ok(undefined);
-    const dropped = await dropGoneDownloads(pool, indexRootId, all, listedAfter);
+    const dropped = provesGone(all) ? await dropGoneDownloads(pool, indexRootId, all, listedAfter) : ok(undefined);
     return dropped.isErr() ? dropped : recordIndexRootListing(pool, indexRootId, listedAfter);
 }
 
@@ -160,11 +199,16 @@ export function syncIndexRootItems(deps: IndexRootItemsDeps, session: AgentSessi
         .mapErr((cause): IndexRootSyncFailure => ({ kind: "store_failed", cause }))
         .andThen((listedAfter) =>
             listIndexRoot(deps, session, indexRootId).andThen((listing) => {
-                const { files, truncated, unreadCandidates } = listing.all;
-                if (truncated) logger.warn("the listing of the index root stopped before its end, thus no item is deleted", { files: files.length });
-                if (unreadCandidates > 0) logger.warn("folders that can be datasets stay files, because the index root holds too many", { unreadCandidates });
+                const { files, truncated, unlisted, unreadCandidates } = listing.all;
+                if (truncated)
+                    logger.warn("the listing of the index root stopped before its end, thus no item is deleted", {
+                        files: files.length,
+                        unlisted: unlisted.length,
+                    });
+                if (unreadCandidates.length > 0)
+                    logger.warn("the metadata of folders that can be datasets was not read", { unreadCandidates: unreadCandidates.length });
                 return new ResultAsync(writeListing({ ...deps, logger }, indexRootId, listing, listedAfter))
-                    .map((): SyncedIndexRoot => ({ described: listing.described, summary: summaryOf(listing.described) }))
+                    .map((): SyncedIndexRoot => ({ described: listing.described, summary: summaryOf(listing) }))
                     .mapErr((cause): IndexRootSyncFailure => ({ kind: "store_failed", cause }));
             }),
         );

@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import type { AgentSession } from "../../auth/types.js";
 import { detectSets } from "../detect-sets.js";
 import { buildSetMenu, renderSetMenu } from "../menu.js";
-import { MAX_SCANNED_FILES, renderInputScanManifest, scanInputTree } from "../scan.js";
+import { listTree, MAX_SCANNED_FILES, renderInputScanManifest, scanInputTree, scanListing } from "../scan.js";
 import { presentFind } from "../../lib/present.js";
 import { memoryWorkspace } from "../../workspace/__fixtures__/read-access.js";
 
@@ -169,5 +169,29 @@ describe("scanInputTree", () => {
         expect(rendered.length).toBeLessThan(4000);
         expect(rendered.split("\n").length).toBeLessThan(60);
         expect(rendered).toContain("3200 files");
+    });
+
+    it("gives a file that the listing did not reach the format of its name, or of a listed file of its set, with no lookup of its path", async () => {
+        const { fs, calls } = workspaceOf(["in/a_1.dat", "in/b/x.tsv.gz"], () => GZIP);
+        const args = { session: SESSION, fs, root: "in" };
+        const listing = await listTree(args);
+        const listsOfListing = calls.lists.length;
+        const unlisted = ["in/a_2.dat", "in/late/y.csv"].map((path) => ({ path, size: 5 }));
+
+        const scan = await scanListing(args, { ...listing, truncated: true, unlisted });
+
+        expect(scan.files.map(({ path, format, wrapper }) => [path, format, wrapper])).toEqual([
+            ["in/a_1.dat", "unknown", "gzip"],
+            ["in/b/x.tsv.gz", "tsv", "gzip"],
+            ["in/a_2.dat", "unknown", "gzip"],
+            ["in/late/y.csv", "csv", undefined],
+        ]);
+        expect(calls.lists).toHaveLength(listsOfListing);
+    });
+
+    it("keeps the format of a dataset when the host also lists a file at its path", async () => {
+        const { fs } = memoryWorkspace({ "in/cells": GZIP, "in/cells/zarr.json": '{"zarr_format":3}' });
+        const scan = await scanInputTree({ session: SESSION, fs, root: "in" });
+        expect(scan.files.map(({ path, format, wrapper }) => [path, format, wrapper])).toEqual([["in/cells", "zarr", undefined]]);
     });
 });
