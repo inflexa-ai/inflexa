@@ -58,6 +58,13 @@ export const PlanStepSchema = z.object({
     caveats: z.array(z.string()).optional(),
 });
 
+export const PresentationFigureSchema = z.object({
+    type: z.string(),
+    option: z.record(z.string(), z.json()),
+    heightPx: z.number().positive(),
+    widthPx: z.number().positive().optional(),
+});
+
 export const PresentationContentSchema = z.discriminatedUnion("kind", [
     z.object({
         kind: z.literal("echart"),
@@ -78,6 +85,8 @@ export const PresentationContentSchema = z.discriminatedUnion("kind", [
     z.object({
         kind: z.literal("svg"),
         markup: z.string(),
+        // One bad member refuses the whole part, and then the person sees nothing. The markup alone is a complete picture.
+        figure: PresentationFigureSchema.optional().catch(undefined),
     }),
     z.object({
         kind: z.literal("table"),

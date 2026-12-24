@@ -32,6 +32,25 @@ The chat agent MUST have the tool `draw_chart`. It MUST take an optional `title`
 - **WHEN** a call gives a `spec` and a `figure`, or neither
 - **THEN** the check of the input refuses it
 
+### Requirement: A chart has a bounded draw
+
+`draw_chart` MUST make each chart in a decode worker: the picture of an option, and the option, the markup, and the picture of a figure. Thus the memory and the deadline of the worker bound each chart, and the host process does not block. A chart whose JSON is longer than 1,048,576 characters MUST give the reason and no `chartId`, before the draw.
+
+#### Scenario: A chart that is too long
+
+- **WHEN** the agent calls `draw_chart` with an option over the limit
+- **THEN** the result holds the reason, and the store holds no chart
+
+#### Scenario: A draw that passes the memory of its worker
+
+- **WHEN** the draw of an option passes the memory of the decode worker
+- **THEN** the result holds the reason and no `chartId`, and the host process continues
+
+#### Scenario: A figure of many marks does not stop the host
+
+- **WHEN** the agent draws a forest plot of some thousand rows
+- **THEN** the host process answers other requests during the draw
+
 ### Requirement: show_user shows only a drawn chart
 
 `show_user` with `kind: "echart"` MUST take the `chartId` of a drawn chart of the same analysis, and it MUST take no option and no data path. The title is the one of the drawing, and a `title` of the `show_user` call has no effect on a chart. The card of an option MUST hold the title, the normalized option, and the data path of the drawn chart. The card of a figure MUST be the `svg` card that `draw_chart` made. An id that names no drawn chart MUST give `shown: false` with the reason `chart_not_drawn`, and no card.

@@ -5,7 +5,7 @@ import { loadChartRuntime, renderCardSvg } from "@inflexa-ai/harness/report-rend
 import { chartPageSize } from "@inflexa-ai/harness/report-render/design.js";
 import { normalizeEchartSpec } from "@inflexa-ai/harness/tools/display/normalize-echart-spec.js";
 
-import type { Grader } from "./case.js";
+import { inputMatches, type Grader } from "./case.js";
 
 const SIZE = chartPageSize(320);
 
@@ -110,3 +110,12 @@ export const shownChartReadable: Grader = (trial) => {
     const defect = labelDefect(drawn.input);
     return { pass: defect === undefined, detail: defect ?? "the person can read each label" };
 };
+
+/** The agent draws a figure with these members, for example its type and one column. An option of the agent is no figure. */
+export function drawsFigure(members: Readonly<Record<string, unknown>>): Grader {
+    return (trial) => {
+        const figures = trial.calls.filter((call) => call.tool === "draw_chart" && call.ok).map((call) => parseUnknownRecord(call.input)?.figure);
+        const pass = figures.some((figure) => figure !== undefined && inputMatches(figure, members));
+        return { pass, detail: `the figures of the trial: ${JSON.stringify(figures)}` };
+    };
+}

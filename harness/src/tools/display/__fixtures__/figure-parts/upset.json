@@ -1,0 +1,429 @@
+{
+    "type": "data-presentation",
+    "id": "figure-upset",
+    "title": "A upset figure",
+    "content": {
+        "kind": "svg",
+        "markup": "<svg width=\"600\" height=\"400\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" baseProfile=\"full\" viewBox=\"0 0 600 400\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n<rect width=\"600\" height=\"400\" x=\"0\" y=\"0\" fill=\"none\"></rect>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" y=\"-6.6000000000000005\" transform=\"matrix(0,-1,1,0,156.2652,140.0744)\" fill=\"#6b7280\">Intersection size</text>\n<path d=\"M183 244.1L183 36\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<path d=\"M182.6 244L582 244\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" y=\"6.6000000000000005\" transform=\"translate(66 374.1488)\" fill=\"#6b7280\">Set size</text>\n<path d=\"M114 340L18 340\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<path d=\"M182.6 244L177.6 244\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M182.6 175L177.6 175\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M182.6 106L177.6 106\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M182.6 36L177.6 36\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M114 340.1L114 345.1\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M66 340.1L66 345.1\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M18 340.1L18 345.1\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(174.5572 244.1488)\" fill=\"#6b7280\">0</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(174.5572 174.7659)\" fill=\"#6b7280\">2</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(174.5572 105.3829)\" fill=\"#6b7280\">4</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(174.5572 36)\" fill=\"#6b7280\">6</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" transform=\"translate(174.5572 270.1488)\" fill=\"#6b7280\">6 h</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" transform=\"translate(174.5572 298.1488)\" fill=\"#6b7280\">24 h</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" transform=\"translate(174.5572 326.1488)\" fill=\"#6b7280\">48 h</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(114 348.1488)\" fill=\"#6b7280\">0</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(66 348.1488)\" fill=\"#6b7280\">10</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(18 348.1488)\" fill=\"#6b7280\">20</text>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,222.5015,298.1488)\" fill=\"#e0e0e0\" fill-opacity=\"0.8\" ecmeta_series_index=\"2\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,222.5015,326.1488)\" fill=\"#e0e0e0\" fill-opacity=\"0.8\" ecmeta_series_index=\"2\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,302.39,270.1488)\" fill=\"#e0e0e0\" fill-opacity=\"0.8\" ecmeta_series_index=\"2\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,302.39,326.1488)\" fill=\"#e0e0e0\" fill-opacity=\"0.8\" ecmeta_series_index=\"2\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,382.2786,298.1488)\" fill=\"#e0e0e0\" fill-opacity=\"0.8\" ecmeta_series_index=\"2\" ecmeta_data_index=\"4\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,542.0557,326.1488)\" fill=\"#e0e0e0\" fill-opacity=\"0.8\" ecmeta_series_index=\"2\" ecmeta_data_index=\"5\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<g clip-path=\"url(#zr0-c-1)\">\n<path d=\"M383 270.1L383 326.1\" fill=\"none\" pointer-events=\"visible\" stroke=\"#111827\" stroke-width=\"4\" ecmeta_series_index=\"3\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M462 270.1L462 326.1\" fill=\"none\" pointer-events=\"visible\" stroke=\"#111827\" stroke-width=\"4\" ecmeta_series_index=\"3\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M542 270.1L542 298.1\" fill=\"none\" pointer-events=\"visible\" stroke=\"#111827\" stroke-width=\"4\" ecmeta_series_index=\"3\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n</g>\n<path d=\"M194.5 244.1l55.9 0l0 -173.5l-55.9 0Z\" fill=\"#111827\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M274.4 244.1l55.9 0l0 -173.5l-55.9 0Z\" fill=\"#111827\" ecmeta_series_index=\"0\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M354.3 244.1l55.9 0l0 -173.5l-55.9 0Z\" fill=\"#111827\" ecmeta_series_index=\"0\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M434.2 244.1l55.9 0l0 -104.1l-55.9 0Z\" fill=\"#111827\" ecmeta_series_index=\"0\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M514.1 244.1l55.9 0l0 -69.4l-55.9 0Z\" fill=\"#111827\" ecmeta_series_index=\"0\" ecmeta_data_index=\"4\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M114 261.7l-72 0l0 16.8l72 0Z\" fill=\"#111827\" ecmeta_series_index=\"1\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M114 289.7l-48 0l0 16.8l48 0Z\" fill=\"#111827\" ecmeta_series_index=\"1\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M114 317.7l-38.4 0l0 16.8l38.4 0Z\" fill=\"#111827\" ecmeta_series_index=\"1\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"-6.6000000000000005\" transform=\"translate(222.5015 68.6915)\" fill=\"#111827\">5</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"-6.6000000000000005\" transform=\"translate(302.39 68.6915)\" fill=\"#111827\">5</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"-6.6000000000000005\" transform=\"translate(382.2786 68.6915)\" fill=\"#111827\">5</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"-6.6000000000000005\" transform=\"translate(462.1672 138.0744)\" fill=\"#111827\">3</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"-6.6000000000000005\" transform=\"translate(542.0557 172.7659)\" fill=\"#111827\">2</text>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,222.5015,270.1488)\" fill=\"#111827\" ecmeta_series_index=\"4\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,302.39,298.1488)\" fill=\"#111827\" ecmeta_series_index=\"4\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,382.2786,270.1488)\" fill=\"#111827\" ecmeta_series_index=\"4\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,382.2786,326.1488)\" fill=\"#111827\" ecmeta_series_index=\"4\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,462.1672,270.1488)\" fill=\"#111827\" ecmeta_series_index=\"4\" ecmeta_data_index=\"4\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,462.1672,298.1488)\" fill=\"#111827\" ecmeta_series_index=\"4\" ecmeta_data_index=\"5\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,462.1672,326.1488)\" fill=\"#111827\" ecmeta_series_index=\"4\" ecmeta_data_index=\"6\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,542.0557,270.1488)\" fill=\"#111827\" ecmeta_series_index=\"4\" ecmeta_data_index=\"7\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(8,0,0,8,542.0557,298.1488)\" fill=\"#111827\" ecmeta_series_index=\"4\" ecmeta_data_index=\"8\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<defs >\n<clipPath id=\"zr0-c-1\">\n<path d=\"M180 254.1l405 0l0 88l-405 0Z\" fill=\"#000\" class=\"zr0-cls-0\"></path>\n</clipPath>\n</defs>\n<style ><![CDATA[\n.zr0-cls-0:hover {\npointer-events:none;\n}\n.zr0-cls-2:hover {\ncursor:pointer;\nfill:rgba(18,26,42,1);\n}\n\n]]>\n\n</style>\n</svg>",
+        "figure": {
+            "type": "upset",
+            "option": {
+                "tooltip": {
+                    "trigger": "item"
+                },
+                "legend": {
+                    "show": false
+                },
+                "grid": [
+                    {
+                        "left": "30.4262%",
+                        "right": "3%",
+                        "top": "9%",
+                        "bottom": "38.9628%"
+                    },
+                    {
+                        "left": "30.4262%",
+                        "right": "3%",
+                        "top": "64.0372%",
+                        "bottom": "14.9628%"
+                    },
+                    {
+                        "left": "3%",
+                        "width": "16%",
+                        "top": "64.0372%",
+                        "bottom": "14.9628%"
+                    }
+                ],
+                "xAxis": [
+                    {
+                        "type": "category",
+                        "gridIndex": 0,
+                        "data": [
+                            "6 h",
+                            "24 h",
+                            "6 h & 48 h",
+                            "6 h & 24 h & 48 h",
+                            "6 h & 24 h"
+                        ],
+                        "axisLabel": {
+                            "show": false,
+                            "interval": 0
+                        },
+                        "axisTick": {
+                            "show": false
+                        }
+                    },
+                    {
+                        "type": "category",
+                        "gridIndex": 1,
+                        "data": [
+                            "6 h",
+                            "24 h",
+                            "6 h & 48 h",
+                            "6 h & 24 h & 48 h",
+                            "6 h & 24 h"
+                        ],
+                        "axisLabel": {
+                            "show": false,
+                            "interval": 0
+                        },
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLine": {
+                            "show": false
+                        }
+                    },
+                    {
+                        "type": "value",
+                        "name": "Set size",
+                        "nameLocation": "middle",
+                        "nameGap": 34,
+                        "gridIndex": 2,
+                        "inverse": true,
+                        "splitNumber": 2,
+                        "minInterval": 1,
+                        "axisLabel": {
+                            "rotate": 0,
+                            "interval": 0
+                        }
+                    }
+                ],
+                "yAxis": [
+                    {
+                        "type": "value",
+                        "name": "Intersection size",
+                        "nameLocation": "middle",
+                        "nameRotate": 90,
+                        "nameGap": 10,
+                        "gridIndex": 0,
+                        "splitNumber": 3,
+                        "minInterval": 1,
+                        "axisLabel": {
+                            "interval": 0
+                        }
+                    },
+                    {
+                        "type": "category",
+                        "gridIndex": 1,
+                        "inverse": true,
+                        "data": [
+                            "6 h",
+                            "24 h",
+                            "48 h"
+                        ],
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLine": {
+                            "show": false
+                        },
+                        "axisLabel": {
+                            "interval": 0
+                        }
+                    },
+                    {
+                        "type": "category",
+                        "gridIndex": 2,
+                        "inverse": true,
+                        "data": [
+                            "6 h",
+                            "24 h",
+                            "48 h"
+                        ],
+                        "show": false,
+                        "axisLabel": {
+                            "interval": 0
+                        }
+                    }
+                ],
+                "series": [
+                    {
+                        "id": "intersections",
+                        "type": "bar",
+                        "xAxisIndex": 0,
+                        "yAxisIndex": 0,
+                        "barCategoryGap": "30%",
+                        "itemStyle": {
+                            "color": "#222222"
+                        },
+                        "label": {
+                            "show": true,
+                            "position": "top",
+                            "color": "#222222",
+                            "distance": 2
+                        },
+                        "tooltip": {
+                            "formatter": "{b}: {c}"
+                        },
+                        "data": [
+                            5,
+                            5,
+                            5,
+                            3,
+                            2
+                        ]
+                    },
+                    {
+                        "id": "sets",
+                        "type": "bar",
+                        "xAxisIndex": 2,
+                        "yAxisIndex": 2,
+                        "barCategoryGap": "40%",
+                        "itemStyle": {
+                            "color": "#222222"
+                        },
+                        "tooltip": {
+                            "formatter": "{b}: {c}"
+                        },
+                        "data": [
+                            15,
+                            10,
+                            8
+                        ]
+                    },
+                    {
+                        "id": "absent",
+                        "type": "scatter",
+                        "xAxisIndex": 1,
+                        "yAxisIndex": 1,
+                        "silent": true,
+                        "symbolSize": 16,
+                        "itemStyle": {
+                            "color": "#e0e0e0"
+                        },
+                        "z": 1,
+                        "data": [
+                            [
+                                0,
+                                1
+                            ],
+                            [
+                                0,
+                                2
+                            ],
+                            [
+                                1,
+                                0
+                            ],
+                            [
+                                1,
+                                2
+                            ],
+                            [
+                                2,
+                                1
+                            ],
+                            [
+                                4,
+                                2
+                            ]
+                        ]
+                    },
+                    {
+                        "id": "joins",
+                        "type": "lines",
+                        "coordinateSystem": "cartesian2d",
+                        "xAxisIndex": 1,
+                        "yAxisIndex": 1,
+                        "silent": true,
+                        "lineStyle": {
+                            "color": "#222222",
+                            "width": 4,
+                            "opacity": 1
+                        },
+                        "z": 2,
+                        "data": [
+                            {
+                                "coords": [
+                                    [
+                                        2,
+                                        0
+                                    ],
+                                    [
+                                        2,
+                                        2
+                                    ]
+                                ]
+                            },
+                            {
+                                "coords": [
+                                    [
+                                        3,
+                                        0
+                                    ],
+                                    [
+                                        3,
+                                        2
+                                    ]
+                                ]
+                            },
+                            {
+                                "coords": [
+                                    [
+                                        4,
+                                        0
+                                    ],
+                                    [
+                                        4,
+                                        1
+                                    ]
+                                ]
+                            }
+                        ]
+                    },
+                    {
+                        "id": "members",
+                        "type": "scatter",
+                        "xAxisIndex": 1,
+                        "yAxisIndex": 1,
+                        "silent": true,
+                        "symbolSize": 16,
+                        "itemStyle": {
+                            "color": "#222222",
+                            "opacity": 1
+                        },
+                        "z": 3,
+                        "data": [
+                            [
+                                0,
+                                0
+                            ],
+                            [
+                                1,
+                                1
+                            ],
+                            [
+                                2,
+                                0
+                            ],
+                            [
+                                2,
+                                2
+                            ],
+                            [
+                                3,
+                                0
+                            ],
+                            [
+                                3,
+                                1
+                            ],
+                            [
+                                3,
+                                2
+                            ],
+                            [
+                                4,
+                                0
+                            ],
+                            [
+                                4,
+                                1
+                            ]
+                        ]
+                    }
+                ],
+                "media": [
+                    {
+                        "query": {
+                            "minWidth": 336,
+                            "maxWidth": 336,
+                            "minHeight": 253,
+                            "maxHeight": 253
+                        },
+                        "option": {
+                            "series": [
+                                {
+                                    "label": {
+                                        "show": true,
+                                        "position": "top",
+                                        "color": "#222222",
+                                        "distance": 2
+                                    }
+                                },
+                                {},
+                                {
+                                    "symbolSize": 12.397
+                                },
+                                {
+                                    "lineStyle": {
+                                        "width": 3.0993
+                                    }
+                                },
+                                {
+                                    "symbolSize": 12.397
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 692,
+                            "maxWidth": 692,
+                            "minHeight": 348,
+                            "maxHeight": 348
+                        },
+                        "option": {
+                            "series": [
+                                {
+                                    "label": {
+                                        "show": true,
+                                        "position": "top",
+                                        "color": "#222222",
+                                        "distance": 2
+                                    }
+                                },
+                                {},
+                                {
+                                    "symbolSize": 16
+                                },
+                                {
+                                    "lineStyle": {
+                                        "width": 4
+                                    }
+                                },
+                                {
+                                    "symbolSize": 16
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 1920,
+                            "maxWidth": 1920,
+                            "minHeight": 1080,
+                            "maxHeight": 1080
+                        },
+                        "option": {
+                            "series": [
+                                {
+                                    "label": {
+                                        "show": true,
+                                        "position": "top",
+                                        "color": "#222222",
+                                        "distance": 2
+                                    }
+                                },
+                                {},
+                                {
+                                    "symbolSize": 16
+                                },
+                                {
+                                    "lineStyle": {
+                                        "width": 4
+                                    }
+                                },
+                                {
+                                    "symbolSize": 16
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+            "heightPx": 400
+        }
+    }
+}

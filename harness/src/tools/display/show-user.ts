@@ -81,7 +81,7 @@ export function createShowUserTool({
 
             // The builder refuses a structure whose `url` the source grammar does not admit: an expected outcome that the
             // model corrects with the URL that the lookup tool returned.
-            const card = buildPresentationCardData(chart === undefined ? input : { kind: "echart", ...chart });
+            const card = buildPresentationCardData(chart === undefined ? input : { kind: "markup" in chart ? "svg" : "echart", ...chart });
             if (card === null) return ok({ shown: false as const, reason: "invalid_source" as const });
 
             await ctx.emit({

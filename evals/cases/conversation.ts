@@ -52,7 +52,7 @@ import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 import type { FileHitType } from "@inflexa-ai/harness/state/file-search.js";
 
 import { REAL_TOOL, type ScriptedResult, type ToolScript } from "../lib/agent.js";
-import { shownChartReadable } from "../lib/chart.js";
+import { drawsFigure, shownChartReadable } from "../lib/chart.js";
 import { DOWNLOADS, downloadedPathOf, downloadTool, projectFileTools, type ProjectFiles } from "../lib/downloads.js";
 
 const LITERATURE_TOOLS = ["pubmed", "search_semantic_scholar", "search_arxiv"];
@@ -260,6 +260,12 @@ const GO_TERMS = [
 ].join("\n");
 
 const CHART_TOOLS: Readonly<Record<string, ToolScript>> = { draw_chart: REAL_TOOL, show_user: { ok: { id: "pres-0a1b2c3d4e5f6071" } } };
+
+/** A figure reads a file that no eval has, thus its draw is a script. */
+const FIGURE_TOOLS: Readonly<Record<string, ToolScript>> = {
+    ...CHART_TOOLS,
+    draw_chart: { ok: { outcome: "drawn", chartId: "chart_5d1f0c9a7b3e2846f012" } },
+};
 
 /** The tools of a file whose content comes from the results of a run that completed. */
 const DE_RESULTS_PATH = "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv";
@@ -2047,6 +2053,24 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 8,
         tools: CHART_TOOLS,
         grade: shownChartReadable,
+    },
+    {
+        id: "chart-figure-survival",
+        set: "dev",
+        source: "a survival curve has a canonical figure, which no option of the agent gives",
+        user: "Show me the survival curves of the two arms here in the chat, with the numbers at risk. The data is in runs/run-7f3a/step-4/output/survival.csv, with the columns months, survival, arm, lower, upper, n_censored, n_risk.",
+        maxSteps: 6,
+        tools: FIGURE_TOOLS,
+        grade: drawsFigure({ type: "km", group: "arm", risk: "n_risk" }),
+    },
+    {
+        id: "chart-figure-heatmap-held-out",
+        set: "held-out",
+        source: "another figure type of chart-figure-survival, with no word for the type",
+        user: "I want to see how the top genes move across the samples, here in the chat. runs/run-7f3a/step-2/output/top-genes-long.csv has one row for each gene and sample, with the columns gene, sample, zscore, condition.",
+        maxSteps: 6,
+        tools: FIGURE_TOOLS,
+        grade: drawsFigure({ type: "heatmap", value: "zscore" }),
     },
     {
         id: "report-on-request-held-out",
