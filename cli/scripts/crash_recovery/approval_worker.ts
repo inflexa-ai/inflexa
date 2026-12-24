@@ -103,6 +103,7 @@ const agents: ThreadAgentResolver = {
 const turns = registerChatTurns({
     pool,
     resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+    readAccess: { allows: (_session, paths) => okAsync(paths.map(() => ({ kind: "out_of_scope" }) as const)) },
     agents,
     provider,
     observer: { provider, model: "crash-recovery-model" },
