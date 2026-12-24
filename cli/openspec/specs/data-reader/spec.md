@@ -144,7 +144,7 @@ The server SHALL open the file when it makes the grant, and SHALL give its byte 
 
 ### Requirement: The answer tells why the reader does not run
 
-When the reader cannot run, a grant SHALL get 404 `reader_unavailable` with `details.reason` and a message for the person. The reason is `no_engine`, `engine_stopped`, `no_image`, or `start_failed`. While a start takes longer than 5 seconds, a grant SHALL get 503 `reader_starting` with `Retry-After`. The next grant SHALL try again.
+When the reader cannot run, a grant SHALL get 404 `reader_unavailable` with `details.reason` and a message for the person. The reason is `no_engine`, `engine_stopped`, `no_image`, or `start_failed`. While a start takes longer than 5 seconds, a grant SHALL get 503 `reader_starting` with `Retry-After`. Its `details.reason` SHALL be `download` while the image downloads, and `start` for the rest of the start. During a download, `details.bytes` SHALL be the size of the whole download when the registry tells it, and SHALL be absent when not. The read of the size SHALL NOT hold up or fail the download. The next grant SHALL try again.
 
 #### Scenario: No container engine
 
@@ -166,6 +166,18 @@ When the reader cannot run, a grant SHALL get 404 `reader_unavailable` with `det
 
 - **WHEN** the start takes longer than 5 seconds
 - **THEN** the answer is 503 `reader_starting` with `Retry-After`, the start goes on, and a later grant succeeds
+
+#### Scenario: A download of the image
+
+- **GIVEN** an engine that does not hold the image, and a registry that tells its size
+- **WHEN** a client asks for a grant during the download
+- **THEN** the details are the reason `download` and the size in bytes, and after the download the reason is `start` with no size
+
+#### Scenario: A download with no known size
+
+- **GIVEN** a registry that does not tell the size
+- **WHEN** a client asks for a grant during the download
+- **THEN** the details are only the reason `download`
 
 #### Scenario: A bad path while the reader cannot run
 
