@@ -46,8 +46,9 @@ import { err, errAsync, ok, okAsync, type Result, ResultAsync } from "neverthrow
 import { z } from "zod";
 
 import { createEmbeddingProvider } from "@inflexa-ai/harness";
-import type { AgentSession, EmbeddingProvider, ProviderError } from "@inflexa-ai/harness";
+import type { EmbeddingProvider, ProviderError, ResolvableSession } from "@inflexa-ai/harness";
 
+import { env } from "../../lib/env.ts";
 import { onShutdown } from "../../lib/shutdown.ts";
 import { runAfter } from "../../lib/timer.ts";
 import { ensureLlamaServer } from "./llama_runtime.ts";
@@ -72,6 +73,14 @@ export type LocalEmbeddingProviderDeps = {
  * built-in model (to catch a wrong/corrupt GGUF). A custom GGUF of another width overrides it per-config.
  */
 export const LOCAL_EMBEDDING_DIMENSIONS = 384;
+
+/**
+ * The lowest cosine similarity of a hit by meaning for the built-in `bge-small-en-v1.5` (q8_0). Its similarities are
+ * close together: in a measurement, 16 of 18 right files were at 0.655 or higher, two were at 0.555 and 0.589, and the
+ * searches with no right file reached 0.70. The value is the middle of the gap at 0.589 to 0.655, because a lost file is
+ * worse than a weak hit. A different model or quantization needs its own measurement.
+ */
+const BUILTIN_MIN_SIMILARITY = 0.62;
 
 /**
  * The model id sent in each `/v1/embeddings` request. llama-server echoes the
@@ -1090,7 +1099,7 @@ export function createLocalEmbeddingProvider(deps: LocalEmbeddingProviderDeps): 
     // One width for both the sidecar request param AND the advertised provider.dimensions the harness
     // sizes the index to — defaulting to the built-in bge-small width when the config records none.
     const dimensions = deps.dimensions ?? LOCAL_EMBEDDING_DIMENSIONS;
-    function embed(texts: readonly string[], session: AgentSession): ResultAsync<number[][], ProviderError> {
+    function embed(texts: readonly string[], session: ResolvableSession): ResultAsync<number[][], ProviderError> {
         // Empty input is a no-op: don't spawn the sidecar just to return nothing.
         // Matches the harness `createEmbeddingProvider` shortcut.
         if (texts.length === 0) return okAsync([]);
@@ -1109,7 +1118,9 @@ export function createLocalEmbeddingProvider(deps: LocalEmbeddingProviderDeps): 
         );
     }
 
-    return { embed, dimensions };
+    // The path names the built-in model, not the width: a custom GGUF can have the same width.
+    const minSimilarity = deps.modelPath === env.embeddingModelPath ? BUILTIN_MIN_SIMILARITY : undefined;
+    return { embed, dimensions, minSimilarity };
 }
 
 /**
