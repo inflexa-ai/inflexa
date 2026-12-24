@@ -79,6 +79,10 @@ function contrast(a: string, b: string): number {
 }
 
 describe("the colors of the dark style read", () => {
+    it("keeps a color text that is the name of a member of each object", () => {
+        for (const text of ["constructor", "toString", "__proto__"]) expect(styledColor(text, DARK_CHART_STYLE)).toBe(text);
+    });
+
     const dark = (color: string): string => styledColor(color, DARK_CHART_STYLE);
     const { ground } = DARK_CHART_STYLE;
 
