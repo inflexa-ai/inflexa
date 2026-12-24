@@ -220,7 +220,7 @@ The module MUST give each lease one directory of exec records, outside each writ
 
 ### Requirement: A refused spawn pauses the start of the machine
 
-The module MUST pass the label gate before each spawn, and the gate `resolveReadVolume` when the host gives one (see the sandbox-read-volume spec). A refusal of either with the suspend flag MUST pause the start of the machine under the work of the consumer, and a release MUST end that pause. `acquire` MUST continue to wait, and it MUST write the pause part to the stream of the consumer: each state of the wait, and its end. A refusal of either with the transient flag MUST pause that start with the cause `outage`, and the timer of the pause MUST ask the host again. No machine MUST start without the answer of the host. No person resumes the work of an index root, thus a refusal with the suspend flag MUST end its lease, and a transient refusal MUST wait as for an analysis. The wait for an outage has no end of its own (see the work-pause spec). When a host gives an empty schedule, an analysis waits in `paused` for a person, and the lease of an index root MUST end: `acquire` MUST give `refused` with the reason `a service of the host does not answer`, and not with the reason of the host. Each other refusal MUST end the lease, and `acquire` MUST give `refused` with the reason of the host. A start that fails or throws MUST also end the lease, and `acquire` MUST give `failed`.
+The module MUST pass the label gate before each spawn, and the gate `resolveReadVolume` when the host gives one (see the sandbox-read-volume spec). A refusal of either with the suspend flag MUST pause the start of the machine under the work of the consumer, and a release MUST end that pause. `acquire` MUST continue to wait, and it MUST write the pause part to the stream of the consumer: each state of the wait, and its end. A refusal of either with the transient flag MUST pause that start in `retrying` with the cause `host` and the code of the outage, and the timer of the pause MUST ask the host again. No machine MUST start without the answer of the host. No person resumes the work of an index root, thus a refusal with the suspend flag MUST end its lease, and a transient refusal MUST wait as for an analysis. The wait for an outage has no end of its own (see the work-pause spec). When a host gives an empty schedule, an analysis waits in `paused` for a person, and the lease of an index root MUST end: `acquire` MUST give `refused` with the reason `a service of the host does not answer`, and not with the reason of the host. Each other refusal MUST end the lease, and `acquire` MUST give `refused` with the reason of the host. A start that fails or throws MUST also end the lease, and `acquire` MUST give `failed`.
 
 #### Scenario: A resume of the run reaches the pause of the lease
 
@@ -262,7 +262,7 @@ The module MUST pass the label gate before each spawn, and the gate `resolveRead
 
 - **GIVEN** a label hook, or a gate `resolveReadVolume`, that gives `err({ reason: "r", suspend: false, transient: true })` and then `ok`
 - **WHEN** a step of a run acquires a lease
-- **THEN** the start of the machine waits in `retrying` under the run with the cause `outage`
+- **THEN** the start of the machine waits in `retrying` under the run with the cause `{ kind: "host", reason: "service_unavailable" }`
 - **AND** the timer asks the host again, and the machine starts with no person
 
 #### Scenario: An outage at the start of the machine of a profile

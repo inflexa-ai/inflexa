@@ -39,7 +39,7 @@ The sandbox part of `assembleCoreRuntime` MUST take an optional gate `resolveRea
 
 - **GIVEN** a gate that gives `err({ reason: "r", suspend: false, transient: true })` and then `ok`
 - **WHEN** a step of a run acquires a sandbox
-- **THEN** the start of the machine waits with the cause `outage`, and after the timer the gate gets a call again and the machine starts
+- **THEN** the start of the machine waits in `retrying` with the cause `host`, and after the timer the gate gets a call again and the machine starts
 
 ### Requirement: The shape of a read volume
 
