@@ -1,7 +1,7 @@
 /**
  * The look of the chat agent at a chart, before the person sees it.
  *
- * `draw_chart` draws an ECharts option of the agent or a figure of the report (`draw-figure.ts`), gives the picture to
+ * `draw_chart` draws an ECharts option of the agent or the view of a table (`draw-view.ts`), gives the picture to
  * the model, and keeps the chart under an id. `show_user` shows a chart by this id only, thus no chart reaches the person
  * before the agent had its picture.
  */
@@ -18,11 +18,11 @@ import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { TOOL_OUTPUT_KEEP_MAX, type ToolOutputStore } from "../../loop/tool-output.js";
 import { chartPageSize } from "../../report-render/design.js";
-import { createDrawCard, createDrawFigure } from "../../report-render/picture.js";
+import type { ViewFacts } from "../../report-render/view-card.js";
+import { createDrawCard, createDrawView } from "../../report-render/picture.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
-import type { TableRows } from "../script/file-tools.js";
 import { readChartTable } from "./chart-table.js";
-import { drawFigure, FIGURE_DESCRIPTION, figureCardSchema, figureInput } from "./draw-figure.js";
+import { drawView, tableView, viewCardSchema } from "./draw-view.js";
 import { defineTool, withToolResultImage, type Tool, type ToolError } from "../define-tool.js";
 import { headerRowCount, normalizeEchartSpec } from "./normalize-echart-spec.js";
 
@@ -47,17 +47,20 @@ const chartOption = z.object({
         ),
 });
 
-const ONE_FORM = "Give `spec`, with an optional `dataPath`, or `figure`, which has its own `dataPath`. Never both.";
+const ONE_FORM = "Give `spec`, with an optional `dataPath`, or `view`, which names its own file. Never both.";
+
+const VIEW_DESCRIPTION =
+    "A chart of a table, in place of `spec`: the form that `[Open View]` gives for the open tab. To look at what the person sees, copy the view of the tab, then change only what you want to change. `source.path` is a CSV, TSV, JSON, or Parquet file of at most 16 MiB, and the used columns hold at most 500,000 cells. `chart` names the type and its columns, and `filters` pick the rows. `columnNames` gives the name that a person reads for a column, for example `Adjusted p-value` for `padj`. Leave out each member that you do not set.";
 
 const drawChartInput = chartOption
     .partial({ spec: true })
-    .extend({ figure: figureInput.optional().describe(FIGURE_DESCRIPTION) })
-    .refine(({ spec, dataPath, figure }) => (figure === undefined ? spec !== undefined : spec === undefined && dataPath === undefined), { message: ONE_FORM });
+    .extend({ view: tableView.optional().describe(VIEW_DESCRIPTION) })
+    .refine(({ spec, dataPath, view }) => (view === undefined ? spec !== undefined : spec === undefined && dataPath === undefined), { message: ONE_FORM });
 
 export type DrawChartInput = z.infer<typeof drawChartInput>;
 
-/** A chart as the store keeps it: the option of the agent, or the finished card of a figure. */
-const drawnChart = z.union([chartOption, figureCardSchema]);
+/** A chart as the store keeps it: the option of the agent, or the finished card of a view. */
+const drawnChart = z.union([chartOption, viewCardSchema]);
 
 export type DrawnChart = z.infer<typeof drawnChart>;
 
@@ -70,6 +73,8 @@ export type DrawChartResult =
           missingColumns: { missing: string[]; columns: string[] } | undefined;
           /** Says that the picture does not show each row of the file. */
           note: string | undefined;
+          /** The numbers of a drawn view. A `spec` has none. */
+          facts: ViewFacts | undefined;
       };
 
 export type DrawChartToolDeps = { readonly workspaceFs: WorkspaceFilesystem; readonly toolOutputStore: ToolOutputStore };
@@ -84,7 +89,7 @@ export async function readDrawnChart(store: ToolOutputStore, analysisId: string,
 
 export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInput, DrawChartResult> {
     const draw = createDrawCard();
-    const drawCanonical = createDrawFigure();
+    const drawTable = createDrawView();
     return defineTool({
         id: DRAW_CHART_TOOL_ID,
         description:
@@ -92,15 +97,15 @@ export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInpu
             "Look for labels that overlap or are cut, for an empty plot, for marks that hide each other, and for a wrong scale. Correct the option and draw again until a person can read it, then show only the last one. " +
             "`missingColumns` names each column of an `encode` that the data does not have: such a chart draws other data than you mean. " +
             "The colors of the app can differ from the picture. " +
-            "For a heatmap of a matrix, the intersections of sets, a survival curve, a distribution in each group (violin), a forest plot, an enrichment or marker dot plot, a volcano, MA, Manhattan, QQ, PCA, ROC, or GSEA plot, and flows between stages (sankey), give `figure`: it draws the canonical form, with its risk table, trees, guide lines, or legend. For each other chart, author `spec`. " +
+            "For a heatmap of a matrix, the intersections of sets, a survival curve, a distribution in each group (violin), a forest plot, an enrichment or marker dot plot, a volcano, MA, Manhattan, QQ, PCA, ROC, or GSEA plot, and flows between stages (sankey), and for a scatter, embedding, bar, line, histogram, or box plot of a file, give `view`: it draws the canonical form, with its risk table, trees, guide lines, or legend. " +
+            "The `facts` of a view give the rows after its filters, the count of each group, and the names that the picture writes: take each number from there, not from the picture. `leftOut` names what the view sets and the picture does not show. " +
+            "For each other chart, author `spec`. " +
             "For a chart file in a document, use `render_chart` in a script.",
         inputSchema: drawChartInput,
         view: "none",
         describeCall: ({ title }) => title ?? "chart",
         describeResult: (_input, result) => result.outcome,
-        execute: async ({ title, spec, dataPath, figure }, ctx): Promise<Result<DrawChartResult, ToolError>> => {
-            const readTable = (path: string, columns?: readonly string[]): Promise<Result<TableRows, string>> =>
-                readChartTable({ workspaceFs: deps.workspaceFs, session: ctx.session, path, columns, signal: ctx.signal });
+        execute: async ({ title, spec, dataPath, view }, ctx): Promise<Result<DrawChartResult, ToolError>> => {
             const keep = async (chart: DrawnChart): Promise<string> => {
                 const content = JSON.stringify(chart);
                 // The order of the members stays, because the members of a row object give its columns in their order.
@@ -120,11 +125,11 @@ export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInpu
                 return chartId;
             };
 
-            if (figure !== undefined) {
-                const drawn = await drawFigure(figure, title, { readTable, draw: drawCanonical, signal: ctx.signal });
+            if (view !== undefined) {
+                const drawn = await drawView(view, title, { workspaceFs: deps.workspaceFs, session: ctx.session, draw: drawTable, signal: ctx.signal });
                 if (drawn.isErr()) return refused(drawn.error);
-                const { card, png } = drawn.value;
-                return withPicture({ outcome: "drawn", chartId: await keep(card), missingColumns: undefined, note: undefined }, png);
+                const { card, png, facts } = drawn.value;
+                return withPicture({ outcome: "drawn", chartId: await keep(card), missingColumns: undefined, note: undefined, facts }, png);
             }
             if (spec === undefined) return refused(ONE_FORM);
 
@@ -140,7 +145,7 @@ export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInpu
             let dataColumns: string[] | undefined;
             let note: string | undefined;
             if (dataPath !== undefined) {
-                const table = await readTable(dataPath);
+                const table = await readChartTable({ workspaceFs: deps.workspaceFs, session: ctx.session, path: dataPath, signal: ctx.signal });
                 if (table.isErr()) return refused(table.error);
                 const { columns, rows, totalRows } = table.value;
                 dataColumns = columns;
@@ -155,7 +160,7 @@ export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInpu
             if (picture.isErr()) return refused(picture.error);
 
             const missingColumns = missingColumnsOf(option, dataColumns);
-            return withPicture({ outcome: "drawn", chartId: await keep(chart), missingColumns, note }, picture.value);
+            return withPicture({ outcome: "drawn", chartId: await keep(chart), missingColumns, note, facts: undefined }, picture.value);
         },
     });
 }

@@ -408,6 +408,15 @@ export type ToolDefinition<Schema extends z.ZodType<z.output<Schema>>, Output, O
     execute(input: z.infer<Schema>, ctx: ToolContext): Promise<Result<Output, ToolError>>;
 };
 
+/** The schema describes the output of the parse, where a member with a default is always present. The model writes the input, thus it can leave such a member out. */
+function withOptionalDefaults({ zodSchema, jsonSchema }: { readonly zodSchema: z.core.$ZodTypes; readonly jsonSchema: z.core.JSONSchema.BaseSchema }): void {
+    if (zodSchema._zod.def.type !== "object" || jsonSchema.required === undefined) return;
+    const { shape } = zodSchema._zod.def;
+    const required = jsonSchema.required.filter((member) => shape[member]?._zod.optin !== "optional");
+    if (required.length > 0) jsonSchema.required = required;
+    else delete jsonSchema.required;
+}
+
 /**
  * Package a `Tool`. The emitted JSON Schema must have a top-level
  * `"type": "object"` — model tool calling rejects anything else. A `z.discriminatedUnion`
@@ -418,7 +427,7 @@ export type ToolDefinition<Schema extends z.ZodType<z.output<Schema>>, Output, O
 export function defineTool<Schema extends z.ZodType<z.output<Schema>>, Output extends z.output<OutputSchema>, OutputSchema extends z.ZodType = z.ZodType>(
     def: ToolDefinition<Schema, Output, OutputSchema>,
 ): Tool<z.infer<Schema>, Output> {
-    const jsonSchema: Record<string, unknown> = z.toJSONSchema(def.inputSchema);
+    const jsonSchema: Record<string, unknown> = z.toJSONSchema(def.inputSchema, { override: withOptionalDefaults });
     delete jsonSchema.$schema;
 
     if (jsonSchema.type !== "object") {

@@ -1,7 +1,7 @@
 /**
  * The decodes of untrusted file content that run in a decode worker (`lib/host-workers.ts`): a table, the columns of a
  * Parquet file, the files of a compressed file, the text of a PDF, the start of a gzip file, the header readout of a
- * container, the PNG of an SVG, the PNG of a chart card, and the card of a figure. The host reads the bytes through the read of the workspace, which confines the path,
+ * container, the PNG of an SVG, the PNG of a chart card, and the card of a view of a table. The host reads the bytes through the read of the workspace, which confines the path,
  * and sends a copy. The decode worker opens a named entry of a compressed file, decodes it, and sends the answer.
  *
  * An expected outcome (a missing entry, a table over the budget, a damaged file) is a variant of the answer. Only a
@@ -18,7 +18,8 @@ import { errorMessageOf } from "../lib/thrown.js";
 import { parquetColumns, type ParquetColumns } from "../report-model/parquet-footer.js";
 import { loadChartRuntime, renderCardSvg } from "../report-render/chart-export.js";
 import type { ChartExportSize } from "../report-render/design.js";
-import { figureCard, type FigureCardAnswer, type FigureCardInput } from "../report-render/figure-card.js";
+import { viewCard, type ViewCardAnswer, type ViewCardInput, type ViewFileRows, type ViewFiles } from "../report-render/view-card.js";
+import { viewColumns } from "../report-render/view-rows.js";
 import { decodeTable, type TableDecode, type TableDecodeOptions, type TabularFormat } from "../report-model/production-resolver.js";
 import { listArchive, readArchiveEntry, type ArchiveEntry, type ArchiveKind, type EntryRefusal } from "../tools/script/archive.js";
 
@@ -74,8 +75,11 @@ export type CardPngTask = {
     readonly fonts: readonly string[];
 };
 
-/** The card of a figure from the rows of its table, which a file holds. */
-export type FigureCardTask = { readonly kind: "figure-card" } & FigureCardInput;
+/** One file of a view, and the most cells that the view reads from it. */
+export type ViewFile = Pick<TableTask, "path" | "bytes" | "archive" | "format"> & { readonly cellBudget: number };
+
+/** The card of a view from its file and the files of its trees. The rows stay in the worker. */
+export type ViewCardTask = { readonly kind: "view-card"; readonly files: ViewFiles<ViewFile> } & ViewCardInput;
 
 /** The columns and the count of the rows of a Parquet file, from the bytes of its footer. */
 export type ParquetColumnsTask = { readonly kind: "parquet-columns"; readonly bytes: ArrayBuffer };
@@ -89,12 +93,14 @@ export type HostTask =
     | ContainerReadoutTask
     | SvgPngTask
     | CardPngTask
-    | FigureCardTask;
+    | ViewCardTask;
 
 /** A named entry that did not open. */
 export type EntryAnswer = { readonly kind: "entry"; readonly refusal: EntryRefusal };
 
 export type TableAnswer = TableDecode | EntryAnswer;
+/** A decode that gave no row. */
+export type TableRefusal = Exclude<TableAnswer, { kind: "rows" }>;
 export type ArchiveListAnswer = { readonly kind: "entries"; readonly entries: ArchiveEntry[] } | EntryAnswer;
 /** `detail` of an unreadable PDF is the message of the parser. */
 export type PdfTextAnswer = { readonly kind: "text"; readonly text: PdfText } | { readonly kind: "unreadable"; readonly detail: string } | EntryAnswer;
@@ -120,9 +126,12 @@ export type HostTaskAnswer<T extends HostTask> = T extends TableTask
               ? ContainerReadoutAnswer
               : T extends SvgPngTask | CardPngTask
                 ? SvgPng
-                : T extends FigureCardTask
-                  ? FigureCardAnswer
+                : T extends ViewCardTask
+                  ? ViewCardAnswer | FileRefusal
                   : never;
+
+/** The file of a view that gave no row, and why. */
+type FileRefusal = { readonly kind: "file"; readonly path: string; readonly refusal: TableRefusal };
 
 /** The bytes that a read names: the file itself, or its named entry. */
 function namedBytes(bytes: ArrayBuffer, path: string, archive: ArchiveEntryRef | undefined): Buffer | EntryAnswer {
@@ -153,6 +162,14 @@ function gzipStart(start: Uint8Array, cap: number): Uint8Array | undefined {
         // The bytes before the damage stay a valid start.
     }
     return size === 0 ? undefined : Buffer.concat(chunks).subarray(0, cap);
+}
+
+async function fileRows({ path, bytes, archive, format, cellBudget }: ViewFile, columns: readonly string[]): Promise<ViewFileRows | FileRefusal> {
+    const named = namedBytes(bytes, path, archive);
+    if ("kind" in named) return { kind: "file", path, refusal: named };
+    const decoded = await decodeTable(format, named, { columns, cellBudget, numericText: false });
+    if (decoded.kind !== "rows") return { kind: "file", path, refusal: decoded };
+    return { columns: decoded.columns, rows: decoded.rows, hasTypes: format === "parquet" || format === "json" };
 }
 
 /** Run one decode task. The worker entry calls it, and a test can call it in its own process. */
@@ -191,8 +208,22 @@ export async function runDecodeTask(task: HostTask): Promise<HostTaskAnswer<Host
             if (svg.isErr()) return { kind: "unreadable", detail: `the chart runtime refused the option: ${svg.error}` };
             return svgPng({ svg: new TextEncoder().encode(svg.value), widthPx: task.size.widthPx, wasm: task.wasm, fonts: task.fonts });
         }
-        case "figure-card":
-            return figureCard(task);
+        case "view-card": {
+            const { files, ...input } = task;
+            const { trees } = input.view.chart.type === "heatmap" ? input.view.chart : { trees: undefined };
+            const table = await fileRows(files.table, viewColumns(input.view));
+            if ("kind" in table) return table;
+            const rowsOfTrees: { x?: ViewFileRows; y?: ViewFileRows } = {};
+            for (const axis of ["x", "y"] as const) {
+                const file = files.trees[axis];
+                const tree = trees?.[axis];
+                if (file === undefined || tree === undefined) continue;
+                const rows = await fileRows(file, [tree.parent, tree.child, tree.height]);
+                if ("kind" in rows) return rows;
+                rowsOfTrees[axis] = rows;
+            }
+            return viewCard(input, { table, trees: rowsOfTrees });
+        }
         default: {
             const unhandled: never = task;
             throw new Error(`unhandled decode task: ${JSON.stringify(unhandled)}`);
