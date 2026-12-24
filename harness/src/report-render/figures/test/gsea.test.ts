@@ -380,6 +380,17 @@ describe("the gsea refusals", () => {
         );
     });
 
+    it("refuses more sets than its legend has room for", () => {
+        const sets = (count: number) =>
+            gseaRows(
+                40,
+                Array.from({ length: count }, (_, at) => ({ name: `Set ${String(at)}`, hits: [1 + at, 20] })),
+            );
+
+        expect(deriveChartOption(block(), sets(12), undefined, {}, OPTS).isOk()).toBe(true);
+        expect(deriveChartOption(block(), sets(13), undefined, {}, OPTS)._unsafeUnwrapErr().detail).toContain("13 gene sets");
+    });
+
     it("refuses two rows of one set at one rank", () => {
         const rows = [...SMALL, { ...SMALL[10] }];
         expect(refusal(rows, block())).toBe('The set "cell-cell junction assembly (GO:0007043)" holds two rows at rank 11. A set holds one row for each rank.');

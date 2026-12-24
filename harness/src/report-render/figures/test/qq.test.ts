@@ -169,6 +169,14 @@ describe("the QQ figure", () => {
         expect(problem.detail).toBe('The qq figure reads the "low" channel as a plain column, thus it takes no transform and no order.');
     });
 
+    it("refuses a logarithm where the channel makes the logarithm itself", () => {
+        const observed = block({ x: "expected_neg_log10_p", y: { column: "observed_neg_log10_p", transform: "neg_log10" } });
+
+        expect(deriveChartOption(observed, ROWS, undefined, {}, OPTS)._unsafeUnwrapErr().detail).toContain(
+            'The column "observed_neg_log10_p" holds 1.1, and a p value',
+        );
+    });
+
     it("refuses a row whose upper band bound sits under its lower bound, and names the row", () => {
         const swapped = ROWS.map((row, index) => (index === 3 ? { ...row, ci_lower: "2.12", ci_upper: "1.9" } : row));
         const problem = deriveChartOption(block(), swapped, undefined, {}, OPTS)._unsafeUnwrapErr();

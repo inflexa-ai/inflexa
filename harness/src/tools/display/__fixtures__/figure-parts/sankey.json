@@ -4,7 +4,7 @@
     "title": "A sankey figure",
     "content": {
         "kind": "svg",
-        "markup": "<svg width=\"600\" height=\"400\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" baseProfile=\"full\" viewBox=\"0 0 600 400\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n<rect width=\"600\" height=\"400\" x=\"0\" y=\"0\" fill=\"none\"></rect>\n<path d=\"M12 0C288 0 288 0 564 0L564 134.8C288 134.8 288 134.8 12 134.8Z\" transform=\"translate(12 24)\" fill=\"#0072b2\" fill-opacity=\"0.35\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-0\"></path>\n<path d=\"M12 134.8C288 134.8 288 185.7 564 185.7L564 239.7C288 239.7 288 188.7 12 188.7Z\" transform=\"translate(12 24)\" fill=\"#0072b2\" fill-opacity=\"0.35\" ecmeta_series_index=\"0\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-0\"></path>\n<path d=\"M12 203.7C288 203.7 288 134.8 564 134.8L564 170.7C288 170.7 288 239.7 12 239.7Z\" transform=\"translate(12 24)\" fill=\"#d55e00\" fill-opacity=\"0.35\" ecmeta_series_index=\"0\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M12 239.7C288 239.7 288 239.7 564 239.7L564 352C288 352 288 352 12 352Z\" transform=\"translate(12 24)\" fill=\"#d55e00\" fill-opacity=\"0.35\" ecmeta_series_index=\"0\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M0 0l12 0l0 188.7l-12 0Z\" transform=\"translate(12 24)\" fill=\"#0072b2\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-0\"></path>\n<path d=\"M564 0l12 0l0 170.7l-12 0Z\" transform=\"translate(12 24)\" fill=\"#0072b2\" ecmeta_series_index=\"0\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-0\"></path>\n<path d=\"M564 185.7l12 0l0 166.3l-12 0Z\" transform=\"translate(12 24)\" fill=\"#d55e00\" ecmeta_series_index=\"0\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M0 203.7l12 0l0 148.3l-12 0Z\" transform=\"translate(12 24)\" fill=\"#d55e00\" ecmeta_series_index=\"0\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M0 -6.6l121.9 0l0 13.2l-121.9 0Z\" transform=\"translate(29 118.36)\" fill=\"#ffffff\" class=\"zr0-cls-2\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" x=\"2\" transform=\"translate(29 118.36)\" fill=\"#333\">Baseline: responder</text>\n<path d=\"M-123.3 -6.6l123.3 0l0 13.2l-123.3 0Z\" transform=\"translate(571 109.3733)\" fill=\"#ffffff\" class=\"zr0-cls-2\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" x=\"-2\" transform=\"translate(571 109.3733)\" fill=\"#333\">Week 12: responder</text>\n<path d=\"M-132.8 -6.6l132.8 0l0 13.2l-132.8 0Z\" transform=\"translate(571 292.8733)\" fill=\"#ffffff\" class=\"zr0-cls-2\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" x=\"-2\" transform=\"translate(571 292.8733)\" fill=\"#333\">Week 12: progression</text>\n<path d=\"M0 -6.6l97.6 0l0 13.2l-97.6 0Z\" transform=\"translate(29 301.86)\" fill=\"#ffffff\" class=\"zr0-cls-2\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" x=\"2\" transform=\"translate(29 301.86)\" fill=\"#333\">Baseline: stable</text>\n<style ><![CDATA[\n.zr0-cls-0:hover {\ncursor:pointer;\nfill:rgba(0,125,195,1);\n}\n.zr0-cls-1:hover {\ncursor:pointer;\nfill:rgba(234,103,0,1);\n}\n.zr0-cls-2:hover {\ncursor:pointer;\nfill:rgba(255,255,255,1);\n}\n\n]]>\n\n</style>\n</svg>",
+        "markup": "<svg width=\"600\" height=\"400\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" baseProfile=\"full\" viewBox=\"0 0 600 400\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n<rect width=\"600\" height=\"400\" x=\"0\" y=\"0\" fill=\"none\"></rect>\n<path d=\"M12 0C288 0 288 0 564 0L564 116.5C288 116.5 288 116.5 12 116.5Z\" transform=\"translate(12 24)\" fill=\"#0072b2\" fill-opacity=\"0.35\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-0\"></path>\n<path d=\"M12 116.5C288 116.5 288 162.5 564 162.5L564 209.1C288 209.1 288 163.1 12 163.1Z\" transform=\"translate(12 24)\" fill=\"#d55e00\" fill-opacity=\"0.35\" ecmeta_series_index=\"0\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M12 178.1C288 178.1 288 116.5 564 116.5L564 147.5C288 147.5 288 209.1 12 209.1Z\" transform=\"translate(12 24)\" fill=\"#0072b2\" fill-opacity=\"0.35\" ecmeta_series_index=\"0\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-0\"></path>\n<path d=\"M12 209.1C288 209.1 288 209.1 564 209.1L564 306.2C288 306.2 288 306.2 12 306.2Z\" transform=\"translate(12 24)\" fill=\"#d55e00\" fill-opacity=\"0.35\" ecmeta_series_index=\"0\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M0 0l12 0l0 163.1l-12 0Z\" transform=\"translate(12 24)\" fill=\"#94a3b8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M564 0l12 0l0 147.5l-12 0Z\" transform=\"translate(12 24)\" fill=\"#94a3b8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M564 162.5l12 0l0 143.6l-12 0Z\" transform=\"translate(12 24)\" fill=\"#94a3b8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M0 178.1l12 0l0 128.1l-12 0Z\" transform=\"translate(12 24)\" fill=\"#94a3b8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M0 -6.6l121.9 0l0 13.2l-121.9 0Z\" transform=\"translate(29 105.5254)\" fill=\"#ffffff\" class=\"zr0-cls-3\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" x=\"2\" transform=\"translate(29 105.5254)\" fill=\"#333\">Baseline: responder</text>\n<path d=\"M-123.3 -6.6l123.3 0l0 13.2l-123.3 0Z\" transform=\"translate(571 97.761)\" fill=\"#ffffff\" class=\"zr0-cls-3\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" x=\"-2\" transform=\"translate(571 97.761)\" fill=\"#333\">Week 12: responder</text>\n<path d=\"M-132.8 -6.6l132.8 0l0 13.2l-132.8 0Z\" transform=\"translate(571 258.342)\" fill=\"#ffffff\" class=\"zr0-cls-3\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" x=\"-2\" transform=\"translate(571 258.342)\" fill=\"#333\">Week 12: progression</text>\n<path d=\"M0 -6.6l97.6 0l0 13.2l-97.6 0Z\" transform=\"translate(29 266.1064)\" fill=\"#ffffff\" class=\"zr0-cls-3\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" x=\"2\" transform=\"translate(29 266.1064)\" fill=\"#333\">Baseline: stable</text>\n<path d=\"M-5 -5l151 0l0 23.2l-151 0Z\" transform=\"translate(229.52 381.8)\" fill=\"rgb(0,0,0)\" fill-opacity=\"0\" stroke=\"#b7b9be\" stroke-width=\"0\" class=\"zr0-cls-4\"></path>\n<path d=\"M0 0l10 0l0 10l-10 0Z\" transform=\"translate(229.52 383.4)\" fill=\"#0072b2\" ecmeta_series_index=\"1\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"legend\" ecmeta_silent=\"true\" class=\"zr0-cls-4\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" x=\"15\" y=\"5\" transform=\"translate(229.52 383.4)\" fill=\"#6b7280\">Treatment</text>\n<path d=\"M0 -1.6l75.3 0l0 13.2l-75.3 0Z\" transform=\"translate(229.52 383.4)\" fill=\"none\" pointer-events=\"visible\" ecmeta_series_index=\"1\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"legend\" ecmeta_silent=\"true\" class=\"zr0-cls-4\"></path>\n<path d=\"M0 0l10 0l0 10l-10 0Z\" transform=\"translate(312.844 383.4)\" fill=\"#d55e00\" ecmeta_series_index=\"2\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"legend\" ecmeta_silent=\"true\" class=\"zr0-cls-4\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" x=\"15\" y=\"5\" transform=\"translate(312.844 383.4)\" fill=\"#6b7280\">Control</text>\n<path d=\"M0 -1.6l57.6 0l0 13.2l-57.6 0Z\" transform=\"translate(312.844 383.4)\" fill=\"none\" pointer-events=\"visible\" ecmeta_series_index=\"2\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"legend\" ecmeta_silent=\"true\" class=\"zr0-cls-4\"></path>\n<style ><![CDATA[\n.zr0-cls-0:hover {\ncursor:pointer;\nfill:rgba(0,125,195,1);\n}\n.zr0-cls-1:hover {\ncursor:pointer;\nfill:rgba(234,103,0,1);\n}\n.zr0-cls-2:hover {\ncursor:pointer;\nfill:rgba(162,179,202,1);\n}\n.zr0-cls-3:hover {\ncursor:pointer;\nfill:rgba(255,255,255,1);\n}\n.zr0-cls-4:hover {\npointer-events:none;\n}\n\n]]>\n\n</style>\n</svg>",
         "figure": {
             "type": "sankey",
             "option": {
@@ -18,7 +18,7 @@
                         "left": "2%",
                         "right": "2%",
                         "top": "6%",
-                        "bottom": "6%",
+                        "bottom": "17.4595%",
                         "layoutIterations": 0,
                         "nodeAlign": "justify",
                         "draggable": false,
@@ -47,7 +47,6 @@
                             "hideOverlap": true
                         },
                         "lineStyle": {
-                            "color": "source",
                             "opacity": 0.35
                         },
                         "data": [
@@ -55,7 +54,7 @@
                                 "name": "Baseline: responder",
                                 "depth": 0,
                                 "itemStyle": {
-                                    "color": "#0072b2"
+                                    "color": "#94a3b8"
                                 },
                                 "label": {
                                     "position": "right"
@@ -65,7 +64,7 @@
                                 "name": "Week 12: responder",
                                 "depth": 1,
                                 "itemStyle": {
-                                    "color": "#0072b2"
+                                    "color": "#94a3b8"
                                 },
                                 "label": {
                                     "position": "left"
@@ -75,7 +74,7 @@
                                 "name": "Week 12: progression",
                                 "depth": 1,
                                 "itemStyle": {
-                                    "color": "#d55e00"
+                                    "color": "#94a3b8"
                                 },
                                 "label": {
                                     "position": "left"
@@ -85,7 +84,7 @@
                                 "name": "Baseline: stable",
                                 "depth": 0,
                                 "itemStyle": {
-                                    "color": "#d55e00"
+                                    "color": "#94a3b8"
                                 },
                                 "label": {
                                     "position": "right"
@@ -96,24 +95,52 @@
                             {
                                 "source": "Baseline: responder",
                                 "target": "Week 12: responder",
-                                "value": 30
+                                "value": 30,
+                                "lineStyle": {
+                                    "color": "#0072b2"
+                                }
                             },
                             {
                                 "source": "Baseline: responder",
                                 "target": "Week 12: progression",
-                                "value": 12
+                                "value": 12,
+                                "lineStyle": {
+                                    "color": "#d55e00"
+                                }
                             },
                             {
                                 "source": "Baseline: stable",
                                 "target": "Week 12: responder",
-                                "value": 8
+                                "value": 8,
+                                "lineStyle": {
+                                    "color": "#0072b2"
+                                }
                             },
                             {
                                 "source": "Baseline: stable",
                                 "target": "Week 12: progression",
-                                "value": 25
+                                "value": 25,
+                                "lineStyle": {
+                                    "color": "#d55e00"
+                                }
                             }
                         ]
+                    },
+                    {
+                        "type": "bar",
+                        "name": "Treatment",
+                        "itemStyle": {
+                            "color": "#0072b2"
+                        },
+                        "data": []
+                    },
+                    {
+                        "type": "bar",
+                        "name": "Control",
+                        "itemStyle": {
+                            "color": "#d55e00"
+                        },
+                        "data": []
                     }
                 ],
                 "media": [
@@ -208,8 +235,43 @@
                         }
                     }
                 ],
+                "grid": {
+                    "show": false,
+                    "left": 0,
+                    "right": 0,
+                    "top": 0,
+                    "bottom": 0
+                },
+                "xAxis": {
+                    "type": "value",
+                    "show": false,
+                    "axisLabel": {
+                        "interval": 0
+                    }
+                },
+                "yAxis": {
+                    "type": "value",
+                    "show": false,
+                    "axisLabel": {
+                        "interval": 0
+                    }
+                },
                 "legend": {
-                    "show": false
+                    "bottom": 0,
+                    "selectedMode": false,
+                    "itemWidth": 10,
+                    "itemHeight": 10,
+                    "itemGap": 8,
+                    "data": [
+                        {
+                            "name": "Treatment",
+                            "icon": "rect"
+                        },
+                        {
+                            "name": "Control",
+                            "icon": "rect"
+                        }
+                    ]
                 }
             },
             "heightPx": 400

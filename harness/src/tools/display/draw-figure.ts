@@ -133,7 +133,11 @@ export const figureInput = z.discriminatedUnion("type", [
     }),
     z
         .strictObject({
-            type: z.literal("qq").describe("One row for each p value. For a larger table, compute the quantiles first, then thin the small ones."),
+            type: z
+                .literal("qq")
+                .describe(
+                    "One row for each p value. For a larger table, compute the quantiles first, then keep each p under 0.01 and a random sample of the others.",
+                ),
             ...common,
             x: column("The expected -log10(p)."),
             y: column("The observed -log10(p)."),
@@ -148,7 +152,7 @@ export const figureInput = z.discriminatedUnion("type", [
         y: column("The second component."),
         group: column("The color.").optional(),
         shape: column("The symbol, for example the batch.").optional(),
-        label: column("The name of the sample, on hover.").optional(),
+        label: column("The name of the sample. At most 20 samples show it beside the point, and more show it on hover.").optional(),
     }),
     z.strictObject({
         type: z.literal("roc").describe("One row for each cut of each curve."),

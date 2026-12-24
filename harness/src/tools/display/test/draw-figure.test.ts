@@ -23,6 +23,7 @@ import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolResultImages } from "../../define-tool.js";
 import { createDrawChartTool } from "../draw-chart.js";
 import { drawFigure } from "../draw-figure.js";
+import { optionArray, seriesOf } from "../../../report-render/test/options.js";
 import { contrastRows, FIGURE_CASES, type FigureCase } from "../__fixtures__/figures.js";
 import { createShowUserTool } from "../show-user.js";
 
@@ -245,6 +246,22 @@ describe("a figure that does not draw", () => {
         expect(pathsOf({ ...volcano, thresholds: { effect: 1 } })).toEqual(["figure.thresholds.significance"]);
         expect(pathsOf({ ...volcano, thresholds: { significance: 0.05 } })).toEqual(["figure.thresholds.effect"]);
         expect(pathsOf({ ...volcano, thresholds: { significance: 0.05, effect: 1 } })).toBeUndefined();
+        for (const significance of [0, 1.1])
+            expect(pathsOf({ ...volcano, thresholds: { significance, effect: 1 } })).toEqual(["figure.thresholds.significance"]);
+        expect(pathsOf({ ...volcano, thresholds: { significance: 1, effect: 1 } })).toBeUndefined();
+    });
+
+    it("the threshold of an MA plot and the band of a QQ plot keep their rules", () => {
+        const { inputSchema } = tools().drawChart;
+        const isTaken = (figure: unknown): boolean => inputSchema.safeParse({ figure }).success;
+        const ma = { type: "ma", dataPath: "a.csv", x: "mean", y: "effect", p: "p" };
+        const qq = { type: "qq", dataPath: "a.csv", x: "expected", y: "observed" };
+
+        expect([isTaken({ ...ma, thresholds: { significance: 0.1 } }), isTaken({ ...ma, thresholds: { significance: 0.1, effect: 1 } })]).toEqual([
+            true,
+            false,
+        ]);
+        expect([isTaken({ ...qq, low: "low", high: "high" }), isTaken({ ...qq, low: "low" })]).toEqual([true, false]);
     });
 
     it("scenario: A column that a figure does not read", () => {
@@ -340,6 +357,9 @@ describe("a large figure stays in the size limits", () => {
 
         expect(card.markup).toContain('<image width="');
         expect(card.figure?.type).toBe("volcano");
+        const series = seriesOf(card.figure?.option ?? {});
+        expect(series.map(({ name }) => name)).toEqual(["Down (6,167)", "Up (6,166)", "Below a threshold (2,667)", "Point names"]);
+        expect(optionArray(series[3] ?? {}, "data")).toHaveLength(10);
         expect(JSON.stringify(card).length).toBeLessThanOrEqual(TOOL_OUTPUT_KEEP_MAX);
     });
 
