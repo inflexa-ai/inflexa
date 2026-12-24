@@ -711,8 +711,8 @@ export type { WorkflowStatusString } from "@dbos-inc/dbos-sdk";
 // Application pool. Exported so an embedder never declares its own `pg`
 // dependency: the pool it hands to workflow deps is built by the same pg
 // copy the harness queries with.
-export { createPool } from "./lib/storage.js";
-export type { PoolConfig } from "./lib/storage.js";
+export { createPool, createReadPool } from "./lib/storage.js";
+export type { PoolConfig, ReadPool } from "./lib/storage.js";
 export type { Pool } from "pg";
 
 // The profile of an index root (contract H2). An embedder reaches it through `CoreRuntime.triggerIndexRootProfile`
