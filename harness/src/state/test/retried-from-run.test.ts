@@ -17,6 +17,7 @@ import {
     queryRunsForInspection,
     updateRunStatus,
 } from "../runs.js";
+import type { CortexRunRow } from "../schema.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -194,5 +195,86 @@ describe("the read of the link on each query that gives run rows", () => {
 
     it("gives the link from queryRunsByThread", async () => {
         expect(links((await queryRunsByThread(pool, "a1", "t1"))._unsafeUnwrap())).toEqual({ "r-retry": "r-failed", "r-failed": null });
+    });
+});
+
+describe("the newest retry that each read of a run row gives", () => {
+    const SOURCE = { runId: "r-source", analysisId: "a1", threadId: "t1", workflowName: "executeAnalysis" };
+    let planId: string;
+
+    beforeEach(async () => {
+        (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
+        planId = (await insertPlan(pool, { analysisId: "a1", plan: { steps: [] } }))._unsafeUnwrap();
+        // The source stays `running`, thus the reads of the active runs give it too.
+        (await insertRun(pool, { ...SOURCE, planId }))._unsafeUnwrap();
+    });
+
+    /** A retry with no plan, thus it takes no slot of the active run of the plan of its source. */
+    async function retry(runId: string, startedAt: string, userId?: string): Promise<void> {
+        (
+            await insertRun(pool, { runId, analysisId: "a1", workflowName: "executeAnalysis", retriedFromRunId: SOURCE.runId, startedAt, userId })
+        )._unsafeUnwrap();
+    }
+
+    async function sourceThroughEachRead(): Promise<Record<string, CortexRunRow["retriedBy"] | undefined>> {
+        const reads: Record<string, readonly (CortexRunRow | null)[]> = {
+            queryRun: [(await queryRun(pool, SOURCE.runId))._unsafeUnwrap()],
+            queryRunOfAnalysis: [(await queryRun(pool, SOURCE.runId, { analysisId: "a1" }))._unsafeUnwrap()],
+            queryActiveRun: [(await queryActiveRun(pool, "a1", planId))._unsafeUnwrap()],
+            queryActiveRunsByAnalysis: (await queryActiveRunsByAnalysis(pool, "a1"))._unsafeUnwrap(),
+            queryActiveRunsOfEachAnalysis: (await queryActiveRunsByAnalysis(pool, undefined))._unsafeUnwrap(),
+            queryRunsByAnalysis: (await queryRunsByAnalysis(pool, "a1"))._unsafeUnwrap(),
+            queryNonTerminalRunsByAnalysis: (await queryNonTerminalRunsByAnalysis(pool, "a1"))._unsafeUnwrap().runs,
+            queryRunsForInspection: (await queryRunsForInspection(pool, "a1"))._unsafeUnwrap().runs,
+            queryRunsByThread: (await queryRunsByThread(pool, "a1", "t1"))._unsafeUnwrap(),
+        };
+        return Object.fromEntries(Object.entries(reads).map(([name, rows]) => [name, rows.find((row) => row?.runId === SOURCE.runId)?.retriedBy]));
+    }
+
+    function eachRead(retriedBy: CortexRunRow["retriedBy"]): Record<string, CortexRunRow["retriedBy"]> {
+        return {
+            queryRun: retriedBy,
+            queryRunOfAnalysis: retriedBy,
+            queryActiveRun: retriedBy,
+            queryActiveRunsByAnalysis: retriedBy,
+            queryActiveRunsOfEachAnalysis: retriedBy,
+            queryRunsByAnalysis: retriedBy,
+            queryNonTerminalRunsByAnalysis: retriedBy,
+            queryRunsForInspection: retriedBy,
+            queryRunsByThread: retriedBy,
+        };
+    }
+
+    it("gives null for a run with no retry", async () => {
+        expect(await sourceThroughEachRead()).toEqual(eachRead(null));
+    });
+
+    it("gives null when the only run that names the source is of a different analysis", async () => {
+        (
+            await insertRun(pool, { runId: "r-foreign", analysisId: "a2", workflowName: "executeAnalysis", retriedFromRunId: SOURCE.runId, userId: "u2" })
+        )._unsafeUnwrap();
+
+        expect(await sourceThroughEachRead()).toEqual({ ...eachRead(null), queryActiveRunsOfEachAnalysis: null });
+    });
+
+    it("gives the retry and its person, and null on the retry itself", async () => {
+        await retry("r-first", "2030-01-01T00:00:00.000Z", "u2");
+
+        expect(await sourceThroughEachRead()).toEqual(eachRead({ runId: "r-first", userId: "u2" }));
+        expect((await queryRun(pool, "r-first"))._unsafeUnwrap()?.retriedBy).toBeNull();
+    });
+
+    it("gives the retry that started last of two", async () => {
+        await retry("r-b", "2030-01-01T00:00:00.000Z", "u2");
+        await retry("r-a", "2030-01-02T00:00:00.000Z", "u3");
+
+        expect(await sourceThroughEachRead()).toEqual(eachRead({ runId: "r-a", userId: "u3" }));
+    });
+
+    it("gives the highest run id on a tie of start times, and a null person", async () => {
+        await retry("r-b", "2030-01-01T00:00:00.000Z");
+        await retry("r-a", "2030-01-01T00:00:00.000Z", "u2");
+
+        expect(await sourceThroughEachRead()).toEqual(eachRead({ runId: "r-b", userId: null }));
     });
 });

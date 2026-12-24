@@ -39,6 +39,7 @@ import type { Migration } from "kysely/migration";
 export const HARNESS_WORKFLOW_NAMES: readonly string[] = [
     "chat-turn",
     "data-profile",
+    "endRetriedRun",
     "executeAnalysis",
     "file-index-move",
     "index-root-profile",

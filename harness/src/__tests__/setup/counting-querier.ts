@@ -1,16 +1,16 @@
-import type { Pool } from "pg";
+import { Pool } from "pg";
 
 import type { Querier } from "../../state/db.js";
 
-/** Counts the calls to `query`, thus a test sees how many statements a read sends. */
-export function countingQuerier(pool: Pool): { querier: Querier; calls: () => number } {
+/** Counts the calls to `query`, thus a test sees how many statements a read sends. `pool` is the same querier for a caller that takes a pool. */
+export function countingQuerier(pool: Pool): { querier: Querier; pool: Pool; calls: () => number } {
     let calls = 0;
-    // The wrapper forwards every `query` call to the pool that it wraps, and the reads under test only call `query`.
     const querier: Querier = {
         query: (...args) => {
             calls += 1;
             return pool.query(...args);
         },
     };
-    return { querier, calls: () => calls };
+    // The new pool opens no connection: the wrapper forwards each `query`, and the reads under test only call `query`.
+    return { querier, pool: Object.assign(new Pool(), querier), calls: () => calls };
 }

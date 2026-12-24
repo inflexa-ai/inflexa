@@ -32,6 +32,7 @@ import { registerRunAgentTurns, type RunAgentDeps } from "../agents/run-agent-tu
 import { decisionsOf, type RunDecision } from "../state/run-decisions.js";
 import { answerRunAsk, openRunAsksOf, openRunAsksOfRuns, type RunAsk, type RunAskAnswerOutcome, type RunAskReply } from "../agents/run-asks.js";
 import { createWork, type WorkSurface } from "../app/work.js";
+import { registerEndRetriedRun } from "../execution/end-retried-run.js";
 import { createRunCanceler, type RunCanceler } from "../execution/run-canceler.js";
 import { createReportSessionRuntime, type ReportSessionRuntime } from "../app/report-session-runtime.js";
 import { createNoopUsageRecorder } from "../billing/noop-usage-recorder.js";
@@ -589,6 +590,17 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             usageRecorder,
             logger: conversation.logger,
         });
+    const runCanceler = createRunCanceler({
+        pool: conversation.pool,
+        runCharge: executeAnalysisDeps.runCharge,
+        runAuthorizer: conversation.runAuthorizer,
+        // The end of a canceled run goes where the run engine emits the rest of the run.
+        provenance: executeAnalysisDeps.provenance,
+        logger: conversation.logger,
+        releaseLeasesOf: (workflowIds) => leases.releaseOwnedBy(workflowIds),
+        runItems: { kinds: inboxKinds, wake },
+    });
+    registerEndRetriedRun(runCanceler.endRetriedRun);
     const executeAnalysis = registerExecuteAnalysis({
         runItems: { kinds: inboxKinds, wake },
         ...executeAnalysisDeps,
@@ -653,17 +665,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         pool: conversation.pool,
         readAccess: conversation.workspaceFs.readAccess,
         logger: conversation.logger,
-    });
-
-    const runCanceler = createRunCanceler({
-        pool: conversation.pool,
-        runCharge: executeAnalysisDeps.runCharge,
-        runAuthorizer: conversation.runAuthorizer,
-        // The end of a canceled run goes where the run engine emits the rest of the run.
-        provenance: executeAnalysisDeps.provenance,
-        logger: conversation.logger,
-        releaseLeasesOf: (workflowIds) => leases.releaseOwnedBy(workflowIds),
-        runItems: { kinds: inboxKinds, wake },
     });
 
     const conversationAgent = createConversationAgent({

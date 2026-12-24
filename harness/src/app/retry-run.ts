@@ -1,11 +1,14 @@
 /**
- * Retry a failed, partial, or canceled run directly with the same stored plan, with no model call.
+ * Retry a failed, partial, canceled, or paused run directly with the same stored plan, with no model call.
  *
  * The new run is linked to the source run through `cortex_runs.retried_from_run_id`
  * and authorized under the caller's session (`RunAuthorizer.authorize`). Unlike
  * `approvePlan`, a retry appends no synthetic prose to the thread transcript, and
  * if an active run of the same plan already holds the slot it refuses with
  * `plan_already_running` without subscribing the caller's thread.
+ *
+ * Only the person whose credential a paused run holds can resume it. A retry lets a different person continue it: the
+ * transaction of the launch ends the paused run, thus a retry that starts nothing leaves it paused.
  */
 
 import { ResultAsync, err, ok, type Result } from "neverthrow";
@@ -17,9 +20,16 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import type { DbError } from "../lib/db-result.js";
 import { createThreadStore } from "../memory/thread-store.js";
 import { queryRun, type RunStatus } from "../state/index.js";
-import { queryStepsByRun } from "../state/step-executions.js";
+import { isRunPaused } from "../state/paused-work.js";
 import { followScopeProject } from "./analysis-project.js";
-import { isRetryableRunStatus, launchRetryPlanRun, type LaunchPlanRunDeps, type LaunchPlanRunRefusal, type PlanLaunch } from "../tools/execute-analysis.js";
+import {
+    completedStepsOf,
+    isRetryableRunStatus,
+    launchRetryPlanRun,
+    type LaunchPlanRunDeps,
+    type LaunchPlanRunRefusal,
+    type PlanLaunch,
+} from "../tools/execute-analysis.js";
 
 export type RetryRunDeps = LaunchPlanRunDeps;
 
@@ -28,7 +38,7 @@ export type RetryRunInput = {
     readonly attemptId: string;
     readonly analysisId: string;
     readonly projectId: string;
-    /** The failed, partial, or canceled run to retry. */
+    /** The failed, partial, canceled, or paused run to retry. */
     readonly runId: string;
     /** Optional thread owned by the caller to subscribe to the new run's completion events. */
     readonly threadId?: string;
@@ -83,17 +93,6 @@ async function resolveRetryThread(
     return ok(thread.threadId);
 }
 
-/**
- * The completed steps of a partial or canceled run, each mapped to the run that ran it. A failed run reuses nothing,
- * thus its retry runs the whole plan.
- */
-async function reusedStepsOf(deps: RetryRunDeps, runId: string, status: RunStatus): Promise<Result<Record<string, string>, RetryRunRefusal>> {
-    if (status === "failed") return ok({});
-    const steps = await queryStepsByRun(deps.pool, runId);
-    if (steps.isErr()) return storeFailed(steps.error);
-    return ok(Object.fromEntries(steps.value.filter((step) => step.status === "completed").map((step) => [step.stepId, step.reusedFromRunId ?? runId])));
-}
-
 async function retryAttempt(deps: RetryRunDeps, input: RetryRunInput, attemptId: string): Promise<Result<RunRetry, RetryRunRefusal>> {
     const { analysisId, projectId, runId } = input;
     const session: AgentSession = {
@@ -121,15 +120,18 @@ async function retryAttempt(deps: RetryRunDeps, input: RetryRunInput, attemptId:
     if (sourceRun === null || sourceRun.analysisId !== analysisId) {
         return err({ type: "run_not_found", runId });
     }
-    if (!isRetryableRunStatus(sourceRun.status)) {
+    const paused = sourceRun.status === "running" ? await isRunPaused(deps.pool, runId) : ok(false);
+    if (paused.isErr()) return storeFailed(paused.error);
+    if (!paused.value && !isRetryableRunStatus(sourceRun.status)) {
         return err({ type: "run_not_failed", runId, status: sourceRun.status });
     }
     if (sourceRun.planId === null) {
         return err({ type: "run_has_no_plan", runId });
     }
 
-    const reused = await reusedStepsOf(deps, sourceRun.runId, sourceRun.status);
-    if (reused.isErr()) return err(reused.error);
+    // A failed run reuses nothing, thus its retry runs the whole plan.
+    const reused = sourceRun.status === "failed" ? ok({}) : await completedStepsOf(deps.pool, runId);
+    if (reused.isErr()) return storeFailed(reused.error);
     const thread = await resolveRetryThread(deps, input, sourceRun.threadId);
     if (thread.isErr()) return err(thread.error);
 
@@ -141,6 +143,7 @@ async function retryAttempt(deps: RetryRunDeps, input: RetryRunInput, attemptId:
             runId: attemptId,
             retriedFromRunId: runId,
             reusedStepRunById: reused.value,
+            endsRunId: paused.value ? runId : undefined,
         });
     let launched = await launchOn(thread.value);
     // The request named no thread, thus the retry does not need the thread of its source run.
@@ -151,6 +154,13 @@ async function retryAttempt(deps: RetryRunDeps, input: RetryRunInput, attemptId:
         return err(refusal.type === "run_not_found" ? { type: "retry_attempt_conflict" } : refusal);
     }
     if (!launched.value.started) {
+        if (launched.value.runId === runId) {
+            // The paused run resumed or ended during the authorization, and its row tells which.
+            const now = await queryRun(deps.pool, runId);
+            if (now.isErr()) return storeFailed(now.error);
+            if (now.value === null) return err({ type: "run_not_found", runId });
+            if (now.value.status !== "running") return err({ type: "run_not_failed", runId, status: now.value.status });
+        }
         return err({ type: "plan_already_running", planId, activeRunId: launched.value.runId });
     }
 
@@ -181,8 +191,8 @@ async function retry(deps: RetryRunDeps, input: RetryRunInput): Promise<Result<R
 }
 
 /**
- * Retry the run `runId` under `analysisId` with the same plan and the caller's authorization. A partial or canceled run
- * continues from its steps that did not complete.
+ * Retry the run `runId` under `analysisId` with the same plan and the caller's authorization. A partial, canceled, or
+ * paused run continues from its steps that did not complete, and the retry of a paused run ends that run.
  */
 export function retryRun(deps: RetryRunDeps, input: RetryRunInput): ResultAsync<RunRetry, RetryRunRefusal> {
     return new ResultAsync(retry(deps, input));

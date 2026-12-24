@@ -47,7 +47,7 @@ function work(over: Partial<PausedWork> = {}): PausedWork {
         kind: "run",
         analysisId: "A",
         userId: null,
-        waiting: [{ workflowId: "run-1-0", state: "paused", cause: { kind: "outage" }, attempt: 4, pausedAt: "2026-10-27T10:00:00.000Z" }],
+        waiting: [{ workflowId: "run-1-0", state: "paused", cause: { kind: "outage" }, attempt: 4, userId: null, pausedAt: "2026-10-27T10:00:00.000Z" }],
         ...over,
     };
 }
@@ -136,7 +136,11 @@ describe("refreshPausedWork — the paused work of the open analysis", () => {
         expect(pauseWordOf(work())).toBe("paused");
         expect(
             pauseWordOf(
-                work({ waiting: [{ workflowId: "w", state: "retrying", cause: { kind: "outage" }, attempt: 0, pausedAt: "2026-10-27T10:00:00.000Z" }] }),
+                work({
+                    waiting: [
+                        { workflowId: "w", state: "retrying", cause: { kind: "outage" }, attempt: 0, userId: null, pausedAt: "2026-10-27T10:00:00.000Z" },
+                    ],
+                }),
             ),
         ).toBe("retrying");
     });

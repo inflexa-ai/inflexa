@@ -40,12 +40,20 @@ describe("describeLaunchRefusal", () => {
 describe("renderRunProgress — a paused run keeps waiting, and its progress names each wait", () => {
     test("each waiting workflow gives its state and its cause, and a wait in `retrying` its next retry", () => {
         const line = renderRunProgress([], null, Date.now(), [
-            { workflowId: "run-1-0", state: "paused", cause: { kind: "host", reason: "payment_required" }, attempt: 0, pausedAt: "2026-10-27T10:00:00.000Z" },
+            {
+                workflowId: "run-1-0",
+                state: "paused",
+                cause: { kind: "host", reason: "payment_required" },
+                attempt: 0,
+                userId: null,
+                pausedAt: "2026-10-27T10:00:00.000Z",
+            },
             {
                 workflowId: "run-1-1",
                 state: "retrying",
                 cause: { kind: "outage" },
                 attempt: 1,
+                userId: null,
                 retryAt: "2026-10-27T10:05:00.000Z",
                 pausedAt: "2026-10-27T10:00:00.000Z",
             },

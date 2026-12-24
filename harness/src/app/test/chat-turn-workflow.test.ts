@@ -1301,7 +1301,12 @@ describe("a chat turn as a workflow", () => {
 
         const turnId = await startTurn(threadId);
         await pausedWorkOf(turnId);
-        expect(await work.resume(secondPerson(), turnId)).toEqual({ kind: "refused", reason: "only the person who started the work resumes it" });
+        expect(await work.resume(secondPerson(), turnId)).toEqual({
+            kind: "refused",
+            cause: "other_person",
+            userId: "user-1",
+            reason: "only the person who started the work resumes it",
+        });
 
         expect(turnCredentials.of({ threadId, turnId })).toMatchObject({ token: SECRET });
         expect(turnCredentials.identityOf(threadId)).toEqual({ user: "user-1", org: "org-1" });
@@ -3175,7 +3180,12 @@ describe("the sub-agents of a chat turn workflow", () => {
         expect(rows.map((row) => ({ workflowId: row.workflowId, waiter: row.waiter, userId: row.userId }))).toEqual([
             { workflowId: childId, waiter: { kind: "sub-agent", agentId: PAUSING_RESEARCHER }, userId: "user-1" },
         ]);
-        expect(await work.resume(secondPerson(), turnId)).toEqual({ kind: "refused", reason: "only the person who started the work resumes it" });
+        expect(await work.resume(secondPerson(), turnId)).toEqual({
+            kind: "refused",
+            cause: "other_person",
+            userId: "user-1",
+            reason: "only the person who started the work resumes it",
+        });
         expect(turnCredentials.of({ threadId, turnId })).toMatchObject({ token: SECRET });
         expect(turnCredentials.identityOf(threadId)).toEqual({ user: "user-1", org: "org-1" });
         expect(await messagesTo(childId)).toBe(0);

@@ -454,6 +454,7 @@ describe("GET /api/v1/attention", () => {
                         planId: null,
                         userId: null,
                         retriedFromRunId: null,
+                        retriedBy: null,
                     }),
             },
         );

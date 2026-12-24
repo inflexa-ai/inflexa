@@ -5,8 +5,10 @@
 
 import { randomUUID } from "node:crypto";
 import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow";
-import { isUncertainCommit, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
+import { isUncertainCommit, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
+import { endPausedRun } from "../state/paused-work.js";
+import { queryStepsByRun, type StepRowQuerier } from "../state/step-executions.js";
 import { z } from "zod";
 
 import type { PlannerAgentMeta } from "../agents/sandbox-catalog.js";
@@ -25,7 +27,7 @@ import type { AuthorizedRun, RunAuthorizer } from "../execution/run-authorizer.j
 import { subscribeThread } from "../state/run-subscriptions.js";
 import { insertRunAgent } from "../state/agent-instances.js";
 import { defaultRunnerBrief, runAgentHandleOf } from "../agents/run-agent.js";
-import type { EndDeadRun } from "../execution/run-canceler.js";
+import { EXTERNAL_CANCEL_REASON, type EndDeadRun } from "../execution/run-canceler.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { deliverNotice, passGate } from "../lib/hooks.js";
@@ -384,6 +386,7 @@ function workflowInput(
         runMode: "plan" | "adhoc";
         setup: RunSetupSnapshot;
         reusedStepRunById?: Readonly<Record<string, string>>;
+        endsRunId?: string;
         approval?: ExecuteAnalysisInput["approval"];
     },
 ): ExecuteAnalysisInput {
@@ -406,6 +409,7 @@ function workflowInput(
             plan.runner_brief ??
             defaultRunnerBrief(plan.request ?? (args.runMode === "plan" ? plan.analytical_narrative : (plan.steps[0]?.question ?? plan.analytical_narrative))),
         reusedStepRunById: args.reusedStepRunById === undefined ? undefined : reusedStepsOfPlan(plan, args.reusedStepRunById),
+        endsRunId: args.endsRunId,
         approval: args.approval,
     };
 }
@@ -420,6 +424,13 @@ function unfinishedStepsOf(plan: AnalysisPlan, reused: Readonly<Record<string, s
 function reusedStepsOfPlan(plan: AnalysisPlan, reused: Readonly<Record<string, string>>): Record<string, string> {
     const stepIds = new Set(plan.steps.map((step) => step.id));
     return Object.fromEntries(Object.entries(reused).filter(([stepId]) => stepIds.has(stepId)));
+}
+
+/** The completed steps of a run, each mapped to the run that ran it. */
+export function completedStepsOf(q: StepRowQuerier, runId: string): ResultAsync<Record<string, string>, DbError> {
+    return queryStepsByRun(q, runId).map((steps) =>
+        Object.fromEntries(steps.filter((step) => step.status === "completed").map((step) => [step.stepId, step.reusedFromRunId ?? runId])),
+    );
 }
 
 function parseStoredPlan(raw: unknown, planId: string): Result<AnalysisPlan, Extract<LaunchPlanRunRefusal, { type: "plan_invalid" }>> {
@@ -581,6 +592,8 @@ type StartRunArgs = {
     readonly retriedFromRunId?: string;
     /** The completed steps of the source run of a retry, each mapped to the run that ran it. */
     readonly reusedStepRunById?: Readonly<Record<string, string>>;
+    /** The paused run that the transaction of the launch ends. */
+    readonly endsRunId?: string;
     readonly approvedAtMs?: number;
 };
 
@@ -694,11 +707,22 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
         runMode: args.mode,
         setup: setup.value,
         reusedStepRunById: args.reusedStepRunById,
+        endsRunId: args.endsRunId,
         approval: args.approvedAtMs === undefined || threadId === null ? undefined : { threadId, atMs: args.approvedAtMs, approvedBy: userId },
     });
     // The thread of the source run can be archived, and a retry never subscribes an archived thread.
+    const { endsRunId } = args;
+    /** End the paused run, and give the input with the steps that completed until its lock. */
+    const inputAfterEnd = (client: TransactionQuerier): ResultAsync<ExecuteAnalysisInput, DbError | StaleView> =>
+        endsRunId === undefined
+            ? okAsync(input)
+            : endPausedRun(client, { runId: endsRunId, analysisId }, EXTERNAL_CANCEL_REASON)
+                  .andThen((ended): ResultAsync<Record<string, string>, DbError | StaleView> =>
+                      ended ? completedStepsOf(client, endsRunId) : errAsync({ type: "newer", runId: endsRunId }),
+                  )
+                  .map((reused) => ({ ...input, reusedStepRunById: reusedStepsOfPlan(plan, reused) }));
     const retryThread = identity.retriedFromRunId === null || threadId === null ? undefined : { threadId, userId };
-    const committed = await deps.runLauncher.launchWith(deps.executeAnalysisWorkflow, { workflowId: runId }, (client) =>
+    const committed = await deps.runLauncher.launchWith(deps.executeAnalysisWorkflow, { workflowId: runId, endsRunId }, (client) =>
         // Without the lock, a run that starts and ends between the read and the insert is in neither the read nor the index.
         lockForLaunch(client, { analysisId, planId, thread: retryThread })
             .andThen(({ threadIsLive, planExists }): Result<undefined, ThreadGone | PlanGone> => {
@@ -709,17 +733,19 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
             .andThen((newest): ResultAsync<ExecuteAnalysisInput, DbError | StaleView | ThreadGone | PlanGone> => {
                 const stale = args.newestRunId === undefined ? null : staleViewOf(newest?.runId ?? null, args.newestRunId);
                 if (stale) return errAsync(stale);
-                return insertRun(client, {
-                    ...identity,
-                    workflowName: "executeAnalysis",
-                    approvedAt: input.approval === undefined ? undefined : new Date(input.approval.atMs).toISOString(),
-                    // The new run is the newest run of its plan, also when the clock of a different host is ahead.
-                    startedAt: newest === null ? undefined : new Date(Math.max(Date.now(), Date.parse(newest.startedAt) + 1)).toISOString(),
-                    mandateId, // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
-                })
-                    .andThen(() => insertRunAgent(client, { runId, analysisId, userId }))
-                    .andThen(() => (threadId === null ? okAsync(undefined) : subscribeThread(client, { runId, threadId, mode: "wake" })))
-                    .map(() => input);
+                return inputAfterEnd(client).andThen((launched) =>
+                    insertRun(client, {
+                        ...identity,
+                        workflowName: "executeAnalysis",
+                        approvedAt: input.approval === undefined ? undefined : new Date(input.approval.atMs).toISOString(),
+                        // The new run is the newest run of its plan, also when the clock of a different host is ahead.
+                        startedAt: newest === null ? undefined : new Date(Math.max(Date.now(), Date.parse(newest.startedAt) + 1)).toISOString(),
+                        mandateId, // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+                    })
+                        .andThen(() => insertRunAgent(client, { runId, analysisId, userId }))
+                        .andThen(() => (threadId === null ? okAsync(undefined) : subscribeThread(client, { runId, threadId, mode: "wake" })))
+                        .map(() => launched),
+                );
             }),
     );
     // The body emits the approval again. This emit covers a run that a person cancels before its body starts.
@@ -751,7 +777,7 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
 
     if (failure.type === "thread_not_found" || failure.type === "plan_not_found") return err(failure);
     if (failure.type === "newer" || failure.type === "missing") {
-        if (failure.type === "newer") await subscribeLauncher(deps, session, failure.runId);
+        if (failure.type === "newer" && args.retriedFromRunId === undefined) await subscribeLauncher(deps, session, failure.runId);
         return refuseStaleView(failure);
     }
     if (failure.type !== "constraint_violation" || failure.constraint !== "idx_cortex_runs_active_plan") return err({ type: "launch_failed", cause: failure });
@@ -816,7 +842,12 @@ export type LaunchPlanRunInput = {
 };
 
 /** The retry of a run: the run that it replaces, and each completed step of it, mapped to the run that ran the step. */
-export type RetryOfRun = { readonly retriedFromRunId: string; readonly reusedStepRunById: Readonly<Record<string, string>> };
+export type RetryOfRun = {
+    readonly retriedFromRunId: string;
+    readonly reusedStepRunById: Readonly<Record<string, string>>;
+    /** The run that it replaces, when that run is paused. The launch ends it, or starts nothing. */
+    readonly endsRunId?: string;
+};
 
 async function launchStoredPlan(deps: LaunchPlanRunDeps, input: LaunchPlanRunInput, retry?: RetryOfRun): Promise<Result<PlanLaunch, LaunchPlanRunRefusal>> {
     const { session, planId, newestRunId } = input;
@@ -857,7 +888,7 @@ async function launchStoredPlan(deps: LaunchPlanRunDeps, input: LaunchPlanRunInp
 
     const active = await queryActiveRun(deps.pool, analysisId, planId);
     if (active.isErr()) return err({ type: "store_failed", cause: active.error });
-    if (active.value) {
+    if (active.value && active.value.runId !== retry?.endsRunId) {
         // An equal launch committed the run of this id after the read of the run above.
         if (active.value.runId === runId) return isRunOfLaunch(active.value, identity) ? ok({ runId, started: true }) : err({ type: "run_not_found", runId });
         if (!(await deps.endDeadRun(active.value.runId))) {

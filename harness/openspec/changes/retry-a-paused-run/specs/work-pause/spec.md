@@ -20,7 +20,7 @@ With an analysis id, `list` MUST give each active work of that analysis. With no
 
 Each waiting workflow of a `Work` MUST carry `userId`, typed `string | null`: the user id of its row, which `resume` compares. It can differ from the `userId` of the `Work`, which is `null` for a wake turn and for a background call.
 
-The resume of a run MUST send its messages while it holds the lock of the run row, and only while the status of the row is `running`. For a run that ended, it MUST give `not_found` and send nothing. Thus a resume and a retry that ends the run (see the `run-retry` capability) come one after the other.
+The resume of a run MUST read the waits of the run, compare the person of each one again, and write its messages in one transaction that holds the lock of the run row. When the row holds a terminal status, it MUST give `not_found` and send nothing. Thus a resume and a retry that ends the run (see the `run-retry` capability) come one after the other.
 
 A resume in `retrying` MUST end the wait at once. Thus one call gives "retry now" and "resume".
 
