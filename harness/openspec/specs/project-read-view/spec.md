@@ -435,7 +435,7 @@ The view SHALL give, for the own analysis and for each sibling, the place where 
 - **THEN** the harness refuses the view whole
 
 ### Requirement: The read view takes the scope of a project
-The port `resolveProjectView` SHALL also get a session whose scope names a project and no analysis. Its view SHALL name the index roots of the project, the newest 50 analyses of the project as `siblings`, and each asked analysis of the project, and SHALL have the `output` `null`. Under that scope, `ReadAccess` SHALL decide the hits of a search. Each other operation of a session SHALL keep the scope of an analysis or of an index root.
+The port `resolveProjectView` SHALL also get a session whose scope names a project and no analysis. Its view SHALL name the index roots of the project, the newest 50 analyses of the project as `siblings`, and each asked analysis of the project, and SHALL have the `output` `null`. Under that scope, `ReadAccess` SHALL decide the hits of a search. Each other operation of `ReadAccess` SHALL keep the scope of an analysis or of an index root.
 
 #### Scenario: The view of a project
 - **GIVEN** a project `P` with the index root `ir1` and the analyses `A` and `B`

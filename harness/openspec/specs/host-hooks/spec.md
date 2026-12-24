@@ -131,8 +131,8 @@ result arrives, the loop MUST log an `err`.
 
 Each provider (`ai-sdk`, `anthropic`, and `embedding`) MUST take an optional gate
 `resolveRequestHeaders: (session: ResolvableSession) => ResultAsync<RequestHeaders, GateFailure>`. `RequestHeaders` is
-`Readonly<Record<string, string>>`. `ResolvableSession` MUST extend the session view `HookSessionView` with the opaque
-`auth`.
+`Readonly<Record<string, string>>`. `ResolvableSession` MUST hold the fields of the session view `HookSessionView` and the opaque
+`auth`. Its scope MUST be a scope of `HookSessionView`, or a project for the embedding of a search with no analysis.
 
 The provider MUST call the hook before each attempt of a model request. The provider MUST add the headers to the
 request as the hook gives them. If the hook is absent, the provider MUST add no headers. The harness MUST NOT make an
