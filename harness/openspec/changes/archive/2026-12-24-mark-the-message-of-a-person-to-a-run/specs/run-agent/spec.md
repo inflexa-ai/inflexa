@@ -38,7 +38,7 @@ The harness MUST NOT put the text of the message of a person into the item of a 
 
 ### Requirement: A host reads the messages of persons to a run
 
-`CoreRuntime.runs.personMessagesOf(runId)` MUST give `{ messageId, userId, at }` for each message of a person that reached the run agent of the run, in the order of `at`, and in the order of `messageId` for equal times. A run with more than 500 such messages MUST give the newest 500. Two sends for one message MUST give one entry. A run with no such message, and a run with no run agent, MUST give an empty list. The harness does not check the access of the caller, the same as for the decisions of a run.
+`CoreRuntime.runs.personMessagesOf(runId)` MUST give one `{ messageId, userId, at }` for each message of a person that reached the run agent, also when the message caused two sends. The order MUST be `at`, then `messageId`, and the list MUST hold at most the newest 500 messages. A run with no such message, or with no run agent, MUST give an empty list. The harness does not check the access of the caller, the same as for the decisions of a run.
 
 #### Scenario: Two messages and one repeated send
 
