@@ -26,7 +26,7 @@ import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import type { ChartRow, EchartOption } from "../chart.js";
 import { CHART_PALETTE, MUTED_CHART_COLOR } from "../design.js";
 import type { RenderProblem } from "../types.js";
-import { transformColumn } from "./common.js";
+import { pValueFault, transformColumn } from "./common.js";
 import {
     axisOf,
     BELOW_RESOLUTION_SYMBOL,
@@ -124,6 +124,8 @@ function deriveVolcano(block: ChartBlock, rows: readonly ChartRow[], context: Fi
     const base = expansion.classification;
     const xs = plottedValues(rows, x.value);
     const pColumn = channelColumn(y.value);
+    const fault = pValueFault(context.blockId, rows, pColumn);
+    if (fault !== undefined) return err(fault);
     const finite = transformColumn(rows, pColumn, "neg_log10");
     const peak = largest(finite.flatMap((value, index) => (value !== null && xs[index] !== null ? [value] : []))) ?? 0;
     const zeroRows = belowResolutionRows(rows, pColumn, xs);

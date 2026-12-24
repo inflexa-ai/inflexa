@@ -41,7 +41,7 @@ import { CHART_INK, CHART_PALETTE, MUTED_CHART_COLOR } from "../design.js";
 import { pGuideText } from "../number-format.js";
 import { isAllDigits } from "../../lib/text.js";
 import type { RenderProblem } from "../types.js";
-import { categoryName, transformColumn } from "./common.js";
+import { categoryName, pValueFault, transformColumn } from "./common.js";
 import {
     axisOf,
     BELOW_RESOLUTION_NAME,
@@ -300,6 +300,8 @@ function deriveManhattan(block: ChartBlock, rows: readonly ChartRow[], context: 
     if (group.isErr()) return err(group.error);
 
     const pColumn = channelColumn(y.value);
+    const fault = pValueFault(context.blockId, rows, pColumn);
+    if (fault !== undefined) return err(fault);
     const line = -Math.log10(MANHATTAN_P_THRESHOLD);
     const suggestive = -Math.log10(MANHATTAN_SUGGESTIVE_P);
     const xs = plottedValues(rows, x.value);

@@ -23,7 +23,7 @@ import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolResultImages } from "../../define-tool.js";
 import { createDrawChartTool } from "../draw-chart.js";
 import { drawFigure } from "../draw-figure.js";
-import { FIGURE_CASES, type FigureCase } from "../__fixtures__/figures.js";
+import { contrastRows, FIGURE_CASES, type FigureCase } from "../__fixtures__/figures.js";
 import { createShowUserTool } from "../show-user.js";
 
 const GROUND = '<rect width="100%" height="100%" fill="#ffffff"/>';
@@ -237,6 +237,41 @@ describe("a figure that does not draw", () => {
         expect(inputSchema.safeParse({ figure: { ...km, low: "low", high: "high" } }).success).toBe(true);
     });
 
+    it("scenario: One threshold of a volcano plot", () => {
+        const { inputSchema } = tools().drawChart;
+        const volcano = { type: "volcano", dataPath: "a.csv", x: "effect", y: "p" };
+        const pathsOf = (figure: unknown) => inputSchema.safeParse({ figure }).error?.issues.map(({ path }) => path.join("."));
+
+        expect(pathsOf({ ...volcano, thresholds: { effect: 1 } })).toEqual(["figure.thresholds.significance"]);
+        expect(pathsOf({ ...volcano, thresholds: { significance: 0.05 } })).toEqual(["figure.thresholds.effect"]);
+        expect(pathsOf({ ...volcano, thresholds: { significance: 0.05, effect: 1 } })).toBeUndefined();
+    });
+
+    it("scenario: A column that a figure does not read", () => {
+        const roc = { type: "roc", dataPath: "a.csv", x: "fpr", y: "tpr", label: "sample" };
+
+        expect(
+            tools()
+                .drawChart.inputSchema.safeParse({ figure: roc })
+                .error?.issues.map(({ code }) => code),
+        ).toEqual(["unrecognized_keys"]);
+    });
+
+    it.each([
+        ["volcano", { x: "effect", y: "p" }],
+        ["ma", { x: "mean", y: "effect", p: "p" }],
+        ["manhattan", { x: "mean", y: "p", group: "chromosome" }],
+    ])("scenario: A column of logarithms, in a %s", async (type, columns) => {
+        const csv = (p: string) => `effect,mean,chromosome,p\n1,10,1,0.5\n-2,20,1,${p}\n3,30,2,1\n0.5,40,2,\n0.1,50,2,0\n`;
+        await writeFile(join(root, "logs.csv"), csv("5.2"));
+        await writeFile(join(root, "p.csv"), csv("0.0000063"));
+
+        expect(await refusalOf({ type, dataPath: "logs.csv", ...columns })).toBe(
+            'The column "p" holds 5.2, and a p value is from 0 to 1. Give the p value itself, not its logarithm.',
+        );
+        expect((await cardOf({ type, dataPath: "p.csv", ...columns })).figure?.type).toBe(type);
+    });
+
     it("scenario: Both forms in one call, or none", () => {
         const { inputSchema } = tools().drawChart;
         const figure = { ...HEATMAP, dataPath: "a.csv" };
@@ -298,6 +333,16 @@ describe("a figure has a bounded draw", () => {
 });
 
 describe("a large figure stays in the size limits", () => {
+    it("scenario: A volcano plot of a whole transcriptome", async () => {
+        await writeFile(join(root, "genes.csv"), csvOf(contrastRows(15_000)));
+
+        const card = await cardOf({ type: "volcano", dataPath: "genes.csv", x: "log2_fold_change", y: "padj", label: "gene" });
+
+        expect(card.markup).toContain('<image width="');
+        expect(card.figure?.type).toBe("volcano");
+        expect(JSON.stringify(card).length).toBeLessThanOrEqual(TOOL_OUTPUT_KEEP_MAX);
+    });
+
     it("a picture that fits in no form gives a reason", async () => {
         const rows = heatmapRows(4, 4);
         const draw = createDrawFigure();

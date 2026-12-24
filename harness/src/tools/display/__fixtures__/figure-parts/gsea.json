@@ -1,0 +1,778 @@
+{
+    "type": "data-presentation",
+    "id": "figure-gsea",
+    "title": "A gsea figure",
+    "content": {
+        "kind": "svg",
+        "markup": "<svg width=\"600\" height=\"400\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" baseProfile=\"full\" viewBox=\"0 0 600 400\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n<rect width=\"600\" height=\"400\" x=\"0\" y=\"0\" fill=\"none\"></rect>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" y=\"-6.6000000000000005\" transform=\"matrix(0,-1,1,0,34.62,102.75)\" fill=\"#6b7280\">Enrichment score</text>\n<path d=\"M72 176.5L72 29\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" y=\"-6.6000000000000005\" transform=\"matrix(0,-1,1,0,41.352,290.8334)\" fill=\"#6b7280\">Ranked metric</text>\n<path d=\"M72 340L72 241.7\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" y=\"6.6000000000000005\" transform=\"translate(324 374)\" fill=\"#6b7280\">Rank in ordered dataset</text>\n<path d=\"M72 340L576 340\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 177L67 177\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 158L67 158\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 140L67 140\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 121L67 121\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 103L67 103\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 85L67 85\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 66L67 66\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 48L67 48\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 29L67 29\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 340L67 340\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 316L67 316\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 291L67 291\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 267L67 267\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 242L67 242\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 340L72 345\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M165 340L165 345\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M268 340L268 345\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M371 340L371 345\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M473 340L473 345\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M576 340L576 345\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 176.5)\" fill=\"#6b7280\">0</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 158.0625)\" fill=\"#6b7280\">0.1</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 139.625)\" fill=\"#6b7280\">0.2</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 121.1875)\" fill=\"#6b7280\">0.3</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 102.75)\" fill=\"#6b7280\">0.4</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 84.3125)\" fill=\"#6b7280\">0.5</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 65.875)\" fill=\"#6b7280\">0.6</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 47.4375)\" fill=\"#6b7280\">0.7</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 29)\" fill=\"#6b7280\">0.8</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 340)\" fill=\"#6b7280\">-4</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 315.4167)\" fill=\"#6b7280\">-2</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 290.8334)\" fill=\"#6b7280\">0</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 266.2501)\" fill=\"#6b7280\">2</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(64 241.6668)\" fill=\"#6b7280\">4</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(72 348)\" fill=\"#6b7280\">1</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(164.5714 348)\" fill=\"#6b7280\">10</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(267.4286 348)\" fill=\"#6b7280\">20</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(370.2857 348)\" fill=\"#6b7280\">30</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(473.1429 348)\" fill=\"#6b7280\">40</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(576 348)\" fill=\"#6b7280\">50</text>\n<g clip-path=\"url(#zr0-c-1)\">\n<path d=\"M72 254L82.3 255.5L92.6 257L102.9 258.5L113.1 260L123.4 261.5L133.7 263L144 264.5L154.3 266L164.6 267.5L174.9 269L185.1 270.5L195.4 272L205.7 273.5L216 275L226.3 276.5L236.6 278L246.9 279.5L257.1 281.1L267.4 282.6L277.7 284.1L288 285.6L298.3 287.1L308.6 288.6L318.9 290.1L329.1 291.6L339.4 293.1L349.7 294.6L360 296.1L370.3 297.6L380.6 299.1L390.9 300.6L401.1 302.1L411.4 303.6L421.7 305.1L432 306.6L442.3 308.1L452.6 309.6L462.9 311.2L473.1 312.7L483.4 314.2L493.7 315.7L504 317.2L514.3 318.7L524.6 320.2L534.9 321.7L545.1 323.2L555.4 324.7L565.7 326.2L576 327.7L576 290.8L565.7 290.8L555.4 290.8L545.1 290.8L534.9 290.8L524.6 290.8L514.3 290.8L504 290.8L493.7 290.8L483.4 290.8L473.1 290.8L462.9 290.8L452.6 290.8L442.3 290.8L432 290.8L421.7 290.8L411.4 290.8L401.1 290.8L390.9 290.8L380.6 290.8L370.3 290.8L360 290.8L349.7 290.8L339.4 290.8L329.1 290.8L318.9 290.8L308.6 290.8L298.3 290.8L288 290.8L277.7 290.8L267.4 290.8L257.1 290.8L246.9 290.8L236.6 290.8L226.3 290.8L216 290.8L205.7 290.8L195.4 290.8L185.1 290.8L174.9 290.8L164.6 290.8L154.3 290.8L144 290.8L133.7 290.8L123.4 290.8L113.1 290.8L102.9 290.8L92.6 290.8L82.3 290.8L72 290.8Z\" fill=\"#94a3b8\" class=\"zr0-cls-2\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-3)\">\n<path d=\"M72 163.3L82.3 150.2L92.6 137L102.9 123.8L113.1 110.7L123.4 97.5L133.7 84.3L144 71.1L154.3 58L164.6 44.8L174.9 44.8L185.1 48.1L195.4 51.4L205.7 54.7L216 58L226.3 61.3L236.6 64.6L246.9 67.9L257.1 71.1L267.4 74.4L277.7 77.7L288 81L298.3 84.3L308.6 87.6L318.9 90.9L329.1 94.2L339.4 97.5L349.7 100.8L360 104.1L370.3 107.4L380.6 110.7L390.9 113.9L401.1 117.2L411.4 120.5L421.7 123.8L432 127.1L442.3 130.4L452.6 133.7L462.9 137L473.1 140.3L483.4 143.6L493.7 146.9L504 150.2L514.3 153.5L524.6 156.7L534.9 160L545.1 163.3L555.4 166.6L565.7 169.9L576 173.2\" fill=\"none\" pointer-events=\"visible\" stroke=\"#0072b2\" stroke-width=\"1.5\" stroke-linejoin=\"bevel\" class=\"zr0-cls-4\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-5)\">\n<path d=\"M72 189.4L72 228.8M82.3 189.4L82.3 228.8M92.6 189.4L92.6 228.8M102.9 189.4L102.9 228.8M113.1 189.4L113.1 228.8M123.4 189.4L123.4 228.8M133.7 189.4L133.7 228.8M144 189.4L144 228.8M154.3 189.4L154.3 228.8M164.6 189.4L164.6 228.8\" fill=\"none\" pointer-events=\"visible\" stroke=\"#0072b2\" stroke-linejoin=\"bevel\" class=\"zr0-cls-0\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-1)\">\n<path d=\"M72 254L82.3 255.5L92.6 257L102.9 258.5L113.1 260L123.4 261.5L133.7 263L144 264.5L154.3 266L164.6 267.5L174.9 269L185.1 270.5L195.4 272L205.7 273.5L216 275L226.3 276.5L236.6 278L246.9 279.5L257.1 281.1L267.4 282.6L277.7 284.1L288 285.6L298.3 287.1L308.6 288.6L318.9 290.1L329.1 291.6L339.4 293.1L349.7 294.6L360 296.1L370.3 297.6L380.6 299.1L390.9 300.6L401.1 302.1L411.4 303.6L421.7 305.1L432 306.6L442.3 308.1L452.6 309.6L462.9 311.2L473.1 312.7L483.4 314.2L493.7 315.7L504 317.2L514.3 318.7L524.6 320.2L534.9 321.7L545.1 323.2L555.4 324.7L565.7 326.2L576 327.7\" fill=\"none\" pointer-events=\"visible\" stroke=\"#94a3b8\" stroke-width=\"0.5\" stroke-linejoin=\"bevel\" class=\"zr0-cls-4\"></path>\n</g>\n<path d=\"M72 176.5L576 176.5\" fill=\"none\" pointer-events=\"visible\" stroke=\"#8c8c8c\" stroke-dasharray=\"4,2\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M164.5 176.5L164.5 44.8\" fill=\"none\" pointer-events=\"visible\" stroke=\"#0072b2\" stroke-dasharray=\"4,2\" ecmeta_series_index=\"0\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M72 291.5L576 291.5\" fill=\"none\" pointer-events=\"visible\" stroke=\"#8c8c8c\" stroke-dasharray=\"4,2\" ecmeta_series_index=\"2\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<defs >\n<clipPath id=\"zr0-c-1\">\n<path d=\"M71 241.4l506 0l0 98.8l-506 0Z\" fill=\"#000\" class=\"zr0-cls-6\"></path>\n</clipPath>\n<clipPath id=\"zr0-c-3\">\n<path d=\"M71 28.2l507 0l0 149l-507 0Z\" fill=\"#000\" class=\"zr0-cls-6\"></path>\n</clipPath>\n<clipPath id=\"zr0-c-5\">\n<path d=\"M71 184l506 0l0 50.2l-506 0Z\" fill=\"#000\" class=\"zr0-cls-0\"></path>\n</clipPath>\n</defs>\n<style ><![CDATA[\n.zr0-cls-0:hover {\npointer-events:none;\n}\n.zr0-cls-6:hover {\ncursor:pointer;\nfill:rgba(0,0,0,1);\n}\n.zr0-cls-2:hover {\ncursor:pointer;\nfill:rgba(162,179,202,1);\n}\n.zr0-cls-4:hover {\ncursor:pointer;\n}\n\n]]>\n\n</style>\n</svg>",
+        "figure": {
+            "type": "gsea",
+            "option": {
+                "tooltip": {
+                    "trigger": "axis"
+                },
+                "axisPointer": {
+                    "link": [
+                        {
+                            "xAxisIndex": "all"
+                        }
+                    ]
+                },
+                "grid": [
+                    {
+                        "left": "12%",
+                        "right": "4%",
+                        "top": "7.25%",
+                        "height": "36.875%"
+                    },
+                    {
+                        "left": "12%",
+                        "right": "4%",
+                        "top": "46.125%",
+                        "height": "12.2917%"
+                    },
+                    {
+                        "left": "12%",
+                        "right": "4%",
+                        "top": "60.4167%",
+                        "height": "24.5833%"
+                    }
+                ],
+                "xAxis": [
+                    {
+                        "type": "value",
+                        "gridIndex": 0,
+                        "min": 1,
+                        "max": 50,
+                        "axisLabel": {
+                            "show": false,
+                            "interval": 0
+                        },
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLine": {
+                            "show": false
+                        }
+                    },
+                    {
+                        "type": "value",
+                        "gridIndex": 1,
+                        "min": 1,
+                        "max": 50,
+                        "axisLabel": {
+                            "show": false,
+                            "interval": 0
+                        },
+                        "axisTick": {
+                            "show": false
+                        },
+                        "axisLine": {
+                            "show": false
+                        }
+                    },
+                    {
+                        "type": "value",
+                        "min": 1,
+                        "max": 50,
+                        "name": "Rank in ordered dataset",
+                        "nameLocation": "middle",
+                        "nameGap": 34,
+                        "gridIndex": 2,
+                        "axisLabel": {
+                            "interval": 0
+                        }
+                    }
+                ],
+                "yAxis": [
+                    {
+                        "type": "value",
+                        "name": "Enrichment score",
+                        "nameLocation": "middle",
+                        "nameRotate": 90,
+                        "nameGap": 10,
+                        "gridIndex": 0,
+                        "axisLabel": {
+                            "interval": 0
+                        }
+                    },
+                    {
+                        "type": "value",
+                        "gridIndex": 1,
+                        "min": 0,
+                        "max": 1,
+                        "inverse": true,
+                        "show": false,
+                        "axisLabel": {
+                            "interval": 0
+                        }
+                    },
+                    {
+                        "type": "value",
+                        "name": "Ranked metric",
+                        "nameLocation": "middle",
+                        "nameRotate": 90,
+                        "nameGap": 10,
+                        "gridIndex": 2,
+                        "splitNumber": 3,
+                        "axisLabel": {
+                            "interval": 0
+                        }
+                    }
+                ],
+                "series": [
+                    {
+                        "type": "line",
+                        "name": "Interferon response",
+                        "xAxisIndex": 0,
+                        "yAxisIndex": 0,
+                        "showSymbol": false,
+                        "symbol": "none",
+                        "itemStyle": {
+                            "color": "#0072b2"
+                        },
+                        "lineStyle": {
+                            "color": "#0072b2",
+                            "width": 1.5
+                        },
+                        "emphasis": {
+                            "disabled": true
+                        },
+                        "data": [
+                            [
+                                1,
+                                0.07142857142857142
+                            ],
+                            [
+                                2,
+                                0.14285714285714285
+                            ],
+                            [
+                                3,
+                                0.21428571428571427
+                            ],
+                            [
+                                4,
+                                0.2857142857142857
+                            ],
+                            [
+                                5,
+                                0.35714285714285715
+                            ],
+                            [
+                                6,
+                                0.42857142857142855
+                            ],
+                            [
+                                7,
+                                0.5
+                            ],
+                            [
+                                8,
+                                0.5714285714285714
+                            ],
+                            [
+                                9,
+                                0.6428571428571429
+                            ],
+                            [
+                                10,
+                                0.7142857142857143
+                            ],
+                            [
+                                11,
+                                0.7142857142857143
+                            ],
+                            [
+                                12,
+                                0.6964285714285714
+                            ],
+                            [
+                                13,
+                                0.6785714285714286
+                            ],
+                            [
+                                14,
+                                0.6607142857142857
+                            ],
+                            [
+                                15,
+                                0.6428571428571429
+                            ],
+                            [
+                                16,
+                                0.625
+                            ],
+                            [
+                                17,
+                                0.6071428571428571
+                            ],
+                            [
+                                18,
+                                0.5892857142857143
+                            ],
+                            [
+                                19,
+                                0.5714285714285714
+                            ],
+                            [
+                                20,
+                                0.5535714285714286
+                            ],
+                            [
+                                21,
+                                0.5357142857142857
+                            ],
+                            [
+                                22,
+                                0.5178571428571429
+                            ],
+                            [
+                                23,
+                                0.5
+                            ],
+                            [
+                                24,
+                                0.48214285714285715
+                            ],
+                            [
+                                25,
+                                0.4642857142857143
+                            ],
+                            [
+                                26,
+                                0.44642857142857145
+                            ],
+                            [
+                                27,
+                                0.42857142857142855
+                            ],
+                            [
+                                28,
+                                0.4107142857142857
+                            ],
+                            [
+                                29,
+                                0.39285714285714285
+                            ],
+                            [
+                                30,
+                                0.375
+                            ],
+                            [
+                                31,
+                                0.35714285714285715
+                            ],
+                            [
+                                32,
+                                0.3392857142857143
+                            ],
+                            [
+                                33,
+                                0.32142857142857145
+                            ],
+                            [
+                                34,
+                                0.30357142857142855
+                            ],
+                            [
+                                35,
+                                0.2857142857142857
+                            ],
+                            [
+                                36,
+                                0.26785714285714285
+                            ],
+                            [
+                                37,
+                                0.25
+                            ],
+                            [
+                                38,
+                                0.23214285714285715
+                            ],
+                            [
+                                39,
+                                0.21428571428571427
+                            ],
+                            [
+                                40,
+                                0.19642857142857142
+                            ],
+                            [
+                                41,
+                                0.17857142857142858
+                            ],
+                            [
+                                42,
+                                0.16071428571428573
+                            ],
+                            [
+                                43,
+                                0.14285714285714285
+                            ],
+                            [
+                                44,
+                                0.125
+                            ],
+                            [
+                                45,
+                                0.10714285714285714
+                            ],
+                            [
+                                46,
+                                0.08928571428571429
+                            ],
+                            [
+                                47,
+                                0.07142857142857142
+                            ],
+                            [
+                                48,
+                                0.05357142857142857
+                            ],
+                            [
+                                49,
+                                0.03571428571428571
+                            ],
+                            [
+                                50,
+                                0.017857142857142856
+                            ]
+                        ],
+                        "markLine": {
+                            "silent": true,
+                            "symbol": "none",
+                            "lineStyle": {
+                                "color": "#8c8c8c",
+                                "width": 1,
+                                "type": "dashed"
+                            },
+                            "data": [
+                                {
+                                    "yAxis": 0,
+                                    "label": {
+                                        "show": false
+                                    }
+                                },
+                                [
+                                    {
+                                        "coord": [
+                                            10,
+                                            0
+                                        ],
+                                        "lineStyle": {
+                                            "color": "#0072b2",
+                                            "type": "dashed",
+                                            "width": 1
+                                        },
+                                        "label": {
+                                            "show": false
+                                        }
+                                    },
+                                    {
+                                        "coord": [
+                                            10,
+                                            0.7142857142857143
+                                        ]
+                                    }
+                                ]
+                            ]
+                        }
+                    },
+                    {
+                        "type": "line",
+                        "name": "Interferon response",
+                        "xAxisIndex": 1,
+                        "yAxisIndex": 1,
+                        "silent": true,
+                        "tooltip": {
+                            "show": false
+                        },
+                        "showSymbol": false,
+                        "symbol": "none",
+                        "connectNulls": false,
+                        "itemStyle": {
+                            "color": "#0072b2"
+                        },
+                        "lineStyle": {
+                            "color": "#0072b2",
+                            "width": 1
+                        },
+                        "emphasis": {
+                            "disabled": true
+                        },
+                        "data": [
+                            [
+                                1,
+                                0.1
+                            ],
+                            [
+                                1,
+                                0.9
+                            ],
+                            [
+                                1,
+                                "-"
+                            ],
+                            [
+                                2,
+                                0.1
+                            ],
+                            [
+                                2,
+                                0.9
+                            ],
+                            [
+                                2,
+                                "-"
+                            ],
+                            [
+                                3,
+                                0.1
+                            ],
+                            [
+                                3,
+                                0.9
+                            ],
+                            [
+                                3,
+                                "-"
+                            ],
+                            [
+                                4,
+                                0.1
+                            ],
+                            [
+                                4,
+                                0.9
+                            ],
+                            [
+                                4,
+                                "-"
+                            ],
+                            [
+                                5,
+                                0.1
+                            ],
+                            [
+                                5,
+                                0.9
+                            ],
+                            [
+                                5,
+                                "-"
+                            ],
+                            [
+                                6,
+                                0.1
+                            ],
+                            [
+                                6,
+                                0.9
+                            ],
+                            [
+                                6,
+                                "-"
+                            ],
+                            [
+                                7,
+                                0.1
+                            ],
+                            [
+                                7,
+                                0.9
+                            ],
+                            [
+                                7,
+                                "-"
+                            ],
+                            [
+                                8,
+                                0.1
+                            ],
+                            [
+                                8,
+                                0.9
+                            ],
+                            [
+                                8,
+                                "-"
+                            ],
+                            [
+                                9,
+                                0.1
+                            ],
+                            [
+                                9,
+                                0.9
+                            ],
+                            [
+                                9,
+                                "-"
+                            ],
+                            [
+                                10,
+                                0.1
+                            ],
+                            [
+                                10,
+                                0.9
+                            ],
+                            [
+                                10,
+                                "-"
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "line",
+                        "name": "Ranked metric",
+                        "xAxisIndex": 2,
+                        "yAxisIndex": 2,
+                        "showSymbol": false,
+                        "symbol": "none",
+                        "itemStyle": {
+                            "color": "#94a3b8"
+                        },
+                        "lineStyle": {
+                            "color": "#94a3b8",
+                            "width": 0.5
+                        },
+                        "areaStyle": {
+                            "color": "#94a3b8",
+                            "opacity": 1
+                        },
+                        "emphasis": {
+                            "disabled": true
+                        },
+                        "data": [
+                            [
+                                1,
+                                3
+                            ],
+                            [
+                                2,
+                                2.877551020408163
+                            ],
+                            [
+                                3,
+                                2.7551020408163267
+                            ],
+                            [
+                                4,
+                                2.63265306122449
+                            ],
+                            [
+                                5,
+                                2.510204081632653
+                            ],
+                            [
+                                6,
+                                2.387755102040816
+                            ],
+                            [
+                                7,
+                                2.2653061224489797
+                            ],
+                            [
+                                8,
+                                2.142857142857143
+                            ],
+                            [
+                                9,
+                                2.020408163265306
+                            ],
+                            [
+                                10,
+                                1.8979591836734695
+                            ],
+                            [
+                                11,
+                                1.7755102040816326
+                            ],
+                            [
+                                12,
+                                1.653061224489796
+                            ],
+                            [
+                                13,
+                                1.530612244897959
+                            ],
+                            [
+                                14,
+                                1.4081632653061225
+                            ],
+                            [
+                                15,
+                                1.2857142857142858
+                            ],
+                            [
+                                16,
+                                1.163265306122449
+                            ],
+                            [
+                                17,
+                                1.0408163265306123
+                            ],
+                            [
+                                18,
+                                0.9183673469387754
+                            ],
+                            [
+                                19,
+                                0.795918367346939
+                            ],
+                            [
+                                20,
+                                0.6734693877551021
+                            ],
+                            [
+                                21,
+                                0.5510204081632653
+                            ],
+                            [
+                                22,
+                                0.4285714285714284
+                            ],
+                            [
+                                23,
+                                0.30612244897959195
+                            ],
+                            [
+                                24,
+                                0.18367346938775508
+                            ],
+                            [
+                                25,
+                                0.06122448979591821
+                            ],
+                            [
+                                26,
+                                -0.06122448979591821
+                            ],
+                            [
+                                27,
+                                -0.18367346938775508
+                            ],
+                            [
+                                28,
+                                -0.30612244897959195
+                            ],
+                            [
+                                29,
+                                -0.4285714285714284
+                            ],
+                            [
+                                30,
+                                -0.5510204081632653
+                            ],
+                            [
+                                31,
+                                -0.6734693877551021
+                            ],
+                            [
+                                32,
+                                -0.795918367346939
+                            ],
+                            [
+                                33,
+                                -0.9183673469387754
+                            ],
+                            [
+                                34,
+                                -1.0408163265306118
+                            ],
+                            [
+                                35,
+                                -1.1632653061224492
+                            ],
+                            [
+                                36,
+                                -1.2857142857142856
+                            ],
+                            [
+                                37,
+                                -1.408163265306122
+                            ],
+                            [
+                                38,
+                                -1.5306122448979593
+                            ],
+                            [
+                                39,
+                                -1.6530612244897958
+                            ],
+                            [
+                                40,
+                                -1.775510204081633
+                            ],
+                            [
+                                41,
+                                -1.8979591836734695
+                            ],
+                            [
+                                42,
+                                -2.020408163265306
+                            ],
+                            [
+                                43,
+                                -2.1428571428571432
+                            ],
+                            [
+                                44,
+                                -2.2653061224489797
+                            ],
+                            [
+                                45,
+                                -2.387755102040816
+                            ],
+                            [
+                                46,
+                                -2.5102040816326534
+                            ],
+                            [
+                                47,
+                                -2.63265306122449
+                            ],
+                            [
+                                48,
+                                -2.7551020408163263
+                            ],
+                            [
+                                49,
+                                -2.8775510204081636
+                            ],
+                            [
+                                50,
+                                -3
+                            ]
+                        ],
+                        "markLine": {
+                            "silent": true,
+                            "symbol": "none",
+                            "lineStyle": {
+                                "color": "#8c8c8c",
+                                "width": 1,
+                                "type": "dashed"
+                            },
+                            "data": [
+                                {
+                                    "yAxis": 0,
+                                    "label": {
+                                        "show": false
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ],
+                "graphic": [],
+                "legend": {
+                    "show": false
+                }
+            },
+            "heightPx": 400
+        }
+    }
+}

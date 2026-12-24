@@ -71,6 +71,23 @@ export function chartProblem(blockId: string, detail: string): RenderProblem {
     return { blockId, kind: "invalid-chart-input", detail };
 }
 
+/**
+ * The fault of a p column that holds a number outside of 0 to 1, for example a column of `-log10(p)`. Such a column draws,
+ * and the split of its colors is then wrong with no sign of it. A row with no number passes, because an analysis gives no
+ * p value to a feature that it filtered.
+ */
+export function pValueFault(blockId: string, rows: readonly ChartRow[], column: string): RenderProblem | undefined {
+    for (const row of rows) {
+        const p = toNumber(row[column]);
+        if (p !== null && (p < 0 || p > 1))
+            return chartProblem(
+                blockId,
+                `The column "${column}" holds ${String(p)}, and a p value is from 0 to 1. Give the p value itself, not its logarithm.`,
+            );
+    }
+    return undefined;
+}
+
 /** Convert one cell to a finite number, or `null` when it is absent or not numeric. */
 export function toNumber(cell: unknown): number | null {
     if (typeof cell === "number") return Number.isFinite(cell) ? cell : null;

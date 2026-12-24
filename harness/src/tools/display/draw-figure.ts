@@ -26,13 +26,13 @@ const MARKUP_MAX_BYTES = 1024 * 1024;
 /** A column by its name. The order of the rows gives the order of the categories, thus no channel names a sort. */
 const column = (text?: string): z.ZodString => (text === undefined ? z.string().min(1) : z.string().min(1).describe(text));
 
-const common = {
-    dataPath: column("Analysis-rooted path of the CSV file, at most 20,000 rows. The other members name its columns."),
-    labels: z
-        .record(z.string(), z.string().min(1))
-        .optional()
-        .describe("The name that a person reads for a column, for example `Adjusted p-value` for `padj`."),
-};
+/** The members of each type. {@link FIGURE_DESCRIPTION} says one time what they mean, because each request of the chat carries the schema. */
+const common = { dataPath: column(), labels: z.record(z.string(), z.string().min(1)).optional() };
+
+export const FIGURE_DESCRIPTION =
+    "A canonical figure of its field, in place of `spec`. `dataPath` is the analysis-rooted path of a CSV file of at most 20,000 rows, and the other members name its columns. `labels` gives the name that a person reads for a column, for example `Adjusted p-value` for `padj`.";
+
+const significance = z.number().positive().max(1);
 
 const figureTree = z.strictObject({
     dataPath: column("The CSV file of the tree: one row for each edge."),
@@ -40,6 +40,12 @@ const figureTree = z.strictObject({
     child: column("The child node. A leaf is a category of the axis."),
     height: column("The height of the parent."),
 });
+
+const LONE_LIMIT = { message: "Give `low` and `high` together.", path: ["low"] };
+
+function bothLimits({ low, high }: { readonly low?: string | undefined; readonly high?: string | undefined }): boolean {
+    return (low === undefined) === (high === undefined);
+}
 
 export const figureInput = z.discriminatedUnion("type", [
     z.strictObject({
@@ -73,7 +79,7 @@ export const figureInput = z.discriminatedUnion("type", [
             censor: column("The count censored at the time.").optional(),
             risk: column("The number at risk, for the risk table.").optional(),
         })
-        .refine(({ low, high }) => (low === undefined) === (high === undefined), { message: "Give `low` and `high` together.", path: ["low"] }),
+        .refine(bothLimits, LONE_LIMIT),
     z.strictObject({
         type: z.literal("violin").describe("One row for each observation."),
         ...common,
@@ -100,6 +106,76 @@ export const figureInput = z.discriminatedUnion("type", [
         color: column("A number.").optional(),
         label: column("The name of the dot.").optional(),
     }),
+    z.strictObject({
+        type: z.literal("volcano").describe("One row for each gene."),
+        ...common,
+        x: column("The effect, for example the log2 fold change."),
+        y: column("The p value itself. The figure takes its -log10."),
+        label: column("The name of the gene. The ten most significant ones show.").optional(),
+        thresholds: z.strictObject({ significance, effect: z.number().positive() }).optional().describe("The cuts of the colors. The default is 0.05 and 1."),
+    }),
+    z.strictObject({
+        type: z.literal("ma").describe("One row for each gene."),
+        ...common,
+        x: column("The mean, not its logarithm."),
+        y: column("The effect."),
+        p: column("The p value, which gives the colors.").optional(),
+        label: column("The name of the gene, on hover.").optional(),
+        thresholds: z.strictObject({ significance }).optional().describe("The cut of the colors. The default is 0.1."),
+    }),
+    z.strictObject({
+        type: z.literal("manhattan").describe("One row for each variant. For a larger table, keep each p under 0.01 and a random sample of the others."),
+        ...common,
+        x: column("The position along the genome, cumulative over the chromosomes."),
+        y: column("The p value itself."),
+        group: column("The chromosome."),
+        label: column("The name of the variant. The lead of each peak shows.").optional(),
+    }),
+    z
+        .strictObject({
+            type: z.literal("qq").describe("One row for each p value. For a larger table, compute the quantiles first, then thin the small ones."),
+            ...common,
+            x: column("The expected -log10(p)."),
+            y: column("The observed -log10(p)."),
+            low: column("The lower limit of the band, with `high`.").optional(),
+            high: column().optional(),
+        })
+        .refine(bothLimits, LONE_LIMIT),
+    z.strictObject({
+        type: z.literal("pca").describe("One row for each sample."),
+        ...common,
+        x: column("The first component. Give its share of the variance in `labels`."),
+        y: column("The second component."),
+        group: column("The color.").optional(),
+        shape: column("The symbol, for example the batch.").optional(),
+        label: column("The name of the sample, on hover.").optional(),
+    }),
+    z.strictObject({
+        type: z.literal("roc").describe("One row for each cut of each curve."),
+        ...common,
+        x: column("The false positive rate."),
+        y: column("The true positive rate."),
+        group: column("The curve. Put the AUC into its name.").optional(),
+    }),
+    z.strictObject({
+        type: z.literal("gsea").describe("One row for each rank of each gene set."),
+        ...common,
+        x: column("The rank."),
+        y: column("The running score."),
+        hit: column("1 where the gene is in the set, else 0."),
+        metric: column("The ranked metric, equal for each set."),
+        group: column("The gene set.").optional(),
+    }),
+    z.strictObject({
+        type: z
+            .literal("sankey")
+            .describe("One row for each flow, for example of patients between two visits. A name is one node, thus put the stage into it."),
+        ...common,
+        x: column("The source."),
+        y: column("The target."),
+        value: column("The size."),
+        group: column("The color of the flow.").optional(),
+    }),
 ]);
 
 export type FigureInput = z.infer<typeof figureInput>;
@@ -118,7 +194,7 @@ export async function drawFigure(
     { readTable, draw, signal }: { readonly readTable: ReadTable; readonly draw: DrawFigure; readonly signal: AbortSignal | undefined },
 ): Promise<Result<{ readonly card: FigureCard; readonly png: Uint8Array }, string>> {
     const { type, dataPath, labels, ...members } = figure;
-    const { trees, ...encoding } = { trees: undefined, ...members };
+    const { trees, thresholds, ...encoding } = { trees: undefined, thresholds: undefined, ...members };
 
     const table = await readWhole(
         readTable,
@@ -144,6 +220,7 @@ export async function drawFigure(
         binding: { ...unpinned(dataPath), columnLabels: labels },
         chartType: type,
         encoding,
+        thresholds,
         trees: trees === undefined ? undefined : treeBlocks,
     };
     const limits = { markupBytes: MARKUP_MAX_BYTES, cardChars: TOOL_OUTPUT_KEEP_MAX };
