@@ -226,6 +226,7 @@ describe("RunDetailPane", () => {
                     cause: { kind: "outage" },
                     pausedAt: "2026-12-17T10:01:00.000Z",
                     attempt: 1,
+                    userId: null,
                 },
             ],
         };

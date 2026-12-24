@@ -36,6 +36,7 @@ import { createDbosLedgerSeeder, WORKFLOW_CASCADE_TABLES, type DbosLedgerSeeder 
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { createDbosWorkflowPurger } from "../../execution/dbos-workflow-purger.js";
+import { runEndIdOf } from "../../execution/run-launcher.js";
 import type { WorkflowPurger } from "../../execution/workflow-purger.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { isSafeId } from "../../workspace/paths.js";
@@ -548,6 +549,17 @@ describe("createAnalysisPurge", () => {
 
         expect(await ledger.countStatusRows([profileWorkflowId])).toBe(0);
         expect(await ledger.countDependentRows([profileWorkflowId])).toEqual(ledger.dependentRows(0));
+    });
+
+    it("reclaims the workflow that ended a paused run for its retry", async () => {
+        const doomed = await seedAnalysis(`purge-run-end-${run}`);
+        const { rows } = await rig.pool.query<{ run_id: string }>("SELECT run_id FROM cortex_runs WHERE analysis_id = $1", [doomed.analysisId]);
+        const endId = runEndIdOf(presentAt(rows, 0).run_id);
+        await ledger.seedWorkflow(endId);
+
+        (await purge.purgeAnalysis(doomed.analysisId))._unsafeUnwrap();
+
+        expect(await ledger.countStatusRows([endId])).toBe(0);
     });
 
     it("reclaims a method of a lease from its id namespace", async () => {

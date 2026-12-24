@@ -536,7 +536,14 @@ describe("the palette command that resumes paused work", () => {
         analysisId: "A",
         userId: null,
         waiting: [
-            { workflowId: "run-1-0", state: "paused", cause: { kind: "host", reason: "payment_required" }, attempt: 0, pausedAt: "2026-10-27T10:00:00.000Z" },
+            {
+                workflowId: "run-1-0",
+                state: "paused",
+                cause: { kind: "host", reason: "payment_required" },
+                attempt: 0,
+                userId: null,
+                pausedAt: "2026-10-27T10:00:00.000Z",
+            },
         ],
     };
 

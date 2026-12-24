@@ -16,7 +16,7 @@ import { upsertAnalysis } from "../../state/analyses.js";
 import { upsertPlan } from "../../state/plans.js";
 import { insertRun } from "../../state/runs.js";
 import { ATTR_INFLEXA_RUN_ID, createDbosRunLauncher, RUN_QUEUE } from "../dbos-run-launcher.js";
-import type { RunLauncher } from "../run-launcher.js";
+import { RUN_END_WORKFLOW, runEndIdOf, type RunLauncher } from "../run-launcher.js";
 
 // An engine that an earlier test file launched refuses a registration. A plain shutdown keeps the workflows that are
 // registered, and `beforeAll` launches the engine again.
@@ -92,6 +92,28 @@ describe("RunLauncher.launchWith", () => {
         expect(await stored([runId])).toEqual({ runs: 1, workflows: 1 });
         expect((await waitForTerminal(runId))?.status).toBe("SUCCESS");
         expect(started.get(runId)?.rowExists).toBe(true);
+    });
+
+    it("starts the end of the run that the rows ended in the same transaction, outside the queue of the runs", async () => {
+        const planId = await newPlan();
+        const [runId, endedId] = [randomUUID(), randomUUID()];
+        const opts = { workflowId: runId, endsRunId: endedId };
+
+        const refused = await launcher.launchWith(run, opts, () => errAsync("refused" as const));
+        expect(refused._unsafeUnwrapErr()).toBe("refused");
+        expect(await DBOS.getWorkflowStatus(runEndIdOf(endedId))).toBeNull();
+
+        const launched = await launcher.launchWith(run, opts, (client) =>
+            insertRun(client, { runId, analysisId: "a1", workflowName: "executeAnalysis", planId }).map(() => ({ runId })),
+        );
+        expect(launched._unsafeUnwrap()).toBe(true);
+
+        // The workflow has one registration in the process of the tests, and `run-pause.test.ts` owns it. Thus this test reads only its row.
+        // A paused run holds its place in the queue of the runs until its end, thus its end has its own queue.
+        const end = await DBOS.getWorkflowStatus(runEndIdOf(endedId));
+        expect(end).toMatchObject({ workflowName: RUN_END_WORKFLOW, input: [endedId], queueName: "analysis-run-ends" });
+        await DBOS.cancelWorkflow(runEndIdOf(endedId));
+        expect((await waitForTerminal(runId))?.status).toBe("SUCCESS");
     });
 
     it("leaves no row and no workflow when the rows are refused", async () => {

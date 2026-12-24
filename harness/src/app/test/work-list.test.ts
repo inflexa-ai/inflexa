@@ -136,6 +136,8 @@ describe("the list of the active work", () => {
         for (const user of ["u-1", "u-2"])
             expect(await work.resume(sessionOf("a-list-mixed", user), runId)).toEqual({
                 kind: "refused",
+                cause: "other_person",
+                userId: user === "u-1" ? "u-2" : "u-1",
                 reason: "only the person who started the work resumes it",
             });
 
@@ -372,7 +374,7 @@ describe("the person of each work, and the active work of a list of analyses", (
             }
             const counted = countingQuerier(rig.pool);
             const surface = createWork({
-                pool: counted.querier,
+                pool: counted.pool,
                 runAuthorizer: createLocalRunAuthorizer(),
                 stopTurn: () => Promise.reject(new Error("no turn stops in this file")),
                 runCanceler: { cancel: () => Promise.reject(new Error("no run stops in this file")) },

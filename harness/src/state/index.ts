@@ -45,6 +45,7 @@ export { readThreadMandate, setThreadMandate, type ThreadMandate } from "./threa
 
 export {
     insertRun,
+    lockRun,
     updateRunStatus,
     promoteFailedToPartial,
     setRunSynthesisOutcome,

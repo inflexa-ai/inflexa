@@ -27,15 +27,17 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { APICallError } from "@ai-sdk/provider";
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { errAsync, okAsync } from "neverthrow";
+import { errAsync, okAsync, ResultAsync } from "neverthrow";
 
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
-import { noDeadRun } from "../../../../__tests__/setup/run-launcher.js";
+import { createCapturingLogger } from "../../../../__tests__/setup/logger.js";
+import { noDeadRun, recordingRunLauncher } from "../../../../__tests__/setup/run-launcher.js";
 import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
 import { createLocalRunAuthorizer } from "../../../../auth/local-run-authorizer.js";
 import { createWork } from "../../../../app/work.js";
 import { retryRun, type RetryRunInput } from "../../../../app/retry-run.js";
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
+import type { RunSession } from "../../../../auth/types.js";
 import type { RunChargeOutcome } from "../../../../billing/run-charge.js";
 import { createInMemoryCatalog, testCatalogServices, testRunSetup, TEST_RUN_MODELS } from "../../../../catalog/memory.js";
 import { CredentialRefused, HostOutage } from "../../../../catalog/sign-in.js";
@@ -43,14 +45,20 @@ import type { ArtifactRegistry } from "../../../../execution/artifact-registry.j
 import { createAgentInstances, type AgentInstances } from "../../../../agents/instances.js";
 import { createThreadWatches, readThread, type ThreadEvent } from "../../../../app/thread-stream.js";
 import type { RunAuthorizer } from "../../../../execution/run-authorizer.js";
-import { createRunCanceler } from "../../../../execution/run-canceler.js";
+import { createRunCanceler, type RunCancelerDeps } from "../../../../execution/run-canceler.js";
 import { createDbosRunLauncher } from "../../../../execution/dbos-run-launcher.js";
+import { createDbosWorkflowPurger } from "../../../../execution/dbos-workflow-purger.js";
 import { RUN_AGENT_OUTCOME_TOPIC } from "../../../../agents/run-agent-turn.js";
 import { defaultKindRegistry, renderItems } from "../../../../inbox/kinds.js";
 import { takeItems } from "../../../../inbox/items.js";
 import { withTransaction } from "../../../../lib/db-result.js";
 import type { GateFailure } from "../../../../lib/hooks.js";
+import { presentAt } from "../../../../lib/present.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
+import { createThreadStore } from "../../../../memory/thread-store.js";
+import { runEndIdOf, type RunLauncher } from "../../../../execution/run-launcher.js";
+import { registerEndRetriedRun } from "../../../../execution/end-retried-run.js";
+import { subscribeThread } from "../../../../state/run-subscriptions.js";
 import { insertRunAgent, runAgentThreadIdOf, stepThreadIdOf } from "../../../../state/agent-instances.js";
 import { createPostgresMemory } from "../../../../memory/postgres-memory.js";
 import { unusedChatProvider } from "../../../../providers/__fixtures__/chat-provider.js";
@@ -128,10 +136,14 @@ type RunCase = {
     readonly outage?: { readonly of: "catalog" | "run-view" | "step-view"; down: boolean; failures: number };
     /** The steps that a step waits for. Absent: none. */
     readonly dependsOn?: Readonly<Record<string, readonly string[]>>;
+    /** A step whose workflow waits for the promise before its body, and `body` for the body of the run. Absent: none. */
+    readonly holds?: Readonly<Record<string, Promise<unknown>>>;
     /** The delays of the timer of an outage in a step. Absent: the default. */
     readonly retryDelaysMs?: readonly number[];
     /** Runs before each release of the machine of a step, thus a test can stop a process there. Absent: nothing. */
     readonly beforeRelease?: () => Promise<void>;
+    /** Runs before each engine cancel of the canceler of the run, thus a test can stop a process there. Absent: nothing. */
+    readonly beforeEngineCancel?: () => Promise<void>;
     /** The ids of the steps whose child workflow started, in start order. */
     readonly childStarts: string[];
     /** The ids of the steps whose body ended, one for each execution. */
@@ -228,6 +240,7 @@ const sandboxStep = DBOS.registerWorkflow(
         const current = caseOf(input.runId);
         current.childStarts.push(input.stepId);
         try {
+            await current.holds?.[input.stepId];
             return await runSandboxStepBody(input, stepDeps(current, input.stepId));
         } finally {
             current.childEnds.push(input.stepId);
@@ -279,6 +292,30 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
     };
 }
 
+/** The run canceler of a host, which records the ends of the run in its case. */
+function cancelerOf(current: RunCase, over: Partial<RunCancelerDeps> = {}): ReturnType<typeof createRunCanceler> {
+    const end = (reason: string) => {
+        current.ends.push(`revoke:${reason}`);
+        return okAsync(undefined);
+    };
+    const purger = createDbosWorkflowPurger({ pool: rig.pool });
+    return createRunCanceler({
+        pool: rig.pool,
+        cancelWorkflows: async (ids) => {
+            await current.beforeEngineCancel?.();
+            unwrapOrThrow(await purger.cancel([...ids]));
+        },
+        runCharge: current.runCharge,
+        runAuthorizer: {
+            ...createLocalRunAuthorizer(),
+            revoke: ({ identity }, reason) => end(`${reason}:${identity.user}`),
+            revokeByMandateId: (_mandate, reason) => end(reason),
+        },
+        runItems: { kinds, wake: () => Promise.resolve() },
+        ...over,
+    });
+}
+
 function planStep(id: string, dependsOn: readonly string[] = []): AnalysisStep {
     return {
         id,
@@ -294,12 +331,25 @@ function planStep(id: string, dependsOn: readonly string[] = []): AnalysisStep {
     };
 }
 
+function runSessionOf(analysisId: string, runId: string): RunSession {
+    return {
+        identity: { user: "u-1", org: "org-1" },
+        scope: { kind: "analysis", analysisId, projectId: "p1" },
+        provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
+        runFrame: { runId },
+        auth: makeLocalAuth(),
+    };
+}
+
 const parent = DBOS.registerWorkflow(
-    async (input: { analysisId: string; planId: string } & Partial<Pick<ExecuteAnalysisInput, "reusedStepRunById">>): Promise<ExecuteAnalysisResult> => {
+    async (
+        input: { analysisId: string; planId: string } & Partial<Pick<ExecuteAnalysisInput, "runSession" | "endsRunId" | "reusedStepRunById">>,
+    ): Promise<ExecuteAnalysisResult> => {
         const runId = DBOS.workflowID;
         if (runId === undefined) throw new Error("the run has no workflow id");
         const current = caseOf(runId);
         try {
+            await current.holds?.body;
             return await runExecuteAnalysisBody(
                 {
                     setup: testRunSetup([AGENT_ID]),
@@ -311,14 +361,9 @@ const parent = DBOS.registerWorkflow(
                     planStepById: Object.fromEntries(current.stepIds.map((id) => [id, planStep(id, current.dependsOn?.[id])])),
                     agentByStepId: Object.fromEntries(current.stepIds.map((id) => [id, AGENT_ID])),
                     synthesisEnabled: false,
+                    endsRunId: input.endsRunId,
                     reusedStepRunById: input.reusedStepRunById,
-                    runSession: {
-                        identity: { user: "u-1", org: "org-1" },
-                        scope: { kind: "analysis", analysisId: input.analysisId, projectId: "p1" },
-                        provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
-                        runFrame: { runId },
-                        auth: makeLocalAuth(),
-                    },
+                    runSession: input.runSession ?? runSessionOf(input.analysisId, runId),
                 },
                 parentDeps(current),
             );
@@ -328,6 +373,8 @@ const parent = DBOS.registerWorkflow(
     },
     { name: "run-pause-execute-analysis" },
 );
+
+registerEndRetriedRun((runId) => cancelerOf(caseOf(runId)).endRetriedRun(runId));
 
 beforeAll(async () => {
     rig = await setupDbosForTests("run_pause");
@@ -378,6 +425,9 @@ async function prepareRun(
             | "dependsOn"
             | "retryDelaysMs"
             | "beforeRelease"
+            | "holds"
+            | "beforeEngineCancel"
+            | "ends"
         >
     > & {
         readonly scripts: Readonly<Record<string, readonly ScriptStep[]>>;
@@ -402,7 +452,7 @@ async function prepareRun(
     )._unsafeUnwrap();
     (await insertRun(rig.pool, { runId, analysisId, planId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
     unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
-    const ends: string[] = [];
+    const ends = values.ends ?? [];
     const current: RunCase = {
         analysisId,
         stepIds,
@@ -421,8 +471,10 @@ async function prepareRun(
         refusedView: values.refusedView,
         outage: values.outage,
         dependsOn: values.dependsOn,
+        holds: values.holds,
         retryDelaysMs: values.retryDelaysMs,
         beforeRelease: values.beforeRelease,
+        beforeEngineCancel: values.beforeEngineCancel,
         childStarts: [],
         childEnds: [],
         bodyEnded: false,
@@ -528,6 +580,8 @@ describe("the pause of a run", () => {
         const other = { ...sessionOf(current.analysisId), identity: { user: "u-2", org: "org-1" } };
         expect(await createWork({ pool: rig.pool, ...WORK_DEPS }).resume(other, runId)).toEqual({
             kind: "refused",
+            cause: "other_person",
+            userId: "u-1",
             reason: "only the person who started the work resumes it",
         });
         expect((await DBOS.getWorkflowStatus(row.workflowId))?.status).toBe("PENDING");
@@ -1158,4 +1212,424 @@ describe("a direct retry", () => {
         const rows = (await queryRunsByAnalysis(rig.pool, current.analysisId))._unsafeUnwrap();
         expect(rows.map((run) => run.runId)).toEqual([runId, sourceRunId]);
     });
+});
+
+describe("the retry of a paused run", () => {
+    const SECOND = { user: "u-2", org: "org-1" };
+
+    /** A run of `u-1` whose step `S1` completed and whose step `S2` waits in `paused`, with a thread that follows it. */
+    async function pausedRun(
+        prefix: string,
+        more: {
+            readonly scripts?: Readonly<Record<string, readonly ScriptStep[]>>;
+            readonly holds?: RunCase["holds"];
+            readonly dependsOn?: RunCase["dependsOn"];
+            readonly beforeEngineCancel?: RunCase["beforeEngineCancel"];
+            /** Runs before each close of the charge. */
+            readonly beforeClose?: () => Promise<void>;
+        } = {},
+    ) {
+        const ends: string[] = [];
+        const { runId, planId, current } = await prepareRun(prefix, {
+            ends,
+            beforeEngineCancel: more.beforeEngineCancel,
+            runCharge: {
+                open: () => okAsync(undefined),
+                close: ({ outcome }) =>
+                    ResultAsync.fromSafePromise(more.beforeClose?.() ?? Promise.resolve()).map(() => {
+                        ends.push(`close:${outcome.kind}`);
+                    }),
+            },
+            scripts: { S1: completesStep(), S2: [failedRequest(402, "Payment Required"), ...completesStep()], ...more.scripts },
+            holds: more.holds,
+            dependsOn: more.dependsOn,
+        });
+        const { analysisId } = current;
+        const threadId = `t-${runId}`;
+        (await createThreadStore(rig.pool).createThread({ userId: "u-1", threadId, analysisId }))._unsafeUnwrap();
+        unwrapOrThrow(await withTransaction(rig.pool, "test.subscribe", (client) => subscribeThread(client, { runId, threadId, mode: "wake" })));
+        await rig.pool.query("UPDATE cortex_runs SET mandate_id = 'mandate-1', user_id = 'u-1' WHERE run_id = $1", [runId]);
+        const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId, planId, runSession: runSessionOf(analysisId, runId) });
+        const pause = await waitForPause(current, runId);
+        await waitForStep(runId, "S1", "completed");
+        return { runId, planId, current, handle, pause, threadId };
+    }
+
+    async function waitForStep(runId: string, stepId: string, status: string): Promise<void> {
+        await waitFor(`${stepId} of ${runId} to be ${status}`, async () => {
+            const rows = (await queryStepsByRun(rig.pool, runId))._unsafeUnwrap();
+            return rows.find((step) => step.stepId === stepId)?.status === status || undefined;
+        });
+    }
+
+    /** The retry of `u-2`. `duringAuthorization` runs while the host authorizes it, and `revoked` counts the authorizations that the launch gave back. */
+    function retryOf(
+        source: { readonly runId: string; readonly current: RunCase },
+        over: {
+            readonly holds?: RunCase["holds"];
+            readonly duringAuthorization?: () => Promise<void>;
+            readonly authorize?: RunAuthorizer["authorize"];
+            readonly runLauncher?: RunLauncher;
+        } = {},
+    ) {
+        const attemptId = crypto.randomUUID();
+        const local = createLocalRunAuthorizer();
+        const { analysisId, stepIds } = source.current;
+        const next: RunCase = {
+            ...source.current,
+            scripts: new Map(stepIds.map((stepId) => [stepId, scriptedModel(completesStep())])),
+            runCharge: { open: () => okAsync(undefined), close: () => okAsync(undefined) },
+            holds: over.holds,
+            beforeEngineCancel: undefined,
+            childStarts: [],
+            childEnds: [],
+            bodyEnded: false,
+            ends: [],
+        };
+        cases.set(attemptId, next);
+        const revoked: string[] = [];
+        const run = async () => {
+            const outcome = await retryRun(
+                {
+                    pool: rig.pool,
+                    runLauncher: over.runLauncher ?? createDbosRunLauncher({ pool: rig.pool }),
+                    runAuthorizer: {
+                        ...local,
+                        authorize:
+                            over.authorize ??
+                            ((input) => ResultAsync.fromSafePromise(over.duringAuthorization?.() ?? Promise.resolve()).andThen(() => local.authorize(input))),
+                        revoke: (_session, reason) => {
+                            revoked.push(reason);
+                            return okAsync(undefined);
+                        },
+                    },
+                    executeAnalysisWorkflow: parent,
+                    runModels: TEST_RUN_MODELS,
+                    services: testCatalogServices(createInMemoryCatalog()),
+                    endDeadRun: noDeadRun,
+                },
+                { attemptId, analysisId, projectId: "p1", runId: source.runId, identity: SECOND, auth: makeLocalAuth() },
+            );
+            return outcome;
+        };
+        return { attemptId, next, revoked, run };
+    }
+
+    const statusOf = async (runId: string): Promise<string | undefined> => (await queryRun(rig.pool, runId))._unsafeUnwrap()?.status;
+
+    /** The run still waits for its own person, and that person completes it. */
+    async function expectPausedAndResumable(source: Awaited<ReturnType<typeof pausedRun>>, attemptId: string): Promise<void> {
+        expect(await statusOf(source.runId)).toBe("running");
+        expect((await queryRun(rig.pool, attemptId))._unsafeUnwrap()).toBeNull();
+        await resume(source.current, source.runId);
+        expect((await source.handle.getResult()).status).toBe("completed");
+        expect(source.current.childStarts).toEqual(["S1", "S2"]);
+    }
+
+    it("continues it under the second person from the finished steps, and ends the work of the first run", async () => {
+        const source = await pausedRun("retry-paused", { scripts: { S3: completesStep() }, dependsOn: { S3: ["S2"] } });
+        const { attemptId, next, run } = retryOf(source);
+
+        expect((await run())._unsafeUnwrap()).toEqual({ runId: attemptId, retriedFromRunId: source.runId, planId: source.planId });
+        const surface = createWork({ pool: rig.pool, ...WORK_DEPS });
+        expect(await surface.resume(sessionOf(source.current.analysisId), source.runId)).toEqual({ kind: "not_found" });
+        const sent = await rig.pool.query("SELECT 1 FROM dbos.notifications WHERE destination_uuid = $1", [source.pause.workflowId]);
+        expect(sent.rows).toEqual([]);
+
+        const result = await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(attemptId).getResult();
+        expect(result.status).toBe("completed");
+        expect([...result.completedSteps].sort()).toEqual(["S1", "S2", "S3"]);
+        expect(next.childStarts).toEqual(["S2", "S3"]);
+
+        expect((await queryPausesOfWork(rig.pool, { analysisId: source.current.analysisId }, source.runId))._unsafeUnwrap()).toEqual([]);
+        expect((await queryRun(rig.pool, source.runId))._unsafeUnwrap()).toMatchObject({
+            status: "canceled",
+            retriedBy: { runId: attemptId, userId: "u-2" },
+        });
+        await expect(source.handle.getResult()).rejects.toThrow("has been cancelled");
+        expect((await DBOS.getWorkflowStatus(source.pause.workflowId))?.status).toBe("CANCELLED");
+        const steps = (await queryStepsByRun(rig.pool, source.runId))._unsafeUnwrap();
+        expect(Object.fromEntries(steps.map((step) => [step.stepId, step.status]))).toEqual({ S1: "completed", S2: "canceled", S3: "skipped" });
+        expect(source.current.ends).toEqual(["close:canceled", "revoke:external_cancel:u-1"]);
+        expect(await surface.list(source.current.analysisId)).toEqual([]);
+        const items = await rig.pool.query("SELECT kind FROM cortex_inbox_items WHERE thread_id = $1", [source.threadId]);
+        expect(items.rows).toEqual([{ kind: "run.failed" }]);
+    }, 60_000);
+
+    it("leaves it paused when the host refuses the second person", async () => {
+        const source = await pausedRun("retry-paused-refused");
+        const { attemptId, run } = retryOf(source, { authorize: () => errAsync({ reason: "no write access", suspend: false }) });
+
+        expect((await run())._unsafeUnwrapErr()).toMatchObject({ type: "not_authorized", reason: "no write access" });
+
+        await expectPausedAndResumable(source, attemptId);
+    }, 60_000);
+
+    it("leaves it paused when the start of the new run fails in its transaction", async () => {
+        const source = await pausedRun("retry-paused-rollback");
+        const { attemptId, revoked, run } = retryOf(source, { runLauncher: recordingRunLauncher(rig.pool, { failsToStart: true }).runLauncher });
+
+        expect((await run())._unsafeUnwrapErr().type).toBe("launch_failed");
+
+        expect(revoked).toEqual(["run-not-started"]);
+        await expectPausedAndResumable(source, attemptId);
+    }, 60_000);
+
+    it("starts nothing when its person resumes it during the authorization", async () => {
+        const source = await pausedRun("retry-paused-resumed");
+        const { attemptId, revoked, run } = retryOf(source, { duringAuthorization: () => resume(source.current, source.runId) });
+
+        const refusal = (await run())._unsafeUnwrapErr();
+
+        // The resumed run can also end before the read of its row.
+        expect(refusal).toEqual(
+            refusal.type === "run_not_failed"
+                ? { type: "run_not_failed", runId: source.runId, status: "completed" }
+                : { type: "plan_already_running", planId: source.planId, activeRunId: source.runId },
+        );
+        expect(revoked).toEqual(["run-not-started"]);
+        expect((await source.handle.getResult()).status).toBe("completed");
+        expect((await queryRun(rig.pool, attemptId))._unsafeUnwrap()).toBeNull();
+    }, 60_000);
+
+    it("lets one of a resume and a retry at the same moment win", async () => {
+        const source = await pausedRun("retry-paused-race");
+        const { attemptId, run } = retryOf(source);
+        const surface = createWork({ pool: rig.pool, ...WORK_DEPS });
+
+        const [resumed, retried] = await Promise.all([surface.resume(sessionOf(source.current.analysisId), source.runId), run()]);
+
+        expect(resumed.kind === "resumed").toBe(retried.isErr());
+        const winner = retried.isOk() ? attemptId : source.runId;
+        expect((await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(winner).getResult()).status).toBe("completed");
+        expect(await statusOf(source.runId)).toBe(retried.isOk() ? "canceled" : "completed");
+    }, 60_000);
+
+    it("starts nothing when a person stops it during the authorization", async () => {
+        const source = await pausedRun("retry-paused-stopped");
+        const stop = async (): Promise<void> => {
+            await cancelerOf(source.current).cancel(source.runId, {
+                ...sessionOf(source.current.analysisId),
+                provenance: { agentId: "stop", callPath: ["stop"] },
+            });
+        };
+        const { attemptId, run } = retryOf(source, { duringAuthorization: stop });
+
+        expect((await run())._unsafeUnwrapErr()).toEqual({ type: "run_not_failed", runId: source.runId, status: "canceled" });
+        expect((await queryRun(rig.pool, attemptId))._unsafeUnwrap()).toBeNull();
+    }, 60_000);
+
+    it("reuses a step that completed during the authorization", async () => {
+        const gate = Promise.withResolvers<null>();
+        const source = await pausedRun("retry-paused-sibling", { scripts: { S3: completesStep() }, holds: { S3: gate.promise } });
+        expect(source.current.childEnds).not.toContain("S3");
+        const { attemptId, next, run } = retryOf(source, {
+            duringAuthorization: async () => {
+                gate.resolve(null);
+                await waitForStep(source.runId, "S3", "completed");
+            },
+        });
+
+        expect((await run()).isOk()).toBe(true);
+
+        expect((await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(attemptId).getResult()).status).toBe("completed");
+        expect(next.childStarts).toEqual(["S2"]);
+    }, 60_000);
+
+    const stopSession = ({ analysisId }: RunCase) => ({ ...sessionOf(analysisId), provenance: { agentId: "stop", callPath: ["stop"] } });
+
+    it("ends the work of the first run when a person stops the new run before its first step", async () => {
+        const source = await pausedRun("retry-paused-stop-new");
+        const held = Promise.withResolvers<null>();
+        const { attemptId, next, run } = retryOf(source, { holds: { body: held.promise } });
+        expect((await run()).isOk()).toBe(true);
+
+        await cancelerOf(next).cancel(attemptId, stopSession(source.current));
+        held.resolve(null);
+
+        expect(await statusOf(attemptId)).toBe("canceled");
+        await expect(DBOS.retrieveWorkflow(attemptId).getResult()).rejects.toThrow("cancel");
+        await DBOS.retrieveWorkflow(runEndIdOf(source.runId)).getResult();
+        await expect(source.handle.getResult()).rejects.toThrow("has been cancelled");
+        expect(source.current.ends).toEqual(["close:canceled", "revoke:external_cancel:u-1"]);
+        expect(next.childStarts).toEqual([]);
+    }, 60_000);
+
+    /** The revokes of the first run, whichever canceler did them. */
+    const revokesOf = (...cases: readonly RunCase[]): string[] => cases.flatMap(({ ends }) => ends.filter((end) => end === "revoke:external_cancel:u-1"));
+
+    it("ends the work of the first run one time when a person stops the new run at the same moment", async () => {
+        const entered = Promise.withResolvers<null>();
+        const held = Promise.withResolvers<null>();
+        const source = await pausedRun("retry-paused-stop-same", {
+            beforeEngineCancel: async () => {
+                entered.resolve(null);
+                await held.promise;
+            },
+        });
+        const { attemptId, next, run } = retryOf(source);
+        expect((await run()).isOk()).toBe(true);
+        await entered.promise;
+
+        await cancelerOf(next).cancel(attemptId, stopSession(source.current));
+        held.resolve(null);
+        await DBOS.retrieveWorkflow(runEndIdOf(source.runId)).getResult();
+
+        expect(revokesOf(source.current, next)).toHaveLength(1);
+        expect(source.current.ends.filter((end) => end === "close:canceled")).toHaveLength(1);
+    }, 60_000);
+
+    it("does the end of a run no second time for a run that a person stopped before its retry", async () => {
+        const source = await pausedRun("retry-stopped");
+        await cancelerOf(source.current).cancel(source.runId, stopSession(source.current));
+        const ends = [...source.current.ends];
+        const { attemptId, run } = retryOf(source);
+        expect((await run()).isOk()).toBe(true);
+        expect((await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(attemptId).getResult()).status).toBe("completed");
+
+        expect(await DBOS.getWorkflowStatus(runEndIdOf(source.runId))).toBeNull();
+        expect(source.current.ends).toEqual(ends);
+    }, 60_000);
+
+    for (const at of ["beforeEngineCancel", "beforeClose"] as const) {
+        it(`completes the end of the first run after a crash ${at === "beforeClose" ? "in the middle" : "at the start"} of it, also when a person stopped the new run`, async () => {
+            const entered = Promise.withResolvers<null>();
+            let entries = 0;
+            // The first process never goes on, as after a kill.
+            const crash = async (): Promise<void> => {
+                entries += 1;
+                if (entries > 1) return;
+                entered.resolve(null);
+                await new Promise(() => {});
+            };
+            const source = await pausedRun("retry-paused-crash", { [at]: crash });
+            const { attemptId, next, run } = retryOf(source);
+            expect((await run()).isOk()).toBe(true);
+            await entered.promise;
+            await cancelerOf(next).cancel(attemptId, stopSession(source.current));
+
+            await DBOS.resumeWorkflow(runEndIdOf(source.runId));
+            await DBOS.retrieveWorkflow(runEndIdOf(source.runId)).getResult();
+
+            expect(revokesOf(source.current, next)).toHaveLength(1);
+            expect(source.current.ends.filter((end) => end === "close:canceled")).toHaveLength(1);
+            await expect(source.handle.getResult()).rejects.toThrow("has been cancelled");
+        }, 60_000);
+    }
+
+    it("leaves the last work of a source run that ended by itself when a person stops its retry", async () => {
+        const source = await pausedRun("retry-failed-stop-new");
+        // The row is terminal, and the workflow still works, as between the status write of a body and its end.
+        (await updateRunStatus(rig.pool, source.runId, "failed"))._unsafeUnwrap();
+        const held = Promise.withResolvers<null>();
+        const { attemptId, next, run } = retryOf(source, { holds: { body: held.promise } });
+        expect((await run()).isOk()).toBe(true);
+
+        await cancelerOf(next).cancel(attemptId, stopSession(source.current));
+        held.resolve(null);
+        await expect(DBOS.retrieveWorkflow(attemptId).getResult()).rejects.toThrow("cancel");
+
+        expect(await DBOS.getWorkflowStatus(runEndIdOf(source.runId))).toBeNull();
+        expect((await DBOS.getWorkflowStatus(source.runId))?.status).toBe("PENDING");
+        expect(revokesOf(source.current, next)).toEqual([]);
+        expect(await statusOf(source.runId)).toBe("failed");
+        await DBOS.cancelWorkflow(source.runId, { cancelChildren: true });
+    }, 60_000);
+
+    it("ends no work of a run whose row did not end, and names in the log what a host refused to end", async () => {
+        const source = await pausedRun("retry-end-only");
+        await expect(cancelerOf(source.current).endRetriedRun(source.runId)).rejects.toThrow("did not end");
+        expect(await statusOf(source.runId)).toBe("running");
+        expect(source.current.ends).toEqual([]);
+        expect((await DBOS.getWorkflowStatus(source.runId))?.status).toBe("PENDING");
+
+        (await updateRunStatus(rig.pool, source.runId, "canceled"))._unsafeUnwrap();
+        const logger = createCapturingLogger();
+        const runAuthorizer = { ...createLocalRunAuthorizer(), revoke: () => errAsync({ reason: "the host refuses" }) };
+        await cancelerOf(source.current, { logger, runAuthorizer }).endRetriedRun(source.runId);
+
+        expect(logger.records.find((record) => record.msg.endsWith("the end of a retried run left work open"))).toMatchObject({
+            level: "error",
+            fields: { runId: source.runId, charge: true, mandate: false },
+        });
+    }, 60_000);
+
+    it("starts nothing when its row is deleted during the authorization", async () => {
+        const source = await pausedRun("retry-paused-deleted");
+        const { attemptId, run } = retryOf(source, {
+            duringAuthorization: async () => {
+                await rig.pool.query("DELETE FROM cortex_step_executions WHERE run_id = $1", [source.runId]);
+                await rig.pool.query("DELETE FROM cortex_runs WHERE run_id = $1", [source.runId]);
+            },
+        });
+
+        expect((await run())._unsafeUnwrapErr()).toEqual({ type: "run_not_found", runId: source.runId });
+        expect((await queryRun(rig.pool, attemptId))._unsafeUnwrap()).toBeNull();
+        expect(await Promise.all([attemptId, runEndIdOf(source.runId)].map((id) => DBOS.getWorkflowStatus(id)))).toEqual([null, null]);
+        await DBOS.cancelWorkflow(source.runId, { cancelChildren: true });
+    }, 60_000);
+
+    it("sends the resume of two waiting steps together or not at all", async () => {
+        const source = await pausedRun("resume-two", { scripts: { S3: [failedRequest(402, "Payment Required"), ...completesStep()] } });
+        const { analysisId } = source.current;
+        const waits = await waitFor("the waits of the two steps", async () => {
+            const rows = (await queryPausesOfWork(rig.pool, { analysisId }, source.runId))._unsafeUnwrap();
+            return rows.filter((row) => row.state === "paused").length === 2 ? rows.map((row) => row.workflowId) : undefined;
+        });
+        const surface = createWork({ pool: rig.pool, ...WORK_DEPS });
+
+        await rig.pool.query(`CREATE FUNCTION dbos.refuse_second_resume() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'the second message is refused'; END $$`);
+        try {
+            await rig.pool.query(`CREATE TRIGGER refuse_second_resume BEFORE INSERT ON dbos.notifications
+                FOR EACH ROW WHEN (NEW.destination_uuid = '${presentAt(waits, 1)}') EXECUTE FUNCTION dbos.refuse_second_resume()`);
+            await expect(surface.resume(sessionOf(analysisId), source.runId)).rejects.toThrow();
+        } finally {
+            await rig.pool.query("DROP FUNCTION dbos.refuse_second_resume() CASCADE");
+        }
+        expect((await rig.pool.query("SELECT 1 FROM dbos.notifications WHERE destination_uuid = ANY($1)", [waits])).rows).toEqual([]);
+
+        expect(await surface.resume(sessionOf(analysisId), source.runId)).toEqual({ kind: "resumed", workflows: 2 });
+        expect((await source.handle.getResult()).status).toBe("completed");
+    }, 60_000);
+
+    it("refuses a resume when a step of another person pauses during the renewal, and sends nothing", async () => {
+        const source = await pausedRun("resume-other-person");
+        const { analysisId } = source.current;
+        const renewing: RunAuthorizer = {
+            ...createLocalRunAuthorizer(),
+            renew: () =>
+                ResultAsync.fromSafePromise(rig.pool.query("UPDATE cortex_paused_work SET user_id = 'u-3' WHERE work_id = $1", [source.runId])).map(
+                    () => undefined,
+                ),
+        };
+
+        const surface = createWork({ pool: rig.pool, ...WORK_DEPS, runAuthorizer: renewing });
+        expect(await surface.resume(sessionOf(analysisId), source.runId)).toMatchObject({ kind: "refused", cause: "other_person", userId: "u-3" });
+
+        const sent = await rig.pool.query("SELECT 1 FROM dbos.notifications WHERE destination_uuid = $1", [source.pause.workflowId]);
+        expect(sent.rows).toEqual([]);
+        expect((await surface.list(analysisId))[0]?.waiting[0]?.userId).toBe("u-3");
+        await cancelerOf(source.current).cancel(source.runId, stopSession(source.current));
+    }, 60_000);
+
+    it("refuses a run whose only wait ends on its timer", async () => {
+        const { runId, planId, current } = await prepareRun("retry-retrying", {
+            scripts: { S1: [failedRequest(503, "Service Unavailable"), ...completesStep()] },
+            retryDelaysMs: [600_000],
+        });
+        await DBOS.startWorkflow(parent, { workflowID: runId })({
+            analysisId: current.analysisId,
+            planId,
+            runSession: runSessionOf(current.analysisId, runId),
+        });
+        await waitFor("the wait on the timer", async () => {
+            const rows = (await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap();
+            return rows.find((row) => row.state === "retrying");
+        });
+
+        expect((await retryOf({ runId, current }).run())._unsafeUnwrapErr()).toEqual({ type: "run_not_failed", runId, status: "running" });
+
+        await cancelerOf(current).cancel(runId, { ...sessionOf(current.analysisId), provenance: { agentId: "stop", callPath: ["stop"] } });
+    }, 60_000);
 });

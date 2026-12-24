@@ -429,6 +429,8 @@ describe("the pause of a loop inside a workflow", () => {
 
         expect(await createWork({ pool, ...WORK_DEPS }).resume(session, workId)).toEqual({
             kind: "refused",
+            cause: "other_person",
+            userId: null,
             reason: "only the person who started the work resumes it",
         });
         await DBOS.cancelWorkflow(workId);
@@ -1053,14 +1055,15 @@ describe("the run credential of paused work", () => {
     it("renews nothing and sends nothing when another person resumes the run, or when its row has no person", async () => {
         const authorizer = recordingAuthorizer();
         const surface = createWork({ pool, ...WORK_DEPS, runAuthorizer: authorizer });
-        const refused = { kind: "refused", reason: "only the person who started the work resumes it" } as const;
+        const refusedFor = (userId: string | null) =>
+            ({ kind: "refused", cause: "other_person", userId, reason: "only the person who started the work resumes it" }) as const;
         const owned = start([failure(402), reply([text("never")])], { authorizer }).workId;
         const unowned = start([failure(402), reply([text("never")])], { authorizer, userId: null }).workId;
         await Promise.all([owned, unowned].map((workId) => DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId)));
         await Promise.all([owned, unowned].map((workId) => waitForPause(workId, "paused")));
 
-        expect(await surface.resume({ ...session, identity: { user: "u-2", org: "org-1" } }, owned)).toEqual(refused);
-        expect(await surface.resume(session, unowned)).toEqual(refused);
+        expect(await surface.resume({ ...session, identity: { user: "u-2", org: "org-1" } }, owned)).toEqual(refusedFor("u-1"));
+        expect(await surface.resume(session, unowned)).toEqual(refusedFor(null));
 
         expect(authorizer.renewed).toEqual([]);
         const sent = await pool.query("SELECT 1 FROM dbos.notifications WHERE destination_uuid = ANY($1::text[])", [[owned, unowned]]);
@@ -1164,7 +1167,7 @@ describe("the run credential of paused work", () => {
         await waitForPause(workId, "paused");
 
         const surface = createWork({ pool, ...WORK_DEPS, runAuthorizer: authorizer });
-        expect(await surface.resume(session, workId)).toEqual({ kind: "refused", reason: "only the subject can renew" });
+        expect(await surface.resume(session, workId)).toEqual({ kind: "refused", cause: "renewal_refused", reason: "only the subject can renew" });
         // A sent resume would end the wait within a poll of its `recv`.
         await sleep(500);
         expect((await queryPausesOfWork(pool, { analysisId: ANALYSIS_ID }, workId))._unsafeUnwrap()).toHaveLength(1);

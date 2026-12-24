@@ -11,13 +11,13 @@ import type { ResultAsync } from "neverthrow";
 import type { QueryConfig } from "pg";
 
 import { stripNulCharacters } from "../input-sanitization.js";
-import type { DbError } from "../lib/db-result.js";
+import type { DbError, TransactionQuerier } from "../lib/db-result.js";
 import { tryMutation, tryQuery } from "../lib/db-result.js";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { UnknownArraySchema } from "../lib/unknown-containers.js";
 import { z } from "zod";
 import type { Querier } from "./db.js";
-import { CortexRunRowSchema, type CortexRunRow, type SynthesisStatus } from "./schema.js";
+import { CortexRunRowSchema, RunStatus, type CortexRunRow, type SynthesisStatus } from "./schema.js";
 
 /**
  * The row-reading surface of this module: one query over the text or config form, whose rows the mapRunRow
@@ -43,6 +43,21 @@ export type InsertRunInput = {
     /** The time of the approval that launched the run, as an ISO string. Absent for a run that no approval started. */
     approvedAt?: string;
 };
+
+/**
+ * The columns of a {@link CortexRunRow}, for a read whose `FROM` names `cortex_runs` with no alias. `retried_by` is the
+ * newest retry of the run in the same analysis, because the foreign key of `retried_from_run_id` lets a run of a different
+ * analysis name it.
+ */
+const RUN_COLUMNS = `run_id, analysis_id, thread_id, workflow_name,
+    status, started_at, completed_at, error, synthesis_status, synthesis_reason, parts,
+    mandate_id, plan_id, user_id, retried_from_run_id, -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+    (SELECT jsonb_build_object('runId', retry.run_id, 'userId', retry.user_id)
+       FROM cortex_runs retry
+      WHERE retry.retried_from_run_id = cortex_runs.run_id
+        AND retry.analysis_id = cortex_runs.analysis_id
+      ORDER BY retry.started_at DESC, retry.run_id DESC
+      LIMIT 1) AS retried_by`;
 
 /** Bounded run rows paired with the true count before limit/offset. */
 export type RunPage = {
@@ -86,9 +101,7 @@ export function insertRun(pool: Querier, input: InsertRunInput): ResultAsync<voi
 export function queryActiveRun(pool: Querier, analysisId: string, planId: string | null): ResultAsync<CortexRunRow | null, DbError> {
     return tryQuery("runs.queryActiveRun", async () => {
         const result = await pool.query({
-            text: `SELECT run_id, analysis_id, thread_id, workflow_name,
-                   status, started_at, completed_at, error, synthesis_status, synthesis_reason, parts,
-                   mandate_id, plan_id, user_id, retried_from_run_id -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+            text: `SELECT ${RUN_COLUMNS}
             FROM cortex_runs
             WHERE analysis_id = $1
               AND plan_id IS NOT DISTINCT FROM $2
@@ -146,9 +159,7 @@ export function queryActiveRunsByAnalysis(pool: Querier, analysisId: string | un
         const values: unknown[] = [analysisId ?? null];
         const text = q === undefined ? "" : `AND ${runTextCondition(`$${values.push(q)}`)}`;
         const result = await pool.query({
-            text: `SELECT run_id, analysis_id, thread_id, workflow_name,
-                   status, started_at, completed_at, error, synthesis_status, synthesis_reason, parts,
-                   mandate_id, plan_id, user_id, retried_from_run_id -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+            text: `SELECT ${RUN_COLUMNS}
             FROM cortex_runs
             WHERE ($1::text IS NULL OR analysis_id = $1)
               AND status = 'running'
@@ -157,6 +168,30 @@ export function queryActiveRunsByAnalysis(pool: Querier, analysisId: string | un
             values,
         });
         return result.rows.map(mapRunRow);
+    });
+}
+
+/**
+ * Lock the row of the run until the transaction of `client` ends, and give its status. A run of a different analysis, and
+ * an absent run, give `null`. `work.resume` holds the lock while it sends its messages, and
+ * `endPausedRun` and `recordPause` take the same lock. A lock wait ends after 10 s with an error.
+ *
+ * `READ COMMITTED`, thus each later statement of the transaction reads what the earlier holder of the lock committed, and
+ * what it sent before its commit. Postgres refuses the change of the level after a read in a transaction of a different
+ * level, thus such a caller gets an error and not a stale read.
+ */
+export function lockRun(
+    client: TransactionQuerier,
+    { runId, analysisId }: { readonly runId: string; readonly analysisId: string },
+): ResultAsync<RunStatus | null, DbError> {
+    return tryQuery("runs.lockRun", async () => {
+        await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+        await client.query("SET LOCAL lock_timeout = '10s'");
+        const { rows } = await client.query<{ status: string }>({
+            text: "SELECT status FROM cortex_runs WHERE run_id = $1 AND analysis_id = $2 FOR NO KEY UPDATE",
+            values: [runId, analysisId],
+        });
+        return rows[0] === undefined ? null : RunStatus.parse(rows[0].status);
     });
 }
 
@@ -200,9 +235,7 @@ export function queryRun(pool: RunRowQuerier, runId: string, scope?: { readonly 
     return tryQuery("runs.queryRun", async () => {
         const values = scope === undefined ? [runId] : [runId, scope.analysisId];
         const result = await pool.query({
-            text: `SELECT run_id, analysis_id, thread_id, workflow_name,
-                   status, started_at, completed_at, error, synthesis_status, synthesis_reason, parts,
-                   mandate_id, plan_id, user_id, retried_from_run_id -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+            text: `SELECT ${RUN_COLUMNS}
             FROM cortex_runs
             WHERE run_id = $1${scope === undefined ? "" : " AND analysis_id = $2"}`,
             values,
@@ -225,9 +258,7 @@ export function queryRunsByAnalysis(
         const values: unknown[] = [analysisId, limit, offset];
         const text = q === undefined ? "" : `AND ${runTextCondition(`$${values.push(q)}`)}`;
         const result = await pool.query({
-            text: `SELECT run_id, analysis_id, thread_id, workflow_name,
-                   status, started_at, completed_at, error, synthesis_status, synthesis_reason, parts,
-                   mandate_id, plan_id, user_id, retried_from_run_id -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+            text: `SELECT ${RUN_COLUMNS}
             FROM cortex_runs
             WHERE analysis_id = $1
               ${text}
@@ -311,9 +342,7 @@ export function queryNonTerminalRunsByAnalysis(pool: Querier, analysisId: string
             values: [analysisId],
         });
         const rowsResult = await pool.query({
-            text: `SELECT run_id, analysis_id, thread_id, workflow_name,
-                   status, started_at, completed_at, error, synthesis_status, synthesis_reason, parts,
-                   mandate_id, plan_id, user_id, retried_from_run_id
+            text: `SELECT ${RUN_COLUMNS}
             FROM cortex_runs
             WHERE analysis_id = $1
               AND status = 'running'
@@ -345,9 +374,7 @@ export function queryRunsForInspection(
             values: [analysisId],
         });
         const rowsResult = await pool.query({
-            text: `SELECT run_id, analysis_id, thread_id, workflow_name,
-                   status, started_at, completed_at, error, synthesis_status, synthesis_reason, parts,
-                   mandate_id, plan_id, user_id, retried_from_run_id
+            text: `SELECT ${RUN_COLUMNS}
             FROM cortex_runs
             WHERE analysis_id = $1
             ORDER BY CASE status
@@ -377,9 +404,7 @@ export function queryRunsByThread(
         const values: unknown[] = [analysisId, threadId, limit, offset];
         const text = q === undefined ? "" : `AND ${runTextCondition(`$${values.push(q)}`)}`;
         const result = await pool.query({
-            text: `SELECT run_id, analysis_id, thread_id, workflow_name,
-                   status, started_at, completed_at, error, synthesis_status, synthesis_reason, parts,
-                   mandate_id, plan_id, user_id, retried_from_run_id -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+            text: `SELECT ${RUN_COLUMNS}
             FROM cortex_runs
             WHERE analysis_id = $1 AND thread_id = $2
               ${text}
@@ -411,7 +436,7 @@ export function setRunSynthesisOutcome(
     });
 }
 
-/** Decode a row of `cortex_runs` that selects the columns of `queryRun`. */
+/** Decode a row that selects {@link RUN_COLUMNS}. */
 export function mapRunRow(row: Record<string, unknown>): CortexRunRow {
     // JSONB is parsed by `pg` into native arrays/objects. Treat legacy TEXT
     // rows (if anything slipped through) as strings and parse them. A parts
@@ -440,6 +465,7 @@ export function mapRunRow(row: Record<string, unknown>): CortexRunRow {
         mandateId: row.mandate_id ?? null, // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
         planId: row.plan_id ?? null,
         retriedFromRunId: row.retried_from_run_id ?? null,
+        retriedBy: row.retried_by ?? null,
         userId: row.user_id ?? null,
     });
 }

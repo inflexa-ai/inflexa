@@ -24,13 +24,19 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import { tryMutation, withTransaction, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { dbosClientFor } from "./dbos-workflow-purger.js";
-import type { LaunchOptions, LaunchQueue, RunLauncher } from "./run-launcher.js";
+import { RUN_END_WORKFLOW, runEndIdOf, type LaunchOptions, type RunLauncher } from "./run-launcher.js";
 
 /** Attribute carrying the run id on the originating span and on the run's root span. */
 export const ATTR_INFLEXA_RUN_ID = "inflexa.run_id";
 
 /** The queue of the runs. It has no limit, thus a run waits only for the poll of the queue. */
 export const RUN_QUEUE = "analysis-runs";
+
+/**
+ * The queue of the ends of paused runs. An operator can limit the queue of the runs, and a paused run holds its place there
+ * until its end. Thus an end that waited in that queue could wait for itself.
+ */
+const RUN_END_QUEUE = "analysis-run-ends";
 
 /** DBOS sends no notification for an enqueue, thus the poll sets the delay from an approval to the start of its run. */
 const RUN_POLL_MS = 200;
@@ -58,21 +64,18 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
     const logger = (deps.logger ?? createNoopLogger()).named("run-launcher");
     const registered = new Map<string, Promise<unknown>>();
 
-    // The limits of the queue of the runs belong to the operator, thus the launcher writes only the poll of that queue.
-    const registerRunQueue = async (client: DBOSClient): Promise<void> => {
-        const queue = await client.registerQueue(RUN_QUEUE, { onConflict: "never_update" });
+    // The limits of these queues belong to the operator, thus the launcher writes only their poll.
+    const registerRunQueue = async (client: DBOSClient, name: string): Promise<void> => {
+        const queue = await client.registerQueue(name, { onConflict: "never_update" });
         await queue.setMinPollingIntervalMs(RUN_POLL_MS);
     };
 
-    /** Register the queue of a launch one time for each launcher. A failed registration runs again at the next launch. */
-    const registerQueue = (client: DBOSClient, queue: LaunchQueue | undefined): Promise<unknown> => {
-        const name = queue?.name ?? RUN_QUEUE;
+    /** Register a queue one time for each launcher. A failed registration runs again at the next launch. */
+    const registerQueue = (client: DBOSClient, name: string, globalConcurrency?: number): Promise<unknown> => {
         const known = registered.get(name);
         if (known !== undefined) return known;
         const registering = (
-            queue === undefined
-                ? registerRunQueue(client)
-                : client.registerQueue(queue.name, { globalConcurrency: queue.globalConcurrency, onConflict: "always_update" })
+            globalConcurrency === undefined ? registerRunQueue(client, name) : client.registerQueue(name, { globalConcurrency, onConflict: "always_update" })
         ).catch((cause: unknown) => {
             registered.delete(name);
             throw cause;
@@ -93,7 +96,8 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
                     // The registration takes a connection of its own, thus it comes before the transaction holds one.
                     const prepared = await tryMutation("runLauncher.prepare", async () => {
                         const client = await dbosClientFor(deps.pool, logger);
-                        await registerQueue(client, opts.queue);
+                        await registerQueue(client, opts.queue?.name ?? RUN_QUEUE, opts.queue?.globalConcurrency);
+                        if (opts.endsRunId !== undefined) await registerQueue(client, RUN_END_QUEUE);
                         return client;
                     });
                     if (prepared.isErr()) return err(prepared.error);
@@ -102,9 +106,18 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
                             tryMutation("runLauncher.enqueue", async () => {
                                 if (input === null) return false;
                                 // SAFETY: `withTransaction` opened the client on `deps.pool`, a `Pool` of `pg`, thus it is a `PoolClient`.
+                                // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the reason is in the comment above
+                                const transaction = client as PoolClient;
+                                if (opts.endsRunId !== undefined) {
+                                    const end = { workflowId: runEndIdOf(opts.endsRunId) };
+                                    await prepared.value.enqueueInTransaction(
+                                        transaction,
+                                        { ...enqueueOptions({ name: RUN_END_WORKFLOW }, end), queueName: RUN_END_QUEUE, workflowIDReusePolicy: "reject" },
+                                        opts.endsRunId,
+                                    );
+                                }
                                 await prepared.value.enqueueInTransaction(
-                                    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the reason is in the comment above
-                                    client as PoolClient,
+                                    transaction,
                                     // An existing workflow under the id has the input of a different launch, and it does not run again.
                                     { ...enqueueOptions(workflow, opts), workflowIDReusePolicy: "reject" },
                                     input,

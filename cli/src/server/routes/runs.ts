@@ -648,7 +648,7 @@ function retryRefusal(c: Context, refusal: RetryRunRefusal): Response {
         case "not_thread_owner":
             return apiError(c, "forbidden", "Only the owner of the thread can use it for a retry.");
         case "run_not_failed":
-            return conflict(`Run ${refusal.runId} is ${refusal.status}. Only a failed, partial, or canceled run is retried.`, {
+            return conflict(`Run ${refusal.runId} is ${refusal.status}. Only a failed, partial, canceled, or paused run is retried.`, {
                 reason: "run_not_failed",
                 status: refusal.status,
             });

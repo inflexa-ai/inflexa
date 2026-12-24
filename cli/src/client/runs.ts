@@ -133,7 +133,7 @@ export function cancelRun(analysisId: string, runId: string, opts: ClientOpts = 
 }
 
 /**
- * `POST {A}/run/:runId/retry`: start the plan of a failed, partial, or canceled run again. The same `attemptId` again
+ * `POST {A}/run/:runId/retry`: start the plan of a failed, partial, canceled, or paused run again. The same `attemptId` again
  * gives the same new run. 409 `conflict` for a run that has another status or no plan, and for a plan with an active run.
  */
 export function retryRun(
