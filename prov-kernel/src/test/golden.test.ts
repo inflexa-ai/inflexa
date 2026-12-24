@@ -15,16 +15,16 @@ import { parseProvJson } from "./prov-json.js";
  * unify semantics shows up here as a fixture diff, and an independent writer (e.g. a Go
  * implementation) can target the same fixture. Never uses `Date.now()` or a real clock.
  *
- * Deliberate coverage: the lifecycle builders and the generic lifecycle action, a user agent
- * (opaque id plus email), a resolved and an unresolved `scriptPath`, an empty `args` vector (no
+ * Deliberate coverage: the lifecycle builder and the generic lifecycle action, a user agent, a
+ * resolved and an unresolved `scriptPath`, quoted elements of `args`, an empty `args` vector (no
  * `inflexa:args` attribute), all three `file_written` generation arms (`command`, `step`, and
- * `call` — the call once step-scoped and once thread-scoped), a plain-boolean `inflexa:isDir`, a
+ * `call` — the call once step-scoped and once thread-scoped), a plain-boolean `inflexa:replaced`, a
  * typed-int `inflexa:size`, and a non-zero-millisecond formal time. The session and report family
  * adds both session kinds (the conversation arm mints no entity), a parent thread, the four block
  * acts, a repeated `inflexa:source` attribute, and the version entity with its specialization. The
  * plan approval carries a payload time that precedes the start of its run, and the run `wasInformedBy` it. A
  * download adds the source entities, and a file that derives from each one. One of its files has a size above
- * the range of `xsd:int`. The input is removed and added again, thus its attribution occurs two times with equal content.
+ * the range of `xsd:int`.
  */
 
 function makeModel(): ProvDocumentModelInternal {
@@ -35,11 +35,11 @@ function makeModel(): ProvDocumentModelInternal {
     });
 }
 
-/** The events of the golden document in order, one function for each append. The third append is an action of a host. */
+/** The events of the golden document in order, one function for each append. The second append is an action of a host. */
 function goldenHistory(m: ProvDocumentModelInternal): ((doc: ProvDocument) => void)[] {
     const appends = goldenEvents.map((event) => (doc: ProvDocument) => applyProvEvent(m, doc, event));
     const hostAction = (doc: ProvDocument): void => void m.appendLifecycleAction(doc, GOLDEN_ANALYSIS, goldenUser, "inflexa:HostDefinedAction");
-    return [...appends.slice(0, 2), hostAction, ...appends.slice(2)];
+    return [...appends.slice(0, 1), hostAction, ...appends.slice(1)];
 }
 
 const subject = { analysisId: GOLDEN_ANALYSIS, ...GOLDEN_NAMES };

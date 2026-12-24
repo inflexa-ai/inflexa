@@ -11,8 +11,9 @@ person. The host MUST give an id that is not personal data.
 
 The QName of the agent SHALL be `inflexa:agent-user-{id}` for an id that has only
 characters of `[A-Za-z0-9_-]`. For each other id it SHALL be
-`inflexa:agent-user-{safe}-{digest(id)}`, where `safe` is the id with `_` in place of
-each other character. Two ids SHALL NOT give one agent.
+`inflexa:agent-user-{safe}.{digest(id)}`, where `safe` is the id with `_` in place of
+each other character. Two ids SHALL NOT give one agent. The PHI audit SHALL examine
+the name of the agent, and also the name without the dot and the digest.
 
 #### Scenario: The agent of a person
 
@@ -26,6 +27,24 @@ each other character. Two ids SHALL NOT give one agent.
   the person `auth0_a_b`
 - **THEN** the document has two agents, and the second one is
   `inflexa:agent-user-auth0_a_b`
+
+#### Scenario: An id that is equal to the name of another person
+
+- **WHEN** `applyProvEvent` maps an event of a person whose id is the text after
+  `inflexa:agent-user-` in the QName of `auth0|a.b`
+- **THEN** the two persons have two agents
+
+#### Scenario: A pattern of the caller for a whole id
+
+- **GIVEN** the person `ward|0042`
+- **WHEN** the PHI audit runs with the forbidden pattern `^ward_[0-9]{4}$`
+- **THEN** it gives one `forbidden_pattern` finding
+
+#### Scenario: An opaque id with a hyphen
+
+- **GIVEN** the person `acme_site_uk-12`
+- **WHEN** the PHI audit runs on the document
+- **THEN** it gives no finding
 
 #### Scenario: An email as the id of a person
 
@@ -151,7 +170,8 @@ each other kind with different ids SHALL give two edges. A relation endpoint the
 synthesize a minimal node from its QName; a statement kind outside the seven
 SHALL be skipped; bytes that do not parse or unify SHALL return
 `err({ type: "prov_corrupt" })`. `computeLineage(model, roots, options)` SHALL
-traverse ONLY the `generated` and `used` edges, forward or backward, with a
+traverse ONLY the `generated` and `used` edges, and the `derived` edge from a file
+to the source of its download, forward or backward, with a
 file-hop `depth` bound of `2n` edges from a file root and `2n - 1` from an
 activity root, so a truncation lands on a file node, and SHALL return the
 reached sub-model plus `truncated`: the QNames of the in-scope nodes with at
@@ -264,7 +284,7 @@ producer can test against it.
 
 ### Requirement: A downloaded file chains to its source
 
-The source of a file MUST be a URL, a URL of a GEO accession, a URL of a curated dataset with its version, or a repository with its host and commit. A repository MUST map to the entity `inflexa:commit-{commitDigest}`, and each other source to an entity `inflexa:source-{sourceDigest}` with the type `inflexa:DownloadSource`. Each source entity MUST carry a `prov:label` that names the source. The activity MUST have no edge to a source, because one download can have many sources. Each file MUST get its entity with the producer `download`, its generation edge to the activity under the shared `gen-{fileDigest}` id, and a derivation from its source with the id `inflexa:deriv-source-{fileDigest}-{digest(sourceKey)}`. The `sourceKey` MUST be the QName of the source, and for a repository that QName, `|`, and the path of the file in the repository. Thus two sources of one file give two derivations, and one source gives one. Two different sources MUST NOT give one entity, also when a field of a source holds a `|`. The derivation of a file of a repository MUST carry the path of the file in the repository. The kernel MUST record no time of a download: the ledger of the host holds it. A lineage walk MUST also go over the derivation of a file from its source, and over no other derivation.
+The source of a file MUST be a URL, a URL of a GEO accession, a URL of a curated dataset with its version, or a repository with its host and commit. A repository MUST map to the entity `inflexa:commit-{commitDigest}`, and each other source to an entity `inflexa:source-{sourceDigest}` with the type `inflexa:DownloadSource`. Each source entity MUST carry a `prov:label` that names the source. The activity MUST have no edge to a source, because one download can have many sources. Each file MUST get its entity with the producer `download`, its generation edge to the activity under the shared `gen-{fileDigest}` id, and a derivation from its source with the id `inflexa:deriv-source-{fileDigest}-{digest(sourceKey)}`. The `sourceKey` MUST be the QName of the source, and for a repository that QName, `|`, and the path of the file in the repository. Thus two sources of one file give two derivations, and one source gives one. Two different sources MUST NOT give one entity. The digest of a source joins its fields with `|`, thus the kernel MUST refuse the event when a field before the last one is empty or holds a `|`. The derivation of a file of a repository MUST carry the path of the file in the repository. The kernel MUST record no time of a download: the ledger of the host holds it. A lineage walk MUST also go over the derivation of a file from its source, and over no other derivation.
 
 #### Scenario: Two files of one Series
 
@@ -286,9 +306,9 @@ The source of a file MUST be a URL, a URL of a GEO accession, a URL of a curated
 
 #### Scenario: A field with the separator of the digest
 
-- **GIVEN** two datasets with one URL: the name `a|b` with the version `c`, and the name `a` with the version `b|c`
-- **WHEN** `applyProvEvent` maps the two
-- **THEN** each one has its own source entity
+- **GIVEN** a dataset with the name `a|b`, or with an empty name
+- **WHEN** `applyProvEventDelta` maps its download
+- **THEN** it gives `prov_apply_failed`
 
 #### Scenario: One file from two paths of one commit
 

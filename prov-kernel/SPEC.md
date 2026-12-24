@@ -40,15 +40,38 @@ relation id. The default digest is:
 3. Read the 8 bytes as one big-endian unsigned 64-bit integer.
 4. Render the integer in base36 with lowercase digits (`0-9a-z`).
 
-The digest is **injectable**. It is identity-load-bearing: each file, input,
-command, and model-agent QName embeds its output. A producer with existing
+The digest is **injectable**. It is identity-load-bearing: each file, command,
+and model-agent QName embeds its output. A producer with existing
 documents must keep its historical digest function, or its identifier space
 forks. The default digest is canonical for new documents.
 
-The localpart sanitizer `qnameSafe(s)` replaces each character that is not in
-`[A-Za-z0-9_-]` with `_`. Only the user-actor id passes through it. The
-`analysisId`, `runId`, and `stepId` values embed **unsanitized** into QNames
-and relation ids. The host must supply values that are already QName-safe.
+The `analysisId`, `runId`, and `stepId` values embed **as they are** into QNames
+and relation ids. The host must supply values that have only characters of
+`[A-Za-z0-9._-]`.
+
+Some names join fields. Two facts give two names only under these conditions. The
+host must hold them, because the kernel does not check them:
+
+- The `runId` is a UUID. The name of a step joins the run id and the step id with `-`,
+  thus only a fixed length keeps the two apart.
+- The hash of a file has no `|`. A hash is `sha256:{hex}`, or `version:{version}` with
+  the text that the host gives as the version.
+- The thread id is not empty, it has no `|`, and it is not the id of a run.
+- The digest function gives only the characters `0-9a-z`. The PHI audit finds the id of a
+  person before the digest.
+
+Some facts share one name also under these conditions:
+
+- A program is one agent for all its versions.
+- Two commands with one set of outputs in one step are one activity.
+- Two calls with one id in one thread are one activity.
+
+The id of a user actor can have each character:
+
+- `userKey(id) = id`, if each character of the id is in `[A-Za-z0-9_-]`.
+- `userKey(id) = {safe}.{digest(id)}` for each other id, where `safe` is the id with
+  one `_` in place of each other UTF-16 code unit. Thus `auth0|a.b` and `auth0_a_b` give two agents.
+  No id of the first kind has a dot, thus it is never the key of another person.
 
 ## QName formats
 
@@ -58,7 +81,7 @@ and relation ids. The host must supply values that are already QName-safe.
 
 | Kind | QName | Attributes |
 |-|-|-|
-| user | `inflexa:agent-user-{qnameSafe(id)}` | `prov:type` `prov:Person`, optional `inflexa:email` |
+| user | `inflexa:agent-user-{userKey(id)}` | `prov:type` `prov:Person` |
 | anonymous | `inflexa:agent-anonymous` | `prov:type` `prov:Person`, `prov:label` `Anonymous user` |
 | system | `inflexa:agent-system` | `prov:type` `prov:SoftwareAgent`, `prov:label` = host label, `inflexa:version`, optional `inflexa:commit` |
 | model | `inflexa:agent-model-{digest(model)}` | `prov:type` `["prov:SoftwareAgent", "inflexa:Model"]`, `prov:label` = model, `inflexa:model` |
@@ -66,9 +89,8 @@ and relation ids. The host must supply values that are already QName-safe.
 The user QName keys on an **opaque stable id**, never on personal data. A
 document is immutable and signed, thus the identity-bearing key must not
 change when a person changes an email address, and a writer must not be
-forced to embed personal data into an identifier. `inflexa:email` is an
-optional attribute. A host can choose to include it; a cloud writer must
-not.
+forced to embed personal data into an identifier. The agent of a person has no
+other attribute.
 
 The model identifier is the vendor-qualified `{provider}/{model}` name.
 
@@ -77,15 +99,17 @@ The model identifier is the vendor-qualified `{provider}/{model}` name.
 | Kind | QName | Attributes |
 |-|-|-|
 | analysis subject | `inflexa:analysis-{analysisId}` | `prov:type` `inflexa:Analysis`, optional `inflexa:name`, optional `inflexa:slug` |
-| staged input | `inflexa:input-{digest("{anchorId}\|{path}")}` | `prov:type` `inflexa:Input`, `inflexa:path`, `inflexa:isDir` |
 | file | `inflexa:file-{digest("{path}\|{hash}")}` | see below |
 | report | `inflexa:report-{digest(threadId)}` | `prov:type` `inflexa:Report`, `inflexa:threadId`, optional `inflexa:parentThreadId` |
 | report version | `inflexa:report-version-{digest(versionId)}` | `prov:type` `inflexa:ReportVersion`, `inflexa:versionId`, `inflexa:threadId` |
 | repository commit | `inflexa:commit-{digest("{host}\|{repository}\|{commit}")}` | `prov:type` `inflexa:RepositoryCommit`, `prov:label` `{host}/{repository}@{commit}`, `inflexa:host`, `inflexa:repository`, `inflexa:commit` |
 | download source | `inflexa:source-{digest("{accession}\|{dataset}\|{version}\|{url}")}` | `prov:type` `inflexa:DownloadSource`, `prov:label` and `inflexa:url` the URL, optional `inflexa:accession`, optional `inflexa:dataset` and `inflexa:version` |
 
-For the staged-input QName, a null `anchorId` contributes the empty string. For
-the download source, each absent field contributes the empty string.
+For the download source, each absent field contributes the empty string. A field before
+the last one must not be empty and must have no `|`. The kernel refuses an event with
+such a field, thus no two sources give one entity. `applyProvEventDelta` then gives an
+error and no delta. `applyProvEvent` throws, and the document of the caller can keep a
+part of the statements of the event.
 
 The file digest is `fileDigest = digest("{path}|{hash}")` over the
 analysis-relative path and the content hash. A written file and an input read
@@ -117,9 +141,8 @@ names it, thus the read keys the entity that the producing analysis generated.
 
 `mintActionId` mints one fresh id per genuine user action. The default minter
 is a random UUID. The model clock (`now`) defaults to the wall clock. Both are
-injectable, and a lifecycle action (`inflexa:CreateAnalysis`,
-`inflexa:AddInput`, `inflexa:RemoveInput`, one of the nine session and report
-types below, or a host-defined type through the generic lifecycle-action
+injectable, and a lifecycle action (`inflexa:CreateAnalysis`, one of the nine
+session and report types below, or a host-defined type through the generic lifecycle-action
 builder) is deliberately not deterministic by default. The plan approval
 (`inflexa:ApprovePlan`) mints its id the same way, but it takes its formal
 times from the payload and not from the model clock.
@@ -134,9 +157,16 @@ Sort the per-output `fileDigest` strings lexicographically, join them with
 `|`, then digest the joined string. The command activity carries `prov:type`
 `inflexa:Command` with `inflexa:command`, optional `inflexa:args`,
 `inflexa:exitCode`, optional `inflexa:durationMs`, and optional
-`inflexa:unresolvedScript`. `inflexa:args` is the argument vector joined with
-one space, and it is present **only when the vector has at least one
-element** — an empty vector emits no attribute. A command activity
+`inflexa:unresolvedScript`. `inflexa:args` is the argument vector as POSIX shell
+text, and it is present **only when the vector has at least one element** — an
+empty vector emits no attribute. Join the text of each element with one space:
+
+- An element that is not empty and has only the characters
+  `A-Z a-z 0-9 _ @ % + = : , . / -` is its own text.
+- Each other element is in single quotes, with each single quote in it as
+  `'\''`. Thus `["A B"]` is `'A B'`, and `["A", "B"]` is `A B`.
+
+A command activity
 carries **no formal time**: its observation timestamp is replay-unstable, and
 a replay-unstable value must not enter an identifier or a formal PROV
 position.
@@ -165,9 +195,10 @@ scriptDigest = digest( "{threadId}|{invocationId}" )
 
 An absent thread id contributes the empty string. The activity carries
 `prov:type` `inflexa:ScriptRun`, `inflexa:invocationId`, the optional
-`inflexa:threadId`, one `inflexa:tool` value for each tool that the script
-called, in call order, and `inflexa:ok`. It carries no `inflexa:tool` when the
-script called no tool. It carries **no formal time**, for the same reason as a
+`inflexa:threadId`, one `inflexa:tool` value for each different tool that the
+script called, and `inflexa:ok`. An attribute holds a set of values, thus it does not
+give the number or the order of the calls. The activity carries no `inflexa:tool` when
+the script called no tool. It carries **no formal time**, for the same reason as a
 command activity.
 
 A download activity records one call that wrote files from the internet. The
@@ -226,8 +257,8 @@ PROV-JSON attribute values encode per JSON type of the supplied value:
 
 | Value type | Encoding | Dialect attributes |
 |-|-|-|
-| string | plain JSON string | `inflexa:path`, `inflexa:hash`, `inflexa:name`, `inflexa:slug`, `inflexa:command`, `inflexa:args`, `inflexa:tool`, `inflexa:source`, `inflexa:fileId`, `inflexa:analysisId`, `inflexa:status`, `inflexa:runId`, `inflexa:stepId`, `inflexa:planSummary`, `inflexa:unresolvedScript`, `inflexa:invocationId`, `inflexa:email`, `inflexa:version`, `inflexa:commit`, `inflexa:model`, `inflexa:threadId`, `inflexa:parentThreadId`, `inflexa:sessionKind`, `inflexa:blockId`, `inflexa:blockKind`, `inflexa:title`, `inflexa:outputPath`, `inflexa:outputHash`, `inflexa:scriptHash`, `inflexa:documentHash`, `inflexa:versionId`, `prov:label`, `prov:type` (the type name is a plain string) |
-| boolean | plain JSON boolean | `inflexa:isDir`, `inflexa:replaced`, `inflexa:ok` |
+| string | plain JSON string | `inflexa:path`, `inflexa:hash`, `inflexa:name`, `inflexa:slug`, `inflexa:command`, `inflexa:args`, `inflexa:tool`, `inflexa:source`, `inflexa:fileId`, `inflexa:analysisId`, `inflexa:status`, `inflexa:runId`, `inflexa:stepId`, `inflexa:planSummary`, `inflexa:unresolvedScript`, `inflexa:invocationId`, `inflexa:version`, `inflexa:commit`, `inflexa:model`, `inflexa:threadId`, `inflexa:parentThreadId`, `inflexa:sessionKind`, `inflexa:blockId`, `inflexa:blockKind`, `inflexa:title`, `inflexa:outputPath`, `inflexa:outputHash`, `inflexa:scriptHash`, `inflexa:documentHash`, `inflexa:versionId`, `prov:label`, `prov:type` (the type name is a plain string) |
+| boolean | plain JSON boolean | `inflexa:replaced`, `inflexa:ok` |
 | integral number | `{"$": "n", "type": T}`, where T is the integer type below | `inflexa:size`, `inflexa:exitCode`, `inflexa:durationMs` |
 | non-integral number | `{"$": "n", "type": "xsd:double"}` | none in the dialect |
 | multiple values | JSON array of the encoded values | the model agent's `prov:type`, a derivation's `inflexa:source`, a script run's `inflexa:tool` |
@@ -283,7 +314,7 @@ the formal time argument. `aDigest = digest(agentQName)`.
 | script run associated with agent | `inflexa:assoc-script-{scriptDigest}-{aDigest}` |
 | script run used file | `inflexa:used-script-{scriptDigest}-{fileDigest}` |
 | download associated with agent | `inflexa:assoc-download-{downloadDigest}-{aDigest}` |
-| file derived from source | `inflexa:deriv-source-{fileDigest}` |
+| file derived from source | `inflexa:deriv-source-{fileDigest}-{digest(sourceKey)}` |
 | run informed by plan approval | `inflexa:informed-approval-{runId}` |
 | model delegation | `inflexa:delegation-{digest(modelQn)}-{digest(responsibleQn)}` |
 | model association | `{assocIdBase}-{digest(modelQn)}` |
@@ -292,6 +323,10 @@ the formal time argument. `aDigest = digest(agentQName)`.
 | file derived from analysis | `inflexa:deriv-{fileDigest}` |
 | command used input | `inflexa:used-cmd-{runId}-{stepId}-{groupDigest}-{fileDigest}` |
 | step used input | `inflexa:used-input-{runId}-{stepId}-{fileDigest}` |
+
+`sourceKey` is the QName of the source entity. For a repository it is the QName of
+the commit, `|`, and the path of the file in the repository. Thus two sources of
+one file give two derivations.
 
 `assocIdBase` is the agent-association id of the same activity without its
 `-{aDigest}` suffix. Thus the actor association and the model association of
@@ -305,8 +340,8 @@ that a download wrote gets the same id from its download activity. A leaf file w
 no producing activity gets the same id from its step activity. The five
 authorities write the same identifier, thus re-emission merges.
 
-A lifecycle relation (creation, input add, input remove) carries no explicit
-identifier, and neither does a relation of the session and report family. Only
+A relation of the analysis creation carries no explicit identifier, and neither
+does a relation of the session and report family. Only
 the execution relations and the `wasInformedBy` of a plan approval obey the
 deterministic-id rule. On
 serialization each identifier-less record receives its own blank-node id
@@ -314,11 +349,31 @@ serialization each identifier-less record receives its own blank-node id
 the top-level sections in the order of the document, and through each section in
 record insertion order. Thus the numbers of one section are consecutive.
 
-Only the **timed** lifecycle relations stamp the model clock time: the
-creation `wasGeneratedBy(analysis, action, time)`, the input-add
-`used(action, input, time)`, and the input-remove
-`wasInvalidatedBy(input, action, time)`. The lifecycle `wasAttributedTo` and
-`wasDerivedFrom` relations carry **no** time.
+The creation `wasGeneratedBy(analysis, action, time)` has the time of the model
+clock. Its `wasAttributedTo` has **no** time.
+
+## The records of the kernel 0.12.0 and of each earlier one
+
+A stored document is signed, thus its records stay. No later kernel writes these
+forms, and a reader must accept them:
+
+- `inflexa:email` on the agent of a person.
+- `inflexa:args` as the elements with one space between two, and no quotes. A document
+  that a later kernel continues can hold the two forms, and nothing in it tells which
+  form a text has. Thus the borders of the arguments are certain only in a document that
+  a later kernel started.
+- `inflexa:agent-user-{safe}` for a user id with a character outside `[A-Za-z0-9_-]`,
+  with no digest.
+- `inflexa:source-{digest}` and `inflexa:commit-{digest}` with an empty field or a `|` in
+  a field before the last one. Two sources can then have one entity.
+- `inflexa:deriv-source-{fileDigest}` as the id of the derivation of a file from its
+  source. A document that a later kernel continues can say one derivation under this id
+  and under the new one. Take two derivations with the same ends as one edge.
+- An input that a person added: the entity
+  `inflexa:input-{digest("{anchorId}|{path}")}` with `prov:type` `inflexa:Input`,
+  `inflexa:path`, and `inflexa:isDir`. The action `inflexa:AddInput` used it, with a
+  time. It has an attribution, the analysis derives from it, and it can derive from
+  a different analysis. The action `inflexa:RemoveInput` invalidated it, with a time.
 
 ## Events
 
@@ -359,32 +414,6 @@ No payload beyond the common fields.
 2. `wasAssociatedWith(action, actor)` — anonymous
 3. `wasGeneratedBy(analysis, action, time)` — anonymous, timed
 4. `wasAttributedTo(analysis, actor)` — anonymous
-
-### input_added
-
-Payload: the input ref, and a nullable `derivedFromAnalysisId`.
-
-1. the action activity `inflexa:action-{mintActionId()}`, `prov:type`
-   `inflexa:AddInput`, start = end = the model clock
-2. `wasAssociatedWith(action, actor)` — anonymous
-3. the staged-input entity `inflexa:input-{digest("{anchorId}|{path}")}`,
-   `prov:type` `inflexa:Input`, `inflexa:path`, `inflexa:isDir`
-4. `used(action, input, time)` — anonymous, timed
-5. `wasAttributedTo(input, actor)` — anonymous
-6. `wasDerivedFrom(analysis, input)` — anonymous
-7. only when `derivedFromAnalysisId` is not null:
-   `wasDerivedFrom(input, inflexa:analysis-{derivedFromAnalysisId})` —
-   anonymous
-
-### input_removed
-
-Payload: the input ref.
-
-1. the action activity `inflexa:action-{mintActionId()}`, `prov:type`
-   `inflexa:RemoveInput`, start = end = the model clock
-2. `wasAssociatedWith(action, actor)` — anonymous
-3. the staged-input entity, re-declared
-4. `wasInvalidatedBy(input, action, time)` — anonymous, timed
 
 ### run_started
 
@@ -579,7 +608,8 @@ For each file that the download wrote, in payload order:
 6. `wasAttributedTo(file, actor)`, id `inflexa:attr-{fileDigest}-{aDigest}`
 7. the source entity: the commit entity for a repository, else the download
    source entity
-8. `wasDerivedFrom(file, source)`, id `inflexa:deriv-source-{fileDigest}`, with
+8. `wasDerivedFrom(file, source)`, id
+   `inflexa:deriv-source-{fileDigest}-{digest(sourceKey)}`, with
    `inflexa:repositoryPath` for a repository
 9. `wasDerivedFrom(file, analysis)`, id `inflexa:deriv-{fileDigest}`
 

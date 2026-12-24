@@ -122,7 +122,7 @@ const histories: [name: string, entries: FoldEntry[]][] = [
             entryOf(download("t2"), "chat:t2", 2),
             entryOf(end("suspended_insufficient_funds", 9000), "run:r1", 1),
             entryOf(end("completed", 5000), "run:r1", 2),
-            entryOf({ type: "input_removed", ...by, input: { path: "a.csv", isDir: false, anchorId: null } }, "chat:t1", 5),
+            entryOf({ type: "report_previewed", ...by, model, preview: { threadId: "t1", documentHash: "sha256:a" } }, "chat:t1", 5),
         ],
     ],
 ];
@@ -157,8 +157,8 @@ describe("the corpus", () => {
     });
 
     test.each([
-        ["the golden history", goldenEntries],
-        ["the events that the golden history does not have", otherEntries],
+        ["the golden history of a kernel after 0.12.0", goldenEntries],
+        ["the events that the golden history after 0.12.0 does not have", otherEntries],
     ])("each event of %s gives its committed delta", (history, entries) => {
         const committed = corpus.accept.find(({ name }) => name === history)?.entries;
         expect(entries().map(({ delta }) => canonicalText(delta))).toEqual((committed ?? []).map(({ delta }) => canonicalText(delta)));
@@ -277,6 +277,14 @@ function statementsOf(text: string): string[] {
 }
 
 describe("the delta of one event", () => {
+    test("the agent of a person has its type only, in the delta of each event", () => {
+        const people = [...goldenEntries(), ...otherEntries()]
+            .flatMap(({ delta }) => Object.entries(jsonObject.parse(delta.agent ?? {})))
+            .filter(([id]) => id.startsWith("inflexa:agent-user-"));
+        expect(people.length).toBeGreaterThan(10);
+        for (const [id, agent] of people) expect([id, agent]).toEqual(["inflexa:agent-user-u-42", { "prov:type": "prov:Person" }]);
+    });
+
     test("the fold of the golden history has the statements of one document that got each event", () => {
         let current = "";
         let order = 0;

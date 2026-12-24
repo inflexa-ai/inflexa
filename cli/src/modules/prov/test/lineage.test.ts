@@ -16,7 +16,7 @@ import { parsedJson } from "../../../test_support/json.ts";
 import {
     appendCommandExecuted,
     appendFileWritten,
-    appendInputAdded,
+    declareStoredInput,
     appendFilesDownloaded,
     appendInputUsed,
     appendRunStarted,
@@ -246,9 +246,9 @@ describe("resolveLineageRef search tier", () => {
     });
 
     test("a profile-only document still orients an unmatched reference", () => {
-        // No file writes at all — the only pathed entity is the analysis-lifecycle input.
+        // No file writes at all — the only pathed entity is the input of a stored document.
         const doc = freshDocument(analysis);
-        appendInputAdded(doc, "a1", system, { path: "data/inputs/counts.csv", isDir: false, anchorId: "anchor1" }, null);
+        declareStoredInput(doc, "data/inputs/counts.csv", false);
         const g = lineageModelOf(doc);
 
         const err = resolveLineageRef(g, "no/such/ref.bin")._unsafeUnwrapErr();
@@ -683,11 +683,8 @@ describe("formatDot", () => {
 describe("identifier resolution tier", () => {
     test("a record's bare localpart and prefixed QName both resolve it", () => {
         const doc = freshDocument(analysis);
-        appendInputAdded(doc, "a1", system, { path: "data/raw", isDir: true, anchorId: "anchor1" }, null);
+        const inputQn = declareStoredInput(doc, "data/raw", true);
         const g = lineageModelOf(doc);
-        // The identifier is discovered from the document itself — the token a user copies out of
-        // the exported PROV, not a re-derivation of the QName hash.
-        const inputQn = present(g.nodes.map((n) => n.qn).find((q) => q.startsWith("inflexa:input-")));
 
         const byLocalpart = resolveLineageRef(g, inputQn.slice("inflexa:".length))._unsafeUnwrap();
         expect(byLocalpart.kind).toBe("files");

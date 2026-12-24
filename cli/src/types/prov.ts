@@ -7,8 +7,8 @@
  *
  * Two cli identity conventions ride on top of the kernel shapes:
  *
- * - `ProvActor` user: the cli passes an opaque `id` and never an `email`. A stored document can also
- *   hold an agent that an earlier version keyed by an email. It stays, because a document is
+ * - `ProvActor` user: the cli passes an opaque `id`. A stored document can also hold an agent that
+ *   an earlier version keyed by an email. It stays, because a document is
  *   append-only, thus one person can have more than one user agent in one document.
  * - `ProvActor` system: the cli passes `label: "inflexa cli"` and always a `commit`, matching the
  *   attributes its historical system agent carried.
@@ -16,7 +16,6 @@
 export type {
     ProvActor,
     ProvModelId,
-    ProvInputRef,
     ProvRunRef,
     ProvRunOutcome,
     ProvPlanApprovalRef,
