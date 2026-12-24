@@ -35,6 +35,12 @@ The sandbox part of `assembleCoreRuntime` MUST take an optional gate `resolveRea
 - **WHEN** a step acquires a sandbox
 - **THEN** `acquire` gives `refused` with the reason `r`, and the backend makes no machine
 
+#### Scenario: A transient refusal
+
+- **GIVEN** a gate that gives `err({ reason: "r", suspend: false, transient: true })` and then `ok`
+- **WHEN** a step of a run acquires a sandbox
+- **THEN** the start of the machine waits with the cause `outage`, and after the timer the gate gets a call again and the machine starts
+
 ### Requirement: The shape of a read volume
 
 `SandboxReadVolume` MUST be `{ volume: Omit<V1Volume, "name">, mounts: { mountPath: string; subPath: string }[], localFolders: string[] }`. Each field is necessary, and a list can be empty. `subPath` is relative to the root of the volume, and a local folder is relative to the root of the own tree. The harness MUST give the volume its name.

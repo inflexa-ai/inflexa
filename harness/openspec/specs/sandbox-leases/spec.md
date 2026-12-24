@@ -220,7 +220,7 @@ The module MUST give each lease one directory of exec records, outside each writ
 
 ### Requirement: A refused spawn pauses the start of the machine
 
-The module MUST pass the label gate before each spawn, and the gate `resolveReadVolume` when the host gives one (see the sandbox-read-volume spec). A refusal of either with the suspend flag MUST pause the start of the machine under the work of the consumer, and a release MUST end that pause. `acquire` MUST continue to wait, and it MUST write the pause part to the stream of the consumer. A refusal with no suspend flag MUST end the lease, and `acquire` MUST give `refused` with the reason of the host. A start that fails or throws MUST also end the lease, and `acquire` MUST give `failed`.
+The module MUST pass the label gate before each spawn, and the gate `resolveReadVolume` when the host gives one (see the sandbox-read-volume spec). A refusal of either with the suspend flag MUST pause the start of the machine under the work of the consumer, and a release MUST end that pause. `acquire` MUST continue to wait, and it MUST write the pause part to the stream of the consumer: each state of the wait, and its end. A refusal of either with the transient flag MUST pause that start with the cause `outage`, and the timer of the pause MUST ask the host again. No machine MUST start without the answer of the host. No person resumes the work of an index root, thus a refusal with the suspend flag MUST end its lease, and a transient refusal MUST wait as for an analysis. The wait for an outage has no end of its own (see the work-pause spec). When a host gives an empty schedule, an analysis waits in `paused` for a person, and the lease of an index root MUST end: `acquire` MUST give `refused` with the reason `a service of the host does not answer`, and not with the reason of the host. Each other refusal MUST end the lease, and `acquire` MUST give `refused` with the reason of the host. A start that fails or throws MUST also end the lease, and `acquire` MUST give `failed`.
 
 #### Scenario: A resume of the run reaches the pause of the lease
 
@@ -257,6 +257,38 @@ The module MUST pass the label gate before each spawn, and the gate `resolveRead
 - **GIVEN** a lease that waits at the label gate, and a cancel of the run that deleted the row of its pause
 - **WHEN** the lease is released
 - **THEN** the start ends, and the lease holds no capacity
+
+#### Scenario: An outage at a gate of the machine
+
+- **GIVEN** a label hook, or a gate `resolveReadVolume`, that gives `err({ reason: "r", suspend: false, transient: true })` and then `ok`
+- **WHEN** a step of a run acquires a lease
+- **THEN** the start of the machine waits in `retrying` under the run with the cause `outage`
+- **AND** the timer asks the host again, and the machine starts with no person
+
+#### Scenario: An outage at the start of the machine of a profile
+
+- **GIVEN** the profile of an index root, and a label hook that gives `err({ reason: "r", suspend: false, transient: true })` and then `ok`
+- **WHEN** the profile acquires its lease
+- **THEN** the start waits in `retrying`, and the machine starts after the timer
+
+#### Scenario: An outage with an empty schedule at the machine of an index root
+
+- **GIVEN** a host with an empty schedule for an outage, and a label hook that gives a transient refusal
+- **WHEN** the profile of an index root acquires its lease
+- **THEN** `acquire` gives `refused` with the reason `a service of the host does not answer`, and the lease is released
+
+#### Scenario: A release during an outage
+
+- **GIVEN** a start of a machine that waits for the end of an outage
+- **WHEN** the lease is released
+- **THEN** `acquire` gives `refused`, no pause row of the start stays, and no machine starts
+- **AND** the stream of the consumer shows the wait as `running` with the end `abort`
+
+#### Scenario: A person holds a start that waits for an outage
+
+- **GIVEN** a start of a machine that waits in `retrying`
+- **WHEN** a person holds the run, and later resumes it
+- **THEN** the stream of the step shows the pause as `paused`, and then as `running` with the end `resume`
 
 ### Requirement: Acquire takes only a session that can go into a workflow input
 
