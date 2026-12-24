@@ -2,12 +2,12 @@
 
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, TypeGuard
 
 import h5py
 import numpy as np
 
-from data_reader.hdf5 import Array, Hdf5, is_vector, vector, within
+from data_reader.hdf5 import Array, Field, Hdf5, is_vector, vector, within
 
 ColumnKind = Literal["groups", "values"]
 
@@ -20,6 +20,10 @@ MISSING_IN_R = -(1 << 31)
 # The names that a table of features gives to its symbols and to its other names.
 SYMBOLS = ("gene_symbols", "gene_symbol", "feature_name", "gene_name", "gene_names", "symbol")
 IDS = ("gene_ids", "gene_id", "feature_id", "ensembl_id")
+
+
+# A column is one array, or a group of them: codes with their categories, or values with a mask.
+type Node = h5py.Dataset | Field | h5py.Group | dict[str, h5py.Dataset | Field]
 
 
 class Groups(NamedTuple):
@@ -46,18 +50,16 @@ def names(index: list[str], symbols: list[str] | None, others: Iterable[list[str
     return Names(shown, [index, symbols, *others])
 
 
-def length(node: h5py.Group | h5py.Dataset) -> int:
+def length(node: Node) -> int:
     """The count of entries of a column."""
-    return int((node if isinstance(node, h5py.Dataset) else node["codes"] if _has_codes(node) else node["values"]).shape[0])
+    return int((node if isinstance(node, h5py.Dataset | Field) else node["codes"] if _has_codes(node) else node["values"]).shape[0])
 
 
-def kind(node: h5py.Group | h5py.Dataset, count: int, categories: h5py.Dataset | None = None) -> ColumnKind | None:
-    """What a column has for each entry, or None when it is no column. Old files of AnnData keep the categories beside the columns."""
-    if categories is not None:
-        return "groups" if is_vector(node, count) and is_vector(categories, kinds=_NAMES) else None
-    if isinstance(node, h5py.Group):
+def kind(node: Node, count: int) -> ColumnKind | None:
+    """What a column has for each entry, or None when it is no column."""
+    if isinstance(node, h5py.Group | dict):
         if _has_codes(node):
-            return "groups" if is_vector(node["codes"], count) and is_vector(node["categories"], kinds=_NAMES) else None
+            return "groups" if is_vector(node["codes"], count) and is_list(node["categories"]) else None
         masked = {"values", "mask"} <= node.keys() and isinstance(node["values"], h5py.Dataset) and is_vector(node["mask"], count, "b")
         return kind(node["values"], count) if masked else None
     if not is_vector(node, count, _NAMES):
@@ -65,10 +67,10 @@ def kind(node: h5py.Group | h5py.Dataset, count: int, categories: h5py.Dataset |
     return "groups" if node.dtype.kind in "bOSU" else "values"
 
 
-def text(hdf5: Hdf5, node: h5py.Group | h5py.Dataset) -> list[str]:
+def text(hdf5: Hdf5, node: Node) -> list[str]:
     """Text from a plain array, from values with a mask, or from categories. A missing entry is empty."""
-    if isinstance(node, h5py.Dataset):
-        values = hdf5.load(vector(node, kinds=_NAMES)).tolist()
+    if isinstance(node, h5py.Dataset | Field):
+        values = [hdf5.load(node).item()] if _is_one_text(node) else hdf5.load(vector(node, kinds=_NAMES)).tolist()
         return [value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value) for value in values]
     if _has_codes(node):
         groups = _coded(hdf5, node["codes"], node["categories"])
@@ -77,16 +79,14 @@ def text(hdf5: Hdf5, node: h5py.Group | h5py.Dataset) -> list[str]:
     return ["" if absent else value for value, absent in zip(values, hdf5.load(vector(node["mask"], len(values), "b")), strict=True)]
 
 
-def column(hdf5: Hdf5, node: h5py.Group | h5py.Dataset, categories: h5py.Dataset | None) -> Groups | Array:
+def column(hdf5: Hdf5, node: Node) -> Groups | Array:
     """A whole column, which has a kind."""
-    if categories is not None:
-        return _coded(hdf5, node, categories)
-    if isinstance(node, h5py.Group):
+    if isinstance(node, h5py.Group | dict):
         if _has_codes(node):
             return _coded(hdf5, node["codes"], node["categories"])
         if node["values"].dtype.kind in "OSU":
             return grouped(text(hdf5, node))
-        values, absent = column(hdf5, node["values"], None), hdf5.load(node["mask"])
+        values, absent = column(hdf5, node["values"]), hdf5.load(node["mask"])
         if isinstance(values, Groups):
             return Groups(np.where(absent, np.int8(-1), values.codes), values.names)
         return np.where(absent, np.nan, values)
@@ -95,7 +95,17 @@ def column(hdf5: Hdf5, node: h5py.Group | h5py.Dataset, categories: h5py.Dataset
     return grouped(text(hdf5, node)) if node.dtype.kind in "OSU" else hdf5.load(node)
 
 
-def _has_codes(node: h5py.Group) -> bool:
+def is_list(node: object) -> bool:
+    """Whether a node can hold the names of groups."""
+    return is_vector(node, kinds=_NAMES) or _is_one_text(node)
+
+
+def _is_one_text(node: object) -> TypeGuard[h5py.Dataset]:
+    """Before AnnData 0.7, a list with one entry can be stored as the entry."""
+    return isinstance(node, h5py.Dataset) and node.shape == () and h5py.check_string_dtype(node.dtype) is not None
+
+
+def _has_codes(node: h5py.Group | dict[str, h5py.Dataset | Field]) -> bool:
     return "codes" in node and "categories" in node
 
 
