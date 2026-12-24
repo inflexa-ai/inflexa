@@ -1,5 +1,6 @@
 """Bounded reads of the arrays of an HDF5 file."""
 
+import math
 from collections.abc import Iterable
 from typing import Any, NamedTuple
 
@@ -21,6 +22,20 @@ class _Chunks(NamedTuple):
     size: Array
 
 
+class Field:
+    """One field of an array of records, as an array."""
+
+    def __init__(self, records: h5py.Dataset, name: str) -> None:
+        self.records, self.name = records, name
+        stored = records.dtype.fields[name][0]
+        self.dtype: np.dtype[Any] = stored.base
+        self.shape: tuple[int, ...] = (*records.shape, *stored.shape)
+        self.ndim = len(self.shape)
+
+    def __len__(self) -> int:
+        return self.shape[0]
+
+
 class Hdf5:
     def __init__(self, remote: Remote) -> None:
         self.remote = remote
@@ -32,7 +47,8 @@ class Hdf5:
     def spans(self, data: h5py.Dataset, box: Box) -> list[Range]:
         """The places in the file that hold a part of an array. The box has a first and an end index for each axis."""
         _refuse_what_no_read_can_do(data)
-        if any(end <= first for first, end in box):
+        # An array with no axis is one small value, which needs no plan.
+        if not box or any(end <= first for first, end in box):
             return []
         if data.chunks is None:
             place = data.id.get_offset()
@@ -40,20 +56,31 @@ class Hdf5:
                 return []
             first = int(np.ravel_multi_index([a for a, _ in box], data.shape))
             last = int(np.ravel_multi_index([b - 1 for _, b in box], data.shape))
-            return [(place + first * data.dtype.itemsize, place + (last + 1) * data.dtype.itemsize)]
+            # The size in the memory is another one when the array holds text of a variable length.
+            size = data.id.get_storage_size() // math.prod(data.shape)
+            return [(place + first * size, place + (last + 1) * size)]
         chunks = self._index(data)
         held = np.ones(len(chunks.start), dtype=bool)
         for axis, (first, end) in enumerate(box):
             held &= (chunks.first[:, axis] < end) & (chunks.first[:, axis] + data.chunks[axis] > first)
         return [(int(a), int(a + n)) for a, n in zip(chunks.start[held], chunks.size[held], strict=True)]
 
-    def load(self, data: h5py.Dataset, *box: tuple[int, int]) -> Array:
+    def load(self, data: h5py.Dataset | Field, *box: tuple[int, int]) -> Array:
         """A part of an array, with its bytes fetched at the same time. An axis that the box does not name is whole."""
+        if isinstance(data, Field):
+            return self._load_field(data, *box)
         whole = (*box, *((0, size) for size in data.shape[len(box) :]))
-        if int(np.prod([max(0, b - a) for a, b in whole], dtype=object)) * data.dtype.itemsize > READ_BYTES:
-            raise ReadError("too-large", "address_space")
+        _bound(data, [max(0, b - a) for a, b in whole], data.dtype)
         self.remote.plan(self.spans(data, whole))
         return self.held(data, whole)
+
+    def _load_field(self, data: Field, *box: tuple[int, int]) -> Array:
+        """The storage gives the whole records. The library also reads each text of a variable length in them, for each field."""
+        rows, *inside = box or ((0, data.shape[0]),)
+        _bound(data.records, (max(0, rows[1] - rows[0]), *data.shape[1:]), data.dtype)
+        self.remote.plan(self.spans(data.records, (rows,)))
+        found = np.asarray(data.records.fields(data.name)[slice(*rows)])
+        return found[(slice(None), *(slice(*some) for some in inside))]
 
     def held(self, data: h5py.Dataset, box: Box) -> Array:
         """A part of an array that a plan already has."""
@@ -69,6 +96,13 @@ class Hdf5:
         return self._chunks[data.id]
 
 
+def _bound(stored: h5py.Dataset, shape: Iterable[int], dtype: np.dtype[Any]) -> None:
+    """Refuse a read whose answer is too large, or one of whose chunks is. HDF5 unpacks a whole chunk, also for a small part of it."""
+    chunk = math.prod(stored.chunks) * stored.dtype.itemsize if stored.chunks else 0
+    if max(math.prod(int(size) for size in shape) * dtype.itemsize, chunk) > READ_BYTES:
+        raise ReadError("too-large", "address_space")
+
+
 def _refuse_what_no_read_can_do(data: h5py.Dataset) -> None:
     settings = data.id.get_create_plist()
     if data.is_virtual or settings.get_external_count() > 0:
@@ -78,11 +112,18 @@ def _refuse_what_no_read_can_do(data: h5py.Dataset) -> None:
 
 
 def is_vector(node: object, count: int | None = None, kinds: str = "iu") -> bool:
-    """Whether a node is an array with one axis, this count of entries, and numbers of these kinds."""
-    return isinstance(node, h5py.Dataset) and len(node.shape or ()) == 1 and count in (None, node.shape[0]) and node.dtype.kind in kinds
+    """Whether a node is an array with one axis, this count of entries, and numbers or text of these kinds."""
+    return (
+        isinstance(node, h5py.Dataset | Field)
+        and len(node.shape or ()) == 1
+        and count in (None, node.shape[0])
+        and node.dtype.kind in kinds
+        # Lists and references have the same kind as text of a variable length.
+        and (node.dtype.kind != "O" or h5py.check_string_dtype(node.dtype) is not None)
+    )
 
 
-def vector(node: object, count: int | None = None, kinds: str = "iu") -> h5py.Dataset:
+def vector(node: object, count: int | None = None, kinds: str = "iu") -> h5py.Dataset | Field:
     """An array that the reader uses as places, codes, or a mask. A file can hold anything there, thus each of them comes through here,
     and its numbers through `within`."""
     if not is_vector(node, count, kinds):

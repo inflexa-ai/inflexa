@@ -248,8 +248,99 @@ def test_an_answer_above_the_bound(reader: Reader, host: Host, change: Change) -
     assert reader.line(at)["reason"] == "answer_size"
 
 
-def test_random_changes_of_a_good_file(reader: Reader, host: Host, files: Path) -> None:
-    data = (files / GOOD).read_bytes()
+def field_with(name: str, value: int) -> Callable[[h5py.File], None]:
+    def edit(file: h5py.File) -> None:
+        records = file["obs"][()]
+        records[name][CELLS // 2] = value
+        file["obs"][...] = records
+
+    return edit
+
+
+@pytest.mark.parametrize("name", ["records.h5ad", "records_by_gene.h5ad"])
+@pytest.mark.parametrize(
+    ("edit", "asked"),
+    [
+        (field_with("cell_type", 3), READS[2]),
+        (field_with("cell_type", -2), READS[2]),
+        (replace("obs", data=np.zeros((CELLS, 1), [("index", "S4"), ("cell_type", "i1")])), READS[0]),
+        (replace("obs", data=np.zeros(CELLS, "i1")), READS[0]),
+        (replace("var", data=np.zeros(3, [("index", "S4")])), READS[0]),
+        (lambda file: file["X"].attrs.update({"h5sparse_shape": [60, CELLS]}), READS[0]),
+        (lambda file: file["X"].attrs.update({"h5sparse_shape": [CELLS + 0.5, 60]}), READS[0]),
+        (lambda file: file["X"].attrs.update({"h5sparse_format": "coo"}), READS[0]),
+        (lambda file: file["X"].attrs.update({"encoding-type": "coo_matrix", "shape": [CELLS, 60]}), READS[0]),
+    ],
+)
+def test_wrong_records(
+    reader: Reader, host: Host, files: Path, name: str, edit: Callable[[h5py.File], None], asked: dict[str, Any]
+) -> None:
+    assert reader.read(host.grant(name), **asked).status == 200
+    (files / "wrong.h5ad").write_bytes((files / name).read_bytes())
+    with h5py.File(files / "wrong.h5ad", "r+") as file:
+        edit(file)
+    assert reader.read(host.grant("wrong.h5ad"), **asked).refusal == (422, "unsupported")
+
+
+def test_records_that_declare_a_huge_size(reader: Reader, host: Host, files: Path) -> None:
+    count = 1_000_000
+    with h5py.File(files / "wide.h5ad", "w") as file:
+        kinds = [("index", "S4"), ("n", "f8"), ("X_umap", "f4", (2,)), ("X_wide", "f4", (1_000,))]
+        for table in ("obs", "var", "obsm"):
+            file.create_dataset(table, shape=(count,), dtype=np.dtype(kinds), chunks=(1000,), compression="gzip")
+    grant, at = host.grant("wide.h5ad"), reader.next_line()
+    assert reader.read(grant, "facts").json["cells"] == count
+    assert reader.read(grant, "map", map="X_wide").refusal == (422, "too-large")
+    assert reader.read(grant, "map", map="X_umap").status == 200
+    assert reader.line(at + 1)["storage_bytes"] < 1 << 20
+
+
+def test_a_chunk_of_records_above_the_bound(reader: Reader, host: Host, files: Path) -> None:
+    """600 MB of zeros in one small chunk. A read of one narrow field needs all of it."""
+    count, kinds = 150_000, np.dtype([("index", "S4"), ("n", "i4"), ("wide", "S4000")])
+    with h5py.File(files / "chunk.h5ad", "w") as file:
+        file.create_dataset("obs", shape=(count,), dtype=kinds, chunks=(count,), compression="gzip")[:1] = np.zeros(1, kinds)
+        file["var"] = np.zeros(2, [("index", "S4")])
+    grant, at = host.grant("chunk.h5ad"), reader.next_line()
+    assert reader.read(grant, "column", column="n").refusal == (422, "too-large")
+    assert reader.line(at)["storage_bytes"] < 1 << 20
+
+
+def test_a_matrix_with_a_chunk_above_the_bound_still_has_facts(reader: Reader, host: Host, files: Path) -> None:
+    """The stored size is above the one of a part, thus the facts look at the chunks. Their bytes are not in the file."""
+    with h5py.File(files / "matrix.h5ad", "w") as file:
+        file["obs"], file["var"] = np.zeros(150_000, [("index", "S4")]), np.zeros(1_000, [("index", "S4")])
+        file.create_dataset("X", shape=(150_000, 1_000), dtype="f4", chunks=(150_000, 1_000), compression="gzip")
+        file["X"].id.write_direct_chunk((0, 0), bytes(130 << 20))
+    assert reader.read(host.grant("matrix.h5ad"), "facts").json["cells"] == 150_000
+
+
+def test_one_text_that_is_in_another_file(reader: Reader, host: Host, files: Path) -> None:
+    (files / "text.h5ad").write_bytes((files / "records.h5ad").read_bytes())
+    with h5py.File(files / "text.h5ad", "r+") as file:
+        del file["uns/cell_type_categories"]
+        settings, kind = h5py.h5p.create(h5py.h5p.DATASET_CREATE), h5py.h5t.C_S1.copy()
+        settings.set_external(b"/etc/passwd", 0, 64)
+        kind.set_size(64)
+        h5py.h5d.create(file["uns"].id, b"cell_type_categories", kind, h5py.h5s.create(h5py.h5s.SCALAR), settings)
+    grant, at = host.grant("text.h5ad"), reader.next_line()
+    assert reader.read(grant, "column", column="cell_type").refusal == (422, "unsupported")
+    assert reader.line(at)["reason"] == "outside_file"
+
+
+def test_arrays_and_references_are_no_text(reader: Reader, host: Host, change: Change) -> None:
+    def edit(file: h5py.File) -> None:
+        file.create_dataset("obs/lists", shape=(CELLS,), dtype=h5py.vlen_dtype("i4"))[0] = [1, 2]
+        file.create_dataset("obs/links", shape=(CELLS,), dtype=h5py.ref_dtype)[0] = file["X"].ref
+
+    grant = host.grant(change(edit))
+    assert not {"lists", "links"} & {column["name"] for column in reader.read(grant, "facts").json["columns"]}
+    assert reader.read(grant, "column", column="lists").refusal == (404, "not_found")
+
+
+@pytest.mark.parametrize("good", [GOOD, "records_by_gene.h5ad"])
+def test_random_changes_of_a_good_file(reader: Reader, host: Host, files: Path, good: str) -> None:
+    data = (files / good).read_bytes()
     known = {(200, None), (422, "unsupported"), (422, "too-large"), (404, "not_found"), (400, "bad_request")}
 
     def broken(seed: int) -> tuple[int, str | None]:

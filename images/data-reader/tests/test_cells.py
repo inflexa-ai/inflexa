@@ -7,12 +7,23 @@ import anndata as ad
 import h5py
 import numpy as np
 import pytest
+import scipy.sparse as sp
 
 from tests.client import Reader
 from tests.host import Host
-from tests.study import CELLS, GENES, IDS, NO_SYMBOL, SYMBOLS, TYPES
+from tests.study import CELLS, GENES, IDS, NO_SYMBOL, SYMBOLS, TYPES, write_table
 
-H5AD = ["by_cell.h5ad", "by_cell_gzip.h5ad", "by_gene.h5ad", "dense.h5ad", "dense_gzip.h5ad", "masked.h5ad", "old_categories.h5ad"]
+RECORDS = ["records.h5ad", "records_by_gene.h5ad", "records_dense.h5ad"]
+H5AD = [
+    "by_cell.h5ad",
+    "by_cell_gzip.h5ad",
+    "by_gene.h5ad",
+    "dense.h5ad",
+    "dense_gzip.h5ad",
+    "masked.h5ad",
+    "old_categories.h5ad",
+    *RECORDS,
+]
 STUDY = [*H5AD, "study.loom", "tenx.h5"]
 
 
@@ -90,10 +101,92 @@ def test_the_same_gene_from_each_layout(reader: Reader, host: Host, files: Path,
         np.testing.assert_array_equal(reader.feature(grant, IDS[at]), matrix[:, at])
 
 
+@pytest.mark.parametrize("name", ["by_cell.h5ad", "old_categories.h5ad", *RECORDS])
+def test_the_search_finds_a_symbol_and_not_its_code(reader: Reader, host: Host, name: str) -> None:
+    grant = host.grant(name)
+    assert reader.read(grant, "features", text="twin").json == {"names": [IDS[3], IDS[4]]}
+
+
+def with_field(file: h5py.File, table: str, name: str, values: Any, **settings: Any) -> None:
+    records = file[table][()]
+    del file[table]
+    write_table(file, table, {**{field: records[field] for field in records.dtype.names}, name: values}, **settings)
+
+
+def test_a_name_in_both_tables_has_the_categories_of_only_one(reader: Reader, host: Host, files: Path) -> None:
+    """AnnData kept one list of categories for the two columns, and did not write whose it is."""
+    (files / "both.h5ad").write_bytes((files / "records.h5ad").read_bytes())
+    with h5py.File(files / "both.h5ad", "r+") as file:
+        with_field(file, "obs", "gene_symbol", np.zeros(CELLS, "i1"))
+        with_field(file, "var", "sample", np.zeros(GENES, "f4"))
+    grant = host.grant("both.h5ad")
+    assert "gene_symbol" not in [column["name"] for column in reader.read(grant, "facts").json["columns"]]
+    assert reader.read(grant, "column", column="gene_symbol").refusal == (404, "not_found")
+    assert reader.read(grant, "column", column="sample").json["names"] == ["S0", "S1", "S2"]
+    assert reader.read(grant, "features", text="cd3").json == {"names": []}
+    assert reader.read(grant, "features", text=IDS[7]).json == {"names": [IDS[7]]}
+
+
+def test_the_index_of_the_other_table_hides_no_column(reader: Reader, host: Host, files: Path) -> None:
+    (files / "index.h5ad").write_bytes((files / "records.h5ad").read_bytes())
+    with h5py.File(files / "index.h5ad", "r+") as file:
+        del file["var"]
+        write_table(file, "var", {"cell_type": np.arange(GENES)})
+    assert set(groups(reader, host.grant("index.h5ad"), "cell_type")) == {None, *TYPES}
+
+
+def test_the_names_of_groups_in_uns(reader: Reader, host: Host, files: Path) -> None:
+    (files / "uns.h5ad").write_bytes((files / "records.h5ad").read_bytes())
+    with h5py.File(files / "uns.h5ad", "r+") as file:
+        for name in ("one", "a/b", "/top", "wrong"):
+            with_field(file, "obs", name, np.zeros(CELLS, "i1"))
+        # An old writer can store a list with one entry as one text.
+        file["uns/one_categories"], file["uns/a/b_categories"] = "only", ["first"]
+        file["top_categories"] = ["outside"]
+        file.create_group("uns/wrong_categories")
+    grant = host.grant("uns.h5ad")
+    assert groups(reader, grant, "one") == ["only"] * CELLS
+    assert groups(reader, grant, "a/b") == ["first"] * CELLS
+    np.testing.assert_array_equal(reader.read(grant, "column", column="/top").arrays["values"], np.zeros(CELLS))
+    assert reader.read(grant, "column", column="wrong").refusal == (404, "not_found")
+
+
 @pytest.mark.parametrize("name", ["study.loom", "old_categories.h5ad"])
 def test_groups_of_the_other_layouts(reader: Reader, host: Host, files: Path, name: str) -> None:
     expected = [None if value != value else value for value in ad.read_h5ad(files / "by_cell.h5ad").obs["cell_type"]]
     assert groups(reader, host.grant(name), "cell_type") == expected
+
+
+def test_symbols_whose_list_is_a_group_are_no_symbols(reader: Reader, host: Host, files: Path) -> None:
+    (files / "symbols.h5ad").write_bytes((files / "records.h5ad").read_bytes())
+    with h5py.File(files / "symbols.h5ad", "r+") as file:
+        names = file["uns/gene_symbol_categories"][()]
+        del file["uns/gene_symbol_categories"]
+        file["uns/gene_symbol_categories/values"], file["uns/gene_symbol_categories/mask"] = names, np.zeros(len(names), bool)
+    grant = host.grant("symbols.h5ad")
+    assert reader.read(grant, "features", text="cd3").json == {"names": []}
+    assert reader.read(grant, "features", text=IDS[7]).json == {"names": [IDS[7]]}
+
+
+def test_a_matrix_with_the_attributes_of_two_layouts(reader: Reader, host: Host, files: Path) -> None:
+    """The matrix has as many cells as genes, thus its shape does not show the wrong one."""
+    square = ad.AnnData(sp.csr_matrix(np.triu(np.ones((4, 4), "f4"))))
+    square.write_h5ad(files / "square.h5ad")
+    for name in ("csr", "csc"):
+        with h5py.File(files / "square.h5ad", "r+") as file:
+            file["X"].attrs.update({"h5sparse_format": name, "h5sparse_shape": [4, 4]})
+        answer = reader.read(host.grant("square.h5ad"), "feature", feature="1", part=0)
+        if name == "csr":
+            np.testing.assert_array_equal(answer.arrays["values"], [1, 1, 0, 0])
+        else:
+            assert answer.refusal == (422, "unsupported")
+
+
+def test_a_loom_file_with_arrays_that_have_the_names_of_tables(reader: Reader, host: Host, files: Path) -> None:
+    (files / "more.loom").write_bytes((files / "study.loom").read_bytes())
+    with h5py.File(files / "more.loom", "r+") as file:
+        file["obs"], file["var"] = np.arange(3), np.arange(3)
+    assert reader.read(host.grant("more.loom"), "facts").json["cells"] == CELLS
 
 
 def test_the_map_of_a_loom_file(reader: Reader, host: Host, files: Path) -> None:

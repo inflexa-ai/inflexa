@@ -1,8 +1,9 @@
 """A study of cells from each layout of HDF5."""
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 import h5py
 import numpy as np
@@ -10,7 +11,7 @@ import numpy as np
 from data_reader import table
 from data_reader.cells import Column, Part, Study
 from data_reader.errors import ReadError
-from data_reader.hdf5 import Array, Hdf5, is_vector, vector, within
+from data_reader.hdf5 import Array, Field, Hdf5, is_vector, vector, within
 from data_reader.matrix import Dense, Matrix, SparseByCell, SparseByFeature
 from data_reader.table import Groups, Names
 
@@ -21,7 +22,7 @@ def opened(hdf5: Hdf5) -> Study:
     file = hdf5.file
     if _is_group(file, "mod") and _is_group(file, "obs"):
         return _mudata(hdf5, file)
-    if _is_group(file, "obs") and _is_group(file, "var"):
+    if _is_table(file.get("obs")) and _is_table(file.get("var")):
         part = _anndata(hdf5, file)
         return Study("h5ad", part.count, [part])
     if _is_group(file, "col_attrs") and _is_group(file, "row_attrs") and isinstance(file.get("matrix"), h5py.Dataset):
@@ -36,32 +37,90 @@ def opened(hdf5: Hdf5) -> Study:
     raise ReadError("unsupported", "layout")
 
 
+@dataclass
+class _Table:
+    """The cells or the features of AnnData, from each of its layouts."""
+
+    index: str
+    # The names of the other columns, in their order.
+    names: list[str]
+    nodes: h5py.Group | dict[str, Field]
+    # The names of the groups of a column that has only codes.
+    categories: h5py.Group | dict[str, h5py.Dataset]
+
+    def __contains__(self, name: object) -> bool:
+        return name in self.nodes
+
+    def __getitem__(self, name: str) -> table.Node:
+        node, categories = self.nodes[name], self.categories.get(name)
+        return node if categories is None else {"codes": node, "categories": categories}
+
+    def count(self) -> int:
+        return table.length(self[self.index])
+
+
+def _table(file: h5py.Group, name: Literal["obs", "var"]) -> _Table:
+    stored = file[name]
+    if isinstance(stored, h5py.Group):
+        index = _index(stored)
+        names = [name for name in _in_order(stored, "column-order") if name not in (index, "__categories")]
+        return _Table(index, names, stored, stored["__categories"] if _is_group(stored, "__categories") else {})
+    # Before AnnData 0.7: records, with the index first.
+    nodes = _fields(stored)
+    index, *names = nodes
+    categories = {name: node for name in names if is_vector(nodes[name]) and (node := file.get(f"uns/{name}_categories")) is not None}
+    other = file["var" if name == "obs" else "obs"]
+    others = list(_fields(other).items())[1:] if isinstance(other, h5py.Dataset) else []
+    # AnnData kept one list for a name that both tables have, and did not write whose it is.
+    shared = {column for column, node in others if is_vector(node)}
+    for column in [column for column, node in categories.items() if column in shared or not table.is_list(node)]:
+        names.remove(column)
+        del nodes[column], categories[column]
+    return _Table(index, names, nodes, categories)
+
+
+def _is_table(node: object) -> bool:
+    return isinstance(node, h5py.Group) or (isinstance(node, h5py.Dataset) and node.dtype.names is not None)
+
+
+def _fields(records: h5py.Dataset) -> dict[str, Field]:
+    if records.ndim != 1 or not records.dtype.names:
+        raise ReadError("unsupported", "layout")
+    return {name: Field(records, name) for name in records.dtype.names}
+
+
 def _anndata(hdf5: Hdf5, file: h5py.Group) -> Part:
-    cells, features = file["obs"], file["var"]
-    shape = (table.length(cells[_index(cells)]), table.length(features[_index(features)]))
+    cells, features = _table(file, "obs"), _table(file, "var")
+    shape = (cells.count(), features.count())
     matrix: Matrix | None = None
     stored = file.get("X")
     if isinstance(stored, h5py.Dataset) and stored.shape:
         _same(stored.shape, shape)
         matrix = Dense(hdf5, stored, 0)
     elif isinstance(stored, h5py.Group):
-        _same(stored.attrs["shape"], shape)
-        layout = _SPARSE.get(_word(stored.attrs["encoding-type"]))
+        # The second pair is from before AnnData 0.7. A file with both must say the same two times.
+        layouts = set()
+        for encoding, size, end in (("encoding-type", "shape", ""), ("h5sparse_format", "h5sparse_shape", "_matrix")):
+            if encoding in stored.attrs:
+                _same(stored.attrs[size], shape)
+                layouts.add(_SPARSE.get(_word(stored.attrs[encoding]) + end))
+        layout = layouts.pop() if len(layouts) == 1 else None
         if layout is None:
             raise ReadError("unsupported", "layout")
         matrix = layout(hdf5, stored, *shape)
     return Part(
         count=shape[0],
-        maps=_maps(hdf5, file["obsm"], shape[0]) if _is_group(file, "obsm") else {},
-        columns=_columns_of(hdf5, cells, shape[0]),
-        features=lambda: _feature_names(hdf5, features, shape[1], _index(features), table.SYMBOLS, table.IDS),
+        maps=_maps_of(hdf5, file, shape[0]),
+        columns=_columns(hdf5, cells, shape[0], cells.names),
+        features=lambda: _feature_names(hdf5, features, shape[1], features.index, table.SYMBOLS, table.IDS),
         feature_count=shape[1],
         matrix=matrix,
     )
 
 
 def _mudata(hdf5: Hdf5, file: h5py.File) -> Study:
-    count = table.length(file["obs"][_index(file["obs"])])
+    cells = _table(file, "obs")
+    count = cells.count()
     parts = []
     for name in _in_order(file["mod"], "mod-order"):
         part = _anndata(hdf5, file["mod"][name])
@@ -69,8 +128,8 @@ def _mudata(hdf5: Hdf5, file: h5py.File) -> Study:
         # A row of the modality for each cell of the file, from 1. 0 is a cell that the modality does not have.
         part.where = within(hdf5.load(vector(file["obsmap"][name], count)), 0, part.count) - 1
         parts.append(part)
-    maps = _maps(hdf5, file["obsm"], count) if _is_group(file, "obsm") else {}
-    return Study("h5mu", count, [*parts, Part(count=count, columns=_columns_of(hdf5, file["obs"], count), maps=maps)])
+    whole = Part(count=count, columns=_columns(hdf5, cells, count, cells.names), maps=_maps_of(hdf5, file, count))
+    return Study("h5mu", count, [*parts, whole])
 
 
 def _loom(hdf5: Hdf5, file: h5py.File) -> Part:
@@ -152,13 +211,13 @@ def _seurat_column(hdf5: Hdf5, node: h5py.Group | h5py.Dataset, count: int) -> C
             flags = hdf5.load(node)
             # SeuratDisk writes a missing logical value as 2.
             return table.flags(np.where(flags == 2, table.MISSING_IN_R, flags))
-        values = table.column(hdf5, node, None)
+        values = table.column(hdf5, node)
         return table.integers(values) if node.dtype.kind in "iu" and not isinstance(values, Groups) else values
 
     return Column(kind, load)
 
 
-def _feature_names(hdf5: Hdf5, group: h5py.Group, count: int, index: str, symbols: tuple[str, ...], ids: tuple[str, ...]) -> Names:
+def _feature_names(hdf5: Hdf5, group: h5py.Group | _Table, count: int, index: str, symbols: tuple[str, ...], ids: tuple[str, ...]) -> Names:
     def read(name: str) -> list[str]:
         # The place of a name in its list is the place of the feature in the matrix.
         if table.length(group[name]) != count:
@@ -194,34 +253,32 @@ def _in_order(group: h5py.Group, attribute: str) -> list[str]:
     return sorted(names, key=lambda name: order.get(name, len(order)))
 
 
-def _categories(columns: h5py.Group, name: str) -> h5py.Dataset | None:
-    return columns["__categories"].get(name) if _is_group(columns, "__categories") else None
-
-
-def _columns_of(hdf5: Hdf5, group: h5py.Group, count: int) -> dict[str, Column]:
-    """The columns of a table of AnnData."""
-    names = (name for name in _in_order(group, "column-order") if name not in (_index(group), "__categories"))
-    return _columns(hdf5, group, count, names)
-
-
-def _columns(hdf5: Hdf5, group: h5py.Group, count: int, names: Iterable[str]) -> dict[str, Column]:
+def _columns(hdf5: Hdf5, group: h5py.Group | _Table, count: int, names: Iterable[str]) -> dict[str, Column]:
     def column(name: str) -> Column:
-        return Column(
-            lambda: table.kind(group[name], count, _categories(group, name)),
-            lambda: table.column(hdf5, group[name], _categories(group, name)),
-        )
+        return Column(lambda: table.kind(group[name], count), lambda: table.column(hdf5, group[name]))
 
     return {name: column(name) for name in names}
 
 
-def _maps(hdf5: Hdf5, group: h5py.Group, count: int) -> dict[str, Callable[[], Array]]:
+def _maps_of(hdf5: Hdf5, file: h5py.Group, count: int) -> dict[str, Callable[[], Array]]:
+    stored = file.get("obsm")
+    if isinstance(stored, h5py.Dataset):
+        return _maps(hdf5, _fields(stored), count)
+    return _maps(hdf5, stored, count) if isinstance(stored, h5py.Group) else {}
+
+
+def _maps(hdf5: Hdf5, group: h5py.Group | dict[str, Field], count: int) -> dict[str, Callable[[], Array]]:
     return {
         name: partial(hdf5.load, data, (0, count), (0, 2))
         for name, data in group.items()
-        if isinstance(data, h5py.Dataset) and data.ndim == 2 and data.shape[0] == count and data.shape[1] >= 2 and data.dtype.kind in "iuf"
+        if isinstance(data, h5py.Dataset | Field)
+        and data.ndim == 2
+        and data.shape[0] == count
+        and data.shape[1] >= 2
+        and data.dtype.kind in "iuf"
     }
 
 
 def _same(shape: Any, expected: tuple[int, ...]) -> None:
-    if tuple(int(size) for size in shape) != expected:
+    if tuple(shape) != expected:
         raise ReadError("unsupported", "layout")

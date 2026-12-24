@@ -45,6 +45,21 @@ class Held(Remote):
         return [self._data[start:end] for start, end in ranges]
 
 
+def _records() -> bytes:
+    """The layout of a file from before AnnData 0.7."""
+    out = io.BytesIO()
+    text = h5py.string_dtype()
+    kinds = [("index", "S1"), ("group", "i1"), ("text", text), ("flag", "?"), ("masked", "f8")]
+    with h5py.File(out, "w") as file:
+        file.create_dataset("obs", data=np.array([("x", 0, "é", True, 1), ("y", -1, "", False, 2)], kinds), chunks=(1,), compression="gzip")
+        file["var"] = np.array([("a", 1), ("b", 2)], [("index", text), ("n", "f4")])
+        file["obsm"] = np.array([((0, 1),), ((1, 0),)], [("X_umap", "f4", (2,))])
+        file["uns/group_categories"] = ["é"]
+        file.create_group("X").attrs.update({"h5sparse_format": "csr", "h5sparse_shape": [2, 2]})
+        file["X/indptr"], file["X/indices"], file["X/data"] = [0, 1, 2], [0, 1], [1.0, 1.0]
+    return out.getvalue()
+
+
 def _file(layout: str) -> bytes:
     out = io.BytesIO()
     with h5py.File(out, "w") as file:
@@ -118,10 +133,10 @@ for _pack in (bytes, gzip.compress, bz2.compress, lzma.compress):
 if b"1900-01-02" not in answer_of(Held(_workbook()), False, Read("rows", 1, None, "a", columns=(0,), count=1), Report()):
     raise RuntimeError("the date of the workbook did not load")
 
-for _layout in ("dense", "csr_matrix", "csc_matrix"):
+for _study in (_records(), *(_file(layout) for layout in ("dense", "csr_matrix", "csc_matrix"))):
     for _kind, _name in _READS:
         for _region in (None, Region("X_umap", (0, 1), (0, 0))):
-            answer_of(Held(_file(_layout)), False, Read(_kind, 1, _region, _name), Report())
+            answer_of(Held(_study), False, Read(_kind, 1, _region, _name), Report())
 
 # The library of the images starts its threads at the first pixels, and a fork has no threads. Thus this process reads the facts only.
 answer_of(Held(_image()), False, Read("facts", 1), Report())
