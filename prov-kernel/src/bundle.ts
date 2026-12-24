@@ -46,7 +46,8 @@ export type BundleLimits = {
     bytes: number;
     keyFolders: number;
     /**
-     * An estimate of the bytes that the verifier keeps: the leaves, the keys, the events, the records of the operator, and the document.
+     * An estimate of the bytes that the verifier keeps: the leaves, the subjects of the folders, the keys, the events, the
+     * records of the operator, and the document.
      * It is one limit, because the sum of all of them must stay in the memory of a browser tab. The process needs some times this number,
      * because an engine also holds what it did not collect.
      */
@@ -312,12 +313,12 @@ export function verifyBundle<E>(files: BundleFiles<E>, opts: VerifyBundleOpts): 
             onRecord: ({ statement, leafIndex, subjectSeq, keyid }, found) => {
                 if (statement.kind !== "operator" || keyid === null) return;
                 memory.left -= OPERATOR_MEMORY;
-                operators.push({
-                    record: { type: statement.predicate.type, leafIndex },
-                    replay: statement.typeKnown && statement.predicate.type === "replay" ? statement.predicate : null,
-                });
+                const operator: (typeof operators)[number] = { record: { type: statement.predicate.type, leafIndex }, replay: null };
+                operators.push(operator);
                 if (!statement.typeKnown) return;
                 const { predicate } = statement;
+                // The `time` of a `replay` can have very many digits, thus the verifier keeps only its range.
+                if (predicate.type === "replay") operator.replay = { first: predicate.first, last: predicate.last };
                 if (predicate.type === "successor") declared.retired.push(predicate.retired);
                 if (predicate.type !== "close") return;
                 if (predicate.lost !== undefined) declared.lost.push(predicate.lost);
