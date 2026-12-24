@@ -19,6 +19,7 @@ import type { ViewFiles } from "../../report-render/view-card.js";
 import { count, shortText, ViewFactsSchema, type ViewFacts } from "../../report-render/view-facts.js";
 import type { HostTaskAnswer, ViewCardTask, ViewFile } from "../../workspace/decode-tasks.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { archiveKindOf, gzipEntryName } from "../script/archive.js";
 import { readTableFile, TABLE_CELL_BUDGET, TABLE_READ_CAP_BYTES, tableRefusal } from "../script/file-tools.js";
 
 /** The largest markup that each client shows. */
@@ -39,11 +40,19 @@ const isPng = (bytes: Uint8Array): boolean => PNG_SIGNATURE.equals(bytes.subarra
 
 const MAX_REASON_CHARS = 1_000;
 const MAX_REASON_COLUMNS = 200;
+/** A reason can hold two lists of columns, and both must fit under `TOOL_RESULT_CAP`. */
+const MAX_COLUMN_LIST_CHARS = 12_000;
 
 const reasonText = z.string().transform((text) => shortText(text, MAX_REASON_CHARS));
-const nameText = z.string().transform((text) => shortText(text));
 const columnNames = z.array(z.string()).transform((names) => {
-    const shown = names.slice(0, MAX_REASON_COLUMNS).map((name) => shortText(name));
+    const shown: string[] = [];
+    let chars = 0;
+    for (const name of names.slice(0, MAX_REASON_COLUMNS)) {
+        const text = shortText(name);
+        chars += text.length + 2;
+        if (chars > MAX_COLUMN_LIST_CHARS) break;
+        shown.push(text);
+    }
     return names.length > shown.length ? [...shown, `and ${String(names.length - shown.length)} more`] : shown;
 });
 const tableRefusalSchema = z.discriminatedUnion("kind", [
@@ -51,7 +60,7 @@ const tableRefusalSchema = z.discriminatedUnion("kind", [
         kind: z.literal("entry"),
         refusal: z.discriminatedUnion("kind", [
             z.object({ kind: z.literal("not_found") }),
-            z.object({ kind: z.literal("too_large"), bytes: z.number().optional() }).transform(({ kind, bytes }) => ({ kind, bytes })),
+            z.object({ kind: z.literal("too_large"), bytes: count.optional() }).transform(({ kind, bytes }) => ({ kind, bytes })),
             z.object({ kind: z.literal("unparsable"), detail: reasonText }),
         ]),
     }),
@@ -69,7 +78,7 @@ const viewAnswerSchema = z.discriminatedUnion("kind", [
         facts: ViewFactsSchema,
     }),
     z.object({ kind: z.literal("unreadable"), detail: reasonText }),
-    z.object({ kind: z.literal("file"), path: z.string(), entry: nameText.optional(), refusal: tableRefusalSchema }),
+    z.object({ kind: z.literal("file"), path: z.string(), refusal: tableRefusalSchema }),
     z.object({ kind: z.literal("over_bytes") }),
     z.object({ kind: z.literal("over_cells"), cells: count }),
 ]);
@@ -88,6 +97,9 @@ const readCard = Result.fromThrowable(
     (card: string) => parseJsonAs(card, boundedCardSchema),
     () => OTHER_FORM,
 );
+
+/** The host names the file inside a compressed one from its path, because a view reads no other compressed file. */
+const gzipEntryOf = (path: string): string | undefined => (archiveKindOf(path) === "gzip" ? gzipEntryName(path) : undefined);
 
 const SHARED_BYTES = `the table and the trees of the view hold at most ${String(TABLE_READ_CAP_BYTES / (1024 * 1024))} MiB together; ${TOO_LARGE}`;
 
@@ -130,7 +142,7 @@ export async function drawView(
                 return err(answer.detail);
             case "file":
                 if (![view.source.path, trees?.x?.dataPath, trees?.y?.dataPath].includes(answer.path)) return err(OTHER_FORM);
-                return err(tableRefusal({ path: answer.path, entry: answer.entry, tooLarge: TOO_LARGE }, answer.refusal));
+                return err(tableRefusal({ path: answer.path, entry: gzipEntryOf(answer.path), tooLarge: TOO_LARGE }, answer.refusal));
             case "over_bytes":
                 return err(SHARED_BYTES);
             case "over_cells":

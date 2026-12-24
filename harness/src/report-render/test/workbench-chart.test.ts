@@ -3,13 +3,15 @@ import * as echarts from "echarts";
 
 import { ViewSchema, type ViewInput } from "../../contracts/view.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
+import { parseUnknownRecord } from "../../lib/unknown-containers.js";
+import { registerChartParts } from "../chart-draw.js";
 import { renderChartSvg } from "../chart-export.js";
-import type { ChartRow } from "../chart.js";
 import { deriveView } from "../derive-view.js";
-import { chartPageSize } from "../design.js";
+import { CHART_PALETTE, chartPageSize, MUTED_CHART_COLOR } from "../design.js";
+import type { ChartRow, EchartOption } from "../chart.js";
 import { viewTable, type ChartView, type ViewTable } from "../view-rows.js";
 import { workbenchChart, type WorkbenchChart } from "../workbench-chart.js";
-import { optionAt, seriesOf } from "./options.js";
+import { optionArray, optionAt, seriesOf } from "./options.js";
 
 type TableInput = Extract<ViewInput, { kind: "table" }>;
 
@@ -46,6 +48,22 @@ function pointsOf({ option, rows }: WorkbenchChart) {
     });
 }
 
+/** The color that the chart runtime draws for each named series with points. */
+function drawnColors(option: EchartOption): Map<string, unknown> {
+    registerChartParts(echarts);
+    const chart = echarts.init(null, chartPageSize(320).theme, { renderer: "svg", ssr: true, width: 600, height: 400 });
+    try {
+        chart.setOption(option);
+        return new Map(
+            seriesOf(option).flatMap(({ name, data }, seriesIndex) =>
+                typeof name !== "string" || (isUnknownArray(data) && data.length === 0) ? [] : [[name, chart.getVisual({ seriesIndex }, "color")]],
+            ),
+        );
+    } finally {
+        chart.dispose();
+    }
+}
+
 describe("the chart of a view for the workbench", () => {
     it("scenario: A volcano plot with a filter", () => {
         const view = viewOf(VOLCANO, { filters: WITHOUT_GONE });
@@ -57,6 +75,7 @@ describe("the chart of a view for the workbench", () => {
         expect(facts.rows).toEqual({ file: 6, shown: 5 });
         expect(facts.names).toEqual(["ZERO", "TP53"]);
         for (const part of ["legend", "tooltip", "toolbox"]) expect(option[part]).toBeUndefined();
+        expect(seriesOf(option).filter(({ tooltip }) => tooltip !== undefined)).toEqual([]);
         expect([optionAt(option, "xAxis").name, optionAt(option, "yAxis").name]).toEqual([undefined, undefined]);
     });
 
@@ -111,6 +130,90 @@ describe("the chart of a view for the workbench", () => {
         expect(series?.data).toContainEqual([3, 0.001, 2]);
     });
 
+    it.each([
+        ["an MA plot", { type: "ma", x: "depth", y: "effect", p: "p", label: "gene" }, [0, 1, 2, 3, 4, 5]],
+        ["a Manhattan plot", { type: "manhattan", x: "depth", y: "p", group: "arm", label: "gene" }, [0, 1, 2, 3, 4]],
+        ["a QQ plot", { type: "qq", x: "depth", y: "effect" }, [0, 1, 2, 3, 4, 5]],
+        ["a PCA", { type: "pca", x: "depth", y: "effect", group: "arm", label: "gene" }, [0, 1, 2, 3, 4, 5]],
+        ["a PCA with shapes", { type: "pca", x: "depth", y: "effect", shape: "arm" }, [0, 1, 2, 3, 4, 5]],
+    ] as const)("each point of %s gives its row", (_name, chart, rows) => {
+        const points = pointsOf(chartOf(viewOf(chart)));
+
+        expect(points.map(({ row }) => row ?? -1).sort((a, b) => a - b)).toEqual([...rows]);
+        for (const { row, pair } of points) {
+            const place = parseUnknownRecord(pair)?.value ?? pair;
+            expect(isUnknownArray(place) ? place[0] : place).toBe(GENES[row ?? -1]?.depth);
+        }
+    });
+
+    it.each([
+        ["a PCA", { type: "pca", x: "depth", y: "effect", shape: "arm" }, { x: "depth", y: "effect" }],
+        ["a UMAP", { type: "embedding", x: "depth", y: "effect", group: "arm" }, { x: "depth →", y: "effect →" }],
+    ] as const)("the titles of %s stand beside the option, and it has no height of p = 0", (_name, chart, titles) => {
+        const { axes, option } = chartOf(viewOf(chart));
+
+        expect({ x: axes.x.title, y: axes.y.title }).toEqual(titles);
+        expect(JSON.stringify([option.xAxis, option.yAxis])).not.toContain('"name"');
+        expect(axes.y.zeroAt).toBeUndefined();
+    });
+
+    it("scenario: A figure of more plots", () => {
+        const rows = [1, 2, 3].map((rank) => ({ rank, score: rank / 10, hit: rank % 2, metric: 2 - rank }));
+
+        const { axes, option } = chartOf(viewOf({ type: "gsea", x: "rank", y: "score", hit: "hit", metric: "metric" }), rows);
+
+        expect(axes.y.title).toBe("Enrichment score");
+        expect(optionArray(option, "yAxis").map(({ name }) => name)).toEqual([undefined, undefined, "Ranked metric"]);
+    });
+
+    it.each([
+        ["a scatter plot with a muted group first", { type: "scatter", x: "effect", y: "depth", group: "state" }],
+        ["a scatter plot with a size for each point", { type: "scatter", x: "effect", y: "depth", group: "state", size: "depth" }],
+        ["a volcano plot", VOLCANO],
+        ["a PCA", { type: "pca", x: "depth", y: "effect", group: "state" }],
+        ["a UMAP", { type: "embedding", x: "depth", y: "effect", group: "state" }],
+    ] as const)("the groups of %s have the colors that the agent sees", (_name, chart) => {
+        const states = ["Not significant", "Alpha", "Beta"];
+        const rows = GENES.map((row, index) => ({ ...row, state: states[index % 3] ?? "" }));
+        const view = viewOf(chart);
+
+        const { option, colors } = chartOf(view, rows);
+
+        const ofAgent = drawnColors(deriveView(view, { table: tableOf(rows), trees: {} })._unsafeUnwrap().option);
+        const ofApp = drawnColors(option);
+        expect(colors.size).toBeGreaterThan(1);
+        for (const [name, color] of colors) {
+            expect(ofApp.get(name)).toBe(color);
+            const [, drawn] = [...ofAgent].find(([drawnName]) => drawnName.startsWith(name)) ?? [];
+            expect(drawn).toBe(color);
+        }
+        if ("group" in chart && chart.type === "scatter") expect([...colors.values()]).toEqual([MUTED_CHART_COLOR, CHART_PALETTE[0], CHART_PALETTE[1]]);
+    });
+
+    it("points with their own colors have no color of a group", () => {
+        const manhattan = chartOf(viewOf({ type: "manhattan", x: "depth", y: "p", group: "arm" }));
+
+        expect([...manhattan.colors.keys()].sort()).toEqual(["A", "B"]);
+        const zeros = seriesOf(manhattan.option).find(({ name }) => name === "p = 0");
+        expect(optionAt(zeros ?? {}, "itemStyle").color).toBeUndefined();
+        expect(chartOf(viewOf({ type: "scatter", x: "effect", y: "p", color: "depth" })).colors.size).toBe(0);
+    });
+
+    it.each([
+        [1_999, 1_999],
+        [2_000, 1],
+    ])("a layer of %i points draws as %i paths", (count, paths) => {
+        const rows = Array.from({ length: count }, (_, i) => ({ x: Math.sin(i), y: Math.cos(i * 1.7) }));
+        const pathsOf = (table: readonly ChartRow[]): number =>
+            renderChartSvg(echarts, chartOf(viewOf({ type: "scatter", x: "x", y: "y" }), table).option, chartPageSize(320))
+                ._unsafeUnwrap()
+                .split("<path").length;
+
+        // Two points give the axes their range, thus the other paths of both pictures are near equal.
+        const others = pathsOf(rows.slice(0, 2)) - 2;
+        expect(Math.abs(pathsOf(rows) - others - paths)).toBeLessThan(10);
+    });
+
     it("scenario: A scatter plot of 200,000 rows", () => {
         const rows = Array.from({ length: 200_000 }, (_, i) => ({ x: Math.sin(i), y: Math.cos(i * 1.7), name: `G${String(i % 50)}` }));
 
@@ -147,7 +250,7 @@ describe("the chart of a view for the workbench", () => {
             [1, 2].map((x) => ({ x, y: x, arm: long })),
         );
 
-        expect(facts.groups).toEqual([{ name: `${"g".repeat(200)}…`, rows: 2 }]);
+        expect(facts.groups).toEqual([{ name: `${"g".repeat(199)}…`, rows: 2 }]);
         expect(seriesOf(option).map(({ name }) => name)).toEqual(facts.groups.map(({ name }) => name));
         expect([...colors.keys()]).toEqual(facts.groups.map(({ name }) => name));
     });

@@ -14,7 +14,7 @@ import { PresentationPartSchema } from "../../../contracts/schemas/chat-parts.js
 import { viewText, ViewTurnReferenceSchema } from "../../../contracts/turn-references.js";
 import { parseJsonAs } from "../../../lib/parse-json.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
-import { TOOL_OUTPUT_KEEP_MAX } from "../../../loop/tool-output.js";
+import { TOOL_OUTPUT_KEEP_MAX, TOOL_RESULT_CAP } from "../../../loop/tool-output.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { deriveChartOption, type ChartRow } from "../../../report-render/chart.js";
 import { createDrawView, type DrawView } from "../../../report-render/picture.js";
@@ -326,7 +326,7 @@ describe("the rows and the facts of a view", () => {
 
         expect(facts.groups).toEqual([
             { name: "B", rows: 2 },
-            { name: `${"g".repeat(200)}…`, rows: 1 },
+            { name: `${"g".repeat(199)}…`, rows: 1 },
         ]);
     });
 
@@ -527,9 +527,9 @@ describe("a view that does not draw", () => {
         const png = Buffer.from("89504e470d0a1a0a", "hex");
         const facts = { rows: { file: 1, shown: 1 }, groups: [], names: [], leftOut: [] };
         const good = { kind: "card", card: JSON.stringify({ markup: "<svg/>" }), png, facts };
-        const errorOf = async (answer: unknown): Promise<unknown> => {
+        const errorOf = async (answer: unknown, path = "genes.csv"): Promise<string> => {
             const draw: DrawView = () => Promise.resolve(ok(AnyAnswer.parse(answer)));
-            const drawn = await drawView(tableView.parse(viewOf("genes.csv", VOLCANO)), undefined, { ...tools().files, draw, signal: undefined });
+            const drawn = await drawView(tableView.parse(viewOf(path, VOLCANO)), undefined, { ...tools().files, draw, signal: undefined });
             return drawn.isErr() ? drawn.error : "drawn";
         };
 
@@ -545,13 +545,35 @@ describe("a view that does not draw", () => {
             const columns = Array.from({ length: 5_000 }, (_, i) => `c${String(i)}`);
             const missing = { kind: "missing_columns", missing: ["p".repeat(1_000)], columns };
 
-            expect(await errorOf({ kind: "unreadable", detail: "d".repeat(100_000) })).toBe(`${"d".repeat(1_000)}…`);
+            expect(await errorOf({ kind: "unreadable", detail: "d".repeat(100_000) })).toBe(`${"d".repeat(999)}…`);
             expect(await errorOf({ kind: "file", path: "genes.csv", refusal: missing })).toBe(
-                `genes.csv has no column ${"p".repeat(200)}…; its columns are ${columns.slice(0, 200).join(", ")}, and 4800 more`,
+                `genes.csv has no column ${"p".repeat(199)}…; its columns are ${columns.slice(0, 200).join(", ")}, and 4800 more`,
             );
         });
 
+        it("two lists of long column names fit in one tool result", async () => {
+            const names = Array.from({ length: 5_000 }, (_, i) => `${String(i)}${"n".repeat(400)}`);
+
+            const reason = await errorOf({ kind: "file", path: "genes.csv", refusal: { kind: "missing_columns", missing: names, columns: names } });
+
+            expect(reason.length).toBeLessThan(TOOL_RESULT_CAP);
+            expect(reason.split("; its columns are ").map((list) => list.slice(list.lastIndexOf(", ")))).toEqual([", and 4941 more", ", and 4941 more"]);
+        });
+
+        it("the reason names the file inside a gzip file by its path, and not by the answer", async () => {
+            const refusal = { kind: "unparsable" };
+
+            for (const path of ["genes.csv", "genes.csv.gz"])
+                expect(await errorOf({ kind: "file", path, entry: "other.parquet", refusal }, path)).toStartWith("genes.csv did not parse as csv");
+        });
+
         it.each([
+            ["a list of left out members with one of them two times", { ...good, facts: { ...facts, leftOut: ["axes", "axes"] } }],
+            ["a negative count of bytes", { kind: "file", path: "genes.csv", refusal: { kind: "entry", refusal: { kind: "too_large", bytes: -1 } } }],
+            [
+                "a negative count in a refusal over the budget",
+                { kind: "file", path: "genes.csv", refusal: { kind: "over_budget", cells: -1, budget: 1, columns: [], totalRows: 1 } },
+            ],
             ["a card that is no JSON", { ...good, card: "{" }],
             ["a card with no markup", { ...good, card: "{}" }],
             ["a card that is no text", { ...good, card: 7 }],
