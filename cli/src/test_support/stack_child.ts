@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { ownStackVars } from "./own_stack.ts";
+
 /** What a child that imports the CLI source sees and prints. */
 export type StackChildResult = { exitCode: number; stdout: string; stderr: string };
 
@@ -32,7 +34,7 @@ export function freeLocalPort(): number {
 /**
  * The environment of a child of a test, over a bare environment: its home, its data home, and its config home are in
  * `home`, and the `NODE_ENV` and the sandbox marker satisfy the data-loss guard of `lib/env.ts` with `home`. `vars` comes
- * last, thus it can set a stack variable. Give the child `home` as its working directory too, so that Bun loads no
+ * last, thus it can set a stack variable. The child has a stack of its own ({@link ownStackVars}). A test of the defaults gives `DEFAULT_STACK_VARS`. Give the child `home` as its working directory too, so that Bun loads no
  * `cli/.env` for it.
  */
 export function stackChildEnv(home: string, vars: Record<string, string>): Record<string, string> {
@@ -41,8 +43,11 @@ export function stackChildEnv(home: string, vars: Record<string, string>): Recor
         HOME: home,
         XDG_DATA_HOME: join(home, "data"),
         XDG_CONFIG_HOME: join(home, "config"),
+        LOCALAPPDATA: join(home, "data"),
+        APPDATA: join(home, "config"),
         NODE_ENV: "test",
         INFLEXA_TEST_SANDBOX: home,
+        ...ownStackVars(),
         ...vars,
     };
 }

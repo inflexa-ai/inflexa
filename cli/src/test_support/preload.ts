@@ -6,6 +6,7 @@ import { join } from "node:path";
 // startup (src/index.ts), so any module under test that calls them (e.g. anchor/marker.ts →
 // JSON.parseWith) works without each test file re-importing the loader.
 import "../extensions/index.ts";
+import { ownStackVars } from "./own_stack.ts";
 
 // Registered as a bun:test preload (bunfig.toml [test].preload), so this runs BEFORE any test
 // module — and therefore before the first import of ../lib/env.ts, which Object.freezes its
@@ -20,11 +21,11 @@ process.env.APPDATA = join(sandbox, "config");
 // The data root variable wins over XDG_DATA_HOME (lib/env.ts), thus a value from the shell of the developer would
 // point each data path back at a real root.
 delete process.env.INFLEXA_DATA_DIR;
-// The variables of a dev stack come from the `cli/.env` of a clone. An empty value reads as not set, and unlike a deleted
-// variable it stays empty in a CLI child of a test, because Bun loads `cli/.env` again for a child and keeps a set value.
-for (const name of ["INFLEXA_SERVER_PORT", "INFLEXA_CLIPROXY_PORT", "INFLEXA_POSTGRES_PORT", "INFLEXA_SEARXNG_PORT", "INFLEXA_STACK_NAME"]) {
-    process.env[name] = "";
-}
+// The stacks of the developer have the default names and ports. Each test process has its own, and a child inherits them. Set
+// values also win over the `cli/.env` of a clone, which Bun loads again for a child.
+Object.assign(process.env, ownStackVars());
+// A production build ignores the variables above and has the stack of the person.
+process.env.INFLEXA_BUILD_CHANNEL = "development";
 
 // The destructive-reset authorization for src/test_support/db.ts's resetDb(). It stamps the sandbox
 // root so resetDb can prove env.dbPath lives INSIDE it before rmSync'ing the DB + WAL sidecars. XDG

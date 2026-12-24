@@ -1,6 +1,4 @@
-import { describe, expect, test, beforeEach, afterEach, spyOn } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { describe, expect, test, afterEach, spyOn } from "bun:test";
 
 import {
     CONTAINER_DATA_PATH,
@@ -17,11 +15,11 @@ import { resolvePostgresConfig } from "../../../lib/config.ts";
 import * as container from "../../../lib/container.ts";
 import { runtimes, type CaptureResult } from "../../../lib/container.ts";
 import { env } from "../../../lib/env.ts";
-import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import * as compose from "../compose.ts";
 import { generateComposeFile, POSTGRES_CONTAINER_NAME, PROXY_CONTAINER_NAME } from "../compose.ts";
 import { ensurePostgresReady, provisionPostgres, waitForReady } from "../postgres.ts";
 import { awaitOk } from "../../../test_support/result.ts";
+import { DEFAULT_STACK_VARS } from "../../../test_support/own_stack.ts";
 import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { z } from "zod";
@@ -92,43 +90,6 @@ describe("resolvePostgresConfig", () => {
     });
 });
 
-// A persisted port equal to a RESERVED default (prod 28432 / dev 8434 / the former prod 8432) is the freeze bug older
-// builds wrote into the channel-shared config.json — resolve must IGNORE it and fall back to this channel's
-// sibling default, so an existing frozen pin self-heals from EITHER channel (the dev developer no longer
-// needs to run the prod binary). A genuinely custom port is still honored. Writes land in the sandboxed
-// config; each test starts and ends from a clean config so the "no config file exists" test above is unaffected.
-describe("resolvePostgresConfig — reserved-port healing", () => {
-    function writePersistedPort(port: number): void {
-        assertTestSandbox(env.configPath);
-        mkdirSync(dirname(env.configPath), { recursive: true });
-        writeFileSync(env.configPath, JSON.stringify({ telemetry: false, postgres: { port } }));
-    }
-
-    beforeEach(() => {
-        assertTestSandbox(env.configPath);
-        rmSync(env.configPath, { force: true });
-    });
-    afterEach(() => {
-        assertTestSandbox(env.configPath);
-        rmSync(env.configPath, { force: true });
-    });
-
-    test("a frozen production default (8432) is ignored and resolves to this channel's default", () => {
-        writePersistedPort(8432);
-        expect(resolvePostgresConfig().port).toBe(env.postgresPort);
-    });
-
-    test("a frozen dev default (8434) is ignored and resolves to this channel's default", () => {
-        writePersistedPort(8434);
-        expect(resolvePostgresConfig().port).toBe(env.postgresPort);
-    });
-
-    test("a genuinely custom persisted port is honored", () => {
-        writePersistedPort(6000);
-        expect(resolvePostgresConfig().port).toBe(6000);
-    });
-});
-
 // `env` freezes the variable at import, so each case runs `resolvePostgresConfig` in a child process with its own
 // variable and its own config file. The child also reads the log records, to see the warning of a discarded reserved
 // port: the control case with no variable proves that the child can observe the warning.
@@ -167,7 +128,9 @@ describe("resolvePostgresConfig — INFLEXA_POSTGRES_PORT", () => {
     });
 
     test("without the variable, a persisted reserved port still gives the channel port and the warning (control)", async () => {
-        expect(await resolveInChild({}, 8432)).toEqual({ port: 8434, warned: true });
+        expect(await resolveInChild(DEFAULT_STACK_VARS, 8432)).toEqual({ port: 8434, warned: true });
+        // The dev build discards its own default too, but the port stays the same, thus it warns of nothing.
+        expect(await resolveInChild(DEFAULT_STACK_VARS, 8434)).toEqual({ port: 8434, warned: false });
     });
 
     test("without the variable, a persisted custom port still wins, and an empty variable counts as not set (control)", async () => {
@@ -193,7 +156,7 @@ describe("resolvePostgresConfig — the former production default", () => {
             console.log(JSON.stringify({ port, warning: record === undefined ? null : JSON.parse(record).msg }));
         `;
         const run = await runStackChild(script, {
-            vars: { INFLEXA_BUILD_CHANNEL: channel },
+            vars: { ...DEFAULT_STACK_VARS, INFLEXA_BUILD_CHANNEL: channel },
             configText: JSON.stringify({ telemetry: false, postgres: { port: persistedPort } }),
         });
         expect(run.stderr).toBe("");
@@ -319,7 +282,7 @@ describe("compose file generation", () => {
         expect(yaml).toContain(`"127.0.0.1:${conn.port}:${CONTAINER_PG_PORT}"`);
         expect(conn.port).toBe(env.postgresPort);
         // The proxy publishes and the mounts bind the env-derived (channel-aware) paths/port.
-        expect(yaml).toContain(`"127.0.0.1:${env.cliproxyPort}:${env.cliproxyPort}"`);
+        expect(yaml).toContain(`"127.0.0.1:${env.cliproxyPort}:${env.cliproxyContainerPort}"`);
         expect(yaml).toContain(`"${env.cliproxyConfigPath}:`);
         expect(yaml).toContain(`"${env.cliproxyAuthDir}:`);
         expect(yaml).toContain(`"${env.postgresDataDir}:${CONTAINER_DATA_PATH}"`);

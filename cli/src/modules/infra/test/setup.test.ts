@@ -100,6 +100,7 @@ import { databaseBytes, NEWEST_VERSION, placeDatabase } from "../../../test_supp
 import { present } from "../../../lib/present.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { awaitOk } from "../../../test_support/result.ts";
+import { DEFAULT_STACK_VARS } from "../../../test_support/own_stack.ts";
 import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { describeCause } from "../../../lib/cause.ts";
 import { until, untilUnderFakeClock } from "../../../test_support/until.ts";
@@ -3311,7 +3312,7 @@ describe("explicitPostgresFields — the port of INFLEXA_POSTGRES_PORT", () => {
     });
 
     test("without the variable, the same port is a real choice and persists", async () => {
-        const kept = await keptPorts({}, [9534, 9600]);
+        const kept = await keptPorts(DEFAULT_STACK_VARS, [9534, 9600]);
         expect(kept).toEqual({ "9534": 9534, "9600": 9600 });
     });
 
@@ -3321,7 +3322,10 @@ describe("explicitPostgresFields — the port of INFLEXA_POSTGRES_PORT", () => {
     });
 
     test("another port variable does not drop a port: only the Postgres variable names the Postgres port", async () => {
-        const kept = await keptPorts({ INFLEXA_CLIPROXY_PORT: "9418", INFLEXA_SEARXNG_PORT: "29538", INFLEXA_SERVER_PORT: "9536" }, [9418, 29538, 9536]);
+        const kept = await keptPorts(
+            { INFLEXA_POSTGRES_PORT: "", INFLEXA_CLIPROXY_PORT: "9418", INFLEXA_SEARXNG_PORT: "29538", INFLEXA_SERVER_PORT: "9536" },
+            [9418, 29538, 9536],
+        );
         expect(kept).toEqual({ "9418": 9418, "29538": 29538, "9536": 9536 });
     });
 });
