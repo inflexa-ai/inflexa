@@ -294,7 +294,7 @@ When the view gives the output place of an analysis, a file of that place and th
 
 ### Requirement: A note has one target and one owner
 
-The harness SHALL keep the notes of agents apart from the items. A note SHALL have one target: an item, a group with its pattern and its count, or a dimension. It SHALL have one owner: an analysis or an index root. The note of an index root belongs to the drive, and the note of an analysis belongs to the project of that analysis. The harness SHALL hold the project of an analysis in one record, not in its notes. A note SHALL hold its words, and an embedding when one exists.
+The harness SHALL keep the notes of agents apart from the items. A note SHALL have one target: an item, a group with its pattern and its count, or a dimension. It SHALL have one owner: an analysis or an index root. The note of an index root belongs to the drive, and the note of an analysis belongs to the project of that analysis. The harness SHALL hold the project of an analysis in one record, not in its notes. A folder of a drive that an agent calls a dataset, and that no metadata proves, has no item. Its note SHALL be a group note over the files of the folder. A note SHALL hold its words, and an embedding when one exists.
 
 #### Scenario: A step output has an item and a note
 - **WHEN** step `de` of run `r1` of analysis `A` of project `P` writes `output/de.csv` and describes it
@@ -308,6 +308,11 @@ The harness SHALL keep the notes of agents apart from the items. A note SHALL ha
 - **GIVEN** an embedding provider that fails
 - **WHEN** a step describes `output/de.csv`
 - **THEN** the note lands with its words and no embedding, and a search for the path gives the words
+
+#### Scenario: A folder of a drive that no metadata proves
+- **GIVEN** a folder `slides` of the index root `src1` with two images and no metadata of a dataset
+- **WHEN** the profile describes `slides` as a dataset
+- **THEN** a group note over the two images holds the words, and a search by those words finds it
 
 ### Requirement: The embedded text is the words of a note and the facts of its item
 
