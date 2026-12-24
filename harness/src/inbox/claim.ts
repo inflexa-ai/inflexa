@@ -60,13 +60,17 @@ export function holdWakeItem(pool: Connectable, threadId: string, itemId: string
 
 /**
  * Keep each new item of a thread that wakes as an item that wakes nothing, and mark that the thread waits for a person.
- * A turn that the host refused must not start again for the next item of the same thread.
+ * A turn that the host refused must not start again for the next item of the same thread. A turn that no longer holds
+ * the thread changes nothing, because the items can belong to the turn that holds it now.
  */
-export function holdWakeItems(pool: Connectable, threadId: string): ResultAsync<void, DbError> {
+export function holdWakeItems(pool: Connectable, threadId: string, turnId: string): ResultAsync<void, DbError> {
     return withTransaction(pool, "inbox.holdWakeItems", (client) =>
-        tryMutation("inbox.holdWakeItems.items", () =>
-            client.query("UPDATE cortex_inbox_items SET wake = false WHERE thread_id = $1 AND state = 'new' AND wake", [threadId]),
-        ).andThen(() => markWaitsForPerson(client, threadId)),
+        lockHolder(client, threadId, () => Promise.resolve(true)).andThen((holder) => {
+            if (holder.kind !== "held" || holder.turnId !== turnId) return okAsync(undefined);
+            return tryMutation("inbox.holdWakeItems.items", () =>
+                client.query("UPDATE cortex_inbox_items SET wake = false WHERE thread_id = $1 AND state = 'new' AND wake", [threadId]),
+            ).andThen(() => markWaitsForPerson(client, threadId));
+        }),
     );
 }
 

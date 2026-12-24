@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { fixedTurnAgent } from "../../agents/turn-agent.js";
-import { HostOutage } from "../../catalog/sign-in.js";
+import { CredentialRefused, HostOutage } from "../../catalog/sign-in.js";
 import { APICallError, type LanguageModelV4CallOptions, type LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { err, errAsync, ok, okAsync } from "neverthrow";
@@ -97,6 +97,8 @@ let observer: ChatProvider = scriptedModel([]).provider;
 let toolRuns = 0;
 let parkNextWrite = false;
 let parkedWrite = false;
+/** Whether each transaction of the turns fails, as in an outage of the database. */
+let transactionsFail = false;
 let credentialAfterRestart: AuthContext | undefined = makeLocalAuth();
 let credentialThrows = false;
 let credentialAsync = false;
@@ -422,6 +424,7 @@ const pausingResearch = defineTool({
     startsWorkflow: true,
     concurrent: true,
     execute: async (input, ctx) => {
+        if (dropCredentialBeforeChild && ctx.session.scope.kind === "analysis") turnCredentials.drop(ctx.session.scope.threadId ?? "");
         try {
             return ok({ report: await pausingResearcher(input, ctx) });
         } finally {
@@ -513,6 +516,7 @@ function turnPool(): Querier & Connectable {
     return {
         query: (text, values) => rig.pool.query(text, values),
         async connect() {
+            if (transactionsFail) throw new Error("the database does not answer");
             if (parkNextWrite) {
                 parkNextWrite = false;
                 parkedWrite = true;
@@ -4042,6 +4046,12 @@ describe("the hooks of the host at the start of a turn", () => {
                 throw new Error("the host lost its keys");
             },
         ],
+        [
+            "is refused by the host",
+            () => {
+                throw new CredentialRefused();
+            },
+        ],
     ])("refuses a wake turn whose credential %s after the claim, and holds its item", async (_name, secondRead) => {
         const scripted = scriptedModel([reply([text("Never sent.")])]);
         provider = scripted.provider;
@@ -4063,6 +4073,299 @@ describe("the hooks of the host at the start of a turn", () => {
         const { rows } = await rig.pool.query<{ wake: boolean; state: string }>("SELECT wake, state FROM cortex_inbox_items WHERE thread_id = $1", [threadId]);
         expect(rows).toEqual([{ wake: false, state: "new" }]);
     });
+
+    const outage = (): never => {
+        throw new HostOutage("the identity service restarts");
+    };
+    const wakeItemsOf = async (threadId: string): Promise<{ wake: boolean; state: string }[]> => {
+        const { rows } = await rig.pool.query<{ wake: boolean; state: string }>("SELECT wake, state FROM cortex_inbox_items WHERE thread_id = $1", [threadId]);
+        return rows;
+    };
+
+    it("keeps the wake of an item during an outage of the host, and runs the turn with the credential that the host then gives", async () => {
+        const scripted = scriptedModel([reply([text("Seen.")])], { resolveRequestHeaders: tokenHeaders });
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        turnCredentials.put(threadId, Object.assign(makeLocalAuth(), { token: "token-of-the-last-open" }));
+        const callId = `${threadId}-outage`;
+        (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+        credentialReads = [outage, outage, () => Object.assign(makeLocalAuth(), { token: "token-after-the-outage" })];
+        await turns.background.wake(threadId);
+        const turnId = wakeTurnIdOf(`call.done:${callId}`);
+        await waitUntil(() => credentialReads.length <= 1);
+
+        expect(await waitsForPerson(threadId)).toBe(false);
+        expect(await wakeItemsOf(threadId)).toEqual([{ wake: true, state: "new" }]);
+        expect(startedTurns.filter((turn) => turn.turnId === turnId)).toEqual([]);
+        expect(await turnRecords(threadId)).toEqual([]);
+        expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(turnId).getResult()).toMatchObject({ status: "done" });
+        expect(scripted.calls.map((call) => call.headers?.[TOKEN_HEADER])).toEqual(["token-after-the-outage"]);
+    }, 30_000);
+
+    it("goes on with the credential that a person puts while a wake turn waits out an outage of the host", async () => {
+        const scripted = scriptedModel([reply([text("Seen.")])], { resolveRequestHeaders: tokenHeaders });
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        turnCredentials.put(threadId, Object.assign(makeLocalAuth(), { token: "token-of-the-last-open" }));
+        const callId = `${threadId}-resumed`;
+        (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+        credentialReads = Array.from({ length: 20 }, () => outage);
+        await turns.background.wake(threadId);
+        await waitUntil(() => credentialReads.length <= 18);
+        turnCredentials.put(threadId, Object.assign(makeLocalAuth(), { token: "token-of-the-resume" }));
+
+        const ended = DBOS.retrieveWorkflow<ChatTurnEnd>(wakeTurnIdOf(`call.done:${callId}`)).getResult();
+        expect(await Promise.race([ended, Bun.sleep(12_000).then(() => "still waits")])).toMatchObject({ status: "done" });
+        expect(scripted.calls.map((call) => call.headers?.[TOKEN_HEADER])).toEqual(["token-of-the-resume"]);
+    }, 30_000);
+
+    it("holds the item of a wake when the host gives no credential after an outage", async () => {
+        const scripted = scriptedModel([reply([text("Never sent.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const callId = `${threadId}-gone`;
+        (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+        credentialReads = [outage, outage, () => undefined];
+        await turns.background.wake(threadId);
+
+        expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(wakeTurnIdOf(`call.done:${callId}`)).getResult()).toMatchObject({
+            status: "failed",
+            code: TURN_START_REFUSED,
+        });
+        expect(credentialReads).toEqual([]);
+        expect(await waitsForPerson(threadId)).toBe(true);
+        expect(await wakeItemsOf(threadId)).toEqual([{ wake: false, state: "new" }]);
+        expect(scripted.calls).toEqual([]);
+    }, 30_000);
+
+    it("ends a wake turn that a person stops during an outage, and starts no turn for its other items", async () => {
+        const scripted = scriptedModel([reply([text("Never sent.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-a`)))._unsafeUnwrap();
+        (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-b`)))._unsafeUnwrap();
+        credentialReads = Array.from({ length: 20 }, () => outage);
+        await turns.background.wake(threadId);
+        const turnId = wakeTurnIdOf(`call.done:${threadId}-a`);
+        await waitUntil(() => credentialReads.length <= 18);
+        await turns.stop(turnId);
+
+        expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(turnId).getResult()).toMatchObject({
+            status: "aborted",
+            opened: false,
+        });
+        expect(await DBOS.getWorkflowStatus(wakeTurnIdOf(`call.done:${threadId}-b`))).toBeNull();
+        expect(await waitsForPerson(threadId)).toBe(true);
+        expect(await wakeItemsOf(threadId)).toEqual([
+            { wake: false, state: "new" },
+            { wake: false, state: "new" },
+        ]);
+        expect(scripted.calls).toEqual([]);
+    }, 30_000);
+
+    it("starts no turn for the other items when a different process stops a wake turn during an outage", async () => {
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-a`)))._unsafeUnwrap();
+        (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-b`)))._unsafeUnwrap();
+        credentialReads = Array.from({ length: 20 }, () => outage);
+        await turns.background.wake(threadId);
+        const turnId = wakeTurnIdOf(`call.done:${threadId}-a`);
+        await waitUntil(() => credentialReads.length <= 18);
+        // The host of the turn goes away: its body leaves this process, and the workflow stays PENDING with no host here.
+        await DBOS.cancelWorkflow(turnId);
+        await executionLeft(turnId);
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'PENDING' WHERE workflow_uuid = $1", [turnId]);
+
+        await turns.stop(turnId);
+
+        expect(await DBOS.getWorkflowStatus(wakeTurnIdOf(`call.done:${threadId}-b`))).toBeNull();
+        expect(await waitsForPerson(threadId)).toBe(true);
+        expect(await wakeItemsOf(threadId)).toEqual([
+            { wake: false, state: "new" },
+            { wake: false, state: "new" },
+        ]);
+    }, 30_000);
+
+    it("holds the items of a waiting wake turn before its cancel, thus a wake during the stop finds none", async () => {
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-a`)))._unsafeUnwrap();
+        (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-b`)))._unsafeUnwrap();
+        credentialReads = Array.from({ length: 20 }, () => outage);
+        await turns.background.wake(threadId);
+        const turnId = wakeTurnIdOf(`call.done:${threadId}-a`);
+        await waitUntil(() => credentialReads.length <= 18);
+        await DBOS.cancelWorkflow(turnId);
+        await executionLeft(turnId);
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'PENDING' WHERE workflow_uuid = $1", [turnId]);
+        const cancel = DBOS.cancelWorkflow.bind(DBOS);
+        let atCancel: { wake: boolean; state: string }[] = [];
+        let queued = "";
+        const spy = spyOn(DBOS, "cancelWorkflow").mockImplementation(async (id, options) => {
+            if (id === turnId) {
+                atCancel = await wakeItemsOf(threadId);
+                const sent = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "still there?" });
+                if (sent.kind === "queued") queued = sent.itemId;
+            }
+            await cancel(id, options);
+        });
+        try {
+            await turns.stop(turnId);
+        } finally {
+            spy.mockRestore();
+        }
+
+        expect(atCancel.map((item) => item.wake)).toEqual([false, false]);
+        // The message came after the hold, thus it opens the next turn.
+        expect((await DBOS.getWorkflowStatus(wakeTurnIdOf(queued)))?.status).toBe("PENDING");
+        await turns.stop(wakeTurnIdOf(queued));
+    }, 30_000);
+
+    it("keeps a waiting wake turn when its items cannot be held at the stop, and a second stop ends it", async () => {
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const callId = `${threadId}-kept`;
+        (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+        credentialReads = Array.from({ length: 20 }, () => outage);
+        await turns.background.wake(threadId);
+        const turnId = wakeTurnIdOf(`call.done:${callId}`);
+        await waitUntil(() => credentialReads.length <= 18);
+        await DBOS.cancelWorkflow(turnId);
+        await executionLeft(turnId);
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'PENDING' WHERE workflow_uuid = $1", [turnId]);
+        transactionsFail = true;
+        try {
+            await expect(turns.stop(turnId)).rejects.toThrow();
+        } finally {
+            transactionsFail = false;
+        }
+        expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("PENDING");
+        expect(await wakeItemsOf(threadId)).toEqual([{ wake: true, state: "new" }]);
+
+        await turns.stop(turnId);
+        expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("CANCELLED");
+        expect(await waitsForPerson(threadId)).toBe(true);
+    }, 30_000);
+
+    it("ends a recovered turn that a person stops during an outage, and builds no agent for it", async () => {
+        parkedWrite = false;
+        credentialAfterRestart = makeLocalAuth();
+        provider = scriptedModel([callTools(toolCall("c1", "crash_after", {})), reply([text("Never sent.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const turnId = await startTurn(threadId);
+        await waitUntil(() => parkedWrite);
+        const ended = executionLeft(turnId).then(() => {
+            turnCredentials.drop(threadId);
+            credentialReads = Array.from({ length: 20 }, () => outage);
+        });
+        await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        await waitUntil(() => credentialReads.length < 20);
+        const builds = catalogService.failures;
+        catalogService.down = true;
+        try {
+            await turns.stop(turnId);
+            await waitUntilAsync(async () => (await turnRecords(threadId))[0]?.status === "aborted");
+            await executionLeft(turnId);
+
+            expect(catalogService.failures).toBe(builds);
+            expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("CANCELLED");
+        } finally {
+            catalogService.down = false;
+            credentialReads = [];
+        }
+    }, 30_000);
+
+    it("ends a waiting wake turn that a different process cancels", async () => {
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const callId = `${threadId}-canceled`;
+        (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+        credentialReads = Array.from({ length: 20 }, () => outage);
+        await turns.background.wake(threadId);
+        const turnId = wakeTurnIdOf(`call.done:${callId}`);
+        await waitUntil(() => credentialReads.length <= 18);
+        await DBOS.cancelWorkflow(turnId);
+
+        await executionLeft(turnId);
+        expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("CANCELLED");
+        expect(startedTurns.filter((turn) => turn.turnId === turnId)).toEqual([]);
+        expect(await wakeItemsOf(threadId)).toEqual([{ wake: true, state: "new" }]);
+    }, 30_000);
+
+    it("finishes the turn of a person that a recovery runs during an outage, with no resume", async () => {
+        toolRuns = 0;
+        parkedWrite = false;
+        credentialAfterRestart = makeLocalAuth();
+        provider = scriptedModel([callTools(toolCall("c1", "crash_after", {})), reply([text("after the outage")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const turnId = await startTurn(threadId);
+        await waitUntil(() => parkedWrite);
+        credentialAsync = true;
+        try {
+            const ended = executionLeft(turnId).then(() => {
+                turnCredentials.drop(threadId);
+                credentialReads = [outage];
+            });
+            const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+            const end = await Promise.race([handle.getResult(), Bun.sleep(15_000).then(() => "still waits")]);
+
+            expect(end).toMatchObject({ status: "done" });
+            expect((await readAll(turnId)).filter((frame) => frame.type === "data-pause")).toEqual([]);
+        } finally {
+            credentialAsync = false;
+        }
+    }, 30_000);
+
+    it("starts the turn of a person when the start hook answers after an outage", async () => {
+        provider = scriptedModel([reply([text("Hello.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        let calls = 0;
+        turnStarted = () => {
+            calls += 1;
+            return calls === 1 ? Promise.reject(new HostOutage("the identity service restarts")) : Promise.resolve();
+        };
+        try {
+            const turnId = await startTurn(threadId);
+
+            expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(turnId).getResult()).toMatchObject({ status: "done" });
+            expect(calls).toBe(2);
+            const { rows } = await rig.pool.query<{ state: string }>("SELECT state FROM cortex_inbox_items WHERE thread_id = $1", [threadId]);
+            expect(rows).toEqual([{ state: "taken" }]);
+        } finally {
+            turnStarted = undefined;
+        }
+    }, 30_000);
+
+    it("withdraws the message of a turn that a person stops during an outage of the start hook", async () => {
+        const scripted = scriptedModel([reply([text("Never sent.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        let calls = 0;
+        turnStarted = () => {
+            calls += 1;
+            return Promise.reject(new HostOutage("the identity service restarts"));
+        };
+        try {
+            const turnId = await startTurn(threadId);
+            await waitUntil(() => calls > 0);
+            await turns.stop(turnId);
+
+            expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(turnId).getResult()).toMatchObject({ status: "aborted", opened: false });
+            const { rows } = await rig.pool.query<{ state: string; withdrawn_cause: string }>(
+                "SELECT state, withdrawn_cause FROM cortex_inbox_items WHERE thread_id = $1",
+                [threadId],
+            );
+            expect(rows).toEqual([{ state: "withdrawn", withdrawn_cause: "stop" }]);
+            expect(scripted.calls).toEqual([]);
+        } finally {
+            turnStarted = undefined;
+        }
+    }, 30_000);
 
     it("does not refuse a wake turn that started when the host gives no credential to its recovery", async () => {
         parkedWrite = false;
@@ -4169,6 +4472,33 @@ describe("the credential of a sub-agent child", () => {
             credentialDelayMs = 10;
         }
     });
+
+    it("sends the model request of the child after an outage of the host, with no resume", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        credentialAsync = true;
+        dropCredentialBeforeChild = true;
+        credentialReads = [
+            () => {
+                throw new HostOutage("the identity service restarts");
+            },
+        ];
+        try {
+            childProvider = scriptedModel([reply([text("a report after the outage")])]).provider;
+            provider = scriptedModel([callTools(toolCall("cr2", "pausing_research", { brief: "read" })), reply([text("Done.")])]).provider;
+            const threadId = `thread-${rig.nextWorkflowId()}`;
+
+            const turnId = await startTurn(threadId);
+            const end = await Promise.race([DBOS.retrieveWorkflow(turnId).getResult(), Bun.sleep(15_000).then(() => "still waits")]);
+
+            expect(end).toMatchObject({ status: "done" });
+            expect(credentialReads).toEqual([]);
+            expect(JSON.stringify(await readAll(turnId))).not.toContain("data-pause");
+        } finally {
+            credentialAsync = false;
+            dropCredentialBeforeChild = false;
+            credentialReads = [];
+        }
+    }, 30_000);
 });
 
 describe("the interrupt of a model request", () => {

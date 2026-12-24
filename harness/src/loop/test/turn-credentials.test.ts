@@ -64,4 +64,34 @@ describe("the credential that a wake reads", () => {
         expect(await wakeRead()).toBe(ofTheHost);
         expect(turnCredentials.of({ threadId })).toBe(ofTheHost);
     });
+
+    it("gives the credential that a person puts between two reads, and asks the host no more", async () => {
+        let asks = 0;
+        const opened = makeLocalAuth();
+        turnCredentials.put(threadId, makeLocalAuth());
+        turnCredentials.setHostCredential(() => {
+            asks += 1;
+            throw new Error("the host does not answer");
+        });
+        const read = turnCredentials.reader({ threadId }, { hostFirst: true });
+        await expect(read()).rejects.toThrow("the host does not answer");
+        await expect(read()).rejects.toThrow("the host does not answer");
+        turnCredentials.put(threadId, opened);
+        expect(await read()).toBe(opened);
+        expect(asks).toBe(2);
+    });
+
+    it("gives no credential when the entry of the start goes between two reads and the host has none", async () => {
+        turnCredentials.put(threadId, makeLocalAuth());
+        let down = true;
+        turnCredentials.setHostCredential(() => {
+            if (down) throw new Error("the host does not answer");
+            return undefined;
+        });
+        const read = turnCredentials.reader({ threadId }, { hostFirst: true });
+        await expect(read()).rejects.toThrow("the host does not answer");
+        turnCredentials.drop(threadId);
+        down = false;
+        expect(await read()).toBeUndefined();
+    });
 });
