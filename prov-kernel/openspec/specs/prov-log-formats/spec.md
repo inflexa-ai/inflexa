@@ -2,27 +2,27 @@
 
 ## Purpose
 
-Define how the byte formats of the provenance log stay equal in independent implementations: one document that owns each format rule, and one set of vectors that pins the rules.
+Define how the byte formats of the provenance log stay equal in independent implementations: one set of vectors that decides each rule, and one document that explains the rules.
 
 ## Requirements
 
 ### Requirement: One document owns each format rule
 
-`prov-kernel/vectors/README.md` MUST state each rule of the canonical text, the leaf record format, the DSSE profile, the Statement, the predicates, the subject ids, the key id, the trust file, the head claim, and the bundle. Each other document MUST point to it, and MUST NOT state a rule again. It MUST list the inputs that stay open, and each relation between two parts of a log or of a bundle that no reader examines yet.
+`prov-kernel/vectors/README.md` MUST state each rule of the canonical text, the leaf record format, the DSSE profile, the Statement, the predicates, the subject ids, the fold, the key id, the trust file, the head claim, the bundle, and the relations of a bundle. A spec of a capability can state what the capability must give, and the README has the format. If a vector and the README do not agree, or if the README has two readings, the vector decides. For an input with no vector, the code of the package decides, and the input MUST become a vector. The README MUST list the inputs that stay open, and each relation between two parts of a log or of a bundle that no reader examines yet.
 
 #### Scenario: A reader looks for a rule
 
 - **WHEN** an implementer must know if a reader accepts an input
-- **THEN** the README gives the result, or lists the input as open
+- **THEN** a vector or the README gives the result, or the README lists the input as open
 
 #### Scenario: A reader looks for a relation that is open
 
-- **WHEN** an implementer must know what a verifier says about two parts of a bundle that do not agree, or about a part that is absent
-- **THEN** the README lists the relation as open until the verifier, and it says that an open relation is not a permission for a writer
+- **WHEN** an implementer must know what a verifier says about the document of a bundle or about a receipt
+- **THEN** the README lists the relation as open, and it says that an open relation is not a permission for a writer
 
 ### Requirement: One set of vectors serves each implementation
 
-The package MUST hold the vectors of the envelope, the predicates, the public keys, and the leaf record in one directory, in a format that each language reads with its standard JSON parser. A published vector MUST NOT change. A format change MUST get a new version and new vectors.
+The package MUST hold the vectors of the envelope, the predicates, the public keys, the leaf record, the fold, and the bundle in one directory, in a format that each language reads with its standard JSON parser. A published vector MUST NOT change. A format change MUST get a new version and new vectors.
 
 #### Scenario: A second implementation takes the vectors
 
@@ -31,7 +31,7 @@ The package MUST hold the vectors of the envelope, the predicates, the public ke
 
 ### Requirement: The vectors pin each rule
 
-Each vector MUST name its rule. For each rule of the README that a test with fixed inputs can show, at least one vector MUST fail in an implementation that does not obey the rule. Each field of a predicate MUST have a vector for each wrong form of its type. The README MUST list each rule that no vector shows. The trust file has no vectors. The head claim and the bundle get their vectors with the verifier of a bundle, and until then the README MUST list them there.
+Each vector MUST name its rule. For each rule of the README that a test with fixed inputs can show, at least one vector MUST fail in an implementation that does not obey the rule. Each field of a predicate MUST have a vector for each wrong form of its type. Each relation of a bundle MUST have a vector. The README MUST list each rule that no vector shows. The trust file has no vectors.
 
 #### Scenario: A reader does not obey one rule
 
@@ -73,7 +73,7 @@ A negative vector MUST hold an input that a reader refuses, and the reason. It M
 
 ### Requirement: The vectors have a source in the repository
 
-The package MUST hold the program that makes each vector file except `fold.json`, whose deltas come from the events of the kernel. The program MUST NOT use code of the kernel, so that a defect of the kernel cannot come into the vectors. Its output MUST be equal to each of these committed files, byte for byte. It MUST NOT read a vector file.
+The package MUST hold the program that makes each vector file except `fold.json`, which has no source in the repository. The program MUST NOT use code of the kernel, so that a defect of the kernel cannot come into the vectors. Its output MUST be equal to each of these committed files, byte for byte. It MUST NOT read a vector file.
 
 #### Scenario: The program and the committed files agree
 
