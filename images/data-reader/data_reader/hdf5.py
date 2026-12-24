@@ -24,6 +24,7 @@ class _Chunks(NamedTuple):
 class Hdf5:
     def __init__(self, remote: Remote) -> None:
         self.remote = remote
+        remote.has_nodes = True
         # The reader decodes each chunk one time, thus the cache of chunks only takes memory.
         self.file = h5py.File(remote, "r", rdcc_nbytes=0)
         self._chunks: dict[Any, _Chunks] = {}

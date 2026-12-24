@@ -20,6 +20,7 @@ from data_reader.remote import Range, Remote
 from data_reader.report import Report
 from data_reader.request import Kind, Read, Region
 from data_reader.table import MISSING_IN_R
+from data_reader.tiles import jpeg
 from data_reader.viewers import answer_of
 
 _READS: tuple[tuple[Kind, str], ...] = (
@@ -79,6 +80,12 @@ def _r_file() -> bytes:
     return b"X\n" + struct.pack(">3i", 2, 0, 0) + table + attributes(**about)
 
 
+def _image() -> bytes:
+    """A TIFF with one gray pixel."""
+    tags = ((256, 1), (257, 1), (258, 8), (259, 1), (262, 1), (273, 8), (277, 1), (278, 1), (279, 1))
+    return b"II*\0" + struct.pack("<IQH", 16, 0, len(tags)) + b"".join(struct.pack("<HHII", tag, 4, 1, n) for tag, n in tags) + bytes(4)
+
+
 for _pack in (bytes, gzip.compress, bz2.compress, lzma.compress):
     for _read in (Read("facts", 1), Read("rows", 1, columns=(0, 1), count=1)):
         answer_of(Held(_pack(_r_file())), True, _read, Report())
@@ -87,3 +94,7 @@ for _layout in ("dense", "csr_matrix", "csc_matrix"):
     for _kind, _name in _READS:
         for _region in (None, Region("X_umap", (0, 1), (0, 0))):
             answer_of(Held(_file(_layout)), False, Read(_kind, 1, _region, _name), Report())
+
+# The library of the images starts its threads at the first pixels, and a fork has no threads. Thus this process reads the facts only.
+answer_of(Held(_image()), False, Read("facts", 1), Report())
+jpeg(np.zeros((1, 1, 3), "u1"))

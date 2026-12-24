@@ -58,7 +58,7 @@ class Cells:
         report.layout = next((part.matrix.layout for part in self._parts if part.matrix), "none")
 
     def answer(self, read: Read) -> bytes:
-        if read.kind == "rows":
+        if read.kind == "rows" or read.kind == "tiles":
             raise ReadError("not_found", "name")
         if read.kind == "features":
             return json.dumps({"names": self._search(read.name)}).encode()
