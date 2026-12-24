@@ -330,7 +330,7 @@ The command MUST be idempotent. A failure MUST print the reason and exit with co
 
 ### Requirement: `inflexa down` stops the infrastructure containers
 
-`inflexa down` SHALL stop and remove all compose-managed containers, SearXNG included, and the shared network. With `--delete-data`, it SHALL also delete the Postgres data directory and the proxy credentials directory, but only after the user types exactly "I understand" at a confirmation prompt. Non-interactive terminals SHALL decline the destructive confirmation.
+`inflexa down` SHALL stop and remove all compose-managed containers, SearXNG included, the shared network, and the container of the data reader. With `--delete-data`, it SHALL also delete the Postgres data directory and the proxy credentials directory, but only after the user types exactly "I understand" at a confirmation prompt. Non-interactive terminals SHALL decline the destructive confirmation.
 
 `inflexa down` stops the Postgres of a live local server, which is the backend of each client. Thus it SHALL refuse while a local server runs, before any prompt and before any container work. It SHALL refuse in each of these cases:
 
@@ -344,6 +344,12 @@ The refusal SHALL name `inflexa server stop` as the remedy.
 
 - **WHEN** `inflexa down` runs
 - **THEN** `compose down` stops the compose-managed containers, SearXNG included, and removes the shared network
+
+#### Scenario: A reader of a killed server
+
+- **GIVEN** a container of the data reader that a killed server left
+- **WHEN** `inflexa down` runs
+- **THEN** the container of the data reader is removed
 
 #### Scenario: Delete data with confirmation
 
