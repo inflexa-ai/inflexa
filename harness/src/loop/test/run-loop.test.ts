@@ -1,7 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { APICallError } from "@ai-sdk/provider";
 import { Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
@@ -11,8 +13,10 @@ import { z } from "zod";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { forSubAgent } from "../../auth/types.js";
+import { AccessRefused, CredentialRefused, HostOutage } from "../../catalog/sign-in.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { isInterruptedMessage } from "../../memory/ai-sdk-message-storage.js";
+import { NOT_RUN_TOOL_RESULT, STOPPED_TOOL_RESULT } from "../../memory/tool-call-integrity.js";
 import { createAiSdkProvider } from "../../providers/ai-sdk.js";
 import { modelFailureOf } from "../../providers/errors.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
@@ -1569,6 +1573,238 @@ describe("the call records of a cut reply", () => {
 
         expect(await run()).toBe("aborted");
         expect(folded).toEqual(["done"]);
+    });
+
+    /** A reply whose first call goes on after the abort of the second call, for `lateMs`. */
+    async function stopBeside(lateMs: number): Promise<{ readonly folded: string[]; readonly output: unknown }> {
+        const folded: string[] = [];
+        const stop = new AbortController();
+        const late = defineTool({
+            id: "late",
+            description: "End after the stop.",
+            inputSchema: z.object({}),
+            concurrent: true,
+            view: "none",
+            describeCall: "none",
+            foldCallRecord: (record: { readonly name: string }) => {
+                folded.push(record.name);
+            },
+            execute: async (_input, ctx) => {
+                if (!ctx.signal.aborted) await once(ctx.signal, "abort");
+                await sleep(lateMs, undefined, { ref: false });
+                return ok(withToolCallRecord({ marked: true }, { name: "late" }));
+            },
+        });
+        const stops = defineTool({
+            id: "stops",
+            description: "Stop the turn.",
+            inputSchema: z.object({}),
+            concurrent: true,
+            view: "none",
+            describeCall: "none",
+            execute: () => {
+                stop.abort();
+                return Promise.reject(new DOMException("stopped", "AbortError"));
+            },
+        });
+        const { messages, finish } = await runLoop(agentWith([late, stops]), [user("go")], makeSession(), {
+            provider: scriptedModel([callTools(toolCall("c1", "late", {}), toolCall("c2", "stops", {}))]).provider,
+            emit: () => undefined,
+            signal: stop.signal,
+        });
+        expect(finish.reason).toBe("aborted");
+        return { folded, output: toolResultsOf(messages).find((result) => result.toolCallId === "c1")?.output };
+    }
+
+    it("give the record and the result of a call that ends shortly after a stop", async () => {
+        expect(await stopBeside(50)).toEqual({ folded: ["late"], output: { type: "json", value: { marked: true } } });
+    });
+
+    it("do not hold a stop for a call that ignores it, and the model reads that the call started", async () => {
+        expect(await stopBeside(60_000)).toEqual({ folded: [], output: { type: "error-text", value: STOPPED_TOOL_RESULT } });
+        expect(STOPPED_TOOL_RESULT).toBe(
+            "Stopped: this call started, and it was stopped before it gave a result. Nobody knows if it finished. Look at what it did before you run it again.",
+        );
+    }, 10_000);
+
+    /** A tool that runs `body`, and its reads of the abort. */
+    const toolOf = (id: string, concurrent: boolean, body: (signal: AbortSignal) => Promise<void>, folded: string[] = []): Tool =>
+        defineTool({
+            id,
+            description: `Run ${id}.`,
+            inputSchema: z.object({}),
+            concurrent,
+            view: "none",
+            describeCall: "none",
+            foldCallRecord: (record: { readonly name: string }) => {
+                folded.push(record.name);
+            },
+            execute: async (_input, ctx) => {
+                await body(ctx.signal);
+                return ok(withToolCallRecord({ done: id }, { name: id }));
+            },
+        });
+
+    const aborted = async (signal: AbortSignal): Promise<void> => {
+        if (!signal.aborted) await once(signal, "abort");
+    };
+
+    /** Run a reply with one call of each tool, in order. A failure that pauses ends as `resumed`. */
+    async function runBeside(
+        tools: readonly Tool[],
+        stop = new AbortController(),
+        emit: LoopOptions["emit"] = () => undefined,
+    ): Promise<{ readonly reason: string; readonly paused: unknown[]; readonly outputs: unknown[] }> {
+        const paused: unknown[] = [];
+        const script = [callTools(...tools.map((tool) => toolCall(tool.id, tool.id, {}))), reply([text("on")])];
+        const { messages, finish } = await runLoop(agentWith([...tools]), [user("go")], makeSession(), {
+            provider: scriptedModel(script).provider,
+            emit,
+            signal: stop.signal,
+            pause: (failure, _attempt, signal) => {
+                paused.push(failure);
+                return Promise.resolve(signal.aborted ? "abort" : "resume");
+            },
+        });
+        return { reason: finish.reason, paused, outputs: toolResultsOf(messages).map((result) => result.output) };
+    }
+
+    const NOT_RUN = { type: "error-text", value: NOT_RUN_TOOL_RESULT };
+    const STOPPED = { type: "error-text", value: STOPPED_TOOL_RESULT };
+
+    it("do not start a call that waits behind a call with a failure of the host", async () => {
+        let ran = false;
+        const fails = toolOf("fails", false, () => Promise.reject(new HostOutage()));
+        const queued = toolOf("queued", false, () => {
+            ran = true;
+            return Promise.resolve();
+        });
+
+        const { reason, outputs } = await runBeside([fails, queued]);
+
+        expect({ reason, ran, outputs }).toEqual({ reason: "stop", ran: false, outputs: [NOT_RUN, NOT_RUN] });
+    });
+
+    it("do not start a call that waits behind a call that a person stopped", async () => {
+        let ran = false;
+        const stop = new AbortController();
+        const works = toolOf("works", false, async (signal) => {
+            stop.abort();
+            signal.throwIfAborted();
+            await Promise.reject(new Error("the stop did not reach the call"));
+        });
+        const queued = toolOf("queued", false, () => {
+            ran = true;
+            return Promise.resolve();
+        });
+
+        const { reason, outputs } = await runBeside([works, queued], stop);
+
+        expect({ reason, ran, outputs }).toEqual({ reason: "aborted", ran: false, outputs: [STOPPED, NOT_RUN] });
+    });
+
+    it("pause on the failure of the host that comes after the AbortError of a call beside it", async () => {
+        const outage = new HostOutage("the vault does not answer");
+        const stopped = toolOf("stopped", true, () => Promise.reject(new DOMException("the replay of a stopped call", "AbortError")));
+        const fails = toolOf("fails", true, async (signal) => {
+            await aborted(signal);
+            throw outage;
+        });
+
+        const { reason, paused, outputs } = await runBeside([stopped, fails]);
+
+        expect({ reason, outputs }).toEqual({ reason: "stop", outputs: [STOPPED, NOT_RUN] });
+        expect(paused).toMatchObject([{ name: "HostOutage", message: outage.message }]);
+    });
+
+    it("read a call as stopped when it wraps the reason of the cut", async () => {
+        const wraps = toolOf("wraps", true, async (signal) => {
+            await aborted(signal);
+            const reason: unknown = signal.reason;
+            throw reason instanceof HostOutage ? new HostOutage("the script stopped", { cause: reason }) : reason;
+        });
+        const fails = toolOf("fails", true, () => Promise.reject(new HostOutage()));
+
+        expect((await runBeside([wraps, fails])).outputs).toEqual([STOPPED, NOT_RUN]);
+    });
+
+    it("end the wait for a call beside a failure of the host when a person stops the turn", async () => {
+        const stop = new AbortController();
+        const ignores = toolOf("ignores", true, async (signal) => {
+            await aborted(signal);
+            stop.abort();
+            await sleep(60_000, undefined, { ref: false });
+        });
+        const fails = toolOf("fails", true, () => Promise.reject(new HostOutage()));
+        const startedAt = performance.now();
+
+        const { reason, outputs } = await runBeside([ignores, fails], stop);
+
+        expect({ reason, outputs }).toEqual({ reason: "aborted", outputs: [STOPPED, NOT_RUN] });
+        expect(performance.now() - startedAt).toBeGreaterThan(5_000);
+    }, 20_000);
+
+    it("do not fold after a cancel that comes after a failure of the host", async () => {
+        const folded: string[] = [];
+        const done = toolOf("done", true, () => Promise.resolve(), folded);
+        const fails = toolOf("fails", true, () => Promise.reject(new HostOutage()));
+        const canceled = toolOf("canceled", true, async (signal) => {
+            await aborted(signal);
+            throw new DBOSErrors.DBOSWorkflowCancelledError("w-1");
+        });
+
+        const ended = await runBeside([done, fails, canceled]).catch((failure: unknown) => failure);
+
+        expect(ended).toBeInstanceOf(DBOSErrors.DBOSWorkflowCancelledError);
+        expect(folded).toEqual([]);
+    });
+
+    it("end the wait for a call that ignores its signal when a cancel comes after a failure of the host", async () => {
+        const released = Promise.withResolvers<undefined>();
+        const ignores = toolOf("ignores", true, () => released.promise);
+        const fails = toolOf("fails", true, () => Promise.reject(new HostOutage()));
+        const canceled = toolOf("canceled", true, async (signal) => {
+            await aborted(signal);
+            // The loop is in its wait after this time. A cancel before the wait passes too, thus a slow machine gives no failure.
+            await sleep(100);
+            throw new DBOSErrors.DBOSWorkflowCancelledError("w-1");
+        });
+
+        const ended = runBeside([ignores, fails, canceled]).catch((failure: unknown) => failure);
+        const end = await Promise.race([ended, sleep(3_000, "waits for the call")]);
+        released.resolve(undefined);
+        await ended;
+
+        expect(end).toBeInstanceOf(DBOSErrors.DBOSWorkflowCancelledError);
+    });
+
+    it("fail, and do not pause, when the step of the call with the failure of the host is not stored", async () => {
+        const fails = toolOf("fails", true, () => Promise.reject(new HostOutage()));
+        const refused = new Error("the stream refused the event");
+        const emit: LoopOptions["emit"] = (event) => (event.type === "tool-started" ? sleep(20).then(() => Promise.reject(refused)) : undefined);
+
+        expect(await runBeside([fails], undefined, emit).catch((failure: unknown) => failure)).toBe(refused);
+    });
+
+    it("fail on a refused access with no wait, also behind an outage of the host", async () => {
+        const fails = toolOf("fails", true, () => Promise.reject(new HostOutage()));
+        const refused = toolOf("refused", true, async (signal) => {
+            await aborted(signal);
+            throw new AccessRefused("the account is closed", false);
+        });
+
+        expect(await runBeside([fails, refused]).catch((failure: unknown) => failure)).toMatchObject({ name: "AccessRefused", suspend: false });
+    });
+
+    it("pause on the first failure in the order of the calls, whichever comes first", async () => {
+        const late = toolOf("late", true, async (signal) => {
+            await aborted(signal);
+            throw new CredentialRefused();
+        });
+        const fails = toolOf("fails", true, () => Promise.reject(new HostOutage()));
+
+        expect((await runBeside([late, fails])).paused).toMatchObject([{ name: "CredentialRefused" }]);
+        expect((await runBeside([fails, late])).paused).toMatchObject([{ name: "HostOutage" }]);
     });
 
     it("do not fold after a cancel of the workflow", async () => {

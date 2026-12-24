@@ -28,7 +28,7 @@ import { storedMessagesToChat } from "../../memory/conversation-display-replay.j
 import { createThreadStore } from "../../memory/thread-store.js";
 import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
 import { conversationRecordTurn, createThreadHistory, type StoredMessage } from "../../memory/thread-history.js";
-import { NOT_RUN_TOOL_RESULT } from "../../memory/tool-call-integrity.js";
+import { STOPPED_TOOL_RESULT } from "../../memory/tool-call-integrity.js";
 import { deriveThreadTitle } from "../../memory/derive-thread-title.js";
 import { createPostgresMemory } from "../../memory/postgres-memory.js";
 import { findQuotedUserTurn } from "../../memory/postgres-store.js";
@@ -1149,7 +1149,7 @@ describe("the run of a chat turn", () => {
         expect(JSON.stringify(storedMessagesToChat(await storedRows()))).not.toContain("The user interrupted");
     });
 
-    it("closes failed on an AbortError of a tool under a live signal, and keeps the call with a not-run result", async () => {
+    it("closes failed on an AbortError of a tool under a live signal, and the model reads that the call started", async () => {
         const stall = defineTool({
             id: "stall",
             description: "Throws an AbortError that no abort of the turn caused.",
@@ -1168,7 +1168,7 @@ describe("the run of a chat turn", () => {
         const rows = await storedRows();
         expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "user", "assistant", "tool", "user"]);
         const answer = toolResultParts(presentAt(rows, 4).message);
-        expect(answer.map((part) => [part.toolCallId, part.output])).toEqual([["tu-1", { type: "error-text", value: NOT_RUN_TOOL_RESULT }]]);
+        expect(answer.map((part) => [part.toolCallId, part.output])).toEqual([["tu-1", { type: "error-text", value: STOPPED_TOOL_RESULT }]]);
     });
 
     it("writes no row and no record when the resolver refuses the thread type", async () => {

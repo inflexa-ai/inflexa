@@ -29,6 +29,14 @@ export function notRunResult(call: Pick<ToolCallPart, "toolCallId" | "toolName">
     };
 }
 
+export const STOPPED_TOOL_RESULT =
+    "Stopped: this call started, and it was stopped before it gave a result. Nobody knows if it finished. Look at what it did before you run it again.";
+
+/** The result of a call that started and gave none. The model must not read such a call as a call that did not run. */
+export function stoppedResult(call: Pick<ToolCallPart, "toolCallId" | "toolName">): ToolResultPart {
+    return { ...notRunResult(call), output: { type: "error-text", value: STOPPED_TOOL_RESULT } };
+}
+
 /** One tool call that {@link answerUnansweredToolCalls} answered, identified for the caller's diagnostic record. */
 export type AnsweredToolCall = {
     readonly toolCallId: string;
