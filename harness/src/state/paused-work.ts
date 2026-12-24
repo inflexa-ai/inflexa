@@ -18,10 +18,12 @@ import type { RunSession } from "../auth/types.js";
 import type { AnalysisWorkKind, PauseCause, PauseWaiter, WorkKind } from "../contracts/chat-parts.js";
 import { PauseCauseSchema, PauseWaiterSchema } from "../contracts/schemas/chat-parts.js";
 import { withThreadSignalSql } from "../inbox/thread-events.js";
+import { stripNulCharacters } from "../input-sanitization.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { SERVICE_UNAVAILABLE } from "../lib/hooks.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
+import { lockRun } from "./runs.js";
 
 /** The owner of a paused workflow: an analysis, or an index root whose profile waits. */
 export type PauseOwner = { readonly analysisId: string; readonly indexRootId?: undefined } | { readonly indexRootId: string; readonly analysisId?: undefined };
@@ -181,6 +183,14 @@ function suspendedSql({ workId, activeStatuses, exceptWorkflowId }: { workId: st
                    ${exceptWorkflowId === undefined ? "" : `AND p.workflow_id <> ${exceptWorkflowId}`}
                    AND NOT EXISTS (SELECT FROM dbos.notifications n WHERE n.message_uuid = p.topic || '::' || p.workflow_id)
              )`;
+}
+
+/**
+ * The condition on a row of `cortex_runs` that makes it a paused run: it is `running`, and its credential is suspended.
+ * A run whose workflows wait only in `retrying` is not paused, because time ends the wait.
+ */
+function pausedRunSql(activeStatuses: string): string {
+    return `cortex_runs.status = 'running' AND ${suspendedSql({ workId: "cortex_runs.run_id", activeStatuses })}`;
 }
 
 /** The insert of one row from `source`, which gives the values of {@link valuesOf} in the order of the columns. */
@@ -403,5 +413,39 @@ export function readRunCredentialState(
             [waiting.workflowId, waiting.workId, ACTIVE_STATUSES],
         );
         return { live: rows[0]?.live === true, suspended: rows[0]?.suspended === true };
+    });
+}
+
+/** Whether the run is paused now. It takes no lock, thus only {@link endPausedRun} decides about the row. */
+export function isRunPaused(pool: Querier, runId: string): ResultAsync<boolean, DbError> {
+    return tryQuery("pausedWork.isRunPaused", async () => {
+        const { rows } = await pool.query<{ paused: boolean }>(
+            `SELECT EXISTS (SELECT FROM cortex_runs WHERE run_id = $1 AND ${pausedRunSql("$2")}) AS paused`,
+            [runId, ACTIVE_STATUSES],
+        );
+        return rows[0]?.paused === true;
+    });
+}
+
+/**
+ * Set a paused run to `canceled` in the transaction of `client`, and tell whether it changed the row. The row stays
+ * locked until that transaction ends. The test of the pause is a later statement than the lock, thus it reads the
+ * messages of a resume that held the lock before.
+ */
+export function endPausedRun(
+    client: TransactionQuerier,
+    run: { readonly runId: string; readonly analysisId: string },
+    reason: string,
+): ResultAsync<boolean, DbError> {
+    return lockRun(client, run).andThen((status) => {
+        if (status !== "running") return okAsync(false);
+        return tryMutation("pausedWork.endRun", async () => {
+            const { rowCount } = await client.query({
+                text: `UPDATE cortex_runs SET status = 'canceled', completed_at = $2, error = $3
+                        WHERE run_id = $1 AND ${pausedRunSql("$4")}`,
+                values: [run.runId, new Date().toISOString(), stripNulCharacters(reason), ACTIVE_STATUSES],
+            });
+            return (rowCount ?? 0) > 0;
+        });
     });
 }

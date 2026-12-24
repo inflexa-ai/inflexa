@@ -98,6 +98,7 @@ import type { RunSession } from "../auth/types.js";
 import { MAX_FILES_NOT_STORED } from "../execution/artifact-registry.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import { endRunAgent } from "../execution/run-canceler.js";
+import { runEndIdOf } from "../execution/run-launcher.js";
 import { RUN_END_EVENT_KEY, type RecordedRunEnd } from "../execution/run-end-record.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { deliverNotice, passGate, type GateRefusal } from "../lib/hooks.js";
@@ -221,6 +222,8 @@ export type ExecuteAnalysisInput = {
      * them, and it reads their summaries, artifacts, and methods in the run of the map. Absent: the run runs each step.
      */
     readonly reusedStepRunById?: Readonly<Record<string, string>>;
+    /** The paused run whose row the launch of this retry ended. The body waits for the end of its work before the first step. */
+    readonly endsRunId?: string;
     /**
      * Durable `RunSession` that the launch authorized.
      * Carries the run-authorization credential, identity, scope, and `runFrame.runId`.
@@ -1231,6 +1234,16 @@ async function endOfFailedBody(
     };
 }
 
+/** Wait until no work of the paused run is left. A failed end costs the work of that run, never this run. */
+async function waitForEndOf(endsRunId: string, logger: Logger): Promise<void> {
+    try {
+        await DBOS.retrieveWorkflow(runEndIdOf(endsRunId)).getResult();
+    } catch (err) {
+        if (isWorkflowCancellation(err)) throw err;
+        logger.error("the work of the paused run that this run replaced did not end", { endsRunId, ...logger.errorFields(err) });
+    }
+}
+
 /** Run the plan to its end. An error that leaves it is a failure of the body, and no failure of a step. */
 async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, progress: RunProgress): Promise<RunEnd> {
     const logger = (deps.logger ?? createNoopLogger()).named("executeAnalysis").with({ analysisId: input.analysisId });
@@ -1263,6 +1276,7 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
         });
     // In the body and not in a step, as each emit of the run: a recovery emits again, and the consumer drops the copy.
     emitApproval(deps.provenance, logger, input);
+    if (input.endsRunId !== undefined) await waitForEndOf(input.endsRunId, logger);
     const init = await validateAndInit(input, runId, deps, pauseAs({ kind: "run" }));
     if (init.kind === "charge-refused") {
         return {

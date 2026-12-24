@@ -56,7 +56,7 @@ const CREDENTIAL_TURN: Work = {
     analysisId: A,
     threadId: "thread-1",
     userId: null,
-    waiting: [{ workflowId: "turn-1", state: "paused", cause: { kind: "credential" }, attempt: 0, pausedAt: PAUSED_AT }],
+    waiting: [{ workflowId: "turn-1", state: "paused", cause: { kind: "credential" }, attempt: 0, userId: null, pausedAt: PAUSED_AT }],
 };
 
 /** A run whose two steps wait: one on a refusal of the host, one on the timer of an outage. */
@@ -66,8 +66,16 @@ const PAUSED_RUN: Work = {
     analysisId: A,
     userId: null,
     waiting: [
-        { workflowId: "run-1-0", state: "paused", cause: { kind: "host", reason: "payment_required" }, attempt: 0, pausedAt: PAUSED_AT },
-        { workflowId: "run-1-1", state: "retrying", cause: { kind: "outage" }, attempt: 1, retryAt: "2026-10-27T10:05:00.000Z", pausedAt: PAUSED_AT },
+        { workflowId: "run-1-0", state: "paused", cause: { kind: "host", reason: "payment_required" }, attempt: 0, userId: null, pausedAt: PAUSED_AT },
+        {
+            workflowId: "run-1-1",
+            state: "retrying",
+            cause: { kind: "outage" },
+            attempt: 1,
+            userId: null,
+            retryAt: "2026-10-27T10:05:00.000Z",
+            pausedAt: PAUSED_AT,
+        },
     ],
 };
 
@@ -193,6 +201,7 @@ describe("GET {A}/paused-work", () => {
                     state: "paused",
                     cause: { kind: "outage" },
                     attempt: 0,
+                    userId: null,
                     pausedAt: "2026-10-27T10:00:00.000Z",
                 },
                 {
@@ -201,6 +210,7 @@ describe("GET {A}/paused-work", () => {
                     state: "paused",
                     cause: { kind: "outage" },
                     attempt: 0,
+                    userId: null,
                     pausedAt: "2026-10-27T10:02:00.000Z",
                 },
             ],
@@ -249,6 +259,7 @@ describe("GET /api/v1/paused-work", () => {
                 state: "paused",
                 cause: { kind: "outage" },
                 attempt: 0,
+                userId: null,
                 pausedAt: PAUSED_AT,
             },
         ],
@@ -370,7 +381,7 @@ describe("POST {A}/paused-work/:workId/resume", () => {
             threadsWaitingForPerson: () => Promise.resolve([]),
             attention: () => Promise.resolve([]),
             stop: () => Promise.resolve({ kind: "not_found" }),
-            resume: () => Promise.resolve({ kind: "refused", reason: "only the subject can renew" }),
+            resume: () => Promise.resolve({ kind: "refused", cause: "renewal_refused", reason: "only the subject can renew" }),
             hold: () => Promise.resolve({ kind: "not_found" }),
         };
         const response = await appWith(readyBoot(refusing)).request("/run-1/resume", { method: "POST" });

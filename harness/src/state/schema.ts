@@ -87,6 +87,8 @@ export const CortexRunRowSchema = z.object({
     mandateId: z.string().nullable(), // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
     planId: z.string().nullable(),
     retriedFromRunId: z.string().nullable(),
+    /** The newest run that retried this run. */
+    retriedBy: z.object({ runId: z.string(), userId: z.string().nullable() }).nullable(),
     userId: z.string().nullable(),
 });
 export type CortexRunRow = z.infer<typeof CortexRunRowSchema>;

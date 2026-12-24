@@ -7,7 +7,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import type { Pool } from "pg";
+import { errAsync } from "neverthrow";
+import type { Pool, PoolClient } from "pg";
 
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import type { RunSession } from "../../auth/types.js";
@@ -17,8 +18,9 @@ import type { Migration } from "kysely/migration";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { HOLD_MESSAGE, RESUME_MESSAGE } from "../../workflows/pause.js";
+import { withTransaction, type DbError, type TransactionQuerier } from "../../lib/db-result.js";
 import { initCortexState } from "../init.js";
-import { insertRun } from "../runs.js";
+import { insertRun, lockRun, queryRun, updateRunStatus } from "../runs.js";
 import { endTheSuspendedRuns } from "../migrations/20261028120100_end_the_suspended_runs.js";
 import { recordThePausedWork } from "../migrations/20261028120000_record_the_paused_work.js";
 import { recordTheWaiterOfAPause } from "../migrations/20261102120000_record_the_waiter_of_a_pause.js";
@@ -27,6 +29,8 @@ import {
     clearPause,
     clearPauses,
     clearPausesOfWork,
+    endPausedRun,
+    isRunPaused,
     queryPauses,
     queryPausesOfWork,
     readInPlaceWait,
@@ -527,6 +531,248 @@ describe("the record of a pause of a run", () => {
         await waiting({ analysisId: "a2" });
 
         expect(await recordsOf()).toEqual([]);
+    });
+});
+
+describe("the end of a paused run and the lock of a resume", () => {
+    const RUN = { runId: "run-1", analysisId: "a1" };
+    const REASON = "Run canceled";
+    const clients: PoolClient[] = [];
+
+    beforeEach(async () => {
+        (await insertRun(pool, { ...RUN, workflowName: "executeAnalysis" }))._unsafeUnwrap();
+    });
+
+    // A destroyed connection takes its open transaction with it, also after a test that failed.
+    afterEach(() => {
+        for (const client of clients.splice(0)) client.release(true);
+    });
+
+    async function transaction(begin = "BEGIN"): Promise<PoolClient> {
+        const client = await pool.connect();
+        clients.push(client);
+        await client.query(begin);
+        return client;
+    }
+
+    /** Resolve when a different backend waits for a lock that the backend of `holder` holds. */
+    async function someoneWaitsOn(holder: PoolClient): Promise<void> {
+        const { rows } = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+        const deadline = Date.now() + 3_000;
+        while (Date.now() < deadline) {
+            const blocked = await pool.query("SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", [rows[0]?.pid]);
+            if ((blocked.rowCount ?? 0) > 0) return;
+            await sleep(10);
+        }
+        throw new Error("no backend waits for the holder of the lock");
+    }
+
+    async function rowOfRun(): Promise<{ status?: string; completedAt?: string | null; error?: string | null }> {
+        const row = (await queryRun(pool, RUN.runId))._unsafeUnwrap();
+        return { status: row?.status, completedAt: row?.completedAt, error: row?.error };
+    }
+
+    const RUNNING = { status: "running", completedAt: null, error: null };
+
+    /** The answer of the check without a lock, then the end in a transaction of its own. */
+    async function end(run = RUN): Promise<{ paused: boolean; ended: boolean }> {
+        const paused = (await isRunPaused(pool, run.runId))._unsafeUnwrap();
+        const ended = (await withTransaction(pool, "test.endPausedRun", (client) => endPausedRun(client, run, REASON)))._unsafeUnwrap();
+        return { paused, ended };
+    }
+
+    it("cancels a paused run with the time and the reason, one time", async () => {
+        await waiting();
+
+        expect(await end()).toEqual({ paused: true, ended: true });
+
+        const canceled = await rowOfRun();
+        expect(canceled).toMatchObject({ status: "canceled", error: REASON });
+        expect(typeof canceled.completedAt).toBe("string");
+        expect(await end()).toEqual({ paused: false, ended: false });
+    });
+
+    it("cancels a run while a resume reached one paused step and not the other", async () => {
+        await resume(await waiting());
+        await waiting();
+
+        expect(await end()).toEqual({ paused: true, ended: true });
+    });
+
+    it("cancels a run whose step holds only a hold", async () => {
+        await hold(await waiting());
+
+        expect(await end()).toEqual({ paused: true, ended: true });
+    });
+
+    it("keeps a run with no wait", async () => {
+        expect(await end()).toEqual({ paused: false, ended: false });
+        expect(await rowOfRun()).toEqual(RUNNING);
+    });
+
+    it("keeps a run that waits only in retrying", async () => {
+        await waiting({ state: "retrying", cause: { kind: "outage" }, retryAt: "2026-10-28T10:05:00.000Z" });
+
+        expect(await end()).toEqual({ paused: false, ended: false });
+        expect(await rowOfRun()).toEqual(RUNNING);
+    });
+
+    it("keeps a run whose resume is sent", async () => {
+        await resume(await waiting());
+
+        expect(await end()).toEqual({ paused: false, ended: false });
+        expect(await rowOfRun()).toEqual(RUNNING);
+    });
+
+    it("keeps a run whose paused workflow ended", async () => {
+        await waiting({}, "CANCELLED");
+
+        expect(await end()).toEqual({ paused: false, ended: false });
+        expect(await rowOfRun()).toEqual(RUNNING);
+    });
+
+    it("keeps the terminal row of a run that still has a row of a pause", async () => {
+        await waiting();
+        (await updateRunStatus(pool, RUN.runId, "failed", "boom"))._unsafeUnwrap();
+        const ended = await rowOfRun();
+
+        expect(await end()).toEqual({ paused: false, ended: false });
+        expect(await rowOfRun()).toEqual(ended);
+    });
+
+    it("keeps a paused run that a different analysis names", async () => {
+        await waiting();
+
+        expect(await end({ runId: RUN.runId, analysisId: "a2" })).toEqual({ paused: true, ended: false });
+        expect(await rowOfRun()).toEqual(RUNNING);
+    });
+
+    it("leaves the run paused when the transaction of the caller rolls back", async () => {
+        await waiting();
+        let ended: boolean | undefined;
+
+        const outcome = await withTransaction<never, DbError | "launch failed">(pool, "test.rollback", (client) =>
+            endPausedRun(client, RUN, REASON).andThen((changed) => {
+                ended = changed;
+                return errAsync("launch failed" as const);
+            }),
+        );
+
+        expect(outcome._unsafeUnwrapErr()).toBe("launch failed");
+        expect(ended).toBe(true);
+        expect(await rowOfRun()).toEqual(RUNNING);
+        expect((await isRunPaused(pool, RUN.runId))._unsafeUnwrap()).toBe(true);
+    });
+
+    it("gives the status of a run when it locks it, only in its own analysis", async () => {
+        const client = await transaction();
+
+        expect((await lockRun(client, RUN))._unsafeUnwrap()).toBe("running");
+        expect((await lockRun(client, { runId: RUN.runId, analysisId: "a2" }))._unsafeUnwrap()).toBeNull();
+        expect((await lockRun(client, { runId: "run-absent", analysisId: "a1" }))._unsafeUnwrap()).toBeNull();
+        (await updateRunStatus(client, RUN.runId, "completed"))._unsafeUnwrap();
+        expect((await lockRun(client, RUN))._unsafeUnwrap()).toBe("completed");
+    });
+
+    // A transaction of `REPEATABLE READ` would keep the snapshot of the statement that waited, and miss the send.
+    for (const level of ["READ COMMITTED", "REPEATABLE READ"]) {
+        it(`keeps the run for a resume that holds the lock first, also in a transaction that began as ${level}`, async () => {
+            const row = await waiting();
+            const resuming = await transaction();
+            expect((await lockRun(resuming, RUN))._unsafeUnwrap()).toBe("running");
+            const retrying = await transaction(`BEGIN ISOLATION LEVEL ${level}`);
+
+            const ending = endPausedRun(retrying, RUN, REASON);
+            await someoneWaitsOn(resuming);
+            await resume(row);
+            await resuming.query("COMMIT");
+
+            expect((await ending)._unsafeUnwrap()).toBe(false);
+            await retrying.query("COMMIT");
+            expect(await rowOfRun()).toEqual(RUNNING);
+        });
+    }
+
+    it("gives a resume no running run after an end that holds the lock first", async () => {
+        await waiting();
+        const retrying = await transaction();
+        expect((await endPausedRun(retrying, RUN, REASON))._unsafeUnwrap()).toBe(true);
+        const resuming = await transaction();
+
+        const locking = lockRun(resuming, RUN);
+        await someoneWaitsOn(retrying);
+        await retrying.query("COMMIT");
+
+        expect((await locking)._unsafeUnwrap()).toBe("canceled");
+    });
+
+    it("gives a resume the running run after an end that rolled back", async () => {
+        await waiting();
+        const retrying = await transaction();
+        expect((await endPausedRun(retrying, RUN, REASON))._unsafeUnwrap()).toBe(true);
+        const resuming = await transaction();
+
+        const locking = lockRun(resuming, RUN);
+        await someoneWaitsOn(retrying);
+        await retrying.query("ROLLBACK");
+
+        expect((await locking)._unsafeUnwrap()).toBe("running");
+    });
+
+    it("makes a second end wait, and then changes nothing", async () => {
+        await waiting();
+        const first = await transaction();
+        expect((await endPausedRun(first, RUN, REASON))._unsafeUnwrap()).toBe(true);
+        const second = await transaction();
+
+        const ending = endPausedRun(second, RUN, REASON);
+        await someoneWaitsOn(first);
+        await first.query("COMMIT");
+
+        expect((await ending)._unsafeUnwrap()).toBe(false);
+    });
+
+    it("makes the record of a pause wait for the lock", async () => {
+        const holder = await transaction();
+        (await lockRun(holder, RUN))._unsafeUnwrap();
+
+        const recording = recordPause(pool, pause({ workflowId: await workflow(), runSession }));
+        await someoneWaitsOn(holder);
+        await holder.query("COMMIT");
+
+        (await recording)._unsafeUnwrap();
+        expect(await workflowsOf(RUN.runId)).toHaveLength(1);
+    });
+
+    it("limits each lock wait of the lock and of the end to 10 s", async () => {
+        const holder = await transaction();
+        (await lockRun(holder, RUN))._unsafeUnwrap();
+        const { rows } = await holder.query<{ lock_timeout: string }>("SHOW lock_timeout");
+        expect(rows[0]?.lock_timeout).toBe("10s");
+
+        for (const act of [lockRun, (client: TransactionQuerier, run: typeof RUN) => endPausedRun(client, run, REASON)]) {
+            const waiter = await transaction();
+            // A wait of 100 ms in the place of the limit that the code sets, thus the test does not wait for 10 s.
+            const impatient: TransactionQuerier = {
+                query: async (queryTextOrConfig, values) => {
+                    const result = await waiter.query(queryTextOrConfig, values);
+                    if (queryTextOrConfig === "SET LOCAL lock_timeout = '10s'") await waiter.query("SET LOCAL lock_timeout = '100ms'");
+                    return result;
+                },
+            };
+
+            expect((await act(impatient, RUN))._unsafeUnwrapErr()).toMatchObject({ op: "runs.lockRun", cause: { code: "55P03" } });
+        }
+    });
+
+    it("refuses a transaction of a different level that already read, and changes nothing", async () => {
+        await waiting();
+        const client = await transaction("BEGIN ISOLATION LEVEL REPEATABLE READ");
+        await client.query("SELECT 1 FROM cortex_runs");
+
+        expect((await endPausedRun(client, RUN, REASON))._unsafeUnwrapErr()).toMatchObject({ cause: { code: "25001" } });
+        await client.query("ROLLBACK");
+        expect(await rowOfRun()).toEqual(RUNNING);
     });
 });
 

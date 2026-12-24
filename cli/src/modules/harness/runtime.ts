@@ -187,7 +187,7 @@ export type HarnessRuntime = {
      * approval launches a plan through the same run launcher as the `execute_analysis` tool.
      */
     readonly approvePlan: CoreRuntime["approvePlan"];
-    /** Retry a failed, partial, or canceled run with its stored plan and no model call. */
+    /** Retry a failed, partial, canceled, or paused run with its stored plan and no model call. */
     readonly retryRun: CoreRuntime["retryRun"];
     /** The views of the memory: the evidence of an analysis and its digest. */
     readonly memory: Pick<CoreRuntime["memory"], "readView">;

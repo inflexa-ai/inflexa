@@ -14,7 +14,17 @@ export type LaunchOptions = {
     readonly queue?: LaunchQueue;
     /** The place in the queue, 0 to 2,147,483,647. The lowest number starts first, and an absent priority is 0. */
     readonly priority?: number;
+    /** The paused run whose row `write` ended. The workflow that ends its work starts in the same transaction, under {@link runEndIdOf}. */
+    readonly endsRunId?: string;
 };
+
+/** The name of the workflow that ends the work of a run whose retry ended its row. */
+export const RUN_END_WORKFLOW = "endRetriedRun";
+
+/** The id of that workflow. A run ends one time, thus one id serves it. */
+export function runEndIdOf(runId: string): string {
+    return `end:${runId}`;
+}
 
 /** A queue whose limit belongs to the host: the launcher writes it over a limit that the queue has. */
 export type LaunchQueue = {

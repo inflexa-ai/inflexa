@@ -8,11 +8,15 @@
  */
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
+import { okAsync } from "neverthrow";
+import type { Pool, PoolClient } from "pg";
 
 import type { AnalysisWorkKind, PauseCause, PauseWaiter } from "../contracts/chat-parts.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
+import { dbosClientFor } from "../execution/dbos-workflow-purger.js";
 import type { RunCanceler } from "../execution/run-canceler.js";
 import { createNoopLogger } from "../lib/console-logger.js";
+import { tryMutation, withTransaction } from "../lib/db-result.js";
 import { passGate } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { unwrapOrThrow } from "../lib/result.js";
@@ -22,9 +26,8 @@ import { backgroundItemOf, type BackgroundItem } from "../background/descriptor.
 import { queryThreadsWaitingForPerson } from "../inbox/claim.js";
 import { queryTurns } from "../state/active-turns.js";
 import { queryWorkByAnalyses, type WorkByAnalysesInput } from "../state/active-work.js";
-import type { Querier } from "../state/db.js";
 import { clearPauses, queryPauses, queryPausesOfWork, type PauseRecord } from "../state/paused-work.js";
-import { queryActiveRunsByAnalysis } from "../state/runs.js";
+import { lockRun, queryActiveRunsByAnalysis } from "../state/runs.js";
 import { HOLD_MESSAGE, RESUME_MESSAGE } from "../workflows/pause.js";
 import { attentionOfAnalysis, type Attention } from "./attention.js";
 import type { ChatTurnSession } from "./chat-turn.js";
@@ -44,6 +47,8 @@ export type PausedWorkflow = {
     readonly retryAt?: string;
     /** ISO 8601. */
     readonly pausedAt: string;
+    /** The only person who can resume the wait. `null`: nobody can resume it. It can differ from the user id of the `Work`. */
+    readonly userId: string | null;
 };
 
 /** One active work: a turn, a run, or a background call. */
@@ -73,8 +78,10 @@ export type WorkStop = { readonly kind: "stopped"; readonly work: Work } | { rea
 export type WorkResume =
     | { readonly kind: "resumed"; readonly workflows: number }
     | { readonly kind: "not_found" }
-    /** Another person started the work, or the host refused to renew the run credential, thus the work stays paused. */
-    | { readonly kind: "refused"; readonly reason: string };
+    /** The work holds the credential of another person, thus it stays paused. `userId` is the person who can resume it, `null` when nobody can. */
+    | { readonly kind: "refused"; readonly cause: "other_person"; readonly userId: string | null; readonly reason: string }
+    /** The host refused to renew the run credential, thus the work stays paused. */
+    | { readonly kind: "refused"; readonly cause: "renewal_refused"; readonly reason: string };
 
 /** `workflows` is the count of waits in `retrying` that the hold reached. A wait in `paused` needs no hold. */
 export type WorkHold = { readonly kind: "held"; readonly workflows: number } | { readonly kind: "not_found" };
@@ -124,7 +131,7 @@ export type WorkSurface = {
 };
 
 export type WorkDeps = {
-    readonly pool: Querier;
+    readonly pool: Pool;
     readonly runAuthorizer: RunAuthorizer;
     readonly logger?: Logger;
     /** The stop of a chat turn. */
@@ -179,6 +186,7 @@ function workflowOf(record: Omit<PauseRecord, "runSession">): PausedWorkflow {
         attempt: record.attempt,
         retryAt: record.retryAt,
         pausedAt: record.pausedAt,
+        userId: record.userId,
     };
 }
 
@@ -325,21 +333,26 @@ export function createWork(deps: WorkDeps): WorkSurface {
         },
 
         async resume(session, workId) {
-            const records = unwrapOrThrow(await queryPausesOfWork(deps.pool, { analysisId: analysisScopeOf(session.scope).analysisId }, workId));
+            const { analysisId } = analysisScopeOf(session.scope);
+            const records = unwrapOrThrow(await queryPausesOfWork(deps.pool, { analysisId }, workId));
             if (records.length === 0) return { kind: "not_found" };
             // The resumed work runs under the identity and the credential of this session, thus only the person of the work resumes
             // it. Work with no recorded person has nobody who can resume it.
-            if (records.some((record) => record.userId !== session.identity.user)) {
+            const refusalOf = (waiting: readonly PauseRecord[]): Extract<WorkResume, { readonly kind: "refused" }> | undefined => {
+                const ofOther = waiting.find((record) => record.userId !== session.identity.user);
+                if (ofOther === undefined) return undefined;
                 logger.warn("work resume refused", { workId, reason: "not_person_of_work" });
-                return { kind: "refused", reason: "only the person who started the work resumes it" };
-            }
+                return { kind: "refused", cause: "other_person", userId: ofOther.userId, reason: "only the person who started the work resumes it" };
+            };
+            const refused = refusalOf(records);
+            if (refused !== undefined) return refused;
             // Each workflow of one work holds the same run credential, thus one renewal covers the work.
             const runSession = records.find((record) => record.runSession !== undefined)?.runSession;
             if (runSession !== undefined) {
                 const renewed = await passGate("RunAuthorizer.renew", deps.runAuthorizer.renew(runSession, session.auth));
                 if (renewed.isErr()) {
                     logger.warn("work resume refused", { workId, reason: renewed.error.reason });
-                    return { kind: "refused", reason: renewed.error.reason };
+                    return { kind: "refused", cause: "renewal_refused", reason: renewed.error.reason };
                 }
             }
             // The credential of a chat turn belongs to its thread, thus the sub-agents and the calls of the thread read it too.
@@ -349,9 +362,37 @@ export function createWork(deps: WorkDeps): WorkSurface {
             if (threadOfTurn !== undefined) turnCredentials.put(threadOfTurn, session.auth, session.identity);
             // One send for each waiting workflow of the work. The key of the send is the topic of its pause, thus a
             // second resume of the same pause sends nothing new.
-            await Promise.all(records.map((record) => DBOS.send(record.workflowId, RESUME_MESSAGE, record.topic, record.topic)));
-            logger.info("work resumed", { workId, workflows: records.length });
-            return { kind: "resumed", workflows: records.length };
+            let workflows = records.length;
+            if (records.some((record) => record.workKind === "run")) {
+                const dbos = await dbosClientFor(deps.pool, logger);
+                // The retry of a paused run ends the row under the same lock, and it reads these messages. Thus one of the two
+                // wins. A step can pause during the renewal, thus the read under the lock gives the waits.
+                const sent = await withTransaction<number | WorkResume>(deps.pool, "work.resumeRun", (client) =>
+                    lockRun(client, { runId: workId, analysisId }).andThen((status) => {
+                        if (status !== null && status !== "running") return okAsync(0);
+                        return queryPausesOfWork(client, { analysisId }, workId).andThen((waiting) => {
+                            const refusedNow = refusalOf(waiting);
+                            if (refusedNow !== undefined) return okAsync(refusedNow);
+                            return tryMutation("work.resumeRun", async () => {
+                                for (const { workflowId, topic } of waiting) {
+                                    // SAFETY: `withTransaction` opened the client on `deps.pool`, a `Pool` of `pg`, thus it is a `PoolClient`.
+                                    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the reason is in the comment above
+                                    await dbos.sendInTransaction(client as PoolClient, workflowId, RESUME_MESSAGE, topic, topic);
+                                }
+                                return waiting.length;
+                            });
+                        });
+                    }),
+                );
+                const outcome = unwrapOrThrow(sent);
+                if (typeof outcome !== "number") return outcome;
+                if (outcome === 0) return { kind: "not_found" };
+                workflows = outcome;
+            } else {
+                await Promise.all(records.map((record) => DBOS.send(record.workflowId, RESUME_MESSAGE, record.topic, record.topic)));
+            }
+            logger.info("work resumed", { workId, workflows });
+            return { kind: "resumed", workflows };
         },
 
         async threadsWaitingForPerson(analysisId) {

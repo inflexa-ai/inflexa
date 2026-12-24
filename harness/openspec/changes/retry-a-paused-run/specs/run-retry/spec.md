@@ -103,9 +103,9 @@ When the source run is no longer paused at its lock, the retry MUST start nothin
 - **WHEN** `u1` stops `r-1` while the host authorizes the retry of `u2`
 - **THEN** the retry gives `run_not_failed` with the status `canceled`, and it starts nothing
 
-### Requirement: The new run ends the work of the paused run before its first step
+### Requirement: The new run starts after the end of the paused run
 
-The input of the new run MUST name the paused run that it ended, as `endsRunId`. The body MUST do the end of that run in a durable step before it opens its charge and before it starts a step (see the `run-cancellation` capability). Thus a crash after the commit leaves no workflow, no machine, no charge, and no authorization of the earlier run. A failed end MUST go to the log, and the new run MUST go on.
+The input of the new run MUST name the paused run that it ended, as `endsRunId`. The body MUST wait for the workflow that ends the work of that run before it opens its charge and before it starts a step (see the `run-cancellation` capability). Thus the two runs never work at the same time. The end commits with the new run, thus a crash after the commit leaves no workflow, no machine, no charge, and no authorization of the earlier run. A failed end MUST go to the log, and the new run MUST go on.
 
 #### Scenario: A crash directly after the commit
 

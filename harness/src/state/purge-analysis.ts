@@ -36,6 +36,7 @@
 import { ResultAsync, errAsync, okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
+import { runEndIdOf } from "../execution/run-launcher.js";
 import type { WorkflowPurger } from "../execution/workflow-purger.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { tryMutation, tryQuery, withTransaction, type DbError, type TransactionQuerier } from "../lib/db-result.js";
@@ -218,7 +219,7 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
      * that record them are all still on disk. `cortex_runs.run_id` IS the parent
      * workflow id, and those rows together with the `dataprofile:{analysisId}:` and the
      * `sandboxlease:{analysisId}:` id namespaces are the ONLY mapping from an analysis to its
-     * workflows. A method of a lease is no descendant of its consumer, thus only its namespace
+     * workflows. The workflow that ends a paused run for its retry has an id from the run id. A method of a lease is no descendant of its consumer, thus only its namespace
      * reaches it. A delete
      * of `cortex_runs` that lands before this read completes strands the largest
      * part of the footprint permanently out of reach.
@@ -241,7 +242,7 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
                     });
                     // The id sources cannot overlap, but collapsing duplicates keeps a
                     // repeated id out of the reclaimed count regardless.
-                    return [...new Set([...runIds, ...profileIds, ...leaseIds])];
+                    return [...new Set([...runIds, ...runIds.map(runEndIdOf), ...profileIds, ...leaseIds])];
                 }),
             ),
         );

@@ -224,7 +224,7 @@ describe("Sidebar ATTENTION section", () => {
                 workId: "r1",
                 analysisId: "a1",
                 userId: "local",
-                waiting: [{ workflowId: "wf-1", state: "paused", cause: { kind: "outage" }, pausedAt: "2026-12-17T00:00:00.000Z", attempt: 1 }],
+                waiting: [{ workflowId: "wf-1", state: "paused", cause: { kind: "outage" }, pausedAt: "2026-12-17T00:00:00.000Z", attempt: 1, userId: null }],
             }),
         });
         expect(items.map((i) => i.text)).toEqual([
