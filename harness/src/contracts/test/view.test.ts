@@ -65,6 +65,78 @@ describe("a view", () => {
         expect(refusalOf(lasso(2))).toContain("selection.rule.corners");
     });
 
+    it("scenario: The table of the cells", () => {
+        const state = { sort: [{ column: "n_genes", descending: true }], hidden: ["barcode"], search: "T cell" };
+        const cells = { kind: "cells", source, form: "both", table: state } as const;
+
+        expect(ViewSchema.parse(cells)).toMatchObject(cells);
+        expect(ViewSchema.parse({ ...cells, table: { search: "T cell" } })).toMatchObject({ table: { sort: [], hidden: [], search: "T cell" } });
+        expect(refusalOf({ ...cells, form: "map" })).toContain("form");
+    });
+
+    it("scenario: An earlier view of cells", () => {
+        const view = ViewSchema.parse({ kind: "cells", source, filters: [{ map: "X_umap", region: { kind: "box", x: [0, 1], y: [2, 3] } }] });
+
+        expect(view).toMatchObject({ form: null, table: { sort: [], hidden: [], search: null }, filters: [{ kind: "region", map: "X_umap", exclude: false }] });
+    });
+
+    it("scenario: A region and a column", () => {
+        const filters = [
+            {
+                kind: "region",
+                map: "X_umap",
+                region: {
+                    kind: "lasso",
+                    corners: [
+                        [0, 0],
+                        [1, 0],
+                        [1, 1],
+                    ],
+                },
+                exclude: true,
+            },
+            { kind: "number", column: "n_genes", test: "greaterThanOrEqual", value: 200 },
+            { kind: "range", column: "pct_mito", from: 0, to: 5 },
+            { kind: "text", column: "sample", test: "startsWith", value: "P1" },
+            { kind: "blank", column: "cell_type", exclude: true },
+            { kind: "set", column: "cell_type", values: ["B", "NK"], exclude: false },
+        ];
+
+        expect(ViewSchema.parse({ kind: "cells", source, filters })).toMatchObject({ filters });
+    });
+
+    it("scenario: One cell in the table", () => {
+        const selection = { rule: { kind: "row", row: 41, name: "AAACCTG-1" }, count: 1, names: ["AAACCTG-1"] };
+        const refused = (rule: object): string => refusalOf({ kind: "cells", source, selection: { rule } });
+
+        expect(ViewSchema.parse({ kind: "cells", source, selection })).toMatchObject({ selection });
+        expect(refused({ kind: "row", name: "AAACCTG-1" })).toContain("selection.rule.row");
+        expect(refused({ kind: "row", row: 0, name: "AAACCTG-1" })).toBe("accepted");
+        expect(refused({ kind: "row", row: -1, name: "AAACCTG-1" })).toBe("selection.rule.row: Too small: expected number to be >=0");
+        const others = [
+            { kind: "column", column: "n_genes" },
+            { kind: "cell", row: 1, name: "AAACCTG-1", column: "n_genes" },
+            { kind: "values", column: "cell_type", values: ["B"] },
+        ];
+        for (const rule of others) expect(refused(rule)).toContain("selection.rule.kind: Invalid discriminator value");
+    });
+
+    it("scenario: A list of rows", () => {
+        const refused = (filter: object): string => refusalOf({ kind: "cells", source, filters: [filter] });
+
+        expect(refused({ kind: "rows", rows: [{ row: 1, name: "AAAC" }] })).toContain("filters.0.kind: Invalid discriminator value");
+        const corners = [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+        ];
+        const region = (rule: object): string => refused({ kind: "region", map: "X_umap", region: rule });
+        expect(region({ kind: "lasso", corners })).toBe("accepted");
+        expect(region({ kind: "lasso", x: "a", y: "b", corners })).toBe('filters.0.region: Unrecognized keys: "x", "y"');
+        const side = { column: "a", from: 0, to: 1 };
+        for (const axis of ["x", "y"]) expect(region({ kind: "box", x: side, y: side })).toContain(`filters.0.region.${axis}: Invalid input: expected tuple`);
+    });
+
     it("takes no limits of an axis in the wrong order", () => {
         expect(refusalOf(table({ axes: { x: { min: 2, max: 1 } } }))).toContain("`min` is less than `max`.");
         expect(refusalOf(table({ axes: { x: { min: 2 } } }))).toBe("accepted");
