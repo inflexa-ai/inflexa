@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { ok } from "neverthrow";
+import { ok, okAsync } from "neverthrow";
 import { z } from "zod";
 import { defineTool, EMPTY_PROJECT_VIEW, fixedTurnAgent, type AgentDefinition, type AgentSession, type Tool } from "@inflexa-ai/harness";
 import { inProcessChatTurns, reply, scriptedModel, text, toolCall, type ScriptStep } from "@inflexa-ai/harness/testing";
@@ -74,6 +74,7 @@ async function chatTurn(analysisId: string, threadId: string, script: readonly S
                 observer: { provider: scriptedModel([]).provider, model: "small-test" },
                 usageRecorder: createUsageRecorder(),
                 resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                readAccess: { allows: (_session, paths) => okAsync(paths.map(() => ({ kind: "out_of_scope" }) as const)) },
             }),
             session: buildChatSession(analysisId, "p-test", threadId),
             signal: new AbortController().signal,

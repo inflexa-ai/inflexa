@@ -100,8 +100,9 @@ export type MessageList = Omit<ListEnvelope<"messages", ChatMessage>, "total"> &
 
 /**
  * The body of `POST {T}/chat`. The client mints `messageId`, thus a send again of the same message changes nothing.
- * `references` holds the objects that the person attached to the message, for example a quote of a report. The server
- * refuses the whole message when one reference is not correct.
+ * `references` holds the objects that the person attached to the message, for example a quote of a report, and the view
+ * of the app. The server refuses the whole message when one attached reference is not correct. It ignores a kind that it
+ * does not know, and a view never refuses the message.
  */
 export type SendMessageRequest = {
     messageId: string;
