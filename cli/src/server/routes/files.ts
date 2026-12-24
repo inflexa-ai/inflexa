@@ -53,6 +53,14 @@ export function contentTypeOf(name: string): string {
     return getMimeType(name, CONTENT_TYPES) ?? "application/octet-stream";
 }
 
+/**
+ * The version of an open file, which is its `ETag`. The fields come from the open handle, thus the tag and the bytes describe
+ * one file. The nanosecond time keeps the window of a rewrite with the same size small.
+ */
+export function versionTagOf(facts: BigIntStats): string {
+    return `"${facts.ino.toString(16)}-${facts.size.toString(16)}-${facts.mtimeNs.toString(16)}"`;
+}
+
 type ByteRange = { start: number; end: number };
 
 /** What the `Range` header asks for: one range, nothing (absent, ignored, or a form that the route does not serve), or a range that no byte satisfies. */
@@ -177,9 +185,7 @@ export async function serveHandle(c: Context<ServerEnv>, opts: FileRouteOpts, ha
         return response.notAFile(c);
     }
     const size = Number(facts.size);
-    // The fields come from the open handle, thus the tag, the length, and the bytes describe one file. The
-    // nanosecond time keeps the window of a rewrite with the same size small.
-    const etag = `"${facts.ino.toString(16)}-${facts.size.toString(16)}-${facts.mtimeNs.toString(16)}"`;
+    const etag = versionTagOf(facts);
 
     const headers = new Headers({ ETag: etag, "Cache-Control": "no-cache" });
     if (matchesNoneMatch(c.req.header("If-None-Match"), etag)) {
