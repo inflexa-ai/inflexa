@@ -8,8 +8,9 @@
  * loop reads later, and the tool body does not run again.
  *
  * The adapter never throws for a failed call: the failure becomes an error
- * output that the model reads. Only a fatal error leaves the call, for example
- * the cancel of the workflow, and the loop then ends the run with it.
+ * output that the model reads. A fatal error leaves the call, for example the
+ * cancel of the workflow, and the loop then ends the run with it. A failure of
+ * the host ends the series, and the work pauses.
  *
  * The model reads the view that `toModelOutput` builds from the output. It never
  * reads the call record.
@@ -34,7 +35,7 @@ import { describeZodIssueShapes } from "../lib/zod-issue-shape.js";
 import { hintForZodIssue, repairToolInput } from "../lib/zod-issues.js";
 import { classifyProviderError } from "../providers/errors.js";
 import type { ProviderCapabilities } from "../providers/types.js";
-import { hostFailureOf } from "../catalog/sign-in.js";
+import { CredentialRefused, hostFailureOf, HostOutage } from "../catalog/sign-in.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { BackgroundedCallSignal, type Backgrounded, type BackgroundCalls, type TurnOfCall, type WorkEnd } from "../background/promote.js";
 import {
@@ -89,6 +90,28 @@ export const ToolCallOutputSchema = z.discriminatedUnion("outcome", [
 
 export type ToolCallOutput = z.infer<typeof ToolCallOutputSchema>;
 
+/**
+ * A call that met a failure of the host, as its step records it. The failure is no output that the model reads: it ends
+ * the series, and the work pauses. The step records it as a value and not as an error, because `record` must come back
+ * on a replay too.
+ */
+const HostFailedCallSchema = z.object({
+    kind: z.literal("host_failed"),
+    failure: z.enum(["CredentialRefused", "HostOutage"]),
+    message: z.string(),
+    record: JsonSchema.optional(),
+});
+
+type HostFailedCall = z.infer<typeof HostFailedCallSchema>;
+
+/** What the step of a call records. */
+const SettledStepSchema = z.union([ToolCallOutputSchema, HostFailedCallSchema]);
+
+export type SettledStep = z.infer<typeof SettledStepSchema>;
+
+/** The calls whose step did not yet show if it replays or runs, by the id of the call. */
+type UndecidedCalls = Map<string, { readonly decided: Promise<undefined>; readonly decide: () => void }>;
+
 /** The facts of a run that each tool call of the run reads. */
 export type ToolRunContext = {
     readonly session: AgentSession;
@@ -102,6 +125,8 @@ export type ToolRunContext = {
     readonly log: Logger;
     /** Ends the run with a fatal error of a tool call. */
     readonly fail: (err: unknown) => void;
+    /** Takes what the step of a call recorded, on the first run and on each replay. */
+    readonly settled: (toolCallId: string, step: SettledStep) => void;
     /**
      * Receives the chunks that a tool step writes through `toolWriter()` of the library. A chunk that is not
      * transient is checkpointed with the step, and a replay of the step gives it again.
@@ -165,14 +190,15 @@ export function adaptTools(tools: readonly Tool[], run: ToolRunContext): ToolSet
     const loud = tools.find((tool) => tool.quiet === true && (tool.inline !== true || tool.approval !== undefined));
     if (loud !== undefined) throw new Error(`the quiet tool ${loud.id} must be inline and cannot ask an approval`);
     const callLock = createCallLock();
-    const declared = adaptToolSet(tools, run, callLock);
+    const undecided: UndecidedCalls = new Map();
+    const declared = adaptToolSet(tools, run, callLock, undecided);
     const declaredIds = new Set(tools.map((tool) => tool.id));
     const unavailable = new Map<string, ToolSet[string]>();
     const fallbackOf = (name: string | symbol): ToolSet[string] | undefined => {
         if (typeof name !== "string" || aliasedToolName(name, declaredIds) !== undefined) return undefined;
         let made = unavailable.get(name);
         if (made === undefined) {
-            made = adaptToolSet([unavailableTool(name)], run, callLock)[name];
+            made = adaptToolSet([unavailableTool(name)], run, callLock, undecided)[name];
             if (made !== undefined) unavailable.set(name, made);
         }
         return made;
@@ -194,7 +220,7 @@ export function adaptTools(tools: readonly Tool[], run: ToolRunContext): ToolSet
     });
 }
 
-function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: CallLock): ToolSet {
+function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: CallLock, undecided: UndecidedCalls): ToolSet {
     const set: ToolSet = {};
     // The AI SDK starts the calls in the order of the reply, with the same awaits before each `execute`. The durable step
     // of a call then awaits again before it runs the call. Thus each call takes its place in the lock synchronously at
@@ -209,9 +235,17 @@ function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: Cal
             inputSchema: jsonSchema(
                 harnessTool.backgroundable === true && run.background !== undefined ? withBackgroundField(harnessTool.jsonSchema) : harnessTool.jsonSchema,
             ),
-            execute: (input: unknown, options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal }): Promise<ToolCallOutput> =>
-                runToolCall(harnessTool, input, options, run, callLock, tickets.get(options.toolCallId)),
-            toModelOutput: ({ output }: { readonly output: ToolCallOutput }): ToolResultOutput => modelViewOf(output),
+            execute: (
+                input: unknown,
+                options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal },
+            ): Promise<ToolCallOutput | HostFailedCall> => {
+                undecided.get(options.toolCallId)?.decide();
+                return runToolCall(harnessTool, input, options, run, callLock, tickets.get(options.toolCallId));
+            },
+            toModelOutput: ({ output }: { readonly output: ToolCallOutput | HostFailedCall }): ToolResultOutput => {
+                if ("kind" in output) throw new Error("a call that met a failure of the host gives the model no output");
+                return modelViewOf(output);
+            },
         });
     }
     // A call that starts a child workflow runs in the body, because a step cannot start a workflow.
@@ -229,8 +263,20 @@ function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: Cal
             execute: async (input: unknown, options: Parameters<typeof execute>[1]): Promise<unknown> => {
                 const ticket = byId.get(name)?.concurrent === true ? undefined : callLock.reserve();
                 if (ticket !== undefined) tickets.set(options.toolCallId, ticket);
+                const { promise: decided, resolve } = Promise.withResolvers<undefined>();
+                const decide = (): void => resolve(undefined);
+                undecided.set(options.toolCallId, { decided, decide });
                 try {
-                    return await execute(input, options);
+                    const settled = SettledStepSchema.parse(await execute(input, options));
+                    run.settled(options.toolCallId, settled);
+                    if ("kind" in settled) {
+                        // The failure cuts the reply. On a replay, it can come back before a call that completed, thus it
+                        // waits until each other call came back from its record or runs its body. A body cannot hold it.
+                        decide();
+                        await Promise.all([...undecided.values()].map((call) => call.decided));
+                        throw settled.failure === "HostOutage" ? new HostOutage(settled.message) : new CredentialRefused(settled.message);
+                    }
+                    return settled;
                 } catch (err) {
                     run.fail(err);
                     throw err;
@@ -238,6 +284,8 @@ function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: Cal
                     // A step that replays from its record runs no call, thus its place is given up here.
                     ticket?.release();
                     tickets.delete(options.toolCallId);
+                    decide();
+                    undecided.delete(options.toolCallId);
                 }
             },
         };
@@ -278,20 +326,19 @@ export function outcomeOf(output: ToolCallOutput): ToolOutcome {
     return output.outcome;
 }
 
-/** Hand the call record of each output to its tool, in the order of the calls. A throw is logged, because the call has settled already. */
+/** Hand each call record to its tool, in the order of the calls. A throw is logged, because the call has settled already. */
 export function foldCallRecords(
     tools: readonly Tool[],
-    calls: readonly { readonly toolName: string; readonly toolCallId: string; readonly output?: ToolCallOutput }[],
+    calls: readonly { readonly toolName: string; readonly toolCallId: string; readonly record: unknown }[],
     log: Logger,
 ): void {
     const byId = new Map(tools.map((t) => [t.id, t]));
     for (const call of calls) {
-        const output = call.output;
-        if (output?.outcome !== "ok" || output.record === undefined) continue;
+        if (call.record === undefined) continue;
         const tool = byId.get(call.toolName);
         if (tool?.foldCallRecord === undefined) continue;
         try {
-            tool.foldCallRecord(output.record);
+            tool.foldCallRecord(call.record);
         } catch (err) {
             log.error("a tool call record did not fold", { tool: tool.id, toolCallId: call.toolCallId, ...log.errorFields(err) });
         }
@@ -331,7 +378,7 @@ async function runToolCall(
     run: ToolRunContext,
     callLock: CallLock,
     ticket: CallTicket | undefined,
-): Promise<ToolCallOutput> {
+): Promise<ToolCallOutput | HostFailedCall> {
     const { toolCallId } = options;
     const { input, background: startsInBackground } = tool.backgroundable === true ? splitBackground(rawInput) : { input: rawInput, background: false };
     const quiet = tool.quiet === true;
@@ -377,7 +424,7 @@ async function runToolCall(
     const background = run.background;
     // A call can move to the background only inside its step, because the step records its placeholder.
     const promotable = background !== undefined && tool.inline !== true && tool.startsWorkflow !== true && DBOS.isInStep();
-    const settle = (): Promise<SettledCall | Backgrounded> => {
+    const settle = (): Promise<SettledCall | HostFailedCall | Backgrounded> => {
         startedAt = performance.now();
         if (!promotable) return settleCall(tool, input, ctx, run, showsValues);
         // The end of a promoted call runs outside the step, where the key of a kept text has no workflow, thus the
@@ -390,10 +437,11 @@ async function runToolCall(
             ctx,
             startsInBackground,
             work: (workCtx) => settleCall(tool, input, workCtx, run, showsValues),
-            endOf: (settled) =>
-                "kind" in settled
-                    ? Promise.resolve({ outcome: "error" as const, error: "The call moved to the background two times." })
-                    : endOfCall(settled.output, tool, toolCallId, run, keptRef),
+            endOf: (settled) => {
+                if (!("kind" in settled)) return endOfCall(settled.output, tool, toolCallId, run, keptRef);
+                const error = settled.kind === "host_failed" ? "The call stopped on an internal error." : "The call moved to the background two times.";
+                return Promise.resolve({ outcome: "error" as const, error });
+            },
         });
     };
     // A concurrent call settles before its first `await`, thus a call that starts a workflow starts its child in order.
@@ -401,6 +449,7 @@ async function runToolCall(
     // One wait reads the two, thus a failed emit leaves no rejection of the call unread.
     const [, done] = await Promise.all([started, settling]);
     if ("kind" in done) {
+        if (done.kind === "host_failed") return done;
         const placeholder: ToolCallOutput = { outcome: "backgrounded", callId: done.callId, shortId: done.shortId, text: done.text };
         await emit({
             type: "tool-finished",
@@ -442,7 +491,13 @@ type SettledCall = {
     readonly result?: ToolCallValue;
 };
 
-async function settleCall(tool: Tool, input: unknown, ctx: ToolContext, run: ToolRunContext, showsValues: boolean): Promise<SettledCall | Backgrounded> {
+async function settleCall(
+    tool: Tool,
+    input: unknown,
+    ctx: ToolContext,
+    run: ToolRunContext,
+    showsValues: boolean,
+): Promise<SettledCall | HostFailedCall | Backgrounded> {
     const parsed = tool.inputSchema.safeParse(input);
     let data: unknown;
     if (parsed.success) {
@@ -476,8 +531,19 @@ async function settleCall(tool: Tool, input: unknown, ctx: ToolContext, run: Too
             result: showsValues ? viewResultValue(tool, data, result.value, run.log) : undefined,
         };
     } catch (err) {
-        // A failure of the host is no result of the call: the series fails with it, and the work pauses.
-        if (isFatalToolError(err) || hostFailureOf(err) !== undefined) throw err;
+        if (isFatalToolError(err)) throw err;
+        const hostFailure = hostFailureOf(err);
+        if (hostFailure !== undefined) {
+            // The step records the message only, thus the causes of the failure are in this log.
+            logToolFailure(tool, ctx.invocationId, err, run.log);
+            const record = readToolCallRecord(err);
+            return {
+                kind: "host_failed",
+                failure: hostFailure.name,
+                message: stripNulCharacters(hostFailure.message),
+                record: record === undefined ? undefined : jsonValue(record),
+            };
+        }
         // The child of the call continues in the background, and the model reads the placeholder.
         if (err instanceof BackgroundedCallSignal) return err.backgrounded;
         logToolFailure(tool, ctx.invocationId, err, run.log);

@@ -22,7 +22,7 @@ A tool call runs in one durable step. A tool that throws a failure of the host m
 
 An outage waits in `retrying` with no end. Only an empty schedule of an index root gives no wait. The lease then ends as `refused` with the default message of `HostOutage` (`a service of the host does not answer`), because the reason of an outage is a text for the log.
 
-**2. The mirror shows each state of the wait.** The consumer polls the row of the pause. The mirror compares the topic and the state, thus a hold by a person shows as `paused`. The end of a wait in `retrying` is `retry` at or after `retryAt`, and `resume` before it.
+**2. The mirror shows each state of the wait.** The consumer polls the row of the pause. The mirror compares the topic and the state, thus a hold by a person shows as `paused`. The end of a wait in `retrying` is `retry` at or after `retryAt`, and `resume` before it. A release gives `abort`.
 
 **3. A failure of the host is an output of the step, not a throw.** `settleCall` changes a host failure into `{ kind: "host_failed", failure, message, record? }`, and the step records it. The wrapper around the step reads the output, on the first run and on a replay alike. It gives the call record and the failure to the loop. There is one path for each tool, with a record or without one.
 
@@ -34,13 +34,16 @@ The step boundary keeps the message only. The adapter logs the thrown error with
 
 **4. The tool gives the record on the error.** `run_script` throws a new `HostOutage` that carries the record under `toolCallRecordKey`, the key of an ok value. It is a new error, because a host can throw one shared error from parallel calls.
 
+The script itself catches a `HostOutage` with the default message. A script can write what it catches into a file, and the reason of the host is for the log.
+
 **5. The loop folds the records of a cut reply in one place.** The wrapper gives each output to the open step. After the stream ends, the loop folds the records of the open step in the order of the calls. The open step is empty after a completed reply, because `onStepEnd` folded and replaced it. A cancel of the workflow folds nothing, because its recovery owns the rest.
 
-This also covers a reply that a stop or a failed model request cuts after a call completed.
+This also covers a reply that a stop cuts after a call completed. A model request that fails cuts no call, because the calls of a reply start after its end.
 
 ## Risks / Trade-offs
 
 - A lease that waits for an outage keeps its grant, the same as one that waits at the suspend flag. → A release and a stop end the wait. The idle removal cannot run, because the start holds the mailbox.
 - The abort cuts the calls of the same reply that still run, as today. A call that settles after the loop left the reply gives no record.
-- On a replay, a call that completed can settle after the failure of its sibling, thus its record can be absent from the state of the process. → The event of the record left in the first run. The failed call itself always gives its record, because its output starts the end.
+- On a replay, the failed call can come back from its checkpoint before a sibling that completed. → The failure waits until each other call of the reply came back from its checkpoint or runs its body, which is one read of the database. The loop takes the results and the records of a cut reply from the outputs of the steps, not from the stream that the abort cuts. A call that starts a child workflow runs in the body, thus its result can still come too late. No such tool gives a call record.
+- The consumer reads the pause each 10 s, and the row does not keep how a wait ended. Thus a resume near `retryAt` can show as `retry`. → Nothing acts on this field, and the recorded pause of the start holds the true end in the log.
 - A script whose card does not reach the stream during an outage must still wait. → The failure of the card is a warning, and the outage wins.

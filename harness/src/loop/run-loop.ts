@@ -77,6 +77,7 @@ import {
     recordedInputOf,
     ToolCallOutputSchema,
     viewInputValue,
+    type SettledStep,
     type ToolCallOutput,
     type ToolRunContext,
 } from "./tool-adapter.js";
@@ -577,7 +578,10 @@ export function withRunScript(agent: AgentDefinition, logger?: Logger): AgentDef
     if (ownStep !== undefined) throw new Error(`the script tool ${ownStep.id} of agent ${agent.id} must run as its own durable step`);
     const quiet = scriptTools.find((tool) => tool.quiet === true);
     if (quiet !== undefined) throw new Error(`the script tool ${quiet.id} of agent ${agent.id} is quiet, but a script shows each of its calls`);
-    return { ...agent, tools: [...agent.tools, createRunScriptTool(scriptTools, agent.scriptRuntime, { scratch: agent.scriptScratch, logger })] };
+    return {
+        ...agent,
+        tools: [...agent.tools, createRunScriptTool(scriptTools, agent.scriptRuntime, { scratch: agent.scriptScratch, logger, isFatal: isFatalToolError })],
+    };
 }
 
 /**
@@ -1107,6 +1111,9 @@ async function runSeries(
         log,
         writer: opts.toolWriter,
         fail: failRun,
+        settled: (toolCallId, step) => {
+            open.settled.set(toolCallId, step);
+        },
         background: opts.background,
     });
 
@@ -1140,6 +1147,16 @@ async function runSeries(
         const detail = computeDetail(tool, toolCall.input, log);
         return { detail: detail === undefined ? {} : { detail }, input: shownRoot ? viewInputValue(tool, toolCall.input, log) : undefined };
     };
+
+    const foldRecords = ({ calls: started, settled }: OpenStep): void =>
+        foldCallRecords(
+            agent.tools,
+            started.map((call) => {
+                const step = settled.get(call.toolCallId);
+                return { ...call, record: step !== undefined && "record" in step ? step.record : undefined };
+            }),
+            log,
+        );
 
     /** The two events of a rejected tool call: the start names the call, and the finish states the outcome and the error text. */
     const emitRejectedToolEvents = async (
@@ -1270,12 +1287,6 @@ async function runSeries(
                     await opts.inbox?.adopt?.(preempted);
                     return;
                 }
-                case "tool-result": {
-                    const output = ToolCallOutputSchema.safeParse(chunk.output);
-                    if (output.success)
-                        open.results.push({ type: "tool-result", toolCallId: chunk.toolCallId, toolName: chunk.toolName, output: modelViewOf(output.data) });
-                    return;
-                }
                 default:
                     return;
             }
@@ -1284,7 +1295,8 @@ async function runSeries(
             failure ??= error;
         },
         onStepEnd: async (step) => {
-            const { preempted } = open;
+            const ended = open;
+            const { preempted } = ended;
             open = openStep();
             const loopStep = loopStepOf(step, deniedByTheUser);
             const retryModel = retryModelOf(step, loopStep, route);
@@ -1304,7 +1316,7 @@ async function runSeries(
                 return;
             }
             messages.push(...preempted, ...recordedMessagesOf(step, loopStep));
-            foldCallRecords(agent.tools, loopStep.calls, log);
+            foldRecords(ended);
             seriesSteps.push(loopStep);
             target.steps.push(loopStep);
             if (loopStep.calls.length > 0) log.debug("iteration", { iteration: seriesSteps.length - 1, tools: loopStep.calls.map((call) => call.toolName) });
@@ -1334,6 +1346,8 @@ async function runSeries(
 
     // The messages that a preempt took are taken in the inbox, thus a request that did not complete keeps them too.
     messages.push(...open.preempted);
+    // `onStepEnd` folds the records of a complete step only. After a cancel, the recovery owns the rest of the run.
+    if (!isWorkflowCancellation(fatal) && !isWorkflowCancellation(failure)) foldRecords(open);
     const callerAborted = opts.signal.aborted;
     // A tool that met a failure of the host ends the series as a failed request, thus the work pauses on it.
     const hostFailure = hostFailureOf(fatal);
@@ -1394,13 +1408,14 @@ async function recordedPartialReply(agentId: string, open: OpenStep, onText: Loo
 type OpenStep = {
     text: string;
     readonly calls: ToolCallPart[];
-    readonly results: ToolResultPart[];
+    /** What the step of each settled call recorded, by the id of the call. */
+    readonly settled: Map<string, SettledStep>;
     /** The messages that a preempt took for the request of the step. They go before its reply. */
     readonly preempted: LoopMessage[];
 };
 
 function openStep(): OpenStep {
-    return { text: "", calls: [], results: [], preempted: [] };
+    return { text: "", calls: [], settled: new Map(), preempted: [] };
 }
 
 /** The reply of a cut step and the results of its calls that completed. A step with no text and no call gives nothing. */
@@ -1409,7 +1424,10 @@ function openStepMessages(open: OpenStep): LoopMessage[] {
     if (open.calls.length === 0) return [{ role: "assistant", content: open.text }];
     const text = open.text.length > 0 ? [{ type: "text" as const, text: open.text }] : [];
     const messages: LoopMessage[] = [{ role: "assistant", content: [...text, ...open.calls] }];
-    const results = open.results.filter((result) => open.calls.some((call) => call.toolCallId === result.toolCallId));
+    const results = open.calls.flatMap(({ toolCallId, toolName }): ToolResultPart[] => {
+        const step = open.settled.get(toolCallId);
+        return step === undefined || "kind" in step ? [] : [{ type: "tool-result", toolCallId, toolName, output: modelViewOf(step) }];
+    });
     if (results.length > 0) messages.push({ role: "tool", content: results });
     return messages;
 }

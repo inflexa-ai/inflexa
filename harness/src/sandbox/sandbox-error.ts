@@ -100,12 +100,14 @@ export type SandboxError =
            * The label hook of the host refused the spawn. The client made no
            * step tree and called no backend. `reason` is the text of the host,
            * and `suspend` asks a caller inside a workflow to pause the work in
-           * place of a failure (see `workflows/pause.ts`).
+           * place of a failure (see `workflows/pause.ts`). `transient` says
+           * that time repairs the refusal, thus such a caller asks again later.
            */
           readonly type: "labels_refused";
           readonly op: string;
           readonly reason: string;
           readonly suspend: boolean;
+          readonly transient: boolean;
           readonly cause?: unknown;
       }
     | {

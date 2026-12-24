@@ -21,8 +21,9 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import type { SpawnSession } from "../auth/types.js";
+import { HostOutage } from "../catalog/sign-in.js";
 import { clampResources, type ResourcePolicy, type ResourceSpec } from "../config/resource-limits.js";
-import type { PausePart, PauseWaiter, WorkKind } from "../contracts/chat-parts.js";
+import type { PauseEnd, PausePart, PauseWaiter, WorkKind } from "../contracts/chat-parts.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Connectable } from "../lib/db-result.js";
@@ -56,7 +57,7 @@ import {
     type LeaseOwnerId,
     type LeaseRecord,
 } from "../state/sandbox-leases.js";
-import { pauseAtGate, workPause } from "../workflows/pause.js";
+import { workPause } from "../workflows/pause.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ResolveProjectView } from "../workspace/project-view.js";
 import type { SandboxClient } from "./client.js";
@@ -187,7 +188,8 @@ type StartInput = Pick<LeaseBinding, "session" | "work" | "spawn"> & {
 /** The machine itself is only in the lease table, because its exec token must not go into the ledger of the workflows. */
 type StartOutcome = { readonly kind: "ready" } | { readonly kind: "refused"; readonly reason: string } | { readonly kind: "failed"; readonly detail: string };
 
-type SpawnOutcome = StartOutcome | { readonly kind: "suspended"; readonly reason: string };
+/** `suspended` and `outage`: the host refused the machine, and a person or time repairs it. */
+type SpawnOutcome = StartOutcome | { readonly kind: "suspended"; readonly reason: string } | { readonly kind: "outage"; readonly reason: string };
 type SpawnFailure = Exclude<SpawnOutcome, { readonly kind: "ready" }>;
 
 function sameSize(a: ResourceSpec, b: ResourceSpec): boolean {
@@ -250,7 +252,11 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         if (config.resolveReadVolume !== undefined) {
             return await passGate("resolveReadVolume", config.resolveReadVolume({ session, leaseKey, sandboxId }))
                 .map((volume): SandboxReadMounts => ({ ownRoot, indexRoots: [], siblings: [], volume }))
-                .mapErr(({ kind, reason }): SpawnFailure => ({ kind: kind === "suspended" ? "suspended" : "refused", reason }));
+                .mapErr((refusal): SpawnFailure => {
+                    const { kind, reason } = refusal;
+                    if (kind === "suspended") return { kind, reason };
+                    return { kind: kind === "failed" && refusal.transient ? "outage" : "refused", reason };
+                });
         }
         return await readMountsOf(config, session, ownRoot).mapErr((failure): SpawnFailure => {
             logger.warn("the view of the session could not be resolved for a machine", { leaseId, failure: failure.kind });
@@ -305,7 +311,9 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         );
         if (created.isErr()) {
             const failure = created.error;
-            if (failure.type === "labels_refused") return { kind: failure.suspend ? "suspended" : "refused", reason: failure.reason };
+            if (failure.type === "labels_refused") {
+                return { kind: failure.suspend ? "suspended" : failure.transient ? "outage" : "refused", reason: failure.reason };
+            }
             return { kind: "failed", detail: new SandboxFailure(failure).message };
         }
         const machine = created.value;
@@ -367,29 +375,40 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
             const leaseId = this.objectID;
             const methodId = DBOS.workflowID ?? leaseId;
             try {
-                for (;;) {
+                const { session, work } = input;
+                const { scope } = session;
+                const owner = scope.kind === "analysis" ? { analysisId: scope.analysisId } : { indexRootId: scope.indexRootId };
+                const pause = workPause({
+                    pool,
+                    workId: work.id,
+                    workKind: work.kind,
+                    waiter: waiterOf(input),
+                    ...owner,
+                    // An index root has no person who can resume a pause, thus only an outage waits.
+                    resumable: scope.kind === "analysis",
+                    userId: session.identity.user,
+                    // A host reads the stream of the work. The wait of the consumer mirrors the pause into it.
+                    emit: () => Promise.resolve(),
+                    retryDelaysMs: config.pauseRetryDelaysMs,
+                    run: { session, authorizer: config.runAuthorizer },
+                    logger,
+                });
+                for (let attempt = 0; ;) {
                     const spawned = await DBOS.runStep(() => spawn(leaseId, methodId, input), { name: "lease.spawn" });
                     if (spawned.kind === "ready") return spawned;
-                    const { scope } = input.session;
-                    // An index root has no person who can resume a pause, thus the refusal ends its lease.
-                    if (spawned.kind === "suspended" && scope.kind === "analysis") {
-                        const pause = workPause({
-                            pool,
-                            workId: input.work.id,
-                            workKind: input.work.kind,
-                            waiter: waiterOf(input),
-                            analysisId: scope.analysisId,
-                            userId: input.session.identity.user,
-                            // A host reads the stream of the work. The wait of the consumer mirrors the pause into it.
-                            emit: () => Promise.resolve(),
-                            retryDelaysMs: config.pauseRetryDelaysMs,
-                            run: { session: input.session, authorizer: config.runAuthorizer },
-                            logger,
-                        });
-                        await pauseAtGate(pause, spawned.reason);
-                        continue;
+                    if (spawned.kind === "suspended" || spawned.kind === "outage") {
+                        const waited =
+                            spawned.kind === "outage"
+                                ? await pause.afterFailure(new HostOutage(spawned.reason), attempt)
+                                : await pause.forCause({ kind: "host", reason: spawned.reason }, 0);
+                        if (waited !== undefined) {
+                            attempt = waited === "retry" ? attempt + 1 : 0;
+                            continue;
+                        }
                     }
                     await DBOS.runStep(() => end(leaseId), { name: "lease.release" });
+                    // The reason of an outage is for the log, and an agent and a person read this one.
+                    if (spawned.kind === "outage") return { kind: "refused", reason: new HostOutage().message };
                     return spawned.kind === "suspended" ? { kind: "refused", reason: spawned.reason } : spawned;
                 }
             } catch (failure) {
@@ -416,7 +435,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
 
     // ── The consumer ──────────────────────────────────────────────────
 
-    /** The pause of the lease at the label gate, while its `start` waits there. */
+    /** The pause of the lease, while its `start` waits for the host. */
     const pauseOf = async (lease: LeaseRecord): Promise<PauseRecord | undefined> => {
         const prefix = methodIdPrefix(LEASE_OBJECT, lease.leaseId);
         return unwrapOrThrow(await queryPausesOfWork(pool, pauseOwnerOf(lease), lease.workId)).find((row) => row.workflowId.startsWith(prefix));
@@ -477,13 +496,20 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
     const detailOf = (failure: unknown, binding: LeaseBinding): string =>
         withoutLeaseIds(errorMessageOf(failure) ?? textOf(failure), leaseIdPrefix(leaseOwnerOf(binding), binding.leaseKey));
 
-    /** Call `start`, and mirror a pause of it into the stream of the consumer. Only a resume ends such a pause here. */
+    /** How a wait of `start` ended. Its row is gone and does not say it, thus the time of its next try decides. */
+    const endOf = ({ state, retryAt }: PauseRecord): PauseEnd =>
+        state === "retrying" && retryAt !== undefined && Date.now() >= Date.parse(retryAt) ? "retry" : "resume";
+
+    /** Call `start`, and mirror a pause of it into the stream of the consumer. */
     const start = async (lease: LeaseRecord, binding: LeaseBinding, waitedMs?: number): Promise<StartOutcome> => {
         const { emit, session, work, spawn: spec } = binding;
         let mirrored: PauseRecord | undefined;
-        const mirror = async (pause: PauseRecord | undefined): Promise<void> => {
-            if (emit === undefined || mirrored?.topic === pause?.topic) return;
-            if (mirrored !== undefined) await emit({ ...pausePart(lease, mirrored), state: "running", endedAt: new Date().toISOString(), end: "resume" });
+        const mirror = async (pause: PauseRecord | undefined, end?: PauseEnd): Promise<void> => {
+            if (emit === undefined || (mirrored?.topic === pause?.topic && mirrored?.state === pause?.state)) return;
+            // A hold keeps the topic of the wait and changes its state.
+            if (mirrored !== undefined && mirrored.topic !== pause?.topic) {
+                await emit({ ...pausePart(lease, mirrored), state: "running", endedAt: new Date().toISOString(), end: end ?? endOf(mirrored) });
+            }
             if (pause !== undefined) await emit({ ...pausePart(lease, pause), attempt: pause.attempt, retryAt: pause.retryAt });
             mirrored = pause;
         };
@@ -492,7 +518,10 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
             await mirror(undefined);
             return outcome.kind === "failed" ? { kind: "failed", detail: detailOf(outcome.detail, binding) } : outcome;
         } catch (failure) {
-            if (failure instanceof DBOSErrors.DBOSAwaitedWorkflowCancelledError) return { kind: "refused", reason: "released" };
+            if (failure instanceof DBOSErrors.DBOSAwaitedWorkflowCancelledError) {
+                await mirror(undefined, "abort");
+                return { kind: "refused", reason: "released" };
+            }
             if (failure instanceof DBOSErrors.DBOSWorkflowCancelledError) throw failure;
             await mirror(undefined);
             logger.error("the start of a machine failed", { leaseId: lease.leaseId, ...logger.errorFields(failure) });

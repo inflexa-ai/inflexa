@@ -515,11 +515,23 @@ describe("createSandboxClient — the label hook", () => {
 
         const refusal = (await client.createSandbox(...splitSpawn(ownSpawn()), keyedSandboxIdentity("run-1", "lease#1")))._unsafeUnwrapErr();
 
-        expect(refusal).toEqual({ type: "labels_refused", op: "createSandbox", reason: "no_funds", suspend: true });
+        expect(refusal).toEqual({ type: "labels_refused", op: "createSandbox", reason: "no_funds", suspend: true, transient: false });
         expect(calls).toEqual([]);
         await expect(stat(join(root, "runs", "run-1", "step-a"))).rejects.toThrow();
         await expect(stat(join(root, RECORD_TAIL))).rejects.toThrow();
         expect(keepSuspendingRefusal(err(refusal))._unsafeUnwrapErr()).toMatchObject({ type: "labels_refused", suspend: true });
+    });
+
+    test.each([
+        ["alone", { reason: "r", suspend: false, transient: true }, { suspend: false, transient: true }],
+        ["beside the suspend flag", { reason: "r", suspend: true, transient: true }, { suspend: true, transient: false }],
+        ["beside the credential flag", { reason: "r", suspend: false, credential: true, transient: true }, { suspend: false, transient: false }],
+    ])("a refused spawn carries the transient flag %s", async (_name, failure, flags) => {
+        const client = clientWith(() => errAsync(failure));
+
+        const refusal = (await client.createSandbox(...splitSpawn(ownSpawn()), keyedSandboxIdentity("run-1", "lease#1")))._unsafeUnwrapErr();
+
+        expect(refusal).toEqual({ type: "labels_refused", op: "createSandbox", reason: "r", ...flags });
     });
 
     test.each([

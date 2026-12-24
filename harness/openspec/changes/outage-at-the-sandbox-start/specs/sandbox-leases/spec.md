@@ -64,6 +64,7 @@ The module MUST pass the label gate before each spawn, and the gate `resolveRead
 - **GIVEN** a start of a machine that waits for the end of an outage
 - **WHEN** the lease is released
 - **THEN** `acquire` gives `refused`, no pause row of the start stays, and no machine starts
+- **AND** the stream of the consumer shows the wait as `running` with the end `abort`
 
 #### Scenario: A person holds a start that waits for an outage
 
