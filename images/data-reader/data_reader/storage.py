@@ -29,8 +29,9 @@ class _Again(Exception):
 # Plain http does not prove who answers, thus it goes only to these networks, where the storage of a cluster is. A cloud gives the
 # credentials of a machine over plain http, at addresses that are in none of them.
 _PRIVATE = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
-# On a laptop, the host and the storage are on the machine of the reader. In a function of a cloud, the interface of the runtime is there.
-_LOOPBACK = tuple(map(ip_network, ("127.0.0.0/8", "::1/128")))
+# On a laptop, the host is on the machine of the reader: at loopback, or in 0.0.0.0/8 for a container of OrbStack. Each other service of
+# the machine is there too, and the interface of the runtime in a function of a cloud. Thus only the origin of an http key set may be there.
+_MACHINE = tuple(map(ip_network, ("127.0.0.0/8", "::1/128", "0.0.0.0/8")))
 
 Networks = tuple[IPv4Network | IPv6Network, ...]
 
@@ -41,11 +42,13 @@ class _Refused(OSError):
 
 def _socket(networks: Networks | None, address: tuple[Any, ...]) -> socket.socket:
     """The socket for one connection. The address is the one that the socket connects to, after the lookup of the name. Without networks,
-    the certificate decides."""
+    the certificate decides, but the machine of the reader stays closed."""
     family, kind, protocol, _, place = address
     found = ip_address(place[0])
-    mapped = found.ipv4_mapped if isinstance(found, IPv6Address) else None
-    if (mapped or found).is_link_local or (networks is not None and not any(found in network for network in networks)):
+    real = (found.ipv4_mapped if isinstance(found, IPv6Address) else None) or found
+    # Linux takes :: and 0.0.0.0 as loopback.
+    on_machine = real.is_unspecified or any(real in network for network in _MACHINE)
+    if real.is_link_local or (on_machine if networks is None else not any(found in network for network in networks)):
         # aiohttp gives this error on only when each address of the name has the same text.
         raise _Refused("a refused address")
     return socket.socket(family, kind, protocol)
@@ -65,13 +68,15 @@ def _session(networks: Networks | None) -> aiohttp.ClientSession:
 
 @dataclass(frozen=True)
 class Http:
-    """The two ways to a storage. A redirect could change the way, thus the reader follows none."""
+    """The ways to a storage. A redirect could change the way, thus the reader follows none."""
 
+    keys_url: URL
+    host: aiohttp.ClientSession
     plain: aiohttp.ClientSession
     proven: aiohttp.ClientSession
 
     def get(self, url: URL, headers: dict[str, str] | None = None) -> AbstractAsyncContextManager[aiohttp.ClientResponse]:
-        ways = {"http": self.plain, "https": self.proven}
+        ways = {"http": self.host if _origin(url) == _origin(self.keys_url) else self.plain, "https": self.proven}
         if url.scheme not in ways:
             raise ValueError("no way for this scheme")
         return ways[url.scheme].get(url, headers=headers, allow_redirects=False)
@@ -80,16 +85,13 @@ class Http:
 @asynccontextmanager
 async def session(keys_url: URL) -> AsyncIterator[Http]:
     """The ways for a reader whose host is at this address."""
-    networks = (*_PRIVATE, *_LOOPBACK) if _is_loopback(keys_url.host or "") else _PRIVATE
-    async with _session(networks) as plain, _session(None) as proven:
-        yield Http(plain, proven)
+    async with _session((*_PRIVATE, *_MACHINE)) as host, _session(_PRIVATE) as plain, _session(None) as proven:
+        yield Http(keys_url, host, plain, proven)
 
 
-def _is_loopback(host: str) -> bool:
-    try:
-        return host == "localhost" or ip_address(host).is_loopback
-    except ValueError:
-        return False
+def _origin(url: URL) -> tuple[str, str | None, int | None]:
+    # The client connects to the raw host. The other form changes capitals and decodes a name.
+    return url.scheme, url.raw_host, url.port
 
 
 class Source:
