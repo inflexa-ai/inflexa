@@ -4,6 +4,7 @@ import asyncio
 import ctypes
 import os
 import sys
+from ipaddress import ip_address
 
 from aiohttp import web
 
@@ -20,6 +21,9 @@ def main() -> None:
         sys.exit("GRANT_KEYS_URL is not an http or https address. It is the address of the key set of the host that signs the grants.")
     origins = frozenset(filter(None, os.environ.get("ORIGINS", "").split(",")))
     port = int(os.environ.get("PORT", "8080"))
+    host = os.environ.get("HOST")
+    if host is not None and not _is_plain_address(host):
+        sys.exit("HOST is not one IP address. It is the address that the service listens on. Without it, the service listens on each one.")
 
     # A decoder gets the environment of this process, and a cloud puts credentials there.
     os.environ.clear()
@@ -30,7 +34,16 @@ def main() -> None:
         sys.exit("The platform does not let the service hide its memory.")
     if not asyncio.run(lock_works()):
         sys.exit("No decoder started, or the platform refused its lock (seccomp). The data reader does not start without the lock.")
-    web.run_app(application(keys_url, origins), port=port, access_log=None, handler_cancellation=True, print=None)
+    web.run_app(application(keys_url, origins), host=host, port=port, access_log=None, handler_cancellation=True, print=None)
+
+
+def _is_plain_address(text: str) -> bool:
+    try:
+        ip_address(text)
+    except ValueError:
+        return False
+    # Linux ignores the interface in `::%1`, and listens on each one.
+    return "%" not in text
 
 
 if __name__ == "__main__":
