@@ -47,7 +47,7 @@ export type TransactionQuerier = {
 
 /** What `withTransaction` reads of the pool it borrows from: one `connect`. */
 export type Connectable = {
-    connect(): Promise<TransactionQuerier & { release(): void }>;
+    connect(): Promise<TransactionQuerier & { release(destroy?: boolean): void }>;
 };
 
 /**
@@ -192,15 +192,18 @@ export function tryMutation<T>(op: string, fn: () => Promise<T>): ResultAsync<T,
 }
 
 /**
- * Best-effort `ROLLBACK`: on a poisoned/closed connection it may itself throw;
- * the original failure is what matters (an aborted transaction never
- * committed), and `release()` reclaims the connection regardless.
+ * Best-effort `ROLLBACK`: on a poisoned/closed connection it may itself throw,
+ * and the original failure is what matters (an aborted transaction never
+ * committed). `false` means that the state of the connection is unknown: it can
+ * still run a statement or hold the open transaction, thus the caller must
+ * destroy it.
  */
-async function rollbackQuietly(client: TransactionQuerier): Promise<void> {
+async function rollbackQuietly(client: TransactionQuerier): Promise<boolean> {
     try {
         await client.query("ROLLBACK");
+        return true;
     } catch {
-        /* connection already gone — release covers it */
+        return false;
     }
 }
 
@@ -241,7 +244,7 @@ export function withTransaction<T, E = DbError>(
 ): ResultAsync<T, E | DbError> {
     return new ResultAsync(
         (async (): Promise<Result<T, E | DbError>> => {
-            let client: TransactionQuerier & { release(): void };
+            let client: Awaited<ReturnType<Connectable["connect"]>>;
             try {
                 client = await pool.connect();
             } catch (cause) {
@@ -261,8 +264,8 @@ export function withTransaction<T, E = DbError>(
                 committed = true;
                 return ok(inner.value);
             } finally {
-                if (!committed) await rollbackQuietly(client);
-                client.release();
+                const clean = committed || (await rollbackQuietly(client));
+                client.release(!clean);
             }
         })(),
     );

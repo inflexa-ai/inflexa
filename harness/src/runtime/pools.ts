@@ -40,6 +40,18 @@ export const SAFETY_MARGIN = 5;
  */
 export const APP_POOL_ACQUIRE_TIMEOUT_MS = 30_000;
 
+/** The time with no traffic before the first keepalive probe. The default of the kernel is two hours. */
+export const APP_POOL_KEEPALIVE_DELAY_MS = 10_000;
+
+/**
+ * How long a caller waits for the answer to a statement of the app pool.
+ *
+ * A limit of the database does not apply when the database gives no answer. The client cannot tell such a statement
+ * from a slow one, thus the bound must be longer than each correct statement. The migrations wait for the lock of
+ * another replica for longer, thus `initCortexState` lifts the bound.
+ */
+export const APP_POOL_QUERY_TIMEOUT_MS = 5 * 60_000;
+
 /** Resolve the app pool size from the optional `DB_POOL_MAX` override. */
 export function resolveAppPoolSize(dbPoolMax: string | undefined): number {
     if (dbPoolMax === undefined || dbPoolMax === "") return DEFAULT_APP_POOL_SIZE;

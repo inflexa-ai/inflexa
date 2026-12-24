@@ -2,6 +2,7 @@ import { parseHTML } from "linkedom";
 
 import { htmlNestingDepth, MAX_HTML_NESTING } from "../html-nesting.js";
 import { readPdfText } from "../pdf-text.js";
+import { downloadDocument } from "./download-document.js";
 import { normalizeWhitespace } from "./normalize-whitespace.js";
 
 export type FdaCenter = "CDER" | "CBER";
@@ -109,19 +110,14 @@ function htmlTextOf(html: string): string {
  * whitespace-collapsed text suitable for chunking.
  */
 export async function fetchAndExtractFdaDoc(stub: FdaDocStub): Promise<FdaDoc> {
-    const res = await fetch(stub.doc_url);
-    if (!res.ok) {
-        throw new Error(`fetch ${stub.doc_url}: ${res.status} ${res.statusText}`);
-    }
-    const buf = Buffer.from(await res.arrayBuffer());
-    const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+    const { body, isPdf } = await downloadDocument(stub.doc_url);
 
     let text: string;
-    if (ct.includes("pdf") || stub.doc_url.toLowerCase().endsWith(".pdf")) {
-        const result = await readPdfText(buf, { first: 1, last: Number.MAX_SAFE_INTEGER });
+    if (isPdf) {
+        const result = await readPdfText(body, { first: 1, last: Number.MAX_SAFE_INTEGER });
         text = result.pages.map((page) => page.text).join("\n\n");
     } else {
-        text = htmlTextOf(buf.toString("utf-8"));
+        text = htmlTextOf(body.toString("utf-8"));
     }
 
     return {

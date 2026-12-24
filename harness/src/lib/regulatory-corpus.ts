@@ -117,6 +117,13 @@ export function upsertChunks(pool: Pool, row: ChunkRow): ResultAsync<void, DbErr
 
     return withTransaction(pool, "regulatoryCorpus.upsertChunks", (client) =>
         tryMutation("regulatoryCorpus.upsertChunks", async () => {
+            await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+            await client.query("SELECT pg_advisory_xact_lock(hashtext('cortex_regulatory_chunks'), hashtext(json_build_array($1::text, $2::text)::text))", [
+                row.source,
+                row.doc_id,
+            ]);
+
+            // At READ COMMITTED, a separate DELETE sees rows committed while this transaction waits for the lock.
             await client.query("DELETE FROM cortex_regulatory_chunks WHERE source = $1 AND doc_id = $2", [row.source, row.doc_id]);
 
             for (const ch of row.chunks) {

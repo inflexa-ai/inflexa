@@ -10,9 +10,9 @@
 
 import { errorOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
-import { Kysely, PostgresDialect, sql } from "kysely";
+import { Kysely, PostgresDialect, sql, type PostgresCursor, type PostgresPoolClient, type PostgresQueryResult } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
-import type { Pool } from "pg";
+import type { Pool, QueryConfig, QueryResult } from "pg";
 
 import type { Querier } from "./db.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -37,7 +37,7 @@ export async function initCortexState(pool: Querier & Pick<Pool, "connect" | "op
     const { rows } = await pool.query<{ schema: string }>("SELECT current_schema() AS schema");
     const db = new Kysely<unknown>({
         // `destroy` ends the pool of the dialect, and this pool belongs to the caller.
-        dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
+        dialect: new PostgresDialect({ pool: { connect: () => connectForMigrations(pool), end: () => Promise.resolve(), options: pool.options } }),
     });
     try {
         const migrator = new Migrator({
@@ -59,6 +59,39 @@ export async function initCortexState(pool: Querier & Pick<Pool, "connect" | "op
     } finally {
         await db.destroy();
     }
+}
+
+/** The longest delay of a timer. `pg` reads a `query_timeout` of 0 as "use the limit of the pool", thus 0 does not lift it. */
+const LONGEST_QUERY_TIMEOUT_MS = 2_147_483_647;
+
+/** A rollback and the unlock of the migrator are short, thus the limit of the pool applies to them. */
+function isCleanup(text: string): boolean {
+    return text.toLowerCase().startsWith("rollback") || text.includes("pg_advisory_unlock");
+}
+
+/**
+ * A migration can run for longer than the pool lets a statement run, and so can the wait for the migration of another
+ * replica. After a failed statement, the session can hold a transaction or the lock of the migrator, thus the pool
+ * does not get it back.
+ */
+async function connectForMigrations(pool: Pick<Pool, "connect">): Promise<PostgresPoolClient> {
+    const client = await pool.connect();
+    let failed = false;
+    function query<R>(text: string, values: ReadonlyArray<unknown>): Promise<PostgresQueryResult<R>>;
+    function query<R>(cursor: PostgresCursor<R>): PostgresCursor<R>;
+    function query(
+        text: string | PostgresCursor<unknown>,
+        values: ReadonlyArray<unknown> = [],
+    ): Promise<Pick<QueryResult, "command" | "rowCount" | "rows">> | PostgresCursor<unknown> {
+        if (typeof text !== "string") throw new Error("A migration opens no cursor.");
+        const statement: QueryConfig & { query_timeout?: number } = { text, values: [...values] };
+        if (!isCleanup(text)) statement.query_timeout = LONGEST_QUERY_TIMEOUT_MS;
+        return client.query(statement).catch((cause: unknown) => {
+            failed = true;
+            throw cause;
+        });
+    }
+    return { query, release: () => client.release(failed) };
 }
 
 /** The migrator runs the migrations in one transaction, thus the setting lasts until the commit. */
