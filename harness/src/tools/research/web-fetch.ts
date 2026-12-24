@@ -33,7 +33,8 @@ import TurndownService from "turndown";
 import { z } from "zod";
 import { htmlNestingDepth, MAX_HTML_NESTING } from "../../lib/html-nesting.js";
 
-import { keptTextOf, pairSafeIndex, TOOL_RESULT_CAP, toolOutputRef, type ToolOutputStore } from "../../loop/tool-output.js";
+import { pairSafeIndex } from "../../lib/text.js";
+import { keptTextOf, TOOL_RESULT_CAP, toolOutputRef, type ToolOutputStore } from "../../loop/tool-output.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "../define-tool.js";
 import { HARNESS_USER_AGENT } from "../lib/api-utils.js";
 import { isGuardedAddress } from "./guarded-address.js";
