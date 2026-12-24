@@ -288,15 +288,18 @@ function rowRange(total: number, options: TableDecodeOptions): { start: number; 
     return { start, end: options.limit === undefined ? total : Math.min(total, start + options.limit) };
 }
 
+/** Reads one value of a file as a cell. `undefined` is no cell. */
+type ReadCell = (value: unknown) => string | number | undefined;
+
 /**
- * Keep the cells of one row: the kept columns, each cell coerced. The row is the object that the reader made, thus
+ * Keep the cells of one row: the kept columns, each value read as a cell. The row is the object that the reader made, thus
  * the decode makes no second set of rows. A cell with no value leaves the row.
  */
-function keepCells(row: Record<string, unknown>, kept: readonly string[], numericText: boolean): Row {
+function keepCells(row: Record<string, unknown>, kept: readonly string[], numericText: boolean, readCell: ReadCell): Row {
     const out: Row = {};
     for (const column of kept) {
-        const coerced = coerceCell(Object.hasOwn(row, column) ? row[column] : undefined);
-        if (coerced !== undefined) setCell(out, column, numericText && typeof coerced === "string" ? numericCell(coerced) : coerced);
+        const cell = readCell(Object.hasOwn(row, column) ? row[column] : undefined);
+        if (cell !== undefined) setCell(out, column, numericText && typeof cell === "string" ? numericCell(cell) : cell);
     }
     return out;
 }
@@ -403,7 +406,7 @@ const JsonTableSchema = z.custom<JsonTableRow[]>((rows) => Array.isArray(rows) &
  * value that is not an array, and a nested cell are structural doubt. The header is each key in the order of its
  * first row.
  */
-function decodeJsonTable(text: string, options: TableDecodeOptions): TableDecode {
+function decodeJsonTable(text: string, options: TableDecodeOptions, readCell: ReadCell): TableDecode {
     let table: JsonTableRow[];
     try {
         table = parseJsonAs(text, JsonTableSchema);
@@ -421,7 +424,7 @@ function decodeJsonTable(text: string, options: TableDecodeOptions): TableDecode
     const cut = cells > options.cellBudget && options.cutAtBudget === true;
     if (cells > options.cellBudget && !cut) return { kind: "over_budget", cells, budget: options.cellBudget, columns: header, totalRows: table.length };
     const end = cut ? range.start + Math.floor(options.cellBudget / Math.max(columns.kept.length, 1)) : range.end;
-    const rows = table.slice(range.start, end).map((row) => keepCells(row, columns.kept, options.numericText));
+    const rows = table.slice(range.start, end).map((row) => keepCells(row, columns.kept, options.numericText, readCell));
     return { kind: "rows", columns: columns.kept, rows, totalRows: table.length, cut };
 }
 
@@ -440,7 +443,7 @@ function toAsyncBuffer(bytes: Uint8Array): AsyncBuffer {
  * gives the row count and the columns before any page is decoded, thus a read over the budget decodes nothing. The
  * reader decodes only the kept columns and the rows of the range. A reader fault is structural doubt.
  */
-async function decodeParquet(bytes: Uint8Array, options: TableDecodeOptions): Promise<TableDecode> {
+async function decodeParquet(bytes: Uint8Array, options: TableDecodeOptions, readCell: ReadCell): Promise<TableDecode> {
     if (!parquetFooterFits(bytes)) return { kind: "unparsable" };
     const file = toAsyncBuffer(bytes);
     try {
@@ -465,7 +468,7 @@ async function decodeParquet(bytes: Uint8Array, options: TableDecodeOptions): Pr
             utf8: true,
             compressors: PARQUET_COMPRESSORS,
         });
-        const rows = records.map((record) => keepCells(record, columns.kept, options.numericText));
+        const rows = records.map((record) => keepCells(record, columns.kept, options.numericText, readCell));
         return { kind: "rows", columns: columns.kept, rows, totalRows, cut };
     } catch {
         return { kind: "unparsable" };
@@ -475,12 +478,17 @@ async function decodeParquet(bytes: Uint8Array, options: TableDecodeOptions): Pr
 /**
  * Decode the bytes of one table in a decided format, with the columns, the range, and the budget of `options`. A
  * caller runs it in a decode worker (`lib/host-workers.ts`), because a table under the file cap can hold millions
- * of cells.
+ * of cells. `readCell` reads each value of a format with types. A report keeps no infinite number, and a view does.
  */
-export async function decodeTable(format: TabularFormat, bytes: Uint8Array, options: TableDecodeOptions): Promise<TableDecode> {
-    if (format === "parquet") return decodeParquet(bytes, options);
+export async function decodeTable(
+    format: TabularFormat,
+    bytes: Uint8Array,
+    options: TableDecodeOptions,
+    readCell: ReadCell = coerceCell,
+): Promise<TableDecode> {
+    if (format === "parquet") return decodeParquet(bytes, options, readCell);
     const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8");
-    if (format === "json") return decodeJsonTable(text, options);
+    if (format === "json") return decodeJsonTable(text, options, readCell);
     return decodeDelimited(text, format === "tsv" ? "\t" : ",", options);
 }
 

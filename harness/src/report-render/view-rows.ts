@@ -7,7 +7,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import { readTableCell } from "../contracts/table-cell.js";
-import type { ViewChart, ViewFilter, ViewOf, ViewRegion } from "../contracts/view.js";
+import { isInRange, type ViewChart, type ViewFilter, type ViewOf, type ViewRegion } from "../contracts/view.js";
 import type { ChartRow } from "./chart.js";
 
 /** One column of a table. A missing cell is `NaN` in a column of numbers, and `undefined` in a column of text. */
@@ -123,7 +123,7 @@ function testOf(filter: ViewFilter, view: ChartView, table: ViewTable): Result<P
             return numbersOf(table, filter.column).map(
                 ({ values }) =>
                     (index) =>
-                        at(values, index) > filter.from && at(values, index) < filter.to,
+                        isInRange(at(values, index), filter),
             );
         case "text":
             return textsIn(table, filter.column).map(({ values }) => textTest(filter, values));
@@ -221,8 +221,8 @@ function numberIn(text: string): number | undefined {
 function rowsTest(rows: Extract<ViewFilter, { kind: "rows" }>["rows"], { chart }: ChartView, table: ViewTable): Result<Passes, string> {
     const names = "label" in chart && chart.label !== undefined ? table.columns.get(chart.label) : undefined;
     for (const { row, name } of rows) {
-        const found = names === undefined ? name : String(cellOf(names, row) ?? "");
         if (row >= table.rowCount) return err(`the view names the row ${String(row)} ("${name}"), and the file has ${String(table.rowCount)} rows`);
+        const found = names === undefined ? name : String(cellOf(names, row) ?? "");
         if (found !== name) return err(`the view names the row ${String(row)} as "${name}", and the file has "${found}" there; the file changed`);
     }
     const places = new Set(rows.map(({ row }) => row));
@@ -239,7 +239,7 @@ function regionTest(region: ViewRegion, view: ChartView, table: ViewTable): Resu
     const ys = y.value.values;
     if (region.kind === "box") {
         const { x: across, y: up } = region;
-        return ok((index) => at(xs, index) >= across.from && at(xs, index) <= across.to && at(ys, index) >= up.from && at(ys, index) <= up.to);
+        return ok((index) => isInRange(at(xs, index), across) && isInRange(at(ys, index), up));
     }
     const drawnX = drawnPlace(view, xName);
     const drawnY = drawnPlace(view, yName);

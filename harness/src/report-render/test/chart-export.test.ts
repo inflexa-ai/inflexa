@@ -259,6 +259,56 @@ describe("a crowded point layer", () => {
     });
 });
 
+describe("a point layer with its own axis or its own points", () => {
+    const size = chartPageSize(320);
+
+    it("keeps one point for each pixel of a log axis that also has a point at 0", () => {
+        const spread = Array.from({ length: 12_000 }, (_, i) => [10 ** (-6 * ((i * 0.618034) % 1)), 1 + (i % 5)]);
+        const option: EchartOption = {
+            xAxis: { type: "log" },
+            yAxis: { type: "value" },
+            series: [{ type: "scatter", data: [[0, 1], [1_000, 5], ...spread] }],
+        };
+
+        const thinned = thinPointLayers(echarts, option, size)._unsafeUnwrap();
+
+        const chart = echarts.init(null, size.theme, { renderer: "svg", ssr: true, width: size.widthPx, height: size.heightPx });
+        chart.setOption(exportOption(option, size.textPx, size.widthPx, size.heightPx));
+        const pixels = new Set(spread.map((point) => String(chart.convertToPixel({ seriesIndex: 0 }, point).map(Math.floor))));
+        chart.dispose();
+        // The points at the ends of the axes stay too.
+        const extra = plottedPoints(thinned) - pixels.size;
+        expect(extra).toBeGreaterThanOrEqual(0);
+        expect(extra).toBeLessThanOrEqual(6);
+    });
+
+    it("keeps the color and the size of a single point", () => {
+        const option: EchartOption = {
+            xAxis: { type: "value" },
+            yAxis: { type: "value" },
+            series: [
+                {
+                    type: "scatter",
+                    data: [
+                        { value: [1, 1], itemStyle: { color: "#ff0000" } },
+                        { value: [2, 2], itemStyle: { color: "#00ff00" } },
+                    ],
+                },
+                {
+                    type: "scatter",
+                    data: [
+                        { name: "small", value: [1, 2], symbolSize: 4 },
+                        { name: "large", value: [2, 1], symbolSize: 24 },
+                    ],
+                },
+            ],
+        };
+        const drawnOf = (drawn: EchartOption): string => renderChartSvg(echarts, drawn, size)._unsafeUnwrap();
+
+        expect(drawnOf(onePathLayers(option))).toBe(drawnOf(option));
+    });
+});
+
 describe("the count of plotted points", () => {
     it("counts the drawn coordinates for the bound, and never an empty slot", () => {
         const slots: (number | null)[] = [];

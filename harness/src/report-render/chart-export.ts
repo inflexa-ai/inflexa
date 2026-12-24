@@ -160,12 +160,14 @@ export function thinPointLayers(echarts: ChartRuntime, option: EchartOption, siz
         const exported = exportOption(option, size.textPx, size.widthPx, size.heightPx);
         // The export keeps each series object that it does not replace, thus the index of an entry in the export is its layout index.
         const laidOut = isUnknownArray(exported.series) ? exported.series : [];
-        const layout = drawnChart(echarts, { ...exported, series: laidOut.map(extremesOf) }, size);
+        const layers = laidOut.map(pointLayerOf);
+        const ends = laidOut.map((entry, index) => endsOf(layers[index]) ?? entry);
+        const layout = drawnChart(echarts, { ...exported, series: ends }, size);
         chart = layout;
         const thinned = series.map((entry: unknown) => {
             const seriesIndex = laidOut.indexOf(entry);
-            if (seriesIndex < 0 || !isPointLayer(entry)) return entry;
-            return thinnedSeries(entry, (value) => layout.convertToPixel({ seriesIndex }, value));
+            const layer = layers[seriesIndex];
+            return layer === undefined ? entry : thinnedSeries(layer, (value) => layout.convertToPixel({ seriesIndex }, value));
         });
         return ok({ ...option, series: thinned });
     } catch (cause) {
@@ -178,23 +180,42 @@ export function thinPointLayers(echarts: ChartRuntime, option: EchartOption, siz
 /**
  * The option with each point layer as one path. A path is one element for the runtime and for the reader of the SVG, and
  * a circle for each point takes most of the memory of a large picture. A path has one color and one size of its points,
- * thus an option with a scale of colors or sizes stays as it is.
+ * thus an option with a scale of colors or sizes stays as it is, and so does a layer where a point has its own look.
  */
 export function onePathLayers(option: EchartOption): EchartOption {
     if (!isUnknownArray(option.series) || option.visualMap !== undefined) return option;
-    const series = option.series.map((entry) => (isPointLayer(entry) ? { ...parseUnknownRecord(entry), large: true, largeThreshold: 1 } : entry));
+    const series = option.series.map((entry) => {
+        const layer = pointLayerOf(entry);
+        return layer === undefined || layer.data.some(hasOwnLook) ? entry : { ...layer.fields, large: true, largeThreshold: 1 };
+    });
     return { ...option, series };
 }
 
+/** True for a point with a member beside its place and its name, for example its own color or size. */
+function hasOwnLook(item: unknown): boolean {
+    const fields = parseUnknownRecord(item);
+    return fields !== undefined && Object.keys(fields).some((member) => member !== "value" && member !== "name");
+}
+
+/** The points of one layer. `ends` are the places of the points that give each axis its range. */
+type PointLayer = {
+    readonly fields: Record<string, unknown>;
+    readonly data: readonly unknown[];
+    readonly values: readonly (Coordinate[] | undefined)[];
+    readonly ends: ReadonlySet<number>;
+};
+
 /**
- * True when one series draws a point for each row: a `scatter` whose symbol draws and which shows no series
+ * The layer of a series that draws a point for each row: a `scatter` whose symbol draws and which shows no series
  * label. A scatter of size zero, or one with a shown label, carries names, and each name stays.
  */
-function isPointLayer(series: unknown): boolean {
+function pointLayerOf(series: unknown): PointLayer | undefined {
     const fields = parseUnknownRecord(series);
-    if (fields === undefined) return false;
-    if (fields.type !== "scatter" || fields.symbolSize === 0 || fields.symbol === "none") return false;
-    return parseUnknownRecord(fields.label)?.show !== true;
+    if (fields === undefined || !isUnknownArray(fields.data)) return undefined;
+    if (fields.type !== "scatter" || fields.symbolSize === 0 || fields.symbol === "none") return undefined;
+    if (parseUnknownRecord(fields.label)?.show === true) return undefined;
+    const values = fields.data.map(pointValue);
+    return { fields, data: fields.data, values, ends: extremeIndexes(values) };
 }
 
 /**
@@ -202,21 +223,16 @@ function isPointLayer(series: unknown): boolean {
  * which takes most of the memory of a large draw. A category axis can take its names from the points, thus such a layer
  * stays whole.
  */
-function extremesOf(entry: unknown): unknown {
-    const fields = parseUnknownRecord(entry);
-    if (!isPointLayer(entry) || fields === undefined || !isUnknownArray(fields.data)) return entry;
-    const values = fields.data.map(pointValue);
-    if (values.some((value) => value === undefined || typeof value[0] === "string" || typeof value[1] === "string")) return entry;
-    const kept = extremeIndexes(values);
-    return { ...fields, data: fields.data.filter((_item, index) => kept.has(index)) };
+function endsOf(layer: PointLayer | undefined): unknown {
+    if (layer === undefined) return undefined;
+    const { fields, data, values, ends } = layer;
+    if (values.some((value) => value === undefined || typeof value[0] === "string" || typeof value[1] === "string")) return fields;
+    return { ...fields, data: data.filter((_item, index) => ends.has(index)) };
 }
 
 /** One series of a point layer with the first point of each pixel and the points at the extremes of each axis. */
-function thinnedSeries(entry: unknown, pixelOf: (value: Coordinate[]) => number | number[]): unknown {
-    const fields = parseUnknownRecord(entry);
-    if (fields === undefined || !isUnknownArray(fields.data)) return entry;
-    const values = fields.data.map(pointValue);
-    const kept = extremeIndexes(values);
+function thinnedSeries({ fields, data, values, ends }: PointLayer, pixelOf: (value: Coordinate[]) => number | number[]): unknown {
+    const kept = new Set(ends);
     const pixels = new Set<number>();
     for (const [index, value] of values.entries()) {
         const pixel = value === undefined ? undefined : pointPixel(pixelOf(value));
@@ -227,7 +243,7 @@ function thinnedSeries(entry: unknown, pixelOf: (value: Coordinate[]) => number 
             kept.add(index);
         }
     }
-    return { ...fields, data: fields.data.filter((_item, index) => kept.has(index)) };
+    return { ...fields, data: data.filter((_item, index) => kept.has(index)) };
 }
 
 /** One coordinate of a scatter item: a finite number on a value axis, or the name of a category. */
@@ -246,31 +262,36 @@ function pointValue(item: unknown): Coordinate[] | undefined {
     return x === undefined || y === undefined ? undefined : [x, y];
 }
 
-/** More than the width of each picture in pixels, also with the points outside of it. */
+/** The pixels of one row in the number of a pixel. A picture is much smaller. */
 const PIXEL_ROW = 2 ** 20;
 
-/** The number of the pixel of one laid-out point, or `undefined` when the runtime placed it at no pixel. */
+/** The number of the pixel of one laid-out point, or `undefined` for a point at no pixel or far outside of the picture. */
 function pointPixel(pixel: number | number[]): number | undefined {
     if (!Array.isArray(pixel)) return undefined;
     const [x, y] = pixel;
-    if (x === undefined || y === undefined || !Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+    const isNear = (place: number | undefined): place is number => place !== undefined && Math.abs(place) < PIXEL_ROW / 2;
+    if (!isNear(x) || !isNear(y)) return undefined;
     return Math.floor(y) * PIXEL_ROW + Math.floor(x);
 }
 
-/** The index of the least and the greatest point on each value axis. A category axis keeps each name in its own pixel. */
+/**
+ * The index of the least and the greatest point on each value axis, and of the least one over 0, where a log axis starts.
+ * A category axis keeps each name in its own pixel.
+ */
 function extremeIndexes(values: readonly (Coordinate[] | undefined)[]): Set<number> {
     const extremes = new Set<number>();
     for (const axis of [0, 1]) {
         let least: { index: number; value: number } | undefined;
+        let leastPositive: { index: number; value: number } | undefined;
         let greatest: { index: number; value: number } | undefined;
         for (const [index, value] of values.entries()) {
             const coordinate = value?.[axis];
             if (typeof coordinate !== "number") continue;
             if (least === undefined || coordinate < least.value) least = { index, value: coordinate };
+            if (coordinate > 0 && (leastPositive === undefined || coordinate < leastPositive.value)) leastPositive = { index, value: coordinate };
             if (greatest === undefined || coordinate > greatest.value) greatest = { index, value: coordinate };
         }
-        if (least !== undefined) extremes.add(least.index);
-        if (greatest !== undefined) extremes.add(greatest.index);
+        for (const end of [least, leastPositive, greatest]) if (end !== undefined) extremes.add(end.index);
     }
     return extremes;
 }

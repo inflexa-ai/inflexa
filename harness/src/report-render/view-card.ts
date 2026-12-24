@@ -4,8 +4,6 @@
  * their process.
  */
 
-import { z } from "zod";
-
 import type { PresentationFigure } from "../contracts/chat-parts.js";
 import type { ChartBlock } from "../contracts/report-blocks.js";
 import type { ArtifactTableReference } from "../contracts/report-reference.js";
@@ -19,6 +17,7 @@ import { CHART_GROUND, chartPageSize, SCATTER_CROWD_ROWS, type ChartExportSize }
 import { imageDataUrl } from "./figure-image.js";
 import type { ChartGroup } from "./figures/common.js";
 import type { RenderTrack } from "./types.js";
+import { LEFT_OUT, type ViewFacts } from "./view-facts.js";
 import { cellOf, chartColumns, chartRows, shownRows, viewTable, type ChartView, type ViewTable } from "./view-rows.js";
 
 /** The rows of one file that a view reads. `hasTypes` says that the format of the file tells a number from a text. */
@@ -34,17 +33,6 @@ export type ViewCardInput = {
 };
 
 export type ViewFiles<File> = { readonly table: File; readonly trees: { readonly x?: File; readonly y?: File } };
-
-const LEFT_OUT = ["axes", "labels", "look", "selection"] as const;
-
-/** What the agent reads beside the picture. `leftOut` names what the view sets and the picture does not show. */
-export const ViewFactsSchema = z.object({
-    rows: z.object({ file: z.number(), shown: z.number() }),
-    groups: z.array(z.object({ name: z.string(), rows: z.number() })),
-    names: z.array(z.string()),
-    leftOut: z.array(z.enum(LEFT_OUT)),
-});
-export type ViewFacts = z.infer<typeof ViewFactsSchema>;
 
 /** `card` is the JSON of the title, the markup, and the figure where it fits. `png` is the picture that the agent sees. */
 export type ViewCardAnswer =
@@ -71,7 +59,7 @@ export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInp
     const facts: ViewFacts = {
         rows: { file: table.rowCount, shown: shown.value.length },
         groups: [...(groups ?? groupsOf(view, table, shown.value))].sort((a, b) => b.rows - a.rows).slice(0, MAX_FACT_GROUPS),
-        names: namesOf(option, view, table),
+        names: namesOf(option, view, table, shown.value),
         leftOut: leftOutOf(view),
     };
 
@@ -146,7 +134,7 @@ function groupsOf({ chart }: ChartView, { columns }: ViewTable, shown: readonly 
 }
 
 /** The names that the option writes beside its points. A label of another thing, for example of a chromosome, is no cell of the label column. */
-function namesOf(option: EchartOption, { chart }: ChartView, { columns }: ViewTable): string[] {
+function namesOf(option: EchartOption, { chart }: ChartView, { columns }: ViewTable, shown: readonly number[]): string[] {
     const column = "label" in chart && chart.label !== undefined ? columns.get(chart.label) : undefined;
     if (column === undefined || !isUnknownArray(option.series)) return [];
     const names = new Set<string>();
@@ -159,7 +147,10 @@ function namesOf(option: EchartOption, { chart }: ChartView, { columns }: ViewTa
         }
     }
     const cells = new Set<string>();
-    for (const value of column.values) if (names.has(String(value))) cells.add(String(value));
+    for (const index of shown) {
+        const value = cellOf(column, index);
+        if (value !== undefined && names.has(String(value))) cells.add(String(value));
+    }
     return [...names].filter((name) => cells.has(name));
 }
 

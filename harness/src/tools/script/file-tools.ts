@@ -79,6 +79,8 @@ type ScriptFileRead = {
     readonly path: string;
     readonly entry: string | undefined;
     readonly maxBytes: number;
+    /** The most bytes of a compressed file on the disk. Absent: {@link ARCHIVE_READ_CAP_BYTES}. */
+    readonly archiveMaxBytes?: number;
     readonly tooLarge: string;
 };
 
@@ -97,7 +99,7 @@ async function readScriptFile(args: ScriptFileRead): Promise<Result<ReadBytes, s
     const kind = archiveKindOf(path);
     const entry = args.entry ?? (kind === "gzip" ? gzipEntryName(path) : undefined);
     if (entry !== undefined && kind === undefined) return err(`${path} is not a compressed file that a script opens (zip, tar, tar.gz, gz)`);
-    const cap = kind === undefined ? maxBytes : ARCHIVE_READ_CAP_BYTES;
+    const cap = kind === undefined ? maxBytes : (args.archiveMaxBytes ?? ARCHIVE_READ_CAP_BYTES);
     const read = await args.workspaceFs.readFile({ session: args.session, path, maxBytes: cap });
     if (read.isErr()) return err(`${path} could not be read`);
     const file = read.value;
@@ -304,10 +306,10 @@ export async function readTableFile(read: {
     const { path } = read;
     const named = namedTable(path, undefined);
     if (named.isErr()) return err(named.error);
-    const file = await readScriptFile({ ...read, entry: undefined, maxBytes: TABLE_READ_CAP_BYTES });
+    const file = await readScriptFile({ ...read, entry: undefined, maxBytes: TABLE_READ_CAP_BYTES, archiveMaxBytes: TABLE_READ_CAP_BYTES });
     return file.map(({ bytes, size, archive }) => {
         recordReadBytes(size);
-        return { path, bytes: ownBuffer(bytes), archive, format: named.value.format, cellBudget: TABLE_CELL_BUDGET };
+        return { path, bytes: ownBuffer(bytes), archive, format: named.value.format };
     });
 }
 

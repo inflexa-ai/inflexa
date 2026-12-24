@@ -18,7 +18,7 @@ import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { TOOL_OUTPUT_KEEP_MAX, type ToolOutputStore } from "../../loop/tool-output.js";
 import { chartPageSize } from "../../report-render/design.js";
-import type { ViewFacts } from "../../report-render/view-card.js";
+import type { ViewFacts } from "../../report-render/view-facts.js";
 import { createDrawCard, createDrawView } from "../../report-render/picture.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { readChartTable } from "./chart-table.js";

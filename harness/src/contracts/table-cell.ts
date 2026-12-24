@@ -1,8 +1,9 @@
 /**
- * What a text cell of a table is: missing, a number, or text.
+ * What a cell of a table is: missing, a number, or text.
  *
  * The harness and each web client read a table with this one rule, thus both count the same rows after a filter.
- * `__fixtures__/odd-cells.json` holds the cells that a reader most easily gets wrong.
+ * `readTableCell` reads the text of a CSV or TSV file, and `readTypedCell` the value of a Parquet or JSON file.
+ * `__fixtures__/odd-cells.json` holds the texts that a reader most easily gets wrong.
  *
  * Browser-safe: imports nothing.
  */
@@ -45,6 +46,18 @@ export function readTableCell(text: string): TableCell {
         return { kind: "number", value: text.includes("-") && withoutSpaces(text).startsWith("-") ? -Number.MIN_VALUE : Number.MIN_VALUE };
     }
     return { kind: "number", value };
+}
+
+/**
+ * One value of a file whose format has types, or `undefined` for a missing one. A JSON number is a double already when a
+ * parser gives it, thus only a `bigint` still has the digits of a longer integer.
+ */
+export function readTypedCell(value: unknown): string | number | undefined {
+    if (typeof value === "string") return value;
+    if (typeof value === "number") return Number.isNaN(value) ? undefined : value;
+    if (typeof value === "bigint") return value > LARGEST_INTEGER || value < -LARGEST_INTEGER ? String(value) : Number(value);
+    if (typeof value === "boolean") return String(value);
+    return value instanceof Date ? value.toISOString() : undefined;
 }
 
 function isRoundedToLimit(digits: string, value: number): boolean {

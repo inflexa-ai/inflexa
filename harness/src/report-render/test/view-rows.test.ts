@@ -58,11 +58,40 @@ describe("the filters of a view", () => {
         expect(namesOf(viewWith([{ kind: "text", column: "note", test, value }])).join("")).toBe(kept);
     });
 
-    it("a range leaves its ends out, and a box holds them", () => {
+    it("a range and a box hold their ends", () => {
         const ends = { column: "x", from: 2, to: 4 };
 
-        expect(namesOf(viewWith([{ kind: "range", ...ends }]))).toEqual(["c"]);
-        expect(namesOf(viewWith([{ kind: "region", region: { kind: "box", x: ends, y: { column: "y", from: -3, to: 4 } } }]))).toEqual(["b", "d"]);
+        expect(namesOf(viewWith([{ kind: "range", ...ends }]))).toEqual(["b", "c", "d"]);
+        const box = { kind: "region", region: { kind: "box", x: ends, y: { column: "y", from: -3, to: 4 } } } as const;
+        expect(namesOf(viewWith([box]))).toEqual(["b", "d"]);
+        expect(namesOf(viewWith([{ ...box, exclude: true }]))).toEqual(["a", "c", "e"]);
+    });
+
+    it.each([
+        ["both ends", 0.05, 0.3, [0.05, 0.1, 0.3]],
+        ["one number", 0.1, 0.1, [0.1]],
+        ["a decimal between two cells", 0.051, 0.299, [0.1]],
+        ["a negative end", -0.05, 0.05, [-0.05, 0.05]],
+    ])("scenario: A value at the end of a range: %s", (_name, from, to, kept) => {
+        const cells = [-0.05, 0.05, 0.1, 0.3, 0.30000000000000004, Number.NaN];
+        const table = viewTable(
+            ["x"],
+            cells.map((x) => ({ x })),
+            true,
+        );
+        const shownBy = (filters: TableInput["filters"]) =>
+            shownRows(viewWith(filters), table)
+                ._unsafeUnwrap()
+                .map((row) => cells[row] ?? Number.NaN);
+
+        expect(shownBy([{ kind: "range", column: "x", from, to }])).toEqual(kept);
+        // A range with an open end is a number test, thus the two of them together are the range.
+        expect(
+            shownBy([
+                { kind: "number", column: "x", test: "greaterThanOrEqual", value: from },
+                { kind: "number", column: "x", test: "lessThanOrEqual", value: to },
+            ]),
+        ).toEqual(kept);
     });
 
     it("blank keeps the missing cells, or the others", () => {
@@ -81,8 +110,16 @@ describe("the filters of a view", () => {
         const rows = (row: number, name: string) => viewWith([{ kind: "rows", rows: [{ row, name }] }]);
 
         expect(namesOf(rows(3, "d"))).toEqual(["d"]);
+        expect(namesOf(viewWith([{ kind: "rows", rows: [{ row: 3, name: "d" }], exclude: true }]))).toEqual(["a", "b", "c", "e"]);
         expect(shownRows(rows(3, "a"), TABLE)._unsafeUnwrapErr()).toBe('the view names the row 3 as "a", and the file has "d" there; the file changed');
         expect(shownRows(rows(5, "f"), TABLE)._unsafeUnwrapErr()).toBe('the view names the row 5 ("f"), and the file has 5 rows');
+    });
+
+    it("a chart with no label column has only the place of a row", () => {
+        const rows = (row: number) => viewWith([{ kind: "rows", rows: [{ row, name: "any" }] }], { chart: { type: "scatter", x: "x", y: "y" } });
+
+        expect(namesOf(rows(3))).toEqual(["d"]);
+        expect(shownRows(rows(5), TABLE)._unsafeUnwrapErr()).toBe('the view names the row 5 ("any"), and the file has 5 rows');
     });
 
     it("a test of the wrong kind gives a reason", () => {
@@ -111,6 +148,38 @@ describe("the filters of a view", () => {
         expect(shownIn({ type: "volcano", x: "x", y: "y", label: "name" })).toEqual([0]);
         expect(shownIn(SCATTER)).toEqual([]);
         expect(shownRows(viewWith([lasso], { axes: { y: { log: true } } }), table)._unsafeUnwrap()).toEqual([0]);
+    });
+});
+
+describe("a lasso on a logarithm", () => {
+    const table = viewTable(["name", "x", "y"], [{ name: "in", x: "10", y: "0.1" }], false);
+    // On straight axes, the line from the first corner to the last one passes on the other side of the row.
+    const shownIn = (corners: [number, number][], chart: TableInput["chart"], axes?: TableInput["axes"]) =>
+        shownRows(viewWith([{ kind: "region", region: { kind: "lasso", x: "x", y: "y", corners } }], { chart, axes }), table)._unsafeUnwrap();
+    const acrossX: [number, number][] = [
+        [1, 0],
+        [1_000, 0],
+        [1_000, 1],
+    ];
+    const acrossY: [number, number][] = [
+        [0, 1],
+        [40, 1],
+        [40, 1e-10],
+    ];
+
+    it.each([
+        ["an MA plot", { type: "ma", x: "x", y: "y" }],
+        ["a log x axis", SCATTER],
+    ] as const)("follows the x axis of %s", (_name, chart) => {
+        const axes = chart.type === "scatter" ? { x: { log: true } } : undefined;
+
+        expect(shownIn(acrossX, chart, axes)).toEqual([0]);
+        expect(shownIn(acrossX, SCATTER)).toEqual([]);
+    });
+
+    it("follows the y axis of a Manhattan plot", () => {
+        expect(shownIn(acrossY, { type: "manhattan", x: "x", y: "y", group: "name" })).toEqual([0]);
+        expect(shownIn(acrossY, SCATTER)).toEqual([]);
     });
 });
 
