@@ -266,7 +266,7 @@ function startReplaceText(owner: WriteOwner): string {
  * The end of a replace: delete each note of the profile of the owner `$1` that is older than the generation `$3`, when
  * the record of the owner holds no newer generation. A note with no generation of an analysis is a note of a step or a
  * run, and it stays. Each note of an index root is a note of its profile. A replace that a newer one overtook deletes
- * nothing: the newer replace deletes the same notes at its end.
+ * nothing.
  */
 function deleteOlderText(owner: WriteOwner): string {
     const { table, key } = recordOf(owner.kind);
@@ -280,6 +280,7 @@ async function replace(
     q: Querier,
     owner: WriteOwner,
     pages: Iterable<readonly NoteWrite[]> | AsyncIterable<readonly NoteWrite[]>,
+    keepsOlder: boolean,
 ): Promise<Result<NotesReplaced, DbError>> {
     const generation = await tryMutation("fileNotes.replaceProfile.start", async () => {
         const { rows } = await q.query<{ generation: string; records: number }>({
@@ -301,6 +302,7 @@ async function replace(
         written += result.value.written;
         refused += result.value.refused + page.length - ofProfile.length;
     }
+    if (keepsOlder) return ok({ deleted: 0, generation: generation.value, written, refused });
     const deleted = await tryMutation("fileNotes.replaceProfile.delete", async () => {
         const { rowCount } = await q.query({ text: deleteOlderText(owner), values: [ownerIdOf(owner), owner.kind, generation.value] });
         return rowCount ?? 0;
@@ -318,20 +320,21 @@ async function replace(
  * The record of an analysis is the record of its project, which the start makes when the analysis has none. The record
  * of an index root is its profile row, which must exist: with no row the start fails and the replace writes nothing. A
  * page writes only while the record holds no newer generation, thus a page of an older replace, also one that comes
- * after a newer replace ended with no note, writes nothing. At the end, one statement deletes each older note of the
- * profile, when no newer replace started. Thus after two replaces of one owner end, in any order, the owner holds
- * exactly the notes of the one that started later. The notes of another owner and the notes of steps and runs stay.
+ * after a newer replace ended with no note, writes nothing. The caller sets `keepsOlder` when its listing does not
+ * prove that the other files are gone. Otherwise, when no newer replace started, one statement deletes each older
+ * note of the profile at the end. The notes of another owner and the notes of steps and runs stay.
  *
  * For an analysis, a profile writes notes on its listed items only, and no note of a text. An error stops the replace
  * before its delete, and so does a throw of `pages`, which reaches the caller. Then the notes of the pages that landed
- * stay next to the old notes, until the next replace of the owner deletes the old notes.
+ * stay next to the old notes until a later replace deletes them.
  */
 export function replaceProfileNotes(
     q: Querier,
     owner: WriteOwner,
     pages: Iterable<readonly NoteWrite[]> | AsyncIterable<readonly NoteWrite[]>,
+    opts: { readonly keepsOlder?: boolean } = {},
 ): ResultAsync<NotesReplaced, DbError> {
-    return new ResultAsync(replace(q, owner, pages));
+    return new ResultAsync(replace(q, owner, pages, opts.keepsOlder ?? false));
 }
 
 /**

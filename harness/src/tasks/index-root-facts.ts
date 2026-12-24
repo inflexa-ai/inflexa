@@ -170,7 +170,7 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
     if (summary.count === 0) {
         const dead: RunSession[] = [];
         const completed = await withTransaction(deps.pool, "indexRootFacts.empty", (client) =>
-            completeEmptyIndexRootProfile(client, indexRootId).andThen((completion) => {
+            completeEmptyIndexRootProfile(client, indexRootId, { keepsNotes: !summary.provesGone }).andThen((completion) => {
                 const ended = completion.kind === "completed" && completion.deadWorkflowId !== null ? [completion.deadWorkflowId] : [];
                 return runSessionsOf(ended)
                     .andTee((sessions) => dead.push(...sessions))

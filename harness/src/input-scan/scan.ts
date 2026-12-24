@@ -24,6 +24,7 @@ import { detectSets } from "./detect-sets.js";
 import { MAGIC_PREFIX_BYTES, detectFormat, extensionChain } from "./formats.js";
 import type { DetectedSets, MemberFile } from "./set-types.js";
 import { observeShapes } from "./shapes.js";
+import { basenameOf } from "./tokens.js";
 import type { FormatCount, InputScan, InputScanManifest, ScannedFile } from "./types.js";
 
 /**
@@ -48,16 +49,21 @@ export type ScanInputTreeArgs = {
 
 export type ListedInput = { readonly path: string; readonly file: ReadableFile };
 
+/** A file or a dataset that is known from its item, and that the listing did not name. */
+export type UnlistedFile = Pick<ScannedFile, "path" | "size" | "dataset">;
+
 /** A tree as the host lists it, with the folders that are one dataset taken out of its files. */
 export type TreeListing = {
     readonly files: readonly ListedInput[];
     readonly datasets: readonly FolderDataset<ListedInput>[];
     /** The walk stopped before its end, for example at its ceiling. */
     readonly truncated: boolean;
-    /** The session cannot read the root, thus the empty listing says nothing about the files. */
+    /** The host refused a page, thus the listing says nothing about the files that it does not hold. */
     readonly refused: boolean;
-    /** The dataset candidates that no read proved, because the listing holds too many. */
-    readonly unreadCandidates: number;
+    /** The folders that can be a dataset, and whose metadata was not read. Their files are in `files`. */
+    readonly unreadCandidates: readonly string[];
+    /** What the listing did not reach. A listing of a tree with no items has none. */
+    readonly unlisted: readonly UnlistedFile[];
 };
 
 /** Each file below the root, sorted by path, up to the ceiling. */
@@ -77,7 +83,7 @@ async function listInputs({
         const listed: Awaited<ReturnType<WorkspaceFilesystem["list"]>> = await fs.list({ session, path: root, recursive: true, cursor, limit: step });
         const listing = unwrapOrThrow(listed);
         if (listing.kind !== "ok") {
-            refused = cursor === null && listing.kind === "out_of_scope";
+            refused = cursor !== null || listing.kind === "out_of_scope";
             break;
         }
         for (const entry of listing.entries) {
@@ -109,6 +115,7 @@ function readGroups({ sets, leftoverMembers, readout }: DetectedSets): (readonly
 /** List a tree and find its datasets. */
 export async function listTree(args: ScanInputTreeArgs): Promise<TreeListing> {
     const { files, truncated, refused } = await listInputs(args);
+    if (refused) return { files, datasets: [], truncated, refused, unreadCandidates: [], unlisted: [] };
     const found = await findDatasets({ root: args.root, files }, async (wanted, length) => {
         const read = await args.fs.readAccess.firstBytes(
             args.session,
@@ -118,24 +125,31 @@ export async function listTree(args: ScanInputTreeArgs): Promise<TreeListing> {
         );
         return read.map((outcome) => (outcome.kind === "ok" ? outcome.value : undefined));
     });
-    return { files: found.files, datasets: found.datasets, truncated, refused, unreadCandidates: found.unread };
+    return { files: found.files, datasets: found.datasets, truncated, refused, unreadCandidates: found.unread, unlisted: [] };
 }
 
 /** The files and the datasets with their formats: from the bytes of the file that speaks for each group, else from the name. */
-async function withFormats({ session, fs }: ScanInputTreeArgs, { files: listed, datasets }: TreeListing): Promise<ScannedFile[]> {
-    const files = new Map<string, ScannedFile>(
-        listed.map(({ path, file }) => {
-            const extensions = extensionChain(path.slice(path.lastIndexOf("/") + 1));
-            return [path, { path, size: file.size, extensions, ...detectFormat({ extensions, prefix: null }) }];
+async function withFormats({ session, fs }: ScanInputTreeArgs, { files: listed, datasets, unlisted }: TreeListing): Promise<ScannedFile[]> {
+    const known: UnlistedFile[] = [
+        ...listed.map(({ path, file }) => ({ path, size: file.size })),
+        ...datasets.map(({ kind, path, members }) => ({
+            path,
+            size: members.reduce((sum, { file }) => sum + file.size, 0),
+            dataset: { kind, members: members.length },
+        })),
+        ...unlisted,
+    ];
+    const files = new Map(
+        known.map((file): [string, ScannedFile] => {
+            if (file.dataset !== undefined) return [file.path, { ...file, extensions: [], format: file.dataset.kind }];
+            const extensions = extensionChain(basenameOf(file.path));
+            return [file.path, { ...file, extensions, ...detectFormat({ extensions, prefix: null }) }];
         }),
     );
-    for (const { kind, path, members } of datasets) {
-        const size = members.reduce((sum, { file }) => sum + file.size, 0);
-        files.set(path, { path, dataset: { kind, members: members.length }, size, extensions: [], format: kind });
-    }
     const readable = new Map(listed.map(({ path, file }) => [path, file]));
     const reads = readGroups(detectSets([...files.values()])).flatMap((members) => {
-        const read = members.find(({ size }) => size > 0);
+        // A lookup by path pages through the whole folder, thus a group that the listing did not reach keeps the formats of its names.
+        const read = members.find(({ path, size }) => size > 0 && readable.has(path) && files.get(path)?.dataset === undefined);
         const file = read === undefined ? undefined : readable.get(read.path);
         return read === undefined || file === undefined ? [] : [{ members, path: read.path, file }];
     });

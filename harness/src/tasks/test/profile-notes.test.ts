@@ -129,6 +129,7 @@ describe("the write of the notes of a profile", () => {
         const group = groupItem("tables", `${root}/t/t{}.csv`, GROUP_NOTE, { members: 40, files: 40 });
         const members = Array.from({ length: 40 }, (_, i) => `${root}/t/t${i}.csv`);
         await writeProfileNotes({
+            keepsOlder: false,
             pool: querier,
             embedding,
             readAccess: workspaceFs.readAccess,
@@ -184,6 +185,7 @@ describe("the write of the notes of a profile", () => {
         (await writeListedItems({ pool, logger: silentLogger }, owner, "", listing))._unsafeUnwrap();
 
         await writeProfileNotes({
+            keepsOlder: false,
             pool,
             embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) },
             readAccess: fs.readAccess,
@@ -217,6 +219,7 @@ describe("the write of the notes of a profile", () => {
         const embedded: string[] = [];
 
         await writeProfileNotes({
+            keepsOlder: false,
             pool,
             embedding: {
                 dimensions: 3,

@@ -74,6 +74,31 @@ export function memoryHost(
     };
 }
 
+/**
+ * A host whose recursive listing never ends: `files`, and then the chunks of one Zarr store in the folder `store`. It also
+ * holds the files `beyond`, which the listing does not reach. A read of a path finds them.
+ */
+export function endlessHost(
+    files: Readonly<Record<string, string | Uint8Array>>,
+    store: string,
+    beyond: Readonly<Record<string, string | Uint8Array>> = {},
+): HostFiles {
+    const reached = { ...files, [`${store}/zarr.json`]: '{"zarr_format":3}' };
+    const { host } = memoryHost({ ...reached, ...beyond });
+    const start = memoryHost(reached).host;
+    const chunksOf = (page: number, count: number): ListedFile[] =>
+        Array.from({ length: count }, (_, i) => ({ path: `${store}/c/${page}-${i}`, version: "1", size: 1, modifiedAt: "2026-01-01T00:00:00.000Z" }));
+    return {
+        ...host,
+        list: (session, query) => {
+            if (!query.recursive) return host.list(session, query);
+            if (query.cursor === null) return start.list(session, query).map((page) => (page.kind === "ok" ? { ...page, nextCursor: "1" } : page));
+            const page = Number(query.cursor);
+            return okAsync({ kind: "ok", files: chunksOf(page, query.pageSize), folders: [], nextCursor: String(page + 1) });
+        },
+    };
+}
+
 /** A workspace whose own tree holds `files` in memory. `beforeRead` runs before each read of ranges. */
 export function memoryWorkspace(
     files: Readonly<Record<string, string | Uint8Array>>,

@@ -44,6 +44,8 @@ const READ_WIDTH = 8;
 
 const REFUSED: Refused = { kind: "refused" };
 
+const NO_ENTRY: ListedPart = { entries: [], next: null };
+
 function childOf(folder: string, name: string): string {
     return folder === "" ? name : `${folder}/${name}`;
 }
@@ -52,15 +54,19 @@ function fileOf(folder: string, { name, size, version, modifiedAt }: Extract<Lis
     return { path: childOf(folder, name), version, size, modifiedAt };
 }
 
-/** A part of a folder. An absent folder has no entry. */
-async function partOf(directory: string, folder: string, from: string, limit: number): Promise<Result<ListedPart | Refused, FsError>> {
+/** A part of a folder. `absent`: what a folder that is not there gives. */
+async function partOf(
+    directory: string,
+    folder: string,
+    { from, limit, absent }: { readonly from: string; readonly limit: number; readonly absent: ListedPart | Refused },
+): Promise<Result<ListedPart | Refused, FsError>> {
     const listed = await listBelow(directory, folder, { from, limit });
-    return listed.map((outcome) => (outcome.kind === "ok" ? outcome.value : outcome.kind === "out_of_scope" ? REFUSED : { entries: [], next: null }));
+    return listed.map((outcome) => (outcome.kind === "ok" ? outcome.value : outcome.kind === "out_of_scope" ? REFUSED : absent));
 }
 
 /** The direct entries of a folder. The cursor is the name of the next entry. */
 async function direct(directory: string, folder: string, cursor: string | null, pageSize: number): Promise<Result<FolderPage | Refused, FsError>> {
-    const listed = await partOf(directory, folder, cursor ?? "", pageSize);
+    const listed = await partOf(directory, folder, { from: cursor ?? "", limit: pageSize, absent: NO_ENTRY });
     return listed.map((part) =>
         "kind" in part
             ? part
@@ -76,6 +82,9 @@ async function direct(directory: string, folder: string, cursor: string | null, 
 /**
  * Add the files below a folder to `files`, folder by folder, until it holds `limit`. `start` holds the segments of the
  * path to start from, thus a page opens only the folders on that path and after it.
+ *
+ * `isDrive`: a caller reads a file of a drive that no page names as gone. Thus a root that is not there, and an
+ * entry that the walk knew and does not find, refuse the whole listing. In the tree of an analysis, a step can delete a folder at any time.
  */
 async function collect(
     directory: string,
@@ -83,23 +92,27 @@ async function collect(
     start: readonly string[],
     limit: number,
     files: ListedFile[],
+    isDrive: boolean,
 ): Promise<Result<Refused | undefined, FsError>> {
     const [first = "", ...deeper] = start;
     let from: string | null = first;
     while (from !== null && files.length < limit) {
-        const listed = await partOf(directory, folder, from, limit - files.length);
+        const listed = await partOf(directory, folder, { from, limit: limit - files.length, absent: isDrive ? REFUSED : NO_ENTRY });
         if (listed.isErr()) return err(listed.error);
         const part = listed.value;
         if ("kind" in part) return ok(part);
+        // The part before named `from`. Without it, the drive changed during the walk, or it is not mounted any more.
+        const [next] = part.entries;
+        if (isDrive && from !== "" && (next?.name !== from || (from === first && deeper.length > 0 && next.type === "file"))) return ok(REFUSED);
         for (const entry of part.entries) {
             if (files.length >= limit) return ok(undefined);
             if (entry.type === "file") {
                 files.push(fileOf(folder, entry));
                 continue;
             }
-            // A subfolder that a link replaced during the walk is refused, and it gives no entry.
-            const below = await collect(directory, childOf(folder, entry.name), entry.name === first ? deeper : [], limit, files);
-            if (below.isErr()) return err(below.error);
+            // A subfolder that a link replaced during the walk is refused. Without it the listing is not whole, and a caller would read its files as gone.
+            const below = await collect(directory, childOf(folder, entry.name), entry.name === first ? deeper : [], limit, files, isDrive);
+            if (below.isErr() || below.value !== undefined) return below;
         }
         from = part.next;
     }
@@ -107,9 +120,15 @@ async function collect(
 }
 
 /** The files below a folder. The cursor is the path of the next file, below the folder. */
-async function recursive(directory: string, folder: string, cursor: string | null, pageSize: number): Promise<Result<FolderPage | Refused, FsError>> {
+async function recursive(
+    directory: string,
+    folder: string,
+    cursor: string | null,
+    pageSize: number,
+    isDrive: boolean,
+): Promise<Result<FolderPage | Refused, FsError>> {
     const files: ListedFile[] = [];
-    const collected = await collect(directory, folder, cursor?.split("/") ?? [], pageSize + 1, files);
+    const collected = await collect(directory, folder, cursor?.split("/") ?? [], pageSize + 1, files, isDrive);
     return collected.map((refused) => {
         const next = files[pageSize]?.path;
         const nextCursor = next === undefined ? null : folder === "" ? next : next.slice(folder.length + 1);
@@ -141,7 +160,12 @@ export function createDiskFiles(deps: DiskFilesDeps): HostFiles {
             if (fault !== undefined) return errAsync({ type: "read_failed", op: "diskFiles.list", path: query.path, cause: fault });
             const { root, path, cursor, pageSize } = query;
             return directoryOf(session, root).andThen(
-                (directory) => new ResultAsync((query.recursive ? recursive : direct)(directory, path, cursor, pageSize)),
+                (directory) =>
+                    new ResultAsync(
+                        query.recursive
+                            ? recursive(directory, path, cursor, pageSize, root.kind === "index_root" && path === "")
+                            : direct(directory, path, cursor, pageSize),
+                    ),
             );
         },
 

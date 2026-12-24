@@ -251,30 +251,36 @@ export function lockIndexRootProfiles(client: TransactionQuerier, indexRootIds: 
 }
 
 /**
- * Complete the profile of an index root with no file to describe, with no workflow and no result, and delete the notes
- * of the earlier profile, in the transaction of the caller. The items stay, because they follow the listing and not the profile. The
- * first statement holds the lock of the row until the commit: it waits for a page of a replace that holds the share lock
- * of the row, and when that page commits, a later statement takes a new snapshot and deletes the notes of that page. The
- * write takes a generation for the row, thus a replace of an earlier attempt that ends later writes nothing. A replace
- * that a later claim starts waits for the commit, then takes a newer generation and keeps its notes, because nothing
- * deletes after the completion. A row whose workflow runs keeps its attempt and its notes: `held`. A row whose workflow
- * is dead is completed too, because no trigger may follow to claim it.
+ * Complete the profile of an index root with no file to describe in the transaction of the caller. The caller sets
+ * `keepsNotes` when its listing does not prove that the other files are gone, so the result and notes stay. The items
+ * follow the listing. The first statement holds the lock of the row until the commit: it waits for a page of a replace
+ * that holds the share lock of the row, so a delete takes a new snapshot after that page commits. The write takes a
+ * generation for the row, thus a replace of an earlier attempt that ends later writes nothing. A replace that a later
+ * claim starts waits for the commit, then takes a newer generation and keeps its notes, because nothing deletes after
+ * the completion. A row whose workflow runs keeps its attempt and its notes: `held`. A row whose workflow is dead is
+ * completed too, because no trigger may follow to claim it.
  */
-export function completeEmptyIndexRootProfile(client: TransactionQuerier, indexRootId: string): ResultAsync<IndexRootProfileEmptyCompletion, DbError> {
+export function completeEmptyIndexRootProfile(
+    client: TransactionQuerier,
+    indexRootId: string,
+    { keepsNotes }: { readonly keepsNotes: boolean },
+): ResultAsync<IndexRootProfileEmptyCompletion, DbError> {
     return lockOrInsertRow(client, indexRootId).andThen((row) =>
         tryMutation("indexRootProfiles.completeEmpty", async () => {
             const { rows } = await client.query(
                 `UPDATE cortex_index_root_profiles AS p SET
                      status = 'completed', error = NULL, started_at = t.at, completed_at = t.at,
-                     result = NULL, workflow_id = NULL, requested = false,
+                     result = CASE WHEN $2::boolean THEN p.result ELSE NULL END, workflow_id = NULL, requested = false,
                      notes_generation = GREATEST(p.notes_generation, nextval('cortex_notes_generation'))
                  FROM (SELECT clock_timestamp() AS at) AS t
                  WHERE p.index_root_id = $1 AND ${NOT_HELD}
                  RETURNING 1`,
-                [indexRootId],
+                [indexRootId, keepsNotes],
             );
             if (rows.length === 0) return { kind: "held" } as const;
-            await client.query("DELETE FROM cortex_file_notes WHERE owner_id = $1 AND owner_kind = 'index_root'", [indexRootId]);
+            if (!keepsNotes) {
+                await client.query("DELETE FROM cortex_file_notes WHERE owner_id = $1 AND owner_kind = 'index_root'", [indexRootId]);
+            }
             // A `running` row that the update takes is dead.
             return { kind: "completed", deadWorkflowId: row.status === "running" ? row.workflow_id : null } as const;
         }),

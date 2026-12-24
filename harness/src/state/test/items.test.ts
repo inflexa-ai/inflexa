@@ -1067,11 +1067,29 @@ describe("the listed items", () => {
 
         expect(first.length).toBe(1000);
         expect(first.slice(0, 3)).toEqual([
-            { path: "B", version: "v1" },
-            { path: "a", version: "v1" },
-            { path: "p/f0000", version: "v1" },
+            { path: "B", version: "v1", sizeBytes: 10, kind: "file" },
+            { path: "a", version: "v1", sizeBytes: 10, kind: "file" },
+            { path: "p/f0000", version: "v1", sizeBytes: 10, kind: "file" },
         ]);
         expect(second.length).toBe(502);
+    });
+
+    it("gives the size and the shape of each listed item", async () => {
+        const owner = analysis("listed-shapes");
+        (
+            await upsertListedItems(pool, owner, [
+                // Above the range of a 32-bit integer.
+                listed("a.csv", "v1", { sizeBytes: 3_000_000_000 }),
+                { ...listed("cells.zarr", "v2", { sizeBytes: 40 }), kind: "dataset", dataset: "zarr", members: 7 },
+                { ...listed("reads.bam", "v3", { sizeBytes: 20 }), kind: "dataset", dataset: "indexed", members: 2 },
+            ])
+        )._unsafeUnwrap();
+
+        expect((await readListedPage(pool, owner, null))._unsafeUnwrap()).toEqual([
+            { path: "a.csv", version: "v1", sizeBytes: 3_000_000_000, kind: "file" },
+            { path: "cells.zarr", version: "v2", sizeBytes: 40, kind: "dataset", dataset: "zarr", members: 7 },
+            { path: "reads.bam", version: "v3", sizeBytes: 20, kind: "dataset", dataset: "indexed", members: 2 },
+        ]);
     });
 
     it("keeps the last facts of a repeated path and cleans header and title text", async () => {
@@ -1093,13 +1111,13 @@ describe("the listed items", () => {
             await client.query("BEGIN");
             (await upsertListedItems(client, drive, [listed("new.csv")]))._unsafeUnwrap();
             expect((await deleteListedItems(client, drive, ["kept.csv"]))._unsafeUnwrap()).toBe(1);
-            expect((await readListedPage(client, drive, null))._unsafeUnwrap()).toEqual([{ path: "new.csv", version: "v1" }]);
+            expect((await readListedPage(client, drive, null))._unsafeUnwrap()).toEqual([{ path: "new.csv", version: "v1", sizeBytes: 10, kind: "file" }]);
         } finally {
             await client.query("ROLLBACK");
             client.release();
         }
 
-        expect((await readListedPage(pool, drive, null))._unsafeUnwrap()).toEqual([{ path: "kept.csv", version: "v1" }]);
+        expect((await readListedPage(pool, drive, null))._unsafeUnwrap()).toEqual([{ path: "kept.csv", version: "v1", sizeBytes: 10, kind: "file" }]);
     });
 
     it("writes columns only at the same version, and only where they differ", async () => {

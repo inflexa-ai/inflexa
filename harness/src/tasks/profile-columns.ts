@@ -7,6 +7,7 @@
 
 import type { AgentSession } from "../auth/types.js";
 import type { DataProfileValues } from "../contracts/data-profile.js";
+import { detectFormat, extensionChain } from "../input-scan/formats.js";
 import { readColumn, READOUT_PREFIX_BYTES } from "../input-scan/readout.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
 import { presentAt } from "../lib/present.js";
@@ -59,7 +60,9 @@ export async function readColumns(
         READOUT_PREFIX_BYTES,
         async (prefix, { size }, index): Promise<ColumnRead> => {
             const { column, file } = presentAt(held, index, "a named column");
-            const found = await readColumn({ prefix, wrapper: file.wrapper, format: file.format, more: size > prefix.length, column });
+            // The scan does not read a file that the listing did not reach, thus only these bytes show its compression.
+            const { wrapper } = detectFormat({ extensions: extensionChain(file.name), prefix });
+            const found = await readColumn({ prefix, wrapper, format: file.format, more: size > prefix.length, column });
             if (found === undefined) return { kind: "unreadable" };
             if (found.cells === undefined) return { kind: "no_column", columns: found.columns };
             const { distinct, sample } = valuesOf(found.cells);

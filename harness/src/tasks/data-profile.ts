@@ -52,9 +52,10 @@ import { detectSets } from "../input-scan/detect-sets.js";
 import { buildSetMenu, renderSetMenu, type SetMenu } from "../input-scan/menu.js";
 import type { ReadoutTarget } from "../input-scan/readout-budget.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
-import { scanListing, type TreeListing } from "../input-scan/scan.js";
+import { MAX_SCANNED_FILES, scanListing, type TreeListing } from "../input-scan/scan.js";
 import type { HeaderReadout } from "../input-scan/types.js";
 import { canonicalRootOf, listIndexRoot, syncIndexRootItems, type IndexRootSyncFailure } from "./index-root-items.js";
+import { provesGone } from "./listed-items.js";
 import { writeProfileNotes, type NotedProfile } from "./profile-notes.js";
 import { absorbProfile, renderAbsorbDelta, replayReadoutTargets, type AbsorbKind, type AbsorbOutcome } from "./data-profile-absorb.js";
 import { formatResolutionErrors, resolveProfile, type ProfileResolution } from "./data-profile-resolve.js";
@@ -320,8 +321,24 @@ export function profileRevoke(deps: Pick<DataProfileDeps, "runAuthorizer">, runS
     return (reason) => deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(runSession, reason));
 }
 
-function syncFailureReason(kind: IndexRootSyncFailure["kind"]): string {
-    return kind === "scan_failed" ? "the files of the index root did not list" : "the items of the index root were not written";
+/** The failure of a profile whose files did not list. A host shows its message to a person. */
+function syncError(failure: IndexRootSyncFailure): Error {
+    switch (failure.kind) {
+        case "scan_failed":
+            return new Error("This drive is not reachable: its files did not list. Its notes stay.", { cause: failure.cause });
+        case "store_failed":
+            return new Error("the items of the index root were not written", { cause: failure.cause });
+        case "too_large":
+            return new Error(
+                `This drive is too large to refresh: more than ${MAX_SCANNED_FILES.toLocaleString("en-US")} of its known files are past the part that one listing reaches.`,
+            );
+        case "emptied":
+            return new Error("This drive shows no file now, but it had files. Its notes stay, because a drive that is not mounted looks the same.");
+        default: {
+            const unhandled: never = failure;
+            throw new Error(`unhandled failure: ${JSON.stringify(unhandled)}`);
+        }
+    }
 }
 
 /**
@@ -329,7 +346,7 @@ function syncFailureReason(kind: IndexRootSyncFailure["kind"]): string {
  * the files that no template absorbs. `settle` ends each path but a cancel.
  */
 export async function runProfileBody({ indexRootId, runSession, workflowId, deps, logger, settle }: ProfileAttempt): Promise<void> {
-    const writeNotes = (profile: NotedProfile): Promise<void> =>
+    const writeNotes = (profile: NotedProfile, keepsOlder: boolean): Promise<void> =>
         writeProfileNotes({
             pool: deps.pool,
             embedding: deps.embedding,
@@ -338,6 +355,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             root: canonicalRootOf(indexRootId),
             session: runSession,
             profile,
+            keepsOlder,
             logger,
         });
 
@@ -348,18 +366,21 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             async () => {
                 unwrapOrThrow(await beginIndexRootProfile(deps.pool, indexRootId, workflowId));
                 const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, runSession, indexRootId);
-                if (synced.isErr()) throw new Error(syncFailureReason(synced.error.kind), { cause: synced.error.cause });
+                if (synced.isErr()) throw syncError(synced.error);
                 ({ described } = synced.value);
                 return synced.value.summary;
             },
             { name: "index-root-profile.items" },
         );
+        // A step of the earlier release recorded no `provesGone`, thus its profile keeps the notes too.
+        let keepsOlder = !summary.provesGone;
         logger.info("the files of the profile", { count: summary.count, totalBytes: summary.totalBytes });
         if (summary.count === 0) {
             logger.warn("no file to describe");
             logProfileMonitoring(logger, { repairRounds: 0, absorb: "none" });
-            await writeNotes("empty");
-            await settle({ status: "completed", result: null });
+            await writeNotes("empty", keepsOlder);
+            const held = keepsOlder ? unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result : undefined;
+            await settle({ status: "completed", result: held ?? null });
             return;
         }
 
@@ -385,7 +406,13 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
         const profileWritePrefix = `${workspaceRoot}/runs/${DATA_PROFILE_RUN_LITERAL}/${DATA_PROFILE_STEP_LITERAL}`;
 
         // The scan runs before a sandbox, because the absorb below can complete the profile with none.
-        described ??= unwrapOrThrow(await listIndexRoot(deps, session, indexRootId)).described;
+        if (described === undefined) {
+            const listed = await listIndexRoot(deps, session, indexRootId);
+            if (listed.isErr()) throw syncError(listed.error);
+            ({ described } = listed.value);
+            // The notes come from this listing, thus it must prove the delete too.
+            keepsOlder ||= !provesGone(listed.value.all);
+        }
         const scan = await scanListing({ session, fs: deps.workspaceFs, root: canonicalRootOf(indexRootId) }, described);
         const detected = detectSets(scan.files);
         const scannedMenu = buildSetMenu(detected, { truncated: scan.manifest.truncated });
@@ -403,7 +430,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             monitoring: { readonly repairRounds: number; readonly absorb: AbsorbKind },
         ): Promise<void> => {
             const result = buildDataProfileResult(resolution, summary.signature, new Date().toISOString());
-            await writeNotes({ result, memberPaths: resolution.memberPaths });
+            await writeNotes({ result, memberPaths: resolution.memberPaths }, keepsOlder);
             logProfileMonitoring(logger, { result, ...monitoring });
             await settle({ status: "completed", result });
         };

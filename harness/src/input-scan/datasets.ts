@@ -20,8 +20,8 @@ export type FoundDatasets<F> = {
     readonly datasets: readonly FolderDataset<F>[];
     /** Each file that is no member of a dataset, in the order of the listing. */
     readonly files: readonly F[];
-    /** The candidates past {@link MAX_DATASET_PROBES}, which stay files. */
-    readonly unread: number;
+    /** The folders of the candidates past {@link MAX_DATASET_PROBES}, and of those with a file that did not read. They stay files. */
+    readonly unread: readonly string[];
 };
 
 /** Gives at most `length` first bytes of each file, in the order of the files, and `undefined` for a file that did not read. */
@@ -126,7 +126,7 @@ function spread<T>(items: readonly T[], count: number): T[] {
 }
 
 /** The folders above a path, the nearest first. */
-function* foldersAbove(path: string): Generator<string> {
+export function* foldersAbove(path: string): Generator<string> {
     for (let folder = dirnameOf(path); folder !== ""; folder = dirnameOf(folder)) yield folder;
 }
 
@@ -188,7 +188,8 @@ export async function findDatasets<F extends { readonly path: string }>(
     const all = candidatesOf(listing.root, listing.files);
     let probed = 0;
     const candidates = all.filter((candidate) => (probed += candidate.probes.length) <= MAX_DATASET_PROBES);
-    if (candidates.length === 0) return { datasets: [], files: listing.files, unread: all.length };
+    const unread = all.slice(candidates.length).map(({ path }) => path);
+    if (candidates.length === 0) return { datasets: [], files: listing.files, unread };
     const datasets: FolderDataset<F>[] = [];
     // A candidate has at most `MAX_DICOM_PROBES` probes.
     const perRead = PROBES_HELD / MAX_DICOM_PROBES;
@@ -202,9 +203,10 @@ export async function findDatasets<F extends { readonly path: string }>(
         for (const { kind, path, members, probes, proves } of page) {
             const read = prefixes.slice(start, start + probes.length).filter((prefix) => prefix !== undefined);
             start += probes.length;
-            if (read.length === probes.length && (await proves(read))) datasets.push({ kind, path, members });
+            if (read.length < probes.length) unread.push(path);
+            else if (await proves(read)) datasets.push({ kind, path, members });
         }
     }
     const members = new Set(datasets.flatMap((dataset) => dataset.members));
-    return { datasets, files: listing.files.filter((file) => !members.has(file)), unread: all.length - candidates.length };
+    return { datasets, files: listing.files.filter((file) => !members.has(file)), unread };
 }
