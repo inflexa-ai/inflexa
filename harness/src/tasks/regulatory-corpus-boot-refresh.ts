@@ -74,12 +74,13 @@ async function tryAcquireLock(client: PoolClient): Promise<boolean> {
     return rows[0]?.acquired === true;
 }
 
-async function releaseLock(client: PoolClient): Promise<void> {
+/** `false` means that the session can still hold the lock, thus the caller must destroy the connection. */
+async function releaseLock(client: PoolClient): Promise<boolean> {
     try {
         await client.query("SELECT pg_advisory_unlock(hashtext($1))", [ADVISORY_LOCK_KEY]);
+        return true;
     } catch {
-        // Connection may already be closed/poisoned — release-on-disconnect
-        // covers us. Swallow.
+        return false;
     }
 }
 
@@ -159,7 +160,7 @@ export async function maybeKickOffRegulatoryCorpusRefresh(
     try {
         acquired = await tryAcquireLock(client);
     } catch (err) {
-        client.release();
+        client.release(true);
         log.warn("[boot] Regulatory corpus advisory-lock attempt failed; skipping auto-refresh:", errorMessageOf(err) ?? err);
         return "error";
     }
@@ -186,8 +187,8 @@ export async function maybeKickOffRegulatoryCorpusRefresh(
         } catch (err) {
             log.error("[boot] Regulatory corpus refresh threw:", errorMessageOf(err) ?? err);
         } finally {
-            await releaseLock(client);
-            client.release();
+            const unlocked = await releaseLock(client);
+            client.release(!unlocked);
         }
     })();
 

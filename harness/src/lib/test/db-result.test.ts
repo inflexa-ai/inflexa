@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import type { Pool } from "pg";
+import { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { describeDbError, tryMutation, tryQuery, withTransaction, type DbError } from "../db-result.js";
+import { errorMessageOf } from "../thrown.js";
 
 describe("db-result", () => {
     let pool: Pool;
@@ -131,6 +132,34 @@ describe("db-result", () => {
             // the transaction did NOT silently commit the first statement.
             const { rows } = await pool.query("SELECT id FROM dbr_items WHERE id = $1", ["tx-rollback-good"]);
             expect(rows).toHaveLength(0);
+        });
+    });
+
+    describe("withTransaction after the time limit of the client", () => {
+        it("gives the next caller a connection that works", async () => {
+            const limited = new Pool({ ...pool.options, password: pool.options.password, max: 1, query_timeout: 500 });
+            try {
+                const result = await withTransaction(limited, "dbr.slow", (client) => tryQuery("dbr.sleep", () => client.query("SELECT pg_sleep(3)")));
+
+                expect(errorMessageOf(result._unsafeUnwrapErr().cause)).toBe("Query read timeout");
+                expect(limited.totalCount).toBe(0);
+                const { rows } = await limited.query<{ n: number }>("SELECT 1 AS n");
+                expect(rows).toEqual([{ n: 1 }]);
+            } finally {
+                await limited.end();
+            }
+        });
+
+        it("keeps the connection when the ROLLBACK works", async () => {
+            const single = new Pool({ ...pool.options, password: pool.options.password, max: 1 });
+            try {
+                const result = await withTransaction(single, "dbr.bad", (client) => tryQuery("dbr.badSql", () => client.query("SELECT * FROM no_such_table")));
+
+                expect(result._unsafeUnwrapErr().op).toBe("dbr.badSql");
+                expect(single.idleCount).toBe(1);
+            } finally {
+                await single.end();
+            }
         });
     });
 
