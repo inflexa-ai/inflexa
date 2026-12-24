@@ -1,5 +1,5 @@
 // Type-only: erased at compile time, thus a client that imports this file loads no kernel code.
-import type { ProvTemplateRender } from "@inflexa-ai/prov-kernel";
+import type { ProvTemplateRender, VerifyResult } from "@inflexa-ai/prov-kernel";
 
 /** The format of a provenance export: the signed PROV-JSON bytes, or a PROV-N rendering of them. */
 export type ProvExportFormat = "prov-json" | "prov-n";
@@ -40,6 +40,15 @@ export type ProvenanceDocument = {
     chainHash: string;
     /** Empty for a document that is not signed. */
     signature: string;
+};
+
+/** The body of `GET {A}/provenance/verify`: the verdict on the stored document of the analysis. */
+export type ProvenanceVerification = VerifyResult & {
+    /**
+     * The `chainHash` of the {@link ProvenanceDocument} that the server checked, thus a client can tell whether the verdict is
+     * about the document that it shows. Absent when the analysis has no document.
+     */
+    chainHash?: string;
 };
 
 /** How `GET {A}/provenance/lineage` renders the walk. */
