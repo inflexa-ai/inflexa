@@ -34,16 +34,25 @@ export function isUnsandboxedTestRun(nodeEnv: string | undefined, sandboxMarker:
 // forwards the parent's whole environment, marker included, so its subprocess passes.
 //
 // `throw`, not Result: module evaluation has no error channel, and a test-harness boundary's failure
-// must stop the suite loudly. This is also the ONE sanctioned NODE_ENV read: it asks "is this a
+// must stop the suite loudly. NODE_ENV is read here and in `isTestRun` below, and nowhere else: it asks "is this a
 // `bun test` process?", which only NODE_ENV can answer (the build channel is unset in both a source
 // run and a test run) — and the literal dot access is what lets the build's --define eliminate the
 // branch in a shipped binary.
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the one sanctioned NODE_ENV read; see above
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- a sanctioned NODE_ENV read; see above
 if (isUnsandboxedTestRun(process.env.NODE_ENV, process.env.INFLEXA_TEST_SANDBOX)) {
     throw new Error(
         "refusing to resolve inflexa paths: test sandbox not active — NODE_ENV=test but INFLEXA_TEST_SANDBOX is unset, so env.* would point at your real data. Run `bun test` from cli/ so bunfig's preload redirects XDG_* and stamps the marker.",
     );
 }
+
+// Defined in a compiled binary only (scripts/build.ts, lib/install_context.ts), where the marker below then folds away.
+declare const __INFLEXA_COMPILED__: boolean | undefined;
+
+// The marker counts too, because a shell can export another NODE_ENV and `bun test` keeps it. Such a run with no preload has
+// neither, and this process cannot tell it from `bun run dev`.
+const isTestRun =
+    // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a sanctioned NODE_ENV read: is this process a test?
+    process.env.NODE_ENV === "test" || (typeof __INFLEXA_COMPILED__ === "undefined" && Boolean(process.env.INFLEXA_TEST_SANDBOX));
 
 const dataVar = process.platform === "win32" ? "LOCALAPPDATA" : "XDG_DATA_HOME";
 const configVar = process.platform === "win32" ? "APPDATA" : "XDG_CONFIG_HOME";
@@ -550,6 +559,22 @@ export function stackSettings(channel: string | undefined, vars: Record<string, 
 }
 
 /**
+ * Why this process must run no engine command, or `null`. The containers, the network, and the volume of a stack have its name,
+ * and the two default names are the stacks of the person. A test on one of them stopped and removed running containers.
+ * `composeProject` is `COMPOSE_PROJECT_NAME`, which compose takes before the name of the compose file.
+ */
+export function engineRefusal(testRun: boolean, name: string, composeProject: string | undefined): string | null {
+    if (!testRun) return null;
+    const isDefault = name === PRODUCTION_STACK_NAME || name === DEFAULT_DEV_STACK_NAME;
+    const project = isDefault ? name : composeProject || name;
+    if (project === name && !isDefault) return null;
+    return (
+        `refusing to run a container command in a test: the stack "${project}" belongs to the person. ` +
+        `The test preload gives each test process a stack of its own. A child of a test needs its own INFLEXA_STACK_NAME, in a development build.`
+    );
+}
+
+/**
  * The Postgres host ports RESERVED as defaults — the two values {@link stackPorts} hands out (production 28432,
  * dev 8434), and 8432, the production default before the move to the 2843x block. NONE may ever live in
  * `config.json` as an explicit choice. The file is shared by both build channels, so pinning either channel's
@@ -881,6 +906,11 @@ export const env = Object.freeze({
     /** {@link sandboxIdlePeriodMs} of `INFLEXA_SANDBOX_IDLE_MS`. A dev-only variable, thus it is not in envDoc/--help. */
     sandboxIdlePeriodMs: sandboxIdlePeriodMs(bakedEnv.buildChannel, process.env.INFLEXA_SANDBOX_IDLE_MS),
 });
+
+/** {@link engineRefusal} of this process now. It reads the variable of compose at each call, because an engine command inherits it at its spawn. */
+export function currentEngineRefusal(): string | null {
+    return engineRefusal(isTestRun, env.stackName, process.env.COMPOSE_PROJECT_NAME);
+}
 
 /**
  * The provider-conventional API-key variable NAME for `provider` — `ANTHROPIC_API_KEY` for `anthropic`,

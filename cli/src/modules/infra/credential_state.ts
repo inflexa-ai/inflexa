@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { type Result, ok, err } from "neverthrow";
 import { z } from "zod";
 import { ensureRuntime } from "../../lib/config.ts";
+import { assertOwnStack } from "../../lib/container.ts";
 import { env } from "../../lib/env.ts";
 import { PROXY_CONTAINER_NAME } from "./compose.ts";
 import { managementKeyPath } from "./proxy_config.ts";
@@ -101,6 +102,7 @@ export async function readCredentialVerdict(): Promise<Result<CredentialVerdict,
         `exec 3<>/dev/tcp/127.0.0.1/${env.cliproxyContainerPort} && ` +
         `printf 'GET /v0/management/auth-files HTTP/1.0\\r\\nHost: localhost\\r\\nAuthorization: Bearer %s\\r\\n\\r\\n' "$CPA_MANAGEMENT_KEY" >&3 && ` +
         `cat <&3`;
+    assertOwnStack();
     let stdout: string;
     let code: number | null;
     try {

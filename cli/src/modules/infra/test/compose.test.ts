@@ -38,6 +38,7 @@ import type { BootPullProgress } from "../../../api/server.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { until } from "../../../test_support/until.ts";
 import { parsedJson } from "../../../test_support/json.ts";
+import { DEFAULT_STACK_VARS } from "../../../test_support/own_stack.ts";
 import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { describeCause } from "../../../lib/cause.ts";
 import { present } from "../../../lib/present.ts";
@@ -1058,36 +1059,6 @@ describe("composeUp and the Postgres of a different data root", () => {
     });
 });
 
-// The test preload sets the variables of the stack to an empty value, which reads as not set. The names and the ports
-// of a test process are thus the dev defaults, and the file that this build generates is the file of a build before
-// the variables.
-describe("the stack of a dev build with no variable", () => {
-    test("the names are the dev names (scenario: No variable leaves the dev defaults)", () => {
-        expect(PROXY_CONTAINER_NAME).toBe("inflexa-dev-cliproxy");
-        expect(POSTGRES_CONTAINER_NAME).toBe("inflexa-dev-postgres");
-        expect(SEARXNG_CONTAINER_NAME).toBe("inflexa-dev-searxng");
-        expect(POSTGRES_VOLUME_NAME).toBe("inflexa-dev-postgres-data");
-        expect(env.stackName).toBe("inflexa-dev");
-    });
-
-    test("the compose file has the dev project, the dev network, and the proxy port over the same container port", () => {
-        const yaml = generateComposeFile(resolvePostgresConfig(), "cliproxy");
-        expect(yaml).toContain('\nname: "inflexa-dev"\nservices:\n');
-        expect(yaml).toContain("    container_name: inflexa-dev-cliproxy\n");
-        expect(yaml).toContain("    container_name: inflexa-dev-postgres\n");
-        expect(yaml).toContain("    container_name: inflexa-dev-searxng\n");
-        expect(yaml).toContain('\nnetworks:\n  "inflexa-dev":\n    driver: bridge\n');
-        expect(yaml).toContain('      - "127.0.0.1:8318:8318"\n');
-        expect(yaml).toContain('      - "127.0.0.1:8434:5432"\n');
-        expect(yaml).toContain('      - "127.0.0.1:28438:8080"\n');
-    });
-
-    test("the container port of the proxy is the dev default, and it equals the host port", () => {
-        expect(env.cliproxyContainerPort).toBe(8318);
-        expect(env.cliproxyPort).toBe(env.cliproxyContainerPort);
-    });
-});
-
 // The names are constants of the module and `env` freezes the ports at import, thus a child process imports the
 // compose module with the variables set and prints the generated files.
 describe("the stack of a build with variables", () => {
@@ -1134,6 +1105,25 @@ describe("the stack of a build with variables", () => {
         INFLEXA_SEARXNG_PORT: "29538",
     };
 
+    test("no variable leaves the dev names and the dev ports (scenario: No variable leaves the dev defaults)", async () => {
+        const out = await composeInChild(DEFAULT_STACK_VARS);
+        expect(out.names).toEqual({
+            proxy: "inflexa-dev-cliproxy",
+            postgres: "inflexa-dev-postgres",
+            searxng: "inflexa-dev-searxng",
+            volume: "inflexa-dev-postgres-data",
+        });
+        expect(out.ports).toEqual({ cliproxy: 8318, cliproxyContainer: 8318, postgres: 8434, searxng: 28438 });
+        expect(out.linux).toContain('\nname: "inflexa-dev"\nservices:\n');
+        expect(out.linux).toContain("    container_name: inflexa-dev-cliproxy\n");
+        expect(out.linux).toContain("    container_name: inflexa-dev-postgres\n");
+        expect(out.linux).toContain("    container_name: inflexa-dev-searxng\n");
+        expect(out.linux).toContain('\nnetworks:\n  "inflexa-dev":\n    driver: bridge\n');
+        expect(out.linux).toContain('      - "127.0.0.1:8318:8318"\n');
+        expect(out.linux).toContain('      - "127.0.0.1:8434:5432"\n');
+        expect(out.linux).toContain('      - "127.0.0.1:28438:8080"\n');
+    });
+
     test("the variables set the project, the containers, the network, and the published ports (scenario: The variables set the ports and the name)", async () => {
         const out = await composeInChild(STACK_B);
         expect(out.names).toEqual({
@@ -1156,7 +1146,7 @@ describe("the stack of a build with variables", () => {
     });
 
     test("a custom proxy port moves the host port only: the container port, the config port, and the probe port stay (scenario: A custom host port keeps the container port)", async () => {
-        const out = await composeInChild({ INFLEXA_CLIPROXY_PORT: "9418" });
+        const out = await composeInChild({ ...DEFAULT_STACK_VARS, INFLEXA_CLIPROXY_PORT: "9418" });
         expect(out.ports).toEqual({ cliproxy: 9418, cliproxyContainer: 8318, postgres: 8434, searxng: 28438 });
         expect(out.linux).toContain('      - "127.0.0.1:9418:8318"\n');
         expect(out.linux).not.toContain("9418:9418");
@@ -1309,7 +1299,7 @@ describe("the compose file of a data root that another stack owns", () => {
                 afterIsFifo: existsSync(env.composeFilePath) && statSync(env.composeFilePath).isFIFO(),
             }));
         `;
-        const vars: Record<string, string> = stackName === null ? {} : { INFLEXA_STACK_NAME: stackName };
+        const vars: Record<string, string> = { INFLEXA_STACK_NAME: stackName ?? "" };
         if (dataDir !== null) vars.INFLEXA_DATA_DIR = dataDir;
         const child = await runStackChild(script, { vars, killAfterMs: CHILD_KILL_MS });
         expect(child.stderr).toBe("");
@@ -1574,11 +1564,11 @@ describe("the compose file of a data root that another stack owns", () => {
     });
 });
 
-// The guard runs in the process of the test too: the stack name there is the dev default, and the compose file is in the
+// The guard runs in the process of the test too: the stack name there is the one of the preload, and the compose file is in the
 // sandbox. `postgresRootConflict` runs it first, so each early gate refuses before an engine call.
 describe("composeFileConflict and postgresRootConflict", () => {
     const spies: Array<{ mockRestore: () => void }> = [];
-    const OWN_NAME = "inflexa-dev";
+    const OWN_NAME = env.stackName;
 
     function writeCompose(text: string): void {
         assertTestSandbox(env.composeFilePath);

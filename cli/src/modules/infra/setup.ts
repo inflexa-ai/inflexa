@@ -26,6 +26,7 @@ import {
     type ModelAuthConfig,
 } from "../../lib/config.ts";
 import {
+    assertOwnStack,
     engineCapacity,
     ensureReady,
     firstReadyRuntime,
@@ -3610,6 +3611,7 @@ export async function loginProvider(rt: ContainerRuntime, provider: OAuthAccount
     // A function, not a read of the field: the compiler keeps the narrowing of a read across an `await`.
     const aborted = (): boolean => opts.signal?.aborted === true;
     if (aborted()) return err({ message: `The ${OAUTH_ACCOUNTS[provider].label} login stopped before it started.` });
+    assertOwnStack();
     const spawned = Result.fromThrowable(
         () => Bun.spawn({ cmd: [rt.bin, ...args], stdin: "ignore", stdout: "pipe", stderr: "pipe" }),
         (cause): ProviderLoginError => ({ message: `The ${OAUTH_ACCOUNTS[provider].label} login could not start ${rt.bin}: ${messageOf(cause)}` }),
