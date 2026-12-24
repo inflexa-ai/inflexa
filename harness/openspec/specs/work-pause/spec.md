@@ -338,7 +338,11 @@ With an analysis id, `list` MUST give each active work of that analysis. With no
 
 `resume` MUST send one message to the topic of each waiting workflow of the work. The send MUST carry an idempotency key from the id of the pause. Thus a message never ends a later pause, and a second resume of the same pause sends nothing new. For a turn, `resume` MUST first put the credential of the session for the turn. Work of a different analysis than the session MUST give `not_found`.
 
-`resume` MUST admit only the person who started the work: the `identity.user` of the session MUST equal the user id of each waiting workflow of the work. This applies to each kind of work, and to a sub-agent and a background call that wait under a turn. For another person, and for work with no recorded person, `resume` MUST give `refused` with a reason. It MUST send no message, MUST NOT renew a run credential, and MUST NOT change the credential or the identity of the thread.
+`resume` MUST admit only the person who started the work: the `identity.user` of the session MUST equal the user id of each waiting workflow of the work. This applies to each kind of work, and to a sub-agent and a background call that wait under a turn. For another person, and for work with no recorded person, `resume` MUST give `{ kind: "refused", cause: "other_person", userId, reason }`. `userId` is the person who can resume the work, or `null` when the work has no recorded person. It MUST send no message, MUST NOT renew a run credential, and MUST NOT change the credential or the identity of the thread.
+
+Each waiting workflow of a `Work` MUST carry `userId`, typed `string | null`: the user id of its row, which `resume` compares. It can differ from the `userId` of the `Work`, which is `null` for a wake turn and for a background call.
+
+The resume of a run MUST read the waits of the run, compare the person of each one again, and write its messages in one transaction that holds the lock of the run row. When the row holds a terminal status, it MUST give `not_found` and send nothing. Thus a resume and a retry that ends the run (see the `run-retry` capability) come one after the other.
 
 A resume in `retrying` MUST end the wait at once. Thus one call gives "retry now" and "resume".
 
@@ -388,7 +392,7 @@ A resume in `retrying` MUST end the wait at once. Thus one call gives "retry now
 
 - **GIVEN** a paused turn that one person started, and a second person of the same analysis
 - **WHEN** the second person resumes the turn
-- **THEN** the result is `refused`, the turn stays paused, and the thread keeps the credential of the first person
+- **THEN** the result is `refused` with the cause `other_person` and the user id of the first person, the turn stays paused, and the thread keeps the credential of the first person
 - **AND** a resume by the first person continues the turn under their credential
 
 #### Scenario: Another person cannot resume a call of a turn
@@ -407,7 +411,19 @@ A resume in `retrying` MUST end the wait at once. Thus one call gives "retry now
 
 - **GIVEN** a waiting workflow whose row holds no user id
 - **WHEN** a person resumes its work
-- **THEN** the result is `refused`, and the workflow still waits
+- **THEN** the result is `refused` with the cause `other_person` and the user id `null`, and the workflow still waits
+
+#### Scenario: Each wait names the person who can resume it
+
+- **GIVEN** a wake turn that waits in `paused` under the credential of `u1`, and whose claim names no person
+- **WHEN** a host lists the active work
+- **THEN** the `userId` of the work is `null`, and the `userId` of its wait is `u1`
+
+#### Scenario: A resume after the retry of the run
+
+- **GIVEN** a paused run of `u1`, and a retry of `u2` that ended it
+- **WHEN** `u1` resumes the run
+- **THEN** the result is `not_found`, and no workflow of the run gets a message
 
 ### Requirement: A person holds work that waits to retry
 
@@ -458,7 +474,7 @@ The pause of a run, of a step of a run, of a sub-agent of a run, and of a profil
 
 ### Requirement: A resume renews the run credential first
 
-When a host resumes work whose rows hold a run session, `WorkSurface.resume` SHALL call `RunAuthorizer.renew` one time for the work, with that run session and the `auth` of the session of the resume, before it sends a message. When the gate refuses, the resume SHALL give `{ kind: "refused", reason }` with the reason of the host, SHALL send no message, and the work SHALL stay paused.
+When a host resumes work whose rows hold a run session, `WorkSurface.resume` SHALL call `RunAuthorizer.renew` one time for the work, with that run session and the `auth` of the session of the resume, before it sends a message. When the gate refuses, the resume SHALL give `{ kind: "refused", cause: "renewal_refused", reason }` with the reason of the host, SHALL send no message, and the work SHALL stay paused.
 
 #### Scenario: A renewal opens the way
 
@@ -470,7 +486,7 @@ When a host resumes work whose rows hold a run session, `WorkSurface.resume` SHA
 
 - **GIVEN** a paused run with a run session
 - **WHEN** a host resumes it and the host refuses the renewal with the reason `r`
-- **THEN** the resume gives `{ kind: "refused", reason: "r" }`, the row stays, and the run sends nothing
+- **THEN** the resume gives `{ kind: "refused", cause: "renewal_refused", reason: "r" }`, the row stays, and the run sends nothing
 
 ### Requirement: A pause is a durable wait in the body of its workflow
 

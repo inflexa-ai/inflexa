@@ -45,6 +45,7 @@ The harness SHALL expose `purgeAnalysis(analysisId)` as a host-agnostic operatio
 `purgeAnalysis` MUST read the workflow ids of the analysis before it deletes the ledger rows that record them. Those rows are the only map from an analysis to its workflows. The purge MUST resolve these workflows:
 
 - the run workflows from `cortex_runs.run_id`, which is the id of the parent workflow, with their descendants
+- the workflow `end:{runId}` of each of these runs, which ends a paused run for its retry
 - the data-profile workflows from the `dataprofile:{analysisId}:` id namespace
 - the methods of its sandbox leases, with their descendants, from the `sandboxlease:{analysisId}:` id namespace
 
@@ -67,6 +68,12 @@ A method of a lease is not a descendant of the consumer of the lease, thus only 
 - **GIVEN** an analysis whose lease waits at its label gate
 - **WHEN** `purgeAnalysis` completes successfully
 - **THEN** the purge canceled the waiting method before it deleted the rows, and no method of the lease remains
+
+#### Scenario: The workflow that ended a paused run is reclaimed
+
+- **GIVEN** an analysis with a run that a retry ended
+- **WHEN** `purgeAnalysis` completes successfully
+- **THEN** the workflow `end:{runId}` of that run is gone
 
 ### Requirement: The workflow footprint is reached through an injected seam
 
