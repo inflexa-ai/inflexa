@@ -1,7 +1,8 @@
 import type { BigIntStats } from "node:fs";
-import { open } from "node:fs/promises";
-import { basename } from "node:path";
+import { lstat, open } from "node:fs/promises";
+import { basename, parse, relative, sep } from "node:path";
 
+import { openBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
 import type { Context } from "hono";
 import { getMimeType, mimes } from "hono/utils/mime";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
@@ -163,7 +164,7 @@ function openFailure(c: Context<ServerEnv>, cause: unknown, notAFile: (c: Contex
  * The response for an open file. This function owns `handle`: it closes the handle for each response that has no
  * body, and the body stream closes it for a response that has one.
  */
-async function serveHandle(c: Context<ServerEnv>, opts: FileRouteOpts, handle: OpenFile, path: string, response: FileResponseOpts): Promise<Response> {
+export async function serveHandle(c: Context<ServerEnv>, opts: FileRouteOpts, handle: OpenFile, path: string, response: FileResponseOpts): Promise<Response> {
     const stats = await ResultAsync.fromPromise(handle.stat({ bigint: true }), (cause) => cause);
     if (stats.isErr()) {
         await closeHandle(handle);
@@ -216,6 +217,61 @@ async function serveHandle(c: Context<ServerEnv>, opts: FileRouteOpts, handle: O
         return new Response(null, { status, headers });
     }
     return new Response(fileBody(handle, part.start, length, opts.chunkBytes), { status, headers });
+}
+
+function errno(code: string | undefined, message: string): Error {
+    return Object.assign(new Error(message), { code });
+}
+
+/** The code of a failed open of `path` that the harness calls absent: `ENXIO` for a FIFO or a device, `ELOOP` for a link, else `ENOENT`. */
+async function absentCode(path: string): Promise<string> {
+    const stats = await lstat(path).catch(() => null);
+    if (stats === null || stats.isFile() || stats.isDirectory()) return "ENOENT";
+    return stats.isSymbolicLink() ? "ELOOP" : "ENXIO";
+}
+
+/**
+ * Open the file or the folder at `path`, a path with no link. A script can put a link at each place of the path after the
+ * test of the path, thus the open proves the path of the open descriptor, and it fails with `ELOOP` when the path has a
+ * link now.
+ */
+export function openWithNoLink(path: string): Promise<OpenFile> {
+    const { root } = parse(path);
+    return new Promise((resolve, reject) => {
+        const settled = openBelow(root, relative(root, path).split(sep).join("/"), "any", (opened) => {
+            if (opened.realPath !== path) throw errno("ELOOP", `${path} leads to a different place now`);
+            // `openBelow` closes the handle when this promise settles, thus the close of the caller settles it.
+            return new Promise<void>((done) => {
+                resolve({
+                    stat: (options) => opened.handle.stat(options),
+                    read: (buffer, offset, length, position) => opened.handle.read(buffer, offset, length, position),
+                    close: async () => {
+                        done();
+                        await settled;
+                    },
+                });
+            });
+        }).match(
+            async (outcome) => {
+                if (outcome.kind === "out_of_scope") reject(errno("ELOOP", `${path} has a link now`));
+                if (outcome.kind === "not_found") reject(errno(await absentCode(path), `no file or folder at ${path}`));
+            },
+            (e) => reject(errno(errnoCode(e.cause), messageOf(e.cause))),
+        );
+        // A failed close rejects `settled`. After the open gave its file, the close of the caller gives this failure.
+        settled.catch((cause: unknown) => reject(errno(errnoCode(cause), messageOf(cause))));
+    });
+}
+
+/** {@link openWithNoLink} with the response to send for each failure, as {@link openRealPath} gives it. */
+export async function openPathWithNoLink(
+    c: Context<ServerEnv>,
+    path: string,
+    notAFile: (c: Context<ServerEnv>) => Response,
+): Promise<Result<OpenedPath, Response>> {
+    return ResultAsync.fromPromise(openWithNoLink(path), (cause) => cause)
+        .map((handle): OpenedPath => ({ handle, realPath: path }))
+        .mapErr((cause) => openFailure(c, cause, notAFile));
 }
 
 /** Close a handle, and log a failure of the close. Each failure after the response has no one to tell. */
