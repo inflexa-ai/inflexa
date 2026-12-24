@@ -7,19 +7,17 @@ import type { ProvActor, ProvModelId } from "../types.js";
 
 export const GOLDEN_ANALYSIS = "a-golden";
 export const GOLDEN_NAMES = { name: "Golden Analysis", slug: "golden-analysis" };
-export const goldenUser: ProvActor = { kind: "user", id: "u-42", email: "golden@example.com" };
+export const goldenUser: ProvActor = { kind: "user", id: "u-42" };
 const system: ProvActor = { kind: "system", label: "golden-host", version: "1.0.0", commit: "deadbeef" };
 const model: ProvModelId = "anthropic/golden-model";
 
 const bySystem = { analysisId: GOLDEN_ANALYSIS, actor: system };
 const byUser = { analysisId: GOLDEN_ANALYSIS, actor: goldenUser };
-const input = { path: "data/inputs/counts.csv", isDir: false, anchorId: "anchor-1" };
 const step = { runId: "r1", stepId: "s1" };
 const block = { threadId: "t-report", blockId: "b-1", blockKind: "chart" };
 
 export const goldenEvents: ProvEvent[] = [
     { type: "analysis_created", ...byUser },
-    { type: "input_added", ...byUser, input, derivedFromAnalysisId: null },
     { type: "run_started", ...bySystem, run: { runId: "r1", planSummary: "golden plan", startedAtMs: 1_700_000_000_000 } },
     {
         type: "command_executed",
@@ -29,7 +27,7 @@ export const goldenEvents: ProvEvent[] = [
         command: {
             kind: "command",
             command: "python run.py",
-            args: ["--seed", "42"],
+            args: ["--seed", "42", "--title", "it's a run", ""],
             exitCode: 0,
             durationMs: 1200,
             scriptPath: "runs/r1/s1/scripts/run.py",
@@ -138,18 +136,16 @@ export const goldenEvents: ProvEvent[] = [
             ],
         },
     },
-    { type: "input_removed", ...byUser, input },
-    { type: "input_added", ...byUser, input, derivedFromAnalysisId: null },
 ];
 
 /** The event types and the attributes that the golden document does not have. Only the corpus of the fold holds their bytes. */
 const otherEvents: ProvEvent[] = [
     {
-        type: "input_added",
+        type: "report_previewed",
         analysisId: GOLDEN_ANALYSIS,
         actor: { kind: "anonymous" },
-        input: { path: "data/earlier", isDir: true, anchorId: null },
-        derivedFromAnalysisId: "a-earlier",
+        model,
+        preview: { threadId: "t-report", documentHash: "sha256:334" },
     },
     {
         type: "command_executed",

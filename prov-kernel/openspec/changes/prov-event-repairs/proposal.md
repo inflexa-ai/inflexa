@@ -16,7 +16,7 @@ A provenance log keeps each signed entry for ever, and no recorder writes one ye
 - **BREAKING**: `ProvEvent` loses `input_added` and `input_removed`. `ProvInputRef` and `ProvDocumentModel.inputQName` go away.
 - `inflexa:args` is POSIX shell text. A vector of plain elements keeps the text that it has today.
 - The id of the derivation of a file from its source also holds the source.
-- Two user ids that differ in a character outside `[A-Za-z0-9_-]` give two agents, and a `|` in a field of a source gives no two sources one entity.
+- Two user ids that differ in a character outside `[A-Za-z0-9_-]` give two agents. The kernel refuses a download with an empty field or a `|` in a field that makes its source ambiguous.
 - The PHI audit reads the quoted arguments also without their quotes, thus the quotes hide nothing from a rule.
 - Each reader of an old document stays: the lineage model still gives the input nodes and the email, and the audit and the de-identification still find an email.
 

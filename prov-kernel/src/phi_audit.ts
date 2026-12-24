@@ -3,6 +3,7 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { defaultProvDigest } from "./document.js";
+import { shellElements } from "./shell_text.js";
 
 /**
  * Deterministic zero-PHI audit gate and export de-identification for PROV-JSON documents.
@@ -176,6 +177,9 @@ const SKIPPED_TEXT_ATTRS = new Set([
 /** Attributes whose values hold filesystem or artifact paths subject to the optional path allowlist. */
 const PATH_ATTRS = new Set(["inflexa:path", "inflexa:unresolvedScript", "inflexa:outputPath", "inflexa:pagePath"]);
 
+/** The arguments of a command as shell text. Its quotes and its other elements must not hide a value from a rule. */
+const ARGS_ATTR = "inflexa:args";
+
 /** Report derivation source attribute holding `"<path>|<hash>"` strings. */
 const SOURCE_PATH_ATTR = "inflexa:source";
 
@@ -312,8 +316,20 @@ function isEmailAttributeName(attrName: string): boolean {
     return attrName === `${NS_PREFIX}:email` || attrName.toLowerCase().endsWith(":email") || attrName.toLowerCase() === "email";
 }
 
+/** The different forms of `inflexa:args` that a rule reads: the text, its elements with no quotes, and each element alone. */
+function argumentForms(text: string): string[] {
+    const elements = shellElements(text);
+    return [...new Set([text, elements.join(" "), ...elements])];
+}
+
+/** The different forms of the name of a person that a rule reads: the name, and the name without the digest of its id. */
+function personForms(name: string): string[] {
+    return [...new Set([name, name.replace(/\.[0-9a-z]+$/, "")])];
+}
+
+/** Check one value. A rule matches when it matches one of the `forms` of the value. */
 function checkTextValue(
-    text: string,
+    forms: readonly string[],
     section: string,
     recordId: string,
     attribute: string | null,
@@ -325,30 +341,31 @@ function checkTextValue(
     const push = (rule: PhiAuditRule, message: string): void => {
         findings.push({ rule, fieldPath, section, recordId, attribute, message });
     };
+    const matches = (pattern: RegExp): boolean => forms.some((form) => pattern.test(form));
 
-    if (EMAIL_RE.test(text)) {
+    if (matches(EMAIL_RE)) {
         push("email_address", "Value contains an email address.");
     }
-    if (MRN_RE.test(text)) {
+    if (matches(MRN_RE)) {
         push("mrn_identifier", "Value matches an MRN or patient identifier pattern.");
     }
-    if (SSN_DASHED_RE.test(text) || SSN_LABELED_RE.test(text)) {
+    if (matches(SSN_DASHED_RE) || matches(SSN_LABELED_RE)) {
         push("ssn_identifier", "Value matches a Social Security Number pattern.");
     }
-    if (DOB_RE.test(text)) {
+    if (matches(DOB_RE)) {
         push("dob_identifier", "Value matches a date-of-birth identifier pattern.");
     }
-    if (PHONE_LABELED_RE.test(text) || PHONE_US_PAREN_RE.test(text)) {
+    if (matches(PHONE_LABELED_RE) || matches(PHONE_US_PAREN_RE)) {
         push("phone_identifier", "Value matches a telephone or fax number pattern.");
     }
-    if (PATIENT_NAME_MARKER_RE.test(text)) {
+    if (matches(PATIENT_NAME_MARKER_RE)) {
         push("patient_name_marker", "Value contains an explicit patient-name marker.");
     }
-    if (DICOM_NUMERIC_TAG_RE.test(text) || DICOM_KEYWORD_CAMEL_RE.test(text) || DICOM_KEYWORD_SNAKE_RE.test(text)) {
+    if (matches(DICOM_NUMERIC_TAG_RE) || matches(DICOM_KEYWORD_CAMEL_RE) || matches(DICOM_KEYWORD_SNAKE_RE)) {
         push("dicom_phi_tag", "Value contains a DICOM PHI tag or keyword.");
     }
     for (const pattern of customPatterns) {
-        if (pattern.test(text)) {
+        if (matches(pattern)) {
             push("forbidden_pattern", `Value matches caller forbidden pattern /${pattern.source}/.`);
         }
     }
@@ -396,7 +413,8 @@ export function auditProvPhi(provJson: string, options: PhiAuditOptions = {}): R
 
             if (section === "agent" && recordId.startsWith(USER_AGENT_PREFIX)) {
                 const suffix = recordId.slice(USER_AGENT_PREFIX.length);
-                if (suffix.includes("@") || SANITIZED_EMAIL_QNAME_RE.test(suffix)) {
+                const forms = personForms(suffix);
+                if (suffix.includes("@") || forms.some((form) => SANITIZED_EMAIL_QNAME_RE.test(form))) {
                     findings.push({
                         rule: "agent_identifier_leak",
                         fieldPath: formatFieldPath(section, recordId, null, null),
@@ -406,7 +424,7 @@ export function auditProvPhi(provJson: string, options: PhiAuditOptions = {}): R
                         message: "User agent QName embeds an email-like identifier instead of an opaque actor id.",
                     });
                 } else {
-                    checkTextValue(suffix, section, recordId, null, null, customPatterns, findings);
+                    checkTextValue(forms, section, recordId, null, null, customPatterns, findings);
                 }
             }
 
@@ -430,7 +448,8 @@ export function auditProvPhi(provJson: string, options: PhiAuditOptions = {}): R
 
                 const strings = extractStrings(attrValue);
                 for (const { text, index } of strings) {
-                    checkTextValue(text, section, recordId, attrName, index, customPatterns, findings);
+                    const forms = attrName === ARGS_ATTR ? argumentForms(text) : [text];
+                    checkTextValue(forms, section, recordId, attrName, index, customPatterns, findings);
 
                     if (PATH_ATTRS.has(attrName)) {
                         inspectedPaths += 1;

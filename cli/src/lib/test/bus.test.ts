@@ -40,13 +40,13 @@ describe("the bus telemetry projection", () => {
             Bus.emit("inflexa", {
                 type: "prov.plan_approved",
                 analysisId: "a1",
-                actor: { kind: "user", id: "person@example.com", email: "person@example.com" },
+                actor: { kind: "user", id: "u-42" },
                 approval: { threadId: "t1", planId: "pln-0000000a", runId: "r1", approvedAtMs: 1_700_000_000_000 },
             }),
         );
 
         expect(others).toEqual([]);
         expect(record).toMatchObject({ analysisId: "a1", actorKind: "user", threadId: "t1", planId: "pln-0000000a", runId: "r1" });
-        expect(record).not.toHaveProperty("email");
+        expect(JSON.stringify(record)).not.toContain("u-42");
     });
 });

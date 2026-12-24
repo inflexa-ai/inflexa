@@ -19,11 +19,10 @@ export type ProvActor =
           /**
            * The opaque stable identifier of the person; the user-agent QName derives from it.
            * Documents are immutable and signed, thus the identity-bearing key must never be
-           * personal data that can change or that a writer must withhold.
+           * personal data that can change or that a writer must withhold. An id with a character
+           * outside `A-Za-z0-9_-` also gets a dot and its digest in the QName.
            */
           id: string;
-          /** The person's email, when the host chooses to include personal data as an attribute. */
-          email?: string;
       }
     | { kind: "anonymous" }
     | {
@@ -57,16 +56,6 @@ export type ProvSubject = {
     analysisId: string;
     name?: string;
     slug?: string;
-};
-
-/**
- * The subset of an analysis input that provenance records: the identity fields for the PROV
- * entity (stable QName from anchor+path) and the attributes written onto it.
- */
-export type ProvInputRef = {
-    path: string;
-    isDir: boolean;
-    anchorId: string | null;
 };
 
 /**
@@ -234,7 +223,7 @@ export type ProvCommandRef = {
     kind: "command";
     /** The command line the sandbox executed. */
     command: string;
-    /** The command's argument vector, when the collector captured one. */
+    /** The command's argument vector, when the collector captured one. Recorded as POSIX shell text. */
     args?: string[];
     /** The process exit code. */
     exitCode: number;
@@ -304,7 +293,7 @@ export type ProvScriptRunRef = {
     reads: readonly ProvFileKey[];
     /** Each file the script wrote. */
     writes: readonly { path: string; hash: string; size: number }[];
-    /** The tools the script called, in call order — an OPEN vocabulary. */
+    /** The tools the script called — an OPEN vocabulary. The activity holds each different tool one time. */
     tools: readonly string[];
     /** The script ran to its end. A failed script keeps the files it wrote before the failure. */
     ok: boolean;

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createProvDocumentModel, defaultProvDigest, PROV_UNIFY_OPTIONS, type ProvDocumentModel } from "../document.js";
-import { applyProvEvent, type ProvEvent } from "../events.js";
+import { applyProvEvent, applyProvEventDelta, type ProvEvent } from "../events.js";
 import type { ProvActor, ProvDownloadSource } from "../types.js";
 import { parseProvJson, relationRecords } from "./prov-json.js";
 
@@ -171,40 +171,44 @@ describe("applyProvEvent", () => {
         expect(doc.used?.["inflexa:used-run-r1"]).toMatchObject({ "prov:entity": "inflexa:analysis-a1" });
     });
 
-    test("analysis lifecycle events mint typed action activities against the subject and the input", () => {
-        const model = makeModel();
-        const input = { path: "data/inputs/counts.csv", isDir: false, anchorId: "anchor-1" };
-        const doc = serialize(model, [
-            { type: "analysis_created", analysisId: "a1", actor },
-            { type: "input_added", analysisId: "a1", actor, input, derivedFromAnalysisId: "a0" },
-            { type: "input_removed", analysisId: "a1", actor, input },
-        ]);
+    test("the creation of an analysis mints a typed action activity against the subject", () => {
+        const doc = serialize(makeModel(), [{ type: "analysis_created", analysisId: "a1", actor }]);
 
         expect(doc.activity?.["inflexa:action-evt-1"]).toMatchObject({ "prov:type": "inflexa:CreateAnalysis" });
-        expect(doc.activity?.["inflexa:action-evt-2"]).toMatchObject({ "prov:type": "inflexa:AddInput" });
-        expect(doc.activity?.["inflexa:action-evt-3"]).toMatchObject({ "prov:type": "inflexa:RemoveInput" });
-        const inputQn = model.inputQName(input);
-        expect(doc.entity?.[inputQn]).toMatchObject({ "prov:type": "inflexa:Input", "inflexa:isDir": false });
         expect(Object.values(doc.wasGeneratedBy ?? {})).toContainEqual(
             expect.objectContaining({ "prov:entity": "inflexa:analysis-a1", "prov:activity": "inflexa:action-evt-1" }),
         );
-        expect(Object.values(doc.wasDerivedFrom ?? {})).toContainEqual(
-            expect.objectContaining({ "prov:generatedEntity": inputQn, "prov:usedEntity": "inflexa:analysis-a0" }),
-        );
-        expect(Object.values(doc.wasInvalidatedBy ?? {})).toContainEqual(
-            expect.objectContaining({ "prov:entity": inputQn, "prov:activity": "inflexa:action-evt-3" }),
-        );
+    });
+
+    test("the agent of a person has its type and no other attribute", () => {
+        const doc = serialize(makeModel(), [{ type: "analysis_created", analysisId: "a1", actor: { kind: "user", id: "u-42" } }]);
+        expect(doc.agent).toEqual({ "inflexa:agent-user-u-42": { "prov:type": "prov:Person" } });
+    });
+
+    test("the name of a person whose id has a replaced character holds the digest of the id", () => {
+        const agentsOf = (id: string): string[] =>
+            Object.keys(serialize(makeModel(), [{ type: "analysis_created", analysisId: "a1", actor: { kind: "user", id } }]).agent ?? {});
+        expect(agentsOf("auth0|a.b")).toEqual([`inflexa:agent-user-auth0_a_b.${defaultProvDigest("auth0|a.b")}`]);
+        expect(agentsOf("auth0_a_b")).toEqual(["inflexa:agent-user-auth0_a_b"]);
+    });
+
+    test("the type of a person holds an opaque id only", () => {
+        type Person = Extract<ProvActor, { kind: "user" }>;
+        type Exactly<A, B> = [keyof A] extends [B] ? ([B] extends [keyof A] ? true : false) : false;
+        const exactly: Exactly<Person, "kind" | "id"> = true;
+        expect(exactly).toBe(true);
     });
 
     test("an event outside the union throws instead of appending", () => {
         const model = makeModel();
         const doc = model.freshDocument({ analysisId: "a1" });
-        const rogueEvent: ProvEvent = { type: "input_removed", analysisId: "a1", actor, input: { path: "x", isDir: false, anchorId: null } };
-        // SAFETY: the discriminant is replaced at runtime with a kind outside the union — the
-        // exact defect under test. The widening cast only permits the write; the payload stays one
-        // that an `input_removed` event carries.
-        (rogueEvent as { type: string }).type = "not_an_event";
-        expect(() => applyProvEvent(model, doc, rogueEvent)).toThrow("unhandled prov event type");
+        const before = doc.serialize("json");
+        const removed: ProvEvent = { type: "analysis_created", analysisId: "a1", actor };
+        // SAFETY: the widening cast only permits the write of a kind outside the union, the defect under test. The kernel
+        // 0.12.0 had this one.
+        (removed as { type: string }).type = "input_added";
+        expect(() => applyProvEvent(model, doc, removed)).toThrow("unhandled prov event type");
+        expect(doc.serialize("json")).toBe(before);
     });
 
     test("a step-generation file write without a step ref is rejected", () => {
@@ -680,6 +684,21 @@ describe("a download", () => {
         expect(relationRecords(doc, "wasDerivedFrom")).toContainEqual(derivation);
     });
 
+    test.each<[string, (field: string) => ProvDownloadSource]>([
+        ["accession", (accession) => ({ kind: "geo", accession, url })],
+        ["dataset name", (name) => ({ kind: "dataset", name, version: "1", url })],
+        ["dataset version", (version) => ({ kind: "dataset", name: "hallmark", version, url })],
+        ["host", (host) => ({ kind: "repository", host, repository: "acme/pipelines", commit: "0a1b2c", path: "de.R" })],
+        ["repository", (repository) => ({ kind: "repository", host: "github.com", repository, commit: "0a1b2c", path: "de.R" })],
+    ])("the kernel refuses a download with an empty %s or a `|` in it", (_field, sourceOf) => {
+        for (const field of ["", "a|b"]) {
+            expect(applyProvEventDelta(makeModel(), downloadOf(sourceOf(field)))._unsafeUnwrapErr()).toEqual({
+                type: "prov_apply_failed",
+                cause: new Error("a field of a download source is empty or holds a `|`"),
+            });
+        }
+    });
+
     test("a re-emission merges into the same records", () => {
         const event = downloadOf({ kind: "url", url });
         expect(serialize(makeModel(), [event, event])).toEqual(serialize(makeModel(), [event]));
@@ -700,5 +719,24 @@ describe("a download", () => {
         const sourcesOf = (doc: typeof both): string[] => Object.keys(doc.entity ?? {}).filter((qn) => qn.startsWith("inflexa:source-"));
         expect(sourcesOf(both)).toEqual(sourcesOf(alone));
         expect(Object.keys(both.wasDerivedFrom ?? {})).toEqual(Object.keys(alone.wasDerivedFrom ?? {}));
+    });
+
+    const commitOf = (from: string): ProvDownloadSource => ({
+        kind: "repository",
+        host: "github.com",
+        repository: "acme/pipelines",
+        commit: "0a1b2c",
+        path: from,
+    });
+    test.each<[string, ProvDownloadSource, ProvDownloadSource]>([
+        ["two URLs", { kind: "url", url }, { kind: "url", url: "https://mirror.example.org/x.fa.gz" }],
+        ["two paths of one commit", commitOf("a/de.R"), commitOf("b/de.R")],
+    ])("one file from %s has two derivations, and each one has one source", (_name, first, second) => {
+        const derivationsOf = (events: ProvEvent[]): Record<string, unknown>[] =>
+            relationRecords(serialize(makeModel(), events), "wasDerivedFrom").filter((record) => record["prov:usedEntity"] !== "inflexa:analysis-a1");
+
+        const both = derivationsOf([downloadOf(first), downloadOf(second)]);
+        expect(both).toHaveLength(2);
+        expect(both).toEqual([...derivationsOf([downloadOf(first)]), ...derivationsOf([downloadOf(second)])]);
     });
 });

@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { db } from "../../../db/primary.ts";
 import { insertAnchor, updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
-import { getAnalysisIntegrity } from "../../../db/primary_query.ts";
+import { getAnalysisIntegrity, getAnalysisProvenance } from "../../../db/primary_query.ts";
 import { Bus } from "../../../lib/bus.ts";
 import { present } from "../../../lib/present.ts";
 import { asStr256 } from "../../../lib/types.ts";
@@ -167,10 +167,13 @@ describe("POST {A}/provenance/export", () => {
     });
 
     test("a de-identified PROV-JSON export omits inflexa:email, signs the de-identified bytes, and passes both audit and verify-file", async () => {
-        const user: ProvActor = { kind: "user", id: "researcher@hospital.org", email: "researcher@hospital.org" };
+        const user: ProvActor = { kind: "user", id: "researcher_hospital_org" };
         const doc = provModel.freshDocument(provSubject(ANALYSIS));
         applyProvEvent(provModel, doc, { type: "analysis_created", analysisId: ANALYSIS.id, actor: user });
+        // The kernel 0.12.0 and each earlier one could write this attribute, and a stored document keeps it.
+        doc.agent("inflexa:agent-user-researcher_hospital_org", { "inflexa:email": "researcher@hospital.org" });
         updateAnalysisProvenance(ANALYSIS.id, doc.unified(PROV_UNIFY_OPTIONS).serialize("json"), "chain", "sig")._unsafeUnwrap();
+        expect(getAnalysisProvenance(ANALYSIS.id)._unsafeUnwrap()).toContain("inflexa:email");
 
         const output = join(home, "zero-phi.json");
         const response = await post("export", { format: "prov-json", output, deidentify: true });

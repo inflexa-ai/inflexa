@@ -6,6 +6,7 @@
 - [x] 1.2 One file with two sources gives one derivation today. The test fails before the fix
 - [x] 1.3 `auth0|a.b` and `auth0_a_b` give one agent today. The test fails before the fix
 - [x] 1.4 Two datasets with a `|` in a field give one source today. The test fails before the fix
+- [x] 1.5 A search over each combination of some short texts finds two facts with one name, for a person and for a source. The test fails before the fix
 
 ## 2. The kernel
 
@@ -23,4 +24,4 @@
 
 ## 4. The proof
 
-- [x] 4.1 Typecheck, lint, tests, build, and smoke of the kernel
+- [x] 4.1 Typecheck, lint, tests, build, and smoke of the kernel. The smoke audits an argument of 20,000,000 characters, because only node shows a pattern that recurses

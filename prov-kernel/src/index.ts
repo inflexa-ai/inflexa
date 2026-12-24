@@ -15,7 +15,6 @@ export type {
     ProvActor,
     ProvModelId,
     ProvSubject,
-    ProvInputRef,
     ProvRunRef,
     ProvRunOutcome,
     ProvPlanApprovalRef,

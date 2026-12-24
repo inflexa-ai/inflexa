@@ -5,7 +5,8 @@
 // and bun (the dev/test runtime here) is more permissive than the Node
 // resolver consumers actually use. This loads the exact file the `exports`
 // map's `.` entry points at, derives one QName, runs one sign/verify
-// roundtrip, appends one log entry, and verifies one bundle, exiting non-zero so `prepublishOnly` and the release workflow
+// roundtrip, appends one log entry, audits one long argument, and verifies one bundle, exiting non-zero so `prepublishOnly`
+// and the release workflow
 // refuse to publish a broken build.
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -79,6 +80,14 @@ try {
     throw new Error("the fold lost the run");
   }
 
+  // The audit of a long argument. A pattern that recurses for each character passes under bun and throws under node.
+  const command = { kind: "command", command: "x", args: ["/".repeat(20_000_000)], exitCode: 0, outputs: [], inputs: [] };
+  const run = { type: "command_executed", analysisId, actor: { kind: "anonymous" }, model: "v/m", step: { runId: "r1", stepId: "s1" }, command };
+  const audit = mod.auditProvPhi(JSON.stringify(mod.applyProvEventDelta(model, run)._unsafeUnwrap()));
+  if (audit.isErr() || !audit.value.passed) {
+    throw new Error("the audit of a long argument failed");
+  }
+
   // One bundle of the log service, with its document and a receipt.
   const { ResultAsync } = await import("neverthrow");
   const fixture = JSON.parse(readFileSync(new URL("../src/__fixtures__/log-service-bundle.json", import.meta.url), "utf8"));
@@ -91,7 +100,7 @@ try {
     throw new Error(`the bundle did not verify: ${text}`);
   }
 
-  console.log(`smoke: OK — barrel loads under node, and the QName derivation, the sign/verify roundtrip, the log entry roundtrip, the fold, and the bundle pass.`);
+  console.log(`smoke: OK — barrel loads under node, and the QName derivation, the sign/verify roundtrip, the log entry roundtrip, the fold, the audit, and the bundle pass.`);
 } catch (err) {
   console.error("smoke: FAILED —", err?.stack ?? err);
   process.exit(1);

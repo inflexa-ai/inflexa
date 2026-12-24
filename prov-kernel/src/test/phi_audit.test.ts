@@ -1,7 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { z } from "zod";
 
 import {
     applyProvEvent,
@@ -18,12 +15,12 @@ import {
     type ProvActor,
     type ProvSubject,
 } from "../index.js";
+import { storedDocument } from "./prov-json.js";
 
-const GOLDEN_JSON = readFileSync(join(import.meta.dir, "../__fixtures__/golden-document.json"), "utf8");
+// The golden history as the kernel 0.12.0 stored it, with an email and an input.
+const STORED_0_12_JSON = storedDocument("0.12.0");
 // The golden history as tsprov 0.6.0 stored it: numbers are JSON numbers, and equal anonymous relations are an array below one id.
-const STORED_0_6_JSON = z
-    .object({ document: z.string() })
-    .parse(JSON.parse(readFileSync(join(import.meta.dir, "../__fixtures__/stored-document-0.6.0.json"), "utf8"))).document;
+const STORED_0_6_JSON = storedDocument("0.6.0");
 
 function buildDoc(
     mutate: (doc: ReturnType<ReturnType<typeof createProvDocumentModel>["freshDocument"]>, model: ReturnType<typeof createProvDocumentModel>) => void,
@@ -39,6 +36,11 @@ function buildDoc(
     return doc.unified(PROV_UNIFY_OPTIONS).serialize("json");
 }
 
+/** Declares the agent of a person as a kernel up to 0.12.0 did: the email is the key and an attribute. */
+function declareEmailAgent(doc: ReturnType<ReturnType<typeof createProvDocumentModel>["freshDocument"]>, email: string): void {
+    doc.agent(`inflexa:agent-user-${email.replace(/[^A-Za-z0-9_-]/g, "_")}`, { "prov:type": "prov:Person", "inflexa:email": email });
+}
+
 const OPAQUE_USER: ProvActor = { kind: "user", id: "opaque-analyst-01" };
 const SYSTEM_ACTOR: ProvActor = { kind: "system", label: "inflexa cli", version: "0.29.0", commit: "abcdef1" };
 
@@ -51,11 +53,11 @@ describe("auditProvPhi", () => {
                 actor: OPAQUE_USER,
             });
             applyProvEvent(model, doc, {
-                type: "input_added",
+                type: "input_used",
                 analysisId: "a-1",
-                actor: OPAQUE_USER,
-                input: { path: "data/deid/counts.csv", isDir: false, anchorId: "anc-1" },
-                derivedFromAnalysisId: null,
+                actor: SYSTEM_ACTOR,
+                step: { runId: "r1", stepId: "s1" },
+                input: { path: "data/deid/counts.csv", hash: "sha256:aaa", source: "project" },
             });
             applyProvEvent(model, doc, {
                 type: "run_started",
@@ -116,19 +118,15 @@ describe("auditProvPhi", () => {
         expect(report.passed).toBe(true);
         expect(report.findings).toEqual([]);
         expect(report.summary.findingCount).toBe(0);
-        expect(report.summary.inspectedPaths).toBe(3);
+        expect(report.summary.inspectedPaths).toBe(2);
         const expectedDigest = (await computePayloadDigest(cleanJson))._unsafeUnwrap();
         expect(report.payloadDigest).toBe(expectedDigest);
         expect(formatPhiAuditReport(report)).toContain("PHI audit PASSED");
     });
 
     test("flags email attribute and email-like user QName in agent attributes", () => {
-        const json = buildDoc((doc, model) => {
-            applyProvEvent(model, doc, {
-                type: "analysis_created",
-                analysisId: "a-1",
-                actor: { kind: "user", id: "researcher@hospital.org", email: "researcher@hospital.org" },
-            });
+        const json = buildDoc((doc) => {
+            declareEmailAgent(doc, "researcher@hospital.org");
         });
 
         const report = auditProvPhi(json)._unsafeUnwrap();
@@ -156,16 +154,46 @@ describe("auditProvPhi", () => {
         expect(formatted).not.toContain("researcher@hospital.org");
     });
 
+    test("flags an email that a host gives as the id of a person", () => {
+        const json = buildDoc((doc, model) => {
+            applyProvEvent(model, doc, { type: "analysis_created", analysisId: "a1", actor: { kind: "user", id: "researcher@hospital.org" } });
+        });
+        expect(
+            auditProvPhi(json)
+                ._unsafeUnwrap()
+                .findings.map((f) => [f.rule, f.section]),
+        ).toEqual([["agent_identifier_leak", "agent"]]);
+    });
+
+    test.each(["acme_site_uk-12", "study_group_health-0042", "org_1_ca-x"])("accepts the opaque id %s of a person", (id) => {
+        const json = buildDoc((doc, model) => {
+            applyProvEvent(model, doc, { type: "analysis_created", analysisId: "a1", actor: { kind: "user", id } });
+        });
+        expect(auditProvPhi(json)._unsafeUnwrap().findings).toEqual([]);
+        expect(deidentifyProvDocument(json, { opaqueActorId: id }).isOk()).toBe(true);
+    });
+
+    test("a pattern of a caller for a whole id finds the id behind its digest", () => {
+        const json = buildDoc((doc, model) => {
+            applyProvEvent(model, doc, { type: "analysis_created", analysisId: "a1", actor: { kind: "user", id: "ward|0042" } });
+        });
+        expect(
+            auditProvPhi(json, { forbiddenPatterns: ["^ward_[0-9]{4}$"] })
+                ._unsafeUnwrap()
+                .findings.map((f) => [f.rule, f.section]),
+        ).toEqual([["forbidden_pattern", "agent"]]);
+    });
+
     test("flags email, MRN, DOB, SSN, phone, patient name, and DICOM PHI tag across inflexa:path, inflexa:args, inflexa:planSummary, and inflexa:title", () => {
         const json = buildDoc((doc, model) => {
             const step = { runId: "r1", stepId: "s1" };
             const output = { path: "runs/r1/s1/output/patient_name_Jane_Doe.csv", hash: "sha256:ccc" };
             applyProvEvent(model, doc, {
-                type: "input_added",
+                type: "input_used",
                 analysisId: "a-1",
-                actor: OPAQUE_USER,
-                input: { path: "data/MRN-9948210/scan_001.dcm", isDir: false, anchorId: "anc-1" },
-                derivedFromAnalysisId: null,
+                actor: SYSTEM_ACTOR,
+                step: { runId: "r1", stepId: "s1" },
+                input: { path: "data/MRN-9948210/scan_001.dcm", hash: "sha256:aaa", source: "project" },
             });
             applyProvEvent(model, doc, {
                 type: "run_started",
@@ -229,25 +257,25 @@ describe("auditProvPhi", () => {
     test("enforces optional caller path allowlist with segment boundaries and traversal rejection", () => {
         const json = buildDoc((doc, model) => {
             applyProvEvent(model, doc, {
-                type: "input_added",
+                type: "input_used",
                 analysisId: "a-1",
-                actor: OPAQUE_USER,
-                input: { path: "data/deid/cohort.csv", isDir: false, anchorId: "anc-1" },
-                derivedFromAnalysisId: null,
+                actor: SYSTEM_ACTOR,
+                step: { runId: "r1", stepId: "s1" },
+                input: { path: "data/deid/cohort.csv", hash: "sha256:aaa", source: "project" },
             });
             applyProvEvent(model, doc, {
-                type: "input_added",
+                type: "input_used",
                 analysisId: "a-1",
-                actor: OPAQUE_USER,
-                input: { path: "data/deid_raw/secret.csv", isDir: false, anchorId: "anc-1" },
-                derivedFromAnalysisId: null,
+                actor: SYSTEM_ACTOR,
+                step: { runId: "r1", stepId: "s1" },
+                input: { path: "data/deid_raw/secret.csv", hash: "sha256:aaa", source: "project" },
             });
             applyProvEvent(model, doc, {
-                type: "input_added",
+                type: "input_used",
                 analysisId: "a-1",
-                actor: OPAQUE_USER,
-                input: { path: "data/deid/../raw/escaped.csv", isDir: false, anchorId: "anc-1" },
-                derivedFromAnalysisId: null,
+                actor: SYSTEM_ACTOR,
+                step: { runId: "r1", stepId: "s1" },
+                input: { path: "data/deid/../raw/escaped.csv", hash: "sha256:aaa", source: "project" },
             });
             applyProvEvent(model, doc, {
                 type: "report_derivation_run",
@@ -281,11 +309,11 @@ describe("auditProvPhi", () => {
     test("supports caller-defined forbidden identifier patterns and rejects invalid regexes via Result", () => {
         const json = buildDoc((doc, model) => {
             applyProvEvent(model, doc, {
-                type: "input_added",
+                type: "input_used",
                 analysisId: "a-1",
-                actor: OPAQUE_USER,
-                input: { path: "data/SUBJ-884120/expr.tsv", isDir: false, anchorId: "anc-1" },
-                derivedFromAnalysisId: null,
+                actor: SYSTEM_ACTOR,
+                step: { runId: "r1", stepId: "s1" },
+                input: { path: "data/SUBJ-884120/expr.tsv", hash: "sha256:aaa", source: "project" },
             });
         });
 
@@ -302,10 +330,11 @@ describe("auditProvPhi", () => {
     test("gives equal findings for one history in the form of tsprov 0.6.0 and of 0.7.0", () => {
         const options = { forbiddenPatterns: ["^[0-9]+$"] };
         const stored = auditProvPhi(STORED_0_6_JSON, options)._unsafeUnwrap();
-        const current = auditProvPhi(GOLDEN_JSON, options)._unsafeUnwrap();
+        const current = auditProvPhi(STORED_0_12_JSON, options)._unsafeUnwrap();
         expect(current.findings).toEqual(stored.findings);
         expect(current.summary).toEqual(stored.summary);
-        expect(current.findings.filter((f) => f.rule === "forbidden_pattern")).toEqual([]);
+        // The arguments are `--seed 42`. No size, duration, or exit code matches.
+        expect(current.findings.filter((f) => f.rule === "forbidden_pattern").map((f) => f.attribute)).toEqual(["inflexa:args"]);
     });
 
     test("skips digits by their numeric type only: the same digits in any other text give a finding", () => {
@@ -358,12 +387,12 @@ describe("auditProvPhi", () => {
 
 describe("deidentifyProvDocument", () => {
     test("rewrites user agent QName to an opaque id, omits inflexa:email, preserves lineage, and passes audit + verification", async () => {
-        // Golden fixture contains `inflexa:email: "golden@example.com"` and fails before de-identification.
-        const before = auditProvPhi(GOLDEN_JSON)._unsafeUnwrap();
+        // The stored document contains `inflexa:email: "golden@example.com"` and fails before de-identification.
+        const before = auditProvPhi(STORED_0_12_JSON)._unsafeUnwrap();
         expect(before.passed).toBe(false);
         expect(before.findings.some((f) => f.rule === "email_attribute")).toBe(true);
 
-        const deidentified = deidentifyProvDocument(GOLDEN_JSON)._unsafeUnwrap();
+        const deidentified = deidentifyProvDocument(STORED_0_12_JSON)._unsafeUnwrap();
         expect(deidentified).not.toContain("golden@example.com");
         expect(deidentified).not.toContain("inflexa:email");
         expect(deidentified).not.toContain("inflexa:agent-user-u-42");
@@ -374,7 +403,7 @@ describe("deidentifyProvDocument", () => {
         expect(after.findings).toEqual([]);
 
         // Lineage read model still parses cleanly with identical node and edge counts and no user email.
-        const origLineage = deriveLineageModel(GOLDEN_JSON)._unsafeUnwrap();
+        const origLineage = deriveLineageModel(STORED_0_12_JSON)._unsafeUnwrap();
         const deidLineage = deriveLineageModel(deidentified)._unsafeUnwrap();
         expect(deidLineage.nodes.length).toBe(origLineage.nodes.length);
         expect(deidLineage.edges.length).toBe(origLineage.edges.length);
@@ -397,7 +426,7 @@ describe("deidentifyProvDocument", () => {
         expect(deidentified).not.toContain("inflexa:agent-user-u-42");
         expect(auditProvPhi(deidentified)._unsafeUnwrap().findings).toEqual([]);
         const lineage = (json: string) => deriveLineageModel(json)._unsafeUnwrap();
-        expect(lineage(deidentified)).toEqual(lineage(deidentifyProvDocument(GOLDEN_JSON)._unsafeUnwrap()));
+        expect(lineage(deidentified)).toEqual(lineage(deidentifyProvDocument(STORED_0_12_JSON)._unsafeUnwrap()));
     });
 
     test("rewrites email-derived CLI agent QNames and supports a caller-supplied opaqueActorId", () => {
@@ -405,8 +434,9 @@ describe("deidentifyProvDocument", () => {
             applyProvEvent(model, doc, {
                 type: "analysis_created",
                 analysisId: "a-1",
-                actor: { kind: "user", id: "alice@hospital.org", email: "alice@hospital.org" },
+                actor: { kind: "user", id: "alice@hospital.org" },
             });
+            declareEmailAgent(doc, "alice@hospital.org");
         });
 
         const deid = deidentifyProvDocument(json, { opaqueActorId: "analyst-07" })._unsafeUnwrap();
@@ -418,19 +448,19 @@ describe("deidentifyProvDocument", () => {
     });
 
     test("rejects an opaqueActorId that contains an email address or trims to empty", () => {
-        const badEmail = deidentifyProvDocument(GOLDEN_JSON, { opaqueActorId: "leak@example.com" });
+        const badEmail = deidentifyProvDocument(STORED_0_12_JSON, { opaqueActorId: "leak@example.com" });
         expect(badEmail._unsafeUnwrapErr().type).toBe("invalid_actor_id");
 
-        const badPunct = deidentifyProvDocument(GOLDEN_JSON, { opaqueActorId: "___///___" });
+        const badPunct = deidentifyProvDocument(STORED_0_12_JSON, { opaqueActorId: "___///___" });
         expect(badPunct._unsafeUnwrapErr().type).toBe("invalid_actor_id");
     });
 
     test("trims leading/trailing underscores in opaqueActorId in linear time on repeated underscores", () => {
-        const padded = deidentifyProvDocument(GOLDEN_JSON, { opaqueActorId: "___analyst/07___" })._unsafeUnwrap();
+        const padded = deidentifyProvDocument(STORED_0_12_JSON, { opaqueActorId: "___analyst/07___" })._unsafeUnwrap();
         expect(padded).toContain("inflexa:agent-user-analyst_07");
 
         const longUnderscores = `a${"_".repeat(50_000)}b`;
-        const deid = deidentifyProvDocument(GOLDEN_JSON, { opaqueActorId: `___${longUnderscores}___` })._unsafeUnwrap();
+        const deid = deidentifyProvDocument(STORED_0_12_JSON, { opaqueActorId: `___${longUnderscores}___` })._unsafeUnwrap();
         expect(deid).toContain(`inflexa:agent-user-${longUnderscores}`);
     });
 });

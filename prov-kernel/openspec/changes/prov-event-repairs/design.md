@@ -16,7 +16,8 @@ Two readers use `inflexa:args`: the summary of a run in the CLI shows it to a pe
 
 **Non-Goals:**
 
-- The identity of a call, a script, and a download, the version and the ranges of a read, and new events. They are additions, and they come in the next change.
+- The version and the ranges of a read, and new events. They are additions, and they come in the next change.
+- The key of a command, a call, a script, and a download. Two commands of one step with one set of outputs still give one activity with two texts, and two calls with one id in two turns give one activity. That is a repair, and it comes in the next change, before the first log entry.
 - The recorder.
 - A migration of a stored document. Its text is signed.
 
@@ -46,15 +47,26 @@ The audit runs each rule on the text, on the elements with one space between the
 
 A document of the CLI can hold the old id for a file, and a later read of that file adds the new id. The two say the same fact. Thus the lineage model gives one `derived` edge for two derivations with the same ends, with the id of the last one. No document of today has two such derivations with a difference that an edge shows.
 
-The digest of a source joins its fields with `|`. Thus the name `a|b` with the version `c` gave the entity of the name `a` with the version `b|c`. Each field before the last one now gets a `\` before its own `|` and `\`. The QName of each source with no such character stays, thus no source of a stored document gets a new name. An error for a `|` was the alternative, but it loses the event of the whole download.
+### An ambiguous source is refused
+
+The digest of a source joins its fields with `|`, and an absent field is the empty text. Thus the name `a|b` with the version `c` gave the entity of the name `a` with the version `b|c`, and a dataset with an empty name gave the entity of its URL. The kernel now refuses a download with a field before the last one that is empty or holds a `|`.
+
+- Each stored source keeps its QName. An encoding of the `|` gives a stored source with a `|` a second name, thus a read of its file gives two edges.
+- No producer makes such a field: the harness checks the accession of a Series, its catalog holds the names of the datasets, and the host is a constant. Thus the refusal loses no event of today. A log gets no part of a refused event, because `applyProvEventDelta` uses a document of its own. A live document can keep a part of it, and `SPEC.md` says so.
 
 ### Two persons never have one agent
 
-The QName of a person replaced each character outside `[A-Za-z0-9_-]` with `_`. Thus `auth0|a.b` and `auth0_a_b` gave byte-equal deltas. An id with such a character now also gets its digest: `auth0_a_b-{digest}`.
+The QName of a person replaced each character outside `[A-Za-z0-9_-]` with `_`. Thus `auth0|a.b` and `auth0_a_b` gave byte-equal deltas. An id with such a character now also gets a dot and its digest: `auth0_a_b.{digest}`.
 
 - An id with safe characters only keeps its QName. The CLI gives only such ids.
+- A safe id has no dot, thus the literal id `auth0_a_b-{digest}` of another person cannot be equal to this name. With a `-` in place of the dot, it can.
+- The audit cuts the digest at the dot, and it reads the id with the rule of the kernel 0.12.0. Thus its own rules accept each opaque id that they accepted before. A pattern of a caller also reads the digest.
 - An error for such an id was the alternative. The form of the ids is a fact of the identity provider of the host, thus an error can lose each event of a person.
 - The digest alone was also possible, but then the audit cannot find an email that a host gives as the id by mistake.
+
+### The other names hold under a condition
+
+A file, a step, and a call also join fields. Their names stay, because the stored documents hold them, and `SPEC.md` names the condition of each one (P7 to P9). A search over each combination of some short texts is a test of the kernel, and a new name gets a part in it.
 
 ### The old forms stay only where a stored document has them
 
@@ -72,9 +84,16 @@ The QName of a person replaced each character outside `[A-Za-z0-9_-]` with `_`. 
 | P3. Two sources of one file give two derivations, and one source gives one | `appendDownloadSource` in `src/document.ts` | One file with two URLs, one file with two paths of one commit, a download and a read of one source |
 | P3b. One source under the old and the new id is one edge, with the new id | `modelOf` in `src/lineage.ts` | A read of a downloaded file after a load of the document of the kernel 0.12.0 |
 | P3c. Two relations of another kind with the same ends stay two edges | `modelOf` in `src/lineage.ts` | Two attributions with two ids |
-| P4. Two sources never give one entity | `digestField` in `src/document.ts` | A `\|` and a `\` in a field of a dataset, a GEO record, and a repository |
-| P5. Two persons never have one agent | `appendAgent` in `src/document.ts` | `auth0\|a.b`, `auth0_a_b`, `auth0\|a_b`, and `auth0\|a\|b` |
+| P4. Two sources never give one entity. A field before the last one is not empty and has no `\|` | `sourceField` in `src/document.ts` | `names.test.ts`: each combination of some short texts, with an injective digest. An empty text and a `\|` in each field |
+| P5. Two persons never have one agent | `appendAgent` in `src/document.ts` | `names.test.ts`: the same texts, and each id that is equal to the name of another person |
+| P5b. The audit reads the id of a person without the digest | `personForms` in `src/phi_audit.ts` | `acme_site_uk-12` passes. A pattern of the caller with `^` and `$` finds the id. An email as the id |
 | P6. An old document gives the same lineage | `src/lineage.ts` | The stored documents of tsprov 0.6.0 and of the kernel 0.12.0 give the lineage model that tsprov 0.6.0 gave |
+| P7. Two files never give one entity: a hash has no `\|` | The host: a hash is `sha256:{hex}`, or `version:{version}` with the text of the host. No code refuses a `\|` in a version. The next change gives the log another identity | `names.test.ts`: a `\|` in the path |
+| P8. Two steps never give one activity: a run id is a UUID | The harness: the launch makes the run id. The recorder refuses another one (a later change) | `names.test.ts`: each text as the step id |
+| P9. Two calls never give one activity: a thread id has no `\|` | The harness: it refuses such a thread id in the scope. The next change gives a call its own key | `names.test.ts`: each text as the call id |
+| P10. The program is one agent for all its versions | A limit that stays. Each log entry holds the version of its own event | None |
+
+A command, a script, a download, and each relation have a name that holds the names or the ids above. The next change gives them a new key and a part in the search.
 
 ## Risks / Trade-offs
 
