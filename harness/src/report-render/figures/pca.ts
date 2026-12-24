@@ -28,6 +28,7 @@ import {
     columnPresent,
     firstAppearance,
     POINT_LEGEND_ICON,
+    SERIES_ROWS_MEMBER,
     toNumber,
     transformColumn,
     valueAxis,
@@ -282,6 +283,7 @@ function deriveShapeDraw(block: ChartBlock, rows: readonly ChartRow[], context: 
                         label: side !== undefined && side !== "right" ? { position: side } : undefined,
                     };
                 }),
+                [SERIES_ROWS_MEMBER]: Uint32Array.from(members, ({ index }) => index),
             });
         }
     }

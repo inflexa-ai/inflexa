@@ -23,7 +23,7 @@ import { MA_P_THRESHOLD } from "./figures/ma.js";
 import { shortText, type ViewFacts } from "./view-facts.js";
 import { chartScale, type AxisScale, type ChartView } from "./view-rows.js";
 
-/** The point count from which the chart runtime draws a layer as one path. */
+/** The chart runtime draws a layer of this many points, and of more, as one path. */
 const LARGE_THRESHOLD = 2_000;
 
 export type WorkbenchAxis = { readonly title: string | undefined; readonly scale: AxisScale };
@@ -46,17 +46,23 @@ export type WorkbenchChart = {
 export function workbenchChart(view: ChartView, tables: ViewTables): Result<WorkbenchChart, string> {
     return deriveView(view, tables).map(({ option, seriesRows, shown, facts, groups = [] }) => {
         const { legend: _legend, tooltip: _tooltip, [SIZED_SERIES_MEMBER]: _sized, xAxis, yAxis, ...rest } = option;
-        const hasScale = option.visualMap !== undefined;
         const colors = new Map<string, string>();
         const palette = isUnknownArray(option.color) ? option.color : CHART_PALETTE;
-        const layerOf = (entry: unknown): unknown => {
-            const series = parseUnknownRecord(entry);
-            if (series === undefined) return entry;
-            const name = plainName(series.name, groups);
-            const style = parseUnknownRecord(series.itemStyle);
-            const color = style?.color ?? (typeof name === "string" ? colors.get(name) : undefined) ?? palette[colors.size % palette.length];
-            if (typeof name === "string" && typeof color === "string") colors.set(name, color);
-            return hasScale ? { ...series, name } : { ...packed(series), name, itemStyle: { ...style, color } };
+        const hasColorScale = "color" in view.chart && view.chart.color !== undefined;
+        let next = 0;
+        const layerOf = (entry: Record<string, unknown>): Record<string, unknown> => {
+            const layer = { ...packed(entry), name: plainName(entry.name, groups) };
+            if (hasColorScale || hasOwnColors(layer)) return layer;
+            const style = parseUnknownRecord(entry.itemStyle);
+            const known = style?.color ?? (typeof layer.name === "string" ? colors.get(layer.name) : undefined);
+            // The runtime takes the next color of the palette only for a series that has none.
+            const color = known ?? palette[next++ % palette.length];
+            if (typeof layer.name === "string" && typeof color === "string") colors.set(layer.name, color);
+            return { ...layer, itemStyle: { ...style, color } };
+        };
+        const seriesOf = (entry: unknown, index: number): unknown => {
+            const { tooltip: _hover, ...fields } = parseUnknownRecord(entry) ?? {};
+            return seriesRows[index] === undefined ? fields : layerOf(fields);
         };
         const series = isUnknownArray(option.series) ? option.series : [];
         return {
@@ -64,18 +70,33 @@ export function workbenchChart(view: ChartView, tables: ViewTables): Result<Work
                 ...rest,
                 xAxis: untitled(xAxis),
                 yAxis: untitled(yAxis),
-                series: series.map((entry, index) => (seriesRows[index] === undefined ? entry : layerOf(entry))),
+                series: series.map(seriesOf),
             },
-            rows: seriesRows.map((places) => places?.map((place) => shown[place] ?? 0)),
+            rows: seriesRows.map((places) => places?.map((place) => fileRow(shown, place))),
             axes: {
                 x: { title: titleOf(xAxis), scale: chartScale(view.chart, "x") },
-                y: { title: titleOf(yAxis), scale: chartScale(view.chart, "y"), zeroAt: zeroHeight(series) },
+                y: {
+                    title: titleOf(yAxis),
+                    scale: chartScale(view.chart, "y"),
+                    zeroAt: chartScale(view.chart, "y") === "neg_log10" ? zeroHeight(series) : undefined,
+                },
             },
             colors,
             thresholds: thresholdsOf(view),
             facts,
         };
     });
+}
+
+function fileRow(shown: readonly number[], place: number): number {
+    const row = shown[place];
+    if (row === undefined) throw new Error(`the chart draws the row ${String(place)}, and the view shows ${String(shown.length)} rows`);
+    return row;
+}
+
+/** A layer can color each point itself, for example the p values of 0 of a Manhattan plot by their chromosome. */
+function hasOwnColors({ data }: Record<string, unknown>): boolean {
+    return isUnknownArray(data) && data.some((item) => parseUnknownRecord(parseUnknownRecord(item)?.itemStyle)?.color !== undefined);
 }
 
 function thresholdsOf({ chart }: ChartView): WorkbenchChart["thresholds"] {
@@ -122,12 +143,14 @@ function plainOrStyledPair(item: unknown): readonly unknown[] | undefined {
     return isUnknownArray(pair) ? pair : undefined;
 }
 
+/** The first axis belongs to the main plot of a figure. The others keep their titles, because only the option can place them. */
 function untitled(axis: unknown): unknown {
+    if (isUnknownArray(axis)) return axis.map((entry, index) => (index === 0 ? untitled(entry) : entry));
     const fields = parseUnknownRecord(axis);
     return fields === undefined ? axis : { ...fields, name: undefined };
 }
 
 function titleOf(axis: unknown): string | undefined {
-    const name = parseUnknownRecord(axis)?.name;
+    const name = parseUnknownRecord(isUnknownArray(axis) ? axis[0] : axis)?.name;
     return typeof name === "string" ? name : undefined;
 }

@@ -134,8 +134,8 @@ export type HostTaskAnswer<T extends HostTask> = T extends TableTask
                   ? ViewCardAnswer | FileRefusal | OverBudget
                   : never;
 
-/** The file of a view that gave no row, and why. `entry` is the file inside a compressed one. */
-type FileRefusal = { readonly kind: "file"; readonly path: string; readonly entry: string | undefined; readonly refusal: TableRefusal };
+/** The file of a view that gave no row, and why. */
+type FileRefusal = { readonly kind: "file"; readonly path: string; readonly refusal: TableRefusal };
 
 /** The files of a view that fit one by one, and not together. */
 type OverBudget = { readonly kind: "over_bytes" } | { readonly kind: "over_cells"; readonly cells: number };
@@ -177,7 +177,7 @@ async function viewFileRows({ files, view, budget }: ViewCardTask): Promise<View
     let cells = 0;
     const rowsOf = async (file: ViewFile, columns: readonly string[]): Promise<ViewFileRows | FileRefusal | OverBudget> => {
         const { path, archive, format } = file;
-        const refused = (refusal: TableRefusal): FileRefusal => ({ kind: "file", path, entry: archive?.entry, refusal });
+        const refused = (refusal: TableRefusal): FileRefusal => ({ kind: "file", path, refusal });
         const named = namedBytes(file.bytes, path, archive && { ...archive, entryCap: Math.min(archive.entryCap, budget.bytes - bytes) });
         if ("kind" in named) return named.refusal.kind === "too_large" && bytes > 0 ? { kind: "over_bytes" } : refused(named);
         bytes += named.byteLength;
