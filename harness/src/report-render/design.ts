@@ -348,7 +348,7 @@ export const DARK_CHART_STYLE: ChartStyle = {
 export function styledColor(color: string, style: ChartStyle): string {
     if (color === CHART_INK) return style.ink;
     if (color === CHART_GROUND) return style.ground;
-    return style.colors[color] ?? color;
+    return Object.hasOwn(style.colors, color) ? (style.colors[color] ?? color) : color;
 }
 
 type ChartAxisTheme = {
