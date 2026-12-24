@@ -3,8 +3,9 @@
  *
  * First come the matches by words: each word of the query is in the name, the path, a column name, or the own note of an
  * item, a group, or a dimension. The whole text in the name comes first, then the weakest of the best places of the words
- * gives the order. Then comes the cosine rank of the notes that have an embedding of the width of the query and are
- * not weak for it. No hit comes twice. A group is one hit.
+ * gives the order. In an equally good place, a file of an analysis other than the one of the session comes after the
+ * rest. Then comes the cosine rank of the notes that have an embedding of the width of the query and are not weak for it.
+ * No hit comes twice. A group is one hit.
  *
  * A protected file matches by its name and its path only. It is a file of an owner of `namesOnly`, or an output whose
  * stored copy is in no open index root of the reach: one in a protected index root of the reach, or one in an index root
@@ -68,6 +69,8 @@ export type OutputPlace = { readonly analysisId: string; readonly indexRootId: s
  * names the places of the analyses that the view knows, at most one for each analysis.
  */
 export type FileSearchReach = {
+    /** The analysis of the session, `null` for a session with none. */
+    readonly ownAnalysisId: string | null;
     readonly analysisIds: readonly string[];
     readonly indexRootIds: readonly string[];
     readonly outputs: readonly OutputPlace[];
@@ -360,18 +363,21 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
         vector === null ? "" : "LEFT JOIN noted o ON o.owner_id = p.owner_id AND o.owner_kind = p.owner_kind AND o.scope = p.scope AND o.key = p.key";
     // The row comparison takes the collation of each column, the collation of the `ORDER BY`: "C" for `key`.
     const { after } = query;
+    const { ownAnalysisId } = reach;
+    const isOther = (kind: ItemOwner["kind"], id: string): boolean => kind === "analysis" && ownAnalysisId !== null && id !== ownAnalysisId;
     const afterPosition =
         after === undefined
             ? ""
-            : `WHERE (rank, key, owner_id, owner_kind, scope) > (${param(after.rank)}::int, ${param(after.key)}::text,
-                   ${param(after.ownerId)}::text, ${param(after.ownerKind)}::text, ${param(after.scope)}::text)`;
+            : `WHERE (rank, other, key, owner_id, owner_kind, scope) > (${param(after.rank)}::int, ${param(isOther(after.ownerKind, after.ownerId))}::boolean,
+                   ${param(after.key)}::text, ${param(after.ownerId)}::text, ${param(after.ownerKind)}::text, ${param(after.scope)}::text)`;
+    const other = ownAnalysisId === null ? "false" : `p.owner_kind = 'analysis' AND p.owner_id <> ${param(ownAnalysisId)}::text`;
     // Each `OFFSET 0` keeps a level apart, thus a lower text, a name, and a place are computed one time for each row.
     // `num_nulls`, not `array_position(..) IS NULL`: the planner estimates the `IS NULL` at 0.5% of the rows and the `<`
     // at one third. At 0.5%, many words leave so few expected matches that it joins `noted` in a nested loop.
     const matches = `
             SELECT p.owner_id, p.owner_kind, p.scope, p.key,
                    CASE WHEN strpos(${splitSql("p.name")}, ${phrase}) > 0 THEN 0 ELSE GREATEST(${weakest}) END AS rank,
-                   ${vector === null ? "NULL::float8" : "o.distance"} AS distance, p.places
+                   ${vector === null ? "NULL::float8" : "o.distance"} AS distance, p.places, ${other} AS other
             FROM (
                 SELECT f.owner_id, f.owner_kind, f.scope, f.key, f.name, ARRAY[${words.map(placeOf).join(", ")}]::int[] AS places
                 FROM (
@@ -407,14 +413,16 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
             ) AS p
             ${notedJoin}
             WHERE num_nulls(VARIADIC p.places) < 1`;
+    // A hit by meaning has no `other`: its order is the similarity alone.
     const order = "ORDER BY rank, distance, key, owner_id, owner_kind, scope";
+    const wordsOrder = "ORDER BY rank, other, distance, key, owner_id, owner_kind, scope";
 
     if (query.vector === null) {
         withs.push(`worded AS (
         SELECT * FROM (${matches}
         ) AS matched
         ${afterPosition}
-        ${order}
+        ${wordsOrder}
         LIMIT ${limit})`);
     } else {
         const typedJoin =
@@ -435,12 +443,12 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
             LIMIT ${semanticLimit})`);
         withs.push(`worded AS (
             SELECT * FROM matched
-            ${order}
+            ${wordsOrder}
             LIMIT ${limit} - (SELECT LEAST(count(*), ${limit} / 2) FROM semantic))`);
     }
     withs.push(`hits AS (
-        SELECT * FROM (SELECT * FROM worded${vector === null ? "" : " UNION ALL SELECT * FROM semantic"}) AS both_parts
-        ${order}
+        SELECT * FROM (SELECT * FROM worded${vector === null ? "" : " UNION ALL SELECT *, false AS other FROM semantic"}) AS both_parts
+        ${wordsOrder}
         LIMIT ${limit})`);
 
     const cut = (alias: string): string => `left(concat_ws(' Watch out: ', ${alias}.words, ${alias}.watch_out), ${FILE_HIT_WORDS_CHARS})`;
@@ -459,7 +467,7 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
                                         AND ${protectedItem("i")} IS NOT TRUE
         LEFT JOIN cortex_file_notes g ON g.owner_id = i.owner_id AND g.owner_kind = i.owner_kind AND g.scope = 'group' AND g.key = i.group_key
                                         AND ${openNote("g")}
-        ORDER BY h.rank, h.distance, h.key, h.owner_id, h.owner_kind, h.scope`;
+        ORDER BY h.rank, h.other, h.distance, h.key, h.owner_id, h.owner_kind, h.scope`;
     return { text: statement, values };
 }
 

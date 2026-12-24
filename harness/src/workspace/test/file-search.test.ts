@@ -87,11 +87,11 @@ async function read(rights: Rights, query: ReadableFileQuery, scope = IN_PROJECT
 }
 
 /** Each page to the last one. `maxPages` ends a read whose cursor does not advance. */
-async function pagesOf(rights: Rights, query: { text: string; limit: number }, maxPages = 20): Promise<ReadableFilePage[]> {
+async function pagesOf(rights: Rights, query: { text: string; limit: number }, maxPages = 20, scope = IN_PROJECT): Promise<ReadableFilePage[]> {
     const pages: ReadableFilePage[] = [];
     let cursor: string | undefined;
     do {
-        const page = await read(rights, { ...query, cursor });
+        const page = await read(rights, { ...query, cursor }, scope);
         pages.push(page);
         cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined && pages.length < maxPages);
@@ -506,6 +506,49 @@ describe("a search by name has pages", () => {
 
         expect(page.hits).toHaveLength(count);
         expect(page.nextCursor).not.toBeNull();
+    });
+});
+
+describe("a hit by words of another analysis comes after an equal one of this analysis", () => {
+    const rights: Rights = { analyses: ["A", "B"], drive: true };
+    const ORDER = ["/project/d1/m_padj.csv", "/A/z_padj.csv", "/B/a_padj.csv"];
+
+    beforeEach(async () => {
+        await output("B", "a_padj.csv", null);
+        await output("A", "z_padj.csv", null);
+        await driveFile("m_padj.csv");
+    });
+
+    it("An old approach has the first path", async () => {
+        expect(pathsOf((await read(rights, { text: "padj", limit: 10 }, IN_ANALYSIS)).hits)).toEqual(ORDER);
+    });
+
+    it("A better place in another analysis", async () => {
+        await output("B", "padj.csv", null);
+        await output("A", "table.csv", ["padj"]);
+
+        const { hits } = await read(rights, { text: "padj", limit: 10 }, IN_ANALYSIS);
+
+        expect(pathsOf(hits)).toEqual([...ORDER, "/B/padj.csv", "/A/table.csv"]);
+    });
+
+    it("A person searches the project", async () => {
+        expect(pathsOf((await read(rights, { text: "padj", limit: 10 })).hits)).toEqual(["/B/a_padj.csv", "/project/d1/m_padj.csv", "/A/z_padj.csv"]);
+    });
+
+    it("Pages of one file", async () => {
+        const pages = await pagesOf(rights, { text: "padj", limit: 1 }, 20, IN_ANALYSIS);
+
+        expect(pages.map(({ hits }) => pathsOf(hits))).toEqual(ORDER.map((path) => [path]));
+    });
+
+    it("A small limit and an embedding", async () => {
+        await output("A", "z_padj.csv", null, [0.8, 0.6, 0]);
+        await output("B", "near.csv", null, [1, 0, 0]);
+        await output("A", "less.csv", null, [0.8, 0.6, 0]);
+        const query = { text: "padj", limit: 4, vector: [1, 0, 0], minSimilarity: 0.5 };
+
+        expect(pathsOf((await read(rights, query, IN_ANALYSIS)).hits)).toEqual(["/A/z_padj.csv", "/project/d1/m_padj.csv", "/B/near.csv", "/A/less.csv"]);
     });
 });
 
