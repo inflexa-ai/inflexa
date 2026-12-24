@@ -4,6 +4,7 @@ import { ensureRuntime, resolveConnectionMode, resolvePostgresConfig } from "../
 import { env } from "../../lib/env.ts";
 import { promptText } from "../../lib/cli.ts";
 import { composeDown, composeFileConflict, composeAvailable, composeMissingMessage, postgresDataLocation, removePostgresVolume } from "./compose.ts";
+import { removeReaderContainer } from "./reader_container.ts";
 import { ensureProxyReady } from "./setup.ts";
 
 // `inflexa up` / `inflexa down` — explicit lifecycle commands for the infra
@@ -77,6 +78,7 @@ export async function down(options: { deleteData: boolean }): Promise<void> {
     }
 
     console.log("  Stopping inflexa containers…");
+    await removeReaderContainer(rt);
     const downResult = await composeDown(rt);
     if (downResult.isErr()) {
         console.error(`\n  ${downResult.error.message}\n`);

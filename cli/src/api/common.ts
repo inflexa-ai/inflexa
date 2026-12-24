@@ -18,6 +18,8 @@ export type ApiErrorCode =
     | "agent_thread"
     | "body_too_large"
     | "range_not_satisfiable"
+    | "reader_unavailable"
+    | "reader_starting"
     | "internal_error"
     | "unavailable"
     | "draining";
@@ -37,6 +39,8 @@ export const API_ERROR_STATUS = {
     agent_thread: 409,
     body_too_large: 413,
     range_not_satisfiable: 416,
+    reader_unavailable: 404,
+    reader_starting: 503,
     internal_error: 500,
     unavailable: 503,
     draining: 503,

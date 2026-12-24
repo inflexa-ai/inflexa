@@ -35,12 +35,10 @@ import { captureLog } from "../../../test_support/log_capture.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import { COUNTED_BODY_CHUNK, countedBody } from "../../../test_support/stream.ts";
-import { idleLifecycle } from "../../../test_support/server.ts";
+import { idleAppDeps } from "../../../test_support/server.ts";
 import { until } from "../../../test_support/until.ts";
 import { buildApp } from "../../app.ts";
-import { createBrowserSessionStore } from "../../browser_session.ts";
 import { createSetupService, SETUP_RUN_CONFLICT, type SetupService } from "../../setup.ts";
-import { idleSetup } from "../../../test_support/setup.ts";
 import type { FsError } from "../../../lib/fs.ts";
 import type { ServerBoot } from "../../boot.ts";
 import { createServerLifecycle, type ServerLifecycle } from "../../lifecycle.ts";
@@ -2275,13 +2273,7 @@ describe("scenario: a key that a header cannot carry is refused with no text of 
 describe("the paths of the app", () => {
     test("scenario: the model connection routes are under the setup path", async () => {
         const token = "a".repeat(64);
-        const app = buildApp({
-            token,
-            lifecycle: idleLifecycle(),
-            boot: bootIn("starting").boot,
-            setup: idleSetup(),
-            sessions: createBrowserSessionStore(),
-        });
+        const app = buildApp(idleAppDeps(token, { boot: bootIn("starting").boot }));
         const init = (body: unknown): RequestInit => ({
             method: "PUT",
             headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
