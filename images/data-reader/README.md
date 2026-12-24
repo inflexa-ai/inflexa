@@ -6,10 +6,10 @@ such a file directly sends many small requests over a slow link.
 
 It reads files of cells: H5AD, H5MU, Loom, 10x HDF5, H5Seurat, and the Seurat and
 SingleCellExperiment objects in RDS and RData files. It also reads the tables of RDS and
-RData files, and it gives a summary of each other object of R. It reads images in OME-TIFF,
-TIFF, and Aperio SVS files, also when they have no tiles and no small copy. It finds the
-format from the content of the file. [`CONTRACT.md`](./CONTRACT.md) gives the requests, the answers,
-the errors, and the grant.
+RData files, and it gives a summary of each other object of R. It reads the sheets of
+workbooks: XLSX, XLSB, XLS, and ODS. It reads images in OME-TIFF, TIFF, and Aperio SVS files,
+also when they have no tiles and no small copy. It finds the format from the content of the
+file. [`CONTRACT.md`](./CONTRACT.md) gives the requests, the answers, the errors, and the grant.
 
 ## Start it on a laptop
 

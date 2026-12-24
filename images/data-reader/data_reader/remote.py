@@ -168,5 +168,8 @@ class Remote:
     def tell(self) -> int:
         return self._position
 
+    def seekable(self) -> bool:
+        return True
+
     def flush(self) -> None:
         pass

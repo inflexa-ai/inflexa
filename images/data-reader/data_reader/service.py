@@ -41,7 +41,7 @@ STATUS: dict[Code, int] = {
     "busy": 503,
 }
 
-_FORMATS = ("h5ad", "h5mu", "loom", "10x", "h5seurat", "rds", "rdata", "ome-tiff", "tiff", "imagej", "svs")
+_FORMATS = ("h5ad", "h5mu", "loom", "10x", "h5seurat", "rds", "rdata", "ome-tiff", "tiff", "imagej", "svs", "xlsx", "xlsb", "xls", "ods")
 _LAYOUTS = ("by_cell", "by_feature", "dense", "none", "tiles", "strips", "made")
 _DECODER_ERRORS = ("bad_request", "not_found", "too-large", "unsupported")
 _RANGES = 16_384
