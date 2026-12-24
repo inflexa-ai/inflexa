@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -42,10 +42,17 @@ type Outcome = Folded | FoldError;
 function fold(entries: FoldEntry[], snapshot?: string): Outcome {
     const folding = createFoldV1(snapshot);
     for (const item of entries) folding.add(item);
-    return folding.result().match<Outcome>(
+    const outcome = folding.result().match<Outcome>(
         (folded) => folded,
         (error) => error,
     );
+    const hashed = folding.digest().match<unknown>(
+        (folded) => folded,
+        (error) => error,
+    );
+    const expected = "type" in outcome ? outcome : { sha256: createHash("sha256").update(outcome.document).digest("hex"), amended: outcome.amended };
+    expect(hashed).toEqual(expected);
+    return outcome;
 }
 function foldAll(entries: FoldEntry[]): Folded {
     const outcome = fold(entries);
@@ -188,6 +195,39 @@ describe("the arrival", () => {
             }
         }
         expect(resumed).toBeGreaterThan(0);
+    });
+
+    // The time limit is the assertion: a copy of all values for each entry needs 15 s here.
+    test("each entry adds one value to one attribute", () => {
+        const values = Array.from({ length: 30_000 }, (_, index) => `v${String(index).padStart(5, "0")}`);
+        const entries = values.map((value, order) => ({ eventId: value, scope: "run:1", order, delta: { entity: { "inflexa:a": { "prov:label": value } } } }));
+        const { document } = foldAll(entries.reverse());
+        expect(document).toBe(`{"entity":{"inflexa:a":{"prov:label":${JSON.stringify(values)}}},"prefix":{"inflexa":"https://inflexa.ai/prov#"}}`);
+    }, 5_000);
+
+    test("the digest makes no text of a full list", () => {
+        const folding = createFoldV1();
+        const values = (order: number): string[] => Array.from({ length: 1000 }, (_, index) => `${String(order)}-${String(index).padStart(100, "0")}`);
+        for (let order = 0; order < 10; order++)
+            folding.add({ eventId: String(order), scope: "s", order, delta: { entity: { e: { "inflexa:x": values(order) } } } });
+        const encode = spyOn(TextEncoder.prototype, "encode");
+        try {
+            expect(folding.digest().isOk()).toBe(true);
+            expect(Math.max(...encode.mock.calls.map(([text = ""]) => text.length))).toBeLessThan(2 ** 17);
+        } finally {
+            encode.mockRestore();
+        }
+    });
+
+    test("the estimate counts a value of a list one time", () => {
+        const keptWith = (count: number): number => {
+            const folding = createFoldV1();
+            for (const [order, value] of ["a", "b"].entries())
+                folding.add({ eventId: String(order), scope: "s", order, delta: { entity: { e: { "inflexa:x": Array<string>(count).fill(value) } } } });
+            return folding.kept();
+        };
+        // The first record is kept as its text, thus its own copies count until the second entry.
+        expect(keptWith(1000) - keptWith(1)).toBeLessThan(1000 * 200);
     });
 
     test("a history with no amended attribute never needs the history", () => {
