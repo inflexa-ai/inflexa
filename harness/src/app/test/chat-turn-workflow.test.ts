@@ -69,6 +69,9 @@ import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
 import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
 import { createPlannerRole } from "../../tools/research/generate-plan.js";
 import { createAgentTools } from "../../tools/agents.js";
+import { ViewTurnReferenceSchema } from "../../contracts/turn-references.js";
+import { formatOpenView, WITHHELD_VIEW } from "../turn-references.js";
+import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 import { createCallLock } from "../../loop/call-lock.js";
 import { insertRunAgent, instanceThreadIdOf, runAgentThreadIdOf } from "../../state/agent-instances.js";
 import { createWork, type Work } from "../work.js";
@@ -558,6 +561,7 @@ const turns = registerChatTurns({
         return turnPool();
     },
     resolveProjectView: () => Promise.resolve(projectView),
+    readAccess: refusingReadAccess,
     agents,
     get provider() {
         return provider;
@@ -2007,6 +2011,37 @@ describe("the inbox of a chat turn workflow", () => {
         expect(promptTexts(controlled.calls[2]).at(-1)).toBe("user:a fact for the request");
         const steps = (await DBOS.listWorkflowSteps(turnId)) ?? [];
         expect(steps.filter((step) => step.name === "conversation-agent.model")).toHaveLength(2);
+    });
+
+    it.each([
+        ["a file that the person cannot read", { kind: "table", source: { path: "/project/drive-1/de.csv" }, table: { search: "ISG15" } }, false],
+        ["a run", { kind: "run", runId: "run-7f3a" }, true],
+    ])("a message during a request brings its view of %s through the access check", async (_name, view, isShown) => {
+        let isWaiting = false;
+        const controlled = controlledModel([
+            async function* (call) {
+                yield { type: "stream-start", warnings: [] };
+                isWaiting = true;
+                await new Promise<void>((resolve) => call.abortSignal?.addEventListener("abort", () => resolve(), { once: true }));
+            },
+            () => textParts("I see it."),
+        ]);
+        provider = controlled.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const reference = ViewTurnReferenceSchema.parse({
+            kind: "view",
+            version: 1,
+            active: { tab: "tab-1", view },
+            screen: { theme: "light", width: 900, height: 600 },
+        });
+
+        const turnId = await startTurn(threadId, "first question");
+        await waitUntil(() => isWaiting);
+        const message = { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "and this one?", references: [reference] };
+        expect((await turns.open(sessionWithSecret(), message)).kind).toBe("queued");
+        expect(await DBOS.retrieveWorkflow(turnId).getResult()).toMatchObject({ status: "done" });
+
+        expect(promptTexts(controlled.calls[1]).slice(-2)).toEqual(["user:and this one?", `user:${isShown ? formatOpenView(reference) : WITHHELD_VIEW}`]);
     });
 
     it("preempts a request before its first token, records one model call, and a replay sends no request", async () => {
@@ -4540,6 +4575,27 @@ describe("the credential of a sub-agent child", () => {
     }, 30_000);
 });
 
+/** A turn whose first request gave a part of its text and then waits. The next request gives the whole answer. */
+async function turnWithTextInFlight() {
+    let streaming = false;
+    const controlled = controlledModel([
+        async function* (call) {
+            yield { type: "stream-start", warnings: [] };
+            yield { type: "text-start", id: "t" };
+            yield { type: "text-delta", id: "t", delta: "A partial answer" };
+            streaming = true;
+            await new Promise<void>((resolve) => call.abortSignal?.addEventListener("abort", () => resolve(), { once: true }));
+        },
+        () => textParts("The whole answer."),
+    ]);
+    provider = controlled.provider;
+    const threadId = `thread-${rig.nextWorkflowId()}`;
+
+    const turnId = await startTurn(threadId, "first question");
+    await waitUntil(() => streaming);
+    return { controlled, threadId, turnId };
+}
+
 describe("the interrupt of a model request", () => {
     it("gives sent for a turn that a different process runs", async () => {
         const threadId = `thread-${rig.nextWorkflowId()}`;
@@ -4601,22 +4657,7 @@ describe("the interrupt of a model request", () => {
     });
 
     it("stops a request with text in flight, removes its text, and sends the request again with the message, in one recorded step", async () => {
-        let streaming = false;
-        const controlled = controlledModel([
-            async function* (call) {
-                yield { type: "stream-start", warnings: [] };
-                yield { type: "text-start", id: "t" };
-                yield { type: "text-delta", id: "t", delta: "A partial answer" };
-                streaming = true;
-                await new Promise<void>((resolve) => call.abortSignal?.addEventListener("abort", () => resolve(), { once: true }));
-            },
-            () => textParts("The whole answer."),
-        ]);
-        provider = controlled.provider;
-        const threadId = `thread-${rig.nextWorkflowId()}`;
-
-        const turnId = await startTurn(threadId, "first question");
-        await waitUntil(() => streaming);
+        const { controlled, threadId, turnId } = await turnWithTextInFlight();
         expect(await turns.interrupt(turnId)).toEqual({ kind: "no_request" });
         const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "send it now" });
         expect(queued.kind).toBe("queued");
@@ -4637,6 +4678,47 @@ describe("the interrupt of a model request", () => {
             ["assistant", "The whole answer."],
         ]);
         expect(await turns.interrupt(turnId)).toEqual({ kind: "not_found" });
+    });
+});
+
+describe("a view of a file that the person cannot read", () => {
+    const view = ViewTurnReferenceSchema.parse({
+        kind: "view",
+        version: 1,
+        active: { tab: "tab-1", view: { kind: "table", source: { path: "/project/drive-1/de.csv" }, table: { search: "ISG15" } } },
+        screen: { theme: "light", width: 900, height: 600 },
+    });
+
+    it("is withheld in the request after an interrupt", async () => {
+        const { controlled, threadId, turnId } = await turnWithTextInFlight();
+        const message = { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "send it now", references: [view] };
+        expect((await turns.open(sessionWithSecret(), message)).kind).toBe("queued");
+        expect(await turns.interrupt(turnId)).toEqual({ kind: "interrupted" });
+        expect(await DBOS.retrieveWorkflow(turnId).getResult()).toMatchObject({ status: "done" });
+
+        expect(promptTexts(controlled.calls[1]).slice(-2)).toEqual(["user:send it now", `user:${WITHHELD_VIEW}`]);
+    });
+
+    it("is withheld in the turn that its waiting message opens", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        const scripted = scriptedModel([reply([text("I cannot see it.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const item = defaultKindRegistry().itemOf("user.message", {
+            threadId,
+            source: "user",
+            payload: { messageId: `${threadId}-m1`, text: "and this one?", references: [view] },
+        });
+        (await putItem(rig.pool, item))._unsafeUnwrap();
+
+        await turns.background.wake(threadId);
+        expect(await DBOS.retrieveWorkflow(wakeTurnIdOf(item.id)).getResult()).toMatchObject({ status: "done" });
+
+        const texts = promptTexts(scripted.calls[0]);
+        expect(texts).toContain("user:and this one?");
+        expect(texts).toContain(`user:${WITHHELD_VIEW}`);
+        expect(texts.join("\n")).not.toContain("ISG15");
     });
 });
 
@@ -4956,7 +5038,8 @@ describe("start_agent with a planner in a chat turn workflow", () => {
         expect(first.kind).toBe("started");
         if (first.kind !== "started") throw new Error("expected started");
 
-        const sameResend = await turns.open(session, { analysisId: ANALYSIS, threadId, messageId, userInput: "Check padj", references: refA });
+        const movedOn = ViewTurnReferenceSchema.parse({ kind: "view", version: 1, screen: { theme: "dark", width: 900, height: 600 } });
+        const sameResend = await turns.open(session, { analysisId: ANALYSIS, threadId, messageId, userInput: "Check padj", references: [...refA, movedOn] });
         expect(sameResend.kind).toBe("started");
         if (sameResend.kind === "started") expect(sameResend.turnId).toBe(first.turnId);
 

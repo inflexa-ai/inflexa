@@ -62,11 +62,11 @@ const isToolPart = (part: LanguageModelV4StreamPart): boolean =>
 
 const isOutput = (part: LanguageModelV4StreamPart): boolean => part.type !== "stream-start" && part.type !== "response-metadata";
 
-/** The request form of a taken message. A taken message is a user message with text. */
+/** The request form of a taken message. A taken message is a user message with text. Its options stay, because the middleware after this one decides a record by them. */
 function promptMessageOf(message: ModelMessage): LanguageModelV4Message[] {
     if (message.role !== "user") return [];
     const text = typeof message.content === "string" ? message.content : message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
-    return [{ role: "user", content: [{ type: "text", text }] }];
+    return [{ role: "user", content: [{ type: "text", text }], providerOptions: message.providerOptions }];
 }
 
 /** The messages that a preempt took, from a custom part of a step, or `undefined` for each other part. */

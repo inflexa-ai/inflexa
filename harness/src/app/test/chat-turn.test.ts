@@ -50,6 +50,7 @@ import { createRememberTool } from "../../tools/memory/remember.js";
 import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
 import { pauseCauseOf } from "../../workflows/pause.js";
 import { OUTPUT_LIMIT_REASON, prepareChatTurn, type RunChatTurnDeps } from "../chat-turn.js";
+import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 import { inProcessChatTurns, openInProcessTurn, runInProcessTurn, type InProcessTurnParams } from "../in-process-turn.js";
 
 /** The tool-result parts of a stored tool message, or a failed test on any other message. */
@@ -545,7 +546,15 @@ describe("the person of the thread that a turn opens", () => {
         const model = scriptedModel([reply([text("done")], "stop")]);
 
         await runInProcessTurn(
-            { pool, resolveProjectView: NO_VIEW, agents: resolver, provider: model.provider, observer: NO_OBSERVER, usageRecorder: createNoopUsageRecorder() },
+            {
+                pool,
+                resolveProjectView: NO_VIEW,
+                readAccess: refusingReadAccess,
+                agents: resolver,
+                provider: model.provider,
+                observer: NO_OBSERVER,
+                usageRecorder: createNoopUsageRecorder(),
+            },
             turnParams("t-in-process", {
                 session: makeSession({ user: "u-session", scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "p1", threadId: "t-in-process" } }),
             }),
@@ -582,6 +591,7 @@ describe("the run of a chat turn", () => {
         return {
             pool,
             resolveProjectView: NO_VIEW,
+            readAccess: refusingReadAccess,
             agents,
             provider: model.provider,
             observer: NO_OBSERVER,
@@ -1548,6 +1558,7 @@ describe("the compaction of a chat turn", () => {
         return {
             pool,
             resolveProjectView: NO_VIEW,
+            readAccess: refusingReadAccess,
             agents: resolver,
             provider: chat.provider,
             observer: { provider: observer.provider, model: "small-test" },
