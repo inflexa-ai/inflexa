@@ -267,6 +267,7 @@ describe("the download rows of a drive", () => {
             requestFiles: 1,
             source: { kind: "url", url: `https://example.org/${path}` },
             analysisId: "a1",
+            reason: "A reference",
         });
         (await writeDownloads(pool, ["cells/c/0", "web/a.fa", "web/b.fa"].map(row)))._unsafeUnwrap();
 
@@ -288,6 +289,7 @@ describe("the download rows of a drive", () => {
             requestFiles: 1,
             source: { kind: "url", url: `https://example.org/${path}` },
             analysisId: "a1",
+            reason: "A reference",
         });
         (await writeDownloads(pool, [row("gone.csv")]))._unsafeUnwrap();
         (await ensureIndexRootRow(pool, "late"))._unsafeUnwrap();

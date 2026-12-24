@@ -18,17 +18,21 @@ import type { NetworkOpts, ResolvedAddress } from "../../../downloads/request.js
 import type { SessionProvenanceEvent } from "../../../provenance/seam.js";
 import type { HostFiles } from "../../../workspace/host-files.js";
 import type { ResolveProjectView } from "../../../workspace/project-view.js";
+import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { createReadAccess } from "../../../workspace/read-access.js";
 import { memoryHost } from "../../../workspace/__fixtures__/read-access.js";
+import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { AskRequest } from "../../approval/contract.js";
 import type { Tool, ToolContext, ToolError } from "../../define-tool.js";
+import { createFileStatTool } from "../../workspace/file-stat.js";
 import { createDownloadTool, publishFile, type DownloadedItem, type DownloadOutput, type DownloadToolDeps, type PublishFile } from "../download.js";
 
 type Route = (req: IncomingMessage, res: ServerResponse) => void;
 type Source = Parameters<ReturnType<typeof createDownloadTool>["execute"]>[0]["source"];
 
 const ROOT = "s1";
+const REASON = "Align the reads of the study to this genome";
 const COMMIT = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
 
 const routes = new Map<string, Route>();
@@ -153,11 +157,17 @@ function contextOf(signal?: AbortSignal): { ctx: ToolContext; emitted: unknown[]
 type Ran = { readonly ask: AskRequest | undefined; readonly result: Result<DownloadOutput, ToolError> };
 
 /** Run a call as the loop does: the approval hook, and then the body. */
-async function run(source: Source, tool: Tool<{ source: Source }, DownloadOutput> = toolWith(), beforeBody?: () => void): Promise<Ran> {
+async function run(
+    source: Source,
+    tool: Tool<{ source: Source; reason: string }, DownloadOutput> = toolWith(),
+    beforeBody?: () => void,
+    reason = REASON,
+): Promise<Ran> {
     const { ctx } = contextOf();
-    const ask = await tool.approval?.({ source }, ctx);
+    const input = tool.inputSchema.parse({ source, reason });
+    const ask = await tool.approval?.(input, ctx);
     beforeBody?.();
-    return { ask, result: await tool.execute({ source }, ctx) };
+    return { ask, result: await tool.execute(input, ctx) };
 }
 
 async function itemOf(source: Source, tool?: ReturnType<typeof createDownloadTool>): Promise<DownloadedItem> {
@@ -230,7 +240,7 @@ describe("a file by URL", () => {
         const { ctx } = contextOf();
         const session = { ...ctx.session, runFrame: { runId: "r1", stepId: "s1" } };
 
-        (await tool.execute({ source: urls("https://ftp.ensembl.org/pub/y.fa.gz") }, { ...ctx, session }))._unsafeUnwrap();
+        (await tool.execute({ source: urls("https://ftp.ensembl.org/pub/y.fa.gz"), reason: REASON }, { ...ctx, session }))._unsafeUnwrap();
 
         expect(events.map((event) => (event.type === "download" ? event.step : "another event"))).toEqual([undefined, { runId: "r1", stepId: "s1" }]);
     });
@@ -284,6 +294,117 @@ describe("a file by URL", () => {
     });
 });
 
+describe("the reason of a call", () => {
+    const url = "https://ftp.ensembl.org/pub/x.fa.gz";
+    const path = "/project/s1/downloads/ftp.ensembl.org/pub/x.fa.gz";
+
+    /** The answer of `file_stat` to an agent of another analysis of the project. */
+    async function statOf(file: string): Promise<unknown> {
+        const stat = createFileStatTool(createWorkspaceFilesystem({ files: hostFiles, resolveProjectView }), pool);
+        const session = makeSession({ scope: { kind: "analysis", analysisId: "another-analysis", projectId: "P" } });
+        return (await stat.execute({ path: file }, { ...contextOf().ctx, session }))._unsafeUnwrap();
+    }
+
+    async function keptReason(reason: string): Promise<unknown> {
+        serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
+        await run(urls(url), undefined, undefined, reason);
+        return z.looseObject({ reason: z.string() }).parse(await statOf(path)).reason;
+    }
+
+    test("an agent of another analysis that asks for a file later gets the reason beside the source", async () => {
+        serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
+        await run(urls(url));
+
+        expect(await statOf(path)).toMatchObject({ status: "ok", source: url, reason: REASON });
+    });
+
+    test("a second call for a source that the project has keeps the first reason", async () => {
+        serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
+        await run(urls(url));
+        const { result } = await run(urls(url), undefined, undefined, "Another question");
+
+        expect(result._unsafeUnwrap().downloads).toMatchObject([{ status: "reused" }]);
+        expect(await statOf(path)).toMatchObject({ reason: REASON });
+    });
+
+    test("a file that changed after the download has no source and no reason", async () => {
+        serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
+        await run(urls(url));
+        versions.set("downloads/ftp.ensembl.org/pub/x.fa.gz", "2");
+
+        expect(await statOf(path)).toMatchObject({ status: "ok", source: undefined, reason: undefined });
+    });
+
+    test("a row of an earlier release has its source and no reason", async () => {
+        await keptReason(REASON);
+        await pool.query("UPDATE cortex_downloads SET reason = NULL");
+
+        expect(await statOf(path)).toMatchObject({ source: url, reason: undefined });
+    });
+
+    const KEY = ["AKIA", "Q3EGR7ZT5LWN2XKD"].join("");
+
+    test.each([
+        ["line breaks and a tab", "Align\tthe reads\r\n  of the study", "Align the reads of the study"],
+        ["letters of other alphabets and an emoji", "Compare \u03b2-catenin in \u65e5\u672c \u{1F9EC}", "Compare \u03b2-catenin in \u65e5\u672c \u{1F9EC}"],
+        ["a key", `Align with ${KEY} the reads`, "Align with [REDACTED: AWS Access Key] the reads"],
+        ["a connection string", "Read postgres://user:pass@host/db first", "Read [REDACTED: Connection String] first"],
+    ])("the kept reason has one line and only what a person can see and may read: %s", async (_name, reason, kept) => {
+        expect(await keptReason(reason)).toBe(kept);
+    });
+
+    test.each([
+        ["a key split by a space", `Align with ${KEY.slice(0, 10)} ${KEY.slice(10)}`, "Align with [REDACTED: AWS Access Key]"],
+        ["the password of a URL", "Get https://user:s3cr3t@example.org/a.fa", "Get https://user:[REDACTED: URL Password]@example.org/a.fa"],
+        ["the value of a named secret", "Use API_KEY=hunter2hunter2 here", "Use API_KEY=[REDACTED: Secret Assignment] here"],
+        ["the value below its name", "Use the token:\nhunter2hunter2", "Use the token: [REDACTED: Secret Pair]"],
+        ["a name with the Kelvin sign for its K", "Use API_\u212aEY=hunter2hunter2 here", "Use API_KEY=[REDACTED: Secret Assignment] here"],
+    ])("the kept reason has a marker in place of %s", async (_name, reason, kept) => {
+        expect(await keptReason(reason)).toBe(kept);
+    });
+
+    function problemsOf(reason: string): string[] {
+        const { error } = toolWith().inputSchema.safeParse({ source: urls(url), reason });
+        return error?.issues.map(({ path: at, code, message }) => (code === "custom" ? message : `${at.join()} ${code}`)) ?? [];
+    }
+
+    test.each([
+        ["a control character", "\u0000"],
+        ["a vertical tab", "\v"],
+        ["a soft hyphen", "\u00ad"],
+        ["a combining joiner", "\u034f"],
+        ["a zero-width space", "\u200b"],
+        ["a bidi override", "\u202e"],
+        ["a word joiner", "\u2060"],
+        ["a blank Braille symbol", "\u2800"],
+        ["a Hangul filler", "\u3164"],
+        ["a variation selector", "\ufe0f"],
+        ["a byte order mark", "\ufeff"],
+        ["a tag character", "\u{e0041}"],
+        ["a lone high surrogate", "\ud800"],
+        ["a lone low surrogate", "\udc00"],
+        ["a zero-width joiner", "\u200d"],
+        ["a blank musical symbol", "\u{1D159}"],
+        ["a private use character", "\ue000"],
+        ["a noncharacter", "\ufdd0"],
+        ["an object placeholder", "\ufffc"],
+        ["a blank hieroglyph", "\u{13441}"],
+        ["a half blank hieroglyph", "\u{13442}"],
+        ["a filler of the Khitan script", "\u{16FE4}"],
+    ])("the check of the input refuses a reason with %s, and says what to do", (_name, hidden) => {
+        const refused = ["The reason holds a character that a person does not see. Write the sentence again in plain text."];
+        for (const reason of [hidden, `${hidden}Align the reads`, `Use AP${hidden}I_KEY=hunter2`, `Align the reads${hidden}`]) {
+            expect(problemsOf(reason)).toEqual(refused);
+        }
+    });
+
+    test("the check of the input refuses a reason with nothing to read, and one past its limit", () => {
+        expect([REASON, "x".repeat(300)].flatMap(problemsOf)).toEqual([]);
+        for (const reason of ["", "  \n\t"]) expect(problemsOf(reason)).toEqual(["reason too_small"]);
+        for (const reason of ["x".repeat(301), " ".repeat(301), "\u200b".repeat(301)]) expect(problemsOf(reason)).toEqual(["reason too_big"]);
+    });
+});
+
 describe("the approval", () => {
     test("an unknown host asks with each URL, and an always covers the host for the person", async () => {
         serve("zenodo.org/a.csv", "a");
@@ -309,10 +430,10 @@ describe("the approval", () => {
         requests = [];
         const tool = toolWith();
         const { ctx } = contextOf();
-        expect(await tool.approval?.({ source: urls("https://zenodo.org/a.csv") }, ctx)).toBeUndefined();
+        expect(await tool.approval?.({ source: urls("https://zenodo.org/a.csv"), reason: REASON }, ctx)).toBeUndefined();
         hosted.clear();
 
-        const [item] = (await tool.execute({ source: urls("https://zenodo.org/a.csv") }, ctx))._unsafeUnwrap().downloads;
+        const [item] = (await tool.execute({ source: urls("https://zenodo.org/a.csv"), reason: REASON }, ctx))._unsafeUnwrap().downloads;
 
         expect(item).toMatchObject({ status: "failed" });
         expect(item?.error).toContain("needs the approval of the user");
@@ -619,8 +740,8 @@ describe("a GEO Series", () => {
             res.write("x");
         });
         const tool = toolWith();
-        const first = await tool.approval?.({ source: { kind: "geo", accession: "GSE12345" } }, contextOf().ctx);
-        const second = await tool.approval?.({ source: { kind: "geo", accession: "GSE12345" } }, contextOf().ctx);
+        const first = await tool.approval?.({ source: { kind: "geo", accession: "GSE12345" }, reason: REASON }, contextOf().ctx);
+        const second = await tool.approval?.({ source: { kind: "geo", accession: "GSE12345" }, reason: REASON }, contextOf().ctx);
         expect(first?.title).toContain("40");
         expect(first?.grantKey).not.toBe(second?.grantKey);
         expect(await readdir(folder)).toEqual([]);
@@ -694,10 +815,10 @@ describe("a GitHub repository", () => {
         const tool = toolWith();
         const { ctx } = contextOf();
         const source: Source = { kind: "github", repository: "acme/tools", ref: "main" };
-        expect(await tool.approval?.({ source }, ctx)).toBeUndefined();
+        expect(await tool.approval?.({ source, reason: REASON }, ctx)).toBeUndefined();
         serveRepository();
 
-        expect((await tool.execute({ source }, ctx))._unsafeUnwrapErr().error).toContain("needs the approval of the user");
+        expect((await tool.execute({ source, reason: REASON }, ctx))._unsafeUnwrapErr().error).toContain("needs the approval of the user");
         expect(await tree()).toEqual([]);
     });
 
@@ -753,7 +874,7 @@ test("a call with two files reports each one with its place, under one id", asyn
     serve("ftp.ensembl.org/a.txt", "a");
     serve("ftp.ensembl.org/b.txt", "bb");
     const { ctx, emitted } = contextOf();
-    (await toolWith().execute({ source: urls("https://ftp.ensembl.org/a.txt", "https://ftp.ensembl.org/b.txt") }, ctx))._unsafeUnwrap();
+    (await toolWith().execute({ source: urls("https://ftp.ensembl.org/a.txt", "https://ftp.ensembl.org/b.txt"), reason: REASON }, ctx))._unsafeUnwrap();
     const text = JSON.stringify(emitted);
     expect(text).toContain("a.txt: 0 B of 1 B, file 1 of 2");
     expect(text).toContain("b.txt: 0 B of 2 B, file 2 of 2");

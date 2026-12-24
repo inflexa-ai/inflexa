@@ -188,6 +188,22 @@ function seenCharsOf(text: string): SeenChar[] {
     return seen;
 }
 
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- characters that many fonts show as nothing or as a box: private use, noncharacters, the object placeholder, the blank hieroglyphs, and the Khitan filler.
+const PLACEHOLDER_CHAR = /[\p{Co}\p{Noncharacter_Code_Point}\u{FFFC}\u{13441}\u{13442}\u{16FE4}]/u;
+
+function isLoneSurrogate(char: string): boolean {
+    return char.length === 1 && char >= "\ud800" && char <= "\udfff";
+}
+
+/** Whether a text holds a character that a person does not see. A space, a tab, and a line break are normal text. */
+export function hasHiddenCharacter(text: string): boolean {
+    for (const char of text) {
+        if (char === "\t" || char === "\n" || char === "\r") continue;
+        if (HIDDEN_CHAR.test(char) || PLACEHOLDER_CHAR.test(char) || BLANK_SYMBOLS.includes(char) || isLoneSurrogate(char)) return true;
+    }
+    return false;
+}
+
 type CharKind = "small" | "capital" | "digit" | "other";
 
 function kindOf(char: string): CharKind {

@@ -200,7 +200,10 @@ describe("the CLI host tools", () => {
 
     test("a download of a repository or a series reaches its scripted answer with no network", async () => {
         const model = scriptedModel([
-            callTools(toolCall("c1", "download", { source: { kind: "github", repository: "acme/tools" } }), toolCall("c2", "download", { source: { kind: "geo", accession: "GSE1009" } })),
+            callTools(
+                toolCall("c1", "download", { source: { kind: "github", repository: "acme/tools" }, reason: "Run the tool" }),
+                toolCall("c2", "download", { source: { kind: "geo", accession: "GSE1009" }, reason: "Compare the cohorts" }),
+            ),
             reply([text("Done.")]),
         ]);
         const result = await runTrial(evalCase({ tools: { download: downloadTool() } }), { agents, provider: model.provider, trialTimeoutMs: 10_000 });

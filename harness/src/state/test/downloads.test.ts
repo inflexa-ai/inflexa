@@ -42,6 +42,7 @@ function request(paths: readonly string[], over: Partial<DownloadRow> = {}): Dow
         requestFiles: paths.length,
         source: URL_SOURCE,
         analysisId: "a1",
+        reason: "Validate the basal signature in an independent cohort",
         ...over,
     }));
 }
@@ -120,12 +121,13 @@ describe("the round trip of a source", () => {
         ["a repository", { kind: "repository", host: "github.com", repository: "acme/tools", commit: "0".repeat(40), path: "rnaseq/a.R" }],
         ["a dataset", { kind: "dataset", name: "msigdb-hallmark-human", version: "2026.1", url: "https://example.org/h.gmt" }],
     ])("gives %s as it was written", async (_name, source) => {
-        await write(request(["downloads/x/a.csv"], { source }));
+        const reason = "Test the signature in a second cohort";
+        await write(request(["downloads/x/a.csv"], { source, reason }));
 
         const read = (await readDownloadSources(pool, [{ indexRootId: "s1", path: "downloads/x/a.csv" }]))._unsafeUnwrap();
 
         const downloadedAt = read[0]?.downloadedAt ?? "";
-        expect(read).toEqual([{ indexRootId: "s1", path: "downloads/x/a.csv", version: "v1", sizeBytes: 10, source, downloadedAt }]);
+        expect(read).toEqual([{ indexRootId: "s1", path: "downloads/x/a.csv", version: "v1", sizeBytes: 10, source, downloadedAt, reason }]);
         expect(Date.parse(downloadedAt)).not.toBeNaN();
     });
 
@@ -160,6 +162,21 @@ describe("the round trip of a source", () => {
         ]);
 
         expect(read._unsafeUnwrap()).toHaveLength(1);
+    });
+
+    it("refuses an empty reason", async () => {
+        const written = await writeDownloads(pool, request(["a.csv"], { reason: "" }));
+
+        expect(written._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_downloads_reason_check" });
+    });
+
+    it("gives no reason for a row that has none", async () => {
+        await write(request(["a.csv"]));
+        await pool.query("UPDATE cortex_downloads SET reason = NULL");
+
+        const read = (await readDownloadSources(pool, [{ indexRootId: "s1", path: "a.csv" }]))._unsafeUnwrap();
+
+        expect(read.map((file) => file.reason)).toEqual([null]);
     });
 
     it("reads in one statement for each page of files", async () => {
@@ -321,13 +338,13 @@ describe("the life of a row", () => {
     it("is replaced by a later write of its file, and a batch keeps the last entry of a file", async () => {
         await write(request(["a.csv"]));
         const later: DownloadSource = { kind: "url", url: "https://zenodo.org/a.csv" };
-        const [row] = request(["a.csv"], { source: later, requestKey: "url:y", analysisId: "a2", version: "v2" });
+        const [row] = request(["a.csv"], { source: later, requestKey: "url:y", analysisId: "a2", version: "v2", reason: "Find the orthologs" });
         if (row === undefined) throw new Error("the request has one row");
 
         await write([{ ...row, requestKey: "url:lost" }, row]);
 
-        const { rows } = await pool.query("SELECT request_key, analysis_id, version, source FROM cortex_downloads");
-        expect(rows).toEqual([{ request_key: "url:y", analysis_id: "a2", version: "v2", source: later }]);
+        const { rows } = await pool.query("SELECT request_key, analysis_id, version, source, reason FROM cortex_downloads");
+        expect(rows).toEqual([{ request_key: "url:y", analysis_id: "a2", version: "v2", source: later, reason: "Find the orthologs" }]);
     });
 
     it("keeps the old rows of its request when the insert of a later write fails", async () => {
