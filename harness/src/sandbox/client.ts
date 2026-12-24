@@ -22,6 +22,7 @@ import type { ResultAsync } from "neverthrow";
 
 import type { SpawnSession } from "../auth/types.js";
 import type { ResourceLimits } from "../config/resource-limits.js";
+import type { ExecAccess } from "./exec.js";
 import type { SandboxError } from "./sandbox-error.js";
 import type { ExecEmit, ExecRequest, ExecResult, ManagedSandbox, SandboxIdentity, SandboxLiveness, SandboxRef, SandboxSpec, ToolchainSource } from "./types.js";
 
@@ -71,11 +72,14 @@ export type SandboxClient = {
      * `execId` replaces that id. The sandbox leases give an id that also
      * comes from the lease (`sandbox/leases.ts`).
      *
+     * `access` asks the host for the access of the command while it runs. Until
+     * the host confirms, the exec gives no event and does not end.
+     *
      * A recovered step submits again under the same id. The sandbox dedups the
      * submit on the id, thus the poll attaches to the exec that already ran or
      * runs, and `emit` sees its events again from the start.
      */
-    exec(ref: SandboxRef, request: ExecRequest, emit: ExecEmit, deadline: number, execId?: string): Promise<ExecResult>;
+    exec(ref: SandboxRef, request: ExecRequest, emit: ExecEmit, deadline: number, execId?: string, access?: ExecAccess): Promise<ExecResult>;
 
     /**
      * Per-sandbox-machine liveness. `alive: false` only when observably dead

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool } from "pg";
 
-import type { ResolveReadVolume, ThreadAgentResolver, UnregisteredThreadType } from "@inflexa-ai/harness";
+import type { ConfirmAccess, ResolveReadVolume, ThreadAgentResolver, UnregisteredThreadType } from "@inflexa-ai/harness";
 
 import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
 import { createReportSessionRuntime } from "../../app/report-session-runtime.js";
@@ -161,6 +161,21 @@ describe("the tool output store of the composition", () => {
             assembleCoreRuntime({ ...deps, sandbox: { ...deps.sandbox, resolveReadVolume } });
 
             expect(module.mock.calls.map(([config]) => config.resolveReadVolume)).toEqual([resolveReadVolume]);
+        } finally {
+            module.mockRestore();
+            registrations.restore();
+        }
+    });
+
+    it("gives the access gate of the host to the sandbox module", () => {
+        const registrations = takeRegistrations();
+        const module = spyOn(leasesModule, "createSandboxLeases");
+        try {
+            const confirmAccess: ConfirmAccess = () => okAsync(undefined);
+            const deps = coreDeps();
+            assembleCoreRuntime({ ...deps, sandbox: { ...deps.sandbox, confirmAccess } });
+
+            expect(module.mock.calls.map(([config]) => config.confirmAccess)).toEqual([confirmAccess]);
         } finally {
             module.mockRestore();
             registrations.restore();

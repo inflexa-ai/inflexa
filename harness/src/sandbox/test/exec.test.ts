@@ -9,8 +9,9 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 
 import { EXEC_STREAM_BYTE_CAP } from "../../tools/workspace/result-bounds.js";
-import { ExecTimeoutError, runExec, type ExecDeps } from "../exec.js";
+import { ExecTimeoutError, runExec, type ExecAccess, type ExecDeps } from "../exec.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
+import { errorMessageOf } from "../../lib/thrown.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { PROBE_AFTER_UNAVAILABLE_POLLS } from "../liveness.js";
 import type { ExecResult, SandboxLiveness, SandboxRef } from "../types.js";
@@ -575,4 +576,236 @@ describe("the resource usage frame", () => {
         expect(returned.exitCode).toBe(0);
         expect(returned.usage).toBeUndefined();
     });
+});
+
+describe("the access of the host", () => {
+    type Answer = "confirms" | "outage" | "refuses";
+    type Outcome = { readonly result?: ExecResult; readonly error?: unknown };
+    const REFUSED = new Error("the host refused");
+    const HOUR_MS = 3_600_000;
+
+    const running = (events: readonly Record<string, unknown>[] = [], cursor = 0) => ({ status: "running", events, cursor });
+    const event = (seq: number) => ({ seq, payload: { n: seq } });
+
+    /**
+     * An exec on a clock that moves only in its waits. `answerAt` gives the answer of the host at a time after the start, and
+     * the wait of the exec asks again each minute.
+     */
+    async function execUnder(
+        answerAt: (elapsedMs: number) => Answer,
+        polls: (elapsedMs: number) => Record<string, unknown> | "unavailable" | "refused",
+        opts: { readonly deps?: ExecDeps; readonly deadlineMs?: number; readonly cancelledAtMs?: number } = {},
+    ) {
+        let elapsed = 0;
+        const asked: number[] = [];
+        const emitted: { readonly n: unknown; readonly atMs: number }[] = [];
+        const warnings: string[] = [];
+        const check = (): Promise<boolean> => {
+            asked.push(elapsed);
+            const answer = answerAt(elapsed);
+            return answer === "refuses" ? Promise.reject(REFUSED) : Promise.resolve(answer === "confirms");
+        };
+        const access: ExecAccess = {
+            confirmedAtMs: NOW_MS,
+            check,
+            wait: async () => {
+                while (!(await check())) elapsed += 60_000;
+            },
+        };
+        const answer = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+            if (init?.method === "POST") return Promise.resolve(new Response("{}", { status: 202 }));
+            const poll = polls(elapsed);
+            if (poll === "refused") return Promise.resolve(new Response("no", { status: 401 }));
+            if (poll === "unavailable") return Promise.resolve(new Response("unknown execId", { status: 404 }));
+            // The server gives each event past the cursor again, as the ring does.
+            void input;
+            return Promise.resolve(pollResponse(poll));
+        };
+        const outcome = await runExec(
+            REF,
+            EXEC_ID,
+            REQUEST,
+            (payload) => {
+                emitted.push({ n: parseUnknownRecord(payload)?.n, atMs: elapsed });
+            },
+            NOW_MS + (opts.deadlineMs ?? HOUR_MS),
+            {
+                fetch: Object.assign(answer, { preconnect: fetch.preconnect }),
+                clock: {
+                    now: () => NOW_MS + elapsed,
+                    wait: (ms) => {
+                        elapsed += ms;
+                        return Promise.resolve();
+                    },
+                },
+                isCancelled: () => Promise.resolve(opts.cancelledAtMs !== undefined && elapsed >= opts.cancelledAtMs),
+                warn: (message) => warnings.push(message),
+                ...opts.deps,
+            },
+            access,
+        ).then(
+            (result): Outcome => ({ result }),
+            (error: unknown): Outcome => ({ error }),
+        );
+        return { outcome, asked, emitted, warnings, endedAtMs: elapsed };
+    }
+
+    test("asks each 30 s while the command runs, also when the polls are slow", async () => {
+        const { outcome, asked } = await execUnder(
+            () => "confirms",
+            (elapsed) => (elapsed < 200_000 ? running() : completed),
+        );
+        expect(outcome).toEqual({ result: okResult });
+        expect(asked).toEqual([30_000, 60_000, 90_000, 120_000, 150_000, 180_000]);
+    });
+
+    test("a command that ends before the next question asks nothing", async () => {
+        const { outcome, asked } = await execUnder(
+            () => "refuses",
+            (elapsed) => (elapsed < 20_000 ? running() : completed),
+        );
+        expect(outcome).toEqual({ result: okResult });
+        expect(asked).toEqual([]);
+    });
+
+    test("a refusal ends the exec at the next question, and gives nothing that came with its poll", async () => {
+        const { outcome, emitted, endedAtMs } = await execUnder(
+            () => "refuses",
+            (elapsed) => (elapsed < 30_000 ? running([event(1)], 1) : { ...completed, events: [event(1), event(2)], cursor: 2 }),
+        );
+        expect(outcome).toEqual({ error: REFUSED });
+        expect(endedAtMs).toBe(30_000);
+        expect(emitted).toEqual([{ n: 1, atMs: 0 }]);
+    });
+
+    test("holds the events and the result of an outage, and gives each one time after the host confirms", async () => {
+        const outageEndsAt = 400_000;
+        const { outcome, emitted, asked } = await execUnder(
+            (elapsed) => (elapsed < outageEndsAt ? "outage" : "confirms"),
+            (elapsed) => {
+                if (elapsed < 60_000) return running(elapsed < 30_000 ? [] : [event(1)], elapsed < 30_000 ? 0 : 1);
+                return { ...completed, events: [event(1), event(2)], cursor: 2 };
+            },
+        );
+        expect(outcome).toEqual({ result: okResult });
+        expect(emitted.map(({ n }) => n)).toEqual([1, 2]);
+        for (const { atMs } of emitted) expect(atMs).toBeGreaterThanOrEqual(outageEndsAt);
+        expect(asked.slice(0, 2)).toEqual([30_000, 60_000]);
+    });
+
+    test("gives nothing of an outage that ends with a refusal", async () => {
+        const { outcome, emitted } = await execUnder(
+            (elapsed) => (elapsed < 400_000 ? "outage" : "refuses"),
+            (elapsed) => (elapsed < 60_000 ? running([event(1)].slice(elapsed < 30_000 ? 1 : 0), elapsed < 30_000 ? 0 : 1) : completed),
+        );
+        expect(outcome).toEqual({ error: REFUSED });
+        expect(emitted).toEqual([]);
+    });
+
+    test("gives the held events while the command runs, when the host confirms before its end", async () => {
+        const { outcome, emitted } = await execUnder(
+            (elapsed) => (elapsed < 90_000 ? "outage" : "confirms"),
+            (elapsed) => {
+                if (elapsed < 30_000) return running();
+                if (elapsed < 100_000) return running([event(1)], 1);
+                return elapsed < 200_000 ? running([event(1), event(2)], 2) : { ...completed, cursor: 2 };
+            },
+        );
+        expect(outcome).toEqual({ result: okResult });
+        expect(emitted).toEqual([
+            { n: 1, atMs: 90_000 },
+            { n: 2, atMs: 100_000 },
+        ]);
+    });
+
+    const ends: {
+        readonly name: string;
+        readonly deadlineMs?: number;
+        readonly poll: "unavailable" | "refused" | "running";
+        readonly seen: (outcome: Outcome) => void;
+    }[] = [
+        {
+            name: "a machine that died",
+            poll: "unavailable",
+            seen: ({ result }) => expect(result?.syntheticFailure?.reason).toBe("sandbox-dead"),
+        },
+        { name: "a passed deadline", deadlineMs: 50_000, poll: "running", seen: ({ error }) => expect(error).toBeInstanceOf(ExecTimeoutError) },
+        {
+            name: "a refused exec token",
+            poll: "refused",
+            seen: ({ error }) => expect(errorMessageOf(error)).toContain("refused the exec token"),
+        },
+    ];
+    for (const { name, deadlineMs, poll, seen } of ends) {
+        const end = (elapsed: number) => (elapsed < 40_000 || poll === "running" ? running() : poll);
+        const deps: ExecDeps = { isAlive: () => Promise.resolve({ alive: false, oomKilled: false }) };
+
+        test(`holds ${name} until the host confirms`, async () => {
+            const { outcome, endedAtMs } = await execUnder((elapsed) => (elapsed < 400_000 ? "outage" : "confirms"), end, { deadlineMs, deps });
+            seen(outcome);
+            expect(endedAtMs).toBeGreaterThanOrEqual(400_000);
+        });
+
+        test(`gives the refusal in place of ${name}`, async () => {
+            const { outcome } = await execUnder((elapsed) => (elapsed < 400_000 ? "outage" : "refuses"), end, { deadlineMs, deps });
+            expect(outcome).toEqual({ error: REFUSED });
+        });
+    }
+
+    test("a cancel ends the exec during an outage, with no output", async () => {
+        const { outcome, emitted, endedAtMs } = await execUnder(
+            () => "outage",
+            (elapsed) => running(elapsed < 30_000 ? [] : [event(1)], elapsed < 30_000 ? 0 : 1),
+            { cancelledAtMs: 60_000 },
+        );
+        expect(outcome.error).toBeInstanceOf(DBOSErrors.DBOSWorkflowCancelledError);
+        expect(endedAtMs).toBeLessThan(80_000);
+        expect(emitted).toEqual([]);
+    });
+
+    /** A running answer of exactly `length` characters that brings the events `seqs`. */
+    function answerOf({ seqs, length }: { readonly seqs: readonly number[]; readonly length: number }): Record<string, unknown> {
+        const body = (pad: string) =>
+            running(
+                seqs.map((n) => ({ seq: n, payload: { n, pad: n === seqs[0] ? pad : "" } })),
+                seqs.at(-1),
+            );
+        return body("x".repeat(length - JSON.stringify(body("")).length));
+    }
+    const HALF_OF_THE_CAP = 8 * 1024 * 1024;
+    const half = (...seqs: number[]) => ({ seqs, length: HALF_OF_THE_CAP });
+
+    for (const { name, answers, kept, dropped } of [
+        { name: "all events at the cap", answers: [half(1), half(2)], kept: [1, 2], dropped: 0 },
+        { name: "no oldest answer past the cap", answers: [half(1, 2), { seqs: [3], length: HALF_OF_THE_CAP + 1 }], kept: [3], dropped: 2 },
+        {
+            name: "no answer that passes the cap alone",
+            answers: [
+                { seqs: [1], length: 100 },
+                { seqs: [2], length: 2 * HALF_OF_THE_CAP + 1 },
+                { seqs: [3], length: 100 },
+            ],
+            kept: [3],
+            dropped: 2,
+        },
+    ]) {
+        test(`holds ${name}, and logs one warning when an event is lost`, async () => {
+            const { outcome, emitted, warnings } = await execUnder(
+                (elapsed) => (elapsed < 90_000 ? "outage" : "confirms"),
+                (elapsed) => {
+                    const past = Math.floor((elapsed - 30_000) / 3_000);
+                    const last = answers.at(-1)?.seqs.at(-1) ?? 0;
+                    if (elapsed >= 120_000) return { ...completed, cursor: last };
+                    if (past < 0) return running();
+                    const answer = answers[past];
+                    return answer === undefined ? running([], last) : answerOf(answer);
+                },
+            );
+            expect(outcome).toEqual({ result: okResult });
+            expect(emitted.map(({ n }) => n)).toEqual(kept);
+            expect(warnings).toEqual(
+                dropped === 0 ? [] : [`exec[${EXEC_ID}]: ${dropped} progress event(s) dropped during an outage of the host; the terminal result is unaffected`],
+            );
+        });
+    }
 });

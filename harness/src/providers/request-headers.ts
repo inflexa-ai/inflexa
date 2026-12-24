@@ -35,7 +35,7 @@ export function headersRefusalError(refusal: GateRefusal, workload: string): Pro
         case "credential":
             return { type: "auth", retryable: false, message };
         case "failed":
-            return { type: "provider", retryable: refusal.transient, message };
+            return { type: "provider", retryable: refusal.transient, refusedByHost: true, message };
         default: {
             const exhaustive: never = refusal;
             return exhaustive;
