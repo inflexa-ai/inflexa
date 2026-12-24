@@ -253,6 +253,14 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         expect(createLocalEmbeddingProvider({ modelPath: "/model.gguf", dimensions: 768 }).dimensions).toBe(768);
     });
 
+    test("gives the lowest similarity of the built-in model, and none for a custom model of the same width", () => {
+        const builtin = createLocalEmbeddingProvider({ modelPath: env.embeddingModelPath });
+        const custom = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
+
+        expect([builtin.dimensions, builtin.minSimilarity]).toEqual([384, 0.62]);
+        expect([custom.dimensions, custom.minSimilarity]).toEqual([384, undefined]);
+    });
+
     test("empty input resolves to ok([]) without launching the sidecar", async () => {
         let launches = 0;
         __setSidecarLauncherForTest(() => {
