@@ -162,6 +162,8 @@ writeFileSync(
             scripts: { postinstall: "node postinstall.js" },
             engines: { node: ">=18" },
             optionalDependencies,
+            // postinstall.js reads the asset of its platform here, thus its fallback covers each platform package.
+            releaseAssets: Object.fromEntries(PLATFORMS.map((platform) => [platform.npmSuffix, platform.asset])),
         },
         null,
         2,
