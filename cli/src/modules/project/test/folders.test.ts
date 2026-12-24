@@ -474,8 +474,10 @@ describe("the lineage of a download", () => {
             const viewNow = (): ProjectView => {
                 const sourceId = getProjectSource(projectId)._unsafeUnwrap()?.source.id;
                 const indexRoots =
-                    sourceId === undefined ? [] : [{ indexRootId: sourceId, name: "Local files", root: { hostPath: join(sourcesDir, sourceId) } }];
-                return { project: { indexRoots }, output: null, siblings: [] };
+                    sourceId === undefined
+                        ? []
+                        : [{ indexRootId: sourceId, name: "Local files", root: { hostPath: join(sourcesDir, sourceId) }, protected: false }];
+                return { project: { indexRoots }, output: null, outputsProtected: false, siblings: [] };
             };
             const resolveProjectView = (): Promise<ProjectView> => Promise.resolve(viewNow());
             const readAccess = createReadAccess({ files: createWorkspaceDiskFiles({ resolveWorkspaceRoot, resolveProjectView }), resolveProjectView });

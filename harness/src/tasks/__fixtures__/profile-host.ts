@@ -28,7 +28,12 @@ const pool = new Pool({ host: DB_PG_HOST, port: Number(DB_PG_PORT), user: DB_PG_
 const logger = createNoopLogger();
 
 const resolveProjectView: ResolveProjectView = () =>
-    Promise.resolve({ project: { indexRoots: [{ indexRootId, name: "Study", root: { hostPath: `/none/${indexRootId}` } }] }, output: null, siblings: [] });
+    Promise.resolve({
+        project: { indexRoots: [{ indexRootId, name: "Study", root: { hostPath: `/none/${indexRootId}` }, protected: false }] },
+        output: null,
+        outputsProtected: false,
+        siblings: [],
+    });
 const machine = { sandboxId: "sb-test", host: "127.0.0.1", port: 8765, backend: "docker" as const };
 const shared = {
     logger,

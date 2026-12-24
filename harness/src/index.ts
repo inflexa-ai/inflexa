@@ -806,7 +806,7 @@ export type {
     RunArtifactCount,
 } from "./state/items.js";
 // The own notes of the files of a list of paths, for a host that lists the files from another store.
-export { queryFileNotes } from "./state/file-notes.js";
+export { queryFileNotes, type FileNotesAccess } from "./state/file-notes.js";
 
 // The validated synthesis record of a run as the flat `data-run-synthesis` part of the run stream, or null.
 export { readRunSynthesis } from "./execution/run-synthesis.js";
@@ -843,6 +843,7 @@ export { searchReadableFiles } from "./workspace/file-search.js";
 export type {
     FileSearchFailure,
     ReadableFileHit,
+    NamesOnlyIndexRoot,
     ReadableFilePage,
     ReadableFileQuery,
     ReadableFileSearchDeps,

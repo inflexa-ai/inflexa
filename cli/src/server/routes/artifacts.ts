@@ -1,12 +1,4 @@
-import {
-    queryArtifactPage,
-    queryFileNotes,
-    type AgentSession,
-    type ArtifactPage,
-    type ArtifactPageQuery,
-    type DbError,
-    type FileNote,
-} from "@inflexa-ai/harness";
+import { queryArtifactPage, queryFileNotes, type AgentSession, type ArtifactPage, type ArtifactPageQuery, type DbError } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { Hono } from "hono";
 import { join } from "node:path";
@@ -83,7 +75,7 @@ export type ArtifactRoutesOpts = {
     /** One page of the artifact ledger of the analysis, and the count of the rows that the filters select. Postgres. */
     readonly listArtifacts: (pool: Querier, analysisId: string, query: ArtifactPageQuery) => ResultAsync<ArtifactPage, DbError>;
     /** The note of each file of `paths` that has one of its own, by path. Postgres. */
-    readonly readNotes: (pool: Querier, analysisId: string, paths: readonly string[]) => ResultAsync<ReadonlyMap<string, FileNote>, DbError>;
+    readonly readNotes: typeof queryFileNotes;
     /** The decision of an agent path: ReadAccess and the previews dir. */
     readonly agentPath: AgentPathOpts;
 };
@@ -180,6 +172,8 @@ export function artifactRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
             pool,
             analysisId,
             listed.value.entries.map((entry) => entry.path),
+            // The outputs of an analysis stay in its own tree, thus no index root holds a copy of them.
+            { indexRoots: [], output: null, outputsProtected: false },
         );
         if (notes.isErr()) return internalError(c, notes.error, "read the notes of the artifacts");
         const entries = listed.value.entries.map((entry): ArtifactEntry => {

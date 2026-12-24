@@ -35,7 +35,12 @@ afterAll(async () => {
 
 function syncOver(indexRootId: string, files: HostFiles) {
     const resolveProjectView: ResolveProjectView = () =>
-        Promise.resolve({ project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: "/unused" } }] }, output: null, siblings: [] });
+        Promise.resolve({
+            project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: "/unused" }, protected: false }] },
+            output: null,
+            outputsProtected: false,
+            siblings: [],
+        });
     const session: AgentSession = {
         identity: { user: "embedder", org: "org-1" },
         scope: { kind: "index_root", indexRootId },

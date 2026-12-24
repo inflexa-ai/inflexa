@@ -199,6 +199,8 @@ let triggerDeps: IndexRootProfileTriggerDeps;
 
 /** The sources that the embedder holds staged. The view of another source holds no source. */
 const held = new Set<string>();
+/** The index roots that the view gives as protected. */
+const protectedRoots = new Set<string>();
 /** The sources that each project attaches. */
 const projects = new Map<string, readonly string[]>();
 
@@ -210,8 +212,16 @@ const resolveProjectView: ResolveProjectView = (session) => {
     const indexRootIds =
         session.scope.kind === "index_root" ? [session.scope.indexRootId].filter((id) => held.has(id)) : (projects.get(session.scope.projectId) ?? []);
     const view: ProjectView = {
-        project: { indexRoots: indexRootIds.map((indexRootId) => ({ indexRootId, name: indexRootId, root: { hostPath: indexRootPath(indexRootId) } })) },
+        project: {
+            indexRoots: indexRootIds.map((indexRootId) => ({
+                indexRootId,
+                name: indexRootId,
+                root: { hostPath: indexRootPath(indexRootId) },
+                protected: protectedRoots.has(indexRootId),
+            })),
+        },
         output: null,
+        outputsProtected: false,
         siblings: [],
     };
     return Promise.resolve(view);
@@ -564,6 +574,28 @@ describe("the profile of a source", () => {
         expect((await DBOS.getWorkflowStatus(workflowId))?.input?.[0]).toMatchObject({
             runSession: { scope: { kind: "index_root", indexRootId }, identity: { user: BACKGROUND_USER, org: "org-1" } },
         });
+    }, 30_000);
+
+    it("The profile of a protected drive", async () => {
+        const notesOf = async (indexRootId: string) => {
+            caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+            expect(await trigger(indexRootId)).toBe("started");
+            const row = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+            expect(row).toMatchObject({ status: "completed" });
+            const { rows } = await rig.pool.query<Record<string, unknown>>(
+                "SELECT scope, key, title, words, embedding IS NOT NULL AS embedded FROM cortex_file_notes WHERE owner_id = $1 ORDER BY scope, key",
+                [indexRootId],
+            );
+            return rows;
+        };
+        const open = await newSource(READS);
+        const closed = await newSource(READS);
+        protectedRoots.add(closed);
+
+        const written = await notesOf(closed);
+
+        expect(written.some((row) => row.title !== null && row.embedded === true)).toBe(true);
+        expect(written).toEqual(await notesOf(open));
     }, 30_000);
 
     it("absorbs a new file of a known group with no profiler agent and no sandbox", async () => {
@@ -1468,7 +1500,7 @@ describe("a listing that is not complete deletes no note", () => {
                     vector: null,
                     words: searchWordsOf("samples")._unsafeUnwrap(),
                     phrase: needleOf("samples"),
-                    reach: { analysisIds: [], indexRootIds: [indexRootId], outputs: [] },
+                    reach: { analysisIds: [], indexRootIds: [indexRootId], outputs: [], namesOnly: { analysisIds: [], indexRootIds: [] } },
                     limit: 5,
                 })
             )

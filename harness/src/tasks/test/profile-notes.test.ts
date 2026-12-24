@@ -148,7 +148,12 @@ describe("the write of the notes of a profile", () => {
     /** Write the items of the files, and give the workspace that holds them. */
     async function syncItems(indexRootId: string): Promise<WorkspaceFilesystem> {
         const resolveProjectView: ResolveProjectView = () =>
-            Promise.resolve({ project: { indexRoots: [{ indexRootId, name: "d", root: { hostPath: "/unused" } }] }, output: null, siblings: [] });
+            Promise.resolve({
+                project: { indexRoots: [{ indexRootId, name: "d", root: { hostPath: "/unused" }, protected: false }] },
+                output: null,
+                outputsProtected: false,
+                siblings: [],
+            });
         const workspaceFs = createWorkspaceFilesystem({ files: memoryHost(FILES).host, resolveProjectView });
         (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
         (await syncIndexRootItems({ pool, workspaceFs, logger: silentLogger }, session(indexRootId), indexRootId))._unsafeUnwrap();

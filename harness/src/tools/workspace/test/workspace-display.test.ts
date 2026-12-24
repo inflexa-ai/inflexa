@@ -91,7 +91,12 @@ describe("showFile", () => {
             diskReads({
                 resolveWorkspaceRoot: (id) => Promise.resolve(`/roots/${id}`),
                 resolveProjectView: () =>
-                    Promise.resolve({ project: { indexRoots: [] }, output: null, siblings: [{ analysisId: "B", name: "Cohort B", output: null }] }),
+                    Promise.resolve({
+                        project: { indexRoots: [] },
+                        output: null,
+                        outputsProtected: false,
+                        siblings: [{ analysisId: "B", name: "Cohort B", output: null, outputsProtected: false }],
+                    }),
             }),
         );
         const tool = createShowFileTool(fs);
@@ -116,9 +121,10 @@ describe("showFile", () => {
                     resolveWorkspaceRoot: (id) => Promise.resolve(`/roots/${id}`),
                     resolveProjectView: () =>
                         Promise.resolve({
-                            project: { indexRoots: [{ indexRootId: "s1", name: "Local files", root: { hostPath: "/drives/s1" } }] },
+                            project: { indexRoots: [{ indexRootId: "s1", name: "Local files", root: { hostPath: "/drives/s1" }, protected: false }] },
                             output: null,
-                            siblings: [{ analysisId: "B", name: "Cohort B", output: null }],
+                            outputsProtected: false,
+                            siblings: [{ analysisId: "B", name: "Cohort B", output: null, outputsProtected: false }],
                         }),
                 }),
             ),

@@ -207,7 +207,7 @@ async function register(deps: { readonly pool: Pool }, postCtx: PostStepContext,
 }
 
 async function search(pool: Pool, analysisId: string, { vector, text }: Pick<FileSearchQuery, "vector"> & { readonly text: string }): Promise<FileHit[]> {
-    const reach = { analysisIds: [analysisId], indexRootIds: [], outputs: [] } as const;
+    const reach = { analysisIds: [analysisId], indexRootIds: [], outputs: [], namesOnly: { analysisIds: [], indexRootIds: [] } } as const;
     const meaning = vector === null ? { vector } : { vector, minSimilarity: null };
     return (await searchFiles(pool, { reach, limit: 50, ...meaning, ...searchedText(text) }))._unsafeUnwrap().hits;
 }
@@ -259,7 +259,9 @@ describe("writeStepNotes", () => {
         expect(await readNotes(pool, analysisId)).toMatchObject([
             { target: "item", key: entryOf("work/output/de.csv"), words: "Treated against control", kind: "result-table", embedded: true },
         ]);
-        const stored = (await queryFileNotes(pool, analysisId, [entryOf("work/output/de.csv")]))._unsafeUnwrap();
+        const stored = (
+            await queryFileNotes(pool, analysisId, [entryOf("work/output/de.csv")], { indexRoots: [], output: null, outputsProtected: false })
+        )._unsafeUnwrap();
         expect(stored.get(entryOf("work/output/de.csv"))?.title).toBe("Treated vs control, all genes");
     });
 

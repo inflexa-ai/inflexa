@@ -30,8 +30,9 @@ describe("scan_inputs", () => {
                 resolveWorkspaceRoot: () => Promise.resolve(join(base, "analysis")),
                 resolveProjectView: () =>
                     Promise.resolve({
-                        project: { indexRoots: [{ indexRootId: "src1", name: "Source", root: { hostPath: join(base, "source") } }] },
+                        project: { indexRoots: [{ indexRootId: "src1", name: "Source", root: { hostPath: join(base, "source") }, protected: false }] },
                         output: null,
+                        outputsProtected: false,
                         siblings: [],
                     }),
             }),

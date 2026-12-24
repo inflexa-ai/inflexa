@@ -138,7 +138,12 @@ async function start(script: (indexRootId: string) => readonly ScriptStep[], opt
         await writeFile(target, bytes);
     }
     const resolveProjectView: ResolveProjectView = () =>
-        Promise.resolve({ project: { indexRoots: [{ indexRootId, name: "Study", root: { hostPath } }] }, output: null, siblings: [] });
+        Promise.resolve({
+            project: { indexRoots: [{ indexRootId, name: "Study", root: { hostPath }, protected: false }] },
+            output: null,
+            outputsProtected: false,
+            siblings: [],
+        });
     const resolveWorkspaceRoot = (id: string): Promise<string> => Promise.resolve(join(root, "analyses", id));
     const revoked: string[] = [];
     let model = scriptedModel(script(indexRootId));
