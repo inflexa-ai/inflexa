@@ -82,7 +82,19 @@ export const MEMORY_ORG_ID_KEY = "memoryOrgId";
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key pairing a `turn-references` record with its inbox item id. */
 export const CONTEXT_INBOX_ITEM_ID_KEY = "inboxItemId";
 
-const CONTEXT_KINDS = ["turn-references", "analysis-context", "project-map", "agent-roster", "working-memory", "memory-card", "memory-delta"] as const;
+const CONTEXT_KINDS = [
+    "turn-references",
+    "open-view",
+    "analysis-context",
+    "project-map",
+    "agent-roster",
+    "working-memory",
+    "memory-card",
+    "memory-delta",
+] as const;
+
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the paths of the files of an `open-view` record. */
+export const VIEW_PATHS_KEY = "viewPaths";
 
 const ContextKindSchema = z.enum(CONTEXT_KINDS);
 
@@ -94,6 +106,7 @@ export type ContextRecordMeta = {
     readonly seenEntryIds?: readonly string[];
     readonly memoryOrgId?: string;
     readonly inboxItemId?: string;
+    readonly viewPaths?: readonly string[];
 };
 
 /**
@@ -107,6 +120,7 @@ export function contextRecordMessage(kind: ContextKind, text: string, meta?: Con
     if (meta?.seenEntryIds !== undefined && meta.seenEntryIds.length > 0) harness[MEMORY_SEEN_IDS_KEY] = [...meta.seenEntryIds];
     if (meta?.memoryOrgId !== undefined && meta.memoryOrgId.trim().length > 0) harness[MEMORY_ORG_ID_KEY] = meta.memoryOrgId.trim();
     if (meta?.inboxItemId !== undefined && meta.inboxItemId.length > 0) harness[CONTEXT_INBOX_ITEM_ID_KEY] = meta.inboxItemId;
+    if (meta?.viewPaths !== undefined) harness[VIEW_PATHS_KEY] = [...meta.viewPaths];
     return {
         role: "user",
         content: text,
@@ -123,6 +137,7 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
           readonly seenEntryIds?: readonly string[];
           readonly memoryOrgId?: string;
           readonly inboxItemId?: string;
+          readonly viewPaths?: readonly string[];
       }
     | undefined {
     const harness = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE];
@@ -136,7 +151,16 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
     const memoryOrgId = typeof rawOrgId === "string" && rawOrgId.trim().length > 0 ? rawOrgId.trim() : undefined;
     const rawInboxItemId = harness?.[CONTEXT_INBOX_ITEM_ID_KEY];
     const inboxItemId = typeof rawInboxItemId === "string" && rawInboxItemId.length > 0 ? rawInboxItemId : undefined;
-    const record: { kind: ContextKind; hash: string; memoryCursor?: number; seenEntryIds?: readonly string[]; memoryOrgId?: string; inboxItemId?: string } = {
+    const viewPaths = z.array(z.string()).safeParse(harness?.[VIEW_PATHS_KEY]);
+    const record: {
+        kind: ContextKind;
+        hash: string;
+        memoryCursor?: number;
+        seenEntryIds?: readonly string[];
+        memoryOrgId?: string;
+        inboxItemId?: string;
+        viewPaths?: readonly string[];
+    } = {
         kind: kind.data,
         hash,
     };
@@ -144,6 +168,7 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
     if (parsedSeen.success) record.seenEntryIds = parsedSeen.data;
     if (memoryOrgId !== undefined) record.memoryOrgId = memoryOrgId;
     if (inboxItemId !== undefined) record.inboxItemId = inboxItemId;
+    if (viewPaths.success) record.viewPaths = viewPaths.data;
     return record;
 }
 

@@ -33,7 +33,7 @@ import type { ThreadType } from "../memory/thread-store.js";
 import { answerUnansweredToolCalls } from "../memory/tool-call-integrity.js";
 import type { ViewSession } from "../workspace/project-view.js";
 import { normalizeUnicode, redactSecrets } from "../input-sanitization.js";
-import { formatTurnReferences } from "./turn-references.js";
+import { referenceRecords } from "./open-view.js";
 
 export type AssembleMessagesArgs = {
     /** The conversation thread — a UI-generated UUID, never the analysisId. */
@@ -313,9 +313,7 @@ export async function contextRecordsFor(
     const records: ModelMessage[] = [];
     // Per-message references are never deduplicated against earlier turns: repeating a reference on a later turn
     // still attaches it directly after that turn's user message.
-    if (args.references !== undefined && args.references.length > 0) {
-        records.push(contextRecordMessage("turn-references", formatTurnReferences(args.references)));
-    }
+    records.push(...referenceRecords(args.references ?? []));
     for (const [kind, text] of texts) {
         const record = contextRecordMessage(kind, text);
         if (contextRecordOf(record)?.hash !== latestHash.get(kind)) records.push(record);

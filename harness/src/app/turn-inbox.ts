@@ -22,11 +22,12 @@ import { unwrapOrThrow } from "../lib/result.js";
 import type { TurnStreamWriter } from "../loop/chat-stream.js";
 import { preemptMiddleware } from "../loop/preempt.js";
 import type { LoopInbox } from "../loop/run-loop.js";
-import { contextRecordMessage, inboxItemMessage } from "../memory/ai-sdk-message-storage.js";
+import { inboxItemMessage } from "../memory/ai-sdk-message-storage.js";
 import type { ConversationDisplayRecorder } from "../memory/conversation-display-recorder.js";
 import type { Connectable } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
-import { formatTurnReferences, parseStoredTurnReferences } from "./turn-references.js";
+import { referenceRecords } from "./open-view.js";
+import { parseStoredTurnReferences } from "./turn-references.js";
 
 export type TurnInboxDeps = {
     readonly pool: Querier & Connectable;
@@ -76,9 +77,7 @@ export function createTurnInbox(deps: TurnInboxDeps): TurnInbox {
                 author: item === undefined ? undefined : authorOf(item),
                 references,
             });
-            return references === undefined
-                ? [message]
-                : [message, contextRecordMessage("turn-references", formatTurnReferences(references), { inboxItemId: rendered.itemId })];
+            return [message, ...referenceRecords(references ?? [], rendered.itemId)];
         });
     };
 

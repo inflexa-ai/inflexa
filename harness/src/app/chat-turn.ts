@@ -44,12 +44,14 @@ import { instancesOf, runAgentsOfThread } from "../state/agent-instances.js";
 import { renderRoster } from "../agents/instances.js";
 import type { AskGateway } from "../tools/approval/gateway.js";
 import { assembleMessages, contextRecordsFor, type AssembledMessages } from "./message-assembly.js";
+import { openViewGuard } from "./open-view.js";
 import { sanitizeTurnReferences } from "./turn-references.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../provenance/seam.js";
 import { readProjectMap } from "../workspace/project-map.js";
 import type { ResolveProjectView, ViewSession } from "../workspace/project-view.js";
+import type { ReadAccess } from "../workspace/read-access.js";
 
 export type PrepareChatTurnDeps = {
     /** Operational logging seam; omitted falls back to no-op. */
@@ -259,6 +261,8 @@ export type RunChatTurnDeps = PrepareChatTurnDeps & {
     readonly askGateway?: AskGateway;
     /** The small model that writes the observation log of a thread. A thread model never moves it. */
     readonly observer: ObserverModel;
+    /** Decides whether the person of the turn can read the file of a view, before each request that holds it. */
+    readonly readAccess: Pick<ReadAccess, "allows">;
 };
 
 /**
@@ -473,6 +477,7 @@ export async function runOpenTurn(
             return written.isOk();
         });
     };
+    const viewGuard = openViewGuard({ readAccess: deps.readAccess, session });
     // A turn workflow from before the observation log recorded no pass, thus it runs with no policy.
     const observes = !DBOS.isInWorkflow() || (await DBOS.patch(OBSERVATION_LOG_PATCH));
     const extractsMemory = observes && (!DBOS.isInWorkflow() || (await DBOS.patch(MEMORY_OBSERVER_EXTRACT_PATCH)));
@@ -480,7 +485,7 @@ export async function runOpenTurn(
         ? compactionPolicy(deps, provider, session, turn, prepared, agent, {
               cold: isColdStart(prepared.lastActivityAt, params.startedAtMs, params.promptCache ?? CONVERSATION_PROMPT_CACHE),
               date: observationDate(params.startedAtMs),
-              middleware: transport.passMiddleware,
+              middleware: [viewGuard, ...(transport.passMiddleware ?? [])],
               extractsMemory,
           })
         : undefined;
@@ -506,7 +511,8 @@ export async function runOpenTurn(
                 onText: transport.onText,
                 chatStream: transport.chatStream,
                 toolWriter: transport.toolWriter,
-                modelMiddleware: transport.modelMiddleware,
+                // The transport adds the messages that came during the request, thus the guard comes after it.
+                modelMiddleware: [...(transport.modelMiddleware ?? []), viewGuard],
                 usageRecorder: deps.usageRecorder,
                 toolOutputStore: createToolOutputStore(deps.pool),
                 promptCache: params.promptCache ?? CONVERSATION_PROMPT_CACHE,
