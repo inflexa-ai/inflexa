@@ -753,6 +753,77 @@ describe("the bundle of Inflexa Pro at /gui/", () => {
         expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
     });
 
+    /** The headers that himmel gives the same page in its browser tests (`HTML_FRAME_HEADERS` in `config/vite.ts`). */
+    const FRAME_HEADERS = {
+        "content-security-policy":
+            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src blob: data:; font-src blob: data:; media-src blob: data:; worker-src blob: data:; form-action 'none'; frame-ancestors 'self'",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "x-dns-prefetch-control": "off",
+        "cache-control": "no-cache",
+    };
+    const FRAME_HTML = "<!doctype html><title>File</title><script>parent.postMessage('ready', '*')</script>";
+
+    test("the page of the frame: the exact headers on a GET, a HEAD, a range, and a 304 (scenarios: The page of the frame, The page of the frame did not change)", async () => {
+        const app = await readyApp();
+        await Bun.write(join(bundleRoot(), "html-frame.html"), FRAME_HTML);
+        const page = await app.request("/gui/html-frame.html");
+        const etag = page.headers.get("ETag") ?? "";
+        const type = "text/html; charset=utf-8";
+        const size = String(FRAME_HTML.length);
+        const served = { ...FRAME_HEADERS, etag, "content-type": type, "accept-ranges": "bytes" };
+
+        expect(page.status).toBe(200);
+        expect(await page.text()).toBe(FRAME_HTML);
+        expect(page.headers.toJSON()).toEqual({ ...served, "content-length": size });
+
+        const head = await app.request("/gui/html-frame.html", { method: "HEAD" });
+        expect(head.status).toBe(200);
+        expect(await head.text()).toBe("");
+        expect(head.headers.toJSON()).toEqual({ ...served, "content-length": size });
+
+        const part = await app.request("/gui/html-frame.html", { headers: { Range: "bytes=0-8" } });
+        expect(part.status).toBe(206);
+        expect(await part.text()).toBe(FRAME_HTML.slice(0, 9));
+        expect(part.headers.toJSON()).toEqual({ ...served, "content-length": "9", "content-range": `bytes 0-8/${size}` });
+
+        const unchanged = await app.request("/gui/html-frame.html", { headers: { "If-None-Match": etag } });
+        expect(unchanged.status).toBe(304);
+        expect(unchanged.headers.toJSON()).toEqual({ ...FRAME_HEADERS, etag });
+    });
+
+    test("each form of the path that names the page of the frame gives it with its headers (scenario: A different form of the path)", async () => {
+        const app = await readyApp();
+        await Bun.write(join(bundleRoot(), "html-frame.html"), FRAME_HTML);
+        const page = await app.request("/gui/html-frame.html");
+        for (const path of ["/gui//html-frame.html", "/gui/html-frame.html/", "/gui/%68tml-frame.html", "/gui/html-frame.html?a=1"]) {
+            const response = await app.request(path);
+            expect({ path, status: response.status, body: await response.text() }).toEqual({ path, status: 200, body: FRAME_HTML });
+            expect(response.headers.toJSON()).toEqual(page.headers.toJSON());
+        }
+    });
+
+    test("each other HTML file of the bundle keeps `sandbox`, also one with the same name in a folder or in capital letters (scenario: A different HTML file)", async () => {
+        const app = await readyApp();
+        for (const path of ["other.html", "HTML-FRAME.HTML", "docs/html-frame.html", "assets/html-frame.html"]) {
+            await Bun.write(join(bundleRoot(), path), FRAME_HTML);
+            const response = await app.request(`/gui/${path}`);
+            expect({ path, status: response.status, csp: response.headers.get("Content-Security-Policy") }).toEqual({ path, status: 200, csp: "sandbox" });
+            expect(response.headers.get("Referrer-Policy")).toBeNull();
+            expect(response.headers.get("X-DNS-Prefetch-Control")).toBeNull();
+        }
+    });
+
+    test("a bundle with no page of the frame gives index.html with its own policy (scenario: A bundle with no page of the frame)", async () => {
+        const app = await readyApp();
+        const page = await app.request("/gui/");
+        const response = await app.request("/gui/html-frame.html");
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe(INDEX_HTML);
+        expect(response.headers.toJSON()).toEqual(page.headers.toJSON());
+        expect(response.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+    });
+
     test("an absent path under assets/, and the assets folder itself, answer 404", async () => {
         const app = await readyApp();
         for (const path of ["/gui/assets/index-old.js", "/gui/assets/x/y.js", "/gui/assets", "/gui/assets/"]) {

@@ -16,6 +16,36 @@ const HASHED_DIR = "assets";
 
 const IMMUTABLE_HEADERS: Readonly<Record<string, string>> = { "Cache-Control": "public, max-age=31536000, immutable" };
 
+/** The page of the bundle that holds an HTML file of an analysis in a frame of the app. */
+const HTML_FRAME = "html-frame.html";
+
+/**
+ * The file in the page is untrusted. `sandbox` with no `allow-same-origin` gives the page an origin of its own, thus its
+ * scripts reach no data of the app, also when a person opens the page alone. The page of himmel holds the same policy in a
+ * `<meta>`, without `sandbox` and `frame-ancestors`, which a `<meta>` cannot set. Its tests use these headers
+ * (`HTML_FRAME_HEADERS` in `config/vite.ts`), thus the two change together.
+ * The policy has no `base-uri`, because the page sets a `<base>` in the frame of the file. `nosniff` is here too, because
+ * `serveFile` does not set it on a 304.
+ */
+const HTML_FRAME_HEADERS: Readonly<Record<string, string>> = {
+    "Content-Security-Policy": [
+        "sandbox allow-scripts",
+        "default-src 'none'",
+        "script-src 'unsafe-inline' 'unsafe-eval' blob: data:",
+        "style-src 'unsafe-inline' blob: data:",
+        "img-src blob: data:",
+        "font-src blob: data:",
+        "media-src blob: data:",
+        "worker-src blob: data:",
+        "form-action 'none'",
+        "frame-ancestors 'self'",
+    ].join("; "),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-DNS-Prefetch-Control": "off",
+    "Cache-Control": "no-cache",
+};
+
 /** The style of the activation page, with the theme values of Inflexa Pro (`packages/ui/src/theme.css` of himmel) and the system fonts. */
 const ACTIVATION_STYLE = `
 :root {
@@ -531,10 +561,10 @@ function noFile(c: Context<ServerEnv>): Response {
 /**
  * The page at `/gui/`. Until the gate is `ready`, each path gives the activation page, and a request to an idle gate
  * starts the first activation. A retry needs a credential: the page posts `/api/v1/license/check` at each load. With a
- * bundle, a file of the bundle gets its type, `nosniff`, and its cache rule, and each other path gets `index.html`
- * for the client routes of the app. A hashed asset that the bundle lacks comes from the bundle that this process served
- * before its last update. A path that leaves the bundle, and a hashed asset of neither bundle, get 404: an old tab must
- * not cache `index.html` as an immutable script.
+ * bundle, a file of the bundle gets its type, `nosniff`, and its cache rule, `html-frame.html` gets
+ * {@link HTML_FRAME_HEADERS}, and each other path gets `index.html` for the client routes of the app. A hashed asset that
+ * the bundle lacks comes from the bundle that this process served before its last update. A path that leaves the bundle,
+ * and a hashed asset of neither bundle, get 404: an old tab must not cache `index.html` as an immutable script.
  */
 export function guiRoutes(gate: Pick<LicenseGate, "state" | "activate">, opts: FileRouteOpts = DEFAULT_FILE_ROUTE_OPTS): Hono<ServerEnv> {
     const routes = new Hono<ServerEnv>();
@@ -571,6 +601,7 @@ export function guiRoutes(gate: Pick<LicenseGate, "state" | "activate">, opts: F
         if (segments.length === 0 || (segments.length === 1 && segments[0] === "index.html")) return serveIndex();
 
         const path: readonly string[] = segments;
+        const isHtmlFrame = path.length === 1 && path[0] === HTML_FRAME;
         /** The file of `path` in the bundle of `bundleRoot`, or `absent()` when the bundle has none. */
         async function serveFrom(bundleRoot: ReadRoot, absent: () => Promise<Response> | Response): Promise<Response> {
             const target = join(bundleRoot.text, ...path);
@@ -589,7 +620,7 @@ export function guiRoutes(gate: Pick<LicenseGate, "state" | "activate">, opts: F
                     if (isDir) return hashed ? noFile(c) : serveIndex();
                     return serveFile(c, opts, [bundleRoot], target, path[path.length - 1] ?? "", {
                         download: false,
-                        headers: hashed ? IMMUTABLE_HEADERS : {},
+                        headers: hashed ? IMMUTABLE_HEADERS : isHtmlFrame ? HTML_FRAME_HEADERS : {},
                         notAFile: noFile,
                     });
                 }
