@@ -80,9 +80,10 @@ const CHAIN_CONFLICTS: ReadonlySet<ReasonCode> = new Set<ReasonCode>(["CHAIN_BRO
 /**
  * `folder` is the path of the chain folder, empty for the analysis. `first` is the `subjectSeq` of the first leaf with the
  * problem, or `null` for a file. For the receipts, it is the place of the first one in the list of the caller, from 0.
- * `origin` is the log of these receipts when it is not the log of the bundle.
+ * `origin` is the log of these receipts when it is not the log of the bundle. `isBeyondLoss` is `true` when no declared loss can
+ * explain any of them.
  */
-export type Reason = { code: ReasonCode; folder: string; count: number; first: number | null; origin?: string };
+export type Reason = { code: ReasonCode; folder: string; count: number; first: number | null; origin?: string; isBeyondLoss?: true };
 
 /** A good record of the operator. `replayed` is there for a `replay`: the count of the entries of this analysis in its range, when the log proves them. */
 export type OperatorRecord = { type: string; leafIndex: number; replayed?: number };
@@ -112,7 +113,7 @@ export const stateOf = (codes: readonly ReasonCode[]): State => worstOf(codes.ma
 
 /** The reasons of one folder. A bundle can have a million wrong leaves, thus a code has one row with a count. */
 export type Reasons = {
-    note(questions: readonly Question[], code: ReasonCode, first?: number | null, count?: number, origin?: string): void;
+    note(questions: readonly Question[], code: ReasonCode, first?: number | null, count?: number, origin?: string, isBeyondLoss?: true): void;
     isEmpty(): boolean;
     /**
      * The codes that count. If the log does not prove the leaves of the folder, each person can be their writer. Thus only a
@@ -130,11 +131,15 @@ export function createReasons(folder: string): Reasons {
     const counted = (isProven: boolean): { questions: readonly Question[]; reason: Reason }[] =>
         [...rows.values()].filter(({ reason: { code } }) => isProven || STATES[code] !== "conflict" || CHAIN_CONFLICTS.has(code));
     return {
-        note(questions, code, first = null, count = 1, origin) {
+        note(questions, code, first = null, count = 1, origin, isBeyondLoss) {
             const name = `${code} ${questions.join(" ")} ${origin ?? ""}`;
             const row = rows.get(name);
-            if (row === undefined) rows.set(name, { questions, reason: { code, folder, count, first, origin } });
-            else row.reason.count += count;
+            if (row === undefined) rows.set(name, { questions, reason: { code, folder, count, first, origin, isBeyondLoss } });
+            else {
+                row.reason.count += count;
+                // One place that a loss can explain is sufficient for the row.
+                row.reason.isBeyondLoss &&= isBeyondLoss;
+            }
         },
         isEmpty: () => rows.size === 0,
         codes: (isProven) => counted(isProven).map(({ reason }) => reason.code),

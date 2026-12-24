@@ -1,3 +1,4 @@
+import { heapStats } from "bun:jsc";
 import { describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
@@ -10,7 +11,7 @@ import { type BundleFiles, proofLength } from "../chain_folder.js";
 import { consistencyLength } from "../checkpoint.js";
 import { createKeypairSigner } from "../signing.js";
 import { parseTrustFile, type TrustFile } from "../trust_file.js";
-import { type BundleVerdict, createReasons, emptyVerdict, QUESTIONS, type ReasonCode, SEVERITY } from "../verdict.js";
+import { type BundleVerdict, createReasons, emptyVerdict, QUESTIONS, type ReasonCode, SEVERITY, type State } from "../verdict.js";
 import { formatBundleVerdict } from "../verdict_text.js";
 import { buildAttestation, type ProvAttestation } from "../verify.js";
 
@@ -46,8 +47,10 @@ type HeavyBundle = { name: string; question: "inclusion" | "bytes"; kept: number
 const program = z.object({
     randomBundles: z.custom<(seed: number, count: number) => RandomBundle[]>((value) => typeof value === "function"),
     heavyBundles: z.custom<() => HeavyBundle[]>((value) => typeof value === "function"),
+    treesOf: z.custom<(count: number, size: number, isOfOtherLog?: boolean) => string[]>((value) => typeof value === "function"),
+    longReplays: z.custom<(count: number, digits: number) => Files>((value) => typeof value === "function"),
 });
-const { randomBundles, heavyBundles } = program.parse(await import(new URL("../../scripts/vectors/bundle.mjs", import.meta.url).href));
+const { randomBundles, heavyBundles, treesOf, longReplays } = program.parse(await import(new URL("../../scripts/vectors/bundle.mjs", import.meta.url).href));
 
 const utf8 = new TextEncoder();
 const trustFile = (value: unknown): TrustFile => parseTrustFile(JSON.stringify(value))._unsafeUnwrap();
@@ -390,6 +393,40 @@ describe("each input has a bound", () => {
         expect(await codes(80_000)).not.toContain("LIMIT");
     });
 
+    test("the verifier does not keep the time of a replay", async () => {
+        const [count, digits] = [20, 1_000_000];
+        const files = Object.fromEntries(Object.entries(longReplays(count, digits)).map(([path, text]) => [path, utf8.encode(text ?? "")]));
+        // The folder of the log has one record here, and all of its records when the verifier reads the page of the analysis.
+        const places = ["log/history/000000000001.jsonl", page];
+        const live: number[] = [];
+        const read: BundleFiles<never>["read"] = (name) =>
+            ResultAsync.fromSafePromise(
+                Bun.sleep(0).then(() => {
+                    if (places.includes(name)) {
+                        Bun.gc(true);
+                        // `heapSize` includes `extraMemorySize`.
+                        live.push(heapStats().heapSize);
+                    }
+                    return files[name] ?? null;
+                }),
+            );
+        const verdict = (await verifyBundle({ read }, { trustFile: trustFile(trust) }))._unsafeUnwrap();
+        expect(verdict.operators).toHaveLength(count);
+        const [first, last] = live;
+        expect(last - first).toBeLessThan((count * digits) / 2);
+    });
+
+    test("a page of log/ above its maximum", async () => {
+        const { files, opts } = caseOf("a close as the last leaf, with a document and a receipt");
+        expect(formatBundleVerdict(await verify(files, opts))).toStartWith("Confirmed.");
+        const host = hostOf(files);
+        const read: BundleFiles<never>["read"] = (name, limit) =>
+            name === "log/history/000000000000.jsonl" ? okAsync(new Uint8Array(limit + 1)) : host.read(name, limit);
+        const verdict = (await verifyBundle({ read }, opts))._unsafeUnwrap();
+        expect(verdict.results.inclusion).toEqual({ state: "not checked", reasons: [{ code: "LIMIT", folder: "log/", count: 1, first: 0 }] });
+        expect(formatBundleVerdict(verdict)).toStartWith("Cannot confirm.");
+    });
+
     test("the default of the memory is the one of the measured peaks", () => {
         expect(BUNDLE_LIMITS.memory).toBe(2 ** 28);
     });
@@ -410,6 +447,18 @@ describe("each input has a bound", () => {
         }
         expect([...seen].sort()).toEqual(["authorship", "bytes", "completeness", "inclusion"]);
     }, 60_000);
+
+    test.each<[name: string, state: State, code: ReasonCode]>([
+        ["a lost range, and two roots of one size", "fork", "TWO_ROOTS"],
+        ["a lost range, and a lost receipt with the proof of this log", "conflict", "CONSISTENCY_WRONG"],
+    ])("a limit of the memory hides the records of the operator: %s", async (name, state, code) => {
+        const { files, opts } = caseOf(name);
+        expect((await verify(files, opts)).results.receipts.state).toBe("declared reset");
+        const verdict = await verify(files, { ...opts, limits: { ...BUNDLE_LIMITS, memory: 2000 } });
+        expect(verdict.results.inclusion.reasons.map(({ code: found, folder }) => [found, folder])).toContainEqual(["LIMIT", "log/"]);
+        expect(verdict.results.receipts).toEqual({ state, reasons: [{ code, folder: "", count: 1, first: 0 }] });
+        expect(formatBundleVerdict(verdict)).toContain(`Such a record can declare a loss that explains this. [${code}, receipt 1]`);
+    });
 
     test("one file is open at one time, and 16 signatures", async () => {
         const most = { files: 0, signatures: 0 };
@@ -686,6 +735,47 @@ describe("the text of a verdict", () => {
         const successor = caseOf("a successor with another root for the receipt");
         const receipts = [...(successor.opts.receipts ?? []), ...(own.opts.receipts ?? [])];
         expect(await hintedIn(successor.files, { ...successor.opts, receipts })).toEqual(["[SUCCESSOR_ROOT, receipt 1, log inflexa.ai/prov/org/other]"]);
+    });
+
+    const withoutLog = (files: Files): Files => Object.fromEntries(Object.entries(files).filter(([path]) => !path.startsWith("log/")));
+    const forksOf = async (files: Files, opts: Partial<VerifyBundleOpts>): Promise<string[]> =>
+        formatBundleVerdict(await verify(withoutLog(files), opts))
+            .split("\n")
+            .filter((line) => line.includes("[TWO_ROOTS"));
+    const FORK = "- The receipt and another signed checkpoint of the same size have two different histories.";
+    const HINT = " This bundle does not show each record of the operator of that log. Such a record can declare a loss that explains this.";
+
+    test.each(["a lost range, and three roots of one size", "a lost range, and two roots of a size that this log never had"])(
+        "a fork that no loss can explain has no hint, also with no records of the operator: %s",
+        async (name) => {
+            const { files, opts } = caseOf(name);
+            expect(await forksOf(files, opts)).toEqual([`${FORK} [TWO_ROOTS, receipt 1, 2 in all]`]);
+        },
+    );
+
+    // The checkpoint has the size 9.
+    test.each<[name: string, hint: string, count: number, size: number, isOfOtherLog?: boolean]>([
+        ["two roots of a size below the checkpoint", HINT, 2, 5],
+        ["two roots of a size above the checkpoint", "", 2, 10],
+        ["three roots", "", 3, 5],
+        ["two roots beside that of the checkpoint", "", 2, 9],
+        ["two roots of the size 0", "", 2, 0],
+        ["two roots of another log, above the checkpoint", HINT, 2, 10, true],
+        ["three roots of another log", "", 3, 5, true],
+        ["two roots of the size 0 of another log", "", 2, 0, true],
+    ])("the hint of a fork: %s", async (_, hint, count, size, isOfOtherLog = false) => {
+        const { receipts } = optsOf({ receipts: treesOf(count, size, isOfOtherLog) });
+        const log = isOfOtherLog ? ", log inflexa.ai/prov/org/other" : "";
+        expect(await forksOf(base, { receipts })).toEqual([`${FORK}${hint} [TWO_ROOTS, receipt 1, ${String(count)} in all${log}]`]);
+    });
+
+    test("one line about a fork that a loss can explain, and about one that it cannot, has the hint", async () => {
+        const [below, above] = [treesOf(2, 5), treesOf(2, 10)];
+        for (const receipts of [
+            [...above, ...below],
+            [...below, ...above],
+        ])
+            expect(await forksOf(base, { receipts: receipts.map((text) => utf8.encode(text)) })).toEqual([`${FORK}${HINT} [TWO_ROOTS, receipt 1, 4 in all]`]);
     });
 
     test("a declared reset says whose words it is", async () => {

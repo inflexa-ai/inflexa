@@ -1787,6 +1787,19 @@ export function heavyBundles() {
     });
 }
 
+/** The signed notes of `count` trees that have one size and different roots, of the log of the bundles or of another log. */
+export const treesOf = (count, size, isOfOtherLog = false) =>
+    Array.from({ length: count }, (_, at) => treeWith(isOfOtherLog ? OTHER_ORIGIN : ORIGIN, size, hex(sha256(utf8(`root ${at}`))))());
+
+/** A bundle with `count` records of a `replay` that each have a time of very many digits, and with one record in each page of `log/`. */
+export function longReplays(count, digits) {
+    const time = `2026-12-22T10:00:00.${"0".repeat(digits)}Z`;
+    const { files } = bundleOf([bind(), entry(0), ...Array.from({ length: count }, () => operator("replay", { time, first: 0, last: 1 }))]);
+    const pages = Object.keys(files).filter((path) => path.startsWith("log/history/"));
+    const records = pages.flatMap((path) => lines(files[path]));
+    return { ...files, ...Object.fromEntries(records.map((line, seq) => [`log/${pageName(seq)}`, `${line}\n`])) };
+}
+
 export function bundle() {
     const named = uniqueNames();
     const base = bundleOf(GOOD).files;

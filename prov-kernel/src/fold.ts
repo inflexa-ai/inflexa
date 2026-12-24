@@ -95,7 +95,7 @@ type PackedRecord = { text: string; key: Key | null };
 type Statement = { section: string; id: string; single: [name: string, text: string][]; sets: [name: string, texts: string[]][] };
 
 /** The bytes of each part of the fold in memory, without its text: the higher number of Node and Bun. */
-const COST = { entry: 160, section: 400, packed: 230, record: 480, value: 180 };
+const COST = { entry: 160, section: 400, packed: 230, record: 480, value: 180, set: 360 };
 const DIGEST_PIECE = 2 ** 16;
 /** The two engines keep a text with one byte for each character, if each character is below U+0100. */
 export const textCost = (text: string): number => (/[\u0100-\uffff]/.test(text) ? 2 : 1) * text.length;
@@ -183,6 +183,14 @@ function unite(held: ValueList, next: readonly string[]): ValueList {
     return held.length === next.length && held.every((text, index) => text === next[index]) ? held : new Set([...held, ...next]);
 }
 
+const newTexts = (held: ReadonlySet<string>, next: readonly string[]): ReadonlySet<string> => new Set(next.filter((text) => !held.has(text)));
+
+function valuesCost(texts: Iterable<string>): number {
+    let cost = 0;
+    for (const text of texts) cost += COST.value + textCost(text);
+    return cost;
+}
+
 function getOrAdd<K, V>(map: Map<K, V>, key: K, make: () => V): V {
     const known = map.get(key);
     if (known !== undefined) return known;
@@ -236,11 +244,18 @@ export function createFoldV1(snapshot?: string): Fold {
         records.set(id, record);
         for (const [name, texts] of sets) {
             const held = record.sets.get(name);
-            const added = held === undefined ? texts : new Set(held instanceof Set ? texts.filter((text) => !held.has(text)) : texts);
-            const next = held === undefined ? texts : unite(held, texts);
-            if (next !== held || next instanceof Set) for (const text of added) kept += COST.value + textCost(text);
-            if (held === undefined) kept += textCost(name);
-            record.sets.set(name, next);
+            if (held === undefined) {
+                kept += textCost(name) + valuesCost(texts);
+                record.sets.set(name, texts);
+            } else if (held instanceof Set) {
+                kept += valuesCost(newTexts(held, texts));
+                unite(held, texts);
+            } else {
+                const next = unite(held, texts);
+                if (next === held) continue;
+                kept += COST.set + valuesCost(newTexts(new Set(held), texts));
+                record.sets.set(name, next);
+            }
         }
         for (const [name, text] of single) {
             const held = record.single.get(name);
@@ -256,7 +271,7 @@ export function createFoldV1(snapshot?: string): Fold {
         return true;
     }
 
-    /** The text of the document in pieces. It makes the text of one record at a time, because all of them are a second copy of the document. */
+    /** The text of the document in pieces. It gives one value at a time, because all of them together are a second copy of the document. */
     function* pieces(amended: AmendedAttribute[]): Generator<string> {
         const fields = new Map<string, [id: string, held: string | FoldRecord | PackedRecord][]>([
             ["prefix", [...PREFIXES].map(([name, iri]): [string, string] => [name, JSON.stringify(iri)])],
