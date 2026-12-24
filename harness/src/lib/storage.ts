@@ -7,8 +7,9 @@
  * the composition root and threaded as a constructor dep (see the harness-durable-runtime spec).
  */
 
-import pg, { type Pool } from "pg";
+import pg, { type Pool, type QueryConfig, type QueryResult, type QueryResultRow } from "pg";
 import { APP_POOL_ACQUIRE_TIMEOUT_MS, resolveAppPoolSize } from "../runtime/pools.js";
+import type { Connectable, TransactionQuerier } from "./db-result.js";
 
 /**
  * Narrow config slice the app pool reads — the six `DB_PG_*` connection
@@ -56,4 +57,54 @@ function poolOptions(config: PoolConfig): pg.PoolConfig {
  */
 export function createPool(config: PoolConfig): Pool {
     return new pg.Pool(poolOptions(config));
+}
+
+/** A handle for reads only: `query` has a time limit, and `connect` always rejects. */
+export type ReadPool = TransactionQuerier & Connectable;
+
+/** The largest value that `statement_timeout` accepts. */
+const MAX_STATEMENT_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * The handle that a host gives to its reads: the database stops each statement after `statementTimeoutMs`. It takes its
+ * connections from `pool`, which keeps no limit for the migrations, the workflows, and the writes.
+ */
+export function createReadPool(pool: Pool, statementTimeoutMs: number): ReadPool {
+    if (!Number.isInteger(statementTimeoutMs) || statementTimeoutMs < 1 || statementTimeoutMs > MAX_STATEMENT_TIMEOUT_MS) {
+        throw new RangeError(`createReadPool: the limit must be an integer from 1 to ${MAX_STATEMENT_TIMEOUT_MS} ms, not ${statementTimeoutMs}`);
+    }
+    // `SET LOCAL` ends with the transaction, thus the limit cannot stay on the connection for its next user.
+    const begin = `BEGIN READ ONLY; SET LOCAL statement_timeout = ${statementTimeoutMs}`;
+
+    async function query<R extends QueryResultRow>(queryTextOrConfig: string | QueryConfig, values?: unknown[]): Promise<QueryResult<R>> {
+        const client = await pool.connect();
+        let destroy = false;
+        // pg-pool takes its `error` listener off a client in use, and an `error` event with no listener stops the process.
+        const lost = (): void => {
+            destroy = true;
+        };
+        client.on("error", lost);
+        try {
+            await client.query(begin);
+            const result = await client.query<R>(queryTextOrConfig, values);
+            await client.query("COMMIT");
+            return result;
+        } catch (cause) {
+            try {
+                await client.query("ROLLBACK");
+            } catch {
+                // The connection can be in an open transaction, thus the next caller of the pool must not get it.
+                destroy = true;
+            }
+            throw cause;
+        } finally {
+            client.removeListener("error", lost);
+            client.release(destroy);
+        }
+    }
+
+    return {
+        query,
+        connect: () => Promise.reject(new Error("The handle of createReadPool only reads. It opens no transaction.")),
+    };
 }
