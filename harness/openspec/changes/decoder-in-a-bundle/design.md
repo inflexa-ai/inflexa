@@ -8,7 +8,7 @@
    - An import with `{ type: "text" }` needs a bundler. Node cannot load it, and a host can run the package on Node with no bundle.
    - A path that the host gives, as for the worker of `run_script`, makes each host repair the same defect. A worker needs its own entry, and a text does not.
 2. **The missing decoder is no state.** The module loads with `enrich.ts` or the import of the harness fails. A readout that hides a broken build is what kept this defect unseen.
-3. **The smoke test loads the module from a `data:` URL.** Such a module has no folder, the same as a module in a bundle. Thus a read of a file at runtime fails the release of the package.
+3. **The test runs a bundle of `dist/`.** It bundles the built `enrich.js` into an empty folder and calls `readHeaders`. Thus a read of a file beside a module fails the test, at the load of the bundle and on the path of the sandbox readouts. The install of the package builds `dist/`, thus the test runs in the CI with no new step. A `dist/` that is older than the Python file fails the test too.
 
 ## Risks
 
