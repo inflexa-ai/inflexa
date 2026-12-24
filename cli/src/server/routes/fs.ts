@@ -410,15 +410,16 @@ function hiddenOf(c: Context<ServerEnv>): Result<boolean, Response> {
 /** The response of `GET /read` for a file: no extra header, and the download flag is set per request. */
 const READ_ROUTE_RESPONSE: FileResponseOpts = { download: false, headers: {}, notAFile };
 
-function notAFile(c: Context<ServerEnv>): Response {
+/** The 400 for a path that is not a regular file. */
+export function notAFile(c: Context<ServerEnv>): Response {
     return apiError(c, "validation_error", "`path` must name a file.", { formErrors: [], fieldErrors: { path: ["The path is not a file."] } });
 }
 
 /**
  * `path` as an absolute path with each `.` and `..` segment removed as text. The error channel holds the 400 response to
- * send, which names `field`. Each route of this file reads its path here, thus the rule has one home.
+ * send, which names `field`. Each route of a file reads its path here, thus the rule has one home.
  */
-function absolutePathFrom(c: Context<ServerEnv>, path: string | undefined, field = "path"): Result<string, Response> {
+export function absolutePathFrom(c: Context<ServerEnv>, path: string | undefined, field = "path"): Result<string, Response> {
     // `node:fs` refuses a NUL byte with `ERR_INVALID_ARG_VALUE`, a fault of the request and not a read failure.
     if (path === undefined || !isAbsolute(path) || path.includes("\0")) {
         return err(
@@ -461,17 +462,17 @@ async function locatePath(c: Context<ServerEnv>, path: string, field = "path"): 
  * the project. With `within`, the path must be in that folder as text, and it must lead to that folder or below it. With one
  * of the two, the open refuses a link that comes into the path after this test. The caller owns the handle. The error channel holds the response to send.
  */
-async function openTarget(
+export async function openTarget(
     c: Context<ServerEnv>,
-    opts: FsRouteOpts,
+    opts: FileRouteOpts,
     path: string,
+    scope: { readonly analysisId: string | undefined; readonly within: string | undefined },
     notAFile: (c: Context<ServerEnv>) => Response,
-    within?: string,
 ): Promise<Result<OpenedPath, Response>> {
+    const { analysisId, within } = scope;
     // The text decides before the disk does, thus the answer for a path outside the folder does not tell whether it exists.
     if (within !== undefined && !contains(within, path)) return err(apiError(c, "forbidden", FORBIDDEN_MESSAGE));
     const root = within === undefined ? null : { text: within, canonical: await canonicalPathAsync(within) };
-    const analysisId = filterValue(c.req.query("analysisId"));
     if (analysisId === undefined) {
         if (root === null) return openRealPath(c, opts, "unlimited", path, notAFile);
         return openRealPath(c, { ...opts, open: (real) => openWithNoLink(real, root.canonical) }, [root], path, notAFile);
@@ -1070,7 +1071,7 @@ export function fsRoutes(boot: ServerBoot<PoolRuntime>, opts: FsRouteOpts = DEFA
         if (within.isErr()) return within.error;
         // The real path of a file on a hung mount can take more than 10 s.
         holdConnection(c);
-        const opened = await openTarget(c, opts, path.value, READ_ROUTE_RESPONSE.notAFile, within.value);
+        const opened = await openTarget(c, opts, path.value, { analysisId: filterValue(c.req.query("analysisId")), within: within.value }, notAFile);
         if (opened.isErr()) return opened.error;
         return serveHandle(c, opts, opened.value.handle, path.value, { ...READ_ROUTE_RESPONSE, download: download === "1" });
     });
@@ -1080,7 +1081,7 @@ export function fsRoutes(boot: ServerBoot<PoolRuntime>, opts: FsRouteOpts = DEFA
         if (path.isErr()) return path.error;
         // The real path of a file on a hung mount can take more than 10 s.
         holdConnection(c);
-        const opened = await openTarget(c, opts, path.value, notAFileOrFolder);
+        const opened = await openTarget(c, opts, path.value, { analysisId: filterValue(c.req.query("analysisId")), within: undefined }, notAFileOrFolder);
         if (opened.isErr()) return opened.error;
         try {
             return await previewOpened(c, opts, opened.value.handle, opened.value.realPath);
