@@ -10,14 +10,13 @@
  * (`lib/host-workers.ts`), because each parser takes user-supplied bytes. The Parquet
  * readout reads the footer of its file only, on the table decode of `read_table`, with no row. The HDF5
  * family and a PDF read in the sandbox, from
- * `decoder/container_readout.py`, a package asset delivered on the command line
+ * `decoder/container_readout.py`, whose text goes on the command line
  * through the existing `runSandboxExec` path.
  *
  * Cost is O(shapes), not O(files): shapes are observed from names and sizes alone, so
  * enrichment reads a bounded number of members per shape whatever the tree's size.
  */
 
-import { readFile } from "node:fs/promises";
 import { z } from "zod";
 
 import type { AgentSession } from "../auth/types.js";
@@ -28,6 +27,7 @@ import type { ExecResult } from "../sandbox/types.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { ownBuffer, withDecodeSlot } from "../lib/host-workers.js";
 import { DOCUMENT_READOUT_BYTES, isHostContainerFormat, type HostContainerFormat } from "./container-readout.js";
+import { CONTAINER_READOUT_SOURCE } from "./container-readout-source.js";
 import { joinKeys } from "./readout.js";
 
 import { CONTAINER_READOUT_DEADLINE_MS, READOUT_CANCELLED, readoutFailure, readoutTooLarge } from "./host-readout.js";
@@ -72,8 +72,6 @@ export const CONTAINER_READOUT_BUDGET_MS = 30_000;
 const BUDGET_SPENT = "readout budget spent";
 const SKIPPED_AFTER_RESTART = "readout skipped after a restart: acquire a sandbox to read this file";
 const NEEDS_SANDBOX = "the host cannot read this format: acquire a sandbox to read this file";
-
-const CONTAINER_DECODER = new URL("./decoder/container_readout.py", import.meta.url);
 
 /** One file to read a header from, and what the scan already knows about its bytes. */
 export type ReadoutTargetSpec = {
@@ -247,18 +245,12 @@ const ReadoutLineSchema = z.object({
 
 async function decodeContainers(args: ReadHeadersArgs, lease: BoundLease, containers: readonly ReadoutTargetSpec[]): Promise<Map<string, HeaderReadout>> {
     const readouts = new Map<string, HeaderReadout>();
-    const source = await readFile(CONTAINER_DECODER, "utf8").catch(() => undefined);
-    if (source === undefined) {
-        for (const { path } of containers) readouts.set(path, { path, fields: {}, unavailable: "container decoder is missing from this build" });
-        return readouts;
-    }
-
     const byAbsolute = new Map<string, ReadoutTargetSpec>();
     for (const target of containers) byAbsolute.set(target.path.startsWith("/") ? target.path : `${args.mountRoot}/${target.path}`, target);
 
     const ran = await runSandboxExec({
         lease,
-        command: ["python3", "-c", source, ...byAbsolute.keys()],
+        command: ["python3", "-c", CONTAINER_READOUT_SOURCE, ...byAbsolute.keys()],
         timeoutSeconds: ENRICH_TIMEOUT_SECONDS,
         emit: args.emit,
     });

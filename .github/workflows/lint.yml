@@ -2,7 +2,7 @@ name: Lint
 
 # Lints/typechecks the independent subsystems. cli/ has oxlint + the type check
 # command; harness/ and prov-kernel/ have oxlint + oxfmt + the type check
-# command; harness/ adds ruff over its Python package asset.
+# command; harness/ adds ruff over its Python sandbox decoder.
 #
 # Every subsystem that ships a lint config and a `lint` script gets a job step
 # for it. Without one, `bun run lint` fails on a developer machine while CI
@@ -133,7 +133,7 @@ jobs:
       - name: Copy detection
         run: bun run dupes
 
-      # The input-scan container decoder is Python shipped as a package asset, so
+      # The input-scan container decoder is a Python file, so
       # its linter is a source-validity gate like the typecheck above. Pinned into
       # a venv put on PATH, so `lint:python` resolves the same `ruff` here as on a
       # developer machine.
