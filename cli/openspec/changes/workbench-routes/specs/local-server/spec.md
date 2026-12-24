@@ -34,7 +34,7 @@
 
 - 409 `stale_revision` when `revision` is not the one of the kept state, or not 0 when no state is kept. The body also has `revision`, the current one, 0 when no state is kept.
 - 413 `body_too_large` for a `state` above the limit of the harness.
-- 400 `validation_error` for a `state` that is not an object, a `revision` that is not a whole number from 0 to 2147483647, or a `format` that is not a whole number of 32 bits.
+- 400 `validation_error` for a `state` that is not an object, a `state` with more levels than the limit of the harness, a `revision` that is not a whole number from 0 to 2147483647, or a `format` that is not a whole number of 32 bits.
 
 #### Scenario: A stale window
 
@@ -51,3 +51,8 @@
 
 - **WHEN** a client writes a `state` that is a list, a text, or null
 - **THEN** the server answers 400 `validation_error`
+
+#### Scenario: A state that is too deep
+
+- **WHEN** a client writes a `state` with more levels than the limit of the harness
+- **THEN** the server answers 400 `validation_error`, and the kept state does not change

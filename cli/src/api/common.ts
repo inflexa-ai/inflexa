@@ -16,6 +16,7 @@ export type ApiErrorCode =
     | "too_many_sources"
     | "locked"
     | "agent_thread"
+    | "stale_revision"
     | "body_too_large"
     | "range_not_satisfiable"
     | "reader_unavailable"
@@ -37,6 +38,7 @@ export const API_ERROR_STATUS = {
     too_many_sources: 409,
     locked: 409,
     agent_thread: 409,
+    stale_revision: 409,
     body_too_large: 413,
     range_not_satisfiable: 416,
     reader_unavailable: 404,
