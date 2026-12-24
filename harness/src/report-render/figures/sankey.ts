@@ -117,6 +117,9 @@ const CYCLE_NODES_NAMED = 10;
 /** Above it, the legend takes the room of the flows. */
 const LEGEND_GROUPS_MAX = 12;
 
+/** The least height of the flows, in percent of the chart. Long names wrap the legend into lines that take this room. */
+const FLOWS_MIN_PCT = 30;
+
 /**
  * The stage of each node, in the order of first appearance: the longest chain of flows from a node with no
  * inflow. A node with no outflow takes the last stage. A cycle has no stage, thus it refuses, and the error
@@ -334,6 +337,14 @@ function deriveSankey(block: ChartBlock, rows: readonly ChartRow[], context: Fig
     const grouped = group.value !== undefined;
 
     const bottom = grouped ? legendBandPct(groups) + BOTTOM_PCT : BOTTOM_PCT;
+    if (100 - TOP_PCT - bottom < FLOWS_MIN_PCT) {
+        return err(
+            chartProblem(
+                context.blockId,
+                `The names of the ${String(groups.length)} categories take the room of the flows in the legend. Shorten the names, or join the small categories.`,
+            ),
+        );
+    }
     const page = boxFields(PAGE_BOX, last + 1, stageNodes, bottom);
     const series: EchartOption[] = [
         {

@@ -321,7 +321,18 @@ describe("the sankey refusals", () => {
         const grouped: Encoding = { ...ENCODING, group: "arm" };
 
         expect(deriveChartOption(sankey(grouped), rows(12)).isOk()).toBe(true);
-        expect(refusal(rows(13), grouped)).toContain("13 categories");
+        expect(refusal(rows(13), grouped)).toContain("13 categories, and the legend has room for 12");
+    });
+
+    it("refuses a legend whose names leave no room for the flows", () => {
+        const rows = (length: number) =>
+            Array.from({ length: 12 }, (_, at) => ({ ...flow(`A${String(at)}`, "B", 1), arm: `${"n".repeat(length - 3)} ${String(at + 10)}` }));
+        const grouped: Encoding = { ...ENCODING, group: "arm" };
+
+        expect(deriveChartOption(sankey(grouped), rows(20)).isOk()).toBe(true);
+        expect(refusal(rows(30), grouped)).toBe(
+            "The names of the 12 categories take the room of the flows in the legend. Shorten the names, or join the small categories.",
+        );
     });
 
     it("refuses a flow from a node to itself", () => {

@@ -93,7 +93,7 @@ const TICK_LINE_PX = 1;
 const METRIC_LINE_PX = 0.5;
 
 /** Above it, the legend takes the room of the panels. */
-const LEGEND_SETS_MAX = 12;
+const LEGEND_SETS_MAX = 8;
 
 /** The members of a gsea block that the figure reads. */
 const GSEA_READS: ReadonlySet<FigureMember> = new Set<FigureMember>(["x", "y", "group", "hit", "metric", "statistics"]);

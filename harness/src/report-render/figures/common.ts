@@ -92,8 +92,9 @@ export function pValueFault(blockId: string, rows: readonly ChartRow[], column: 
 /** The words for an infinite number that Python, R, and JavaScript write. */
 const INFINITE_WORDS: ReadonlySet<string> = new Set(["inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"]);
 
+/** A numeral over the largest double, for example `1e309`, is infinite too. */
 function isInfinite(cell: unknown): boolean {
-    if (typeof cell === "string") return INFINITE_WORDS.has(cell.trim().toLowerCase());
+    if (typeof cell === "string") return INFINITE_WORDS.has(cell.trim().toLowerCase()) || Math.abs(Number(cell)) === Number.POSITIVE_INFINITY;
     return cell === Number.POSITIVE_INFINITY || cell === Number.NEGATIVE_INFINITY;
 }
 

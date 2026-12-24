@@ -261,7 +261,7 @@ describe("a figure that does not draw", () => {
             true,
             false,
         ]);
-        expect([isTaken({ ...qq, low: "low", high: "high" }), isTaken({ ...qq, low: "low" })]).toEqual([true, false]);
+        expect([isTaken({ ...qq, low: "low", high: "high" }), isTaken({ ...qq, low: "low" }), isTaken({ ...qq, high: "high" })]).toEqual([true, false, false]);
     });
 
     it("scenario: A column that a figure does not read", () => {
