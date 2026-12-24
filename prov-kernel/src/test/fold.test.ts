@@ -11,7 +11,7 @@ import { applyProvEvent, applyProvEventDelta, type ProvEvent } from "../events.j
 import { createFoldV1, divideDelta, type Folded, type FoldEntry, type FoldError } from "../fold.js";
 import { deriveLineageModel } from "../lineage.js";
 import { type JsonObject, jsonObject, openStatement, signStatement } from "../predicates.js";
-import { entryOf, GOLDEN_ANALYSIS, GOLDEN_NAMES, goldenEntries, goldenEvents, otherEntries } from "./golden_history.js";
+import { entryOf, GOLDEN_ANALYSIS, GOLDEN_NAMES, goldenEntries, goldenEvents, logEntries, otherEntries } from "./golden_history.js";
 import { entry, makeAuthor, utf8 } from "./log_entries.js";
 import type { ProvRunOutcome } from "../types.js";
 import { parseProvJson } from "./prov-json.js";
@@ -159,6 +159,7 @@ describe("the corpus", () => {
     test.each([
         ["the golden history of a kernel after 0.12.0", goldenEntries],
         ["the events that the golden history after 0.12.0 does not have", otherEntries],
+        ["the events and the attributes that only a log has", logEntries],
     ])("each event of %s gives its committed delta", (history, entries) => {
         const committed = corpus.accept.find(({ name }) => name === history)?.entries;
         expect(entries().map(({ delta }) => canonicalText(delta))).toEqual((committed ?? []).map(({ delta }) => canonicalText(delta)));
@@ -278,7 +279,7 @@ function statementsOf(text: string): string[] {
 
 describe("the delta of one event", () => {
     test("the agent of a person has its type only, in the delta of each event", () => {
-        const people = [...goldenEntries(), ...otherEntries()]
+        const people = [...goldenEntries(), ...otherEntries(), ...logEntries()]
             .flatMap(({ delta }) => Object.entries(jsonObject.parse(delta.agent ?? {})))
             .filter(([id]) => id.startsWith("inflexa:agent-user-"));
         expect(people.length).toBeGreaterThan(10);

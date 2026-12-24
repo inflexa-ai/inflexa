@@ -1040,3 +1040,101 @@ describe("the render of a template on a call activity", () => {
         expect(node).not.toHaveProperty(["template", "environmentMatch"]);
     });
 });
+
+describe("a file with an identity", () => {
+    const identity = { analysisId: "a1", runId: "r1" };
+    const path = "runs/r1/s1/output/x.csv";
+    const earlier = {
+        path,
+        hash: "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        identity: { ...identity, version: "sha256:0000000000000000000000000000000000000000000000000000000000000001" },
+    } as const;
+    const last = { path, hash: "sha256:0000000000000000000000000000000000000000000000000000000000000002", identity };
+    const reference = { path: "/project/p1/genes.gtf", identity: { version: "version:7" } } as const;
+    const by = { analysisId: "a1", actor: system };
+    const doc = provModel.freshDocument({ analysisId: "a1" });
+    for (const file of [earlier, last]) {
+        applyProvEvent(provModel, doc, {
+            type: "file_written",
+            ...by,
+            model,
+            generation: "step",
+            step: stepRef,
+            file: { ...file, size: 1, producer: "command" },
+        });
+    }
+    applyProvEvent(provModel, doc, {
+        type: "file_read",
+        ...by,
+        model,
+        call: { invocationId: "call-read", tool: "read_file", threadId: "t1" },
+        input: { ...reference, source: "project" },
+    });
+    const lineage = modelFrom(doc);
+
+    test("a key finds its file by the identity, and a key with a hash finds it by the hash", () => {
+        const qnOf = (key: Parameters<typeof findFileEntity>[1]): string | undefined => findFileEntity(lineage, key)?.qn;
+
+        // The first entity of the path is the earlier version, thus the path alone does not select the file.
+        expect(qnOf({ path, identity })).toBe(provModel.fileQName(last));
+        expect(qnOf({ path, identity: earlier.identity })).toBe(provModel.fileQName(earlier));
+        expect(qnOf(reference)).toBe(provModel.fileQName(reference));
+        expect(qnOf({ path, hash: "sha256:0000000000000000000000000000000000000000000000000000000000000002" })).toBe(provModel.fileQName(last));
+        expect(qnOf({ path, identity: { analysisId: "a2" } })).toBeUndefined();
+        expect(qnOf({ path: "runs/r1/s1/output/y.csv", identity })).toBeUndefined();
+        expect(qnOf({ path: reference.path, identity: { version: "version:8" } })).toBeUndefined();
+    });
+
+    test("the node has the members of the identity", () => {
+        expect(findFileEntity(lineage, earlier)).toMatchObject({
+            identity: earlier.identity,
+            hash: "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        });
+        expect(findFileEntity(lineage, reference)).toStrictEqual({
+            kind: "file",
+            qn: provModel.fileQName(reference),
+            label: reference.path,
+            path: reference.path,
+            source: "project",
+            identity: reference.identity,
+        });
+    });
+
+    test("an identity finds no file that a hash names, and a source of a download has no identity", () => {
+        const mixed = provModel.freshDocument({ analysisId: "a1" });
+        const stored = { path, hash: "version:1", analysisId: "a1", source: "artifact" } as const;
+        applyProvEvent(provModel, mixed, {
+            type: "input_used",
+            ...by,
+            step: stepRef,
+            input: { ...stored, download: { kind: "dataset", name: "genes", version: "2026-01", url: "https://example.org/x" } },
+        });
+        const stale = modelFrom(mixed);
+
+        expect(findFileEntity(stale, { path, identity: { analysisId: "a1" } })).toBeUndefined();
+        expect(findFileEntity(stale, { path, hash: "version:1" })?.qn).toBe(provModel.fileQName({ path, hash: "version:1" }));
+        for (const node of stale.nodes) expect(node).not.toHaveProperty("identity");
+    });
+
+    test("a call that read a file is a file-tool activity, and a walk goes from the file to the call", () => {
+        const callQn = `inflexa:call-${defaultProvDigest("t1|call-read")}`;
+        expect(nodeOf(lineage, callQn)).toMatchObject({ activity: "file_tool", tool: "read_file" });
+        expect(qns(computeLineage(lineage, [provModel.fileQName(reference)], { direction: "forward" }))).toContain(callQn);
+    });
+
+    test("a walk from a file that two calls wrote reaches the two calls", () => {
+        const two = provModel.freshDocument({ analysisId: "a1" });
+        for (const callKey of ["1".repeat(64), "2".repeat(64)]) {
+            applyProvEvent(provModel, two, {
+                type: "file_written",
+                ...by,
+                model,
+                generation: "call",
+                call: { callKey, invocationId: "call-1", tool: "write_file", threadId: "t1" },
+                file: { ...last, size: 1, producer: "file_tool" },
+            });
+        }
+        const reached = qns(computeLineage(modelFrom(two), [provModel.fileQName(last)], { direction: "backward" }));
+        expect(reached.filter((qn) => qn.startsWith("inflexa:call-"))).toHaveLength(2);
+    });
+});

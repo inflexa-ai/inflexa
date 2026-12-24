@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { createProvDocumentModel } from "../document.js";
 import { applyProvEventDelta, type ProvEvent } from "../events.js";
-import type { ProvDownloadSource } from "../types.js";
+import type { ProvCommandRef, ProvDownloadSource, ProvFileIdentity, ProvFileKey, ProvStepRef } from "../types.js";
+import { goldenEvents, logEvents, otherEvents } from "./golden_history.js";
+import { parseProvJson, relationRecords } from "./prov-json.js";
 
 /**
  * A search for two facts with one name, over each combination of some short texts. The digest is injective, thus each shared
@@ -81,6 +83,8 @@ describe("two facts never have one name", () => {
                     return [source.host, source.repository];
             }
         };
+        // The digest gets each field as it is, thus a stored source keeps its name.
+        expect(all.find(({ fact }) => fact.kind === "geo" && fact.accession === "a\\" && fact.url === "b")?.name).toBe(`inflexa:source-${digest("a\\|||b")}`);
         expect(all.map(({ fact }) => fact)).toEqual(
             sources.filter((source) => fieldsBeforeTheLast(source).every((field) => field !== "" && !field.includes("|"))),
         );
@@ -113,21 +117,204 @@ describe("two facts never have one name", () => {
         expect(sharedNames(all)).toEqual([]);
     });
 
-    test("a call of a file tool, with ids that have no separator", () => {
-        const ids = texts.filter((id) => id !== "" && !id.includes("|"));
-        const calls = [
-            ...ids.flatMap((threadId) => texts.map((invocationId) => ({ call: { threadId, invocationId, tool: "write_file" } }))),
-            ...runs.flatMap((runId) =>
-                ids.flatMap((stepId) => texts.map((invocationId) => ({ step: { runId, stepId }, call: { invocationId, tool: "write_file" } }))),
+    // The analysis, the path, and the version of a file have each text, also the text of `(path, hash)`.
+    test("a file with an identity, with each text in each member, beside the files with a hash", () => {
+        const optional = [undefined, ...texts];
+        const identities = optional.flatMap((analysisId) =>
+            ["p|version:v7", ...texts].flatMap((path) =>
+                optional.map((text) => ({
+                    path,
+                    identity: { analysisId, version: text === undefined ? undefined : (`version:v${text}` as const) } satisfies ProvFileIdentity,
+                })),
             ),
+        );
+        // The last pair is the text of the identity `[null,"p|version:v7",null]`, and the host gives the text after `version:`.
+        const hashed = [
+            ...texts.flatMap((path) => ["sha256:0a", "version:v7"].map((hash) => ({ path, hash }))),
+            { path: '[null,"p', hash: 'version:v7",null]' },
         ];
+        const files = [...identities, ...hashed];
+        const all = named(
+            files,
+            (input) => ({ ...base, type: "input_used", step: { runId: "r", stepId: "s" }, input: { ...input, source: "project" } }),
+            /^inflexa:file-/,
+        );
+
+        expect(all).toHaveLength(files.length);
+        expect(sharedNames(all)).toEqual([]);
+    });
+
+    const ids = texts.filter((id) => id !== "" && !id.includes("|"));
+    const inThread = ids.flatMap((threadId) => texts.map((invocationId) => ({ threadId, invocationId })));
+    // A key is a SHA-256 in hex, thus it has no separator, and it is longer than each digest of a file.
+    const keys = texts.map((text) => new Bun.CryptoHasher("sha256").update(text).digest("hex"));
+    const keyed = keys.map((callKey) => ({ callKey, threadId: "a", invocationId: "a" }));
+
+    test("a call of a file tool, with ids that have no separator, and with a key", () => {
+        const inStep = runs.flatMap((runId) => ids.flatMap((stepId) => texts.map((invocationId) => ({ step: { runId, stepId }, call: { invocationId } }))));
+        const calls = [...[...inThread, ...keyed].map((call) => ({ call })), ...inStep];
         const all = named(
             calls,
-            (call) => ({ ...base, ...call, type: "file_written", model: llm, generation: "call", file: { ...file, producer: "file_tool" } }),
+            ({ call, ...event }) => ({
+                ...base,
+                ...event,
+                type: "file_written",
+                model: llm,
+                generation: "call",
+                call: { ...call, tool: "write_file" },
+                file: { ...file, producer: "file_tool" },
+            }),
             /^inflexa:call-/,
         );
 
         expect(all).toHaveLength(calls.length);
         expect(sharedNames(all)).toEqual([]);
     });
+
+    test("a script, with ids that have no separator, and with a key", () => {
+        const all = named(
+            [...inThread, ...keyed],
+            (call) => ({ ...base, type: "script_run", model: llm, script: { ...call, reads: [], writes: [], tools: [], ok: true } }),
+            /^inflexa:script-/,
+        );
+        expect(all).toHaveLength(inThread.length + keyed.length);
+        expect(sharedNames(all)).toEqual([]);
+    });
+
+    test("a download, with ids that have no separator, and with a key", () => {
+        const all = named(
+            [...inThread, ...keyed],
+            (call) => ({ ...base, type: "files_downloaded", model: llm, download: { ...call, files: [] } }),
+            /^inflexa:download-/,
+        );
+        expect(all).toHaveLength(inThread.length + keyed.length);
+        expect(sharedNames(all)).toEqual([]);
+    });
+
+    test("a command, by its set of outputs or by its key", () => {
+        const outputs = texts.map((path) => ({ path, hash: "sha256:0a" }));
+        const sets = [
+            [],
+            ...outputs.map((output) => [output]),
+            ...outputs.flatMap((first, index) => outputs.slice(index + 1).map((second) => [first, second])),
+        ];
+        const facts = runs.flatMap((runId) =>
+            texts.flatMap((stepId) => [
+                ...sets.map((set) => ({ step: { runId, stepId }, outputs: set })),
+                ...keys.map((callKey) => ({ step: { runId, stepId }, outputs: [], callKey })),
+            ]),
+        );
+        const all = named(
+            facts,
+            ({ step, ...command }) => ({
+                ...base,
+                type: "command_executed",
+                model: llm,
+                step,
+                command: { ...command, kind: "command", command: "x", exitCode: 0, inputs: [] },
+            }),
+            /^inflexa:cmd-/,
+        );
+        expect(all).toHaveLength(facts.length);
+        expect(sharedNames(all)).toEqual([]);
+    });
+
+    test("a relation, over each event of the corpus and one call of each kind with one key: one id has one pair of ends", () => {
+        const step = { runId: runs[0], stepId: "s1" };
+        const call = { callKey: keys[0], invocationId: "c1" };
+        const oneKey: ProvEvent[] = [
+            { ...base, type: "file_written", model: llm, generation: "call", call: { ...call, tool: "x" }, file: { ...file, producer: "file_tool" } },
+            { ...base, type: "script_run", model: llm, script: { ...call, reads: [file], writes: [file], tools: [], ok: true } },
+            { ...base, type: "files_downloaded", model: llm, download: { ...call, files: [{ ...file, source: { kind: "url", url: "u" } }] } },
+            {
+                ...base,
+                type: "command_executed",
+                model: llm,
+                step,
+                command: { kind: "command", callKey: keys[0], command: "x", exitCode: 0, outputs: [file], inputs: [] },
+            },
+        ];
+        // With no key, a call id is unique in one step only.
+        const inSteps = ["s1", "s2"].map((stepId): ProvEvent => ({
+            ...base,
+            type: "files_downloaded",
+            model: llm,
+            download: { invocationId: "c1", step: { ...step, stepId }, files: [] },
+        }));
+        const different = endsOf([...goldenEvents, ...otherEvents, ...logEvents, ...oneKey, ...inSteps]);
+
+        expect(different.length).toBeGreaterThan(100);
+        expect(sharedNames(different)).toEqual([]);
+    });
+
+    test("a relation, over each mixture of a hash or an identity, and a key or none: only the generation of a stored document has two activities", () => {
+        const steps = ["s1", "s2"].map((stepId) => ({ runId: runs[0], stepId }));
+        const eventsOf = (key: ProvFileKey & { hash: string }): ProvEvent[] => {
+            const written = { ...key, size: 1 };
+            const inStep = (step: ProvStepRef): ProvEvent => ({
+                ...base,
+                type: "file_written",
+                model: llm,
+                generation: "step",
+                step,
+                file: { ...written, producer: "command" },
+            });
+            const byCall = (callKey: string | undefined, step: ProvStepRef | undefined, scope: string): ProvEvent[] => {
+                // The key and the call id are of one step, or of one thread.
+                const call = { callKey: callKey && new Bun.CryptoHasher("sha256").update(callKey + scope).digest("hex"), invocationId: "c1" };
+                const command: ProvCommandRef = {
+                    kind: "command",
+                    callKey: call.callKey,
+                    command: "x",
+                    exitCode: 0,
+                    outputs: [key],
+                    inputs: [{ ...key, source: "own" }],
+                };
+                return [
+                    {
+                        ...base,
+                        type: "file_written",
+                        model: llm,
+                        generation: "call",
+                        step,
+                        call: { ...call, tool: "x" },
+                        file: { ...written, producer: "file_tool" },
+                    },
+                    { ...base, type: "files_downloaded", model: llm, download: { ...call, step, files: [{ ...written, source: { kind: "url", url: "u" } }] } },
+                    ...(step === undefined
+                        ? [{ ...base, type: "script_run", model: llm, script: { ...call, reads: [key], writes: [written], tools: [], ok: true } } as const]
+                        : [{ ...base, type: "command_executed", model: llm, step, command } as const]),
+                ];
+            };
+            return [
+                ...steps.map(inStep),
+                ...[undefined, "k1", "k2"].flatMap((callKey) => [undefined, ...steps].flatMap((step) => byCall(callKey, step, step?.stepId ?? ""))),
+            ];
+        };
+        const { size: _, ...hashed } = file;
+        const mixed = [hashed, { ...hashed, identity: {} }, { ...hashed, identity: { analysisId: "a2" } }].map(eventsOf);
+
+        // With a hash and no key, each act writes the one generation that a stored document has.
+        const stored = sharedNames(endsOf(mixed[0]));
+        expect(stored).toHaveLength(1);
+        for (const fact of stored[0]) expect(fact).toStartWith('["wasGeneratedBy"');
+        expect(sharedNames(endsOf(mixed.flat())).map((facts) => facts.sort())).toEqual([stored[0].sort()]);
+    });
+
+    /** The pairs of ends of each relation of the events, each one time. */
+    function endsOf(events: readonly ProvEvent[]): Named<string>[] {
+        const ends = events.flatMap((event) => {
+            const delta = parseProvJson(JSON.stringify(applyProvEventDelta(model, event)._unsafeUnwrap()));
+            const { prefix: _, entity: __, activity: ___, agent: ____, ...relations } = delta;
+            return Object.keys(relations).flatMap((section) => {
+                const names = Object.keys(relations[section] ?? {});
+                return relationRecords(delta, section).flatMap((record, index) => {
+                    if (names[index].startsWith("_:")) return [];
+                    const formal = Object.entries(record).filter(([name]) => name.startsWith("prov:"));
+                    return [{ fact: JSON.stringify([section, formal]), name: names[index] }];
+                });
+            });
+        });
+        return [...new Map(ends.map((item) => [`${item.name} ${item.fact}`, item])).values()];
+    }
 });

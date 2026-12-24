@@ -423,7 +423,7 @@ describe("PROV command builders (appendCommandExecuted + generation move)", () =
         const aQn = commandQName(stepRef, cmdRunDe.outputs);
         const bQn = commandQName(stepRef, cmdPlotHeatmap.outputs);
         // The read's QName equals the produced file's QName — the shared entity the chain walks through.
-        expect(fileQName({ path: present(cmdPlotHeatmap.inputs[0]).path, hash: present(cmdPlotHeatmap.inputs[0]).hash })).toBe(deQn);
+        expect(fileQName(present(cmdPlotHeatmap.inputs[0]))).toBe(deQn);
         // Exactly ONE entity under that QName after unify.
         expect(unified.getRecords().filter((r) => (r.identifier?.toString() ?? "") === deQn).length).toBe(1);
 

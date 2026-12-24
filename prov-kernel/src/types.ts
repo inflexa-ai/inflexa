@@ -74,6 +74,11 @@ export type ProvRunRef = {
      * later recovery boot.
      */
     startedAtMs: number;
+    /**
+     * The canonical path `/project/{sourceId}` of each source folder that the run can see, and no name of a folder.
+     * `unknown` when the host did not say it. Absent when the recorder does not ask.
+     */
+    folders?: readonly `/project/${string}`[] | "unknown";
 };
 
 /**
@@ -141,53 +146,89 @@ export type ProvStepOutcome = {
     durationMs?: number;
 };
 
+/** Tells apart the files that one path held. The host gives the text after `version:`, and `unknown:` names the place of a read. */
+export type ProvFileVersion = `sha256:${string}` | `version:${string}` | `unknown:${string}`;
+
 /**
- * A file a step READ — an attested input consumed during execution. Recorded as a PROV **entity**
- * in the SAME `(path, hash)` QName space as {@link ProvFileRef} outputs, so a `source: "artifact"`
- * read of an earlier run's output resolves to the very entity that run's file write generated
- * (cross-run lineage merges for free under `unified()`).
+ * What names a file in a provenance log. The `(path, hash)` name needs a hash that a reader does not always know, and the hash
+ * of a project file is the version text of the host. With an identity, one file has one name for its maker and for each
+ * reader, before and after a move of the file.
  */
-export type ProvUsedInputRef = {
-    /**
-     * Analysis-relative path (container mount prefix stripped); with `hash`, seeds the shared file QName. The path of a
-     * project input is its canonical `/project/{sourceId}/{path in source}`, thus two analyses that read one project file
-     * record one entity. The path of an input of another analysis is relative to that analysis, thus the read keys the
-     * entity that the producer recorded.
-     */
-    path: string;
-    /** Content hash attested from disk — the other half of the deterministic file QName. */
-    hash: string;
+export type ProvFileIdentity = {
+    /** The analysis that made the file. Absent for a file of a project. */
+    analysisId?: string;
+    /** The run that made the file, when it is known. An attribute only, because not each reader knows it. */
+    runId?: string;
+    /** Absent only when the path holds one content for good: two contents with one identity are one file. */
+    version?: ProvFileVersion;
+};
+
+/**
+ * What names a file entity. With an `identity`, the name comes from the identity and the path, and the hash is an attribute.
+ * Without one, the name is `(path, hash)`, as in each stored document.
+ */
+export type ProvFileKey = { path: string } & ({ hash: string; identity?: ProvFileIdentity } | { hash?: string; identity: ProvFileIdentity });
+
+/** The parts of a file that a reader received. Each span has its first and its last unit: a byte from 0, or a page from 1. */
+export type ProvReadRanges = { unit: "bytes" | "pages"; spans: readonly (readonly [first: number, last: number])[] };
+
+/** What a reader received of a file, in one read. */
+export type ProvReadFacts = {
+    /** The version that the reader received, when it is not the one of the identity. */
+    version?: ProvFileVersion;
+    /** Absent with a `digest`: the reader received the whole file. Absent without one: the record does not say the parts. */
+    ranges?: ProvReadRanges;
+    /** `{scheme}:{hex}` over the received parts. Absent when nobody computed one, or when the parts are too many for one entry. The record then says `none`. */
+    digest?: string;
+    /** Why nobody can identify the file: a word of lowercase letters, hyphens, and underscores. Absent for each other read. */
+    unidentified?: string;
+};
+
+/** The key of a file that was read. Only a file with an `identity` has the facts of the read. */
+export type ProvReadKey = ProvFileKey & { read?: ProvReadFacts };
+
+/**
+ * A file that an activity read. A command and a script give the entity these facts only for a file with an `identity`: for each
+ * other file, the `file_written` or the `input_used` event gives them.
+ */
+export type ProvReadRef = ProvReadKey & {
     /** The read-classification, minus the step's own `"own"` outputs. */
-    source: "input" | "project" | "artifact";
+    source?: "input" | "project" | "artifact";
     /** The staged-input file id, when one was resolved. */
     fileId?: string;
-    /** The analysis that produced an artifact of another analysis. Absent for each read of the own analysis. */
+    /** The analysis that produced an artifact of another analysis. Only for a key with no `identity`, which holds it itself. */
     analysisId?: string;
     /** The source of a downloaded file, when the host knows it. */
     download?: ProvDownloadSource;
 };
 
 /**
+ * A file a step READ — an attested input consumed during execution. Recorded as a PROV **entity**
+ * in the SAME QName space as {@link ProvFileRef} outputs, so a `source: "artifact"`
+ * read of an earlier run's output resolves to the very entity that run's file write generated
+ * (cross-run lineage merges for free under `unified()`).
+ *
+ * The path is analysis-relative (container mount prefix stripped). The path of a project input is its canonical
+ * `/project/{sourceId}/{path in source}`, thus two analyses that read one project file record one entity. The path of an input
+ * of another analysis is relative to that analysis, thus the read keys the entity that the producer recorded.
+ */
+export type ProvUsedInputRef = ProvReadRef & { source: "input" | "project" | "artifact" };
+
+/**
  * A file produced under the analysis output tree — a sandbox command output or an agent file-tool
  * write. Recorded as a PROV **entity** generated by its step or producing command.
  */
 export type ProvFileRef = {
-    /** Analysis-scoped path (`runs/{runId}/{stepId}/…`); with the hash, seeds the file QName. */
+    /** Analysis-scoped path (`runs/{runId}/{stepId}/…`); with the hash or the identity, seeds the file QName. */
     path: string;
-    /** Content hash captured at write time — the other half of the deterministic file QName. */
+    /** Content hash captured at write time — the other half of the deterministic file QName of a file with no identity. */
     hash: string;
+    identity?: ProvFileIdentity;
     /** File size in bytes. */
     size: number;
     /** How the bytes came to exist, in the collector's bare `Producer.type` vocabulary. */
     producer: "command" | "file_tool";
 };
-
-/**
- * The `(path, hash)` identity pick of {@link ProvFileRef} — the QName key space every file entity
- * lives in. Named (not an inline `Pick`) so the shared key space reads as one type at every use
- * site.
- */
-export type ProvFileKey = Pick<ProvFileRef, "path" | "hash">;
 
 /**
  * A file a COMMAND read — the command-scoped analogue of {@link ProvUsedInputRef}. It widens the
@@ -196,16 +237,11 @@ export type ProvFileKey = Pick<ProvFileRef, "path" | "hash">;
  * because at STEP scope "the step read its own output" is noise, while at COMMAND scope it is
  * exactly the intra-step lineage signal.
  */
-export type ProvCommandInputRef = {
-    /** Analysis-relative path; with `hash`, keys the shared file QName. */
-    path: string;
-    /** Content hash attested from disk. */
-    hash: string;
-    /** The read classification, plus `"own"` for a resolved intra-step self-read. */
-    source: "input" | "project" | "artifact" | "own";
-    /** The staged-input file id, when one was resolved. */
-    fileId?: string;
-};
+export type ProvCommandInputRef = Omit<ProvReadRef, "source"> &
+    ProvFileKey & {
+        /** The read classification, plus `"own"` for a resolved intra-step self-read. */
+        source: "input" | "project" | "artifact" | "own";
+    };
 
 /**
  * One command execution inside a step that produced files. Records as a PROV **activity** typed
@@ -214,6 +250,9 @@ export type ProvCommandInputRef = {
  * object identity, which is meaningless across a durable workflow re-execution). The `kind`
  * discriminator literal stays on the single remaining variant for wire stability.
  *
+ * A command with a `callKey` is keyed by its call. A log records each command, and all commands with no output of one step
+ * have one output set.
+ *
  * NO timestamp field by design: the producer's observation timestamp is re-minted on every durable
  * replay (replay-unstable), so it must never cross into an identifier or a formal PROV position.
  * The command activity therefore carries no formal start/end time at all — its ordering lives on
@@ -221,6 +260,7 @@ export type ProvCommandInputRef = {
  */
 export type ProvCommandRef = {
     kind: "command";
+    callKey?: ProvCallKey;
     /** The command line the sandbox executed. */
     command: string;
     /** The command's argument vector, when the collector captured one. Recorded as POSIX shell text. */
@@ -238,14 +278,26 @@ export type ProvCommandRef = {
 };
 
 /**
+ * The hash of the turn or the step of a call, and of its call id: 64 lowercase hex characters. A call id is unique in one
+ * agent loop only, thus the thread and the call id give two calls of two turns one name.
+ */
+export type ProvCallKey = string;
+
+/**
  * One file-tool invocation (`write_file` / `edit_file`) that wrote a file — the generation
  * authority a `file_written` event with `generation: "call"` anchors to. Records as a
  * DETERMINISTIC PROV **activity** typed `inflexa:FileToolWrite`, keyed by the invocation id plus a
  * scope disambiguator: `invocationId` is replay-stable (the durably cached model turn minted it)
  * but unique per agent loop only, so the QName mixes in the step key when the write is
- * step-scoped, else the thread.
+ * step-scoped, else the thread. A `callKey` replaces the three.
  */
 export type ProvCallRef = {
+    callKey?: ProvCallKey;
+    /**
+     * Epoch-ms of the start of the call. Only a recorder that keeps its first event for good gives it, because a call that
+     * runs again has another time. The fold keeps the first one.
+     */
+    startedAtMs?: number;
     /** The loop's tool-call id — replay-stable, unique within one agent loop only. */
     invocationId: string;
     /** The agent file-tool that authored the content (e.g. `write_file`), an OPEN vocabulary. */
@@ -280,19 +332,22 @@ export type ProvTemplateRender = {
 /**
  * One script that an agent ran in a session (`run_script`) and that read or wrote a file. Recorded as a PROV
  * **activity** that uses the script and each file it read, and that generates each file it wrote. Each file keys
- * into the shared `(path, hash)` space, thus a derived file chains to the run outputs and inputs it came from.
+ * into the shared space of the files, thus a derived file chains to the run outputs and inputs it came from.
  */
 export type ProvScriptRunRef = {
+    callKey?: ProvCallKey;
+    /** As in {@link ProvCallRef.startedAtMs}. */
+    startedAtMs?: number;
     /** The loop's tool-call id of the script — replay-stable, unique within one agent loop only. */
     invocationId: string;
     /** The thread of the session that ran the script. Absent when the host scoped no thread. */
     threadId?: string;
     /** The saved source of the script. Absent when the session kept no copy. */
-    script?: { path: string; hash: string; size: number };
-    /** Each file the script read. */
-    reads: readonly ProvFileKey[];
+    script?: ProvReadKey & { hash: string; size: number };
+    /** Each read of the script. */
+    reads: readonly ProvReadRef[];
     /** Each file the script wrote. */
-    writes: readonly { path: string; hash: string; size: number }[];
+    writes: readonly Omit<ProvFileRef, "producer">[];
     /** The tools the script called — an OPEN vocabulary. The activity holds each different tool one time. */
     tools: readonly string[];
     /** The script ran to its end. A failed script keeps the files it wrote before the failure. */
@@ -313,14 +368,19 @@ export type ProvDownloadSource =
 
 /**
  * One download. Recorded as a PROV **activity** that generates each file, and each file derives from its source. A file
- * keys into the shared `(path, hash)` space, thus a later read of it resolves to the entity that the download generated.
+ * keys into the shared space of the files, thus a later read of it resolves to the entity that the download generated.
  */
 export type ProvDownloadRef = {
+    callKey?: ProvCallKey;
+    /** As in {@link ProvCallRef.startedAtMs}. */
+    startedAtMs?: number;
+    /** The step whose agent asked. Absent when a session asked. */
+    step?: ProvStepRef;
     /** The loop's tool-call id of the download — replay-stable, unique within one agent loop only. */
     invocationId: string;
     /** The thread of the session that asked. Absent when the host scoped no thread. */
     threadId?: string;
-    files: readonly { path: string; hash: string; size: number; source: ProvDownloadSource }[];
+    files: readonly (ProvFileKey & { size: number; source: ProvDownloadSource })[];
 };
 
 /**
