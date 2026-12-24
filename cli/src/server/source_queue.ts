@@ -13,7 +13,15 @@ import { z } from "zod";
 
 import type { PassCause } from "../api/sources.ts";
 import { clearProfilePending } from "../db/primary_mutation.ts";
-import { getProjectSource, getSourceState, listSourceIds, listTombstonesOfAllSources, PASS_PAGE_SIZE, type WalkItem } from "../db/primary_query.ts";
+import {
+    getProjectSource,
+    getSourceState,
+    listItemsOfSource,
+    listSourceIds,
+    listTombstonesOfAllSources,
+    PASS_PAGE_SIZE,
+    type WalkItem,
+} from "../db/primary_query.ts";
 import { env } from "../lib/env.ts";
 import { getLogger } from "../lib/log.ts";
 import { runAfter } from "../lib/timer.ts";
@@ -308,6 +316,15 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         arm(sourceId, trigger.act, PROFILE_RETRY_MS);
     }
 
+    /**
+     * Whether a person removed each item of the source. The harness keeps the notes of an empty root, because a folder that
+     * is not mounted looks the same. An item that is left can be such a folder.
+     */
+    function hasNoItem(sourceId: string): boolean {
+        const items = listItemsOfSource(sourceId, "", 1);
+        return items.isOk() && items.value.length === 0;
+    }
+
     /** Queue a refresh of the facts of the source: no model and no sandbox. */
     function refreshFacts(sourceId: string): void {
         if (factsQueued.has(sourceId)) return;
@@ -316,7 +333,10 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             factsQueued.delete(sourceId);
             const { profiles } = await ready;
             const facts = await profiles.refreshIndexRootFacts({ identity: { user: "local", org: "local" }, auth: makeLocalAuth(), indexRootId: sourceId });
-            if (facts.isErr()) log.warn({ refusal: facts.error, sourceId }, "the facts of a source were not refreshed");
+            if (facts.isErr() && facts.error.kind === "emptied" && hasNoItem(sourceId)) {
+                const removed = await profiles.removeIndexRootProfiles({ indexRootIds: [sourceId] });
+                if (removed.isErr()) log.warn({ err: removed.error, sourceId }, "the profile of a source with no item was not removed");
+            } else if (facts.isErr()) log.warn({ refusal: facts.error, sourceId }, "the facts of a source were not refreshed");
             else if (facts.value.kind === "running") opts.schedule(() => refreshFacts(sourceId), FACTS_RETRY_MS);
             else factsFresh.add(sourceId);
         }).catch((cause: unknown) => log.error({ err: cause, sourceId }, "the refresh of the facts of a source threw"));
