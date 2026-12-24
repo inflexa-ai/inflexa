@@ -326,7 +326,7 @@ describe("the volcano names at each size", () => {
             'The column "padj" holds 5.2, and a p value is from 0 to 1. Give the p value itself, not its logarithm.',
         );
         expect(deriveChartOption(block(), withP(-1), undefined, {}, OPTS).isErr()).toBe(true);
-        for (const p of ["inf", "-Infinity", Number.POSITIVE_INFINITY]) {
+        for (const p of ["inf", "-Infinity", "1e309", "-1e309", Number.POSITIVE_INFINITY]) {
             expect(deriveChartOption(block(), withP(p), undefined, {}, OPTS)._unsafeUnwrapErr().detail).toContain(`holds ${String(p)}, and a p value`);
         }
         for (const p of [0, 1, "", "NA", Number.NaN]) expect(deriveChartOption(block(), withP(p), undefined, {}, OPTS).isOk()).toBe(true);

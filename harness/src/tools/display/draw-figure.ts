@@ -65,7 +65,7 @@ export const figureInput = z.discriminatedUnion("type", [
         type: z.literal("upset").describe("One row for each member of each set. The figure counts the intersections."),
         ...common,
         x: column("The member, for example the gene."),
-        group: column("The set, at most 12."),
+        group: column("The set, at most 8."),
     }),
     z
         .strictObject({

@@ -387,8 +387,9 @@ describe("the gsea refusals", () => {
                 Array.from({ length: count }, (_, at) => ({ name: `Set ${String(at)}`, hits: [1 + at, 20] })),
             );
 
-        expect(deriveChartOption(block(), sets(12), undefined, {}, OPTS).isOk()).toBe(true);
-        expect(deriveChartOption(block(), sets(13), undefined, {}, OPTS)._unsafeUnwrapErr().detail).toContain("13 gene sets");
+        const largest = deriveChartOption(block(), sets(8), undefined, {}, OPTS)._unsafeUnwrap();
+        for (const grid of optionsOf(largest.grid)) expect(Number.parseFloat(textOf(grid.height))).toBeGreaterThan(4);
+        expect(deriveChartOption(block(), sets(9), undefined, {}, OPTS)._unsafeUnwrapErr().detail).toContain("9 gene sets, and the legend has room for 8");
     });
 
     it("refuses two rows of one set at one rank", () => {

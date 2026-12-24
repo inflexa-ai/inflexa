@@ -66,9 +66,15 @@ A volcano plot, an MA plot, a Manhattan plot, a regional association plot, and a
 
 ### Requirement: A figure refuses more categories than its legend shows
 
-A GSEA plot of more than 12 gene sets, and a Sankey diagram of more than 12 categories of flows, MUST give a reason with the count and the limit, in the chat and in a report. The refusal of a cycle in a Sankey diagram MUST name at most 10 nodes and the count of the others.
+A GSEA plot of more than 8 gene sets, and a Sankey diagram of more than 12 categories of flows, MUST give a reason with the count and the limit, in the chat and in a report. A Sankey diagram whose names of the categories leave less than 30 percent of the height for the flows MUST give a reason too. The refusal of a cycle in a Sankey diagram MUST name at most 10 nodes and the count of the others.
 
 #### Scenario: Too many gene sets
 
-- **WHEN** a figure `gsea` names a file with 13 gene sets
+- **WHEN** a figure `gsea` names a file with 9 gene sets
+- **THEN** the result holds the reason, and nothing is drawn
+
+#### Scenario: Long names in the legend of a Sankey diagram
+
+- **GIVEN** 12 categories of flows with names of 30 characters
+- **WHEN** the figure is derived
 - **THEN** the result holds the reason, and nothing is drawn
