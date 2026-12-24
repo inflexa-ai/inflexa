@@ -8,7 +8,7 @@
  */
 
 import pg, { type Pool, type QueryConfig, type QueryResult, type QueryResultRow } from "pg";
-import { APP_POOL_ACQUIRE_TIMEOUT_MS, resolveAppPoolSize } from "../runtime/pools.js";
+import { APP_POOL_ACQUIRE_TIMEOUT_MS, APP_POOL_KEEPALIVE_DELAY_MS, APP_POOL_QUERY_TIMEOUT_MS, resolveAppPoolSize } from "../runtime/pools.js";
 import type { Connectable, TransactionQuerier } from "./db-result.js";
 
 /**
@@ -39,6 +39,9 @@ function poolOptions(config: PoolConfig): pg.PoolConfig {
         // Acquisition is bounded so a saturated pool fails a caller instead of
         // hanging it — see `APP_POOL_ACQUIRE_TIMEOUT_MS` for the invariant.
         connectionTimeoutMillis: APP_POOL_ACQUIRE_TIMEOUT_MS,
+        keepAlive: true,
+        keepAliveInitialDelayMillis: APP_POOL_KEEPALIVE_DELAY_MS,
+        query_timeout: APP_POOL_QUERY_TIMEOUT_MS,
         // `pg` accepts `ssl: false` to disable entirely, or an object with
         // `rejectUnauthorized` to tune TLS. We map sslmode to those forms.
         ssl:
@@ -56,7 +59,12 @@ function poolOptions(config: PoolConfig): pg.PoolConfig {
  * from there. No module reaches for the pool ambiently (see the harness-durable-runtime spec).
  */
 export function createPool(config: PoolConfig): Pool {
-    return new pg.Pool(poolOptions(config));
+    const pool = new pg.Pool(poolOptions(config));
+    // An `error` event with no listener ends the process. The statement of a lost connection fails by itself, and the
+    // pool drops an idle one. pg-pool listens to a client only while it is idle, thus a client in use needs its own.
+    pool.on("error", () => undefined);
+    pool.on("connect", (client) => client.on("error", () => undefined));
+    return pool;
 }
 
 /** A handle for reads only: `query` has a time limit, and `connect` always rejects. */
@@ -67,7 +75,7 @@ const MAX_STATEMENT_TIMEOUT_MS = 2_147_483_647;
 
 /**
  * The handle that a host gives to its reads: the database stops each statement after `statementTimeoutMs`. It takes its
- * connections from `pool`, which keeps no limit for the migrations, the workflows, and the writes.
+ * connections from `pool`, whose own limit is longer, because the workflows and the writes use it.
  */
 export function createReadPool(pool: Pool, statementTimeoutMs: number): ReadPool {
     if (!Number.isInteger(statementTimeoutMs) || statementTimeoutMs < 1 || statementTimeoutMs > MAX_STATEMENT_TIMEOUT_MS) {

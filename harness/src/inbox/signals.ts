@@ -144,6 +144,15 @@ export function createSignalListener(pool: Pool, options: SignalListenerOptions 
         return reading;
     };
 
+    /** Destroy the connection that `client` holds. Only the caller that clears `client` releases, thus no connection goes back two times. */
+    const drop = (connection: PoolClient): boolean => {
+        if (client !== connection) return false;
+        client = undefined;
+        connection.release(true);
+        return true;
+    };
+    const lost = (connection: PoolClient): boolean => client !== connection;
+
     const connect = async (): Promise<void> => {
         while (!stop.signal.aborted) {
             let next: PoolClient | undefined;
@@ -154,6 +163,8 @@ export function createSignalListener(pool: Pool, options: SignalListenerOptions 
                     return;
                 }
                 const connection = next;
+                client = connection;
+                let listens = false;
                 connection.on("notification", (message) => {
                     if (message.channel === SIGNAL_CHANNEL && message.payload !== undefined && subscriptions.has(message.payload)) {
                         void catchUp([message.payload]);
@@ -161,18 +172,20 @@ export function createSignalListener(pool: Pool, options: SignalListenerOptions 
                 });
                 connection.on("error", (err) => {
                     logger.warn("the signal listener lost its connection", logger.errorFields(err));
-                    if (client === connection) client = undefined;
-                    connection.release(true);
-                    if (!stop.signal.aborted) void sleep(reconnectMs, undefined, { signal: stop.signal }).then(connect, () => undefined);
+                    // Before the end of the LISTEN, the loop below retries.
+                    if (drop(connection) && listens && !stop.signal.aborted)
+                        void sleep(reconnectMs, undefined, { signal: stop.signal }).then(connect, () => undefined);
                 });
                 await connection.query(`LISTEN ${SIGNAL_CHANNEL}`);
-                client = connection;
+                if (lost(connection)) throw new Error("the connection was lost during the LISTEN");
+                listens = true;
                 // A signal that a send committed while no listener ran has no NOTIFY that reaches this connection.
                 await catchUp([...subscriptions.keys()]);
                 return;
             } catch (err) {
+                if (next !== undefined) drop(next);
+                if (stopped()) return;
                 logger.warn("the signal listener could not connect", logger.errorFields(err));
-                next?.release(true);
                 await sleep(reconnectMs, undefined, { signal: stop.signal }).catch(() => undefined);
             }
         }
@@ -215,14 +228,10 @@ export function createSignalListener(pool: Pool, options: SignalListenerOptions 
         },
         async close() {
             stop.abort();
+            // The connection still listens, thus the pool does not get it back. This also ends a LISTEN that gets no answer.
+            if (client !== undefined) drop(client);
             await ready;
             await reading;
-            const connection = client;
-            client = undefined;
-            if (connection !== undefined) {
-                await connection.query(`UNLISTEN ${SIGNAL_CHANNEL}`).catch(() => undefined);
-                connection.release();
-            }
         },
     };
 }

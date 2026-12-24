@@ -15,6 +15,7 @@
 import { readPdfText } from "../pdf-text.js";
 import { slugify } from "../slug.js";
 
+import { downloadDocument } from "./download-document.js";
 import { normalizeWhitespace } from "./normalize-whitespace.js";
 
 export type IchSeries = "S" | "E" | "M" | "Q";
@@ -171,12 +172,8 @@ export function fetchIchListing(): Promise<IchStub[]> {
  * normalized whitespace-collapsed text suitable for chunking.
  */
 export async function fetchAndExtractIchDoc(stub: IchStub): Promise<IchDoc> {
-    const res = await fetch(stub.doc_url);
-    if (!res.ok) {
-        throw new Error(`fetch ${stub.doc_url}: ${res.status} ${res.statusText}`);
-    }
-    const buf = Buffer.from(await res.arrayBuffer());
-    const result = await readPdfText(buf, { first: 1, last: Number.MAX_SAFE_INTEGER });
+    const { body } = await downloadDocument(stub.doc_url);
+    const result = await readPdfText(body, { first: 1, last: Number.MAX_SAFE_INTEGER });
 
     return {
         doc_id: stub.doc_id,
