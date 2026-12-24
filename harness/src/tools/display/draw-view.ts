@@ -16,7 +16,7 @@ import { parseJsonAs } from "../../lib/parse-json.js";
 import { TOOL_OUTPUT_KEEP_MAX } from "../../loop/tool-output.js";
 import type { DrawView } from "../../report-render/picture.js";
 import type { ViewFiles } from "../../report-render/view-card.js";
-import { ViewFactsSchema, type ViewFacts } from "../../report-render/view-facts.js";
+import { count, shortText, ViewFactsSchema, type ViewFacts } from "../../report-render/view-facts.js";
 import type { HostTaskAnswer, ViewCardTask, ViewFile } from "../../workspace/decode-tasks.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { readTableFile, TABLE_CELL_BUDGET, TABLE_READ_CAP_BYTES, tableRefusal } from "../script/file-tools.js";
@@ -37,19 +37,27 @@ export type DrawnView = { readonly card: ViewCard; readonly png: Uint8Array; rea
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const isPng = (bytes: Uint8Array): boolean => PNG_SIGNATURE.equals(bytes.subarray(0, PNG_SIGNATURE.length));
 
-const texts = z.array(z.string());
+const MAX_REASON_CHARS = 1_000;
+const MAX_REASON_COLUMNS = 200;
+
+const reasonText = z.string().transform((text) => shortText(text, MAX_REASON_CHARS));
+const nameText = z.string().transform((text) => shortText(text));
+const columnNames = z.array(z.string()).transform((names) => {
+    const shown = names.slice(0, MAX_REASON_COLUMNS).map((name) => shortText(name));
+    return names.length > shown.length ? [...shown, `and ${String(names.length - shown.length)} more`] : shown;
+});
 const tableRefusalSchema = z.discriminatedUnion("kind", [
     z.object({
         kind: z.literal("entry"),
         refusal: z.discriminatedUnion("kind", [
             z.object({ kind: z.literal("not_found") }),
             z.object({ kind: z.literal("too_large"), bytes: z.number().optional() }).transform(({ kind, bytes }) => ({ kind, bytes })),
-            z.object({ kind: z.literal("unparsable"), detail: z.string() }),
+            z.object({ kind: z.literal("unparsable"), detail: reasonText }),
         ]),
     }),
     z.object({ kind: z.literal("unparsable") }),
-    z.object({ kind: z.literal("missing_columns"), missing: texts, columns: texts }),
-    z.object({ kind: z.literal("over_budget"), cells: z.number(), budget: z.number(), columns: texts, totalRows: z.number() }),
+    z.object({ kind: z.literal("missing_columns"), missing: columnNames, columns: columnNames }),
+    z.object({ kind: z.literal("over_budget"), cells: count, budget: count, columns: columnNames, totalRows: count }),
 ]);
 
 /** The worker parses the bytes of a file, thus the host reads each answer of it as data from outside. */
@@ -60,13 +68,16 @@ const viewAnswerSchema = z.discriminatedUnion("kind", [
         png: z.instanceof(Uint8Array).refine(isPng),
         facts: ViewFactsSchema,
     }),
-    z.object({ kind: z.literal("unreadable"), detail: z.string() }),
-    z.object({ kind: z.literal("file"), path: z.string(), entry: z.string().optional(), refusal: tableRefusalSchema }),
+    z.object({ kind: z.literal("unreadable"), detail: reasonText }),
+    z.object({ kind: z.literal("file"), path: z.string(), entry: nameText.optional(), refusal: tableRefusalSchema }),
     z.object({ kind: z.literal("over_bytes") }),
-    z.object({ kind: z.literal("over_cells"), cells: z.number() }),
+    z.object({ kind: z.literal("over_cells"), cells: count }),
 ]);
 
-const boundedCardSchema = viewCardSchema.refine(({ markup }) => Buffer.byteLength(markup) <= MARKUP_MAX_BYTES);
+/** The store gets the text of the parsed card, and a number such as `1e20` is longer there. */
+const boundedCardSchema = viewCardSchema.refine(
+    (card) => Buffer.byteLength(card.markup) <= MARKUP_MAX_BYTES && JSON.stringify(card).length <= TOOL_OUTPUT_KEEP_MAX,
+);
 
 const OTHER_FORM = "the picture did not draw, because the worker gave an answer in another form";
 const readAnswer = Result.fromThrowable(
@@ -118,6 +129,7 @@ export async function drawView(
             case "unreadable":
                 return err(answer.detail);
             case "file":
+                if (![view.source.path, trees?.x?.dataPath, trees?.y?.dataPath].includes(answer.path)) return err(OTHER_FORM);
                 return err(tableRefusal({ path: answer.path, entry: answer.entry, tooLarge: TOO_LARGE }, answer.refusal));
             case "over_bytes":
                 return err(SHARED_BYTES);

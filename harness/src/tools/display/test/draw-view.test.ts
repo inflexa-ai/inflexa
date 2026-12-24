@@ -319,6 +319,17 @@ describe("the rows and the facts of a view", () => {
         ]);
     });
 
+    it("a long name of a group is cut in the facts", async () => {
+        await writeFile(join(root, "long.csv"), `a,b,arm\n1,2,${"g".repeat(1_000)}\n2,3,B\n3,4,B\n`);
+
+        const { facts } = await drawnCard(viewOf("long.csv", { type: "scatter", x: "a", y: "b", group: "arm" }));
+
+        expect(facts.groups).toEqual([
+            { name: "B", rows: 2 },
+            { name: `${"g".repeat(200)}…`, rows: 1 },
+        ]);
+    });
+
     it("a name of the picture that only a removed row holds is no named point", async () => {
         const rows = Array.from({ length: 30 }, (_, i) => ({
             variant: i === 0 ? "2" : `rs${String(i)}`,
@@ -525,8 +536,18 @@ describe("a view that does not draw", () => {
         it("an answer in its form passes", async () => {
             expect(await errorOf(good)).toBe("drawn");
             expect(await errorOf({ kind: "unreadable", detail: "a reason" })).toBe("a reason");
-            expect(await errorOf({ kind: "file", path: "a.csv", refusal: { kind: "missing_columns", missing: ["p"], columns: ["q"] } })).toBe(
-                "a.csv has no column p; its columns are q",
+            expect(await errorOf({ kind: "file", path: "genes.csv", refusal: { kind: "missing_columns", missing: ["p"], columns: ["q"] } })).toBe(
+                "genes.csv has no column p; its columns are q",
+            );
+        });
+
+        it("a long reason is cut, and a long list of columns names how many are left out", async () => {
+            const columns = Array.from({ length: 5_000 }, (_, i) => `c${String(i)}`);
+            const missing = { kind: "missing_columns", missing: ["p".repeat(1_000)], columns };
+
+            expect(await errorOf({ kind: "unreadable", detail: "d".repeat(100_000) })).toBe(`${"d".repeat(1_000)}…`);
+            expect(await errorOf({ kind: "file", path: "genes.csv", refusal: missing })).toBe(
+                `genes.csv has no column ${"p".repeat(200)}…; its columns are ${columns.slice(0, 200).join(", ")}, and 4800 more`,
             );
         });
 
@@ -542,6 +563,15 @@ describe("a view that does not draw", () => {
             ["a negative count", { ...good, facts: { ...facts, rows: { file: -1, shown: 0 } } }],
             ["too many groups", { ...good, facts: { ...facts, groups: Array.from({ length: 51 }, () => ({ name: "a", rows: 1 })) } }],
             ["too many names", { ...good, facts: { ...facts, names: Array.from({ length: 101 }, String) } }],
+            ["a list of left out members over its limit", { ...good, facts: { ...facts, leftOut: ["axes", "axes", "axes", "axes", "axes"] } }],
+            ["a name over its limit", { ...good, facts: { ...facts, names: ["n".repeat(300)] } }],
+            ["a group with a name over its limit", { ...good, facts: { ...facts, groups: [{ name: "n".repeat(300), rows: 1 }] } }],
+            [
+                "a card that grows in the store",
+                { ...good, card: `{"markup":"<svg/>","figure":{"type":"box","heightPx":1,"option":{"a":[${"1e20,".repeat(200_000)}1]}}}` },
+            ],
+            ["a refusal of a file that the view does not name", { kind: "file", path: "other.csv", refusal: { kind: "unparsable" } }],
+            ["a negative count of cells", { kind: "over_cells", cells: -1 }],
             ["a refusal with no text", { kind: "unreadable", detail: 7 }],
             ["a refusal of a file with no reason", { kind: "file", path: "a.csv" }],
             ["a refusal of a file with another reason", { kind: "file", path: "a.csv", refusal: { kind: "missing_columns" } }],
