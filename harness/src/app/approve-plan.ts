@@ -65,7 +65,7 @@ function storeFailed(cause: DbError): Result<never, ApprovePlanRefusal> {
 async function checkApprovable(deps: ApprovePlanDeps, input: ApprovePlanInput): Promise<Result<void, ApprovePlanRefusal>> {
     const read = await ResultAsync.combine([
         createThreadStore(deps.pool).getThread(input.threadId),
-        loadPlanRecord(deps.pool, input.planId, { analysisId: input.analysisId }),
+        loadPlanRecord(deps.pool, input.planId, { analysisId: input.analysisId, viewer: { userId: input.identity.user } }),
     ] as const);
     if (read.isErr()) return storeFailed(read.error);
     const [thread, record] = read.value;

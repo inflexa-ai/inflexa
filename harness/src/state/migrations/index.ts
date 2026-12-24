@@ -79,6 +79,7 @@ import { keepTheTimeOfAListing } from "./20261224150000_keep_the_time_of_a_listi
 import { keepTheLastAttemptOfAProfileAndTheDigestOfANote } from "./20261224160000_keep_the_last_attempt_of_a_profile_and_the_digest_of_a_note.js";
 import { keepTheReasonOfADownload } from "./20261224170000_keep_the_reason_of_a_download.js";
 import { keepTheWorkbenchStates } from "./20261224180000_keep_the_workbench_states.js";
+import { markAnAdHocPlan } from "./20261224190000_mark_an_ad_hoc_plan.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -166,5 +167,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261224160000_keep_the_last_attempt_of_a_profile_and_the_digest_of_a_note": keepTheLastAttemptOfAProfileAndTheDigestOfANote,
         "20261224170000_keep_the_reason_of_a_download": keepTheReasonOfADownload,
         "20261224180000_keep_the_workbench_states": keepTheWorkbenchStates,
+        "20261224190000_mark_an_ad_hoc_plan": markAnAdHocPlan,
     };
 }

@@ -228,7 +228,7 @@ function fakePool(rowsByPrefix: Record<string, Row[]>): {
         const text = typeof q === "string" ? q : q.text;
         queries.push({ text, values: typeof q === "string" ? (params ?? []) : (q.values ?? []) });
         // A plan that the pool gives to a read also has a row to lock.
-        if (text.includes("SELECT 1 FROM cortex_plans")) return Promise.resolve({ rows: rowsByPrefix["SELECT plan FROM cortex_plans"] ?? [] });
+        if (text.includes("SELECT 1 FROM cortex_plans")) return Promise.resolve({ rows: rowsByPrefix["SELECT p.plan FROM cortex_plans"] ?? [] });
         for (const prefix of Object.keys(rowsByPrefix)) {
             if (text.includes(prefix)) {
                 const rows = presentGet(rowsByPrefix, prefix);
@@ -282,7 +282,7 @@ function statefulAdHocPool(): { pool: Pool; plans: Map<string, unknown>; runs: M
     const query = (config: string | { text: string; values?: unknown[] }, positional?: unknown[]) => {
         const q = typeof config === "string" ? { text: config, values: positional } : config;
         const values = q.values ?? [];
-        if (q.text.includes("SELECT plan FROM cortex_plans")) {
+        if (q.text.includes("SELECT p.plan FROM cortex_plans")) {
             const plan = plans.get(textOf(values[0]));
             return Promise.resolve({ rows: plan === undefined ? [] : [{ plan }], rowCount: plan === undefined ? 0 : 1 });
         }
@@ -386,7 +386,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
 
     it("throws PlanNotFoundError when no row matches the (analysis, plan) tuple", async () => {
         const { pool } = fakePool({
-            "SELECT plan FROM cortex_plans": [],
+            "SELECT p.plan FROM cortex_plans": [],
         });
         const tool = toolWithWorkflow(pool, () => {
             return Promise.reject(new Error("should not be called"));
@@ -400,7 +400,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
             steps: [makeStep("a", ["b"]), makeStep("b", ["a"])],
         };
         const { pool } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: cyclic }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: cyclic }],
         });
         let dispatched = false;
         const tool = toolWithWorkflow(pool, () => {
@@ -421,7 +421,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
     it("dedup pre-check returns the existing runId without minting", async () => {
         setEnv();
         const { pool, queries } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: validPlan }],
             // Only the read of the active run finds a row: the call holds no run of its own.
             "AND status = 'running'": [
                 {
@@ -480,7 +480,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
     it("gives the reason of the host and writes no run when the authorization gate refuses", async () => {
         setEnv();
         const { pool, queries } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: validPlan }],
         });
         const failingAuthorizer: RunAuthorizer = {
             authorize: () => errAsync({ reason: "mint refused", suspend: false }),
@@ -509,7 +509,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
     it("gives the reason of the host, writes no run, and marks no analysis, when the gate refuses with the suspend flag", async () => {
         setEnv();
         const { pool, queries } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: validPlan }],
         });
         const suspendingAuthorizer: RunAuthorizer = {
             authorize: () => errAsync({ reason: "no_funds", suspend: true }),
@@ -537,7 +537,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
     it("launches the run through the RunLauncher and returns the runId", async () => {
         setEnv();
         const { pool } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: validPlan }],
         });
         const { authorizer, revokes } = recordingAuthorizer();
         const { launcher, launches } = fakeLauncher(pool);
@@ -562,7 +562,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
     it("carries each step's plan DATA into the workflow input — the seed is composed later, at dispatch", async () => {
         setEnv();
         const { pool } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: validPlan }],
         });
         const { authorizer } = recordingAuthorizer();
         const { launcher, launches } = fakeLauncher(pool);
@@ -587,7 +587,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
     it("revokes the authorization when the launch fails", async () => {
         setEnv();
         const { pool } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: validPlan }],
         });
         const { authorizer, revokes } = recordingAuthorizer();
         const { launcher } = fakeLauncher(pool, { failsToStart: true });
@@ -924,7 +924,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
     /** Drives a plan-mode execute through a tool whose injected farm links every query, and returns the queries of each farm call. */
     async function linkedFarmQueries(plan: typeof planWithPackages): Promise<Array<{ queries: Array<{ spelling: string; track?: string }> }>> {
         const { pool } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan }],
+            "SELECT p.plan FROM cortex_plans": [{ plan }],
         });
         const { authorizer } = recordingAuthorizer();
         const { launcher } = fakeLauncher(pool);
@@ -950,7 +950,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
     it("links the union of the step packages before the launch, and the launch proceeds", async () => {
         setEnv();
         const { pool } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: planWithPackages }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: planWithPackages }],
         });
         const { authorizer } = recordingAuthorizer();
         const { launcher, launches } = fakeLauncher(pool);
@@ -981,7 +981,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
     it("a pool miss refuses the launch with the missing names, and no run reserves", async () => {
         setEnv();
         const { pool, queries } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: planWithPackages }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: planWithPackages }],
         });
         const { launcher, launches } = fakeLauncher(pool);
         const tool = executeAnalysisTool({
@@ -1012,7 +1012,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
     it("an unavailable link pass refuses with the one store reason, never as per-package absence", async () => {
         setEnv();
         const { pool, queries } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: planWithPackages }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: planWithPackages }],
         });
         const { launcher, launches } = fakeLauncher(pool);
         const tool = executeAnalysisTool({
@@ -1127,7 +1127,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
             ],
         };
         const { pool } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: mixedPlan }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: mixedPlan }],
         });
         const { launcher, launches } = fakeLauncher(pool);
         const seamCalls: Array<{ queries: Array<{ spelling: string; track?: string }> }> = [];
@@ -1167,7 +1167,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
             steps: [{ ...makeStep("step-a"), packages: ["igraph"] }],
         };
         const { pool } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: bareBothTrackPlan }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: bareBothTrackPlan }],
         });
         const { launcher, launches } = fakeLauncher(pool);
         const tool = executeAnalysisTool({
@@ -1201,7 +1201,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
     ])("%s of the realization refuses the launch as the one store reason, not as a raw error", async (_label, extendAnalysisFarm) => {
         setEnv();
         const { pool } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: planWithPackages }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: planWithPackages }],
         });
         const { launcher, launches } = fakeLauncher(pool);
         const tool = executeAnalysisTool({
@@ -1223,7 +1223,7 @@ describe("createExecuteAnalysisTool — the pre-launch link pass", () => {
     it("a plan with no packages calls the seam not at all", async () => {
         setEnv();
         const { pool } = fakePool({
-            "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
+            "SELECT p.plan FROM cortex_plans": [{ plan: validPlan }],
         });
         const { authorizer } = recordingAuthorizer();
         const { launcher, launches } = fakeLauncher(pool);
@@ -1342,7 +1342,7 @@ describe("the launch of a stored plan, over a real database", () => {
 
     const session = () => fakeContext().session;
 
-    it("an ad hoc run stores its plan with no chat, and its row with no approval", async () => {
+    it("an ad hoc run stores its plan with its chat, and its row with no approval", async () => {
         const tool = executeAnalysisTool(deps());
 
         const run = (await tool.execute({ mode: "adhoc", title: AD_HOC_TITLE, request: "Compare the clusters" }, fakeContext("call-adhoc-db")))._unsafeUnwrap();
@@ -1351,7 +1351,7 @@ describe("the launch of a stored plan, over a real database", () => {
             "SELECT p.thread_id AS plan_thread, r.thread_id AS run_thread, r.approved_at FROM cortex_runs r JOIN cortex_plans p USING (plan_id) WHERE r.run_id = $1",
             [run.runId],
         );
-        expect(rows).toEqual([{ plan_thread: null, run_thread: "thread-1", approved_at: null }]);
+        expect(rows).toEqual([{ plan_thread: "thread-1", run_thread: "thread-1", approved_at: null }]);
     });
 
     describe("launchPlanRun", () => {
@@ -1692,7 +1692,7 @@ describe("the launch of a stored plan, over a real database", () => {
 
         it("gives store_failed when a read of the store fails, and does not reject", async () => {
             await seedPlan(validPlan);
-            const flaky = poolFailingOn(pool, (text) => (text.includes("SELECT plan FROM cortex_plans") ? new Error("read boom") : undefined));
+            const flaky = poolFailingOn(pool, (text) => (text.includes("SELECT p.plan FROM cortex_plans") ? new Error("read boom") : undefined));
 
             const refusal = (await launchPlanRun(deps({ pool: flaky }), { session: session(), planId: PLAN_ID }))._unsafeUnwrapErr();
 
@@ -2171,7 +2171,7 @@ describe("the launch of a stored plan, over a real database", () => {
 
         it("wraps a failed read of the store as before, with the DbError on the cause", async () => {
             await seedPlan(validPlan);
-            const flaky = poolFailingOn(pool, (text) => (text.includes("SELECT plan FROM cortex_plans") ? new Error("read boom") : undefined));
+            const flaky = poolFailingOn(pool, (text) => (text.includes("SELECT p.plan FROM cortex_plans") ? new Error("read boom") : undefined));
 
             const failure = await toolFor({ pool: flaky })
                 .run()

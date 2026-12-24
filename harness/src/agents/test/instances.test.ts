@@ -82,7 +82,12 @@ function instancesOver(options: { readonly woken?: string[]; readonly stillRuns?
 function contextOf(scope: { analysisId: string; threadId: string }, invocationId: string): ToolContext {
     return {
         invocationId,
-        session: makeSession({ scope: { kind: "analysis", projectId: "p1", ...scope }, agentId: "conversation-agent", callPath: ["conversation-agent"] }),
+        session: makeSession({
+            user: "u-1",
+            scope: { kind: "analysis", projectId: "p1", ...scope },
+            agentId: "conversation-agent",
+            callPath: ["conversation-agent"],
+        }),
         signal: new AbortController().signal,
         callLock: createCallLock(),
         emit: () => undefined,

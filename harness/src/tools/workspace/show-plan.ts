@@ -47,7 +47,7 @@ export function createShowPlanTool(pool: PlanRowQuerier): Tool<z.infer<typeof Sh
             const resourceId = scopeResource(ctx.session.scope).resourceId;
             // "Plan not found" / "plan no longer parses" are expected outcomes —
             // discriminated data variants the model reasons about, not errors.
-            const card = unwrapOrThrow(await buildPlanCardData(pool, planId, resourceId, title));
+            const card = unwrapOrThrow(await buildPlanCardData(pool, planId, { analysisId: resourceId, viewer: { userId: ctx.session.identity.user } }, title));
             if (!card) return ok({ shown: false as const, reason: "plan_not_found" as const });
 
             await ctx.emit({

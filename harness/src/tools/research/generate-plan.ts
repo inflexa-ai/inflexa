@@ -1539,6 +1539,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                         const priorPlan = unwrapOrThrow(
                             await loadPlan(deps.pool, parentPlanId, {
                                 analysisId,
+                                viewer: { userId: ctx.session.identity.user },
                             }),
                         );
                         if (!priorPlan) {
