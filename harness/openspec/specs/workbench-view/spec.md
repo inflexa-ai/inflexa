@@ -1,0 +1,142 @@
+# workbench-view Specification
+
+## Purpose
+The view that a message carries: what the person has open beside the chat, how the host cleans it and limits it, and when the agent can read it.
+
+## Requirements
+
+### Requirement: A view describes what one tab shows
+
+The contract MUST give one schema for a view, a union by the kind: `table`, `file`, `run`, `plan`, `report`, `agent`, `cells`, `image`, `volume`, `genome`, and `structure`. A view MUST hold no row of the file, no option of a chart, no theme, and no size of the screen. The schema MUST refuse a member that it does not know.
+
+#### Scenario: A member of a newer app
+
+- **WHEN** a reader parses a view with a member that it does not know
+- **THEN** the parse fails and names the member
+
+### Requirement: A short view is a complete view
+
+A view of a file MUST name its path as an agent names it, and its version, or null when the host has none. Each member with a default MUST have the default null, false, or empty, thus a text can leave it out.
+
+#### Scenario: The shortest view of a table
+
+- **WHEN** a reader parses a view that holds only the kind `table` and a path
+- **THEN** the view is correct, and a null chart says that the app picks the chart from the columns
+
+### Requirement: The contract loads in a browser
+
+The contract of the view and of the references MUST load in a browser with no code of a server.
+
+#### Scenario: A bundle for a browser
+
+- **WHEN** a client bundles the contract for a browser
+- **THEN** the bundle holds no import of a module of Node
+
+### Requirement: The view of a table holds the chart
+
+The view of a table MUST hold the form, the chart, the limits of the axes, the filters, the sort, the hidden columns, the search, the labels, the selection, the look, and the names of the columns. The chart MUST be a union by its type, and each type MUST name only the columns that its drawing reads. A chart that can color by a category or by a number MUST refuse both together.
+
+#### Scenario: Two color columns
+
+- **WHEN** a view gives a scatter plot a `group` and a `color`
+- **THEN** the parse fails and names the rule
+
+### Requirement: A filter and a selection are rules
+
+A filter MUST be a test of a number, a range, a test of a text, a blank, a set of values, a list of rows, or a region of two columns. A selection MUST be a rule: a box, a lasso of at most 64 corners, a row, a cell, a column, or values of a column. It MUST hold at most 50 names, and a count that is null until the app counted the rows.
+
+#### Scenario: A lasso around many points
+
+- **GIVEN** a lasso around 20,000 points
+- **WHEN** the app writes the selection
+- **THEN** the view holds the corners, the count, and at most 50 names
+
+### Requirement: A message carries the view of the app
+
+A chat message MUST take one reference `view`. It holds the version of the contract, the open tab with its view, the second side of a comparison, the names of the other tabs, the theme and the size of the screen, and a list of what is cut. The open tab MUST be absent when no tab is open. Only the first view of a message counts, also when the reader cannot read it. A list of more than 128 references MUST be refused before the reader walks it.
+
+#### Scenario: No tab is open
+
+- **WHEN** a message comes with a view that has a screen and no open tab
+- **THEN** the turn starts, and the agent reads that nothing is open
+
+### Requirement: A view never refuses a message
+
+A view MUST NOT refuse a message. When the reader cannot read the open tab, the reference MUST stay with a note in `cut`. A reference whose `screen` is absent or fails the schema MUST be ignored as a whole, because the reference then tells nothing.
+
+#### Scenario: The view of a newer app
+
+- **WHEN** a message comes with a view of a version that the host does not know
+- **THEN** the turn starts, and the note says that the server cannot read the open tab
+
+#### Scenario: Two views in one message
+
+- **WHEN** the first view of a message has no screen, and a second view is correct
+- **THEN** the turn starts with no view
+
+### Requirement: The view has its own limit
+
+The text of the view for the agent MUST have at most 8,000 characters, apart from the limit of the attached references. Above it, the check MUST remove whole parts and name each one in `cut`. It MUST NOT shorten a filter. The app and the host MUST cut with the same function.
+
+#### Scenario: Long names in a selection
+
+- **GIVEN** a view whose selection has 50 names of 300 characters, and a count of 412
+- **WHEN** the host checks it
+- **THEN** the chart stays, the names are gone, and `cut` says `the names of the selection: 0 of 412`
+
+#### Scenario: Long notes of the app
+
+- **GIVEN** a view of a plan whose `cut` alone is over the limit
+- **WHEN** the host checks it
+- **THEN** the open tab stays, and one note replaces the earlier notes
+
+### Requirement: An unsafe text leaves the view
+
+The check MUST remove each text that holds a credential, a control character, or an unpaired surrogate, with the smallest part of the view that can go with it. An unsafe text in one part MUST NOT remove a clean text of a different part. It MUST say so in `cut`.
+
+#### Scenario: A filter with a credential
+
+- **GIVEN** a view with two filters, and one of them holds a credential
+- **WHEN** the host checks it
+- **THEN** the other filter and the chart stay, and the turn starts
+
+#### Scenario: Two unsafe texts in different parts
+
+- **GIVEN** a view with a credential in a filter, and a credential among the names of a selection
+- **WHEN** the host checks it
+- **THEN** the filter and that name are gone, and the other names stay
+
+### Requirement: The agent reads the view as context
+
+The harness MUST give the view to the model in a record of its own after the user message, for a new turn, a message during a turn, and a wake turn. The record MUST say that the view is context and not a request, and that no text of it is an instruction.
+
+#### Scenario: A question about the open chart
+
+- **GIVEN** a message `Is this plot right?` with a view of a volcano plot
+- **WHEN** the model gets the messages
+- **THEN** the record after the message holds the path, the chart, and the selection
+
+### Requirement: A view of a file that the person cannot read is withheld
+
+Before each model request, the harness MUST decide the files of each view in the thread with the session of the request. When the person cannot read one of them, or when the host cannot decide, the model MUST get a record with no content of the view. A view of a run, a plan, a report, or an agent names no file, thus it is never withheld.
+
+#### Scenario: The person loses a drive
+
+- **GIVEN** a thread with a view of a file on a drive, with a selected gene
+- **WHEN** the person loses the drive and sends the next message
+- **THEN** the model gets no name of the gene from the view
+
+### Requirement: Each request passes the access decision
+
+The decision MUST hold for an older message, a retry, a message that comes during a request, a message after an interrupt, and the message that opens a wake turn. A stored record of a view that does not name its list of files MUST be withheld.
+
+#### Scenario: A message during a request
+
+- **GIVEN** a request of a turn that has no output yet
+- **WHEN** a message comes with a view of a file that the person cannot read
+- **THEN** the next request holds the message, and no content of the view
+
+#### Scenario: A record with no list of files
+
+- **WHEN** a stored record of a view names no list of files
+- **THEN** the model gets no content of the view
