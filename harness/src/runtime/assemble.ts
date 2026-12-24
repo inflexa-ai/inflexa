@@ -30,6 +30,7 @@ import { createThreadWatches } from "../app/thread-stream.js";
 import { createAgentInstances } from "../agents/instances.js";
 import { registerRunAgentTurns, type RunAgentDeps } from "../agents/run-agent-turn.js";
 import { decisionsOf, type RunDecision } from "../state/run-decisions.js";
+import { personMessagesOf, type RunPersonMessage } from "../state/run-person-messages.js";
 import { answerRunAsk, openRunAsksOf, openRunAsksOfRuns, type RunAsk, type RunAskAnswerOutcome, type RunAskReply } from "../agents/run-asks.js";
 import { createWork, type WorkSurface } from "../app/work.js";
 import { createRunCanceler, type RunCanceler } from "../execution/run-canceler.js";
@@ -419,11 +420,12 @@ export type CoreRuntime = {
         readonly all: () => ReadonlyMap<string, McpServerFailure>;
     };
     /**
-     * The runs of the runtime: the decisions of a run in their order, the open asks of the run agents of an analysis,
+     * The runs of the runtime: the decisions of a run in their order, the marks of the messages of persons to it, the open asks of the run agents of an analysis,
      * and the answer of a person to one of them. The first answer wins.
      */
     readonly runs: {
         readonly decisionsOf: (runId: string) => Promise<RunDecision[]>;
+        readonly personMessagesOf: (runId: string) => Promise<RunPersonMessage[]>;
         readonly openAsksOf: (analysisId: string) => Promise<RunAsk[]>;
         /** The open asks of the run agents of some runs, over the analyses, in one read. */
         readonly openAsksOfRuns: (runIds: readonly string[]) => Promise<RunAsk[]>;
@@ -860,6 +862,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         memory,
         runs: {
             decisionsOf: async (runId) => unwrapOrThrow(await decisionsOf(conversation.pool, runId)),
+            personMessagesOf: async (runId) => unwrapOrThrow(await personMessagesOf(conversation.pool, runId)),
             openAsksOf: async (analysisId) => unwrapOrThrow(await openRunAsksOf(conversation.pool, analysisId)),
             openAsksOfRuns: async (runIds) => unwrapOrThrow(await openRunAsksOfRuns(conversation.pool, runIds)),
             answerAsk: async (input) => unwrapOrThrow(await answerRunAsk(conversation.pool, inboxKinds, input)),
