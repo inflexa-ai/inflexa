@@ -4,9 +4,11 @@
  * wakes the run agent, thus a start or a submitted summary waits for its next turn, unless the run agent watches it. The run agent reports to the thread that launched the run with `agent.report`.
  */
 
+import { z } from "zod";
+
 import { CALL_ITEM_PRIORITY } from "../background/kinds.js";
 import { fromAgentItem } from "./agent-kinds.js";
-import type { ItemPayload } from "./items.js";
+import type { InboxItem, ItemPayload } from "./items.js";
 import type { KindEntry } from "./kinds.js";
 
 const textOf = (value: ItemPayload[string] | undefined): string => (typeof value === "string" ? value : JSON.stringify(value ?? null));
@@ -35,6 +37,26 @@ export type RunAgentProgressPayload = RunAgentChatItemPayload & { readonly seq: 
 /** `agent.report` of a run agent at the end of its run: the synthesis and its path, or the reason of the report. It wakes. */
 export type RunAgentReportPayload = RunAgentChatItemPayload & { readonly text: string; readonly synthesisPath: string | null };
 
+const FilesNotStoredSchema = z.array(z.object({ path: z.string(), error: z.string() }));
+
+/** The files that the host does not hold, as an item names them. */
+const filesOf = (value: ItemPayload[string] | undefined): z.infer<typeof FilesNotStoredSchema> => FilesNotStoredSchema.safeParse(value).data ?? [];
+const fileLines = (files: z.infer<typeof FilesNotStoredSchema>): string[] => files.map(({ path, error }) => `- ${path}: ${error}`);
+
+function submittedText({ payload }: Pick<InboxItem, "payload">): string {
+    const run = `[run ${textOf(payload.runId)}]`;
+    const summary = typeof payload.summaryPath === "string" ? `with its summary at ${payload.summaryPath}` : undefined;
+    const files = filesOf(payload.filesNotStored);
+    if (files.length === 0) {
+        return `${run} A step submitted its summary. The latest is ${textOf(payload.stepId)}, ${summary ?? "with no summary"}. Read a summary with read_file when you need it.`;
+    }
+    return [
+        `${run} The step ${textOf(payload.stepId)} completed, ${summary ?? "with no summary"}. The platform did not store these outputs of the step:`,
+        ...fileLines(files),
+        "The steps that depend on it got the same list. Ask the person when the result of the run needs a file that nobody can make again.",
+    ].join("\n");
+}
+
 function entry(fields: Omit<KindEntry, "audience" | "priority">): KindEntry {
     return { audience: "notification", priority: CALL_ITEM_PRIORITY, ...fields };
 }
@@ -51,6 +73,11 @@ function renderStepsEnded(payload: ItemPayload): string {
     const reused = listOf(payload.reused);
     if (reused.length > 0) {
         lines.push(`Completed in an earlier run and reused, thus no step item came for them. Their summaries: ${reused.join(", ")}.`);
+    }
+    const notStored = filesOf(payload.reusedNotStored);
+    if (notStored.length > 0) {
+        const more = Number(payload.reusedNotStoredCount) - notStored.length;
+        lines.push("The platform did not store these outputs of the reused steps:", ...fileLines(notStored), ...(more > 0 ? [`(+${more} more)`] : []));
     }
     const noSummary = listOf(payload.noSummary);
     if (noSummary.length > 0) lines.push(`Completed with no summary, thus read their files for their results: ${noSummary.join(", ")}.`);
@@ -74,12 +101,17 @@ function renderStepsEnded(payload: ItemPayload): string {
 export const RUN_AGENT_KINDS: Readonly<Record<RunAgentItemKind, KindEntry>> = {
     "step.submitted": entry({
         idOf: (payload) => `step.submitted:${textOf(payload.runId)}:${textOf(payload.stepId)}`,
-        coalesceKeyOf: (payload) => `run:${textOf(payload.runId)}:submitted`,
+        // A coalesced item shows only the latest step, and the files of an earlier step would get lost.
+        coalesceKeyOf: (payload) =>
+            filesOf(payload.filesNotStored).length === 0
+                ? `run:${textOf(payload.runId)}:submitted`
+                : `run:${textOf(payload.runId)}:submitted:${textOf(payload.stepId)}`,
         wakes: () => false,
-        render: (item) =>
-            `[run ${textOf(item.payload.runId)}] A step submitted its summary. The latest is ${textOf(item.payload.stepId)}, ` +
-            `with its summary at ${textOf(item.payload.summaryPath)}. Read a summary with read_file when you need it.`,
-        display: (item) => ({ title: `${textOf(item.payload.stepId)} submitted`, detail: textOf(item.payload.summaryPath) }),
+        render: submittedText,
+        display: (item) => ({
+            title: `${textOf(item.payload.stepId)} submitted`,
+            detail: typeof item.payload.summaryPath === "string" ? item.payload.summaryPath : "no summary",
+        }),
     }),
     "step.reported": entry({
         idOf: (payload) => `step.reported:${textOf(payload.runId)}:${textOf(payload.stepId)}`,

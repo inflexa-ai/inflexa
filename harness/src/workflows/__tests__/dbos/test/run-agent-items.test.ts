@@ -55,6 +55,10 @@ type RunCase = {
     /** The steps that a retry reused, each mapped to the run that ran it. */
     readonly reused: Readonly<Record<string, string>>;
     readonly readAccess: ReadAccess;
+    /** The files of each step that the host does not hold. */
+    readonly notStored: Readonly<Record<string, SandboxStepResult["filesNotStored"]>>;
+    /** The steps that complete with no summary. */
+    readonly noSummary: readonly string[];
     /** The seed that each step got at its dispatch. */
     readonly seeds: Map<string, string>;
 };
@@ -86,7 +90,14 @@ const sandboxStep = DBOS.registerWorkflow(
         const status = current.outcomes[input.stepId] ?? "complete";
         return Promise.resolve(
             status === "complete"
-                ? { status, durationMs: 1, finishReason: null, error: null }
+                ? {
+                      status,
+                      durationMs: 1,
+                      finishReason: null,
+                      error: null,
+                      filesNotStored: current.notStored[input.stepId],
+                      summarized: !current.noSummary.includes(input.stepId),
+                  }
                 : { status, durationMs: 1, finishReason: null, error: "The count matrix has no gene ids." },
         );
     },
@@ -203,6 +214,7 @@ async function run(
         readonly reused?: Readonly<Record<string, string>>;
         /** The steps that complete with no summary, in a run with a synthesis. */
         readonly noSummary?: readonly string[];
+        readonly notStored?: RunCase["notStored"];
         readonly readAccess?: ReadAccess;
         /** The run agent failed before the end of the steps: its outcome mark exists when the steps end. */
         readonly agentFailedEarly?: boolean;
@@ -261,6 +273,8 @@ async function run(
         dependsOn: before.dependsOn ?? {},
         reused: before.reused ?? {},
         readAccess: before.readAccess ?? readAccessOver(workspaceRoot),
+        notStored: before.notStored ?? {},
+        noSummary: before.noSummary ?? [],
         seeds: new Map(),
     };
     cases.set(runId, current);
@@ -380,6 +394,34 @@ describe("the items of the run agent", () => {
         expect(rendered[3]).toContain(`[run ${done.runId}] A step submitted its summary.`);
         expect(rendered[3]).toContain("(This notification occurred 3 times.)");
         expect(rendered[4]).toContain("This run has no synthesis. End the run with report");
+    });
+
+    it("gives the files that are not stored in an item of their own, which wakes nothing and which no later submit replaces", async () => {
+        const missing = { path: "runs/r/s1/work/a.csv", error: "The storage refused the name of the file." };
+        const done = await run("not-stored", { s1: "complete", s2: "complete", s3: "complete" }, { chat: "wake" }, undefined, [], {
+            notStored: { s1: [missing] },
+        });
+
+        const submitted = (await itemsOf(done.runThreadId)).filter((item) => item.kind === "step.submitted");
+        expect(submitted.map((item) => item.wake)).toEqual([false, false]);
+        expect(submitted.find((item) => Array.isArray(item.payload.filesNotStored))?.count).toBe(1);
+        expect(submitted.find((item) => item.payload.filesNotStored === null)?.count).toBe(2);
+        const taken = unwrapOrThrow(await takeItems(rig.pool, done.runThreadId, { turnId: "turn-1", step: "opening" }));
+        const texts = renderItems(kinds, taken).map((item) => item.text);
+        expect(texts.filter((text) => text.includes(`- ${missing.path}: ${missing.error}`))).toHaveLength(1);
+    });
+
+    it("gives the files that are not stored of a step with no summary, and no item for a step with neither", async () => {
+        const missing = { path: "runs/r/s1/work/a.csv", error: "The storage refused the name of the file." };
+        const done = await run("not-stored-no-summary", { s1: "complete", s2: "complete" }, { chat: "wake" }, undefined, [], {
+            notStored: { s1: [missing] },
+            noSummary: ["s1", "s2"],
+        });
+
+        const submitted = (await itemsOf(done.runThreadId)).filter((item) => item.kind === "step.submitted");
+        expect(submitted.map((item) => item.payload)).toEqual([{ runId: done.runId, stepId: "s1", summaryPath: null, filesNotStored: [missing] }]);
+        const taken = unwrapOrThrow(await takeItems(rig.pool, done.runThreadId, { turnId: "turn-1", step: "opening" }));
+        expect(renderItems(kinds, taken).some((item) => item.text.includes("The step s1 completed, with no summary."))).toBe(true);
     });
 
     it("wakes the run agent for a reported blocker, and gives an observer the report with no wake", async () => {

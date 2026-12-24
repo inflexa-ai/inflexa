@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import { storedJson } from "../lib/stored-json.js";
 import type { Querier } from "./db.js";
 import { StepExecutionRowSchema, type StepExecutionRow } from "./schema.js";
 
@@ -100,6 +101,7 @@ export function insertStepExecution(pool: Querier, input: InsertStepExecutionInp
             completed_at = NULL,
             duration_ms = NULL,
             error = NULL,
+            files_not_stored = NULL,
             attempts = 1,
             last_error_class = NULL,
             finish_reason = NULL,
@@ -120,6 +122,8 @@ export function insertStepExecution(pool: Querier, input: InsertStepExecutionInp
         });
     });
 }
+
+export type FileNotStored = { readonly path: string; readonly error: string };
 
 /**
  * Look up a step execution by its DBOS child workflow id. The parent
@@ -143,6 +147,7 @@ export type UpdateStepExecutionInput = {
     hitMaxSteps?: boolean | null;
     /** The token usage of the step's result, stored as JSONB. Null clears it; omitting it leaves the column untouched. */
     usage?: TokenUsageRollup | null;
+    filesNotStored?: readonly FileNotStored[] | null;
 };
 
 /**
@@ -195,6 +200,9 @@ export function updateStepExecution(pool: Querier, runId: string, stepId: string
     }
     if (update.usage !== undefined) {
         push("usage", update.usage === null ? null : JSON.stringify(update.usage));
+    }
+    if (update.filesNotStored !== undefined) {
+        push("files_not_stored", update.filesNotStored?.length ? storedJson(update.filesNotStored) : null);
     }
 
     values.push(runId);
@@ -293,6 +301,27 @@ export function queryStepsByRun(pool: StepRowQuerier, runId: string): ResultAsyn
             values: [runId],
         });
         return result.rows.map(mapStepExecutionRow);
+    });
+}
+
+const FilesNotStoredSchema = z.array(z.object({ path: z.string(), error: z.string() }));
+
+export function queryFilesNotStored(
+    pool: Querier,
+    analysisId: string,
+    steps: readonly { runId: string; stepId: string }[],
+): ResultAsync<{ runId: string; stepId: string; files: FileNotStored[] }[], DbError> {
+    return tryQuery("stepExecutions.queryFilesNotStored", async () => {
+        if (steps.length === 0) return [];
+        const { rows } = await pool.query<{ run_id: string; step_id: string; files_not_stored: unknown }>({
+            text: `SELECT s.run_id, s.step_id, s.files_not_stored
+                   FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS requested(run_id, step_id, position)
+                   JOIN cortex_step_executions s ON s.run_id = requested.run_id AND s.step_id = requested.step_id
+                   WHERE s.analysis_id = $1 AND s.files_not_stored <> '[]'::jsonb
+                   ORDER BY requested.position`,
+            values: [analysisId, steps.map((step) => step.runId), steps.map((step) => step.stepId)],
+        });
+        return rows.map((row) => ({ runId: row.run_id, stepId: row.step_id, files: FilesNotStoredSchema.parse(row.files_not_stored) }));
     });
 }
 

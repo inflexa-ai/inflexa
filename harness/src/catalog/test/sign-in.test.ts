@@ -47,9 +47,9 @@ describe("hostFailureOf", () => {
     it("finds the failure in a recorded error, which keeps the value of a file error and not its cause", () => {
         const recorded = Object.assign(new Error("fetch_failed"), {
             name: "ResultError",
-            value: { type: "fetch_failed", op: "host.read", cause: { name: "HostOutage", message: "the service restarts" } },
+            value: { type: "fetch_failed", op: "host.read", cause: { name: "HostOutage", message: "the service restarts", code: "catalog_unavailable" } },
         });
-        expect(hostFailureOf(recorded)).toMatchObject({ name: "HostOutage", message: "the service restarts" });
+        expect(hostFailureOf(recorded)).toMatchObject({ name: "HostOutage", message: "the service restarts", code: "catalog_unavailable" });
     });
 
     it("gives nothing for each other failure", () => {

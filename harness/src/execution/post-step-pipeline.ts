@@ -30,8 +30,8 @@ import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { writeFileWithinRoot } from "../lib/fs-helpers.js";
 
 import type { ArtifactRegistry } from "./artifact-registry.js";
-import { registerStepArtifacts, type ArtifactRegistrationFailure, type RegisteredFiles } from "./artifact-registration.js";
-import { reconcileManifestWithDisk } from "./reconcile-manifest.js";
+import { readStepFiles, registerStepArtifacts, type ArtifactRegistrationFailure, type RegisteredFiles, type StepFiles } from "./artifact-registration.js";
+import { reconcileManifestWithDisk, reconcileOutputsWithDisk } from "./reconcile-manifest.js";
 import { generateFileMetadata as coreGenerateFileMetadata, type FileMetadataResult, type OutputFile, type OutputNote } from "./artifact-metadata.js";
 import { sizeOf, stepEntries } from "./step-datasets.js";
 import { generateStepSummary as coreGenerateStepSummary } from "./step-summary.js";
@@ -162,6 +162,24 @@ export function describeStepRegistrationFailure(failure: StepRegistrationFailure
     }
 }
 
+/** The files of a step that registered them before a restart. It reads only the directory of the step, and calls no host. */
+export async function readFilesOfRegisteredStep(
+    deps: PostStepPipelineDeps,
+    { input, lineageCollector, stepDir }: PostStepContext,
+    manifest: readonly ArtifactManifestEntry[],
+): Promise<StepFiles> {
+    const reconciled = await reconcileOutputsWithDisk({
+        workspaceRoot: await deps.resolveWorkspaceRoot(input.analysisId),
+        runId: input.runId,
+        stepId: input.stepId,
+        agentId: input.agentId,
+        manifest: [...manifest],
+        collector: lineageCollector,
+        logger: deps.logger,
+    });
+    return await readStepFiles(stepDir, reconciled.manifest, deps.logger ?? createNoopLogger());
+}
+
 /**
  * Reconcile the manifest against disk (drop phantoms, rehash) and register the
  * survivors: their items, then the injected `ArtifactRegistry`. Fail-fast
@@ -199,7 +217,7 @@ export async function reconcileAndRegisterStepArtifacts(
         logger: deps.logger,
     });
 
-    if (reconciled.manifest.length === 0) return ok({ entries: [], columns: new Map() });
+    if (reconciled.manifest.length === 0) return ok({ entries: [], columns: new Map(), notStored: [] });
 
     const registered = await registerStepArtifacts(
         deps.pool,
@@ -248,7 +266,7 @@ export async function reconcileAndRegisterStepArtifacts(
         return err({ kind: "rejected", message: msg });
     }
 
-    return ok({ entries: reg.entries, columns: reg.columns });
+    return ok({ entries: reg.entries, columns: reg.columns, notStored: reg.notStored });
 }
 
 /** The note of each file by its working path: its own note first, then the note of its group. */

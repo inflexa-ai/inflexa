@@ -80,6 +80,7 @@ import { keepTheLastAttemptOfAProfileAndTheDigestOfANote } from "./2026122416000
 import { keepTheReasonOfADownload } from "./20261224170000_keep_the_reason_of_a_download.js";
 import { keepTheWorkbenchStates } from "./20261224180000_keep_the_workbench_states.js";
 import { markAnAdHocPlan } from "./20261224190000_mark_an_ad_hoc_plan.js";
+import { keepTheFilesThatAreNotStored } from "./20261224200000_keep_the_files_that_are_not_stored.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -168,5 +169,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261224170000_keep_the_reason_of_a_download": keepTheReasonOfADownload,
         "20261224180000_keep_the_workbench_states": keepTheWorkbenchStates,
         "20261224190000_mark_an_ad_hoc_plan": markAnAdHocPlan,
+        "20261224200000_keep_the_files_that_are_not_stored": keepTheFilesThatAreNotStored,
     };
 }

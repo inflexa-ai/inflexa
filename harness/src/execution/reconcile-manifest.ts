@@ -94,9 +94,23 @@ export type ReconcileManifestResult = {
     droppedCount: number;
 };
 
+type ReconcileOutputsInput = Omit<ReconcileManifestInput, "beyond" | "resourceId">;
+
+function reconcileLogger({ logger, runId, stepId, agentId }: ReconcileOutputsInput): Logger {
+    return (logger ?? createNoopLogger()).named("reconcile-manifest").with({ runId, stepId, agentId });
+}
+
 export async function reconcileManifestWithDisk(input: ReconcileManifestInput): Promise<ReconcileManifestResult> {
-    const { workspaceRoot, resourceId, runId, stepId, agentId, manifest, collector } = input;
-    const logger = (input.logger ?? createNoopLogger()).named("reconcile-manifest").with({ runId, stepId, agentId });
+    const { workspaceRoot, resourceId, runId, stepId, agentId, collector } = input;
+    const outputs = await reconcileOutputsWithDisk(input);
+    await fillInputHashesFromDisk(collector, workspaceRoot, resourceId, runId, stepId, agentId, reconcileLogger(input), input.beyond);
+    return outputs;
+}
+
+/** The outputs of the manifest alone. It attests no input, thus it reads only the directory of the step. */
+export async function reconcileOutputsWithDisk(input: ReconcileOutputsInput): Promise<ReconcileManifestResult> {
+    const { workspaceRoot, runId, stepId, agentId, manifest, collector } = input;
+    const logger = reconcileLogger(input);
     const stepRoot = path.join(workspaceRoot, "runs", runId, stepId);
 
     const reconciled: ArtifactManifestEntry[] = [];
@@ -160,8 +174,6 @@ export async function reconcileManifestWithDisk(input: ReconcileManifestInput): 
         collector.keepUnchangedFileToolWrite(entry.path, hash);
         reconciled.push({ ...entry, hash, size: info.size });
     }
-
-    await fillInputHashesFromDisk(collector, workspaceRoot, resourceId, runId, stepId, agentId, logger, input.beyond);
 
     return { manifest: reconciled, droppedCount };
 }

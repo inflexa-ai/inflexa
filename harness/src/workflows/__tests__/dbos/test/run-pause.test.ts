@@ -46,7 +46,8 @@ import type { RunAuthorizer } from "../../../../execution/run-authorizer.js";
 import { createRunCanceler } from "../../../../execution/run-canceler.js";
 import { createDbosRunLauncher } from "../../../../execution/dbos-run-launcher.js";
 import { RUN_AGENT_OUTCOME_TOPIC } from "../../../../agents/run-agent-turn.js";
-import { defaultKindRegistry } from "../../../../inbox/kinds.js";
+import { defaultKindRegistry, renderItems } from "../../../../inbox/kinds.js";
+import { takeItems } from "../../../../inbox/items.js";
 import { withTransaction } from "../../../../lib/db-result.js";
 import type { GateFailure } from "../../../../lib/hooks.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
@@ -57,11 +58,20 @@ import type { SandboxClient } from "../../../../sandbox/client.js";
 import { fakeLeases, leaseOverClient } from "../../../../sandbox/__fixtures__/leases.js";
 import type { SandboxRef } from "../../../../sandbox/types.js";
 import type { AnalysisStep } from "../../../../schemas/workflow-state.js";
-import { insertRun, queryRun, queryRunsByAnalysis, queryStepsByRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../../../state/index.js";
+import {
+    insertRun,
+    queryFilesNotStored,
+    queryRun,
+    queryRunsByAnalysis,
+    queryStepsByRun,
+    updateRunStatus,
+    upsertAnalysis,
+    upsertPlan,
+} from "../../../../state/index.js";
 import { queryAnalysisTimeline, type TimelineEvent } from "../../../../state/timeline.js";
 import { queryPausesOfWork, type PauseRecord } from "../../../../state/paused-work.js";
 import { reply, scriptedModel, text, type ScriptedFailure, type ScriptStep } from "../../../../testing.js";
-import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
+import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisInput, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
 import { runSandboxStepBody, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../../../sandbox-step.js";
 import { createReadAccess } from "../../../../workspace/read-access.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../../workspace/project-view.js";
@@ -118,6 +128,10 @@ type RunCase = {
     readonly outage?: { readonly of: "catalog" | "run-view" | "step-view"; down: boolean; failures: number };
     /** The steps that a step waits for. Absent: none. */
     readonly dependsOn?: Readonly<Record<string, readonly string[]>>;
+    /** The delays of the timer of an outage in a step. Absent: the default. */
+    readonly retryDelaysMs?: readonly number[];
+    /** Runs before each release of the machine of a step, thus a test can stop a process there. Absent: nothing. */
+    readonly beforeRelease?: () => Promise<void>;
     /** The ids of the steps whose child workflow started, in start order. */
     readonly childStarts: string[];
     /** The ids of the steps whose body ended, one for each execution. */
@@ -167,13 +181,21 @@ function stepDeps(current: RunCase, stepId: string): SandboxStepDeps {
     const script = current.scripts.get(stepId);
     if (script === undefined) throw new Error(`no script for the step ${stepId}`);
     const services = testCatalogServices(createInMemoryCatalog());
+    const leases = fakeLeases(leaseOverClient(current.sandboxClient, SANDBOX_REF));
     return {
         pool: rig.pool,
         runAuthorizer: mandateAuthorizer(current),
         provider: script.provider,
         embedding: { dimensions: 3, embed: (texts: readonly string[]) => okAsync(texts.map(() => [0, 0, 0])) },
-        leases: fakeLeases(leaseOverClient(current.sandboxClient, SANDBOX_REF)),
+        leases: {
+            ...leases,
+            release: async (...args) => {
+                await current.beforeRelease?.();
+                await leases.release(...args);
+            },
+        },
         artifactRegistry: current.artifactRegistry,
+        pauseRetryDelaysMs: current.retryDelaysMs,
         instances: current.instances,
         workspaceFs: {
             ...makeFakeWorkspaceFs(),
@@ -273,7 +295,7 @@ function planStep(id: string, dependsOn: readonly string[] = []): AnalysisStep {
 }
 
 const parent = DBOS.registerWorkflow(
-    async (input: { analysisId: string; planId: string }): Promise<ExecuteAnalysisResult> => {
+    async (input: { analysisId: string; planId: string } & Partial<Pick<ExecuteAnalysisInput, "reusedStepRunById">>): Promise<ExecuteAnalysisResult> => {
         const runId = DBOS.workflowID;
         if (runId === undefined) throw new Error("the run has no workflow id");
         const current = caseOf(runId);
@@ -289,6 +311,7 @@ const parent = DBOS.registerWorkflow(
                     planStepById: Object.fromEntries(current.stepIds.map((id) => [id, planStep(id, current.dependsOn?.[id])])),
                     agentByStepId: Object.fromEntries(current.stepIds.map((id) => [id, AGENT_ID])),
                     synthesisEnabled: false,
+                    reusedStepRunById: input.reusedStepRunById,
                     runSession: {
                         identity: { user: "u-1", org: "org-1" },
                         scope: { kind: "analysis", analysisId: input.analysisId, projectId: "p1" },
@@ -342,7 +365,21 @@ const acceptingRegistry: ArtifactRegistry = {
 /** Make the analysis, the plan, and the run row, and the case of the run. The run id is the id of the parent workflow. */
 async function prepareRun(
     prefix: string,
-    values: Partial<Pick<RunCase, "sandboxClient" | "artifactRegistry" | "runCharge" | "instances" | "mandate" | "refusedView" | "outage" | "dependsOn">> & {
+    values: Partial<
+        Pick<
+            RunCase,
+            | "sandboxClient"
+            | "artifactRegistry"
+            | "runCharge"
+            | "instances"
+            | "mandate"
+            | "refusedView"
+            | "outage"
+            | "dependsOn"
+            | "retryDelaysMs"
+            | "beforeRelease"
+        >
+    > & {
         readonly scripts: Readonly<Record<string, readonly ScriptStep[]>>;
     },
 ): Promise<{ runId: string; planId: string; current: RunCase }> {
@@ -384,6 +421,8 @@ async function prepareRun(
         refusedView: values.refusedView,
         outage: values.outage,
         dependsOn: values.dependsOn,
+        retryDelaysMs: values.retryDelaysMs,
+        beforeRelease: values.beforeRelease,
         childStarts: [],
         childEnds: [],
         bodyEnded: false,
@@ -871,6 +910,183 @@ describe("the pause of a run", () => {
         expect(result.status).toBe("completed");
         expect(order).toEqual(["register", "sync", "register", "sync"]);
         expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
+    }, 60_000);
+
+    /** A run with one step, whose registration meets each outcome in order, and then passes. */
+    async function registering(prefix: string, retryDelaysMs: readonly number[], outcomes: readonly GateFailure[]) {
+        const left = [...outcomes];
+        const { runId, planId, current } = await prepareRun(prefix, {
+            scripts: { S1: completesStep() },
+            retryDelaysMs,
+            artifactRegistry: {
+                register: () => {
+                    const failure = left.shift();
+                    return failure === undefined ? okAsync({ registered: [], failed: [], failedCount: 0 }) : errAsync(failure);
+                },
+                sync: () => okAsync(undefined),
+            },
+        });
+        const output = join(workspaceRoot, "runs", runId, "S1", "output");
+        await mkdir(output, { recursive: true });
+        await writeFile(join(output, "result.csv"), "gene,count\nTP53,7\n");
+        const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+        const pauseOf = (state: PauseRecord["state"], attempt: number): Promise<PauseRecord> =>
+            waitFor(`${state} with the attempt ${attempt}`, async () =>
+                (await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))
+                    ._unsafeUnwrap()
+                    .find((row) => row.state === state && row.attempt === attempt),
+            );
+        return { runId, current, handle, pauseOf, left };
+    }
+
+    const STORAGE_OUTAGE: GateFailure = { reason: "10.0.0.7 does not answer", suspend: false, transient: true, code: "storage_unavailable" };
+
+    it("an outage of the storage at the end of a step waits on the timer, and the agent does not run again", async () => {
+        const { current, handle, pauseOf, left } = await registering("run-pause-storage", [1_000], [STORAGE_OUTAGE, STORAGE_OUTAGE]);
+
+        for (const attempt of [0, 1]) {
+            expect(await pauseOf("retrying", attempt)).toMatchObject({
+                waiter: { kind: "step", stepId: "S1" },
+                cause: { kind: "host", reason: "storage_unavailable" },
+            });
+        }
+
+        expect((await handle.getResult()).status).toBe("completed");
+        expect(left).toEqual([]);
+        expect(current.scripts.get("S1")?.calls).toHaveLength(completesStep().length);
+    }, 60_000);
+
+    it("a hold and a resume of the wait for the storage start the count of the retries again", async () => {
+        const { runId, current, handle, pauseOf } = await registering(
+            "run-pause-storage-hold",
+            [500, 60_000],
+            [STORAGE_OUTAGE, STORAGE_OUTAGE, STORAGE_OUTAGE],
+        );
+        await pauseOf("retrying", 1);
+
+        const surface = createWork({ pool: rig.pool, ...WORK_DEPS });
+        expect(await surface.hold(sessionOf(current.analysisId), runId)).toEqual({ kind: "held", workflows: 1 });
+        await pauseOf("paused", 1);
+        await resume(current, runId);
+
+        await pauseOf("retrying", 0);
+        expect((await handle.getResult()).status).toBe("completed");
+    }, 60_000);
+
+    for (const [name, refusal, state] of [
+        ["an outage of the storage", STORAGE_OUTAGE, "retrying"],
+        ["a refusal with the suspend flag", { reason: "r", suspend: true }, "paused"],
+    ] as const) {
+        it(`a restart during the wait for ${name} keeps the wait and the work of the agent, also when the gate answers again`, async () => {
+            const { runId, current, pauseOf } = await registering("run-pause-storage-restart", [600_000], [refusal]);
+            const row = await pauseOf(state, 0);
+            await waitFor("the recorded wait", async () => ((await recordsItsDeadline(row.workflowId)) ? true : undefined));
+
+            for (const workflowId of [runId, row.workflowId]) await DBOS.resumeWorkflow(workflowId);
+            await waitFor("the recovered step", () => Promise.resolve(current.childStarts.length === 2 || undefined));
+            await resume(current, runId);
+
+            expect((await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(runId).getResult()).status).toBe("completed");
+            expect(current.scripts.get("S1")?.calls).toHaveLength(completesStep().length);
+        }, 60_000);
+    }
+
+    const REFUSED: GateFailure = { reason: "r", suspend: false };
+    const NOT_STORED = { path: "runs/r/S1/work/a.csv", error: "The file is a link to a place outside of the step." };
+    for (const [name, first, later, end] of [
+        ["a registration that passed, when the host then suspends", undefined, { reason: "r", suspend: true }, "completed"],
+        ["a registration that passed, when the storage then does not answer", undefined, STORAGE_OUTAGE, "completed"],
+        ["a registration that failed, when the host then answers", REFUSED, undefined, "failed"],
+    ] as const) {
+        it(`a restart after ${name}, keeps the outcome and registers nothing again`, async () => {
+            const released = Promise.withResolvers<undefined>();
+            const stopped = Promise.withResolvers<never>();
+            let releases = 0;
+            let registrations = 0;
+            const { runId, planId, current } = await prepareRun("run-registered-restart", {
+                scripts: { S1: completesStep() },
+                beforeRelease: async () => {
+                    releases += 1;
+                    if (releases > 1) return;
+                    released.resolve(undefined);
+                    await stopped.promise;
+                },
+                artifactRegistry: {
+                    register: () => {
+                        registrations += 1;
+                        const failure = registrations === 1 ? first : later;
+                        return failure === undefined ? okAsync({ registered: [], failed: [], failedCount: 0, notCounted: [NOT_STORED] }) : errAsync(failure);
+                    },
+                    sync: () => okAsync(undefined),
+                },
+            });
+            const output = join(workspaceRoot, "runs", runId, "S1", "output");
+            await mkdir(output, { recursive: true });
+            await writeFile(join(output, "result.csv"), "gene,count\nTP53,7\n");
+            await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+            await released.promise;
+            const step = (await queryStepsByRun(rig.pool, runId))._unsafeUnwrap()[0]?.childWorkflowId;
+            if (step === null || step === undefined) throw new Error("the step has no workflow");
+
+            for (const workflowId of [runId, step]) await DBOS.resumeWorkflow(workflowId);
+            const outcome = await waitFor("the end or a wait of the run", async () => {
+                const waits = (await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap();
+                if (waits.length > 0) return "waits";
+                const status = (await queryRun(rig.pool, runId))._unsafeUnwrap()?.status;
+                return status === "running" ? undefined : status;
+            });
+            stopped.reject(new Error("the process stopped"));
+            await waitFor("the end of the old execution of the step", () => Promise.resolve(current.childEnds.length === 2 || undefined));
+
+            expect({ outcome, registrations }).toEqual({ outcome: end, registrations: 1 });
+            await DBOS.retrieveWorkflow(runId).getResult();
+            const stored = (await queryFilesNotStored(rig.pool, current.analysisId, [{ runId, stepId: "S1" }]))._unsafeUnwrap();
+            expect(stored.flatMap((row) => row.files)).toEqual(end === "completed" ? [NOT_STORED] : []);
+            const outputs: unknown[] = [];
+            for await (const part of DBOS.readStream<{ type: string; files: { path: string }[] }>(step, "events"))
+                if (part.type === "data-step-output") outputs.push(part.files.map((file) => file.path));
+            expect(outputs).toEqual(end === "completed" ? [["output/result.csv"]] : []);
+        }, 60_000);
+    }
+
+    it("a failed registration with no transient flag fails the step", async () => {
+        const { handle } = await registering("run-pause-storage-final", [500], [{ reason: "r", suspend: false, code: "storage_unavailable" }]);
+
+        expect(await handle.getResult()).toMatchObject({ status: "failed", failedSteps: ["S1"] });
+    }, 60_000);
+
+    it("the next step reads the files that are not stored in its first message", async () => {
+        const missing = { path: "runs/r/S1/work/a.csv", error: "The file is a link to a place outside of the step." };
+        const { runId, planId, current } = await prepareRun("run-not-stored", {
+            scripts: { S1: completesStep(), S2: completesStep() },
+            dependsOn: { S2: ["S1"] },
+            artifactRegistry: {
+                register: ({ stepId }) => okAsync({ registered: [], failed: [], failedCount: 0, notCounted: stepId === "S1" ? [missing] : undefined }),
+                sync: () => okAsync(undefined),
+            },
+        });
+        const output = join(workspaceRoot, "runs", runId, "S1", "output");
+        await mkdir(output, { recursive: true });
+        await writeFile(join(output, "result.csv"), "gene,count\nTP53,7\n");
+        const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+
+        expect((await handle.getResult()).status).toBe("completed");
+        const seedOf = (stepId: string): string => JSON.stringify(current.scripts.get(stepId)?.calls[0]?.prompt);
+        expect(seedOf("S2")).toContain(`\`${missing.path}\` (S1): ${missing.error}`);
+        expect(seedOf("S1")).not.toContain("not stored");
+
+        // A retry reuses S1, thus the list comes from the row of the first run.
+        const retry = await prepareRun("run-not-stored-retry", { scripts: { S1: completesStep(), S2: completesStep() }, dependsOn: { S2: ["S1"] } });
+        const analysisId = current.analysisId;
+        cases.set(retry.runId, { ...retry.current, analysisId });
+        const again = await DBOS.startWorkflow(parent, { workflowID: retry.runId })({ analysisId, planId, reusedStepRunById: { S1: runId } });
+
+        expect((await again.getResult()).status).toBe("completed");
+        expect(retry.current.childStarts).toEqual(["S2"]);
+        expect(JSON.stringify(retry.current.scripts.get("S2")?.calls[0]?.prompt)).toContain(`\`${missing.path}\` (S1): ${missing.error}`);
+        const taken = unwrapOrThrow(await takeItems(rig.pool, runAgentThreadIdOf(retry.runId), { turnId: "turn-1", step: "opening" }));
+        const ended = renderItems(kinds, taken).find((item) => item.text.includes("No step of the run runs now"));
+        expect(ended?.text).toContain(`The platform did not store these outputs of the reused steps:\n- ${missing.path}: ${missing.error}`);
     }, 60_000);
 
     it("the text budget_exceeded in a failed request with the status 400 does not pause: the step fails", async () => {

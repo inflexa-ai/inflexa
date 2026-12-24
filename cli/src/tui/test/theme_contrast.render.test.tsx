@@ -491,7 +491,7 @@ const BLOCKS: BlockCase[] = [
         node: () => (
             <PausePrompt
                 state={mockPausedWaits.outage.state}
-                cause={describePauseCause(mockPausedWaits.credential.cause)}
+                cause={describePauseCause(mockPausedWaits.credential)}
                 remedy={mockPausedWaits.credential.remedy}
                 nextRetry={nextRetryOf(mockPausedWaits.outage) ?? undefined}
                 othersWaiting={1}

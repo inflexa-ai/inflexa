@@ -29,4 +29,12 @@ describe("the run kinds", () => {
         expect(textOf(done)).toContain("[run r1 step T1S2 completed] The step completed. Its summary is at runs/r1/T1S2/summary.md.");
         expect(textOf(blocked)).toContain("[run r1 step T1S3 blocked] The step ended with no result: No contrast.");
     });
+
+    it("name the first files that are not stored of the reused steps, with the count of the others", () => {
+        const stored = { path: "runs/r0/T1S1/output/a.csv", error: "The file is too large." };
+        const ended = (count: number) => textOf(itemOf("run.steps.ended", { runId: "r1", reusedNotStored: [stored], reusedNotStoredCount: count }));
+
+        expect(ended(130)).toContain(`outputs of the reused steps:\n- ${stored.path}: ${stored.error}\n(+129 more)`);
+        expect(ended(1)).not.toContain("more)");
+    });
 });

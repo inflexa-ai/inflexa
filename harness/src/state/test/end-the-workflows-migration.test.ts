@@ -21,7 +21,6 @@ import { queryWorkByAnalyses } from "../active-work.js";
 import { upsertAnalysis } from "../analyses.js";
 import { HARNESS_WORKFLOW_NAMES, RELEASE_END_REASON } from "../migrations/20261216120000_end_the_workflows_of_the_earlier_release.js";
 import { queryPauses } from "../paused-work.js";
-import { insertStepExecution, seedStepExecutions } from "../step-executions.js";
 import { forgetMigrationsFrom, migrateTo } from "./migration-replay.js";
 
 const MIGRATION = "20261216120000_end_the_workflows_of_the_earlier_release";
@@ -75,8 +74,11 @@ async function seedWork(pool: Pool): Promise<void> {
         `INSERT INTO cortex_sandbox_leases (lease_id, lease_key, analysis_id, owner_workflow_id, work_kind, work_id, requested, granted, state)
          VALUES ('lease-old', 'run-old:s1', 'a1', 'run-old', 'run', 'run-old', '{"cpu":1,"memoryGb":2}', '{"cpu":1,"memoryGb":2}', 'granted')`,
     );
-    (await seedStepExecutions(pool, [{ runId: "run-old", stepId: "s2", analysisId: "a1", wave: 1, agentId: "analyst" }]))._unsafeUnwrap();
-    (await insertStepExecution(pool, { runId: "run-old", stepId: "s1", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
+    await pool.query(
+        `INSERT INTO cortex_step_executions (run_id, step_id, analysis_id, wave, agent_id, status, started_at) VALUES
+           ('run-old', 's1', 'a1', 0, 'analyst', 'running', '2026-12-01T00:00:00.000Z'),
+           ('run-old', 's2', 'a1', 1, 'analyst', 'pending', NULL)`,
+    );
     const oldSession = {
         identity: { user: "u1", org: "org-1" },
         scope: { kind: "analysis", analysisId: "a1" },

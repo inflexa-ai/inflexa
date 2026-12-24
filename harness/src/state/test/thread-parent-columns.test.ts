@@ -212,6 +212,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261224170000_keep_the_reason_of_a_download",
             "20261224180000_keep_the_workbench_states",
             "20261224190000_mark_an_ad_hoc_plan",
+            "20261224200000_keep_the_files_that_are_not_stored",
         ]);
     }, 20_000);
 });

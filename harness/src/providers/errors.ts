@@ -85,6 +85,8 @@ export type ProviderError =
           readonly retryable: boolean;
           readonly message: string;
           readonly refusedByHost?: true;
+          /** The code of the outage of the host that refused the request headers. Absent for a failure of the model provider. */
+          readonly hostOutage?: string;
           readonly cause?: unknown;
       };
 
@@ -123,13 +125,13 @@ export function findProviderError(err: unknown): ProviderError | undefined {
  * The class of a model call that failed after its retries. Each failure that
  * time or a person can repair is named here, and nowhere else:
  *
- * - `outage`: a transient provider failure that outlived each retry.
+ * - `outage`: a transient provider failure that outlived each retry, or an outage of the host, whose code is `host`.
  * - `billing`: a status that the `suspendOn` map of the host names, with its reason.
  * - `credential`: the endpoint refused the credential.
  * - `other`: each other failure.
  */
 export type ModelFailure =
-    | { readonly kind: "outage" }
+    | { readonly kind: "outage"; readonly host?: string }
     | { readonly kind: "billing"; readonly reason: string }
     | { readonly kind: "credential" }
     | { readonly kind: "other" };
@@ -142,7 +144,7 @@ export function modelFailureOf(err: unknown): ModelFailure {
         case "auth":
             return { kind: "credential" };
         case "provider":
-            return error.retryable ? { kind: "outage" } : { kind: "other" };
+            return error.retryable ? { kind: "outage", host: error.hostOutage } : { kind: "other" };
         case undefined:
             return { kind: "other" };
     }

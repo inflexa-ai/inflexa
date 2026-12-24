@@ -32,6 +32,7 @@ import {
     renderRequest,
     renderTask,
     renderTemplateContract,
+    renderFilesNotStored,
     renderUpstream,
     type StepMemory,
     type TemplateBrief,
@@ -75,6 +76,7 @@ function handoff(overrides: Partial<UpstreamHandoff> = {}): UpstreamHandoff {
         summary: { markdown: "UPSTREAM_GIST", path: "/an-1/runs/run-1/T1S1/summary.md" },
         workDir: "/an-1/runs/run-1/T1S1/work",
         artifacts: ["/an-1/runs/run-1/T1S1/work/de.csv"],
+        notStored: [],
         ...overrides,
     };
 }
@@ -361,6 +363,32 @@ describe("renderOrientation", () => {
         // The projection is hard-clamped; the section adds only its heading and
         // the fixed pointer at the pull-the-full-profile tool.
         expect(renderOrientation(profilesOf(huge)).length).toBeLessThanOrEqual(DATA_PROFILE_ORIENTATION_MAX_CHARS + 200);
+    });
+});
+
+describe("renderFilesNotStored", () => {
+    const missing = (i: number) => ({ path: `runs/run-1/T1S1/work/${i}.csv`, error: "The storage does not hold it." });
+
+    it("gives nothing when each file is stored", () => {
+        expect(renderFilesNotStored([handoff()])).toBe("");
+    });
+
+    it("names the files of a dependency that has no block of its own", () => {
+        const handoffs = Array.from({ length: MAX_UPSTREAM_DEPS + MAX_LISTED_UPSTREAM_DEPS + 1 }, (_, i) => handoff({ stepId: `S${i}` }));
+        const last = handoff({ stepId: "LAST", notStored: [missing(0)] });
+        expect(renderFilesNotStored([...handoffs, last])).toContain("- `runs/run-1/T1S1/work/0.csv` (LAST): The storage does not hold it.");
+    });
+
+    it("names at most 100 files of all dependencies, and counts the others", () => {
+        const files = Array.from({ length: 51 }, (_, i) => missing(i));
+        const full = renderFilesNotStored([handoff({ stepId: "A", notStored: files.slice(1) }), handoff({ stepId: "B", notStored: files.slice(1) })]);
+        const past = renderFilesNotStored([handoff({ stepId: "A", notStored: files }), handoff({ stepId: "B", notStored: files.slice(1) })]);
+        for (const rendered of [full, past]) {
+            expect(rendered.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(100);
+            expect(rendered).toContain("You decide what to do: go on without them, make a file again, or report that you cannot do your task.");
+        }
+        expect(full).not.toContain("more)");
+        expect(past).toContain("(+1 more)");
     });
 });
 

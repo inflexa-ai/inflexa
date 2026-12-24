@@ -101,13 +101,15 @@ export type SandboxError =
            * step tree and called no backend. `reason` is the text of the host,
            * and `suspend` asks a caller inside a workflow to pause the work in
            * place of a failure (see `workflows/pause.ts`). `transient` says
-           * that time repairs the refusal, thus such a caller asks again later.
+           * that time repairs the refusal, thus such a caller asks again later,
+           * and `code` names that outage.
            */
           readonly type: "labels_refused";
           readonly op: string;
           readonly reason: string;
           readonly suspend: boolean;
           readonly transient: boolean;
+          readonly code?: string;
           readonly cause?: unknown;
       }
     | {
