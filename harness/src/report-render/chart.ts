@@ -86,6 +86,7 @@ import {
     FIGURE_BODY_MEMBER,
     FIGURE_GROUPS_MEMBER,
     FIGURE_RANK_MEMBER,
+    SERIES_GROUP_MEMBER,
     SERIES_ROWS_MEMBER,
     type ChartGroup,
     type PointRank,
@@ -118,6 +119,7 @@ import {
 import { SHAPED_SCATTER_FIGURE } from "./figures/pca.js";
 import { formatNumberCell, selectNumberKind } from "./number-format.js";
 import type { RenderProblem, RenderStatistic, RenderTrack, RenderTrees } from "./types.js";
+import { shortText } from "./view-facts.js";
 
 export { transformColumn } from "./figures/common.js";
 
@@ -288,6 +290,23 @@ export function deriveChartOption(
 /** What a filter hides from the rows of a chart: the place in the file of each row, and each value of the group column in the order of the file. */
 export type ChartFile = { readonly places: readonly number[]; readonly groups: () => readonly string[] };
 
+/** How the bars, the bins, and the boxes draw the rows of a chart. */
+export type MarkSettings = {
+    /** Whether a bar of more rows is their mean with the standard deviation. Without it, each row is a bar. */
+    readonly means: boolean;
+    /** Whether each row draws a point over its bar or its box. Null draws the points when each slot has few rows. */
+    readonly samples: boolean | null;
+    /** How the groups of a histogram share a bin. */
+    readonly arrangement: "stacked" | "overlaid";
+    readonly maxBins: number;
+};
+
+/** One far value can ask for millions of bins, and a page has no place for more than these. */
+const MAX_REPORT_BINS = 1_000;
+
+/** The marks of a report. A bar draws a cell of its table, because each number of a report has its cell. */
+const REPORT_MARKS: MarkSettings = { means: false, samples: null, arrangement: "overlaid", maxBins: MAX_REPORT_BINS };
+
 /**
  * The resolved parts of a chart beside the rows of its binding: the value of each statistic, in block order,
  * the rows of the track, and the rows of the tree of each axis. A block that declares none of them takes no
@@ -299,6 +318,8 @@ export type ChartInputs = {
     readonly trees?: RenderTrees;
     /** Absent when the rows are the whole file. */
     readonly file?: ChartFile;
+    /** Absent in a report. */
+    readonly marks?: MarkSettings;
 };
 
 /** The options of the chart derivation: the figure modules that the dispatch asks first. */
@@ -320,14 +341,14 @@ function reportLayout(raw: EchartOption, title: string | undefined): EchartOptio
     const { [FIGURE_BODY_MEMBER]: _body, [FIGURE_GROUPS_MEMBER]: _groups, [FIGURE_RANK_MEMBER]: _rank, ...rest } = raw;
     const option = normalizeEchartSpec(rest, { title });
     delete option.toolbox;
-    if (isUnknownArray(option.series)) option.series = option.series.map(withoutRows);
+    if (isUnknownArray(option.series)) option.series = option.series.map(withoutPrivateMembers);
     return applyFigureRules(thinnedLabels(option));
 }
 
-function withoutRows(entry: unknown): unknown {
+function withoutPrivateMembers(entry: unknown): unknown {
     const series = parseUnknownRecord(entry);
-    if (series?.[SERIES_ROWS_MEMBER] === undefined) return entry;
-    const { [SERIES_ROWS_MEMBER]: _rows, ...rest } = series;
+    if (series?.[SERIES_ROWS_MEMBER] === undefined && series?.[SERIES_GROUP_MEMBER] === undefined) return entry;
+    const { [SERIES_ROWS_MEMBER]: _rows, [SERIES_GROUP_MEMBER]: _group, ...rest } = series;
     return rest;
 }
 
@@ -336,8 +357,23 @@ function seriesRowsOf({ series }: EchartOption): DerivedChart["seriesRows"] {
     if (!isUnknownArray(series)) return [];
     return series.map((entry) => {
         const rows = parseUnknownRecord(entry)?.[SERIES_ROWS_MEMBER];
-        return rows instanceof Uint32Array ? rows : undefined;
+        if (rows instanceof Uint32Array) return rows;
+        return isUnknownArray(rows) && rows.every((mark) => mark instanceof Uint32Array) ? rows : undefined;
     });
+}
+
+/** The group that each series states. A series that states none is `undefined`. */
+function statedGroupsOf({ series }: EchartOption): DerivedChart["statedGroups"] {
+    if (!isUnknownArray(series)) return [];
+    return series.map((entry) => {
+        const group = parseUnknownRecord(entry)?.[SERIES_GROUP_MEMBER];
+        return typeof group === "string" || group === null ? group : undefined;
+    });
+}
+
+/** The member that states the group of a series. A chart with no group column states none. */
+function groupMember(groupColumn: string | undefined, name: Cell | undefined): EchartOption {
+    return groupColumn === undefined ? {} : { [SERIES_GROUP_MEMBER]: name === undefined ? null : String(name) };
 }
 
 /**
@@ -380,6 +416,9 @@ function blockWidthOf(option: EchartOption, bodyPx: number): number | undefined 
     return width;
 }
 
+/** The rows of the items of one series: one row for each point, or a list of rows, in ascending order, for each mark. */
+export type SeriesRows = Uint32Array | readonly Uint32Array[];
+
 /** One derived chart: the option of the chart runtime, and the box of its body. */
 export type DerivedChart = {
     readonly option: EchartOption;
@@ -390,8 +429,10 @@ export type DerivedChart = {
     readonly groups?: readonly ChartGroup[];
     /** The points that the figure can name, for example the significant genes of a volcano plot. A chart that ranks no point has none. */
     readonly ranked?: PointRank;
-    /** For each series, the place of each item in the rows of the chart, or `undefined` where an item is not one row. */
-    readonly seriesRows: readonly (Uint32Array | undefined)[];
+    /** For each series, the places of its items in the rows of the chart, or `undefined` where an item stands for no row. */
+    readonly seriesRows: readonly (SeriesRows | undefined)[];
+    /** For each series, the value of its group column, null for the rows with no value, or `undefined` where the series states none. */
+    readonly statedGroups: readonly (string | null | undefined)[];
 };
 
 const RankSchema = z.object({ rows: z.instanceof(Uint32Array), count: z.number() });
@@ -417,6 +458,7 @@ export function deriveChart(
             groups: groups.success ? groups.data : undefined,
             ranked: rank.success ? rank.data : undefined,
             seriesRows: seriesRowsOf(raw),
+            statedGroups: statedGroupsOf(raw),
         };
     });
 }
@@ -510,6 +552,7 @@ function deriveRaw(
         },
         quick.value.rows,
         columns,
+        inputs.marks,
     );
 }
 
@@ -839,18 +882,23 @@ function routesThroughComposition(encoding: ChartEncoding): boolean {
 }
 
 /** Dispatch to the per-type derivation. Each type holds one fixed rule. */
-function deriveBase(block: ResolvedChartBlock, rows: readonly ChartRow[], columns?: readonly string[]): Result<EchartOption, RenderProblem> {
+function deriveBase(
+    block: ResolvedChartBlock,
+    rows: readonly ChartRow[],
+    columns: readonly string[] | undefined,
+    marks: MarkSettings = REPORT_MARKS,
+): Result<EchartOption, RenderProblem> {
     switch (block.chartType) {
         case "bar":
-            return deriveBar(block, rows, columns, "bar");
+            return deriveMeanBars(block, rows, columns, marks).andThen((means) => (means === undefined ? deriveBar(block, rows, columns, "bar") : ok(means)));
         case "line":
             return deriveLine(block, rows, columns);
         case "scatter":
             return deriveScatter(block, rows, columns);
         case "histogram":
-            return deriveHistogram(block, rows, columns);
+            return deriveHistogram(block, rows, columns, marks);
         case "box":
-            return deriveBox(block, rows, columns);
+            return deriveBox(block, rows, columns, marks);
         case "pie":
             return derivePie(block, rows, columns);
         case "violin":
@@ -1049,12 +1097,13 @@ function deriveBar(
         const focused = focusSet(block.id, block.focus, rows.length, group === undefined ? categories : firstAppearance(rows.map((row) => row[group])));
         if (focused.isErr()) return err(focused.error);
         const focus = focused.value;
-        const bars = groupedSeries(rows, group, (groupRows, name) => {
+        const bars = groupedSeries(rows, group, (groupRows, name, places) => {
             const bar: EchartOption = {
                 type: "bar",
                 ...categoryStyle(name, focus),
                 barGap: 0,
                 barCategoryGap: BAR_CATEGORY_GAP,
+                [SERIES_ROWS_MEMBER]: places.map((place, index) => (toNumber(groupRows[index]?.[y]) === null ? new Uint32Array() : Uint32Array.of(place))),
                 data: groupRows.map((row) => {
                     const pair = horizontal ? [row[y], categoryCell(row[x])] : [categoryCell(row[x]), row[y]];
                     // A bar with no group reads the focus over its own categories, thus each item carries its color.
@@ -1094,6 +1143,83 @@ function deriveBar(
         yAxis: { ...valueAxis, ...yAxisName(axisTitle(block.labels, y)) },
         series,
     });
+}
+
+/**
+ * The bars of a chart whose slots hold observations: each bar is the mean of its rows, with one standard deviation
+ * on each side. `undefined` when each slot has one row at most, or when the chart draws no means.
+ */
+function deriveMeanBars(
+    block: ResolvedChartBlock,
+    rows: readonly ChartRow[],
+    columns: readonly string[] | undefined,
+    marks: MarkSettings,
+): Result<EchartOption | undefined, RenderProblem> {
+    if (!marks.means) return ok(undefined);
+    const axes = axesOf(block, rows, columns);
+    if (axes.isErr()) return err(axes.error);
+    const { x, y, categories } = axes.value;
+    const buckets = slotBuckets(rows, x, y, block.encoding.group);
+    if (![...buckets.values()].some(({ values }) => values.length > 1)) return ok(undefined);
+    const layout = slotGroupsOf(block, rows, categories);
+    if (layout.isErr()) return err(layout.error);
+    const { groups } = layout.value;
+
+    const lanes = groups.map(({ name }) => ({ name, slots: categories.map((category) => buckets.get(slotKey(name, category)) ?? EMPTY_SLOT) }));
+    const means = lanes.map(({ slots }) => slots.map(({ values }) => (values.length === 0 ? undefined : meanOf(values))));
+    if (means.flat().some((slot) => slot !== undefined && ![slot.mean - (slot.sd ?? 0), slot.mean + (slot.sd ?? 0)].every(Number.isFinite))) {
+        return err(problem(block.id, `The column "${shortText(y, 80)}" holds values that are too large for a mean with its standard deviation.`));
+    }
+    // The jitter of the axis would put the points on the whisker.
+    const pointed = marks.samples ?? drawsDistributionPoints(lanes.flatMap((lane) => lane.slots.map(({ values }) => values)));
+    const series = lanes.flatMap(({ name, slots }, place): EchartOption[] => {
+        const seriesTitle = name === undefined ? undefined : categoryName(name);
+        const offset = slotOffset(place, groups.length);
+        const bars = slots.flatMap(({ rows: slotRows }, index) => {
+            const slot = means[place]?.[index];
+            return slot === undefined ? [] : [{ index, category: categoryCell(categories[index]), rows: Uint32Array.from(slotRows), ...slot }];
+        });
+        const spread = bars.flatMap(({ sd, ...bar }) => (sd === undefined ? [] : [{ ...bar, sd }]));
+        const points = pointed ? slotSeries(seriesTitle, slotPoints(slots, barSlot(place, groups.length)), [], CHART_INK) : undefined;
+        return [
+            {
+                type: "bar",
+                ...nullCategoryStyle(name),
+                name: seriesTitle,
+                barGap: 0,
+                barCategoryGap: BAR_CATEGORY_GAP,
+                data: bars.map(({ category, mean }) => [category, mean]),
+                [SERIES_ROWS_MEMBER]: bars.map((bar) => bar.rows),
+            },
+            {
+                type: "custom",
+                name: seriesTitle,
+                renderItem: INTERVAL_RENDERER,
+                // The renderer draws in the ink. With no color here, the series takes one of the palette from the next group.
+                itemStyle: { color: CHART_INK },
+                silent: true,
+                z: INTERVAL_Z,
+                encode: { x: 0, y: [1, 2, 3] },
+                data: spread.map(({ index, mean, sd }) => [index, mean, mean - sd, mean + sd, 1, offset, 0]),
+                [SERIES_ROWS_MEMBER]: spread.map((bar) => bar.rows),
+            },
+            ...(points === undefined ? [] : [points]),
+        ].map((entry) => ({ ...entry, ...groupMember(block.encoding.group, name) }));
+    });
+    const categoryAxis: EchartOption = { type: "category", data: categories, ...axisNameFields("x", categoryAxisTitle(block.labels, x)) };
+    return ok({
+        xAxis: pointed ? [categoryAxis, slotAxis(categories.length)] : categoryAxis,
+        yAxis: { type: "value", ...yAxisName(`${axisTitle(block.labels, y)} (mean ± SD)`) },
+        series,
+    });
+}
+
+/** The mean of some values, and their sample standard deviation where they are two or more. */
+function meanOf(values: readonly number[]): { mean: number; sd: number | undefined } {
+    const n = values.length;
+    const mean = values.reduce((sum, value) => sum + value, 0) / n;
+    const squares = values.reduce((sum, value) => sum + (value - mean) ** 2, 0);
+    return { mean, sd: n < 2 ? undefined : Math.sqrt(squares / (n - 1)) };
 }
 
 /**
@@ -1307,10 +1433,13 @@ function derivePointForm(
     const pairOf = (row: ChartRow): (Cell | undefined)[] => [xText ? categoryCell(row[x]) : row[x], yText ? categoryCell(row[y]) : row[y]];
 
     const series = groupedSeries(rows, group, (groupRows, name, places) => {
+        const points = groupRows.map((row, index) => ({ pair: pairOf(row), place: places[index] ?? index }));
+        if (form === "line") points.sort((a, b) => compareAlong(a.pair[0], b.pair[0], xPlaces));
         const entry: EchartOption = {
             type: form,
             ...categoryStyle(name, focused.value),
-            data: form === "line" ? sortByX(groupRows.map(pairOf), xPlaces) : groupRows.map(pairOf),
+            data: points.map(({ pair }) => pair),
+            [SERIES_ROWS_MEMBER]: Uint32Array.from(points, ({ place }) => place),
         };
         if (name !== undefined) entry.name = categoryName(name);
         if (form === "line") {
@@ -1318,7 +1447,6 @@ function derivePointForm(
         } else {
             entry.large = true;
             entry.largeThreshold = LARGE_SCATTER_THRESHOLD;
-            entry[SERIES_ROWS_MEMBER] = Uint32Array.from(places);
         }
         return entry;
     });
@@ -1334,7 +1462,12 @@ function histogramXAxis(labels: ColumnLabels, column: string): EchartOption {
 }
 
 /** Equal-width bins over the global range. Each group shares the same edges. */
-function deriveHistogram(block: ResolvedChartBlock, rows: readonly ChartRow[], columns: readonly string[] | undefined): Result<EchartOption, RenderProblem> {
+function deriveHistogram(
+    block: ResolvedChartBlock,
+    rows: readonly ChartRow[],
+    columns: readonly string[] | undefined,
+    { arrangement, maxBins }: MarkSettings,
+): Result<EchartOption, RenderProblem> {
     const xResult = requireColumn(block, rows, columns, "x");
     if (xResult.isErr()) return err(xResult.error);
     const x = xResult.value;
@@ -1352,21 +1485,12 @@ function deriveHistogram(block: ResolvedChartBlock, rows: readonly ChartRow[], c
     if (values.length === 0) {
         return err(problem(block.id, `The histogram column "${x}" holds no numeric value.`));
     }
-    const edges = histogramEdges(values);
-
-    let series: EchartOption[];
-    if (groupCol === undefined) {
-        series = [histogramSeries(values, edges, undefined)];
-    } else {
-        series = [];
-        for (const name of firstAppearance(rows.map((row) => row[groupCol]))) {
-            const groupValues = numericColumn(
-                rows.filter((row) => row[groupCol] === name),
-                x,
-            );
-            series.push(histogramSeries(groupValues, edges, name));
-        }
+    if (values.some((value) => Math.abs(value) > MAX_BINNED_VALUE)) {
+        return err(problem(block.id, `The histogram column "${shortText(x, 80)}" holds values that are too large for bins.`));
     }
+    const edges = histogramEdges(values, maxBins);
+    const shared = groupCol === undefined ? undefined : arrangement;
+    const series = groupedSeries(rows, groupCol, (groupRows, name, places) => histogramSeries(groupRows, places, x, edges, name, shared));
 
     return ok({
         xAxis: histogramXAxis(block.labels, x),
@@ -1382,7 +1506,12 @@ function deriveHistogram(block: ResolvedChartBlock, rows: readonly ChartRow[], c
  * show each value where the chart draws points. A grouped box draws its points on the hidden slot axis, each
  * point inside the slot of its group.
  */
-function deriveBox(block: ResolvedChartBlock, rows: readonly ChartRow[], columns: readonly string[] | undefined): Result<EchartOption, RenderProblem> {
+function deriveBox(
+    block: ResolvedChartBlock,
+    rows: readonly ChartRow[],
+    columns: readonly string[] | undefined,
+    marks: MarkSettings,
+): Result<EchartOption, RenderProblem> {
     const axes = axesOf(block, rows, columns);
     if (axes.isErr()) return err(axes.error);
     const { x, y, categories } = axes.value;
@@ -1399,25 +1528,21 @@ function deriveBox(block: ResolvedChartBlock, rows: readonly ChartRow[], columns
 
     const series: EchartOption[] = [];
     const buckets = slotBuckets(rows, x, y, groupColumn);
-    const lanes = groups.map((group) => ({ name: group.name, values: categories.map((category) => buckets.get(slotKey(group.name, category)) ?? []) }));
-    const pointed = drawsDistributionPoints(lanes.flatMap((lane) => lane.values));
-    // The axis jitter centers each point on its category and not on its slot, thus a grouped box places its
-    // points on the slot axis.
+    const lanes = groups.map((group) => ({ name: group.name, slots: categories.map((category) => buckets.get(slotKey(group.name, category)) ?? EMPTY_SLOT) }));
     const grouped = groups.length > 1;
-    const points: number[][] = [];
+    const samples = samplePlacing(
+        lanes.flatMap((lane) => lane.slots),
+        grouped,
+        marks.samples,
+    );
     const slotted: EchartOption[] = [];
     for (const [place, lane] of lanes.entries()) {
         const color = focusColor(focused.value, lane.name);
         const slot = boxSlot(place, groups.length);
         const boxData: (number[] | string)[] = [];
-        const outliers: number[][] = [];
-        const slotPointList: number[][] = [];
+        const outliers: { data: number[][]; rows: number[] } = { data: [], rows: [] };
         const medians: EchartOption[][] = [];
-        for (const [index, values] of lane.values.entries()) {
-            if (pointed && grouped) slotPointList.push(...slotPoints(values, index, slot));
-            else if (pointed) {
-                for (const value of values) points.push([index, value]);
-            }
+        for (const [index, { values, rows: slotRows }] of lane.slots.entries()) {
             if (values.length < BOX_MIN_VALUES) {
                 boxData.push("-");
                 if (values.length > 0) medians.push(medianLine(values, index, slot));
@@ -1426,9 +1551,10 @@ function deriveBox(block: ResolvedChartBlock, rows: readonly ChartRow[], columns
             const summary = boxSummary(values);
             boxData.push(summary.box);
             // The points of a category already draw each outlier.
-            if (pointed) continue;
-            for (const outlier of summary.outliers) {
-                outliers.push([index, outlier]);
+            if (samples !== "none") continue;
+            for (const place of summary.outliers) {
+                outliers.data.push([index, values[place] ?? Number.NaN]);
+                outliers.rows.push(slotRows[place] ?? 0);
             }
         }
 
@@ -1437,28 +1563,40 @@ function deriveBox(block: ResolvedChartBlock, rows: readonly ChartRow[], columns
             // A box draws its median in the border color, thus a focus colors the border and never the fill.
             itemStyle: { borderColor: color },
             data: boxData,
+            [SERIES_ROWS_MEMBER]: lane.slots.map(({ rows: slotRows }) => Uint32Array.from(slotRows)),
+            ...groupMember(groupColumn, lane.name),
         };
         if (lane.name !== undefined) box.name = categoryName(lane.name);
         series.push(box);
         // The outlier scatter pairs with its box series, thus it only appears when an outlier exists. A box with
         // no group takes no palette slot by name, thus its outliers take the ink of the points.
-        if (outliers.length > 0) {
+        if (outliers.data.length > 0) {
             const outlierColor = color ?? (lane.name === undefined ? CHART_INK : undefined);
             const outlierMarks: EchartOption = {
                 type: "scatter",
                 itemStyle: { color: outlierColor },
                 symbolSize: 4,
-                data: outliers,
+                data: outliers.data,
+                [SERIES_ROWS_MEMBER]: Uint32Array.from(outliers.rows),
+                ...groupMember(groupColumn, lane.name),
             };
             if (lane.name !== undefined) outlierMarks.name = categoryName(lane.name);
             series.push(outlierMarks);
         }
-        const onSlots = slotSeries(lane.name === undefined ? undefined : categoryName(lane.name), slotPointList, medians, grouped ? color : CHART_INK);
-        if (onSlots !== undefined) slotted.push(onSlots);
+        const onSlots = slotSeries(
+            lane.name === undefined ? undefined : categoryName(lane.name),
+            samples === "slotted" ? slotPoints(lane.slots, slot) : NO_POINTS,
+            medians,
+            grouped ? color : CHART_INK,
+        );
+        if (onSlots !== undefined) slotted.push({ ...onSlots, ...groupMember(groupColumn, lane.name) });
     }
 
     const pointName = lanes[0]?.name;
-    if (points.length > 0) series.push(pointSeries(points, pointName === undefined ? undefined : categoryName(pointName)));
+    const points = samples === "jittered" ? jitteredPoints(lanes[0]?.slots ?? []) : NO_POINTS;
+    if (points.data.length > 0) {
+        series.push({ ...pointSeries(points, pointName === undefined ? undefined : categoryName(pointName)), ...groupMember(groupColumn, pointName) });
+    }
     series.push(...slotted);
 
     const categoryAxis: EchartOption = {
@@ -1466,7 +1604,7 @@ function deriveBox(block: ResolvedChartBlock, rows: readonly ChartRow[], columns
         data: categories,
         ...axisNameFields("x", categoryAxisTitle(block.labels, x)),
     };
-    if (points.length > 0) Object.assign(categoryAxis, JITTERED_AXIS);
+    if (points.data.length > 0) Object.assign(categoryAxis, JITTERED_AXIS);
     return ok({
         xAxis: slotted.length > 0 ? [categoryAxis, slotAxis(categories.length)] : categoryAxis,
         yAxis: { type: "value", ...yAxisName(axisTitle(block.labels, y)) },
@@ -1496,8 +1634,8 @@ function boxSlot(place: number, count: number): Slot {
     return { center: roundFraction(width / 2 - GROUP_SPAN / 2 + place * (gap + width)), width: roundFraction(width) };
 }
 
-/** The slot of one violin of a grouped violin chart: the slot of a grouped bar. */
-function violinSlot(place: number, count: number): Slot {
+/** The slot of one bar, and of one violin: an equal part of the band for each group. */
+function barSlot(place: number, count: number): Slot {
     return { center: slotOffset(place, count), width: roundFraction(GROUP_SPAN / count) };
 }
 
@@ -1527,12 +1665,25 @@ const SPREAD_STEP = 0.6180339887;
 /** The stroke width in pixels of the median line of a thin slot. */
 const MEDIAN_LINE_WIDTH_PX = 2;
 
-/** The points of one slot as `[band place, value]`, each value at its place across the slot, in row order. */
-function slotPoints(values: readonly number[], index: number, slot: Slot): number[][] {
-    return values.map((value, place) => {
-        const spread = ((((place + 0.5) * SPREAD_STEP) % 1) - 0.5) * SLOT_POINT_SPREAD * slot.width;
-        return [roundFraction(index + slot.center + spread), value];
-    });
+/** Some points as `[place, value]`, with the row of each one. */
+type RowPoints = { readonly data: readonly number[][]; readonly rows: readonly number[] };
+
+const NO_POINTS: RowPoints = { data: [], rows: [] };
+
+/** The points of one group as `[band place, value]`, each value at its place across the slot of its category, in row order. */
+function slotPoints(slots: readonly SlotValues[], slot: Slot): RowPoints {
+    const data = slots.flatMap(({ values }, index) =>
+        values.map((value, place) => {
+            const spread = ((((place + 0.5) * SPREAD_STEP) % 1) - 0.5) * SLOT_POINT_SPREAD * slot.width;
+            return [roundFraction(index + slot.center + spread), value];
+        }),
+    );
+    return { data, rows: slots.flatMap(({ rows }) => rows) };
+}
+
+/** The points of a chart with no group as `[category, value]`. The jitter of the category axis spreads them. */
+function jitteredPoints(slots: readonly SlotValues[]): RowPoints {
+    return { data: slots.flatMap(({ values }, index) => values.map((value) => [index, value])), rows: slots.flatMap(({ rows }) => rows) };
 }
 
 /** The median line of one slot that draws no shape: a short line across the middle of the slot at the median. */
@@ -1552,13 +1703,8 @@ function medianLine(values: readonly number[], index: number, slot: Slot): Echar
  * A group takes the color of its name, as its box or its violin does, thus a thin slot reads as its group. A
  * chart with no group draws in the ink. The median line takes the color of its series.
  */
-function slotSeries(
-    name: string | undefined,
-    points: readonly number[][],
-    medians: readonly EchartOption[][],
-    color: string | undefined,
-): EchartOption | undefined {
-    if (points.length === 0 && medians.length === 0) return undefined;
+function slotSeries(name: string | undefined, points: RowPoints, medians: readonly EchartOption[][], color: string | undefined): EchartOption | undefined {
+    if (points.data.length === 0 && medians.length === 0) return undefined;
     return {
         ...pointSeries(points, name),
         itemStyle: { color, opacity: DISTRIBUTION_POINT_OPACITY },
@@ -1591,6 +1737,16 @@ function drawsDistributionPoints(categoryValues: readonly (readonly number[])[])
     return categoryValues.every((values) => values.length <= DISTRIBUTION_POINT_LIMIT);
 }
 
+/**
+ * How the points over the marks of a chart draw. The axis jitter centers each point on its category and not on its
+ * slot, and its time grows with the square of the count, thus a grouped chart and a large slot take the slot axis.
+ */
+function samplePlacing(slots: readonly SlotValues[], grouped: boolean, samples: boolean | null): "none" | "jittered" | "slotted" {
+    const few = drawsDistributionPoints(slots.map(({ values }) => values));
+    if (!(samples ?? few)) return "none";
+    return grouped || !few ? "slotted" : "jittered";
+}
+
 /** The symbol size and the opacity of each point over a box or a violin. The shape stays readable under them. */
 const DISTRIBUTION_POINT_SIZE = 3;
 const DISTRIBUTION_POINT_OPACITY = 0.6;
@@ -1603,7 +1759,7 @@ const DISTRIBUTION_POINT_OPACITY = 0.6;
 const JITTERED_AXIS: EchartOption = { jitter: 24, jitterOverlap: false, jitterMargin: 0 };
 
 /** The points over a box or a violin: one small point in the ink for each value, as `[category, value]`. */
-function pointSeries(points: readonly number[][], name: string | undefined): EchartOption {
+function pointSeries({ data, rows }: RowPoints, name: string | undefined): EchartOption {
     return {
         type: "scatter",
         name,
@@ -1611,7 +1767,8 @@ function pointSeries(points: readonly number[][], name: string | undefined): Ech
         symbolSize: DISTRIBUTION_POINT_SIZE,
         itemStyle: { color: CHART_INK, opacity: DISTRIBUTION_POINT_OPACITY },
         z: 5,
-        data: points,
+        data,
+        [SERIES_ROWS_MEMBER]: Uint32Array.from(rows),
     };
 }
 
@@ -1681,20 +1838,22 @@ function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], colu
     const lanes = groups.map((group) => ({
         name: group.name,
         shapes: categories.flatMap((category, index) => {
-            const shape = violinShape(buckets.get(slotKey(group.name, category)) ?? []);
+            const shape = violinShape((buckets.get(slotKey(group.name, category)) ?? EMPTY_SLOT).values);
             return shape === undefined ? [] : [{ ...shape, category: index }];
         }),
-        values: categories.map((category) => buckets.get(slotKey(group.name, category)) ?? []),
+        slots: categories.map((category) => buckets.get(slotKey(group.name, category)) ?? EMPTY_SLOT),
     }));
     let largest = 0;
     for (const shape of lanes.flatMap((lane) => lane.shapes)) {
         for (const density of shape.densities) largest = Math.max(largest, density);
     }
 
-    const pointed = drawsDistributionPoints(lanes.flatMap((lane) => lane.values));
-    // The axis jitter centers each point on its category and not on its slot, thus a grouped violin places its
-    // points on the slot axis.
     const grouped = groups.length > 1;
+    const samples = samplePlacing(
+        lanes.flatMap((lane) => lane.slots),
+        grouped,
+        null,
+    );
     const slotted: EchartOption[] = [];
 
     const series: EchartOption[] = [];
@@ -1702,12 +1861,11 @@ function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], colu
     for (const [place, lane] of lanes.entries()) {
         const name = lane.name !== undefined ? categoryName(lane.name) : axisTitle(block.labels, y);
         const offset = slotOffset(place, groups.length);
-        const slot = violinSlot(place, groups.length);
+        const slot = barSlot(place, groups.length);
         const shaped = new Set(lane.shapes.map((shape) => shape.category));
-        const medians = lane.values.flatMap((values, index) => (shaped.has(index) || values.length === 0 ? [] : [medianLine(values, index, slot)]));
-        const slotPointList = pointed && grouped ? lane.values.flatMap((values, index) => slotPoints(values, index, slot)) : [];
+        const medians = lane.slots.flatMap(({ values }, index) => (shaped.has(index) || values.length === 0 ? [] : [medianLine(values, index, slot)]));
         const color = focusColor(focused.value, lane.name);
-        const onSlots = slotSeries(name, slotPointList, medians, grouped ? color : CHART_INK);
+        const onSlots = slotSeries(name, samples === "slotted" ? slotPoints(lane.slots, slot) : NO_POINTS, medians, grouped ? color : CHART_INK);
         if (onSlots !== undefined) slotted.push(onSlots);
         const halfWidth = VIOLIN_HALF_WIDTH / groups.length;
         series.push({
@@ -1735,13 +1893,8 @@ function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], colu
         });
         legend.push(name);
     }
-    const points: number[][] = [];
-    if (pointed && !grouped) {
-        for (const [index, values] of (lanes[0]?.values ?? []).entries()) {
-            for (const value of values) points.push([index, value]);
-        }
-    }
-    if (points.length > 0) series.push(pointSeries(points, legend[0]));
+    const points = samples === "jittered" ? jitteredPoints(lanes[0]?.slots ?? []) : NO_POINTS;
+    if (points.data.length > 0) series.push(pointSeries(points, legend[0]));
     series.push(...slotted);
 
     const categoryAxis: EchartOption = {
@@ -1749,7 +1902,7 @@ function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], colu
         data: categories,
         ...axisNameFields("x", categoryAxisTitle(block.labels, x)),
     };
-    if (points.length > 0) Object.assign(categoryAxis, JITTERED_AXIS);
+    if (points.data.length > 0) Object.assign(categoryAxis, JITTERED_AXIS);
     return ok({
         xAxis: slotted.length > 0 ? [categoryAxis, slotAxis(categories.length)] : categoryAxis,
         yAxis: { type: "value", scale: true, ...yAxisName(axisTitle(block.labels, y)) },
@@ -1824,16 +1977,22 @@ function deriveRadar(block: ResolvedChartBlock, rows: readonly ChartRow[], colum
     });
 }
 
-/** The numeric `y` values of each slot in row order, keyed by `slotKey`, in one pass over the rows. */
-function slotBuckets(rows: readonly ChartRow[], x: string, y: string, groupColumn: string | undefined): Map<string, number[]> {
-    const buckets = new Map<string, number[]>();
-    for (const row of rows) {
+/** The numeric values of one slot in row order, with the row of each one. */
+type SlotValues = { readonly values: number[]; readonly rows: number[] };
+
+const EMPTY_SLOT: SlotValues = { values: [], rows: [] };
+
+/** The numeric `y` values of each slot, keyed by `slotKey`, in one pass over the rows. */
+function slotBuckets(rows: readonly ChartRow[], x: string, y: string, groupColumn: string | undefined): Map<string, SlotValues> {
+    const buckets = new Map<string, SlotValues>();
+    for (const [place, row] of rows.entries()) {
         const value = toNumber(row[y]);
         if (value === null) continue;
         const key = slotKey(groupColumn === undefined ? undefined : row[groupColumn], row[x]);
-        const bucket = buckets.get(key);
-        if (bucket === undefined) buckets.set(key, [value]);
-        else bucket.push(value);
+        const bucket = buckets.get(key) ?? { values: [], rows: [] };
+        bucket.values.push(value);
+        bucket.rows.push(place);
+        buckets.set(key, bucket);
     }
     return buckets;
 }
@@ -2471,6 +2630,7 @@ function intervalSeries(
     const alongX = intervalAlongX(entry, axes);
     const horizontal = isHorizontalBar(entry.declared);
     const items: number[][] = [];
+    const rows: Uint32Array[] = [];
     for (const point of points) {
         const renderedX = horizontal ? point.y : point.x;
         const renderedY = horizontal ? point.x : point.y;
@@ -2488,6 +2648,7 @@ function intervalSeries(
             return err(problem(blockId, detail));
         }
         items.push(alongX ? [value, anchor, low, high, 0, offset, 0] : [anchor, value, low, high, 1, offset, 0]);
+        rows.push(Uint32Array.of(point.index));
     }
     return ok({
         type: "custom",
@@ -2498,6 +2659,7 @@ function intervalSeries(
         z: INTERVAL_Z,
         encode: alongX ? { x: [0, 2, 3], y: 1 } : { x: 0, y: [1, 2, 3] },
         data: items,
+        [SERIES_ROWS_MEMBER]: rows,
     });
 }
 
@@ -3080,6 +3242,7 @@ function buildSeries(
         data,
     };
     if (form === "scatter") option[SERIES_ROWS_MEMBER] = Uint32Array.from(points, ({ index }) => index);
+    if (form === "bar") option[SERIES_ROWS_MEMBER] = points.map(({ index }) => Uint32Array.of(index));
     const drawn: EmittedSeries = { option, carriesMarks: true, muted: color === MUTED_CHART_COLOR, empty: data.length === 0, auxiliary: false, entry };
     if (entry.low === undefined || entry.high === undefined) {
         return ok([drawn]);
@@ -3859,15 +4022,7 @@ function groupedSeries(
         group.places.push(place);
         groups.set(name, group);
     }
-    return [...groups].map(([name, group]) => make(group.rows, name, group.places));
-}
-
-/**
- * Sort `[x, y]` pairs by x. Two numbers compare numerically, and any other pair compares as text. Where an
- * ordered category axis gives the place of each category, the pairs follow those places.
- */
-function sortByX(pairs: (Cell | undefined)[][], places?: ReadonlyMap<string, number>): (Cell | undefined)[][] {
-    return [...pairs].sort((a, b) => compareAlong(a[0], b[0], places));
+    return [...groups].map(([name, group]) => ({ ...make(group.rows, name, group.places), ...groupMember(groupCol, name) }));
 }
 
 /** Compare two x cells along an ordered category axis, or by the compare of a sort where no axis order applies. */
@@ -3895,7 +4050,7 @@ function cellKey(cell: Cell | undefined): string {
  * The bin edges over the global range. The bin count is the larger of the Sturges count and the
  * Freedman-Diaconis count. One bin applies when the range is zero.
  */
-function histogramEdges(values: readonly number[]): number[] {
+function histogramEdges(values: readonly number[], maxBins: number): number[] {
     const sorted = [...values].sort((a, b) => a - b);
     const min = sorted[0];
     const max = sorted[sorted.length - 1];
@@ -3905,7 +4060,7 @@ function histogramEdges(values: readonly number[]): number[] {
     if (max === min) {
         return [min, max];
     }
-    const count = autoBinCount(sorted, min, max);
+    const count = Math.min(maxBins, autoBinCount(sorted, min, max));
     const width = (max - min) / count;
     const edges: number[] = [];
     for (let i = 0; i <= count; i++) {
@@ -3928,13 +4083,16 @@ function autoBinCount(sorted: readonly number[], min: number, max: number): numb
     if (iqr === 0) {
         return Math.max(1, sturges);
     }
-    const width = (2 * iqr) / Math.cbrt(n);
+    const width = 2 * (iqr / Math.cbrt(n));
     const fd = Math.ceil((max - min) / width);
     return Math.max(1, sturges, fd);
 }
 
-/** The bin counts for the values against the edges. The max value falls in the last bin. */
-function binCounts(values: readonly number[], edges: readonly number[]): number[] {
+/** The span of two values and their sum stay finite up to here. */
+const MAX_BINNED_VALUE = Number.MAX_VALUE / 2;
+
+/** The rows of each bin, with the values of one column. The max value falls in the last bin. */
+function binRows(rows: readonly ChartRow[], places: readonly number[], column: string, edges: readonly number[]): number[][] {
     const bins = edges.length - 1;
     const min = edges[0];
     const max = edges[bins];
@@ -3942,37 +4100,36 @@ function binCounts(values: readonly number[], edges: readonly number[]): number[
         return [];
     }
     const width = (max - min) / bins;
-    const counts = new Array<number>(bins).fill(0);
-    for (const value of values) {
-        let index = width === 0 ? 0 : Math.floor((value - min) / width);
-        if (index < 0) index = 0;
-        if (index >= bins) index = bins - 1;
-        counts[index] = (counts[index] ?? 0) + 1;
+    const held = Array.from({ length: bins }, (): number[] => []);
+    for (const [index, row] of rows.entries()) {
+        const value = toNumber(row[column]);
+        if (value === null) continue;
+        const bin = width === 0 ? 0 : Math.min(bins - 1, Math.max(0, Math.floor((value - min) / width)));
+        held[bin]?.push(places[index] ?? index);
     }
-    return counts;
+    return held;
 }
 
-/** One histogram series. Each bar sits at the bin midpoint. A grouped series overlaps its siblings. */
-function histogramSeries(values: readonly number[], edges: readonly number[], name: Cell | undefined): EchartOption {
-    const counts = binCounts(values, edges);
-    const data: number[][] = [];
-    for (const [index, count] of counts.entries()) {
-        const low = edges[index];
-        const high = edges[index + 1];
-        if (low === undefined || high === undefined) continue;
-        data.push([(low + high) / 2, count]);
-    }
-    if (name === undefined) {
-        return { type: "bar", barWidth: "99%", data };
-    }
-    return {
+/** One histogram series. Each bar sits at the bin midpoint. A grouped series stacks on its siblings, or it overlaps them. */
+function histogramSeries(
+    rows: readonly ChartRow[],
+    places: readonly number[],
+    column: string,
+    edges: readonly number[],
+    name: Cell | undefined,
+    arrangement: MarkSettings["arrangement"] | undefined,
+): EchartOption {
+    const bins = binRows(rows, places, column, edges);
+    const series: EchartOption = {
         type: "bar",
-        name: categoryName(name),
         barWidth: "99%",
-        barGap: "-100%",
-        itemStyle: { opacity: 0.7 },
-        data,
+        data: bins.map((held, index) => [((edges[index] ?? 0) + (edges[index + 1] ?? 0)) / 2, held.length]),
+        [SERIES_ROWS_MEMBER]: bins.map((held) => Uint32Array.from(held)),
     };
+    if (arrangement === "stacked") series.stack = STACK_NAME;
+    if (name === undefined) return series;
+    const overlaid = arrangement === "overlaid" ? { barGap: "-100%", itemStyle: { opacity: 0.7 } } : {};
+    return { ...series, name: categoryName(name), ...overlaid };
 }
 
 // ── The box math ────────────────────────────────────────────────────────────
@@ -3981,10 +4138,12 @@ function histogramSeries(values: readonly number[], edges: readonly number[], na
  * The five-number summary of one category.
  *
  * The quartiles are type-7 quantiles. The whiskers are the Tukey fences at `1.5 * IQR`, clamped to the
- * nearest data value inside each fence. A value outside a fence is an outlier.
+ * nearest data value inside each fence. A value outside a fence is an outlier, and `outliers` holds the places
+ * of the outliers in `values`, the least value first.
  */
 function boxSummary(values: readonly number[]): { box: number[]; outliers: number[] } {
-    const sorted = [...values].sort((a, b) => a - b);
+    const order = [...values.keys()].sort((a, b) => (values[a] ?? 0) - (values[b] ?? 0));
+    const sorted = order.map((place) => values[place] ?? 0);
     const q1 = quantileType7(sorted, 0.25);
     const median = quantileType7(sorted, 0.5);
     const q3 = quantileType7(sorted, 0.75);
@@ -3996,9 +4155,9 @@ function boxSummary(values: readonly number[]): { box: number[]; outliers: numbe
     let whiskerHigh = q3;
     let lowSet = false;
     const outliers: number[] = [];
-    for (const value of sorted) {
+    for (const [rank, value] of sorted.entries()) {
         if (value < lowerFence || value > upperFence) {
-            outliers.push(value);
+            outliers.push(order[rank] ?? 0);
             continue;
         }
         // The values arrive in ascending order. Thus the first in-fence value is the low whisker, and the

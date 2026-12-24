@@ -934,6 +934,12 @@ export function withFigureBody(option: EchartOption, bodyPx: number): EchartOpti
  */
 export const SERIES_ROWS_MEMBER = "reportSeriesRows";
 
+/**
+ * The series member that gives the value of the group column of a series, or null for the rows with no value. Its name
+ * is for the legend, and two values can have one name there. The render takes the member off the option.
+ */
+export const SERIES_GROUP_MEMBER = "reportSeriesGroup";
+
 /** The rows of one group of a chart. */
 export type ChartGroup = { readonly name: string; readonly rows: number };
 

@@ -190,7 +190,9 @@ export const VIEW_CHARTS = {
         .refine(oneColor, TWO_COLORS),
     bar: z
         .strictObject({
-            type: z.literal("bar").describe("One row for each bar."),
+            type: z
+                .literal("bar")
+                .describe("One row for each bar, or one row for each observation: each bar is then the mean of its rows, with the standard deviation."),
             x: column("The category."),
             y: column("The value."),
             group: column("A split of each category.").optional(),
@@ -207,6 +209,11 @@ export const VIEW_CHARTS = {
     histogram: z.strictObject({
         type: z.literal("histogram").describe("One row for each observation. The chart counts them in bins."),
         x: column("The value."),
+        group: column("The color of a category.").optional(),
+        arrangement: z
+            .enum(["stacked", "overlaid"])
+            .optional()
+            .describe("The groups in a bin. Use `overlaid` to compare the shapes, and `stacked`, the default, to show the total."),
     }),
     box: z.strictObject({
         type: z.literal("box").describe("One row for each observation."),
@@ -254,9 +261,13 @@ export type ViewRow = z.infer<typeof ViewRowSchema>;
 const corner = z.tuple([z.number(), z.number()]);
 const lassoCorners = z.array(corner).min(3).max(MAX_LASSO_CORNERS);
 
-const columnRange = z
-    .strictObject({ column: column(), from: z.number(), to: z.number() })
-    .refine(({ from, to }) => from <= to, { message: "`from` is at most `to`.", path: ["from"] });
+const RANGE_ENDS = { message: "`from` is at most `to`.", path: ["from"] };
+const isRising = ({ from, to }: { readonly from: number; readonly to: number }): boolean => from <= to;
+const rangeMembers = { column: column(), from: z.number(), to: z.number() };
+const columnRange = z.strictObject(rangeMembers).refine(isRising, RANGE_ENDS);
+const rangeRule = z
+    .strictObject({ kind: z.literal("range").describe("The numbers from one end to the other, with both ends."), ...rangeMembers })
+    .refine(isRising, RANGE_ENDS);
 
 /** The rows whose numbers in two columns are in both ranges, with the ends in them. The numbers are the ones of the columns, also where the axis draws a logarithm. */
 const boxRule = z.strictObject({ kind: z.literal("box"), x: columnRange, y: columnRange });
@@ -286,14 +297,7 @@ const exclude = z.boolean().default(false);
 /** The conditions of one column. */
 const columnFilters = [
     z.strictObject({ kind: z.literal("number"), column: column(), test: z.enum(NUMBER_TESTS), value: z.number() }),
-    z
-        .strictObject({
-            kind: z.literal("range").describe("The numbers from one end to the other, with both ends."),
-            column: column(),
-            from: z.number(),
-            to: z.number(),
-        })
-        .refine(({ from, to }) => from <= to, { message: "`from` is at most `to`.", path: ["from"] }),
+    rangeRule,
     z.strictObject({ kind: z.literal("text"), column: column(), test: z.enum(TEXT_TESTS), value: z.string() }),
     z.strictObject({ kind: z.literal("blank").describe("The rows with no value in the column."), column: column(), exclude }),
     z.strictObject({ kind: z.literal("set"), column: column(), values: z.array(z.string()).min(1).max(MAX_FILTER_ITEMS), exclude }),
@@ -318,6 +322,7 @@ const rowRule = z.strictObject({ kind: z.literal("row"), ...ViewRowSchema.shape 
 export const ViewSelectionRuleSchema = z.discriminatedUnion("kind", [
     boxRule,
     lassoRule,
+    rangeRule,
     rowRule,
     z.strictObject({ kind: z.literal("cell"), ...ViewRowSchema.shape, column: column() }),
     z.strictObject({ kind: z.literal("column"), column: column() }),
@@ -351,6 +356,7 @@ const look = z
         textSize: orNull(z.enum(["small", "medium", "large"])),
         hideGrid: z.boolean().default(false),
         hideGuides: z.boolean().default(false).describe("The lines of the cut-offs."),
+        samples: orNull(z.boolean()).describe("One point for each row over the bars of means or the boxes."),
         hiddenGroups,
     })
     .prefault({});

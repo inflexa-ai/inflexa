@@ -12,7 +12,7 @@ import { CHART_PALETTE, chartPageSize, MUTED_CHART_COLOR } from "../design.js";
 import type { ChartRow, EchartOption } from "../chart.js";
 import { viewTable, type ChartView, type ViewTable } from "../view-rows.js";
 import { workbenchChart, type WorkbenchChart } from "../workbench-chart.js";
-import { optionArray, optionAt, seriesOf } from "./options.js";
+import { optionArray, optionAt, pointRows, seriesOf } from "./options.js";
 
 type TableInput = Extract<ViewInput, { kind: "table" }>;
 
@@ -42,8 +42,8 @@ const chartOf = (view: ChartView, rows: readonly ChartRow[] = GENES): WorkbenchC
 /** The points of each series that has rows: the name of the series, the place in the file, and the coordinates. */
 function pointsOf({ option, rows }: WorkbenchChart) {
     return seriesOf(option).flatMap(({ name, data }, index) => {
-        const places = rows[index];
-        if (places === undefined) return [];
+        if (rows[index] === undefined) return [];
+        const places = pointRows(rows[index]);
         const pairs = data instanceof Float64Array ? Array.from(places, (_, i) => [data[2 * i], data[2 * i + 1]]) : isUnknownArray(data) ? data : [];
         expect(pairs).toHaveLength(places.length);
         return pairs.map((pair, i) => ({ name, row: places[i], pair }));
@@ -199,7 +199,7 @@ describe("the chart of a view for the workbench", () => {
 
         const chart = chartOf(viewOf({ type: "embedding", x: "depth", y: "effect", group: "state" }, { filters: [...filters] }), rows);
 
-        const slices = chart.rows.flatMap((row) => (row === undefined ? [] : [...row].map(drawSliceOf)));
+        const slices = chart.rows.flatMap((row) => (row === undefined ? [] : pointRows(row).map(drawSliceOf)));
         for (const { name, row, pair } of pointsOf(chart)) expect([name, pair]).toEqual([`s${String((row ?? 0) % 3)}`, [row, row]]);
         expect(slices).toHaveLength(1_300);
         expect(slices).toEqual([...slices].sort((a, b) => a - b));
