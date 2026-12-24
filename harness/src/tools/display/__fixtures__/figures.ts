@@ -9,6 +9,14 @@ const GENES = ["ISG15", "IFIT1", "MYC", "CCND1"];
 const SAMPLES = ["C1", "C2", "T1", "T2"];
 const VISITS = [0, 6, 12, 18, 24];
 
+export function contrastRows(genes: number): ChartRow[] {
+    return Array.from({ length: genes }, (_, i) => {
+        const log2_fold_change = Number((Math.sin(i * 12.9898) * 4).toFixed(3));
+        const strength = Math.abs(log2_fold_change) * (1 + (i % 3));
+        return { gene: `GENE${String(i)}`, base_mean: 10 + ((i * 97) % 5_000), log2_fold_change, padj: Number((10 ** -strength).toPrecision(3)) };
+    });
+}
+
 export const FIGURE_CASES: readonly FigureCase[] = [
     {
         figure: {
@@ -100,6 +108,77 @@ export const FIGURE_CASES: readonly FigureCase[] = [
                 count: 42 - i * 9,
                 padj: 0.0004 * 6 ** i,
             })),
+        },
+    },
+    {
+        figure: { type: "volcano", dataPath: "contrast.csv", x: "log2_fold_change", y: "padj", label: "gene", thresholds: { significance: 0.01, effect: 1.5 } },
+        files: { "contrast.csv": contrastRows(60) },
+    },
+    {
+        figure: { type: "ma", dataPath: "contrast.csv", x: "base_mean", y: "log2_fold_change", p: "padj", thresholds: { significance: 0.01 } },
+        files: { "contrast.csv": contrastRows(60) },
+    },
+    {
+        figure: { type: "manhattan", dataPath: "gwas.csv", x: "position", y: "p", group: "chromosome", label: "variant" },
+        files: {
+            "gwas.csv": Array.from({ length: 90 }, (_, i) => ({
+                variant: `rs${String(1000 + i)}`,
+                chromosome: String(1 + Math.floor(i / 30)),
+                position: i * 1_000_000,
+                p: i === 40 ? 2e-11 : 1 / (1 + ((i * 37) % 90)),
+            })),
+        },
+    },
+    {
+        figure: { type: "qq", dataPath: "qq.csv", x: "expected", y: "observed", low: "low", high: "high" },
+        files: {
+            "qq.csv": Array.from({ length: 40 }, (_, i) => {
+                const expected = (40 - i) / 10;
+                return { expected, observed: expected * (i < 5 ? 1.4 : 1), low: expected * 0.8, high: expected * 1.2 };
+            }),
+        },
+    },
+    {
+        figure: { type: "pca", dataPath: "scores.csv", x: "PC1", y: "PC2", group: "condition", shape: "batch", label: "sample", labels: { PC1: "PC1 (41%)" } },
+        files: {
+            "scores.csv": Array.from({ length: 12 }, (_, i) => ({
+                sample: `S${String(i + 1)}`,
+                condition: i < 6 ? "control" : "treated",
+                batch: `batch ${String(1 + (i % 2))}`,
+                PC1: (i < 6 ? -4 : 4) + (i % 5) / 2,
+                PC2: ((i * 7) % 12) / 3 - 2,
+            })),
+        },
+    },
+    {
+        figure: { type: "roc", dataPath: "roc.csv", x: "false_positive_rate", y: "true_positive_rate", group: "model" },
+        files: {
+            "roc.csv": ["Signature (AUC 0.80)", "Age (AUC 0.60)"].flatMap((model, m) =>
+                Array.from({ length: 11 }, (_, i) => ({ model, false_positive_rate: i / 10, true_positive_rate: (i / 10) ** (m === 0 ? 0.25 : 0.67) })),
+            ),
+        },
+    },
+    {
+        figure: { type: "gsea", dataPath: "running.csv", x: "rank", y: "running_score", group: "pathway", hit: "in_set", metric: "statistic" },
+        files: {
+            "running.csv": Array.from({ length: 50 }, (_, i) => ({
+                pathway: "Interferon response",
+                rank: i + 1,
+                running_score: i < 10 ? (i + 1) / 14 : (50 - i) / 56,
+                in_set: i < 10 ? 1 : 0,
+                statistic: 3 - (6 * i) / 49,
+            })),
+        },
+    },
+    {
+        figure: { type: "sankey", dataPath: "flows.csv", x: "from", y: "to", value: "patients" },
+        files: {
+            "flows.csv": [
+                { from: "Baseline: responder", to: "Week 12: responder", patients: 30 },
+                { from: "Baseline: responder", to: "Week 12: progression", patients: 12 },
+                { from: "Baseline: stable", to: "Week 12: responder", patients: 8 },
+                { from: "Baseline: stable", to: "Week 12: progression", patients: 25 },
+            ],
         },
     },
 ];

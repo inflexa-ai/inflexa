@@ -131,4 +131,14 @@ describe("the MA figure", () => {
     it("derives the same bytes two times", () => {
         expect(JSON.stringify(derive())).toBe(JSON.stringify(derive()));
     });
+
+    it("refuses a p column of logarithms, and draws a p value of 0, of 1, and none", () => {
+        const withP = (p: number | ""): ChartRow[] => ROWS.map((row, index) => (index === 1 ? { ...row, padj: p } : row));
+
+        expect(deriveChartOption(block(), withP(5.2), undefined, {}, OPTS)._unsafeUnwrapErr().detail).toBe(
+            'The column "padj" holds 5.2, and a p value is from 0 to 1. Give the p value itself, not its logarithm.',
+        );
+        expect(deriveChartOption(block(), withP(-1), undefined, {}, OPTS).isErr()).toBe(true);
+        for (const p of [0, 1, ""] as const) expect(deriveChartOption(block(), withP(p), undefined, {}, OPTS).isOk()).toBe(true);
+    });
 });

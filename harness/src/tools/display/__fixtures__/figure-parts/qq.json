@@ -1,0 +1,612 @@
+{
+    "type": "data-presentation",
+    "id": "figure-qq",
+    "title": "A qq figure",
+    "content": {
+        "kind": "svg",
+        "markup": "<svg width=\"600\" height=\"400\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" baseProfile=\"full\" viewBox=\"0 0 600 400\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n<rect width=\"600\" height=\"400\" x=\"0\" y=\"0\" fill=\"none\"></rect>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" y=\"-6.6000000000000005\" transform=\"matrix(0,-1,1,0,33.708,176)\" fill=\"#6b7280\">Observed −log10(p)</text>\n<path d=\"M60 320L60 32\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" y=\"6.6000000000000005\" transform=\"translate(315 354)\" fill=\"#6b7280\">Expected −log10(p)</text>\n<path d=\"M60 320L570 320\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 320L55 320\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 272L55 272\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 224L55 224\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 176L55 176\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 128L55 128\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 80L55 80\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 32L55 32\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 320L60 325\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M188 320L188 325\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M315 320L315 325\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M443 320L443 325\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M570 320L570 325\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 320)\" fill=\"#6b7280\">0</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 272)\" fill=\"#6b7280\">1</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 224)\" fill=\"#6b7280\">2</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 176)\" fill=\"#6b7280\">3</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 128)\" fill=\"#6b7280\">4</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 80)\" fill=\"#6b7280\">5</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 32)\" fill=\"#6b7280\">6</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(60 328)\" fill=\"#6b7280\">0</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(187.5 328)\" fill=\"#6b7280\">1</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(315 328)\" fill=\"#6b7280\">2</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(442.5 328)\" fill=\"#6b7280\">3</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(570 328)\" fill=\"#6b7280\">4</text>\n<g clip-path=\"url(#zr0-c-1)\">\n<path d=\"M72.8 314.2L85.5 308.5L98.3 302.7L111 297L123.8 291.2L136.5 285.4L149.3 279.7L162 273.9L174.8 268.2L187.5 262.4L200.3 256.6L213 250.9L225.8 245.1L238.5 239.4L251.3 233.6L264 227.8L276.8 222.1L289.5 216.3L302.3 210.6L315 204.8L327.8 199L340.5 193.3L353.3 187.5L366 181.8L378.8 176L391.5 170.2L404.3 164.5L417 158.7L429.8 153L442.5 147.2L455.3 141.4L468 135.7L480.8 129.9L493.5 124.2L506.3 118.4L519 112.6L531.8 106.9L544.5 101.1L557.3 95.4L570 89.6L570 166.4L557.3 170.2L544.5 174.1L531.8 177.9L519 181.8L506.3 185.6L493.5 189.4L480.8 193.3L468 197.1L455.3 201L442.5 204.8L429.8 208.6L417 212.5L404.3 216.3L391.5 220.2L378.8 224L366 227.8L353.3 231.7L340.5 235.5L327.8 239.4L315 243.2L302.3 247L289.5 250.9L276.8 254.7L264 258.6L251.3 262.4L238.5 266.2L225.8 270.1L213 273.9L200.3 277.8L187.5 281.6L174.8 285.4L162 289.3L149.3 293.1L136.5 297L123.8 300.8L111 304.6L98.3 308.5L85.5 312.3L72.8 316.2Z\" fill=\"#94a3b8\" fill-opacity=\"0.3\" class=\"zr0-cls-0\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-2)\">\n<path d=\"M72.8 316.2L85.5 312.3L98.3 308.5L111 304.6L123.8 300.8L136.5 297L149.3 293.1L162 289.3L174.8 285.4L187.5 281.6L200.3 277.8L213 273.9L225.8 270.1L238.5 266.2L251.3 262.4L264 258.6L276.8 254.7L289.5 250.9L302.3 247L315 243.2L327.8 239.4L340.5 235.5L353.3 231.7L366 227.8L378.8 224L391.5 220.2L404.3 216.3L417 212.5L429.8 208.6L442.5 204.8L455.3 201L468 197.1L480.8 193.3L493.5 189.4L506.3 185.6L519 181.8L531.8 177.9L544.5 174.1L557.3 170.2L570 166.4\" fill=\"none\" pointer-events=\"visible\" stroke=\"#0072b2\" stroke-width=\"2\" stroke-opacity=\"0\" stroke-linejoin=\"bevel\" class=\"zr0-cls-0\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-1)\">\n<path d=\"M72.8 314.2L85.5 308.5L98.3 302.7L111 297L123.8 291.2L136.5 285.4L149.3 279.7L162 273.9L174.8 268.2L187.5 262.4L200.3 256.6L213 250.9L225.8 245.1L238.5 239.4L251.3 233.6L264 227.8L276.8 222.1L289.5 216.3L302.3 210.6L315 204.8L327.8 199L340.5 193.3L353.3 187.5L366 181.8L378.8 176L391.5 170.2L404.3 164.5L417 158.7L429.8 153L442.5 147.2L455.3 141.4L468 135.7L480.8 129.9L493.5 124.2L506.3 118.4L519 112.6L531.8 106.9L544.5 101.1L557.3 95.4L570 89.6\" fill=\"none\" pointer-events=\"visible\" stroke=\"#0072b2\" stroke-width=\"2\" stroke-opacity=\"0\" stroke-linejoin=\"bevel\" class=\"zr0-cls-0\"></path>\n</g>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,570,51.2)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,557.25,57.92)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,544.5,64.64)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,531.75,71.36)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,519,78.08)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"4\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,506.25,152)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"5\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,493.5,156.8)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"6\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,480.75,161.6)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"7\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,468,166.4)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"8\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,455.25,171.2)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"9\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,442.5,176)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"10\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,429.75,180.8)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"11\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,417,185.6)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"12\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,404.25,190.4)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"13\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,391.5,195.2)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"14\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,378.75,200)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"15\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,366,204.8)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"16\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,353.25,209.6)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"17\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,340.5,214.4)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"18\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,327.75,219.2)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"19\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,315,224)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"20\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,302.25,228.8)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"21\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,289.5,233.6)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"22\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,276.75,238.4)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"23\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,264,243.2)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"24\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,251.25,248)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"25\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,238.5,252.8)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"26\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,225.75,257.6)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"27\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,213,262.4)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"28\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,200.25,267.2)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"29\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,187.5,272)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"30\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,174.75,276.8)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"31\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,162,281.6)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"32\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,149.25,286.4)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"33\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,136.5,291.2)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"34\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,123.75,296)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"35\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,111,300.8)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"36\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,98.25,305.6)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"37\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,85.5,310.4)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"38\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,72.75,315.2)\" fill=\"#111827\" fill-opacity=\"0.8\" ecmeta_series_index=\"0\" ecmeta_data_index=\"39\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-3\"></path>\n<path d=\"M60 320L570 128\" fill=\"none\" pointer-events=\"visible\" stroke=\"#8c8c8c\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<defs >\n<clipPath id=\"zr0-c-1\">\n<path d=\"M59 31l512 0l0 290l-512 0Z\" fill=\"#000\" class=\"zr0-cls-0\"></path>\n</clipPath>\n<clipPath id=\"zr0-c-2\">\n<path d=\"M59 31l512 0l0 290l-512 0Z\" fill=\"#000\" class=\"zr0-cls-0\"></path>\n</clipPath>\n</defs>\n<style ><![CDATA[\n.zr0-cls-0:hover {\npointer-events:none;\n}\n.zr0-cls-3:hover {\ncursor:pointer;\nfill:rgba(18,26,42,1);\n}\n\n]]>\n\n</style>\n</svg>",
+        "figure": {
+            "type": "qq",
+            "option": {
+                "tooltip": {
+                    "trigger": "item",
+                    "formatter": "{a}: {c}"
+                },
+                "xAxis": {
+                    "type": "value",
+                    "scale": true,
+                    "name": "Expected −log10(p)",
+                    "nameLocation": "middle",
+                    "nameGap": 34,
+                    "min": 0,
+                    "max": 4,
+                    "axisLabel": {
+                        "interval": 0
+                    }
+                },
+                "yAxis": {
+                    "type": "value",
+                    "scale": true,
+                    "name": "Observed −log10(p)",
+                    "nameLocation": "middle",
+                    "nameRotate": 90,
+                    "nameGap": 10,
+                    "min": 0,
+                    "max": 6,
+                    "axisLabel": {
+                        "interval": 0
+                    }
+                },
+                "series": [
+                    {
+                        "type": "scatter",
+                        "name": "Observed −log10(p)",
+                        "large": true,
+                        "largeThreshold": 2000,
+                        "data": [
+                            [
+                                4,
+                                5.6
+                            ],
+                            [
+                                3.9,
+                                5.46
+                            ],
+                            [
+                                3.8,
+                                5.319999999999999
+                            ],
+                            [
+                                3.7,
+                                5.18
+                            ],
+                            [
+                                3.6,
+                                5.04
+                            ],
+                            [
+                                3.5,
+                                3.5
+                            ],
+                            [
+                                3.4,
+                                3.4
+                            ],
+                            [
+                                3.3,
+                                3.3
+                            ],
+                            [
+                                3.2,
+                                3.2
+                            ],
+                            [
+                                3.1,
+                                3.1
+                            ],
+                            [
+                                3,
+                                3
+                            ],
+                            [
+                                2.9,
+                                2.9
+                            ],
+                            [
+                                2.8,
+                                2.8
+                            ],
+                            [
+                                2.7,
+                                2.7
+                            ],
+                            [
+                                2.6,
+                                2.6
+                            ],
+                            [
+                                2.5,
+                                2.5
+                            ],
+                            [
+                                2.4,
+                                2.4
+                            ],
+                            [
+                                2.3,
+                                2.3
+                            ],
+                            [
+                                2.2,
+                                2.2
+                            ],
+                            [
+                                2.1,
+                                2.1
+                            ],
+                            [
+                                2,
+                                2
+                            ],
+                            [
+                                1.9,
+                                1.9
+                            ],
+                            [
+                                1.8,
+                                1.8
+                            ],
+                            [
+                                1.7,
+                                1.7
+                            ],
+                            [
+                                1.6,
+                                1.6
+                            ],
+                            [
+                                1.5,
+                                1.5
+                            ],
+                            [
+                                1.4,
+                                1.4
+                            ],
+                            [
+                                1.3,
+                                1.3
+                            ],
+                            [
+                                1.2,
+                                1.2
+                            ],
+                            [
+                                1.1,
+                                1.1
+                            ],
+                            [
+                                1,
+                                1
+                            ],
+                            [
+                                0.9,
+                                0.9
+                            ],
+                            [
+                                0.8,
+                                0.8
+                            ],
+                            [
+                                0.7,
+                                0.7
+                            ],
+                            [
+                                0.6,
+                                0.6
+                            ],
+                            [
+                                0.5,
+                                0.5
+                            ],
+                            [
+                                0.4,
+                                0.4
+                            ],
+                            [
+                                0.3,
+                                0.3
+                            ],
+                            [
+                                0.2,
+                                0.2
+                            ],
+                            [
+                                0.1,
+                                0.1
+                            ]
+                        ],
+                        "symbolSize": 3,
+                        "itemStyle": {
+                            "color": "#222222"
+                        },
+                        "markLine": {
+                            "silent": true,
+                            "symbol": "none",
+                            "lineStyle": {
+                                "color": "#8c8c8c",
+                                "width": 1,
+                                "type": "solid"
+                            },
+                            "label": {
+                                "show": false
+                            },
+                            "data": [
+                                [
+                                    {
+                                        "coord": [
+                                            0,
+                                            0
+                                        ]
+                                    },
+                                    {
+                                        "coord": [
+                                            4,
+                                            4
+                                        ]
+                                    }
+                                ]
+                            ]
+                        }
+                    },
+                    {
+                        "type": "line",
+                        "name": "Null band",
+                        "stack": "qq-band",
+                        "showSymbol": false,
+                        "silent": true,
+                        "tooltip": {
+                            "show": false
+                        },
+                        "z": 1,
+                        "lineStyle": {
+                            "opacity": 0
+                        },
+                        "data": [
+                            [
+                                0.1,
+                                0.08000000000000002
+                            ],
+                            [
+                                0.2,
+                                0.16000000000000003
+                            ],
+                            [
+                                0.3,
+                                0.24
+                            ],
+                            [
+                                0.4,
+                                0.32000000000000006
+                            ],
+                            [
+                                0.5,
+                                0.4
+                            ],
+                            [
+                                0.6,
+                                0.48
+                            ],
+                            [
+                                0.7,
+                                0.5599999999999999
+                            ],
+                            [
+                                0.8,
+                                0.6400000000000001
+                            ],
+                            [
+                                0.9,
+                                0.7200000000000001
+                            ],
+                            [
+                                1,
+                                0.8
+                            ],
+                            [
+                                1.1,
+                                0.8800000000000001
+                            ],
+                            [
+                                1.2,
+                                0.96
+                            ],
+                            [
+                                1.3,
+                                1.04
+                            ],
+                            [
+                                1.4,
+                                1.1199999999999999
+                            ],
+                            [
+                                1.5,
+                                1.2000000000000002
+                            ],
+                            [
+                                1.6,
+                                1.2800000000000002
+                            ],
+                            [
+                                1.7,
+                                1.36
+                            ],
+                            [
+                                1.8,
+                                1.4400000000000002
+                            ],
+                            [
+                                1.9,
+                                1.52
+                            ],
+                            [
+                                2,
+                                1.6
+                            ],
+                            [
+                                2.1,
+                                1.6800000000000002
+                            ],
+                            [
+                                2.2,
+                                1.7600000000000002
+                            ],
+                            [
+                                2.3,
+                                1.8399999999999999
+                            ],
+                            [
+                                2.4,
+                                1.92
+                            ],
+                            [
+                                2.5,
+                                2
+                            ],
+                            [
+                                2.6,
+                                2.08
+                            ],
+                            [
+                                2.7,
+                                2.16
+                            ],
+                            [
+                                2.8,
+                                2.2399999999999998
+                            ],
+                            [
+                                2.9,
+                                2.32
+                            ],
+                            [
+                                3,
+                                2.4000000000000004
+                            ],
+                            [
+                                3.1,
+                                2.4800000000000004
+                            ],
+                            [
+                                3.2,
+                                2.5600000000000005
+                            ],
+                            [
+                                3.3,
+                                2.64
+                            ],
+                            [
+                                3.4,
+                                2.72
+                            ],
+                            [
+                                3.5,
+                                2.8000000000000003
+                            ],
+                            [
+                                3.6,
+                                2.8800000000000003
+                            ],
+                            [
+                                3.7,
+                                2.9600000000000004
+                            ],
+                            [
+                                3.8,
+                                3.04
+                            ],
+                            [
+                                3.9,
+                                3.12
+                            ],
+                            [
+                                4,
+                                3.2
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "line",
+                        "name": "Null band",
+                        "stack": "qq-band",
+                        "showSymbol": false,
+                        "silent": true,
+                        "tooltip": {
+                            "show": false
+                        },
+                        "z": 1,
+                        "lineStyle": {
+                            "opacity": 0
+                        },
+                        "areaStyle": {
+                            "color": "#94a3b8",
+                            "opacity": 0.3
+                        },
+                        "data": [
+                            [
+                                0.1,
+                                0.03999999999999998
+                            ],
+                            [
+                                0.2,
+                                0.07999999999999996
+                            ],
+                            [
+                                0.3,
+                                0.12
+                            ],
+                            [
+                                0.4,
+                                0.15999999999999992
+                            ],
+                            [
+                                0.5,
+                                0.19999999999999996
+                            ],
+                            [
+                                0.6,
+                                0.24
+                            ],
+                            [
+                                0.7,
+                                0.28
+                            ],
+                            [
+                                0.8,
+                                0.31999999999999984
+                            ],
+                            [
+                                0.9,
+                                0.36
+                            ],
+                            [
+                                1,
+                                0.3999999999999999
+                            ],
+                            [
+                                1.1,
+                                0.43999999999999995
+                            ],
+                            [
+                                1.2,
+                                0.48
+                            ],
+                            [
+                                1.3,
+                                0.52
+                            ],
+                            [
+                                1.4,
+                                0.56
+                            ],
+                            [
+                                1.5,
+                                0.5999999999999996
+                            ],
+                            [
+                                1.6,
+                                0.6399999999999997
+                            ],
+                            [
+                                1.7,
+                                0.6799999999999999
+                            ],
+                            [
+                                1.8,
+                                0.72
+                            ],
+                            [
+                                1.9,
+                                0.7599999999999998
+                            ],
+                            [
+                                2,
+                                0.7999999999999998
+                            ],
+                            [
+                                2.1,
+                                0.8399999999999999
+                            ],
+                            [
+                                2.2,
+                                0.8799999999999999
+                            ],
+                            [
+                                2.3,
+                                0.9199999999999999
+                            ],
+                            [
+                                2.4,
+                                0.96
+                            ],
+                            [
+                                2.5,
+                                1
+                            ],
+                            [
+                                2.6,
+                                1.04
+                            ],
+                            [
+                                2.7,
+                                1.08
+                            ],
+                            [
+                                2.8,
+                                1.12
+                            ],
+                            [
+                                2.9,
+                                1.1600000000000001
+                            ],
+                            [
+                                3,
+                                1.1999999999999993
+                            ],
+                            [
+                                3.1,
+                                1.2399999999999993
+                            ],
+                            [
+                                3.2,
+                                1.2799999999999994
+                            ],
+                            [
+                                3.3,
+                                1.3199999999999994
+                            ],
+                            [
+                                3.4,
+                                1.3599999999999999
+                            ],
+                            [
+                                3.5,
+                                1.4
+                            ],
+                            [
+                                3.6,
+                                1.44
+                            ],
+                            [
+                                3.7,
+                                1.48
+                            ],
+                            [
+                                3.8,
+                                1.5199999999999996
+                            ],
+                            [
+                                3.9,
+                                1.5599999999999996
+                            ],
+                            [
+                                4,
+                                1.5999999999999996
+                            ]
+                        ]
+                    }
+                ],
+                "legend": {
+                    "show": false
+                },
+                "graphic": [],
+                "grid": {
+                    "top": "8%",
+                    "bottom": "20%",
+                    "left": "10%",
+                    "right": "5%"
+                }
+            },
+            "heightPx": 400
+        }
+    }
+}

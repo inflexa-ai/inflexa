@@ -1,0 +1,902 @@
+{
+    "type": "data-presentation",
+    "id": "figure-roc",
+    "title": "A roc figure",
+    "content": {
+        "kind": "svg",
+        "markup": "<svg width=\"310\" height=\"400\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" baseProfile=\"full\" viewBox=\"0 0 310 400\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n<rect width=\"310\" height=\"400\" x=\"0\" y=\"0\" fill=\"none\"></rect>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"-6.6000000000000005\" transform=\"matrix(0,-1,1,0,26.62,146)\" fill=\"#6b7280\">true_positive_rate</text>\n<path d=\"M64 263L64 29\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(181 297)\" fill=\"#6b7280\">false_positive_rate</text>\n<path d=\"M64 263L298 263\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<path d=\"M64 263L59 263\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M64 216L59 216\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M64 170L59 170\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M64 123L59 123\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M64 76L59 76\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M64 29L59 29\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M64 263L64 268\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M111 263L111 268\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M158 263L158 268\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M205 263L205 268\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M251 263L251 268\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M298 263L298 268\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(56 263)\" fill=\"#6b7280\">0</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(56 216.2)\" fill=\"#6b7280\">0.2</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(56 169.4)\" fill=\"#6b7280\">0.4</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(56 122.6)\" fill=\"#6b7280\">0.6</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(56 75.8)\" fill=\"#6b7280\">0.8</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(56 29)\" fill=\"#6b7280\">1</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(64 271)\" fill=\"#6b7280\">0</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(110.8 271)\" fill=\"#6b7280\">0.2</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(157.6 271)\" fill=\"#6b7280\">0.4</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(204.4 271)\" fill=\"#6b7280\">0.6</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(251.2 271)\" fill=\"#6b7280\">0.8</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(298 271)\" fill=\"#6b7280\">1</text>\n<g clip-path=\"url(#zr0-c-1)\">\n<path d=\"M64 263L87.4 131.4L110.8 106.5L134.2 89.8L157.6 76.9L181 66.2L204.4 57.1L227.8 49L251.2 41.7L274.6 35.1L298 29\" fill=\"none\" pointer-events=\"visible\" stroke=\"#0072b2\" stroke-width=\"1.5\" stroke-linejoin=\"bevel\" class=\"zr0-cls-2\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-3)\">\n<path d=\"M64 263L87.4 213L110.8 183.4L134.2 158.6L157.6 136.4L181 115.9L204.4 96.8L227.8 78.7L251.2 61.5L274.6 44.9L298 29\" fill=\"none\" pointer-events=\"visible\" stroke=\"#d55e00\" stroke-width=\"1.5\" stroke-linejoin=\"bevel\" class=\"zr0-cls-2\"></path>\n</g>\n<g clip-path=\"url(#zr0-c-4)\">\n<path d=\"\" fill=\"none\" pointer-events=\"visible\" stroke=\"#0072b2\" stroke-width=\"2\" stroke-linejoin=\"bevel\" class=\"zr0-cls-0\"></path>\n</g>\n<path d=\"M-5 -5l153.6 0l0 52.4l-153.6 0Z\" transform=\"translate(69 324)\" fill=\"rgb(0,0,0)\" fill-opacity=\"0\" stroke=\"#b7b9be\" stroke-width=\"0\" class=\"zr0-cls-0\"></path>\n<path d=\"M0 5.3L12 5.3L12 6.8L0 6.8Z\" transform=\"translate(69 324.6)\" fill=\"#0072b2\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"legend\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" x=\"17\" y=\"6\" transform=\"translate(69 324.6)\" fill=\"#6b7280\">Signature (AUC 0.80)</text>\n<path d=\"M0 -0.6l143.6 0l0 13.2l-143.6 0Z\" transform=\"translate(69 324.6)\" fill=\"none\" pointer-events=\"visible\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"legend\" class=\"zr0-cls-5\"></path>\n<path d=\"M0 5.3L12 5.3L12 6.8L0 6.8Z\" transform=\"translate(69 353.8)\" fill=\"#d55e00\" ecmeta_series_index=\"1\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"legend\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"start\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" x=\"17\" y=\"6\" transform=\"translate(69 353.8)\" fill=\"#6b7280\">Age (AUC 0.60)</text>\n<path d=\"M0 -0.6l110.5 0l0 13.2l-110.5 0Z\" transform=\"translate(69 353.8)\" fill=\"none\" pointer-events=\"visible\" ecmeta_series_index=\"1\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"legend\" class=\"zr0-cls-5\"></path>\n<path d=\"M64 263L298 29\" fill=\"none\" pointer-events=\"visible\" stroke=\"#8c8c8c\" stroke-dasharray=\"4,2\" ecmeta_series_index=\"2\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<defs >\n<clipPath id=\"zr0-c-1\">\n<path d=\"M63 28.3l237 0l0 235.5l-237 0Z\" fill=\"#000\" class=\"zr0-cls-6\"></path>\n</clipPath>\n<clipPath id=\"zr0-c-3\">\n<path d=\"M63 28.3l237 0l0 235.5l-237 0Z\" fill=\"#000\" class=\"zr0-cls-6\"></path>\n</clipPath>\n<clipPath id=\"zr0-c-4\">\n<path d=\"M63 28l236 0l0 236l-236 0Z\" fill=\"#000\" class=\"zr0-cls-0\"></path>\n</clipPath>\n</defs>\n<style ><![CDATA[\n.zr0-cls-0:hover {\npointer-events:none;\n}\n.zr0-cls-6:hover {\ncursor:pointer;\nfill:rgba(0,0,0,1);\n}\n.zr0-cls-2:hover {\ncursor:pointer;\n}\n.zr0-cls-5:hover {\ncursor:pointer;\nfill:rgba(0,0,0,0);\n}\n\n]]>\n\n</style>\n</svg>",
+        "figure": {
+            "type": "roc",
+            "option": {
+                "grid": [
+                    {
+                        "left": 64,
+                        "top": 29,
+                        "width": 120,
+                        "height": 120,
+                        "outerBoundsMode": "none"
+                    }
+                ],
+                "legend": {
+                    "left": 64,
+                    "top": 205,
+                    "width": 120,
+                    "orient": "horizontal",
+                    "data": [
+                        {
+                            "name": "Signature (AUC 0.80)",
+                            "icon": "path://M0,0H8V1H0Z"
+                        },
+                        {
+                            "name": "Age (AUC 0.60)",
+                            "icon": "path://M0,0H8V1H0Z"
+                        }
+                    ]
+                },
+                "xAxis": {
+                    "type": "value",
+                    "min": 0,
+                    "max": 1,
+                    "name": "false_positive_rate",
+                    "nameLocation": "middle",
+                    "nameGap": 34,
+                    "interval": 0.2,
+                    "axisLabel": {
+                        "interval": 0
+                    }
+                },
+                "yAxis": {
+                    "type": "value",
+                    "min": 0,
+                    "max": 1,
+                    "name": "true_positive_rate",
+                    "nameLocation": "middle",
+                    "nameRotate": 90,
+                    "nameGap": 10,
+                    "interval": 0.2,
+                    "axisLabel": {
+                        "interval": 0
+                    }
+                },
+                "series": [
+                    {
+                        "type": "line",
+                        "name": "Signature (AUC 0.80)",
+                        "showSymbol": false,
+                        "itemStyle": {
+                            "color": "#0072b2"
+                        },
+                        "lineStyle": {
+                            "color": "#0072b2",
+                            "width": 1.5
+                        },
+                        "data": [
+                            [
+                                0,
+                                0
+                            ],
+                            [
+                                0.1,
+                                0.5623413251903491
+                            ],
+                            [
+                                0.2,
+                                0.668740304976422
+                            ],
+                            [
+                                0.3,
+                                0.7400828044922853
+                            ],
+                            [
+                                0.4,
+                                0.7952707287670506
+                            ],
+                            [
+                                0.5,
+                                0.8408964152537145
+                            ],
+                            [
+                                0.6,
+                                0.8801117367933934
+                            ],
+                            [
+                                0.7,
+                                0.9146912192286945
+                            ],
+                            [
+                                0.8,
+                                0.9457416090031758
+                            ],
+                            [
+                                0.9,
+                                0.9740037464252967
+                            ],
+                            [
+                                1,
+                                1
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "line",
+                        "name": "Age (AUC 0.60)",
+                        "showSymbol": false,
+                        "itemStyle": {
+                            "color": "#d55e00"
+                        },
+                        "lineStyle": {
+                            "color": "#d55e00",
+                            "width": 1.5
+                        },
+                        "data": [
+                            [
+                                0,
+                                0
+                            ],
+                            [
+                                0.1,
+                                0.2137962089502232
+                            ],
+                            [
+                                0.2,
+                                0.34016536861678487
+                            ],
+                            [
+                                0.3,
+                                0.44634558225416426
+                            ],
+                            [
+                                0.4,
+                                0.5412279224891856
+                            ],
+                            [
+                                0.5,
+                                0.6285066872609142
+                            ],
+                            [
+                                0.6,
+                                0.7101683900920394
+                            ],
+                            [
+                                0.7,
+                                0.7874367630158063
+                            ],
+                            [
+                                0.8,
+                                0.8611331167340528
+                            ],
+                            [
+                                0.9,
+                                0.9318424296484747
+                            ],
+                            [
+                                1,
+                                1
+                            ]
+                        ]
+                    },
+                    {
+                        "type": "line",
+                        "silent": true,
+                        "tooltip": {
+                            "show": false
+                        },
+                        "data": [],
+                        "markLine": {
+                            "silent": true,
+                            "symbol": "none",
+                            "label": {
+                                "show": false
+                            },
+                            "lineStyle": {
+                                "color": "#8c8c8c",
+                                "width": 1,
+                                "type": "dashed"
+                            },
+                            "data": [
+                                [
+                                    {
+                                        "coord": [
+                                            0,
+                                            0
+                                        ]
+                                    },
+                                    {
+                                        "coord": [
+                                            1,
+                                            1
+                                        ]
+                                    }
+                                ]
+                            ]
+                        }
+                    }
+                ],
+                "media": [
+                    {
+                        "query": {
+                            "minWidth": 0
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 64,
+                                    "top": 29,
+                                    "width": 120,
+                                    "height": 120,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 64,
+                                "top": 205,
+                                "width": 120,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 208,
+                            "minHeight": 279
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 64,
+                                    "top": 29,
+                                    "width": 132,
+                                    "height": 132,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 64,
+                                "top": 217,
+                                "width": 132,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 221,
+                            "minHeight": 292
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 64,
+                                    "top": 29,
+                                    "width": 145,
+                                    "height": 145,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 64,
+                                "top": 230,
+                                "width": 145,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 236,
+                            "minHeight": 307
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 64,
+                                    "top": 29,
+                                    "width": 160,
+                                    "height": 160,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 64,
+                                "top": 245,
+                                "width": 160,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 252,
+                            "minHeight": 323
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 64,
+                                    "top": 29,
+                                    "width": 176,
+                                    "height": 176,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 64,
+                                "top": 261,
+                                "width": 176,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 269,
+                            "minHeight": 340
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 64,
+                                    "top": 29,
+                                    "width": 193,
+                                    "height": 193,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 64,
+                                "top": 278,
+                                "width": 193,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 289,
+                            "minHeight": 360
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 64,
+                                    "top": 29,
+                                    "width": 213,
+                                    "height": 213,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 64,
+                                "top": 298,
+                                "width": 213,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 310,
+                            "minHeight": 381
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 64,
+                                    "top": 29,
+                                    "width": 234,
+                                    "height": 234,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 64,
+                                "top": 319,
+                                "width": 234,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 333,
+                            "minHeight": 404
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 64,
+                                    "top": 29,
+                                    "width": 257,
+                                    "height": 257,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 64,
+                                "top": 342,
+                                "width": 257,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 359,
+                            "minHeight": 430
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 64,
+                                    "top": 29,
+                                    "width": 283,
+                                    "height": 283,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 64,
+                                "top": 368,
+                                "width": 283,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 387,
+                            "minHeight": 427
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 64,
+                                    "top": 29,
+                                    "width": 311,
+                                    "height": 311,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 64,
+                                "top": 396,
+                                "width": 311,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 420,
+                            "minHeight": 461
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 66,
+                                    "top": 29,
+                                    "width": 342,
+                                    "height": 342,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 66,
+                                "top": 429,
+                                "width": 342,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 464,
+                            "minHeight": 503
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 73,
+                                    "top": 29,
+                                    "width": 377,
+                                    "height": 377,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 73,
+                                "top": 470,
+                                "width": 377,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 509,
+                            "minHeight": 548
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 80,
+                                    "top": 29,
+                                    "width": 414,
+                                    "height": 414,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 80,
+                                "top": 513,
+                                "width": 414,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 561,
+                            "minHeight": 599
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 88,
+                                    "top": 29,
+                                    "width": 456,
+                                    "height": 456,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 88,
+                                "top": 562,
+                                "width": 456,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 616,
+                            "minHeight": 654
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 97,
+                                    "top": 29,
+                                    "width": 501,
+                                    "height": 501,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 97,
+                                "top": 615,
+                                "width": 501,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 678,
+                            "minHeight": 715
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 107,
+                                    "top": 29,
+                                    "width": 551,
+                                    "height": 551,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 107,
+                                "top": 674,
+                                "width": 551,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 747,
+                            "minHeight": 783
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 118,
+                                    "top": 29,
+                                    "width": 607,
+                                    "height": 607,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 118,
+                                "top": 739,
+                                "width": 607,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 819,
+                            "minHeight": 857
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 128,
+                                    "top": 32,
+                                    "width": 667,
+                                    "height": 667,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 128,
+                                "top": 811,
+                                "width": 667,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 886,
+                            "minHeight": 924
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 128,
+                                    "top": 32,
+                                    "width": 734,
+                                    "height": 734,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 128,
+                                "top": 878,
+                                "width": 734,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 959,
+                            "minHeight": 997
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 128,
+                                    "top": 32,
+                                    "width": 807,
+                                    "height": 807,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 128,
+                                "top": 951,
+                                "width": 807,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 1040,
+                            "minHeight": 1078
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 128,
+                                    "top": 32,
+                                    "width": 888,
+                                    "height": 888,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 128,
+                                "top": 1032,
+                                "width": 888,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 1129,
+                            "minHeight": 1167
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 128,
+                                    "top": 32,
+                                    "width": 977,
+                                    "height": 977,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 128,
+                                "top": 1121,
+                                "width": 977,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 1227,
+                            "minHeight": 1265
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 128,
+                                    "top": 32,
+                                    "width": 1075,
+                                    "height": 1075,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 128,
+                                "top": 1219,
+                                "width": 1075,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 336,
+                            "maxWidth": 336,
+                            "minHeight": 253,
+                            "maxHeight": 253
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 122,
+                                    "top": 12,
+                                    "width": 132,
+                                    "height": 132,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 122,
+                                "top": 188,
+                                "width": 132,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 692,
+                            "maxWidth": 692,
+                            "minHeight": 348,
+                            "maxHeight": 348
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 238,
+                                    "top": 12,
+                                    "width": 257,
+                                    "height": 257,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 238,
+                                "top": 313,
+                                "width": 257,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    },
+                    {
+                        "query": {
+                            "minWidth": 1920,
+                            "maxWidth": 1920,
+                            "minHeight": 1080,
+                            "maxHeight": 1080
+                        },
+                        "option": {
+                            "series": [],
+                            "grid": [
+                                {
+                                    "left": 568,
+                                    "top": 32,
+                                    "width": 888,
+                                    "height": 888,
+                                    "outerBoundsMode": "none"
+                                }
+                            ],
+                            "legend": {
+                                "left": 568,
+                                "top": 1032,
+                                "width": 888,
+                                "orient": "horizontal"
+                            },
+                            "visualMap": []
+                        }
+                    }
+                ]
+            },
+            "heightPx": 400,
+            "widthPx": 310
+        }
+    }
+}

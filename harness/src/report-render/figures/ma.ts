@@ -20,7 +20,7 @@ import type { ChartRow, EchartOption } from "../chart.js";
 import { CHART_PALETTE, MUTED_CHART_COLOR } from "../design.js";
 import { formatNumberCell } from "../number-format.js";
 import type { RenderProblem } from "../types.js";
-import { chartProblem, plainColumn, toNumber, valueAxisTitle } from "./common.js";
+import { chartProblem, plainColumn, pValueFault, toNumber, valueAxisTitle } from "./common.js";
 import {
     axisOf,
     DENSE_NULL_OPACITY,
@@ -93,6 +93,8 @@ function deriveMa(block: ChartBlock, rows: readonly ChartRow[], context: FigureC
     if (y.isErr()) return err(y.error);
     const pColumn = plainColumn("ma", encoding, "p", { blockId: context.blockId, rows, columns: context.columns });
     if (pColumn.isErr()) return err(pColumn.error);
+    const fault = pColumn.value === undefined ? undefined : pValueFault(context.blockId, rows, pColumn.value);
+    if (fault !== undefined) return err(fault);
 
     const composition: ChartComposition = {
         series: [{ form: "scatter", encoding: { x: x.value, y: y.value, label: encoding.label } }],

@@ -420,4 +420,14 @@ describe("the axis of a Manhattan plot", () => {
         expect(labels).toEqual(["chr1: 200 Mb", "chr2: 51.1 Mb", "chr2: 151.1 Mb", "chr3: 9 Mb"]);
         expect(optionAt(optionAt(option, "xAxis"), "axisLabel").formatter).toBe(GENOME_POSITION_FORMATTER);
     });
+
+    it("refuses a p column of logarithms, and draws a p value of 0, of 1, and none", () => {
+        const withP = (p: number | ""): ChartRow[] => ROWS.map((row, index) => (index === 1 ? { ...row, pvalue: p } : row));
+
+        expect(deriveChartOption(block(), withP(5.2), undefined, {}, OPTS)._unsafeUnwrapErr().detail).toBe(
+            'The column "pvalue" holds 5.2, and a p value is from 0 to 1. Give the p value itself, not its logarithm.',
+        );
+        expect(deriveChartOption(block(), withP(-1), undefined, {}, OPTS).isErr()).toBe(true);
+        for (const p of [0, 1, ""] as const) expect(deriveChartOption(block(), withP(p), undefined, {}, OPTS).isOk()).toBe(true);
+    });
 });

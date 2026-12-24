@@ -27,7 +27,7 @@ Each agent of the sandbox has the skill `omics-general`. It asks for a PNG at 30
 
 **The limit of 20,000 rows stays, and the text of the type says how to obey it.** A genome-wide association study has millions of rows, and most of them are one dark band. The text of `manhattan` and `qq` says to keep each small p value and a sample of the others. A larger limit does not help: the memory of the worker ends the draw.
 
-**A large figure is a picture with no option.** A volcano plot of 15,000 rows passes the size of a card with its option. The present rule holds: the person gets the picture.
+**A large figure can be a picture with no option.** The option of a volcano plot of 15,000 rows is near the limit of a card: with rounded numbers it fits, and with all the digits it does not. The present rule holds: the person then gets the picture.
 
 **One reference holds the style and the recipes.** Each agent reads `omics-general`, but only some agents have the skill of single cells or of clinical trials. A recipe in a skill of one field would not reach a different agent that needs it. The skill names the reference and its charts in some lines, thus an agent that draws no such chart does not read it.
 
@@ -38,5 +38,5 @@ Each agent of the sandbox has the skill `omics-general`. It asks for a PNG at 30
 ## Risks / Trade-offs
 
 - The tool text grows, and each request of the chat carries it. → Measure it before and after, and keep the text of a channel to what the model cannot infer from the name.
-- A model can give `-log10(p)` where a figure takes the p value, or the reverse. → The text of the channel states the scale. The volcano, MA, and Manhattan builders draw such a column with no word, and an MA plot then colors the wrong genes. Thus `draw_chart` refuses a p value outside of 0 to 1 before the draw. A report has the same gap, and a change of a report is not a part of this change.
+- A model can give `-log10(p)` where a figure takes the p value, or the reverse. → The text of the channel states the scale. The volcano, MA, and Manhattan builders draw such a column with no word, and an MA plot then colors the wrong genes. Thus the builders refuse a p value outside of 0 to 1. The check is in the builders and not in the tool, because a report has the same defect.
 - A recipe can go out of date with a new version of a package. → Each recipe runs in the present image and store before the merge, and it stays short.
