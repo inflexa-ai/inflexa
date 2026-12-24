@@ -117,7 +117,7 @@ def test_pages_that_lie_over_each_other(reader: Reader, host: Host, path: Path) 
     for at in range(pages - 1):
         struct.pack_into("<Q", data, 16 + 8 * at + 8 + 20 * tags, 16 + 8 * (at + 1))
     path.write_bytes(data)
-    before = len(reader.lines)
+    before = reader.next_line()
     assert read(reader, host, path, "facts") in REFUSALS
     assert reader.line(before)["memory_bytes"] < 200 << 20
 
@@ -171,7 +171,7 @@ def test_a_strip_that_unpacks_without_end(reader: Reader, host: Host, path: Path
         packed += packer.compress(bytes(1 << 24))
     packed += packer.flush()
     path.write_bytes(tiff(COMPRESSION=DEFLATE, COUNTS=len(packed))[:PIXELS] + packed)
-    before = len(reader.lines)
+    before = reader.next_line()
     assert read(reader, host, path)[0] in (200, 422)
     line = reader.line(before)
     assert line["reason"] in (None, "decode")

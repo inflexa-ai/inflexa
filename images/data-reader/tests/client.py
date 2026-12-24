@@ -61,6 +61,19 @@ class Reader:
             assert self._more.wait_for(lambda: len(self.lines) > at, timeout=10)
             return self.lines[at]
 
+    def next_line(self) -> int:
+        """The number of the line of the next read. Earlier lines can still be on their way, thus one more read goes after them."""
+
+        def ends() -> int:
+            return sum((line["kind"], line["result"]) == ("column", "grant_invalid") for line in self.lines)
+
+        with self._more:
+            before = ends()
+        assert self.read("no grant", "column", column="end").refusal == (401, "grant_invalid")
+        with self._more:
+            assert self._more.wait_for(lambda: ends() > before, timeout=10)
+            return len(self.lines)
+
     def logged(self, **fields: Any) -> None:
         """Wait for a line with these fields. The line of an earlier read can come late, thus a number does not find it."""
         with self._more:
