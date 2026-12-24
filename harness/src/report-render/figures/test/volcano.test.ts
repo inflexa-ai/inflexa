@@ -147,7 +147,7 @@ describe("the volcano figure", () => {
         ]);
     });
 
-    it("names the ten most significant signal points that carry a name, in the order of their p", () => {
+    it("names the eight most significant signal points that carry a name, in the order of their p", () => {
         const series = seriesOf(derive());
         const names = optionOf(series.at(-1));
         expect(names.name).toBe(POINT_NAMES);
@@ -155,9 +155,9 @@ describe("the volcano figure", () => {
         // on a narrower window.
         expect(names.labelLayout).toEqual({ hideOverlap: true });
         // `l(1)G0196` is significant under the effect cut, and the gene with no symbol names nothing, thus
-        // neither takes a place. `Rgk1` is the eleventh signal gene with a name.
-        expect(optionArray(names, "data").map((item) => item.name)).toEqual(["Kal1", "Ant2", "Hml", "sesB", "CG3770", "Oadh", "gas", "sv2", "Ama", "LpR2"]);
-        expect(VOLCANO_LABEL_COUNT).toBe(10);
+        // neither takes a place. `Ama` is the ninth signal gene with a name.
+        expect(optionArray(names, "data").map((item) => item.name)).toEqual(["Kal1", "Ant2", "Hml", "sesB", "CG3770", "Oadh", "gas", "sv2"]);
+        expect(VOLCANO_LABEL_COUNT).toBe(8);
         // The points carry no label of the runtime, thus no name hides and no name draws two times.
         for (const points of series.slice(0, 3)) {
             expect(labeled(points)).toEqual([]);
@@ -184,7 +184,7 @@ describe("the volcano figure", () => {
             }
         }
         const leaders = optionPairRows(optionAt(names, "markLine").data);
-        expect(leaders).toHaveLength(10);
+        expect(leaders).toHaveLength(8);
         const [firstLeader] = leaders;
         if (firstLeader === undefined) throw new Error("the name series drew no leader line");
         expect(firstLeader[0].coord).toEqual([-4.619, -Math.log10(1.7e-159)]);
@@ -267,7 +267,7 @@ describe("the volcano figure", () => {
         expect(optionArray(optionAt(option, "legend"), "data").map((entry) => entry.name)).toEqual(["Down (10)", "Up (4)", "Below a threshold (5)"]);
         // The zero is the most significant p, thus its gene takes the first name.
         const names = optionOf(series.find((entry) => entry.name === POINT_NAMES));
-        expect(optionArray(names, "data").map((item) => item.name)).toEqual(["Zero1", "Kal1", "Ant2", "Hml", "sesB", "CG3770", "Oadh", "gas", "sv2", "Ama"]);
+        expect(optionArray(names, "data").map((item) => item.name)).toEqual(["Zero1", "Kal1", "Ant2", "Hml", "sesB", "CG3770", "Oadh", "gas"]);
     });
 
     it("draws a stored zero one unit over the significance line where no finite p passes the line", () => {

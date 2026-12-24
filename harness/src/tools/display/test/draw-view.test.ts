@@ -739,7 +739,7 @@ describe("a view has a bounded draw", () => {
         expect(Buffer.byteLength(markup)).toBeLessThanOrEqual(1_048_576);
         expect(facts.rows).toEqual({ file: 60_000, shown: 60_000 });
         expect(facts.groups.reduce((sum, { rows }) => sum + rows, 0)).toBe(60_000);
-        expect(facts.names).toHaveLength(10);
+        expect(facts.names).toHaveLength(8);
     });
 
     it("scenario: A volcano plot of a whole transcriptome", async () => {
@@ -751,7 +751,7 @@ describe("a view has a bounded draw", () => {
         expect(card.figure?.type).toBe("volcano");
         const series = seriesOf(card.figure?.option ?? {});
         expect(series.map(({ name }) => name)).toEqual(["Down (6,167)", "Up (6,166)", "Below a threshold (2,667)", "Point names"]);
-        expect(optionArray(series[3] ?? {}, "data")).toHaveLength(10);
+        expect(optionArray(series[3] ?? {}, "data")).toHaveLength(8);
         expect(facts.groups.map(({ rows }) => rows)).toEqual([6_167, 6_166, 2_667]);
         expect(JSON.stringify(card).length).toBeLessThanOrEqual(TOOL_OUTPUT_KEEP_MAX);
     });

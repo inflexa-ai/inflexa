@@ -202,7 +202,7 @@ const ChartEncodingSchema = z
             .string()
             .optional()
             .describe(
-                "The column that names each point. The name rides the tooltip of a bar, a line, and a scatter. On a `lollipop` the three largest counts carry it as text, for example the protein change. On a `volcano` the ten most significant signal points show it, on a `manhattan` the lead variant of each chromosome shows it, and on a `locuszoom` the lead variant shows it.",
+                "The column that names each point. The name rides the tooltip of a bar, a line, and a scatter. On a `lollipop` the three largest counts carry it as text, for example the protein change. On a `volcano` the eight most significant signal points show it, on a `manhattan` the lead variant of each chromosome shows it, and on a `locuszoom` the lead variant shows it.",
             ),
         color: ChartChannelSchema.optional().describe(COLOR_DESCRIPTION),
         size: ChartChannelSchema.optional().describe(SIZE_DESCRIPTION),

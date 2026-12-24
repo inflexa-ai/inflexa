@@ -106,7 +106,7 @@ export const VIEW_CHARTS = {
         type: z.literal("volcano").describe("One row for each gene."),
         x: column("The effect, for example the log2 fold change."),
         y: column("The p value itself. The figure takes its -log10."),
-        label: column("The name of the gene. The ten most significant ones show.").optional(),
+        label: column("The name of the gene. The eight most significant ones show.").optional(),
         thresholds: z.strictObject({ significance, effect: z.number().positive() }).optional().describe("The cuts of the colors. The default is 0.05 and 1."),
     }),
     ma: z.strictObject({
