@@ -5,7 +5,7 @@ A command in a sandbox can run for hours. The harness asks the host for a permis
 ## What Changes
 
 - New optional gate `confirmAccess` on the sandbox part of `assembleCoreRuntime`. The harness calls it before a command starts, and each 30 s while the command runs.
-- A refusal ends the command: its machine goes away, and the work pauses or fails as the flags of the refusal say.
+- A refusal ends the command: its sandbox goes away, and the work pauses or fails as the flags of the refusal say.
 - An outage of the host does not stop a command that runs. The command goes on to its own time limit, and the harness holds its events and its result until the host answers. This is the one exception to the rule that work goes on only with a new confirmation.
 - A model request that the host refuses with no flag has its own text.
 - A failure of the host in the cause of an error is a failure of the host. Thus a file read that the host refuses pauses the work, also from a script.

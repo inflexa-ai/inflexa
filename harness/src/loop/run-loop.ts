@@ -87,7 +87,7 @@ import { textToolValue } from "./tool-value.js";
 import type { ToolCallValue } from "../contracts/chat-events.js";
 import type { AgentDefinition, EmitFn, EventSource, LoopMessage } from "./types.js";
 import { INTERRUPT_MEDIA_TYPE, interruptLengthOf, PREEMPT_PART_KIND, preemptedMessagesOf } from "./preempt.js";
-import { hostFailureOf } from "../catalog/sign-in.js";
+import { fatalHostFailureOf } from "../catalog/sign-in.js";
 
 export type AgentFinish = {
     /**
@@ -1350,7 +1350,7 @@ async function runSeries(
     if (!isWorkflowCancellation(fatal) && !isWorkflowCancellation(failure)) foldRecords(open);
     const callerAborted = opts.signal.aborted;
     // A tool that met a failure of the host ends the series as a failed request, thus the work pauses on it.
-    const hostFailure = hostFailureOf(fatal);
+    const hostFailure = fatalHostFailureOf(fatal);
     if (hostFailure !== undefined) {
         answerUnansweredToolCalls(messages, startIndex);
         return { kind: "failed", failure: hostFailure, partial: await recordedPartialReply(agent.id, open, target.onText) };

@@ -47,6 +47,7 @@ import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { buildStepAgent, type SandboxAgentDeps } from "../agents/sandbox/index.js";
 import { catalogOf, type CatalogServices, type OwnedCatalog } from "../catalog/equip.js";
 import { ownerOf } from "../catalog/owner.js";
+import { AccessRefused, fatalHostFailureOf } from "../catalog/sign-in.js";
 import type { StepSetupSnapshot } from "../catalog/snapshot.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { ProjectView } from "../workspace/project-view.js";
@@ -366,6 +367,7 @@ function readStepFileMetadata(checkpoint: Partial<StepFileMetadata>): StepFileMe
  */
 function userFacingStepFailure(errorClass: "agent_loop" | "lineage_attestation", err: unknown): string {
     if (errorClass === "lineage_attestation") return "Step results could not be finalized.";
+    if (fatalHostFailureOf(err) instanceof AccessRefused) return "Step failed: the host refused the access of a command.";
     const model = modelFailureClass(err);
     return model === undefined ? "Step failed during execution." : `Step failed: ${model}.`;
 }
@@ -512,6 +514,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         leaseKey: childWorkflowId,
         session: input.runSession,
         work: { kind: "run", id: input.runId },
+        pause,
         spawn: { image: input.image, extraEnv: input.extraEnv },
         emit: safeEmit,
         // An exec that waits for a new machine shows the activity of the first acquire, and then its own call again.

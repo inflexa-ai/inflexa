@@ -138,9 +138,10 @@ the reason and with no status. If `suspend` is false and `credential` is true, t
 Each other refusal MUST give the kind `provider`, with
 `retryable: true` when `transient` is true, and `retryable: false` when it is not. Each other kind has `retryable: false`.
 
-A refusal with no flag MUST set `refusedByHost: true` on the `provider` error. A turn that fails with this error MUST
-give the text `The model request was not permitted.`, and a step MUST give `the host refused the model request`. No
-text MUST carry the reason of the host.
+Each refusal of the kind `provider` MUST set `refusedByHost: true` on the error. When the refusal is not transient, a
+turn that fails with it MUST give the text `The model request was not permitted.`, and a step MUST give
+`the host refused the model request`. A data profile MUST give the text of a step for each refusal that fails it.
+No text MUST carry the reason of the host.
 
 #### Scenario: The headers reach the request as the hook gives them
 

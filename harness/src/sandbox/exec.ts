@@ -19,10 +19,12 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS, Error as DBOSErrors, StatusString } from "@dbos-inc/dbos-sdk";
+import { err, ok, Result } from "neverthrow";
 
 import { untracedFetch } from "../lib/otel-spans.js";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { presentFirst } from "../lib/present.js";
+import { toThrowable, unwrapOrThrow } from "../lib/result.js";
 import { EXEC_STREAM_BYTE_CAP } from "../tools/workspace/result-bounds.js";
 import { createEscalationPolicy, probeLiveness, syntheticFailureReason, syntheticFailureResult } from "./liveness.js";
 import { PollResponseSchema, type ExecEmit, type ExecRequest, type ExecResult, type SandboxLiveness, type SandboxRef, type SubmitExecBody } from "./types.js";
@@ -89,6 +91,19 @@ export type ExecDeps = {
     readonly execStreamByteCap?: number;
 };
 
+/** How long a confirmation of the host is good. */
+export const ACCESS_VALID_MS = 30_000;
+
+/** The access of one exec, as the host confirms it (`ConfirmAccess`). A refusal is a throw of each member. */
+export type ExecAccess = {
+    /** The time of the question that the host confirmed before the submit. */
+    readonly confirmedAtMs: number;
+    /** Ask the host one time. False: the host does not answer. */
+    readonly check: () => Promise<boolean>;
+    /** Wait until the host confirms. */
+    readonly wait: () => Promise<void>;
+};
+
 /**
  * The id of the exec that runs in the current durable step: the workflow id
  * and the function id of the step. Both are stable across a replay, and DBOS
@@ -125,6 +140,7 @@ export async function runExec(
     emit: ExecEmit,
     deadlineMs: number,
     deps: ExecDeps = {},
+    access?: ExecAccess,
 ): Promise<ExecResult> {
     const fetchImpl = deps.fetch ?? fetch;
     const cap = deps.execStreamByteCap ?? EXEC_STREAM_BYTE_CAP;
@@ -152,7 +168,79 @@ export async function runExec(
         if (verdict?.kind === "dead") return syntheticFailureResult(execId, syntheticFailureReason({ oomKilled: false }));
         throw submitted.cause;
     }
-    return pollExec(ref, execId, emit, deadlineMs, deps, authorization);
+    const output = holdableOutput(execId, emit, deps, access);
+    const end = await pollExec(ref, execId, output, deadlineMs, deps, authorization);
+    await output.settle();
+    return unwrapOrThrow(end);
+}
+
+/** The most characters of poll answers whose events an exec holds during an outage of the host. */
+const MAX_HELD_CHARS = 16 * 1024 * 1024;
+
+/** The new events of one poll, and the size of its answer. */
+type PolledEvents = { readonly payloads: readonly unknown[]; readonly chars: number };
+
+/** What an exec gives its caller. During an outage of the host it holds each event. A refusal is a throw, and what it holds is then lost. */
+type HoldableOutput = {
+    /** Ask the host, when its last confirmation is no longer good. */
+    readonly confirm: () => Promise<void>;
+    /** The time to the next question. */
+    readonly validForMs: () => number;
+    readonly give: (polled: PolledEvents) => Promise<void>;
+    /** Wait until the host confirms, and give the held events. The end of the command goes out after it. */
+    readonly settle: () => Promise<void>;
+};
+
+function holdableOutput(execId: string, emit: ExecEmit, deps: ExecDeps, access: ExecAccess | undefined): HoldableOutput {
+    const { now } = deps.clock ?? systemClock;
+    let askedAtMs = access?.confirmedAtMs ?? 0;
+    let confirmed = true;
+    let held: PolledEvents[] = [];
+    let heldChars = 0;
+    let dropped = 0;
+
+    const giveHeld = async (): Promise<void> => {
+        if (dropped > 0) {
+            const warn = deps.warn ?? ((message: string) => DBOS.logger.warn(message));
+            warn(`exec[${execId}]: ${dropped} progress event(s) dropped during an outage of the host; the terminal result is unaffected`);
+        }
+        const polls = held;
+        held = [];
+        heldChars = 0;
+        dropped = 0;
+        for (const { payloads } of polls) for (const payload of payloads) await emit(payload);
+    };
+
+    return {
+        confirm: async () => {
+            if (access === undefined || now() - askedAtMs < ACCESS_VALID_MS) return;
+            askedAtMs = now();
+            confirmed = await access.check();
+            if (confirmed) await giveHeld();
+        },
+        validForMs: () => (access === undefined ? Infinity : Math.max(0, askedAtMs + ACCESS_VALID_MS - now())),
+        give: async (polled) => {
+            if (confirmed) {
+                for (const payload of polled.payloads) await emit(payload);
+                return;
+            }
+            if (polled.payloads.length === 0) return;
+            held.push(polled);
+            heldChars += polled.chars;
+            while (heldChars > MAX_HELD_CHARS) {
+                const oldest = presentFirst(held, "the oldest held poll");
+                held.shift();
+                heldChars -= oldest.chars;
+                dropped += oldest.payloads.length;
+            }
+        },
+        settle: async () => {
+            if (confirmed) return;
+            await access?.wait();
+            confirmed = true;
+            await giveHeld();
+        },
+    };
 }
 
 /** A submit that got no answer: the request did not reach sandbox-server, or the answer did not come back. */
@@ -234,8 +322,18 @@ async function pollOnce(fetchImpl: typeof fetch, ref: SandboxRef, execId: string
  * Consecutive `unavailable` polls arm a backend probe (`liveness.ts`). Only an
  * observably dead machine fails the exec, because the result lives in that
  * machine and nowhere else.
+ *
+ * Each end of the command is a value, because the caller holds it until the host
+ * confirms. A cancel and a refusal of the host end the exec at once, thus they are throws.
  */
-async function pollExec(ref: SandboxRef, execId: string, emit: ExecEmit, deadlineMs: number, deps: ExecDeps, authorization: string): Promise<ExecResult> {
+async function pollExec(
+    ref: SandboxRef,
+    execId: string,
+    output: HoldableOutput,
+    deadlineMs: number,
+    deps: ExecDeps,
+    authorization: string,
+): Promise<Result<ExecResult, Error>> {
     const fetchImpl = deps.fetch ?? fetch;
     const now = deps.clock?.now.bind(deps.clock) ?? systemClock.now.bind(systemClock);
     const wait = deps.clock?.wait.bind(deps.clock) ?? systemClock.wait.bind(systemClock);
@@ -250,11 +348,14 @@ async function pollExec(ref: SandboxRef, execId: string, emit: ExecEmit, deadlin
     for (;;) {
         pollAttempt += 1;
         const polled = await pollOnce(fetchImpl, ref, execId, cursor, authorization);
+        await output.confirm();
         // The token of a machine does not change, thus a refusal does not pass with time.
-        if (polled.kind === "refused") throw new Error(`exec[${execId}]: sandbox-server refused the exec token of machine ${ref.sandboxId}`);
+        if (polled.kind === "refused") return err(new Error(`exec[${execId}]: sandbox-server refused the exec token of machine ${ref.sandboxId}`));
 
         if (polled.kind === "ok") {
-            const resp = parseJsonAs(polled.raw, PollResponseSchema);
+            const parsed = parsePoll(polled.raw);
+            if (parsed.isErr()) return err(parsed.error);
+            const resp = parsed.value;
             // Each event is emitted at most once, whatever `since` the server applied.
             const newEvents = resp.events.filter((ev) => ev.seq > cursor);
             // Sequence numbers are contiguous per exec, thus a hole between the local
@@ -268,11 +369,9 @@ async function pollExec(ref: SandboxRef, execId: string, emit: ExecEmit, deadlin
                 );
             }
             // Forwarded before the return, thus trailing progress lands ahead of the result.
-            for (const ev of newEvents) {
-                await emit(ev.payload);
-            }
+            await output.give({ payloads: newEvents.map((ev) => ev.payload), chars: polled.raw.length });
             if (resp.cursor > cursor) cursor = resp.cursor;
-            if (resp.result !== undefined) return resp.result.lost === undefined ? resp.result : syntheticFailureResult(execId, "sandbox-replaced");
+            if (resp.result !== undefined) return ok(resp.result.lost === undefined ? resp.result : syntheticFailureResult(execId, "sandbox-replaced"));
         }
 
         if (deps.isAlive && escalation.onPoll(polled.kind === "ok" ? "ok" : "unavailable")) {
@@ -280,7 +379,7 @@ async function pollExec(ref: SandboxRef, execId: string, emit: ExecEmit, deadlin
             // `alive` (a slow exec) and `inconclusive` (a backend
             // API error) both resume the poll, bounded by the deadline.
             if (verdict.kind === "dead") {
-                return syntheticFailureResult(execId, syntheticFailureReason({ oomKilled: verdict.oomKilled }));
+                return ok(syntheticFailureResult(execId, syntheticFailureReason({ oomKilled: verdict.oomKilled })));
             }
         }
 
@@ -288,7 +387,7 @@ async function pollExec(ref: SandboxRef, execId: string, emit: ExecEmit, deadlin
         // before it declares a timeout: a missed poll window is not a slow command.
         const nowMs = now();
         const remainingMs = deadlineMs - nowMs;
-        if (remainingMs <= 0) throw new ExecTimeoutError(execId);
+        if (remainingMs <= 0) return err(new ExecTimeoutError(execId));
 
         if (nowMs - lastCancelCheckMs >= CANCEL_CHECK_INTERVAL_MS) {
             lastCancelCheckMs = nowMs;
@@ -296,9 +395,11 @@ async function pollExec(ref: SandboxRef, execId: string, emit: ExecEmit, deadlin
         }
 
         const intervalMs = pollAttempt <= FAST_POLL_ATTEMPTS ? FAST_POLL_INTERVAL_MS : SLOW_POLL_INTERVAL_MS;
-        await wait(Math.min(intervalMs, remainingMs));
+        await wait(Math.min(intervalMs, remainingMs, output.validForMs()));
     }
 }
+
+const parsePoll = Result.fromThrowable((raw: string) => parseJsonAs(raw, PollResponseSchema), toThrowable);
 
 /** Read the status of the workflow that runs this exec. Outside a workflow, nothing can cancel it. */
 async function workflowCancelled(): Promise<boolean> {

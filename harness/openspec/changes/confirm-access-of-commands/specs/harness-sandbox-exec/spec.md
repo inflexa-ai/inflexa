@@ -8,7 +8,7 @@ When the answer is an outage, the command MUST go on to its own time limit, and 
 
 When the command ended and the outage continues, the exec MUST wait for the host. The first answer after the outage decides. After a confirmation, the exec MUST give each held event one time and in order, and then the end of the command. After a refusal, the exec MUST throw the refusal, and the held output is lost. A cancel MUST end the exec at once, with no output.
 
-The exec MUST hold at most 10,000 events. It MUST drop the oldest ones past that number, and log one warning.
+The exec MUST hold the events of at most 16 Mi characters of poll answers. It MUST drop the oldest ones past that size, and log one warning.
 
 #### Scenario: The output goes out after the outage
 

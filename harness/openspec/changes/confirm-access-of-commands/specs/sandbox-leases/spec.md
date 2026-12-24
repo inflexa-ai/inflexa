@@ -8,19 +8,31 @@ The sandbox part of `assembleCoreRuntime` MUST take an optional gate `confirmAcc
 
 A transient failure is an outage of the host. Before the submit, `exec` MUST wait for the end of the outage, and it MUST start no command. A wait of `exec` for the host MUST be a wait in place of the work (see the work-pause spec), thus a person can see it, hold it, and stop it.
 
-Each other failure is a refusal. A refusal MUST end the command: the lease MUST remove its machine, and the lease stays, thus the next exec gets a new machine. The outputs of earlier commands stay. The files that the refused command wrote stay on the disk with no record. The refusal MUST NOT be a result of the tool. With `suspend: true`, the work MUST pause with the cause `host` and the reason. With `credential: true`, the work MUST pause with the cause `credential`. With no flag, the work MUST fail, and its text MUST NOT hold the reason of the host.
+Each other failure is a refusal. A refusal MUST end the command as a cancel does: the module MUST release the lease, thus the machine goes away and the capacity is free. The release MUST repeat until it lands. Each other failure of an exec under the gate MUST release the lease too, because its command can still run and nothing asks the host for it. The next command needs a new acquire. The outputs of earlier commands stay. The files that the refused command wrote stay on the disk with no record. The refusal MUST NOT be a result of the tool. With `suspend: true`, the work MUST pause with the cause `host` and the reason. With `credential: true`, the work MUST pause with the cause `credential`. With no flag, the work MUST fail, and its text MUST NOT hold the reason of the host.
 
 #### Scenario: The host refuses while a command runs
 
 - **GIVEN** a command that runs, and a host that begins to refuse
 - **WHEN** 30 s pass after the last confirmation
-- **THEN** the exec ends with the refusal, and the machine of the lease is gone
+- **THEN** the exec ends with the refusal, the machine is gone, and the lease is released
 
 #### Scenario: The host refuses before the submit
 
 - **GIVEN** a gate that gives `err({ reason: "r", suspend: false })`
 - **WHEN** an agent runs a command
-- **THEN** no command runs, the machine of the lease is gone, and the work fails
+- **THEN** no command runs, the lease is released, and the work fails
+
+#### Scenario: The answer to the submit is lost
+
+- **GIVEN** a host with a gate, and a submit whose answer does not come back
+- **WHEN** the exec fails
+- **THEN** the lease is released, and the machine is gone
+
+#### Scenario: The database does not answer at a refusal
+
+- **GIVEN** a refused command, and a database that does not answer
+- **WHEN** the database answers again
+- **THEN** the lease is released, and then the refusal reaches the work
 
 #### Scenario: An outage before the submit
 
@@ -39,7 +51,7 @@ Each other failure is a refusal. A refusal MUST end the command: the lease MUST 
 - **GIVEN** a gate that gives `err({ reason: "r", suspend: false, credential: true })` while a command of a step runs
 - **WHEN** the exec asks the gate
 - **THEN** the step pauses with the cause `credential`, and the machine is gone
-- **AND** after the resume, the agent can run the command on a new machine
+- **AND** after the resume, the agent can acquire a sandbox and run the command on a new machine
 
 #### Scenario: A refusal with the suspend flag
 

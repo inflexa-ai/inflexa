@@ -18,7 +18,7 @@
  * different kind.
  */
 
-import { errorMessageOf } from "../lib/thrown.js";
+import { errorMessageOf, findInCauseChain } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
 import { redactSecrets } from "../input-sanitization.js";
 import { collapseWhitespace } from "../lib/text.js";
@@ -65,6 +65,10 @@ export const DEFAULT_SUSPEND_ON: SuspendOn = { 402: "payment_required" };
  *
  * A `suspend` error carries the `reason` of the host. It carries no `status`
  * when the request headers hook refused the call with the suspend flag.
+ *
+ * `refusedByHost` marks a request that the request headers hook refused, also for
+ * an outage of the host. The request never reached the model, and the message
+ * holds the reason of the host.
  */
 export type ProviderError =
     | { readonly type: "auth"; readonly retryable: false; readonly message: string; readonly cause?: unknown }
@@ -76,7 +80,13 @@ export type ProviderError =
           readonly message: string;
           readonly cause?: unknown;
       }
-    | { readonly type: "provider"; readonly retryable: boolean; readonly message: string; readonly cause?: unknown };
+    | {
+          readonly type: "provider";
+          readonly retryable: boolean;
+          readonly message: string;
+          readonly refusedByHost?: true;
+          readonly cause?: unknown;
+      };
 
 /**
  * Structural guard for an already-constructed `ProviderError` value. A
@@ -98,22 +108,15 @@ export type SuspendError = Extract<ProviderError, { readonly type: "suspend" }>;
 
 /**
  * Find a `suspend` error on a failure or on its `cause` chain. A step boundary
- * rethrows a `ProviderError` inside a `ResultError`, with the value on
- * `.cause`, thus the walk reaches it.
- *
- * A failed step that DBOS replays gives the error that DBOS recorded. That
- * record keeps only the enumerable fields of a `ResultError`: `.value` stays,
- * and the non-enumerable `.cause` does not. Thus the walk also reads `.value`.
+ * rethrows a `ProviderError` inside a `ResultError`, thus the walk reaches it.
  */
 export function findSuspendError(err: unknown): SuspendError | undefined {
-    const asSuspend = (value: unknown): SuspendError | undefined => (isProviderError(value) && value.type === "suspend" ? value : undefined);
-    return findInCauseChain(err, (link) => asSuspend(link) ?? ("value" in link ? asSuspend(link.value) : undefined));
+    return findInCauseChain(err, (link) => (isProviderError(link) && link.type === "suspend" ? link : undefined));
 }
 
 /** Find a `ProviderError` of any kind, by the walk of {@link findSuspendError}. */
 export function findProviderError(err: unknown): ProviderError | undefined {
-    const asProviderError = (value: unknown): ProviderError | undefined => (isProviderError(value) ? value : undefined);
-    return findInCauseChain(err, (link) => asProviderError(link) ?? ("value" in link ? asProviderError(link.value) : undefined));
+    return findInCauseChain(err, (link) => (isProviderError(link) ? link : undefined));
 }
 
 /**
@@ -151,6 +154,8 @@ export function modelFailureOf(err: unknown): ModelFailure {
  */
 const CONTEXT_TOO_LONG_PHRASES = ["prompt is too long", "context length", "context_length_exceeded", "context window", "maximum context", "too many tokens"];
 
+const HOST_REFUSED_REQUEST = "the host refused the model request";
+
 /**
  * A short, user-safe class of a failed model call, or `undefined` when the failure holds no provider error. Each
  * text comes from a fixed set, thus no path, secret, or text of the provider reaches a surface that a person reads.
@@ -164,8 +169,9 @@ export function modelFailureClass(err: unknown): string | undefined {
         case "suspend":
             // The reason is text of the host: a value of its `suspendOn` map, or the reason of its header hook.
             // Nothing bounds it, thus the class names only the kind.
-            return "the host refused the model request";
+            return HOST_REFUSED_REQUEST;
         case "provider":
+            if (error.refusedByHost === true) return HOST_REFUSED_REQUEST;
             break;
     }
     const origin = error.cause ?? err;
@@ -296,9 +302,6 @@ export type ProviderErrorClassification =
     | { readonly kind: "auth"; readonly retryable: false }
     | { readonly kind: "provider"; readonly retryable: boolean };
 
-/** Max links walked on the `cause` chain looking for a structured status. */
-const MAX_CAUSE_HOPS = 5;
-
 /** Node/undici and Bun error codes that mean "the connection itself failed". Bun names a refused connection `ConnectionRefused`. */
 const CONNECTION_ERROR_CODES = new Set([
     "ECONNREFUSED",
@@ -327,29 +330,6 @@ const CONNECTION_ERROR_PHRASES = [
     "etimedout",
     "terminated",
 ];
-
-/**
- * Walk the `cause` chain up to {@link MAX_CAUSE_HOPS} links, and return the first
- * result that `probe` gives. `probe` gives a value for a link that matches, or
- * `undefined` for a link that does not. The walk stops at the first match, at
- * the hop cap, or at the end of the chain. Each probe receives a link that the
- * walk verified to be an object, so the probe reads its fields through the `in`
- * narrowing and no assertion restates the check.
- */
-function findInCauseChain<T>(err: unknown, probe: (link: object) => T | undefined): T | undefined {
-    let cursor: unknown = err;
-    for (let i = 0; i < MAX_CAUSE_HOPS; i++) {
-        // A link of a cause chain is whatever a `throw` carried — most links are Error
-        // instances, whose own fields a record schema cannot reach — so the gate is the
-        // hand object check (a null-prototype thrown value fails `instanceof Object`),
-        // and each probe narrows the fields it reads.
-        if (cursor === null || typeof cursor !== "object") return undefined;
-        const found = probe(cursor);
-        if (found !== undefined) return found;
-        cursor = "cause" in cursor ? cursor.cause : undefined;
-    }
-    return undefined;
-}
 
 /**
  * Walk the `cause` chain for the first numeric HTTP status. The single status

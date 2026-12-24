@@ -5,7 +5,7 @@ import { textOf } from "../../lib/unknown-text.js";
 import { referencedToolOutput } from "../../lib/test/text-shapes.js";
 import { APICallError, type LanguageModelV4CallOptions, type LanguageModelV4Message } from "@ai-sdk/provider";
 import type { ModelMessage, ToolResultPart } from "ai";
-import { err, ok, okAsync } from "neverthrow";
+import { err, errAsync, ok, okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { withTransaction, type Connectable } from "../../lib/db-result.js";
@@ -1071,6 +1071,19 @@ describe("the run of a chat turn", () => {
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "failed", reason: "The model request failed.", code: "provider" } });
         expect(JSON.stringify((await storedRows()).map((row) => row.message))).not.toContain("sk-secret-123");
         expect(await turnRecords()).toEqual([{ status: "failed", reason: "The model request failed." }]);
+    });
+
+    it("closes failed with its own text when the host refuses the request, and keeps the reason of the host out", async () => {
+        const model = scriptedModel([reply([text("never")])], {
+            resolveRequestHeaders: () => errAsync({ reason: "the account of u-1 is closed", suspend: false }),
+        });
+
+        const result = await runInProcessTurn(depsFor(resolverFor(agentWith([echoTool()])), model), params());
+
+        expect(result).toMatchObject({ kind: "ran", outcome: { status: "failed", reason: "The model request was not permitted.", code: "provider" } });
+        expect(model.calls).toHaveLength(0);
+        expect(JSON.stringify((await storedRows()).map((row) => row.message))).not.toContain("the account of u-1 is closed");
+        expect(await turnRecords()).toEqual([{ status: "failed", reason: "The model request was not permitted." }]);
     });
 
     it("closes failed with a reason that the person reads when the reply stops at the output limit two times", async () => {

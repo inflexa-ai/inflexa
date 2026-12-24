@@ -23,7 +23,7 @@ import { createWork } from "../../../../app/work.js";
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
 import { forSubAgent, type RunSession } from "../../../../auth/types.js";
 import type { PauseWaiter, PausePart } from "../../../../contracts/chat-parts.js";
-import { CredentialRefused, HostOutage } from "../../../../catalog/sign-in.js";
+import { AccessRefused, CredentialRefused, HostOutage } from "../../../../catalog/sign-in.js";
 import type { RunAuthorizer } from "../../../../execution/run-authorizer.js";
 import type { GateFailure } from "../../../../lib/hooks.js";
 import { presentFirst } from "../../../../lib/present.js";
@@ -38,6 +38,11 @@ import { insertRun } from "../../../../state/runs.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { createCallLock } from "../../../../loop/call-lock.js";
 import { defineTool, withToolCallRecord } from "../../../../tools/define-tool.js";
+import { createReadFileTool } from "../../../../tools/workspace/read-file.js";
+import { memoryHost } from "../../../../workspace/__fixtures__/read-access.js";
+import { createWorkspaceFilesystem } from "../../../../workspace/filesystem.js";
+import type { HostFiles } from "../../../../workspace/host-files.js";
+import { EMPTY_PROJECT_VIEW } from "../../../../workspace/project-view.js";
 import { workPause } from "../../../pause.js";
 
 /** The deps of a work surface in this file: a local run authorizer, and the stops that a test does not reach. */
@@ -102,6 +107,17 @@ const mark = defineTool({
         return Promise.resolve(ok(withToolCallRecord({ marked: name }, { name })));
     },
 });
+/** The failures that the next file reads of the host meet, in order. */
+let fileFailures: Error[] = [];
+const { host: heldFiles } = memoryHost({ "notes.txt": "the notes of the project" });
+const files: HostFiles = {
+    ...heldFiles,
+    read: (...args) => {
+        const cause = fileFailures.shift();
+        return cause === undefined ? heldFiles.read(...args) : errAsync({ type: "fetch_failed", op: "host.read", cause });
+    },
+};
+const readFile = createReadFileTool(createWorkspaceFilesystem({ files, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }));
 
 /** The values of one test: the script, the parts of the pause, and the timer. */
 type Case = {
@@ -141,7 +157,14 @@ const pausingLoop = DBOS.registerWorkflow(
             logger: current.logger,
         });
         const result = await runLoop(
-            { id: "pause-agent", systemPrompt: "Test.", model: "scripted-model", tools: [echo, lookup, mark], scriptTools: [lookup, mark], maxIterations: 5 },
+            {
+                id: "pause-agent",
+                systemPrompt: "Test.",
+                model: "scripted-model",
+                tools: [echo, lookup, mark, readFile],
+                scriptTools: [lookup, mark],
+                maxIterations: 5,
+            },
             [{ role: "user", content: "go" }],
             makeSession({ agentId: "pause-agent", callPath: ["pause-agent"] }),
             {
@@ -483,6 +506,51 @@ describe("the pause of a loop inside a workflow", () => {
         expect(prompt).toContain("Not run: the turn ended before this call ran.");
     });
 
+    it("pauses with the reason of the host when a tool call meets a refusal with the suspend flag, also after a crash", async () => {
+        lookupFailures = [new AccessRefused("account_frozen", true)];
+        const { workId, current } = start([callTools(toolCall("c1", "lookup", {})), reply([text("on")])]);
+        const first = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
+        const ended = first.getResult().catch(() => undefined);
+        const row = await waitForPause(workId, "paused");
+        expect(row.cause).toEqual({ kind: "host", reason: "account_frozen" });
+
+        await DBOS.cancelWorkflow(workId);
+        await ended;
+        const handle = await DBOS.resumeWorkflow<{ reason: string; text: string }>(workId);
+        expect(await waitForPause(workId, "paused")).toEqual(row);
+        expect(await createWork({ pool, ...WORK_DEPS }).resume(session, workId)).toEqual({ kind: "resumed", workflows: 1 });
+
+        expect(await handle.getResult()).toEqual({ reason: "stop", text: "on" });
+        expect(JSON.stringify(current.script.calls.at(-1)?.prompt)).not.toContain("the host refused the access");
+    }, 30_000);
+
+    it("fails the work when a tool call meets a refusal with no flag, and the model sees no result of the tool", async () => {
+        lookupFailures = [new AccessRefused("the account is closed", false)];
+        const { workId, current } = start([callTools(toolCall("c1", "lookup", {})), reply([text("never")])]);
+        const handle = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
+
+        await expect(handle.getResult()).rejects.toMatchObject({ name: "AccessRefused", reason: "the account is closed", suspend: false });
+        expect(current.script.calls).toHaveLength(1);
+        expect(current.parts).toEqual([]);
+    });
+
+    it("retries an outage of the host that a file read met, and the model gets no error of the tool", async () => {
+        fileFailures = [new HostOutage("the file service restarts")];
+        const readNotes = (id: string): ScriptStep => callTools(toolCall(id, "read_file", { path: "notes.txt" }));
+        const { workId, current } = start([readNotes("c1"), readNotes("c2"), reply([text("read")])], { retryDelaysMs: [300] });
+        const handle = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
+
+        expect(await handle.getResult()).toEqual({ reason: "stop", text: "read" });
+        expect(current.parts.map(({ state, cause, end }) => ({ state, cause, end }))).toEqual([
+            { state: "retrying", cause: { kind: "outage" }, end: undefined },
+            { state: "running", cause: { kind: "outage" }, end: "retry" },
+        ]);
+        const prompt = JSON.stringify(current.script.calls.at(-1)?.prompt);
+        expect(prompt).toContain("the notes of the project");
+        expect(prompt).not.toContain("fetch_failed");
+        expect(prompt).not.toContain("the file service restarts");
+    });
+
     it("writes one error record for an outage that outlives its retries", async () => {
         const { workId, current } = start([failure(503), failure(503), failure(503), reply([text("back")])], { retryDelaysMs: [300] });
         const handle = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
@@ -539,6 +607,29 @@ describe("the pause of a loop inside a workflow", () => {
         expect(await createWork({ pool, ...WORK_DEPS }).resume(session, workId)).toEqual({ kind: "resumed", workflows: 1 });
         expect(await handle.getResult()).toEqual({ reason: "stop", text: "on" });
         expect(marks).toHaveLength(2);
+    }, 30_000);
+
+    it("keeps the record of a completed call beside a refused command, also after a crash", async () => {
+        marks = [];
+        markRuns = 0;
+        lookupFailures = [new AccessRefused("account_frozen", true)];
+        const { workId } = start([callTools(toolCall("c1", "mark", { name: "beside it" }), toolCall("c2", "lookup", {})), reply([text("on")])]);
+        const first = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
+        const ended = first.getResult().catch(() => undefined);
+        const row = await waitForPause(workId, "paused");
+        expect(row.cause).toEqual({ kind: "host", reason: "account_frozen" });
+        expect(marks).toEqual(["beside it"]);
+
+        await DBOS.cancelWorkflow(workId);
+        await ended;
+        marks = [];
+        const handle = await DBOS.resumeWorkflow<{ reason: string; text: string }>(workId);
+        await waitFor(() => marks.length === 1);
+
+        expect(await waitForPause(workId, "paused")).toEqual(row);
+        expect(markRuns).toBe(1);
+        expect(await createWork({ pool, ...WORK_DEPS }).resume(session, workId)).toEqual({ kind: "resumed", workflows: 1 });
+        expect(await handle.getResult()).toEqual({ reason: "stop", text: "on" });
     }, 30_000);
 
     it("ends a wait in retrying on its timer with the end retry, after the time of the next retry", async () => {

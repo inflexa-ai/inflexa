@@ -34,7 +34,7 @@ import { extractMemoryFromObservations } from "../memory/observer-extract.js";
 import type { MemoryPort } from "../memory/port.js";
 import { createPostgresMemory } from "../memory/postgres-memory.js";
 import { findQuotedUserTurns } from "../memory/postgres-store.js";
-import { findProviderError, modelFailureOf } from "../providers/errors.js";
+import { findProviderError, modelFailureOf, type ProviderError } from "../providers/errors.js";
 import { CONVERSATION_PROMPT_CACHE } from "../providers/prompt-cache.js";
 import type { ChatProvider, PromptCachePolicy } from "../providers/types.js";
 import type { ThreadAgentResolver } from "../runtime/assemble.js";
@@ -708,6 +708,11 @@ function failureCodeOf(err: unknown): string {
     }
 }
 
+function otherReasonOf(error: ProviderError | undefined): string {
+    if (error === undefined) return "The turn stopped on an internal error.";
+    return error.type === "provider" && error.refusedByHost === true ? "The model request was not permitted." : "The model request failed.";
+}
+
 /** The reason of a failed turn. It never holds the error message, because each later turn sends the note to the vendor. */
 function failureReasonOf(err: unknown): string {
     if (err instanceof OutputLimitReached) return OUTPUT_LIMIT_REASON;
@@ -721,7 +726,7 @@ function failureReasonOf(err: unknown): string {
         case "outage":
             return "The model request failed.";
         case "other":
-            return findProviderError(err) === undefined ? "The turn stopped on an internal error." : "The model request failed.";
+            return otherReasonOf(findProviderError(err));
     }
 }
 

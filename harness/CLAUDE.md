@@ -46,7 +46,7 @@ that an embedder faces:
   `ArtifactRegistry`/`createNoopArtifactRegistry`, `RunCharge`/`createNoopRunCharge`,
   `UsageRecorder`/`createNoopUsageRecorder`
 - the optional hooks `ResolveRequestHeaders`, `ResolveSandboxLabels`,
-  `ResolveReadVolume`, and `SyncSessionFile`, and
+  `ResolveReadVolume`, `ConfirmAccess`, and `SyncSessionFile`, and
   the failure types of a hook, `GateFailure` and `NoticeFailure`
 - `RunLauncher`/`createDbosRunLauncher`
 - the `Logger` seam and its realizations (`createConsoleLogger`,
@@ -297,7 +297,9 @@ poll attaches to the exec that already ran. The step then emits the events of
 the exec again. A tree part is the whole tree, and a reader keeps the latest part
 for each id. Thus a repeated event does no harm.
 
-The step reads the cancel state of its workflow each 10 s. After consecutive
+The step reads the cancel state of its workflow each 10 s. When the host gives
+`confirmAccess`, the step asks it each 30 s, and it holds the output of the command
+during an outage of the host. After consecutive
 failed polls, it probes the liveness of the machine with `isAlive`. A dead
 machine ends the exec with a synthetic failure, and the next exec of the lease
 gets a new machine. Otherwise the step ends on the result or on the deadline,

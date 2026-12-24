@@ -36,7 +36,7 @@ import {
     type SlotQueue,
 } from "../../lib/host-workers.js";
 import { measureJson } from "../../lib/json-size.js";
-import { HostOutage, hostFailureOf } from "../../catalog/sign-in.js";
+import { CredentialRefused, HostOutage, hostFailureOf, type HostFailure } from "../../catalog/sign-in.js";
 import { errorMessageOf, errorNameOf } from "../../lib/thrown.js";
 import type { Logger } from "../../lib/logger.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
@@ -180,7 +180,7 @@ type ScriptState = {
     readonly recordCall: (index: number, call: ScriptCall) => void;
     readonly recordEffect: (index: number, reads: readonly ScriptRead[], writes: readonly ScratchFile[]) => void;
     readonly recordNested: (index: number, record: NestedRecord) => void;
-    readonly recordOutage: (outage: HostOutage) => void;
+    readonly recordHostFailure: (failure: HostFailure) => void;
     readonly isClosing: () => boolean;
     readonly isSettled: () => boolean;
     readonly trackPending: (invocationId: string, finalize: () => Promise<void>) => void;
@@ -378,10 +378,11 @@ async function runNestedCall(
                 result = await (tool.concurrent === true ? runTool() : ctx.callLock.run(runTool));
             } catch (error) {
                 const hostFailure = hostFailureOf(error);
-                if (hostFailure instanceof HostOutage) state.recordOutage(hostFailure);
+                if (hostFailure !== undefined) state.recordHostFailure(hostFailure);
                 await finish("error", detail);
                 // The script can write the text of the error into a file, and the reason of the host is for the log only.
-                throw hostFailure instanceof HostOutage ? new HostOutage() : error;
+                if (hostFailure === undefined) throw error;
+                throw hostFailure instanceof HostOutage ? new HostOutage() : new CredentialRefused();
             }
             if (state.isClosing() || isAborted()) {
                 await finish("error", detail);
@@ -787,7 +788,7 @@ function buildRunScriptTool(
                 for (const entry of entries) if (entry !== undefined) out.push(...entry);
                 return out;
             };
-            let outage: HostOutage | undefined;
+            let hostFailure: HostFailure | undefined;
             const state: ScriptState = {
                 code,
                 description,
@@ -809,8 +810,8 @@ function buildRunScriptTool(
                     if (closing || settled) return;
                     nestedByIndex[index] = record;
                 },
-                recordOutage: (failure) => {
-                    outage ??= failure;
+                recordHostFailure: (failure) => {
+                    hostFailure ??= failure;
                 },
                 isClosing: () => closing,
                 isSettled: () => settled,
@@ -861,15 +862,15 @@ function buildRunScriptTool(
                 },
             };
             /**
-             * Run one part of the end of the script. During an outage, its failure is a warning: the work must still wait
-             * for the host. A cancel and an abort end the call as always.
+             * Run one part of the end of the script. After a failure of the host, its failure is a warning: the work must
+             * still wait for the host. A cancel and an abort end the call as always.
              */
-            const unlessOutage = async (what: string, body: () => Promise<void>): Promise<void> => {
+            const unlessHostFailed = async (what: string, body: () => Promise<void>): Promise<void> => {
                 try {
                     await body();
                 } catch (failure) {
-                    if (outage === undefined || options.isFatal?.(failure) === true) throw failure;
-                    log.warn(`${what} failed during an outage of the host`, log.errorFields(failure));
+                    if (hostFailure === undefined || options.isFatal?.(failure) === true) throw failure;
+                    log.warn(`${what} failed after a failure of the host`, log.errorFields(failure));
                 }
             };
             const callSlots: SlotQueue = createSlotQueue(SCRIPT_CALL_SLOTS);
@@ -929,7 +930,7 @@ function buildRunScriptTool(
                     result = await sandbox.execute(code, { signal: ctx.signal });
                 } finally {
                     launchAbort.abort();
-                    await unlessOutage("the end of a nested call", state.finalizePending);
+                    await unlessHostFailed("the end of a nested call", state.finalizePending);
                 }
                 // A cancel of the call is no result of the script: the loop must see the abort and end the run.
                 ctx.signal.throwIfAborted();
@@ -955,10 +956,10 @@ function buildRunScriptTool(
                 });
 
                 await live.close();
-                await unlessOutage("the activity part of a script", async () => {
+                await unlessHostFailed("the activity part of a script", async () => {
                     if (tracked.part !== null) await ctx.emit({ type: tracked.part.type, data: tracked.part });
                 });
-                await unlessOutage("the file card of a script", async () => {
+                await unlessHostFailed("the file card of a script", async () => {
                     if (writes.length > 0) {
                         const card = filesCard(description, writes, script);
                         if (card !== null) await ctx.emit({ type: "data-file-reference", source: caller, data: card });
@@ -973,13 +974,18 @@ function buildRunScriptTool(
                     reads,
                     writes,
                     tools: calls.map((call) => call.tool),
-                    ok: result.ok && outage === undefined,
+                    ok: result.ok && hostFailure === undefined,
                 });
                 // Only a scratch directory folds the run into provenance, thus a script with none records no run.
                 const record: RunScriptRecord = { run: scratch === undefined ? undefined : runOf(analysisScopeOf(ctx.session.scope)), nested };
                 // The script can catch the error of its call. The work must still wait for the host. The host can throw one
                 // shared error from parallel calls, thus the record goes on an error of this call.
-                if (outage !== undefined) throw Object.assign(new HostOutage(outage.message, { cause: outage }), { [toolCallRecordKey]: record });
+                if (hostFailure !== undefined) {
+                    const options = { cause: hostFailure };
+                    const own =
+                        hostFailure instanceof HostOutage ? new HostOutage(hostFailure.message, options) : new CredentialRefused(hostFailure.message, options);
+                    throw Object.assign(own, { [toolCallRecordKey]: record });
+                }
                 const files = writes.length === 0 ? undefined : writes.map((write) => write.path);
                 const outcome: RunScriptOutput = result.ok
                     ? {

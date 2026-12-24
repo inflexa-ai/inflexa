@@ -5,7 +5,7 @@
  * The lease object with its mailbox, the grant, the label gate, and the sweep of the reconciler are the real ones.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,15 +29,19 @@ import type { Connectable } from "../../lib/db-result.js";
 import type { GateFailure } from "../../lib/hooks.js";
 import { applyWorkflowSchedules } from "../../runtime/dbos.js";
 import type { Querier } from "../../state/db.js";
-import { queryPausesOfWork, type PauseRecord } from "../../state/paused-work.js";
+import { pauseOwnerOf, queryPausesOfWork, type PauseRecord } from "../../state/paused-work.js";
 import { activeLease, allLeases, readLease, requestLease, type LeaseRecord } from "../../state/sandbox-leases.js";
 import { presentAt } from "../../lib/present.js";
+import { errorMessageOf } from "../../lib/thrown.js";
 import { tailWritePrefix } from "../../workspace/paths.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import type { SandboxClient } from "../client.js";
 import { leaseRecordTail, newLeaseId } from "../lease-names.js";
 import { createSandboxLeases, type BoundLease, type LeaseBinding } from "../leases.js";
-import type { ExecRequest, ExecResult, ResolveReadVolume, SandboxReadVolume, SandboxRef, SandboxSpec } from "../types.js";
+import { AccessRefused, CredentialRefused } from "../../catalog/sign-in.js";
+import { workPause } from "../../workflows/pause.js";
+import { runExec, type ExecAccess } from "../exec.js";
+import type { ConfirmAccess, ExecEmit, ExecRequest, ExecResult, ResolveReadVolume, SandboxReadVolume, SandboxRef, SandboxSpec } from "../types.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -52,9 +56,16 @@ function livePool(): Pool {
     return rig.pool;
 }
 
+/** How many of the next queries of the module fail. */
+let failedQueries = 0;
+
 /** The module is made at import, before the launch, thus its pool reads the pool of the rig at each call. */
 const lazyPool: Querier & Connectable = {
-    query: <R extends QueryResultRow = Record<string, unknown>>(text: string | QueryConfig, values?: unknown[]) => livePool().query<R>(text, values),
+    query: <R extends QueryResultRow = Record<string, unknown>>(text: string | QueryConfig, values?: unknown[]) => {
+        if (failedQueries === 0) return livePool().query<R>(text, values);
+        failedQueries -= 1;
+        return Promise.reject(new Error("the database restarts"));
+    },
     connect: () => livePool().connect(),
 };
 
@@ -79,7 +90,7 @@ type Backend = {
     spawnFailure: ((spec: SandboxSpec) => Error) | undefined;
     readonly refusals: GateFailure[];
     readonly execIds: (string | undefined)[];
-    exec: (ref: SandboxRef, request: ExecRequest) => Promise<ExecResult>;
+    exec: (ref: SandboxRef, request: ExecRequest, emit: ExecEmit, access: ExecAccess | undefined) => Promise<ExecResult>;
     /** The running execs that the health answer counts. A count above 0 keeps each machine from the idle removal. */
     runningExecs: number;
 };
@@ -140,9 +151,9 @@ const client: SandboxClient = {
         backend.spawnHeld?.entered();
         return ResultAsync.fromSafePromise(Promise.all([crashAt("spawn"), backend.spawnHeld?.left])).map(() => ref);
     },
-    exec: (ref, request, _emit, _deadline, execId) => {
+    exec: (ref, request, emit, _deadline, execId, access) => {
         backend.execIds.push(execId);
-        return backend.exec(ref, request);
+        return backend.exec(ref, request, emit, access);
     },
     isAlive: () => Promise.resolve({ alive: true, oomKilled: false }),
     isAliveById: () => Promise.resolve({ alive: true, oomKilled: false }),
@@ -164,6 +175,12 @@ let resolveReadVolume: ResolveReadVolume | undefined;
 /** The schedule of the timer of an outage. A test sets it, and each other test runs with the default. */
 let pauseRetryDelaysMs: readonly number[] | undefined;
 
+/** The access gate of the host. A test sets it, and each other test runs without it. */
+let confirmAccess: ConfirmAccess | undefined;
+
+/** How far the clock of the confirmations is ahead. */
+let clockAheadMs = 0;
+
 /** Whether the suspend notice of the host rejects, which is a defect of the host. */
 let suspendRejects = false;
 const localAuthorizer = createLocalRunAuthorizer();
@@ -184,6 +201,10 @@ const leases = createSandboxLeases({
     get resolveReadVolume() {
         return resolveReadVolume;
     },
+    get confirmAccess() {
+        return confirmAccess;
+    },
+    nowMs: () => Date.now() + clockAheadMs,
     runAuthorizer: {
         ...localAuthorizer,
         suspend: (session, reason) =>
@@ -236,14 +257,25 @@ const consumer = DBOS.registerWorkflow(
         const current = cases.get(caseId);
         if (current === undefined) throw new Error(`no case ${caseId}`);
         const source = current.source;
+        const work = source === undefined ? ({ kind: "run", id: RUN_ID } as const) : ({ kind: "profile", id: caseId } as const);
         const lease = leases.bind({
+            pause: workPause({
+                pool: lazyPool,
+                workId: work.id,
+                workKind: work.kind,
+                waiter: source === undefined ? { kind: "step", stepId: "s1" } : { kind: "profile" },
+                ...pauseOwnerOf(source === undefined ? { analysisId: current.analysisId } : { indexRootId: source.indexRootId }),
+                userId: "u-1",
+                emit: () => Promise.resolve(),
+                showWaitAfterMs: 0,
+            }),
             leaseKey: caseId,
             session:
                 source === undefined
                     ? sessionOf(current.analysisId)
                     : { ...sessionOf(current.analysisId), scope: { kind: "index_root", indexRootId: source.indexRootId } },
             indexRootPath: source?.root,
-            work: source === undefined ? { kind: "run", id: RUN_ID } : { kind: "profile", id: caseId },
+            work,
             emit: (part) => {
                 current.parts.push(part);
                 return Promise.resolve();
@@ -353,6 +385,9 @@ beforeEach(() => {
     resolveReadVolume = undefined;
     pauseRetryDelaysMs = undefined;
     projectView = EMPTY_PROJECT_VIEW;
+    confirmAccess = undefined;
+    clockAheadMs = 0;
+    failedQueries = 0;
     suspendRejects = false;
     backend.spawned.length = 0;
     backend.standingAtSpawn.length = 0;
@@ -1522,5 +1557,310 @@ describe("the answer whether a sandbox still lives", () => {
         await sweep();
         expect(await leases.hasLiveSandbox({ analysisId })).toBe(false);
         expect(backend.machines.size).toBe(0);
+    }, 60_000);
+});
+
+describe("the access of a command", () => {
+    const REFUSED: GateFailure = { reason: "the account is closed", suspend: false };
+    const OUTAGE: GateFailure = { reason: "the service restarts", suspend: false, transient: true };
+
+    /** A gate that gives each answer one time, and then confirms. */
+    const answers = (...given: (GateFailure | undefined)[]): ConfirmAccess => {
+        const left = [...given];
+        return () => {
+            const failure = left.shift();
+            return failure === undefined ? okAsync(undefined) : errAsync(failure);
+        };
+    };
+
+    const command: ExecRequest = { command: ["run"] };
+
+    /** The cases share the budget of the module, thus the lease of a case that ended must go before the next one. */
+    afterEach(async () => {
+        confirmAccess = undefined;
+        await untilSwept(
+            async () => ((await allLeases(livePool()))._unsafeUnwrap().every(({ state }) => state === "released") ? true : undefined),
+            "the end of the leases",
+        );
+    }, 30_000);
+
+    /** The error of an exec, thus a case can run the next command. */
+    const errorOf = (ran: Promise<unknown>): Promise<unknown> =>
+        ran.then(
+            () => undefined,
+            (error: unknown) => error,
+        );
+
+    /** Each part of a refusal that the work reads, and no reason of the host in the message. */
+    const expectRefusal = (error: unknown, failure: GateFailure): void => {
+        if (failure.credential === true) expect(error).toBeInstanceOf(CredentialRefused);
+        else {
+            expect(error).toBeInstanceOf(AccessRefused);
+            expect(error).toMatchObject({ reason: failure.reason, suspend: failure.suspend });
+        }
+        expect(errorMessageOf(error)).not.toContain(failure.reason);
+    };
+
+    /** The backend has no machine, and the first machine of the case was removed. */
+    const machineGone = (): void => {
+        expect([...backend.machines.keys()]).toEqual([]);
+        expect(backend.torn).toContain(presentAt(backend.spawned, 0).sandboxId);
+    };
+
+    it("asks with the session of the lease, and the command runs", async () => {
+        const sessions: SpawnSession[] = [];
+        confirmAccess = (session) => {
+            sessions.push(session);
+            return okAsync(undefined);
+        };
+        const analysisId = rig.nextWorkflowId("an-");
+        const run = start(analysisId, async (lease) => {
+            await lease.acquire(SMALL);
+            return (await lease.exec(command, () => {}))._unsafeUnwrap();
+        });
+        expect(await run.result).toMatchObject({ exitCode: 0 });
+        expect(sessions.map(({ scope }) => scope)).toEqual([{ kind: "analysis", analysisId, projectId: "p1" }]);
+    }, 60_000);
+
+    for (const { name, failure } of [
+        { name: "a refusal", failure: REFUSED },
+        { name: "a refusal with the suspend flag", failure: { ...REFUSED, suspend: true } },
+        { name: "a refused credential", failure: { ...REFUSED, credential: true } },
+    ]) {
+        it(`runs no command after ${name}, ends the lease, and the next acquire gives a new machine`, async () => {
+            confirmAccess = answers(failure);
+            let error: unknown;
+            const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+                await lease.acquire(SMALL);
+                error = await errorOf(lease.exec(command, () => {}));
+                const { execIds, torn } = { execIds: [...backend.execIds], torn: [...backend.torn] };
+                const held = (await lease.exec(command, () => {})).isOk();
+                await lease.acquire(SMALL);
+                const next = (await lease.exec(command, () => {}))._unsafeUnwrap();
+                return { execIds, torn, held, next };
+            });
+
+            const outcome = await run.result;
+
+            expectRefusal(error, failure);
+            expect(outcome).toMatchObject({ execIds: [], torn: [presentAt(backend.spawned, 0).sandboxId], held: false, next: { exitCode: 0 } });
+            expect(backend.spawned).toHaveLength(2);
+        }, 60_000);
+    }
+
+    it("waits out an outage before the submit, shows the wait, and the command runs one time", async () => {
+        let down = true;
+        confirmAccess = () => (down ? errAsync(OUTAGE) : okAsync(undefined));
+        const analysisId = rig.nextWorkflowId("an-");
+        const run = start(analysisId, async (lease) => {
+            await lease.acquire(SMALL);
+            return (await lease.exec(command, () => {}))._unsafeUnwrap();
+        });
+        const row = await until(
+            async () => (await queryPausesOfWork(livePool(), { analysisId }, RUN_ID))._unsafeUnwrap().find((pause) => pause.workflowId === run.caseId),
+            "the wait for the host",
+        );
+        expect(row).toMatchObject({ state: "retrying", cause: { kind: "outage" } });
+        expect(backend.execIds).toEqual([]);
+
+        down = false;
+        expect(await run.result).toMatchObject({ exitCode: 0 });
+        expect(backend.execIds).toHaveLength(1);
+        expect((await queryPausesOfWork(livePool(), { analysisId }, RUN_ID))._unsafeUnwrap()).toEqual([]);
+    }, 60_000);
+
+    /** The exec of the product on a clock that jumps, over a sandbox that ends the command after `runsMs`. */
+    function runsFor(runsMs: number): void {
+        backend.exec = (ref, request, emit, access) => {
+            const startedAt = Date.now();
+            let elapsed = 0;
+            const answer = (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+                if (init?.method === "POST") return Promise.resolve(new Response("{}", { status: 202 }));
+                const ended = elapsed >= runsMs;
+                const events = [30_000, 60_000].filter((atMs) => elapsed >= atMs).map((_, i) => ({ seq: i + 1, payload: { n: i + 1 } }));
+                const result = ended ? { execId: "x", exitCode: 0, stdout: "secret output", stderr: "", durationMs: runsMs, timedOut: false } : undefined;
+                return Promise.resolve(Response.json({ status: ended ? "completed" : "running", events, cursor: events.length, result }));
+            };
+            return runExec(
+                ref,
+                "x",
+                request,
+                emit,
+                startedAt + 3_600_000,
+                {
+                    fetch: Object.assign(answer, { preconnect: fetch.preconnect }),
+                    clock: {
+                        now: () => startedAt + elapsed,
+                        wait: (ms) => {
+                            elapsed += ms;
+                            return Promise.resolve();
+                        },
+                    },
+                    isCancelled: () => Promise.resolve(false),
+                },
+                access,
+            );
+        };
+    }
+
+    it("removes the machine of a command that runs when the host begins to refuse", async () => {
+        confirmAccess = answers(undefined, undefined, REFUSED);
+        runsFor(3_000_000);
+        const emitted: unknown[] = [];
+        let error: unknown;
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire(SMALL);
+            error = await errorOf(lease.exec(command, (event) => void emitted.push(event)));
+            machineGone();
+        });
+        await run.result;
+        expectRefusal(error, REFUSED);
+        // The poll that the host refused brought the second event.
+        expect(emitted).toEqual([{ n: 1 }]);
+        expect(logs.records.some(({ fields }) => fields.reason === REFUSED.reason)).toBe(true);
+    }, 60_000);
+
+    for (const { name, answer, seen } of [
+        { name: "gives its output after the host confirms", answer: undefined, seen: { stdout: "secret output", emitted: [{ n: 1 }, { n: 2 }] } },
+        { name: "gives nothing after the host refuses", answer: REFUSED, seen: { stdout: undefined, emitted: [] } },
+        { name: "gives nothing after the host refuses the credential", answer: { ...REFUSED, credential: true }, seen: { stdout: undefined, emitted: [] } },
+    ]) {
+        it(`a command that ends during an outage ${name}`, async () => {
+            let state: "up" | "down" | "answers" = "up";
+            confirmAccess = () => {
+                if (state === "up") {
+                    state = "down";
+                    return okAsync(undefined);
+                }
+                if (state === "down") return errAsync(OUTAGE);
+                return answer === undefined ? okAsync(undefined) : errAsync(answer);
+            };
+            runsFor(60_000);
+            const emitted: unknown[] = [];
+            let stdout: string | undefined;
+            let error: unknown;
+            const analysisId = rig.nextWorkflowId("an-");
+            const run = start(analysisId, async (lease) => {
+                await lease.acquire(SMALL);
+                error = await errorOf(
+                    lease
+                        .exec(command, (event) => void emitted.push(event))
+                        .then((ran) => {
+                            stdout = ran._unsafeUnwrap().stdout;
+                        }),
+                );
+                if (answer !== undefined) machineGone();
+            });
+            await until(
+                async () => (await queryPausesOfWork(livePool(), { analysisId }, RUN_ID))._unsafeUnwrap().find((pause) => pause.workflowId === run.caseId),
+                "the wait for the host",
+            );
+            expect({ stdout, emitted }).toEqual({ stdout: undefined, emitted: [] });
+
+            state = "answers";
+            await run.result;
+            expect({ stdout, emitted }).toEqual(seen);
+            if (answer === undefined) expect(error).toBeUndefined();
+            else expectRefusal(error, answer);
+        }, 60_000);
+    }
+
+    it("ends the lease of an exec that fails with no answer of the machine, because its command can still run", async () => {
+        confirmAccess = answers();
+        backend.exec = () => Promise.reject(new Error("the answer to the submit was lost"));
+        let error: unknown;
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire(SMALL);
+            error = await errorOf(lease.exec(command, () => {}));
+            machineGone();
+        });
+        await run.result;
+        expect(errorMessageOf(error)).toBe("the answer to the submit was lost");
+    }, 60_000);
+
+    for (const { name, result } of [
+        { name: "exits with an error", result: { exitCode: 1, timedOut: false } },
+        { name: "passes its time limit", result: { exitCode: 124, timedOut: true } },
+    ]) {
+        it(`keeps the lease and the machine of a command that ${name}`, async () => {
+            confirmAccess = answers();
+            backend.exec = () => Promise.resolve({ execId: "x", stdout: "", stderr: "the script failed", durationMs: 1, ...result });
+            const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+                await lease.acquire(SMALL);
+                const first = (await lease.exec(command, () => {}))._unsafeUnwrap();
+                const second = (await lease.exec(command, () => {}))._unsafeUnwrap();
+                const machines = [...backend.machines.keys()];
+                await lease.release();
+                return { first, second, machines };
+            });
+            expect(await run.result).toMatchObject({ first: result, second: result, machines: [presentAt(backend.spawned, 0).sandboxId] });
+            expect(backend.spawned).toHaveLength(1);
+        }, 60_000);
+    }
+
+    it("keeps the lease of an exec that fails when the host gives no gate", async () => {
+        backend.exec = () => Promise.reject(new Error("the answer to the submit was lost"));
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire(SMALL);
+            await errorOf(lease.exec(command, () => {}));
+            const machines = [...backend.machines.keys()];
+            await lease.release();
+            return machines;
+        });
+        expect(await run.result).toEqual([presentAt(backend.spawned, 0).sandboxId]);
+    }, 60_000);
+
+    it("releases the lease of a refused command after the database answers again", async () => {
+        confirmAccess = answers();
+        backend.exec = () => {
+            failedQueries = 1;
+            return Promise.reject(new AccessRefused(REFUSED.reason, false));
+        };
+        let error: unknown;
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire(SMALL);
+            error = await errorOf(lease.exec(command, () => {}));
+            machineGone();
+        });
+        await run.result;
+        expect(failedQueries).toBe(0);
+        expectRefusal(error, REFUSED);
+    }, 60_000);
+
+    it("gives the refusal also when the machine does not go, and the sweep removes the machine", async () => {
+        confirmAccess = answers(REFUSED);
+        backend.failedTeardowns = 1;
+        let error: unknown;
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire(SMALL);
+            error = await errorOf(lease.exec(command, () => {}));
+            return [...backend.machines.keys()];
+        });
+        expect(await run.result).toEqual([presentAt(backend.spawned, 0).sandboxId]);
+        expectRefusal(error, REFUSED);
+        await untilSwept(() => Promise.resolve(backend.machines.size === 0 ? true : undefined), "the end of the machine");
+    }, 60_000);
+
+    it("asks again when the wait for a machine outlasts the confirmation", async () => {
+        confirmAccess = answers(undefined, REFUSED);
+        let error: unknown;
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire(SMALL);
+            // The exec finds no machine, and the start of the new one takes 31 s.
+            const machine = presentAt([...backend.machines.keys()], 0);
+            await livePool().query("UPDATE cortex_sandbox_leases SET machine = NULL WHERE sandbox_id = $1", [machine]);
+            backend.spawnHeld = {
+                entered: () => {
+                    clockAheadMs = 31_000;
+                },
+                left: Promise.resolve(),
+            };
+            error = await errorOf(lease.exec(command, () => {}));
+            machineGone();
+        });
+        await run.result;
+        expect(clockAheadMs).toBe(31_000);
+        expectRefusal(error, REFUSED);
+        expect(backend.execIds).toEqual([]);
     }, 60_000);
 });
