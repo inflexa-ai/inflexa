@@ -62,6 +62,7 @@ import { ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, trimTrailing } from "../.
 import { ABSENT_CODES, contains, locateWorkspaceReadRoot } from "../../modules/analysis/boundary.ts";
 import { defaultOutputSubdir } from "../../modules/analysis/output.ts";
 import { extensionOf, fileKindOf, languageOf } from "../../modules/fs/file_kind.ts";
+import { analysisPathOf } from "../../modules/project/analysis_links.ts";
 import { sourcePlacesOf, type SourcePlace } from "../../modules/project/project.ts";
 import {
     createSearchIndexCache,
@@ -91,11 +92,13 @@ import {
     closeHandle,
     contentTypeOf,
     DEFAULT_FILE_ROUTE_OPTS,
+    openPathWithNoLink,
     openRealPath,
-    serveFile,
+    serveHandle,
     unreadable,
     type FileResponseOpts,
     type FileRouteOpts,
+    type OpenedPath,
     type OpenFile,
 } from "./files.ts";
 import { messageOf } from "../../lib/cause.ts";
@@ -449,6 +452,32 @@ async function locatePath(c: Context<ServerEnv>, path: string, field = "path"): 
         return err(ABSENT_CODES.has(errnoCode(located.error) ?? "") ? apiError(c, "not_found", "No entry at the path.") : unreadable(c, located.error));
     }
     return ok(located.value);
+}
+
+/**
+ * The open of a preview or of a read of `path`. With an `analysisId`, a link that an agent can write must not lead outside
+ * the project, and the open refuses a link that comes into the path after this test. The caller owns the handle. The
+ * error channel holds the response to send.
+ */
+async function openTarget(
+    c: Context<ServerEnv>,
+    opts: FsRouteOpts,
+    path: string,
+    notAFile: (c: Context<ServerEnv>) => Response,
+): Promise<Result<OpenedPath, Response>> {
+    const analysisId = filterValue(c.req.query("analysisId"));
+    if (analysisId === undefined) return openRealPath(c, opts, "unlimited", path, notAFile);
+    const found = await analysisPathOf(analysisId, path);
+    if (found.isErr()) {
+        const { error } = found;
+        if (error.type !== "io_failed") return err(internalError(c, error, "read the folders of the project"));
+        return err(ABSENT_CODES.has(errnoCode(error.cause) ?? "") ? apiError(c, "not_found", "No file at the path.") : unreadable(c, error.cause));
+    }
+    if (found.value === null) return err(apiError(c, "not_found", `No analysis has the id ${analysisId}.`));
+    if (found.value.type === "outside_project") {
+        return err(apiError(c, "forbidden", "The path goes through a link that leads outside the project.", { code: "outside_project" }));
+    }
+    return openPathWithNoLink(c, found.value.path, notAFile);
 }
 
 /** How many entries of a folder the folder preview names. */
@@ -929,7 +958,8 @@ async function drivePlaces(opts: FsRouteOpts): Promise<PlaceItem[]> {
  * The file system routes under `/api/v1/fs`: the home folder, the entries of one folder, a name search under one folder, the
  * bytes of one file, the preview of one file or folder, and the pins (`/pins`), the recent files (`/recents`), and the
  * places (`/places`) of the picker, and the new folder of the picker (`POST /folders`).
- * They read each path of the machine with no root limit. The only writes are the rows of the pins and of the recent
+ * They read each path of the machine with no root limit, except that a preview or a read of an analysis follows no link
+ * of an agent out of the project. The only writes are the rows of the pins and of the recent
  * files, and one new empty folder: it cannot change or remove data. The list, the recent-file read, and the places read use the harness runtime for the `origin` of their entries, and
  * the places read also for the runs, only when the boot is ready. Before that each `origin` is `null`, the places give no
  * run, and each route still answers.
@@ -1026,7 +1056,9 @@ export function fsRoutes(boot: ServerBoot<PoolRuntime>, opts: FsRouteOpts = DEFA
         }
         // The real path of a file on a hung mount can take more than 10 s.
         holdConnection(c);
-        return serveFile(c, opts, "unlimited", path.value, path.value, { ...READ_ROUTE_RESPONSE, download: download === "1" });
+        const opened = await openTarget(c, opts, path.value, READ_ROUTE_RESPONSE.notAFile);
+        if (opened.isErr()) return opened.error;
+        return serveHandle(c, opts, opened.value.handle, path.value, { ...READ_ROUTE_RESPONSE, download: download === "1" });
     });
 
     routes.get("/preview", async (c) => {
@@ -1034,7 +1066,7 @@ export function fsRoutes(boot: ServerBoot<PoolRuntime>, opts: FsRouteOpts = DEFA
         if (path.isErr()) return path.error;
         // The real path of a file on a hung mount can take more than 10 s.
         holdConnection(c);
-        const opened = await openRealPath(c, opts, "unlimited", path.value, notAFileOrFolder);
+        const opened = await openTarget(c, opts, path.value, notAFileOrFolder);
         if (opened.isErr()) return opened.error;
         try {
             return await previewOpened(c, opts, opened.value.handle, opened.value.realPath);

@@ -27,10 +27,13 @@ import { checkSourcePath, readProtectedFolders } from "../staging/rules.ts";
 const DOWNLOAD_FOLDER_NAME = "downloads";
 
 /** Why a project has no folder to use: a fault of the store, or a condition that the person can repair. */
-export type FolderError = DbError | { type: "folder_unusable"; message: string };
+export type FolderError = DbError | FolderUnusable;
 
-function unusable(message: string): FolderError {
-    return { type: "folder_unusable", message };
+/** `offDisk`: the project has a folder, and the disk does not show it now. Each other reason means that no download can write. */
+type FolderUnusable = { type: "folder_unusable"; offDisk: boolean; message: string };
+
+function unusable(message: string, offDisk = false): FolderError {
+    return { type: "folder_unusable", offDisk, message };
 }
 
 /** The real path of a folder that the source rules pass, or the rule that refuses it. `null`: the path is a file. */
@@ -79,10 +82,10 @@ export async function downloadFolderOf(settings: DownloadSettings, analysisAncho
     if (anchorId === null) return err(unusable(`The project has no folder. Set a download folder with ${SET_COMMAND}.`));
     const base = await anchorFolder(anchorId);
     if (base.isErr()) return err(base.error);
-    if (base.value === null) return err(unusable(`The project folder is not on the disk now. Set a download folder with ${SET_COMMAND}.`));
+    if (base.value === null) return err(unusable(`The project folder is not on the disk now. Set a download folder with ${SET_COMMAND}.`, true));
     const folder = await checkedFolder(base.value);
     if (folder.isErr()) {
-        return err(unusable(`${base.value}: ${describeSourceRule(folder.error)} Set a download folder with ${SET_COMMAND}.`));
+        return err(unusable(`${base.value}: ${describeSourceRule(folder.error)} Set a download folder with ${SET_COMMAND}.`, folder.error === "unresolved"));
     }
     return ok({ path: join(folder.value ?? base.value, DOWNLOAD_FOLDER_NAME), set: false });
 }
