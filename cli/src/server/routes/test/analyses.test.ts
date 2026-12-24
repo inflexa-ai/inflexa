@@ -77,7 +77,8 @@ const outputDirView = z.looseObject({ path: z.string() });
 
 const identity = { version: "0.0.0-test", apiVersion: 1, startedAt: "2026-10-02T00:00:00.000Z" } as const;
 // The delete only passes the pool to the injected purge, thus a stand-in that rejects each query is enough.
-const runtime: PoolRuntime = { pool: { query: () => Promise.reject(new Error("the route must not query the pool")) } satisfies Querier };
+const standInPool: Querier = { query: () => Promise.reject(new Error("the route must not query the pool")) };
+const runtime: PoolRuntime = { pool: standInPool, reads: { ...standInPool } };
 const readyBoot: ServerBoot<PoolRuntime> = {
     state: (): ServerBootState => ({ ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m" } }),
     runtime: () => runtime,
@@ -400,8 +401,14 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
         const live = await seedAnalysis(tmp(), "Live", { createdAt: 2 });
         const idle = await seedAnalysis(tmp(), "Idle", { createdAt: 1 });
         const listOpts = listOptsOf({
-            latestRuns: () => okAsync([runOf(live.id)]),
-            liveWork: () => okAsync(new Map([[live.id, { runs: 1, turns: 0 }]])),
+            latestRuns: (handle) => {
+                expect(handle).toBe(runtime.reads);
+                return okAsync([runOf(live.id)]);
+            },
+            liveWork: (handle) => {
+                expect(handle).toBe(runtime.reads);
+                return okAsync(new Map([[live.id, { runs: 1, turns: 0 }]]));
+            },
             pendingAsks: () => Promise.resolve([{ analysisId: live.id }, { analysisId: live.id }, { analysisId: "someone-else" }]),
         });
 
@@ -1294,7 +1301,8 @@ describe("DELETE {A} — the ordered delete", () => {
                     mode === "archive" ? { kind: "archived", path: ARCHIVE } : { kind: "deleted", path: "/work/x" },
                 );
             },
-            purgeAnalysis: () => {
+            purgeAnalysis: (handle) => {
+                expect(handle).toBe(runtime.pool);
                 steps.push("purge");
                 return out.purgeError ? errAsync(out.purgeError) : okAsync(PURGED);
             },

@@ -18,6 +18,7 @@ import type { PassOutcome, PassProgress } from "../../../modules/staging/pass.ts
 import { freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
 import { stringContaining } from "../../../test_support/matchers.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
+import { readRuntime } from "../../../test_support/fake_pool.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import type { Project } from "../../../types/project.ts";
 import type { ServerBoot } from "../../boot.ts";
@@ -74,7 +75,7 @@ const readyBoot: ServerBoot<PoolRuntime> = {
         phase: "ready",
         connection: { provider: "anthropic", mode: "cliproxy", model: "m" },
     }),
-    runtime: () => ({ pool: standInPool }),
+    runtime: () => readRuntime(standInPool),
     start: () => Promise.resolve(),
 };
 

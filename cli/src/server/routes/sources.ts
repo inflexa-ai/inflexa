@@ -114,7 +114,7 @@ export const DEFAULT_SOURCE_ROUTE_OPTS: SourceRouteOpts<PoolRuntime> = {
     copyProbe: DEFAULT_COPY_PROBE_OPTS,
     work: sourceWork,
     // No full result: the view gives the state of a profile, not its result.
-    profiles: (runtime, sourceIds) => readBoundedIndexRootProfiles(runtime.pool, sourceIds, 0),
+    profiles: (runtime, sourceIds) => readBoundedIndexRootProfiles(runtime.reads, sourceIds, 0),
     sandboxRefusal: (sourceId) => sandboxRefusal(farmIdOf({ resourceType: "index_root", resourceId: sourceId }), DEFAULT_SANDBOX_GATE_OPTS),
 };
 

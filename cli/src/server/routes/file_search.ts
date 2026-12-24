@@ -48,7 +48,7 @@ export function fileSearchRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opt
         // A search over many files can run for longer than 10 s.
         holdConnection(c);
         const session = { identity: { user: "local", org: "local" }, auth: makeLocalAuth(), scope: { kind: "project", projectId } } as const;
-        const deps = { pool: c.get("runtime").pool, readAccess: opts.readAccess, logger: harnessLogger("server") };
+        const deps = { pool: c.get("runtime").reads, readAccess: opts.readAccess, logger: harnessLogger("server") };
         const found = await opts.search(deps, session, { text, cursor: c.req.query("cursor"), limit: limitOf(c.req.query("limit")) });
         if (found.isErr()) {
             const { error } = found;

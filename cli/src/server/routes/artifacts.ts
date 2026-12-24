@@ -160,7 +160,7 @@ export function artifactRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
         // One lookup of the root for the request, in parallel with the ledger read. A workspace folder that
         // the server cannot locate is a normal state of the database and the folders, thus it gives `null`
         // paths and not an error.
-        const pool = c.get("runtime").pool;
+        const pool = c.get("runtime").reads;
         const pendingList = opts.listArtifacts(pool, analysisId, query);
         const pendingRoot = locateWorkspaceReadRoot(analysisId);
         const listed = await pendingList;

@@ -31,8 +31,8 @@ const bootBody: z.ZodType<BootRequest> = z.object({ startEngine: z.boolean().opt
 
 /**
  * The routes under `/api/v1/server`: the boot state, a new boot after a failure, the work that a stop
- * interrupts, the stop, and the restart. None needs the runtime. The activity read passes the pool of the runtime handle `R`
- * to the ledger read, thus a test gives a handle with a pool only.
+ * interrupts, the stop, and the restart. None needs the runtime. The activity read passes the `reads` of the runtime handle
+ * `R` to the ledger read.
  */
 export function serverRoutes<R extends PoolRuntime = HarnessRuntime>(
     boot: ServerBoot<R>,
@@ -60,7 +60,7 @@ export function serverRoutes<R extends PoolRuntime = HarnessRuntime>(
         const durable: DurableWork =
             runtime === null
                 ? { state: "no_runtime" }
-                : (await opts.durableWork(runtime.pool)).match(
+                : (await opts.durableWork(runtime.reads)).match(
                       ({ runs }): DurableWork => ({ state: "counted", runs }),
                       (cause): DurableWork => {
                           getLogger("server").warn({ err: cause }, "could not count the durable work");

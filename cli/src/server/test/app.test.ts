@@ -15,6 +15,7 @@ import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../modul
 import { writeMarker } from "../../modules/anchor/marker.ts";
 import { signIn } from "../../test_support/browser_session.ts";
 import { freshDb, insertTestAnalysis, resetDb } from "../../test_support/db.ts";
+import { readRuntime } from "../../test_support/fake_pool.ts";
 import { offlineGateOpts } from "../../test_support/license.ts";
 import { errorBody, jsonBody } from "../../test_support/response_body.ts";
 import { NEWEST_VERSION, recordVersion } from "../../test_support/schema_version.ts";
@@ -935,7 +936,7 @@ describe("GET /api/v1/server/activity", () => {
         durableWork: durable,
     });
     // The route passes the pool of the runtime to the ledger read and reads nothing else of it.
-    const runtime: PoolRuntime = { pool: { query: () => Promise.reject(new Error("the route must not query the pool")) } };
+    const runtime: PoolRuntime = readRuntime({ query: () => Promise.reject(new Error("the route must not query the pool")) });
     const readyBoot: ServerBoot<PoolRuntime> = { state: () => STARTING, runtime: () => runtime, start: () => Promise.resolve() };
 
     async function activity(boot: ServerBoot<PoolRuntime>, opts: ServerRouteOpts, lifecycle: ServerLifecycle = idleLifecycle()): Promise<unknown> {
