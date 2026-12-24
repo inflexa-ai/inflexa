@@ -1500,7 +1500,7 @@ describe("the compose file of a data root that another stack owns", () => {
         expect(out.exitCode).toBe(0);
         expect(out.configWritten).toBe(true);
         expect(out.stdout).toContain("saving it as the container runtime");
-        expect(engineCalls()).toEqual(["info", `compose -f ${out.path} down`]);
+        expect(engineCalls()).toEqual(["info", "rm --force inflexa-b-reader", `compose -f ${out.path} down`]);
     });
 
     test("inflexa down --delete-data with a compose file of no recognized name line prints the refusal, exits 1, and neither asks nor calls compose (scenario: A compose file with no recognized name line is refused)", async () => {

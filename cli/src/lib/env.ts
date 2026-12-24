@@ -905,6 +905,8 @@ export const env = Object.freeze({
     isDevelopment: isDevelopmentBuild(bakedEnv.buildChannel),
     /** {@link sandboxIdlePeriodMs} of `INFLEXA_SANDBOX_IDLE_MS`. A dev-only variable, thus it is not in envDoc/--help. */
     sandboxIdlePeriodMs: sandboxIdlePeriodMs(bakedEnv.buildChannel, process.env.INFLEXA_SANDBOX_IDLE_MS),
+    /** The local image of the data reader that a dev build runs. A production build ignores the variable, thus it is not in envDoc/--help. */
+    dataReaderImage: isDevelopmentBuild(bakedEnv.buildChannel) ? process.env.INFLEXA_DATA_READER_IMAGE || undefined : undefined,
 });
 
 /** {@link engineRefusal} of this process now. It reads the variable of compose at each call, because an engine command inherits it at its spawn. */
@@ -1070,6 +1072,7 @@ export const envDoc: Readonly<
             | "containerConnection"
             | "dataDir"
             | "sandboxIdlePeriodMs"
+            | "dataReaderImage"
         >,
         EnvDocEntry
     >

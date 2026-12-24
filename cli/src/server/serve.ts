@@ -30,6 +30,7 @@ import { watchPendingFlush } from "../modules/libs/store.ts";
 import { ownInstall, stableExecutable } from "../modules/update/channel.ts";
 import { buildApp } from "./app.ts";
 import { createServerBoot, DEFAULT_SERVER_BOOT_OPTS } from "./boot.ts";
+import { createDataReader } from "./data_reader.ts";
 import { BROWSER_SESSION_LIMIT, createBrowserSessionStore, type BrowserSessionStore } from "./browser_session.ts";
 import { trashTombstonesAtStart } from "./source_queue.ts";
 import type { ServerEnv } from "./http.ts";
@@ -142,7 +143,8 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
     );
     // Bind before the discovery file is written: a second server fails here, and it must not replace the file of
     // the server that holds the port.
-    listen(buildApp({ token, boot, lifecycle, setup, sessions }), env.serverPort).match(
+    const reader = createDataReader();
+    listen(buildApp({ token, boot, lifecycle, setup, sessions, reader }), env.serverPort).match(
         () => undefined,
         (e) => fail(describeBindFailure(e.cause)),
     );
@@ -188,6 +190,10 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
         console.log(serverStopLine(lifecycle.stoppedBySignal() ? null : lifecycle.stopping(), process.pid, new Date()));
         return Promise.resolve();
     });
+
+    // After the discovery check: before it, the container can belong to a live server of the same stack.
+    reader.removeLeftover();
+    onShutdown(() => reader.stop());
 
     // The activity time of an analysis, which the list shows and sorts by: a run start, a run end, and an
     // input change raise it.
