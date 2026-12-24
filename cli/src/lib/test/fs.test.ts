@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Stats } from "node:fs";
 
-import { isReadableBy, isWritableBy, type ProcessIdentity } from "../fs.ts";
+import { isReadableBy, isWritableBy, lookAtPath, type ProcessIdentity } from "../fs.ts";
 
 // Only the three fields that `isReadableBy` and `isWritableBy` read: constructing a real `Stats`
 // means touching the filesystem, which would test the OS rather than the class resolution.
@@ -69,5 +69,32 @@ describe("isWritableBy", () => {
     test("a read bit does not grant a write", () => {
         expect(isWritableBy(statLike(0o444, 501, 20), ME)).toBe(false);
         expect(isWritableBy(statLike(0o040000 | 0o755, 501, 20), ME)).toBe(true);
+    });
+});
+
+describe("lookAtPath", () => {
+    const failing = (code: string) => (): Promise<never> => Promise.reject(Object.assign(new Error(code), { code }));
+
+    test("only an answer that nothing is there is `gone`, and each other failure is `unreadable`", async () => {
+        const codes = ["ENOENT", "ENOTDIR", "EACCES", "EPERM", "EIO", "ESTALE", "ETIMEDOUT", "EMFILE", "ELOOP"];
+        const looks = await Promise.all(codes.map((code) => lookAtPath(`/x/${code}`, failing(code))));
+        expect(looks).toEqual(["gone", "gone", ...codes.slice(2).map(() => "unreadable" as const)]);
+        expect(await lookAtPath("/x/no-code", () => Promise.reject(new Error("no code")))).toBe("unreadable");
+        expect(await lookAtPath("/x/there", () => Promise.resolve({}))).toBe("there");
+    });
+
+    test("looks at one path that does not answer share one read, and a later look reads again", async () => {
+        const answer = Promise.withResolvers<unknown>();
+        let reads = 0;
+        const look = (): Promise<unknown> => {
+            reads += 1;
+            return answer.promise;
+        };
+        const both = [lookAtPath("/x/hung", look), lookAtPath("/x/hung", look)];
+        expect(reads).toBe(1);
+        answer.resolve({});
+        expect(await Promise.all(both)).toEqual(["there", "there"]);
+        await lookAtPath("/x/hung", look);
+        expect(reads).toBe(2);
     });
 });

@@ -98,7 +98,8 @@ describe("resolveAnchor", () => {
 
         // The folder of A1 now sits at a known anchor folder, which only the search reads.
         (await writeMarker(known, "A1"))._unsafeUnwrap();
-        expect((await resolveAnchor("A1", { searchRoots: [elsewhere] }))._unsafeUnwrap()?.path).toBeNull();
+        const remembered = (await resolveAnchor("A1", { searchRoots: [elsewhere] }))._unsafeUnwrap();
+        expect([remembered?.path, remembered?.notFound]).toEqual([null, undefined]);
         // A resolve from different roots searches a different set of folders.
         expect((await resolveAnchor("A1", { searchRoots: [tmp()] }))._unsafeUnwrap()?.path).toBe(await canonicalPathAsync(known));
     });
@@ -245,7 +246,8 @@ describe("a marker read that does not answer", () => {
         const pipe = hungMarker(asleep);
         insertAnchorRow("B1", asleep);
         const roots = [tmp()];
-        expect((await resolveAnchor("A1", { searchRoots: roots }))._unsafeUnwrap()?.path).toBeNull();
+        const unknown = (await resolveAnchor("A1", { searchRoots: roots }))._unsafeUnwrap();
+        expect([unknown?.path, unknown?.notFound]).toEqual([null, { unclear: [{ path: asleep, reason: "no_answer" }] }]);
 
         // The share wakes up, and it holds the folder of A1.
         releaseHungMarker(pipe);
@@ -299,11 +301,9 @@ describe("the search misses of a pruned anchor", () => {
         const roots = [tmp()];
         expect((await resolveAnchor("A1", { searchRoots: roots }))._unsafeUnwrap()?.path).toBeNull();
 
-        const dead = getAnchor("A1")._unsafeUnwrap();
-        if (dead === null) throw new Error("the row of A1 is gone before the prune");
         (
             await reclaimDeadAnchors(
-                [dead],
+                [{ anchorId: "A1", path: gone, analyses: [] }],
                 () => errAsync({ type: "connection_failed", op: "test", cause: "no purge" }),
                 () => Promise.resolve([]),
             )

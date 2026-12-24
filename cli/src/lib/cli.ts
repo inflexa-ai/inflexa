@@ -72,6 +72,12 @@ export function stdinIsTTY(): boolean {
     return process.stdin.isTTY === true;
 }
 
+/** Whether stdout is an interactive terminal, thus a person sees the output. It normalizes `undefined` as {@link stdinIsTTY} does. */
+export function stdoutIsTTY(): boolean {
+    // oxlint-disable-next-line typescript/no-unnecessary-boolean-literal-compare -- the type is `boolean`, but a piped stdout has no `isTTY` at run time, and `=== true` is what turns `undefined` into `false`
+    return process.stdout.isTTY === true;
+}
+
 /**
  * PRE-FLIGHT bail-out unless stdin is an interactive terminal. Every opentui
  * launcher calls this before doing ANY other work: the TUI renders into the

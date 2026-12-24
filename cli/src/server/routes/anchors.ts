@@ -10,17 +10,19 @@ import type {
     RelocateAnchorResponse,
     RepairAnchorResponse,
     SkippedAnchorView,
+    UnclearPlace,
 } from "../../api/anchors.ts";
-import { listAnalysesByProject, listProjectIdsUnderPrefix } from "../../db/primary_query.ts";
+import { listAnalysesByProject, listAnchorHomes, listProjectIdsUnderPrefix } from "../../db/primary_query.ts";
+import { lookAtPath, type PathLook } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import {
-    analysesOfAnchors,
     findDeadAnchors,
     reclaimDeadAnchors,
     relocateAnchor,
     relocateAnchorPrefix,
     ROOT_PREFIX_MESSAGE,
     repairAnchorAt,
+    stillDeadAnchors,
     type PurgeAnalysisFn,
 } from "../../modules/anchor/backstop.ts";
 import { giveCopyNewIdentity } from "../../modules/anchor/anchor.ts";
@@ -33,13 +35,17 @@ import { lockProjects } from "../../modules/project/project.ts";
 
 /**
  * What the anchor routes read beyond SQLite and the disk. Tests replace each one. `R` is the runtime handle: the
- * routes only give it to these two reads, thus a test gives a small handle for `R`.
+ * routes only give it to the first two members, thus a test gives a small handle for `R`.
  */
 export type AnchorRouteOpts<R = HarnessRuntime> = {
     /** The busy gate of the workspace folder of one analysis. A prune keeps an anchor with a busy analysis. */
     readonly busyReasons: (analysisId: string, runtime: R | null) => Promise<BusyReason[]>;
     /** The purge of the Postgres footprint of an analysis, over the pool of the booted runtime. */
     readonly purgeFor: (runtime: R) => PurgeAnalysisFn;
+    /** The locks that a prune holds. */
+    readonly lockProjects: typeof lockProjects;
+    /** The look of a prune at the recorded folder of an anchor. */
+    readonly lookAt: (path: string) => Promise<PathLook>;
 };
 
 /** The production {@link AnchorRouteOpts}. */
@@ -48,6 +54,8 @@ export const DEFAULT_ANCHOR_ROUTE_OPTS: AnchorRouteOpts = {
     // Through the per-pool memo: the booted pool outlives each prune, and an adapter for each prune would
     // leave handlers on it that nothing takes back off (see `analysisPurgeFor`).
     purgeFor: (runtime) => (analysisId) => analysisPurgeFor(runtime.pool).purgeAnalysis(analysisId),
+    lockProjects,
+    lookAt: (path) => lookAtPath(path),
 };
 
 const repairBody = z.object({ path: absolutePath });
@@ -59,7 +67,14 @@ const relocateBody = z.union([
     z.object({ from: absolutePath, to: absolutePath, dryRun: z.boolean().optional() }),
 ]);
 
-const pruneBody = z.object({ dryRun: z.boolean().optional(), anchorIds: z.array(z.string()).optional(), cwd: absolutePath.optional() });
+const pruneBody = z.object({
+    dryRun: z.boolean().optional(),
+    anchorIds: z.array(z.string()).optional(),
+    accepted: z
+        .array(z.object({ anchorId: z.string(), warnings: z.array(z.object({ path: z.string(), reason: z.enum(["no_answer", "unreadable", "drive"]) })) }))
+        .optional(),
+    cwd: absolutePath.optional(),
+});
 
 /**
  * The routes under `/api/v1/anchors` (draft 6.1): the manual backstop for a moved or a deleted folder. A
@@ -203,72 +218,102 @@ export function anchorRoutes<R>(boot: ServerBoot<R>, opts: AnchorRouteOpts<R>): 
     routes.post("/prune", async (c) => {
         const body = await readBody(c, pruneBody);
         if (body.isErr()) return body.error;
-        const found = await findDeadAnchors(body.value.cwd === undefined ? undefined : [body.value.cwd]);
-        if (found.isErr()) return internalError(c, found.error, "find the dead anchors");
+        const dryRun = body.value.dryRun ?? false;
         const wanted = body.value.anchorIds === undefined ? null : new Set(body.value.anchorIds);
-        const selected = found.value.filter((a) => wanted === null || wanted.has(a.id));
-        const listed = analysesOfAnchors(selected);
-        if (listed.isErr()) return internalError(c, listed.error, "list the analyses of the dead anchors");
-        const analysesByAnchor = new Map(listed.value.map((l) => [l.anchorId, l.analysisIds]));
-        const dead = selected.map((a): DeadAnchorView => ({ anchorId: a.id, path: a.cachedPath, analysisCount: analysesByAnchor.get(a.id)?.length ?? 0 }));
-        if (body.value.dryRun) return c.json({ dryRun: true, dead, pruned: [], skipped: [], purged: 0 } satisfies PruneAnchorsResponse);
-
-        // An anchor is deleted as a unit with its analyses, thus one busy analysis keeps the whole anchor.
-        const runtime = boot.runtime();
-        const skipped: SkippedAnchorView[] = [];
-        for (const anchor of selected) {
-            for (const analysisId of analysesByAnchor.get(anchor.id) ?? []) {
-                const reasons = await opts.busyReasons(analysisId, runtime);
-                if (reasons.length > 0) {
-                    skipped.push({ anchorId: anchor.id, analysisId, reasons });
-                    break;
-                }
+        const warningKey = (anchorId: string, { path, reason }: UnclearPlace): string => JSON.stringify([anchorId, reason, path]);
+        const accepted = new Set(body.value.accepted?.flatMap((a) => a.warnings.map((w) => warningKey(a.anchorId, w))));
+        const roots = body.value.cwd === undefined ? undefined : [body.value.cwd];
+        let release: (() => void) | null = null;
+        try {
+            const found = await findDeadAnchors(roots, (id) => wanted === null || wanted.has(id), opts.lookAt);
+            if (found.isErr()) return internalError(c, found.error, "find the dead anchors");
+            const { kept } = found.value;
+            const warnings = new Map<string, readonly UnclearPlace[]>();
+            for (const { anchor, warnings: places } of found.value.dead) {
+                // A warning can be new since the list that the person saw, thus the prune takes only an accepted one.
+                if (dryRun || places.every((place) => accepted.has(warningKey(anchor.id, place)))) warnings.set(anchor.id, places);
+                else kept.push({ anchorId: anchor.id, path: anchor.cachedPath, places: [...places] });
             }
-        }
-        const skippedIds = new Set(skipped.map((s) => s.anchorId));
-        const prunable = selected.filter((a) => !skippedIds.has(a.id));
-        const needsPurge = prunable.some((a) => (analysesByAnchor.get(a.id)?.length ?? 0) > 0);
-        if (needsPurge && runtime === null) {
-            return apiError(
-                c,
-                "unavailable",
-                "The harness runtime is not ready, and these anchors hold analyses whose conversations and run history live in its database. Nothing was pruned.",
-                unavailableDetails(boot.state()),
-            );
-        }
+            const listed = listAnchorHomes([...warnings.keys()]);
+            if (listed.isErr()) return internalError(c, listed.error, "list the analyses of the dead anchors");
+            let selected = listed.value;
+            if (!dryRun) {
+                // The locks of the projects hold until the rows are gone, thus no write for an analysis lands after its purge. A
+                // folder can come back, or an analysis can move, while the prune waits for a lock, thus the prune reads both
+                // again under the locks. An anchor with an analysis that no lock covers stays for the next prune.
+                const locked = new Set(selected.flatMap((a) => a.analyses.map((x) => x.projectId)));
+                release = await opts.lockProjects([...locked]);
+                const still = await stillDeadAnchors(selected, opts.lookAt);
+                if (still.isErr()) return internalError(c, still.error, "look at the dead anchors again");
+                kept.push(...still.value.kept);
+                selected = still.value.dead.filter((a) => a.analyses.every((x) => locked.has(x.projectId)));
+            }
+            const dead = selected.map((a): DeadAnchorView => {
+                const places = warnings.get(a.anchorId) ?? [];
+                return { anchorId: a.anchorId, path: a.path, analysisCount: a.analyses.length, warnings: places.length > 0 ? [...places] : undefined };
+            });
+            const unclear = kept.length > 0 ? kept : undefined;
+            if (dryRun) return c.json({ dryRun, dead, pruned: [], skipped: [], purged: 0, kept: unclear } satisfies PruneAnchorsResponse);
 
-        // With no runtime, no anchor of `prunable` holds an analysis (the 503 above), thus no purge is called.
-        const purge: PurgeAnalysisFn =
-            runtime === null
-                ? () => errAsync({ type: "connection_failed", op: "prune:no_runtime", cause: "the harness runtime is not ready" })
-                : opts.purgeFor(runtime);
-        return (await reclaimDeadAnchors(prunable, purge, (analysisId) => opts.busyReasons(analysisId, runtime))).match(
-            ({ purged }) => c.json({ dryRun: false, dead, pruned: prunable.map((a) => a.id), skipped, purged } satisfies PruneAnchorsResponse),
-            (e) => {
-                switch (e.type) {
-                    case "sqlite_failed":
-                        return internalError(c, e.cause, "delete the rows of the dead anchors");
-                    case "busy":
-                        return apiError(
-                            c,
-                            "busy",
-                            `Cannot prune while ${describeBusyReason(e.reasons[0])} in analysis ${e.analysisId} — nothing was pruned. Run \`inflexa prune\` again: it keeps the anchor of a busy analysis.`,
-                            { analysisId: e.analysisId, reasons: e.reasons },
-                        );
-                    case "purge_failed":
-                        getLogger("server").error({ err: e.cause, analysisId: e.analysisId }, "could not purge an analysis of a dead anchor");
-                        return apiError(
-                            c,
-                            "internal_error",
-                            `Could not reclaim the conversations and run history of analysis ${e.analysisId} — nothing was pruned, so nothing was lost. Run \`inflexa prune\` again once the cause is fixed.`,
-                        );
-                    default: {
-                        const exhaustive: never = e;
-                        throw new Error(`unhandled prune error: ${JSON.stringify(exhaustive)}`);
+            // An anchor is deleted as a unit with its analyses, thus one busy analysis keeps the whole anchor.
+            const runtime = boot.runtime();
+            const skipped: SkippedAnchorView[] = [];
+            for (const { anchorId, analyses } of selected) {
+                for (const { id: analysisId } of analyses) {
+                    const reasons = await opts.busyReasons(analysisId, runtime);
+                    if (reasons.length > 0) {
+                        skipped.push({ anchorId, analysisId, reasons });
+                        break;
                     }
                 }
-            },
-        );
+            }
+            const skippedIds = new Set(skipped.map((s) => s.anchorId));
+            const prunable = selected.filter((a) => !skippedIds.has(a.anchorId));
+            const needsPurge = prunable.some((a) => a.analyses.length > 0);
+            if (needsPurge && runtime === null) {
+                return apiError(
+                    c,
+                    "unavailable",
+                    "The harness runtime is not ready, and these anchors hold analyses whose conversations and run history live in its database. Nothing was pruned.",
+                    unavailableDetails(boot.state()),
+                );
+            }
+
+            // With no runtime, no anchor of `prunable` holds an analysis (the 503 above), thus no purge is called.
+            const purge: PurgeAnalysisFn =
+                runtime === null
+                    ? () => errAsync({ type: "connection_failed", op: "prune:no_runtime", cause: "the harness runtime is not ready" })
+                    : opts.purgeFor(runtime);
+            return (await reclaimDeadAnchors(prunable, purge, (analysisId) => opts.busyReasons(analysisId, runtime))).match(
+                ({ pruned, purged }) => c.json({ dryRun: false, dead, pruned, skipped, purged, kept: unclear } satisfies PruneAnchorsResponse),
+                (e) => {
+                    switch (e.type) {
+                        case "sqlite_failed":
+                            return internalError(c, e.cause, "delete the rows of the dead anchors");
+                        case "busy":
+                            return apiError(
+                                c,
+                                "busy",
+                                `Cannot prune while ${describeBusyReason(e.reasons[0])} in analysis ${e.analysisId} — nothing was pruned. Run \`inflexa prune\` again: it keeps the anchor of a busy analysis.`,
+                                { analysisId: e.analysisId, reasons: e.reasons },
+                            );
+                        case "purge_failed":
+                            getLogger("server").error({ err: e.cause, analysisId: e.analysisId }, "could not purge an analysis of a dead anchor");
+                            return apiError(
+                                c,
+                                "internal_error",
+                                `Could not reclaim the conversations and run history of analysis ${e.analysisId} — nothing was pruned, so nothing was lost. Run \`inflexa prune\` again once the cause is fixed.`,
+                            );
+                        default: {
+                            const exhaustive: never = e;
+                            throw new Error(`unhandled prune error: ${JSON.stringify(exhaustive)}`);
+                        }
+                    }
+                },
+            );
+        } finally {
+            release?.();
+        }
     });
 
     return routes;

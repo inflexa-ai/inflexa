@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { replaceProperty } from "../../test_support/replace_property.ts";
-import { stdinIsTTY } from "../cli.ts";
+import { stdinIsTTY, stdoutIsTTY } from "../cli.ts";
 
 describe("stdinIsTTY", () => {
     // The same object as `process.stdin`, typed as a pipe sees it: the property can be absent.
@@ -28,4 +28,13 @@ describe("stdinIsTTY", () => {
         replaceProperty(stdin, "isTTY", false);
         expect(stdinIsTTY()).toBe(false);
     });
+});
+
+test("stdoutIsTTY is true only for a terminal, also when stdout has no isTTY property, as a pipe has none", () => {
+    const stdout: { isTTY?: boolean } = process.stdout;
+    const answers = [true, false, undefined].map((value) => {
+        replaceProperty(stdout, "isTTY", value);
+        return stdoutIsTTY();
+    });
+    expect(answers).toEqual([true, false, false]);
 });
