@@ -27,6 +27,7 @@ import { inProcessSpawner } from "../../../test_support/walk_spawner.ts";
 import type { ServerBoot } from "../../boot.ts";
 import type { PoolRuntime } from "../../http.ts";
 import { DEFAULT_FS_ROUTE_OPTS, fsRoutes, type FsRouteOpts } from "../fs.ts";
+import { readRuntime } from "../../../test_support/fake_pool.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { present } from "../../../lib/present.ts";
 
@@ -525,7 +526,7 @@ describe("GET /api/v1/fs/list namePrefix", () => {
 
 describe("GET /api/v1/fs/list isSource and origin", () => {
     const identity = { version: "0.0.0-test", apiVersion: 1, startedAt: "2026-10-02T00:00:00.000Z" } as const;
-    const runtime = { pool: standInPool };
+    const runtime = readRuntime(standInPool);
     const readyBoot: ServerBoot<PoolRuntime> = {
         state: () => ({ ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m" } }),
         runtime: () => runtime,
@@ -2122,7 +2123,7 @@ describe("the recent files of the picker", () => {
 
 describe("GET /api/v1/fs/recents isSource and origin", () => {
     const identity = { version: "0.0.0-test", apiVersion: 1, startedAt: "2026-10-02T00:00:00.000Z" } as const;
-    const runtime = { pool: standInPool };
+    const runtime = readRuntime(standInPool);
     const readyBoot: ServerBoot<PoolRuntime> = {
         state: () => ({ ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m" } }),
         runtime: () => runtime,
@@ -2182,7 +2183,7 @@ describe("GET /api/v1/fs/recents isSource and origin", () => {
 
 describe("GET /api/v1/fs/places", () => {
     const identity = { version: "0.0.0-test", apiVersion: 1, startedAt: "2026-10-02T00:00:00.000Z" } as const;
-    const runtime = { pool: standInPool };
+    const runtime = readRuntime(standInPool);
     const readyBoot: ServerBoot<PoolRuntime> = {
         state: () => ({ ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m" } }),
         runtime: () => runtime,

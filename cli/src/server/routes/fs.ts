@@ -378,8 +378,8 @@ async function enrichEntries(
         if (runtime !== null) {
             const root = await locateWorkspaceReadRoot(analysisId);
             if (root.isErr()) return err(internalError(c, root.error, "locate the workspace folder"));
-            if (root.value !== null) origins = readOrigins(entries, root.value.canonical, runtime.pool, analysisId, opts);
-            datasets = readDatasets(entries, root.value?.canonical ?? null, places, runtime.pool, analysisId, opts);
+            if (root.value !== null) origins = readOrigins(entries, root.value.canonical, runtime.reads, analysisId, opts);
+            datasets = readDatasets(entries, root.value?.canonical ?? null, places, runtime.reads, analysisId, opts);
         }
     }
 
@@ -827,7 +827,7 @@ async function analysisPlaces(
     // One ledger read for the runs, started with the origins read, and one origins read for all entries.
     const origins =
         runtime !== null && workspace !== null
-            ? readOrigins(entries, workspace.canonical, runtime.pool, analysisId, opts)
+            ? readOrigins(entries, workspace.canonical, runtime.reads, analysisId, opts)
             : Promise.resolve(new Map<string, FileOrigin>());
     const held =
         analysis.value === null
@@ -839,10 +839,10 @@ async function analysisPlaces(
     if (held.isErr()) return err(internalError(c, held.error, "read the items of the project"));
     const places = held.value;
     const datasets =
-        runtime === null ? new Map<string, FolderDataset>() : readDatasets(entries, workspace?.canonical ?? null, places, runtime.pool, analysisId, opts);
+        runtime === null ? new Map<string, FolderDataset>() : readDatasets(entries, workspace?.canonical ?? null, places, runtime.reads, analysisId, opts);
     const runs =
         runtime !== null && workspace !== null
-            ? await opts.listRuns(runtime.pool, analysisId, { limit: PLACE_RUNS_CAP }).match(
+            ? await opts.listRuns(runtime.reads, analysisId, { limit: PLACE_RUNS_CAP }).match(
                   (rows) => rows,
                   (cause) => {
                       getLogger("server").warn({ err: cause }, "could not read the runs for the places of the picker");

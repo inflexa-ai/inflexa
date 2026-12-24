@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 
-import { fakePool } from "../../test_support/fake_pool.ts";
+import { fakePool, readRuntime } from "../../test_support/fake_pool.ts";
 import type { LiveDurableWork } from "../durable_work.ts";
 import { busyReasonsOf, workspaceBusyReasons, type BusyFacts, type BusyGateOpts } from "../busy_gate.ts";
 
 // The gate over a runtime whose pool the reads below never touch: each test gives the live work of each analysis.
 
-const runtime = { pool: fakePool(() => []) };
+const runtime = readRuntime(fakePool(() => []));
 
 /** The gate with no turn and the live work `work` of each analysis. */
 function gateOf(work: Record<string, Partial<LiveDurableWork>>, turns: readonly string[] = []): BusyGateOpts {

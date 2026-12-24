@@ -94,6 +94,7 @@ const askList = z.looseObject({
 const standInPool: Querier = {
     query: () => Promise.reject(new Error("the route must not query the pool")),
 };
+const standInReads: Querier = { ...standInPool };
 
 type Handle = ConversationRuntime<Querier>;
 
@@ -221,6 +222,7 @@ function readyBoot(
     };
     const runtime: Handle = {
         pool: standInPool,
+        reads: standInReads,
         chatTurns,
         askGateway: gateway,
         work: { attention: () => Promise.resolve(thread.attention ?? []) },
@@ -327,6 +329,61 @@ beforeEach(() => {
 
 afterEach(() => {
     __resetTurnsForTest();
+});
+
+describe("the Postgres handle of each conversation route", () => {
+    const THREAD = `/${A}/threads/${conversationThread().threadId}`;
+
+    async function handlesOf(path: string, init?: RequestInit): Promise<Set<string>> {
+        const taken = new Set<string>();
+        const took = <T>(read: string, handle: Querier, answer: T): T => {
+            taken.add(`${read}: ${handle === standInReads ? "reads" : "pool"}`);
+            return answer;
+        };
+        const store = memoryStore([conversationThread()]);
+        const routes = routesWith({
+            boot: readyBoot(fakeGateway([]), {}, () => Promise.resolve()),
+            threads: (handle) => ({
+                ...store,
+                getThread: (id) => took("getThread", handle, store.getThread(id)),
+                listThreads: (input) => took("listThreads", handle, store.listThreads(input)),
+                resolveConversationThread: (...args) => took("resolveConversationThread", handle, store.resolveConversationThread(...args)),
+            }),
+            loadPage: (handle) => took("loadPage", handle, okAsync({ turns: [], before: null })),
+            retract: (handle) => took("retract", handle, okAsync({ kind: "retracted", messages: 2 })),
+            activeTurnId: (handle) => took("activeTurnId", handle, okAsync("turn-live")),
+            liveTurns: (handle) => took("liveTurns", handle, okAsync([])),
+            runTurn: () => Promise.resolve({ kind: "queued", turnId: "turn-live", itemId: "m-1" }),
+        });
+        const response = await routes.request(path, init);
+        expect(response.ok).toBe(true);
+        await response.text();
+        return taken;
+    }
+
+    test.each([
+        ["GET", `/${A}/threads`, ["listThreads: reads", "liveTurns: reads"]],
+        ["GET", THREAD, ["getThread: reads", "liveTurns: reads"]],
+        ["GET", `${THREAD}/messages`, ["getThread: reads", "loadPage: reads"]],
+        ["GET", `${THREAD}/turns`, ["liveTurns: reads"]],
+        ["GET", `${THREAD}/stream`, ["getThread: reads"]],
+        ["GET", `${THREAD}/agents`, ["getThread: reads"]],
+        ["GET", `${THREAD}/background`, ["getThread: reads"]],
+        ["DELETE", `${THREAD}/inbox/m-new`, ["getThread: reads"]],
+        ["POST", `${THREAD}/turns/turn-live/abort`, ["activeTurnId: reads"]],
+        ["POST", `${THREAD}/turns/turn-live/interrupt`, ["activeTurnId: reads"]],
+    ])("%s %s reads through the handle with the time limit", async (method, path, handles) => {
+        expect(await handlesOf(path, { method })).toEqual(new Set(handles));
+    });
+
+    test("only the resolve of the conversation thread and the retraction of a turn take the pool", async () => {
+        seedAnalysisRow();
+        expect(await handlesOf(`/${A}/conversation`)).toEqual(new Set(["listThreads: reads", "resolveConversationThread: pool", "liveTurns: reads"]));
+        expect(await handlesOf(`${THREAD}/chat`, json("POST", { messageId: "m-1", message: "hello" }))).toEqual(
+            new Set(["getThread: reads", "resolveConversationThread: pool"]),
+        );
+        expect(await handlesOf(`${THREAD}/retract`, json("POST", {}))).toEqual(new Set(["getThread: reads", "retract: pool"]));
+    });
 });
 
 describe("the thread routes", () => {

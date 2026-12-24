@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { CatchingUpView, EvidenceView, MemoryPort, MemoryReadViewInput } from "@inflexa-ai/harness/memory/port.js";
-import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { TIMELINE_KINDS, type TimelinePage } from "@inflexa-ai/harness/state/timeline.js";
 import { Hono } from "hono";
 import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { jsonBody } from "../../../test_support/response_body.ts";
+import { readRuntime } from "../../../test_support/fake_pool.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import type { ServerBoot } from "../../boot.ts";
 import { evidenceRoutes, type EvidenceRouteOpts, type EvidenceRuntime } from "../evidence.ts";
@@ -41,7 +41,10 @@ const RUN_STARTED = {
     title: null,
 } as const;
 const PAGE: TimelinePage = { events: [RUN_STARTED], nextCursor: "bmV4dA" };
-const NO_ROWS: Querier = { query: () => Promise.resolve({ rows: [], rowCount: 0 }) };
+/** The handle of a runtime with this memory view and no row. A spread would call the getter of `pool`. */
+function withMemory(readView: MemoryPort["readView"]): EvidenceRuntime {
+    return Object.assign(readRuntime({ query: () => Promise.resolve({ rows: [], rowCount: 0 }) }), { memory: { readView } });
+}
 const pageBody = z.object({ events: z.array(z.looseObject({ id: z.string() })), nextCursor: z.string().nullable() });
 
 function failingView(): never {
@@ -62,7 +65,7 @@ function appOf(failure?: Failure): { app: Hono; views: MemoryReadViewInput[]; pa
     }
     // SAFETY: each overload of the port ties the view of the answer to the view of the input, and the fake does the same.
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one function cannot state the overloads (see SAFETY)
-    const runtime: EvidenceRuntime = { pool: NO_ROWS, memory: { readView: readView as MemoryPort["readView"] } };
+    const runtime: EvidenceRuntime = withMemory(readView as MemoryPort["readView"]);
     const boot: ServerBoot<EvidenceRuntime> = { ...idleBoot<EvidenceRuntime>(), runtime: () => runtime };
     const routes = evidenceRoutes(boot, {
         readTimeline: (_pool, analysisId, query) => {
@@ -123,7 +126,7 @@ describe("GET {A}/timeline", () => {
 
     test("Two pages: the cursor of the first body gives the last event, and the last page has no cursor", async () => {
         const events = ["r3", "r2", "r1"].map((runId) => ({ ...RUN_STARTED, id: `runStarted:${runId}`, runId }));
-        const boot: ServerBoot<EvidenceRuntime> = { ...idleBoot<EvidenceRuntime>(), runtime: () => ({ pool: NO_ROWS, memory: { readView: failingView } }) };
+        const boot: ServerBoot<EvidenceRuntime> = { ...idleBoot<EvidenceRuntime>(), runtime: () => withMemory(failingView) };
         const routes = evidenceRoutes(boot, {
             readTimeline: (_pool, _analysisId, { limit, cursor }) => {
                 const start = cursor === undefined ? 0 : Number(cursor);
@@ -151,7 +154,7 @@ describe("GET {A}/timeline", () => {
             { ...base, ...run, id: "runPaused:p1", kind: "runPaused", cause: "credential" },
             { ...base, ...run, id: "planApproved:r1", kind: "planApproved" },
         ];
-        const boot: ServerBoot<EvidenceRuntime> = { ...idleBoot<EvidenceRuntime>(), runtime: () => ({ pool: NO_ROWS, memory: { readView: failingView } }) };
+        const boot: ServerBoot<EvidenceRuntime> = { ...idleBoot<EvidenceRuntime>(), runtime: () => withMemory(failingView) };
         const routes = evidenceRoutes(boot, {
             readTimeline: (_pool, _analysisId, { kinds }) => okAsync({ events: events.filter(({ kind }) => kinds.has(kind)), nextCursor: null }),
         });

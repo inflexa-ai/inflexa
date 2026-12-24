@@ -18,7 +18,12 @@ import type { ServerBoot } from "./boot.ts";
  * The part of the runtime handle that a route reads to query Postgres. The harness reads take a {@link Querier},
  * which a real `Pool` and a test stand-in that answers `query` both satisfy.
  */
-export type PoolRuntime = { readonly pool: Querier };
+export type PoolRuntime = {
+    /** For a write. */
+    readonly pool: Querier;
+    /** For each read: it has a time limit, and it refuses a write. */
+    readonly reads: Querier;
+};
 
 /**
  * The Hono environment of each route: `runtime` is set by {@link requireRuntime}, for the routes behind it.

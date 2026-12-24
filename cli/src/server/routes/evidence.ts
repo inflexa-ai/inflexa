@@ -56,7 +56,7 @@ export function evidenceRoutes<R extends EvidenceRuntime>(boot: ServerBoot<R>, o
         const analysisId = c.req.param("analysisId") ?? "";
         const kinds = kindsQuery.safeParse(c.req.query("kinds")?.split(",") ?? TIMELINE_KINDS);
         if (!kinds.success) return apiError(c, "validation_error", `\`kinds\` must be a comma-separated list of: ${TIMELINE_KINDS.join(", ")}.`);
-        const page = await opts.readTimeline(c.get("runtime").pool, analysisId, {
+        const page = await opts.readTimeline(c.get("runtime").reads, analysisId, {
             limit: parseCount(c.req.query("limit"), DEFAULT_TIMELINE_LIMIT, MAX_TIMELINE_LIMIT),
             kinds: new Set<TimelineKind>(kinds.data),
             cursor: c.req.query("cursor"),
