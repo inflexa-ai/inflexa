@@ -1,6 +1,7 @@
 """Broken and hostile files. Each gives an answer of the contract, and no file stops the reads of another one."""
 
 import struct
+import zlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -306,13 +307,62 @@ def test_a_chunk_of_records_above_the_bound(reader: Reader, host: Host, files: P
     assert reader.line(at)["storage_bytes"] < 1 << 20
 
 
-def test_a_matrix_with_a_chunk_above_the_bound_still_has_facts(reader: Reader, host: Host, files: Path) -> None:
-    """The stored size is above the one of a part, thus the facts look at the chunks. Their bytes are not in the file."""
-    with h5py.File(files / "matrix.h5ad", "w") as file:
-        file["obs"], file["var"] = np.zeros(150_000, [("index", "S4")]), np.zeros(1_000, [("index", "S4")])
-        file.create_dataset("X", shape=(150_000, 1_000), dtype="f4", chunks=(150_000, 1_000), compression="gzip")
-        file["X"].id.write_direct_chunk((0, 0), bytes(130 << 20))
-    assert reader.read(host.grant("matrix.h5ad"), "facts").json["cells"] == 150_000
+MATRICES = ["dense", "csr_matrix", "csc_matrix"]
+
+
+def one_chunk(path: Path, layout: str, count: int, block: Callable[[str], bytes] | None = None) -> None:
+    """A matrix of 1,000 cells and as many genes as its count needs, with each array in one chunk. A block goes into each MiB of it."""
+    cells = 1_000
+    genes = count // cells
+    with h5py.File(path, "w") as file:
+        for name, size in (("obs", cells), ("var", genes)):
+            file[name] = np.array([(b"%d" % at, at) for at in range(size)], [("index", "S9"), ("n", "i4")])
+        file["obsm/X_umap"] = np.zeros((cells, 2), "f4")
+        if layout == "dense":
+            arrays: dict[str, tuple[tuple[int, ...], str]] = {"X": ((cells, genes), "f4")}
+        else:
+            file.create_group("X").attrs.update({"encoding-type": layout, "shape": [cells, genes]})
+            file["X/indptr"] = np.linspace(0, count, (cells if layout == "csr_matrix" else genes) + 1).astype("i8")
+            arrays = {"X/data": ((count,), "f4"), "X/indices": ((count,), "i4")}
+        for name, (shape, kind) in arrays.items():
+            data = file.create_dataset(name, shape=shape, dtype=kind, chunks=shape, compression="gzip")
+            if block:
+                pack = zlib.compressobj(1)
+                packed = [pack.compress(block(name)) for _ in range(count * 4 >> 20)]
+                data.id.write_direct_chunk((0,) * len(shape), b"".join([*packed, pack.flush()]))
+
+
+@pytest.mark.parametrize("layout", MATRICES)
+def test_a_matrix_with_a_chunk_above_the_bound(reader: Reader, host: Host, files: Path, layout: str) -> None:
+    one_chunk(files / "matrix.h5ad", layout, 175_000_000)
+    grant, at = host.grant("matrix.h5ad"), reader.next_line()
+    facts = reader.read(grant, "facts").json
+    assert (facts["cells"], facts["featureParts"]) == (1_000, 0)
+    assert reader.read(grant, "feature", feature="7", part=0).refusal == (422, "too-large")
+    assert reader.read(grant, "map", map="X_umap").status == 200
+    np.testing.assert_array_equal(reader.read(grant, "column", column="n").arrays["values"], np.arange(1_000))
+    line = reader.line(at + 1)
+    assert line["reason"] == "address_space" and line["needed_bytes"] >= 700_000_000
+
+
+@pytest.mark.parametrize("mebibytes", [180, 300])
+@pytest.mark.parametrize("layout", MATRICES)
+def test_the_facts_promise_only_a_gene_that_fits(reader: Reader, host: Host, files: Path, layout: str, mebibytes: int) -> None:
+    words = 1 << 18
+    blocks = {"X": np.ones(words, "f4"), "X/data": np.ones(words, "f4"), "X/indices": np.arange(words, dtype="i4") % 1_000}
+    one_chunk(files / "chunk.h5ad", layout, mebibytes * words // 1_000 * 1_000, lambda name: blocks[name].tobytes())
+    grant = host.grant("chunk.h5ad")
+    parts = reader.read(grant, "facts").json["featureParts"]
+    # The numbers by cell need more memory, because a read of one gene takes the whole chunk.
+    assert (parts == 0) == (layout == "csr_matrix" and mebibytes == 300)
+    if parts:
+        values = reader.feature(grant, "7")
+        assert len(values) == 1_000 and values.sum() > 0
+    else:
+        at = reader.next_line()
+        assert reader.read(grant, "feature", feature="7", part=0).refusal == (422, "too-large")
+        # The packed chunks have 90 MB.
+        assert reader.line(at)["storage_bytes"] < 4 << 20
 
 
 def test_one_text_that_is_in_another_file(reader: Reader, host: Host, files: Path) -> None:

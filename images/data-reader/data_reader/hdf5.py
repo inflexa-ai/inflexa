@@ -9,7 +9,7 @@ import numpy as np
 import numpy.typing as npt
 
 from data_reader.errors import ReadError
-from data_reader.limits import READ_BYTES
+from data_reader.limits import CHUNK_BYTES, PART_BYTES, READ_BYTES
 from data_reader.remote import Range, Remote
 
 Array = npt.NDArray[Any]
@@ -86,6 +86,19 @@ class Hdf5:
         """A part of an array that a plan already has."""
         return np.asarray(data[tuple(slice(a, b) for a, b in box)])
 
+    def chunk_bytes(self, *stored: h5py.Dataset) -> int:
+        """What the memory must hold for the largest chunk of these arrays.
+
+        HDF5 unpacks a whole chunk, also for a small part of it. The packed bytes are there two times: in the plan, and in HDF5.
+        """
+        needed = 0
+        for data in stored:
+            unpacked = _unpacked_chunk(data)
+            # Only here can the packed size change the decision, and it needs a walk of the index.
+            packed = int(self._index(data).size.max(initial=0)) if PART_BYTES < unpacked <= CHUNK_BYTES else 0
+            needed = max(needed, unpacked + 2 * packed)
+        return needed
+
     def _index(self, data: h5py.Dataset) -> _Chunks:
         # One walk of the index. A lookup of one chunk at a time walks the index again for each chunk.
         if data.id not in self._chunks:
@@ -98,9 +111,12 @@ class Hdf5:
 
 def _bound(stored: h5py.Dataset, shape: Iterable[int], dtype: np.dtype[Any]) -> None:
     """Refuse a read whose answer is too large, or one of whose chunks is. HDF5 unpacks a whole chunk, also for a small part of it."""
-    chunk = math.prod(stored.chunks) * stored.dtype.itemsize if stored.chunks else 0
-    if max(math.prod(int(size) for size in shape) * dtype.itemsize, chunk) > READ_BYTES:
+    if max(math.prod(int(size) for size in shape) * dtype.itemsize, _unpacked_chunk(stored)) > READ_BYTES:
         raise ReadError("too-large", "address_space")
+
+
+def _unpacked_chunk(data: h5py.Dataset) -> int:
+    return math.prod(data.chunks) * data.dtype.itemsize if data.chunks else 0
 
 
 def _refuse_what_no_read_can_do(data: h5py.Dataset) -> None:
@@ -133,9 +149,14 @@ def vector(node: object, count: int | None = None, kinds: str = "iu") -> h5py.Da
 
 def within(numbers: Array, low: int, high: int) -> Array:
     """The numbers as i8, when each one is between the bounds."""
+    return checked(numbers, low, high).astype("i8")
+
+
+def checked(numbers: Array, low: int, high: int) -> Array:
+    """The same numbers, when each one is between the bounds."""
     if len(numbers) and (numbers.min() < low or numbers.max() > high):
         raise ReadError("unsupported", "layout")
-    return numbers.astype("i8")
+    return numbers
 
 
 def total(ranges: Iterable[Range]) -> int:

@@ -9,7 +9,7 @@ import numpy as np
 
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Array
-from data_reader.limits import FEATURE_NAMES
+from data_reader.limits import CHUNK_BYTES, FEATURE_NAMES
 from data_reader.matrix import Matrix, part_of, parts_of
 from data_reader.report import Report
 from data_reader.request import Read, Region
@@ -133,6 +133,9 @@ class Cells:
                 continue
             parts = self._feature_parts(rows)
             if parts == 0:
+                chunk = max(part.matrix.chunk_bytes for part in self._parts if part.matrix)
+                if chunk > CHUNK_BYTES:
+                    raise ReadError("too-large", "address_space", needed=chunk)
                 needed = max(part.matrix.needed(_present(part.rows(rows))) for part in self._parts if part.matrix)
                 raise ReadError("too-large", "source_bytes", needed=round(needed))
             if asked >= parts:

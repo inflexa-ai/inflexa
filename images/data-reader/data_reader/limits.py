@@ -27,6 +27,8 @@ R_DECODER_MEMORY = 3 * GIB
 PARTS = 16
 PART_BYTES = 128 * MIB
 LARGEST_PART_BYTES = 256 * MIB
+# What a chunk of a matrix can take of the memory of a decoder: packed, unpacked, and the copies of a read.
+CHUNK_BYTES = 600 * MIB
 
 RANGES_AT_ONCE = 16
 RANGE_BYTES = 8 * MIB

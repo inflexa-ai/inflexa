@@ -9,8 +9,8 @@ import h5py
 import numpy as np
 
 from data_reader.errors import ReadError
-from data_reader.hdf5 import Array, Hdf5, total, vector, within
-from data_reader.limits import KIB, LARGEST_PART_BYTES, MIB, PART_BYTES, PARTS, READ_BYTES
+from data_reader.hdf5 import Array, Hdf5, checked, total, vector, within
+from data_reader.limits import CHUNK_BYTES, KIB, LARGEST_PART_BYTES, MIB, PART_BYTES, PARTS, READ_BYTES
 from data_reader.remote import Range
 
 _WINDOW_BYTES = 64 * MIB
@@ -19,6 +19,8 @@ _UNIT = 64 * KIB
 
 class Matrix(Protocol):
     layout: str
+    # What the memory must hold to unpack one chunk.
+    chunk_bytes: int
 
     def needed(self, rows: Array) -> float:
         """About how many bytes of the file one feature of these cells needs."""
@@ -33,6 +35,7 @@ class SparseByFeature:
     def __init__(self, hdf5: Hdf5, group: h5py.Group, cells: int, features: int) -> None:
         self._hdf5, self._cells = hdf5, cells
         self._starts, self._indices, self._data = _stored(hdf5, group, features)
+        self.chunk_bytes = hdf5.chunk_bytes(self._indices, self._data)
 
     def needed(self, rows: Array) -> float:
         return 0  # Only the numbers of the feature, which no file of a possible size has above the bound.
@@ -56,6 +59,9 @@ class SparseByCell:
         self._hdf5, self._features = hdf5, features
         self._starts, self._indices, self._data = _stored(hdf5, group, cells)
         self._unit = self._indices.chunks[0] if self._indices.chunks else _UNIT
+        # A read takes whole pieces, thus the numbers are there a second time.
+        piece = self._unit * max(self._indices.dtype.itemsize, self._data.dtype.itemsize)
+        self.chunk_bytes = hdf5.chunk_bytes(self._indices, self._data) + piece
 
     def needed(self, rows: Array) -> float:
         stored = sum(d.id.get_storage_size() for d in (self._indices, self._data))
@@ -80,7 +86,7 @@ class SparseByCell:
         for window in _windows(self._hdf5, units, spans):
             for a, b in _runs(window):
                 box = ((a * self._unit, min(b * self._unit, length)),)
-                places = np.flatnonzero(within(self._hdf5.held(self._indices, box), 0, self._features - 1) == at)
+                places = np.flatnonzero(checked(self._hdf5.held(self._indices, box), 0, self._features - 1) == at)
                 stored = places + box[0][0]
                 mine = (stored >= starts[0]) & (stored < starts[-1])
                 if mine.any():
@@ -105,6 +111,7 @@ class Dense:
         if data.dtype.kind not in "biuf":
             raise ReadError("unsupported", "layout")
         self._hdf5, self._data, self._axis = hdf5, data, cell_axis
+        self.chunk_bytes = hdf5.chunk_bytes(data)
         step = data.dtype.itemsize * (data.shape[1] if cell_axis == 0 else 1)
         self._unit = data.chunks[cell_axis] if data.chunks else max(1, _UNIT // max(1, step))
         self._unit_bytes: float | None = None
@@ -143,6 +150,8 @@ def part_of(rows: Array, part: int, parts: int) -> Array:
 
 def parts_of(matrix: Matrix, rows: Array) -> int:
     """How many reads one feature of these cells needs, or 0 when they are too many."""
+    if matrix.chunk_bytes > CHUNK_BYTES:
+        return 0
     needed = matrix.needed(rows)
     if needed > PARTS * LARGEST_PART_BYTES:
         return 0
