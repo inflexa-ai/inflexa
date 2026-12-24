@@ -1,0 +1,289 @@
+"""The viewer of images: the facts of a file, and some tiles of a level. OpenReadout decodes the pixels, and it ends the process when the
+memory is short. Thus each bound comes before the call."""
+
+import io
+import json
+from typing import IO, Any, NamedTuple, cast
+
+import numpy as np
+import openreadout
+from PIL import Image as Picture
+
+from data_reader.errors import ReadError
+from data_reader.hdf5 import Array
+from data_reader.limits import ANSWER_BYTES, BAND_BYTES, PLANE_BYTES, STORAGE_WAITS, STRIP_BYTES, TILE
+from data_reader.remote import Remote
+from data_reader.report import Report
+from data_reader.request import Read
+from data_reader.tiff import COLORS, COMPRESSION, HEIGHT, PLANAR, SAMPLES, STRIP_ROWS, TILE_HEIGHT, TILE_WIDTH, WIDTH, Pages
+from data_reader.wire import binary
+
+# The kinds of TIFF that have a test, by their name in the library.
+_FORMATS = {"ome-tiff": "ome-tiff", "plain": "tiff", "imagej": "imagej", "aperio-svs": "svs"}
+
+_NOT_COMPRESSED = 1
+# JPEG in its two forms, and the JPEG 2000 of Aperio. The library turns the colors of only these into red, green, and blue.
+_WITH_YCBCR = {6, 7, 33003}
+_ONE_PLANE_FOR_EACH_SAMPLE = 2
+# Gray where 0 is black, red with green and blue, and the colors of JPEG, which the library turns into red, green, and blue.
+_GRAY, _RGB, _YCBCR = 1, 2, 6
+_RGB_NAMES = ("Red", "Green", "Blue", "Alpha")
+_JPEG_QUALITY = 90
+# What the header of an answer takes for a tile and for an array, at most.
+_TOLD_BYTES = 100
+_SUM_NUMBERS = 1 << 20
+
+
+class Level(NamedTuple):
+    width: int
+    height: int
+
+
+class Box(NamedTuple):
+    x: int
+    y: int
+    end_x: int
+    end_y: int
+
+    @property
+    def area(self) -> int:
+        return (self.end_x - self.x) * (self.end_y - self.y)
+
+
+class Image(NamedTuple):
+    at: int
+    name: str
+    # The levels of the file. The levels that the reader makes come after them.
+    stored: list[Level]
+    levels: list[Level]
+    planes: int
+    times: int
+    micrometers: float | None
+    type: str
+    # The numbers of one place in one plane of the file, for example red, green, and blue.
+    samples: int
+    pixel_bytes: int
+    # The names of the channels, or None for an image of colors.
+    channels: list[str] | None
+    in_tiles: bool
+
+
+class Images:
+    def __init__(self, remote: Remote, report: Report) -> None:
+        self._report = report
+        remote.waits = STORAGE_WAITS
+        self._tiff = Pages(remote)
+        # The library needs only `read`, `seek`, and `tell`.
+        self._file = openreadout.open(cast(IO[bytes], self._tiff), name="image.tif")
+        header, *entries = self._file.entries()
+        kind = (header["details"] or {})["sub_format"]
+        if kind not in _FORMATS:
+            raise ReadError("unsupported", "layout")
+        report.format = _FORMATS[kind]
+        # Each page of an image and of its levels. A file can put pages with different colors into one image.
+        self._pages: dict[int, set[int]] = {}
+        for entry in entries:
+            if (image_at := entry.get("image")) is not None:
+                self._pages.setdefault(image_at, set()).add(entry["offset"])
+        self._images: dict[str, Image] = {}
+        for at, told in enumerate(self._file.images):
+            name = told.get("name") or f"Image {at + 1}"
+            image = self._image(at, told, _free_name(name, self._images))
+            self._images[image.name] = image
+
+    def answer(self, read: Read) -> bytes:
+        match read.kind:
+            case "facts":
+                return self._facts()
+            case "tiles":
+                return self._tiles(read)
+            case _:
+                raise ReadError("not_found", "name")
+
+    def _facts(self) -> bytes:
+        self._report.layout = "tiles" if all(image.in_tiles for image in self._images.values()) else "strips"
+        images = [
+            {
+                "name": image.name,
+                "kind": "image",
+                "levels": [level._asdict() for level in image.levels],
+                "tileSize": TILE,
+                "micrometers": image.micrometers,
+                "planes": image.planes,
+                "times": image.times,
+                "pixels": {"kind": "color"}
+                if image.channels is None
+                else {"kind": "channels", "type": image.type, "channels": [{"name": name, "range": None} for name in image.channels]},
+            }
+            for image in self._images.values()
+        ]
+        return json.dumps({"viewer": "tiles", "images": images}).encode()
+
+    def _image(self, at: int, told: Any, name: str) -> Image:
+        pages = [self._tiff.tags(place) for place in sorted(self._pages[at])]
+        colors = {tags.get(COLORS) for tags in pages}
+        is_gray = colors == {_GRAY}
+        if not is_gray and not colors <= {_RGB, _YCBCR}:
+            raise ReadError("unsupported", "colors")
+        if any(tags[COLORS] == _YCBCR and tags.get(COMPRESSION) not in _WITH_YCBCR for tags in pages):
+            raise ReadError("unsupported", "colors")
+        dtype, samples = np.dtype(self._file.dtype(at)), told["samples_per_pixel"]
+        stored = [Level(level["size_x"], level["size_y"]) for level in self._file.levels(at)]
+        levels = list(stored)
+        while max(levels[-1]) > TILE:
+            levels.append(Level(-(-levels[-1].width // 2), -(-levels[-1].height // 2)))
+        for tags in pages:
+            # The library can call the samples of a pixel channels, but it still unpacks all of them for one channel.
+            stored_pixel = dtype.itemsize * (1 if tags.get(PLANAR) == _ONE_PLANE_FOR_EACH_SAMPLE else tags.get(SAMPLES, 1))
+            # The library takes 0 rows for all of them.
+            strip = tags[WIDTH] * min(tags[HEIGHT], tags.get(STRIP_ROWS) or tags[HEIGHT])
+            unpacked = (tags.get(TILE_WIDTH, 0) * tags.get(TILE_HEIGHT, 0) or strip) * stored_pixel
+            if tags.get(COMPRESSION, _NOT_COMPRESSED) != _NOT_COMPRESSED and unpacked > STRIP_BYTES:
+                raise ReadError("too-large", "address_space", needed=unpacked)
+            # One row of an image, and one tile of an answer.
+            if (least := max(tags[WIDTH], TILE * TILE) * stored_pixel) > BAND_BYTES:
+                raise ReadError("too-large", "address_space", needed=least)
+            # A tile of a level that the reader makes can need the whole smallest level.
+            if len(levels) > len(stored) and (needed := stored[-1].width * stored[-1].height * stored_pixel) > PLANE_BYTES:
+                raise ReadError("too-large", "address_space", needed=needed)
+        is_color = not is_gray and samples in (3, 4) and dtype == np.uint8 and told["size_c"] == 1
+        return Image(
+            at,
+            name,
+            stored,
+            levels,
+            told["size_z"],
+            told["size_t"],
+            _micrometers(told["physical_size"]),
+            f"{dtype.kind}{dtype.itemsize}" if dtype in (np.uint8, np.uint16) else "f4",
+            samples,
+            samples * dtype.itemsize,
+            None if is_color else _channel_names(told["channels"], samples, not is_gray),
+            "tile_width" in self._file.levels(at)[0],
+        )
+
+    def _tiles(self, read: Read) -> bytes:
+        image = self._images.get(read.name)
+        if image is None or read.level >= len(image.levels) or read.plane >= image.planes or read.time >= image.times:
+            raise ReadError("not_found", "name")
+        width, height = image.levels[read.level]
+        if (
+            any(column * TILE >= width or row * TILE >= height for column, row in read.places)
+            or bool(read.channels) != (image.channels is not None)
+            or any(channel >= len(image.channels or ()) for channel in read.channels)
+        ):
+            raise ReadError("not_found", "name")
+        self._report.layout = "made" if read.level >= len(image.stored) else "tiles" if image.in_tiles else "strips"
+        boxes = [Box(x * TILE, y * TILE, min((x + 1) * TILE, width), min((y + 1) * TILE, height)) for x, y in read.places]
+        wanted = sorted({channel // image.samples for channel in read.channels}) or [0]
+        if image.channels is not None:
+            boxes = _first_that_fit(boxes, len(read.channels), np.dtype(image.type).itemsize)
+        left, top, right, bottom = zip(*boxes, strict=True)
+        cover = Box(min(left), min(top), max(right), max(bottom))
+        # The tiles of a view come from one read, thus the library unpacks a strip that they share one time. Tiles that are far apart do
+        # not, because the box around them can hold far more pixels than they do.
+        together = cover.area <= 2 * sum(box.area for box in set(boxes)) and cover.area * image.pixel_bytes * len(wanted) <= BAND_BYTES
+        shared = {channel: self._pixels(image, read, channel, cover) for channel in wanted} if together else {}
+        sizes: list[dict[str, int]] = []
+        arrays: dict[str, Array] = {}
+        size = _TOLD_BYTES
+        for box in boxes:
+            inside = slice(box.y - cover.y, box.end_y - cover.y), slice(box.x - cover.x, box.end_x - cover.x)
+            planes = {channel: shared[channel][inside] if together else self._pixels(image, read, channel, box) for channel in wanted}
+            tile = _encoded(image, read.channels, planes)
+            size += _told_bytes(len(tile), sum(array.nbytes for array in tile))
+            if size > ANSWER_BYTES:
+                if not sizes:
+                    raise ReadError("too-large", "answer_size", needed=size)
+                break
+            arrays.update({f"{len(sizes)}/{at}": array for at, array in enumerate(tile)})
+            sizes.append({"width": box.end_x - box.x, "height": box.end_y - box.y})
+        return binary({"tiles": sizes}, arrays)
+
+    def _pixels(self, image: Image, read: Read, channel: int, box: Box) -> Array:
+        """The pixels of a box of a level, as rows, columns, and samples."""
+
+        def stored(level: int, box: Box) -> Array:
+            region = (box.x, box.y, box.end_x - box.x, box.end_y - box.y)
+            pixels: Array = self._file.read_plane(image=image.at, c=channel, z=read.plane, t=read.time, level=level, region=region)
+            return pixels.reshape(region[3], region[2], image.samples)
+
+        if read.level < len(image.stored):
+            return stored(read.level, box)
+        last = len(image.stored) - 1
+        scale = 1 << (read.level - last)
+        x, y = box.x * scale, box.y * scale
+        end_x, end_y = min(box.end_x * scale, image.stored[last].width), min(box.end_y * scale, image.stored[last].height)
+        dtype = np.dtype(self._file.dtype(image.at))
+        columns = np.arange(0, end_x - x, scale)
+        # The sums of a very wide row come in pieces of this width, because they take up to 8 times its memory.
+        piece = max(1, _SUM_NUMBERS // (scale * image.samples)) * scale
+        widths = np.diff(columns, append=end_x - x)[:, None]
+        # One row of squares of a wide image can be larger than a band. Its squares then come in parts. The scale is a power of 2.
+        rows = BAND_BYTES // ((end_x - x) * image.pixel_bytes)
+        part = min(scale, 1 << (rows.bit_length() - 1))
+        rows = rows // part * part
+        squares: list[Array] = []
+        # The sums of one row of squares. The sums of all of them can need 8 times the memory of the answer.
+        sums, height = np.zeros((len(columns), image.samples)), 0
+        for top in range(y, end_y, rows):
+            pixels = stored(last, Box(x, top, end_x, min(top + rows, end_y)))
+            for at in range(0, len(pixels), part):
+                for left in range(0, end_x - x, piece):
+                    summed = pixels[at : at + part, left : left + piece].sum(axis=0, dtype="f8")
+                    sums[left // scale : (left + piece) // scale] += np.add.reduceat(summed, np.arange(0, len(summed), scale), axis=0)
+                height += min(part, len(pixels) - at)
+                if height == scale or top + at + part >= end_y:
+                    means = sums / (height * widths)
+                    squares.append((np.rint(means) if dtype.kind in "iu" else means).astype(dtype))
+                    sums, height = np.zeros_like(sums), 0
+            # Two bands do not fit beside a large strip.
+            del pixels
+        return np.stack(squares)
+
+
+def _told_bytes(arrays: int, pixels: int) -> int:
+    """What a tile takes of an answer, at most."""
+    return _TOLD_BYTES * (1 + arrays) + pixels
+
+
+def _first_that_fit(boxes: list[Box], channels: int, value_bytes: int) -> list[Box]:
+    """The first tiles whose numbers fit into an answer. The reader knows this before it reads a pixel."""
+    sizes = np.cumsum([_told_bytes(channels, box.area * channels * value_bytes) for box in boxes]) + _TOLD_BYTES
+    if sizes[0] > ANSWER_BYTES:
+        raise ReadError("too-large", "answer_size", needed=int(sizes[0]))
+    return boxes[: int(np.searchsorted(sizes, ANSWER_BYTES, side="right"))]
+
+
+def _encoded(image: Image, channels: tuple[int, ...], planes: dict[int, Array]) -> list[Array]:
+    """The JPEG picture of a tile, or the numbers of each asked channel."""
+    if image.channels is None:
+        return [np.frombuffer(jpeg(planes[0][..., :3]), "u1")]
+    return [planes[channel // image.samples][..., channel % image.samples].astype(f"<{image.type}").ravel() for channel in channels]
+
+
+def jpeg(pixels: Array) -> bytes:
+    out = io.BytesIO()
+    Picture.fromarray(pixels).save(out, "JPEG", quality=_JPEG_QUALITY)
+    return out.getvalue()
+
+
+def _free_name(name: str, taken: dict[str, Image]) -> str:
+    free, number = name, 2
+    while free in taken:
+        free, number = f"{name} ({number})", number + 1
+    return free
+
+
+def _channel_names(channels: list[Any], samples: int, is_rgb: bool) -> list[str]:
+    if samples == 1:
+        return [channel.get("name") or f"Channel {at + 1}" for at, channel in enumerate(channels)]
+    if is_rgb and len(channels) == 1 and samples <= len(_RGB_NAMES):
+        return list(_RGB_NAMES[:samples])
+    return [f"Channel {at + 1}" for at in range(len(channels) * samples)]
+
+
+def _micrometers(size: Any) -> float | None:
+    """One size for both axes. A wrong scale bar is worse than none."""
+    x, y = size.get("x"), size.get("y")
+    return x if size.get("unit") == "µm" and x and y and 0 < x < float("inf") and abs(x - y) <= 0.01 * max(x, y) else None

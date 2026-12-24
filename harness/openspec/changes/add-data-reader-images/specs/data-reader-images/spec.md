@@ -19,7 +19,7 @@ For an OME-TIFF, a plain TIFF or BigTIFF, a TIFF of ImageJ, or an Aperio SVS fil
 - **THEN** the facts give the slide with the levels of the file, and no image is the label with the kind `image`
 
 #### Scenario: A pixel size that the file does not tell
-- **WHEN** a file has no pixel size, or only the resolution of a print, or another size for the width than for the height
+- **WHEN** a file has no pixel size, or only the resolution of a print, or a size for the width that differs from the one for the height by more than 1 %
 - **THEN** the pixel size is `null`
 
 ### Requirement: Small levels of an image that has none
@@ -91,7 +91,7 @@ The value of a channel SHALL be the one of the file, as 8 or 16 bits without a s
 A file that keeps the place of a page only in the page before SHALL open while the reader can find its pages with at most 600 waits for the storage. Above this bound the answer SHALL be `too-large`, because a new try gives the same answer.
 
 #### Scenario: Thousands of small pages
-- **WHEN** an OME-TIFF has 3,000 compressed planes of 256 x 256 pixels
+- **WHEN** a TIFF has 3,000 pages at a distance of 90 kB from each other
 - **THEN** the facts and a tile of the last plane open
 
 #### Scenario: Too many large pages
@@ -104,6 +104,14 @@ The reader SHALL refuse with `unsupported` each TIFF whose picture it could show
 
 #### Scenario: Colors that the reader does not know
 - **WHEN** a TIFF has colors through a table, inverted gray, or CMYK colors
+- **THEN** the answer is 422 `unsupported`
+
+#### Scenario: One plane with other colors
+- **WHEN** an OME-TIFF has two planes in one image, and 0 is white in the second one
+- **THEN** the answer to the facts is 422 `unsupported`
+
+#### Scenario: Two readings of one page
+- **WHEN** a page has a tag for its size, its colors, or its compression two times, or in a form that the reader does not know
 - **THEN** the answer is 422 `unsupported`
 
 #### Scenario: Planes in another file

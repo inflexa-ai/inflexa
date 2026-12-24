@@ -43,6 +43,9 @@ def read_file(channel: socket.socket, named_r: bool, size: int, read: Read) -> N
             if remote.error:
                 raise remote.error from None
             raise
+        # A library can take a failed read for the end of the file, and give less than the file has.
+        if remote.error:
+            raise remote.error
         if len(body) > ANSWER_BYTES:
             raise ReadError("too-large", "answer_size")
         return body

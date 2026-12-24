@@ -12,6 +12,9 @@ FEATURE_NAMES = 50
 FEATURE_TEXT = 200
 ROWS_CELLS = 200_000
 SUMMARY_ENTRIES = 1_000
+TILE = 512
+# The most tiles, and the most channels, of one read.
+TILES = 100
 
 READ_SECONDS = 20
 READ_BYTES = 512 * MIB
@@ -44,6 +47,16 @@ KEYS_SECONDS = 10
 KEYS_LIFE_SECONDS = 300
 KEYS_BYTES = 1 * MIB
 KEYS_FETCH_SECONDS = 5
+
+# The bounds of an image. A warm decoder has 378 MiB of its address space in use before the first byte. The library decodes a compressed
+# strip as a whole, and one call can touch two strips. Thus the packed and the unpacked strips, the blocks of the file, and the pixels of
+# the call must fit into the rest.
+# The bytes of a plane with no compression, with its pages and the blocks around it, must fit into READ_BYTES.
+PLANE_BYTES = 480 * MIB
+STRIP_BYTES = 64 * MIB
+BAND_BYTES = 64 * MIB
+# A chain of pages needs one wait for each page. More waits than this do not fit into the time of a read, and a new try cannot help.
+STORAGE_WAITS = 600
 
 # The bounds of a file of R. An array that a read does not need is not kept.
 UNPACKED_BYTES = 8 * GIB

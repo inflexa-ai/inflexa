@@ -45,7 +45,7 @@ def test_the_lock_refuses(hostile: Reader, host: Host, name: str) -> None:
 def test_a_decoder_has_no_environment_of_the_service(hostile: Reader, host: Host) -> None:
     status, names = attempt(hostile, host, "environment")
     # Python sets LC_CTYPE itself.
-    assert (status, set(names.split()) - {"LC_CTYPE"}) == (200, {"OPENBLAS_NUM_THREADS"})
+    assert (status, set(names.split()) - {"LC_CTYPE"}) == (200, {"OPENBLAS_NUM_THREADS", "MALLOC_ARENA_MAX"})
 
 
 def test_a_decoder_can_start_a_thread(hostile: Reader, host: Host) -> None:

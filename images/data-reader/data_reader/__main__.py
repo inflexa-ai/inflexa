@@ -23,8 +23,8 @@ def main() -> None:
 
     # A decoder gets the environment of this process, and a cloud puts credentials there.
     os.environ.clear()
-    # Each thread of OpenBLAS reserves memory, which counts for the limit of a decoder.
-    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    # Each thread of OpenBLAS, and each arena of the C library, reserves memory, which counts for the limit of a decoder.
+    os.environ.update({"OPENBLAS_NUM_THREADS": "1", "MALLOC_ARENA_MAX": "2"})
     # No other process of this user can then read the memory or the first environment of this one.
     if ctypes.CDLL(None).prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
         sys.exit("The platform does not let the service hide its memory.")

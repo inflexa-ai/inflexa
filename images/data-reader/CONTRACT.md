@@ -9,7 +9,7 @@ The read is between an app and the reader. The grant is between a host and the r
 ```ts
 type ReadRequest = {
   grant: string
-  /** The most cells of an answer, 1 to 500,000. A read of rows does not use it. */
+  /** The most cells of an answer, 1 to 500,000. A read of rows or tiles does not use it. */
   limit: number
   /** Only the cells inside of the rectangle, with its edges. */
   region?: { map: string; x: [number, number]; y: [number, number] }
@@ -20,6 +20,15 @@ type ReadRequest = {
     | { kind: 'feature'; feature: string; part: number } // 0 to featureParts - 1
     | { kind: 'features'; text: string } // 1 to 200 characters
     | { kind: 'rows'; table: string; columns: number[]; from: number; count: number } // columns × count: 1 to 200,000
+    | {
+        kind: 'tiles'
+        image: string
+        level: number // the place in `levels`, from 0
+        plane: number
+        time: number
+        channels: number[] // places in `channels`, 1 to 100, and none for an image of colors
+        tiles: [column: number, row: number][] // 1 to 100
+      }
 }
 ```
 
@@ -28,7 +37,7 @@ type ReadRequest = {
 `facts`, `features`, and `rows` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
 
 ```ts
-type Facts = Cells | Tables | Summary // later also 'tiles', 'spectra', and 'contacts'
+type Facts = Cells | Tables | Tiles | Summary // later also 'spectra' and 'contacts'
 type Cells = {
   viewer: 'cells'
   cells: number    // in the file
@@ -47,6 +56,22 @@ type Tables = {
 }
 type Rows = { from: number; count: number; columns: (string | number | null)[][] } // one list for each asked column
 
+type Tiles = {
+  viewer: 'tiles'
+  images: {
+    name: string // no other image of the file has it
+    kind: 'image' | 'label' | 'overview'
+    levels: { width: number; height: number }[] // the full image first, and the smallest one last
+    tileSize: number
+    micrometers: number | null // the size of a pixel of the full image
+    planes: number
+    times: number
+    pixels:
+      | { kind: 'color' }
+      | { kind: 'channels'; type: 'u1' | 'u2' | 'f4'; channels: { name: string; range: [number, number] | null }[] }
+  }[]
+}
+
 type Summary = {
   viewer: 'summary'
   format: string
@@ -57,13 +82,17 @@ type Summary = {
 
 A read that the viewer of the file does not have gives 404. The `path` of a summary is only text, and no read takes it.
 
-`map`, `column`, and `feature` are `application/octet-stream`: the length of the header (`uint32`), the header (UTF-8 JSON), zeros up to a multiple of 8 bytes, and then each array at the next multiple of 8 bytes.
+`map`, `column`, `feature`, and `tiles` are `application/octet-stream`: the length of the header (`uint32`), the header (UTF-8 JSON), zeros up to a multiple of 8 bytes, and then each array at the next multiple of 8 bytes.
 
 ```ts
 type Header = {
   cells: number; matching: number; shown: number
   names?: string[] // a column of groups
   arrays: { name: string; type: 'i1' | 'i2' | 'i4' | 'f4' | 'f8'; length: number }[]
+}
+type TilesHeader = {
+  tiles: { width: number; height: number }[] // the first of the asked tiles, in their order
+  arrays: { name: string; type: 'u1' | 'u2' | 'f4'; length: number }[]
 }
 ```
 
@@ -73,6 +102,8 @@ type Header = {
 | `column` of groups | `codes`: `i1`, `i2`, or `i4`, with -1 for no group. The names are in the header |
 | `column` of values | `values`: `i1`, `i2`, `i4`, `f4`, or `f8`. A type that does not fit goes to `f8`, thus an integer above 2^53 is the nearest `f8`. A missing number is `NaN`, thus `f4` or `f8` |
 | `feature` | `values`, as for a column, only the entries of the part |
+| `tiles` of an image with channels | `<tile>/<channel>`, both by their place in the read. The values of the tile, row by row, in the type of the facts |
+| `tiles` of an image of colors | `<tile>/0`: `u1`, a JPEG picture |
 
 ### The tables
 
@@ -84,6 +115,22 @@ The files with a table are RDS and RData files with a data frame or a matrix.
 - A column with an integer above 2^53 is text, thus each digit is exact. A flag is the text `true` or `false`. A date is `2026-01-31`, and a time is in UTC as `2026-01-31T12:00:00Z`.
 - An entry of a type that the reader does not know is the name of the type, for example `<list>`. It is never a number.
 - Each read unpacks the whole file, which can take seconds. Read only the rows that a person sees.
+
+### The images
+
+The files with an image are OME-TIFF, plain TIFF, BigTIFF, TIFF of ImageJ, and the slide of an Aperio SVS file. The reader finds them by their content.
+
+- `levels` has the levels of the file. When the smallest one is larger than one tile, the reader adds levels with half of the size, rounded up, until one tile holds the last one. A pixel of an added level is the mean of the pixels that it covers. A read of the last level can thus go through a whole plane, which can take seconds.
+- When this plane has more than 480 MiB of pixels, or when a compressed strip of the image unpacks to more than 64 MiB, the facts give `too-large`. One row of the image, or one tile with all numbers of its pixels, has the same bound of 64 MiB. A file whose pages need more than 600 waits for the storage gives it too.
+- A tile at the right or at the bottom edge has its real size.
+- An answer has at most 5 MB, thus `tiles` of the header can be shorter than the asked list. Ask again for the rest. One tile that alone is larger gives `too-large`. One tile with one channel of 16 bits has 0.5 MB.
+- Each read opens the file again. Thus ask for the tiles of one view in one read.
+- `range` is `null` when the file does not give it. The first tile of the last level then shows the whole image, and its values give the range.
+- Integers of 8 and 16 bits without a sign are the ones of the file. Each other type is the nearest `f4`.
+- An image is `color` when it has 8-bit red, green, and blue in each pixel. Its transparency is left out. An image with these colors in another type has the channels `Red`, `Green`, `Blue`, and `Alpha`.
+- `micrometers` is `null` when the file does not give a size, or gives sizes for the width and the height that differ by more than 1 %.
+- The reader refuses inverted gray, colors through a table, CMYK, and CIELAB with `unsupported`. When a plane is in another file, a read of it is `unsupported`, and the other planes open.
+- A tile shows the pixels in the order of the file. The reader does not turn an image whose file asks for it.
 
 ### Which cells
 
@@ -102,7 +149,7 @@ JSON `{ "error": string }`. Only the marked ones are worth a new try.
 | 400, 413 | `bad_request` | the request does not have this form or this `Content-Type`, or it is larger than 1 MB |
 | 401 | `grant_expired` | **again**, with a new grant. A grant can also end during a read. See "The end of a grant" |
 | 401 | `grant_invalid` | the grant is missing or not valid |
-| 404 | `not_found` | no such map, column, feature, or table, or a read of another viewer |
+| 404 | `not_found` | no such map, column, feature, table, image, level, plane, time, channel, or tile, or a read of another viewer |
 | 409 | `file_changed` | open the file again |
 | 422 | `too-large`, `unsupported` | the reader cannot show this file, and a new try gives the same answer |
 | 502 | `storage_failed` | **again** |

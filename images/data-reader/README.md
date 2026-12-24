@@ -6,8 +6,9 @@ such a file directly sends many small requests over a slow link.
 
 It reads files of cells: H5AD, H5MU, Loom, 10x HDF5, H5Seurat, and the Seurat and
 SingleCellExperiment objects in RDS and RData files. It also reads the tables of RDS and
-RData files, and it gives a summary of each other object of R. It finds the format from the
-content of the file. [`CONTRACT.md`](./CONTRACT.md) gives the requests, the answers,
+RData files, and it gives a summary of each other object of R. It reads images in OME-TIFF,
+TIFF, and Aperio SVS files, also when they have no tiles and no small copy. It finds the
+format from the content of the file. [`CONTRACT.md`](./CONTRACT.md) gives the requests, the answers,
 the errors, and the grant.
 
 ## Start it on a laptop
@@ -57,6 +58,9 @@ refuses the lock, the service does not start.
 loads parts of itself at their first use. If you add a kind of read or a layout, add it
 there too. Without this, the read fails only in the locked process.
 
+Do not read pixels of an image there. The library of the images starts its threads at the
+first pixels, and a fork has no threads. A decoder would then wait without end.
+
 ## The log
 
 The service writes one JSON line for each read. The line holds sizes, times, and the
@@ -85,6 +89,9 @@ Nothing publishes or deploys this image. Do a check of these points first:
 One decoder can take 1 GiB, or 3 GiB for a file with a name of R (`.rds`, `.rda`, or
 `.RData`), because such a file has no index. The service takes 512 MiB, and 128 MiB more for
 each read. It reads the limit of its container, and it starts only the reads that fit.
+
+The library of the images starts one thread for each processor, and each thread takes 2 MiB of
+the limit of a decoder. A machine with hundreds of processors leaves little room for an image.
 
 | Memory of the container | Reads at the same time |
 | --- | --- |

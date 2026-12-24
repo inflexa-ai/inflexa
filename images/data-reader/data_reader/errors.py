@@ -20,6 +20,7 @@ Reason = Literal[
     "address_space",
     "answer_size",
     "certificate",
+    "colors",
     "compression",
     "crash",
     "decode",

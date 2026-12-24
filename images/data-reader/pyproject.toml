@@ -8,13 +8,15 @@ dependencies = [
     "cryptography",
     "h5py",
     "numpy",
+    "openreadout==0.4.0",
+    "pillow",
     "pyjwt",
     "pyseccomp",
     "yarl",
 ]
 
 [dependency-groups]
-dev = ["anndata", "mudata", "mypy", "pytest", "rdata", "ruff"]
+dev = ["anndata", "imagecodecs", "mudata", "mypy", "pytest", "rdata", "ruff", "tifffile"]
 
 [tool.uv]
 package = false
@@ -33,7 +35,7 @@ strict = true
 files = ["data_reader", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["h5py.*", "pyseccomp", "anndata.*", "mudata.*", "scipy.*", "pandas.*", "rdata.*"]
+module = ["h5py.*", "pyseccomp", "anndata.*", "mudata.*", "scipy.*", "pandas.*", "rdata.*", "tifffile.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 
