@@ -95,6 +95,7 @@ import type { Querier } from "../state/db.js";
 
 import { forStep } from "../auth/types.js";
 import type { RunSession } from "../auth/types.js";
+import { MAX_FILES_NOT_STORED } from "../execution/artifact-registry.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import { endRunAgent } from "../execution/run-canceler.js";
 import { RUN_END_EVENT_KEY, type RecordedRunEnd } from "../execution/run-end-record.js";
@@ -110,6 +111,7 @@ import {
     cancelRunningStepExecutions,
     countArtifactsByRuns,
     insertStepExecution,
+    queryFilesNotStored,
     queryStepArtifactPaths,
     queryStepsByRun,
     seedStepExecutions,
@@ -881,6 +883,8 @@ async function collectUpstreamHandoffs(
     const { analysisId, agentByStepId, reusedStepRunById } = input;
     const { summaries } = await summariesOfCompleted(deps, { session: input.runSession, runId, stepIds: dependsOn, agentByStepId, reusedStepRunById });
     const summaryOf = new Map(summaries.map((summary) => [summary.stepId, summary]));
+    const stepsRan = dependsOn.map((stepId) => ({ runId: stepRunId(reusedStepRunById, stepId, runId), stepId }));
+    const notStoredOf = new Map(unwrapOrThrow(await queryFilesNotStored(deps.pool, analysisId, stepsRan)).map(({ stepId, files }) => [stepId, files]));
 
     const handoffs: UpstreamHandoff[] = [];
     for (const stepId of dependsOn) {
@@ -897,6 +901,7 @@ async function collectUpstreamHandoffs(
             summary: summary === undefined ? null : { markdown: summary.markdown, path: `/${analysisId}/${summary.path}` },
             workDir: `/${analysisId}/${workDir}`,
             artifacts: artifacts.map((a) => `/${analysisId}/${a.path}`),
+            notStored: notStoredOf.get(stepId) ?? [],
         });
     }
     return handoffs;
@@ -1034,6 +1039,9 @@ async function putStepsEnded(
                 input.steps.map((step) => step.id),
             ),
         );
+        // A step that this run ran gave its list with its own item.
+        const reusedSteps = Object.entries(input.reusedStepRunById ?? {}).map(([stepId, sourceRunId]) => ({ runId: sourceRunId, stepId }));
+        const notStored = unwrapOrThrow(await queryFilesNotStored(deps.pool, input.analysisId, reusedSteps)).flatMap((step) => step.files);
         const item = items.kinds.itemOf("run.steps.ended", {
             threadId: args.runThreadId,
             source: `run:${runId}`,
@@ -1046,6 +1054,8 @@ async function putStepsEnded(
                 summaries: summaries.length > 0,
                 noSummary: [...missing],
                 reused: summaries.filter((summary) => summary.runId !== runId).map((summary) => `${summary.stepId} at ${summary.path}`),
+                reusedNotStored: notStored.slice(0, MAX_FILES_NOT_STORED),
+                reusedNotStoredCount: notStored.length,
                 methods: methodSourcesBlock(methods),
                 undelivered,
                 runAgentFailed,
@@ -1783,13 +1793,18 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 stepDurationMs = r.durationMs;
                 stepEnd = r.summarized === false ? { status: "completed" } : { status: "completed", summaryPath: stepSummaryPaths(runId, settled.stepId)[0] };
                 await emitDagSnapshot();
-                // A completed step that wrote no summary submitted nothing.
-                if (r.summarized !== false)
+                // A completed step with no summary submitted nothing, but the run agent must know its files that are not stored.
+                if (r.summarized !== false || r.filesNotStored !== undefined)
                     await putRunAgentItem(deps, runAgent.threadId, {
                         runId,
                         stepId: settled.stepId,
                         kind: "step.submitted",
-                        payload: { runId, stepId: settled.stepId, summaryPath: stepSummaryPaths(runId, settled.stepId)[0] },
+                        payload: {
+                            runId,
+                            stepId: settled.stepId,
+                            summaryPath: r.summarized === false ? null : stepSummaryPaths(runId, settled.stepId)[0],
+                            filesNotStored: r.filesNotStored?.map(({ path, error }) => ({ path, error })) ?? null,
+                        },
                     });
                 await dispatchReady();
             } else if (r.status === "canceled") {

@@ -100,7 +100,7 @@ const HostFailedCallSchema = z.object({
     failure: z.discriminatedUnion("name", [
         z.object({ name: z.literal("AccessRefused"), reason: z.string(), suspend: z.boolean() }),
         z.object({ name: z.literal("CredentialRefused"), message: z.string() }),
-        z.object({ name: z.literal("HostOutage"), message: z.string() }),
+        z.object({ name: z.literal("HostOutage"), message: z.string(), code: z.string() }),
     ]),
     record: JsonSchema.optional(),
 });
@@ -114,7 +114,7 @@ export function hostErrorOf({ failure }: HostFailedCall): HostFailure | AccessRe
         case "CredentialRefused":
             return new CredentialRefused(failure.message);
         case "HostOutage":
-            return new HostOutage(failure.message);
+            return new HostOutage(failure.message, { code: failure.code });
         default: {
             const exhaustive: never = failure;
             throw new Error(`unhandled failure of the host: ${JSON.stringify(exhaustive)}`);
@@ -584,7 +584,9 @@ async function settleCall(
                 failure:
                     hostFailure instanceof AccessRefused
                         ? { name: hostFailure.name, reason: stripNulCharacters(hostFailure.reason), suspend: hostFailure.suspend }
-                        : { name: hostFailure.name, message: stripNulCharacters(hostFailure.message) },
+                        : hostFailure instanceof HostOutage
+                          ? { name: hostFailure.name, message: stripNulCharacters(hostFailure.message), code: hostFailure.code }
+                          : { name: hostFailure.name, message: stripNulCharacters(hostFailure.message) },
                 record: record === undefined ? undefined : jsonValue(record),
             };
         }

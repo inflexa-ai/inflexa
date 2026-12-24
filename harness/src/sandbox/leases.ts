@@ -195,13 +195,16 @@ type StartInput = Pick<LeaseBinding, "session" | "work" | "spawn"> & {
 type StartOutcome = { readonly kind: "ready" } | { readonly kind: "refused"; readonly reason: string } | { readonly kind: "failed"; readonly detail: string };
 
 /** `suspended` and `outage`: the host refused the machine, and a person or time repairs it. */
-type SpawnOutcome = StartOutcome | { readonly kind: "suspended"; readonly reason: string } | { readonly kind: "outage"; readonly reason: string };
+type SpawnOutcome =
+    | StartOutcome
+    | { readonly kind: "suspended"; readonly reason: string }
+    | { readonly kind: "outage"; readonly reason: string; readonly code?: string };
 type SpawnFailure = Exclude<SpawnOutcome, { readonly kind: "ready" }>;
 
 /** The answer of the access gate to one question. */
 type AccessAnswer =
     | { readonly kind: "confirmed" }
-    | { readonly kind: "outage" }
+    | { readonly kind: "outage"; readonly code: string }
     | { readonly kind: "refused"; readonly refusal: AccessRefused | CredentialRefused };
 
 function sameSize(a: ResourceSpec, b: ResourceSpec): boolean {
@@ -268,7 +271,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
                 .mapErr((refusal): SpawnFailure => {
                     const { kind, reason } = refusal;
                     if (kind === "suspended") return { kind, reason };
-                    return { kind: kind === "failed" && refusal.transient ? "outage" : "refused", reason };
+                    return kind === "failed" && refusal.transient ? { kind: "outage", reason, code: refusal.code } : { kind: "refused", reason };
                 });
         }
         return await readMountsOf(config, session, ownRoot).mapErr((failure): SpawnFailure => {
@@ -325,7 +328,9 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         if (created.isErr()) {
             const failure = created.error;
             if (failure.type === "labels_refused") {
-                return { kind: failure.suspend ? "suspended" : failure.transient ? "outage" : "refused", reason: failure.reason };
+                const { reason, code } = failure;
+                if (failure.suspend) return { kind: "suspended", reason };
+                return failure.transient ? { kind: "outage", reason, code } : { kind: "refused", reason };
             }
             return { kind: "failed", detail: new SandboxFailure(failure).message };
         }
@@ -412,7 +417,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
                     if (spawned.kind === "suspended" || spawned.kind === "outage") {
                         const waited =
                             spawned.kind === "outage"
-                                ? await pause.afterFailure(new HostOutage(spawned.reason), attempt)
+                                ? await pause.afterFailure(new HostOutage(spawned.reason, { code: spawned.code }), attempt)
                                 : await pause.forCause({ kind: "host", reason: spawned.reason }, 0);
                         if (waited !== undefined) {
                             attempt = waited === "retry" ? attempt + 1 : 0;
@@ -617,7 +622,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
                 return { kind: "confirmed" };
             }
             const { kind, reason } = asked.error;
-            if (kind === "failed" && asked.error.transient) return { kind: "outage" };
+            if (kind === "failed" && asked.error.transient) return { kind: "outage", code: asked.error.code };
             logger.warn("the host refused the access of a command", { runId: session.runFrame.runId, stepId: session.runFrame.stepId, kind, reason });
             return { kind: "refused", refusal: kind === "credential" ? new CredentialRefused() : new AccessRefused(reason, kind === "suspended") };
         };
@@ -635,7 +640,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
                 // and then the output that the host refused could go out.
                 const answer = await readWhenHostAnswers(pause, async () => {
                     const given = await ask();
-                    if (given.kind === "outage") throw new HostOutage();
+                    if (given.kind === "outage") throw new HostOutage(undefined, { code: given.code });
                     return given;
                 });
                 if (answer.kind === "refused") throw answer.refusal;

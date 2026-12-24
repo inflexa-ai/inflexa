@@ -35,11 +35,11 @@ the fail-fast message lists exactly the paths that cost the step something: a
 `failed` array padded with harmless rejections would name them, during an
 incident, in the same breath and the same format as the real ones.
 
-`notStored` holds the first 100 entries of `notCounted`, in the order of the registry. The registry gives there only a file whose content or record it does not hold, with a short sentence for an agent.
+`notStored` holds the first 100 entries of `notCounted`, in the order of the registry. `registerStepArtifacts` MUST keep each path and each sentence as one line with no hidden character, a path with at most 500 characters and a sentence with at most 300. No later reader cleans them again. The registry gives there only a file whose content or record it does not hold, with a short sentence for an agent.
 
 A rejection the registry excludes SHALL still be reported, in `notCounted`, and
-`registerStepArtifacts` SHALL log a warn record naming each such path and the
-registry's reason for it. Excluding a rejection decides only that it is not
+`registerStepArtifacts` SHALL log each such path and the registry's reason for
+it in warn records of at most 100 paths, each with the count of all of them. Excluding a rejection decides only that it is not
 worth failing a step over; it is never licence to drop it silently, because that
 record is the only place a reader can check the verdict against what the
 external system actually said. The log SHALL be emitted by
@@ -93,7 +93,7 @@ from `register` or a non-zero `externalFailed` MUST fail the registration, with 
 failure detail. Then the sandbox-step body MUST remove the sandbox, mark the step failed, and throw, so that the
 fail-fast cascade of the parent starts. If the gate `err` has `suspend: true`, the step MUST pause in place of the
 failure, and it MUST register again after the resume, as the `work-pause`
-capability describes. If the gate `err` is transient, the step MUST wait in `retrying` with the code of the outage, and it MUST register again after each delay. The schedule, a hold of a person, and an empty schedule act as for each other outage (see the work-pause spec). The agent of the step MUST NOT run again for it. The OSS `createNoopArtifactRegistry` returns `externalFailed: 0` and never
+capability describes. If the gate `err` is transient, the step MUST wait in `retrying` with the code of the outage, and it MUST register again after each delay. The schedule, a hold of a person, and an empty schedule act as for each other outage (see the work-pause spec). The agent of the step MUST NOT run again for it. The body MUST record how each registration ended. After a restart, it MUST obey that record, and it MUST NOT call `register` again for a registration that ended. The OSS `createNoopArtifactRegistry` returns `externalFailed: 0` and never
 trips this.
 
 The sandbox-step body MUST try the byte sync after each registration, also after a failed registration. Sync selects
@@ -159,6 +159,26 @@ only signal that degradation occurred.
 - **THEN** the step waits in `retrying` with the cause `{ kind: "host", reason: "storage_unavailable" }`, with the attempt 0 and then the attempt 1
 - **AND** the step completes with no person, and its agent makes no more model request
 
+#### Scenario: A restart during the wait of a registration
+
+- **GIVEN** a step that waits because the host refused its registration, with `transient` or with `suspend`
+- **WHEN** the host process restarts, and the registry answers again
+- **THEN** the step keeps its wait, and it completes after the wait
+- **AND** the agent does not run again
+
+#### Scenario: A restart after a registration that passed
+
+- **GIVEN** a step whose registration passed, and that did not complete yet
+- **WHEN** the host process restarts, and the registry now refuses with `suspend` or with `transient`
+- **THEN** the step completes with the recorded files that the host did not store
+- **AND** the body does not call `register` again
+
+#### Scenario: A restart after a registration that failed
+
+- **GIVEN** a step whose registration failed with no wait, and that did not end yet
+- **WHEN** the host process restarts, and the registry now accepts the files
+- **THEN** the step fails, and the body does not call `register` again
+
 #### Scenario: A person holds and resumes the wait for the storage
 
 - **GIVEN** a step that waits in `retrying` for its registration with the attempt 1
@@ -220,6 +240,7 @@ The run agent MUST get the same files with the event of the step, because it can
 - **GIVEN** a retry of a run that reuses the completed step `t1`
 - **WHEN** the new run starts `t2`
 - **THEN** the first message of `t2` names the same file
+- **AND** the item of the end of the steps names it for the run agent of the new run
 
 #### Scenario: The run agent reads the note
 

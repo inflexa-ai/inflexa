@@ -19,7 +19,23 @@ describe("passGate", () => {
         const refusal = (
             await passGate("RunAuthorizer.authorize", errAsync<never, GateFailure>({ reason: "unavailable", suspend: false, transient: true }))
         )._unsafeUnwrapErr();
-        expect(refusal).toEqual({ kind: "failed", gate: "RunAuthorizer.authorize", reason: "unavailable", transient: true });
+        expect(refusal).toEqual({ kind: "failed", gate: "RunAuthorizer.authorize", reason: "unavailable", transient: true, code: "service_unavailable" });
+    });
+
+    it("carries the code of a transient failure, and drops the code of each other one", async () => {
+        const refusalOf = async (failure: GateFailure) =>
+            (await passGate("ArtifactRegistry.register", errAsync<never, GateFailure>(failure)))._unsafeUnwrapErr();
+
+        for (const code of ["storage_unavailable", "_internal", ".store", "-1", "x".repeat(64)])
+            expect(await refusalOf({ reason: "r", suspend: false, transient: true, code })).toMatchObject({ code });
+        for (const code of ["", " ", "the store at 10.0.0.7 is down", "a\u0000b", "\u001b[31m", "x".repeat(65)])
+            expect(await refusalOf({ reason: "r", suspend: false, transient: true, code })).toMatchObject({ code: "service_unavailable" });
+        expect(await refusalOf({ reason: "r", suspend: false, code: "storage_unavailable" })).toEqual({
+            kind: "failed",
+            gate: "ArtifactRegistry.register",
+            reason: "r",
+            transient: false,
+        });
     });
 
     it("gives the credential flag priority over the transient flag", async () => {

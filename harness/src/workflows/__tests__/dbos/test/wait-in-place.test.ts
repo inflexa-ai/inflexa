@@ -188,7 +188,7 @@ async function start(options: { down?: boolean; showWaitAfterMs?: number; width?
         analysisId: ANALYSIS_ID,
         userId: "u-1",
         state,
-        cause: { kind: "outage" },
+        cause: { kind: "host", reason: "service_unavailable" },
         attempt: 0,
         topic,
         pausedAt: new Date(Date.now() - 600_000).toISOString(),
@@ -204,10 +204,12 @@ describe.concurrent("a wait in place", () => {
         const { workId, host, handle, begin, row, work, until } = await start();
         begin();
         const shown = await until("retrying");
-        expect(shown).toMatchObject({ cause: { kind: "outage" }, attempt: 0, runSession: undefined });
+        expect(shown).toMatchObject({ cause: { kind: "host", reason: "service_unavailable" }, attempt: 0, runSession: undefined });
         expect(Date.parse(shown.retryAt ?? "")).toBeGreaterThan(Date.parse(shown.pausedAt));
         const listed = (await work.list(ANALYSIS_ID)).find((item) => item.workId === workId);
-        expect(listed?.waiting).toMatchObject([{ workflowId: workId, state: "retrying", cause: { kind: "outage" }, retryAt: shown.retryAt }]);
+        expect(listed?.waiting).toMatchObject([
+            { workflowId: workId, state: "retrying", cause: { kind: "host", reason: "service_unavailable" }, retryAt: shown.retryAt },
+        ]);
 
         host.down = false;
         expect(await handle.getResult()).toEqual(["answer 2"]);

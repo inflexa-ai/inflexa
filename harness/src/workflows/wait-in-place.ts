@@ -60,10 +60,10 @@ export type InPlaceLook = "go" | "held" | "wait";
 
 export type InPlaceWait = {
     /**
-     * Start to look at the row, and call the result until the wait ends. `retryAtMs` is the end of the delay after an
-     * outage. Absent: no outage came yet, and the look only takes the row that an earlier process left.
+     * Start to look at the row, and call the result until the wait ends. `outage` holds the end of the delay after an
+     * outage, and its code. Absent: no outage came yet, and the look only takes the row that an earlier process left.
      */
-    readonly look: (retryAtMs?: number) => () => Promise<Result<InPlaceLook, DbError>>;
+    readonly look: (outage?: { readonly retryAtMs: number; readonly code: string }) => () => Promise<Result<InPlaceLook, DbError>>;
     /** End the use of the wait. The last user deletes the row. */
     readonly end: () => Promise<Result<void, DbError>>;
 };
@@ -88,7 +88,6 @@ export function joinInPlaceWait(pool: Querier, work: InPlaceWork, showAfterMs: n
             {
                 ...work,
                 ...row,
-                cause: { kind: "outage" },
                 // The clients draw the long delays of a recorded pause from the attempt. A delay in place is at most 1 minute.
                 attempt: 0,
                 retryAt: retryAtMs === undefined ? undefined : new Date(retryAtMs).toISOString(),
@@ -98,7 +97,7 @@ export function joinInPlaceWait(pool: Querier, work: InPlaceWork, showAfterMs: n
     };
 
     return {
-        look: (retryAtMs) => {
+        look: (outage) => {
             const { resumes } = shared;
             let shown = false;
             const lookOnce = async (): Promise<Result<InPlaceLook, DbError>> => {
@@ -109,7 +108,7 @@ export function joinInPlaceWait(pool: Querier, work: InPlaceWork, showAfterMs: n
                 shared.topics = row === undefined ? [] : [row.topic];
                 if (row?.message === "resume") {
                     // The message stays in its table, thus the next hold and the next resume need a new topic.
-                    return await write(row, { topic: newTopic(), state: "retrying", pausedAt: row.pausedAt }, Date.now()).map((written) => {
+                    return await write(row, { topic: newTopic(), state: "retrying", pausedAt: row.pausedAt, cause: row.cause }, Date.now()).map((written) => {
                         // The row changed after the read, thus only the next look can tell.
                         if (!written) return "held";
                         shared.resumes += 1;
@@ -117,17 +116,20 @@ export function joinInPlaceWait(pool: Querier, work: InPlaceWork, showAfterMs: n
                     });
                 }
                 if (row?.state === "paused") return ok("held");
-                if (row?.message === "hold") return await write(row, { topic: row.topic, state: "paused", pausedAt: row.pausedAt }).map(() => "held");
-                if (retryAtMs === undefined || shown) return ok("wait");
+                if (row?.message === "hold")
+                    return await write(row, { topic: row.topic, state: "paused", pausedAt: row.pausedAt, cause: row.cause }).map(() => "held");
+                if (outage === undefined || shown) return ok("wait");
                 shared.sinceMs ??= Date.now();
                 if (row === undefined && Date.now() - shared.sinceMs < showAfterMs) return ok("wait");
                 const { topic, pausedAt } = row ?? { topic: newTopic(), pausedAt: new Date(shared.sinceMs).toISOString() };
-                return await write(row, { topic, state: "retrying", pausedAt }, retryAtMs).map((written) => {
-                    shown = written;
-                    // The row that the look saw changed, for example to a hold. With no row, a recorded pause can refuse the
-                    // write for its whole time, and only an attempt that passes lets the workflow come back to that pause.
-                    return written || row === undefined ? "wait" : "held";
-                });
+                return await write(row, { topic, state: "retrying", pausedAt, cause: { kind: "host", reason: outage.code } }, outage.retryAtMs).map(
+                    (written) => {
+                        shown = written;
+                        // The row that the look saw changed, for example to a hold. With no row, a recorded pause can refuse the
+                        // write for its whole time, and only an attempt that passes lets the workflow come back to that pause.
+                        return written || row === undefined ? "wait" : "held";
+                    },
+                );
             };
             return () => inTurn(lookOnce);
         },

@@ -37,7 +37,7 @@ import { findProviderError, modelFailureClass } from "../providers/errors.js";
 import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import { renderIndexRootWorkspace, renderSandbox, renderTurnBudget } from "../prompts/briefing.js";
 import type { BoundLease, SandboxLeases } from "../sandbox/leases.js";
-import { buildPausing, pauseCauseOf, workPause } from "../workflows/pause.js";
+import { buildPausing, pauseReasonOf, workPause } from "../workflows/pause.js";
 import {
     beginIndexRootProfile,
     readIndexRootProfiles,
@@ -365,8 +365,8 @@ function restsAfter(last: LastProfileAttempt | null, digest: string): boolean {
 
 /** Whether a failure after the first model request counts against the files (index-root-data-profile spec). */
 function countsAsFailure(err: unknown, hasPaidCall: boolean): boolean {
-    const cause = pauseCauseOf(err);
-    return cause === undefined || (cause.kind === "outage" && hasPaidCall);
+    const reason = pauseReasonOf(err);
+    return reason === undefined || (reason.timeRepairs && hasPaidCall);
 }
 
 /**

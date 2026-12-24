@@ -138,8 +138,8 @@ const client: SandboxClient = {
     createSandbox: (session, spec, identity) => {
         const refusal = backend.refusals.shift();
         if (refusal !== undefined) {
-            const { reason, suspend, transient = false } = refusal;
-            return errAsync({ type: "labels_refused", op: "createSandbox", reason, suspend, transient });
+            const { reason, suspend, transient = false, code } = refusal;
+            return errAsync({ type: "labels_refused", op: "createSandbox", reason, suspend, transient, code });
         }
         if (backend.spawnFailure !== undefined) {
             return errAsync({ type: "container_create_failed", op: "createSandbox", cause: backend.spawnFailure(spec) });
@@ -625,7 +625,7 @@ const acquireAndRelease: Case = async (lease) => {
 };
 
 describe("an outage of the host at the start of a machine", () => {
-    const OUTAGE: GateFailure = { reason: "the billing service at 10.0.0.7 does not answer", suspend: false, transient: true };
+    const OUTAGE: GateFailure = { reason: "the billing service at 10.0.0.7 does not answer", suspend: false, transient: true, code: "billing_unavailable" };
 
     const gates = [
         { gate: "the label hook", refuse: (failures: GateFailure[]) => backend.refusals.push(...failures) },
@@ -648,7 +648,12 @@ describe("an outage of the host at the start of a machine", () => {
             const run = start(analysisId, acquireAndRelease);
 
             const pause = await until(() => pauseOf(analysisId, "retrying"), "the wait of the lease");
-            expect(pause).toMatchObject({ workId: RUN_ID, waiter: { kind: "step", stepId: "s1" }, cause: { kind: "outage" }, attempt: 0 });
+            expect(pause).toMatchObject({
+                workId: RUN_ID,
+                waiter: { kind: "step", stepId: "s1" },
+                cause: { kind: "host", reason: "billing_unavailable" },
+                attempt: 0,
+            });
             expect(JSON.stringify(pause)).not.toContain("10.0.0.7");
             expect(backend.spawned).toHaveLength(0);
 
@@ -667,7 +672,7 @@ describe("an outage of the host at the start of a machine", () => {
                 async () => (await queryPausesOfWork(livePool(), { indexRootId: source.indexRootId }, run.caseId))._unsafeUnwrap()[0],
                 "the wait of the lease",
             );
-            expect(waiting).toMatchObject({ state: "retrying", waiter: { kind: "profile" }, cause: { kind: "outage" } });
+            expect(waiting).toMatchObject({ state: "retrying", waiter: { kind: "profile" }, cause: { kind: "host", reason: "billing_unavailable" } });
 
             expect(await run.result).toEqual({ kind: "granted", size: SMALL });
             expect(backend.spawned).toHaveLength(1);
@@ -682,8 +687,8 @@ describe("an outage of the host at the start of a machine", () => {
 
         expect(await run.result).toEqual({ kind: "granted", size: SMALL });
         expect(run.parts.map(({ state, cause, end }) => ({ state, cause, end }))).toEqual([
-            { state: "retrying", cause: { kind: "outage" }, end: undefined },
-            { state: "running", cause: { kind: "outage" }, end: "retry" },
+            { state: "retrying", cause: { kind: "host", reason: "billing_unavailable" }, end: undefined },
+            { state: "running", cause: { kind: "host", reason: "billing_unavailable" }, end: "retry" },
         ]);
         expect(JSON.stringify(run.parts)).not.toContain("10.0.0.7");
     }, 60_000);
@@ -752,7 +757,7 @@ describe("an outage of the host at the start of a machine", () => {
         pauseRetryDelaysMs = [];
         backend.refusals.push(OUTAGE);
         const run = start(analysisId, acquireAndRelease);
-        expect((await until(() => pauseOf(analysisId), "the pause of the lease")).cause).toEqual({ kind: "outage" });
+        expect((await until(() => pauseOf(analysisId), "the pause of the lease")).cause).toEqual({ kind: "host", reason: "billing_unavailable" });
 
         await resumeRun(analysisId);
 
@@ -1565,7 +1570,7 @@ describe("the answer whether a sandbox still lives", () => {
 
 describe("the access of a command", () => {
     const REFUSED: GateFailure = { reason: "the account is closed", suspend: false };
-    const OUTAGE: GateFailure = { reason: "the service restarts", suspend: false, transient: true };
+    const OUTAGE: GateFailure = { reason: "the service restarts", suspend: false, transient: true, code: "access_unavailable" };
 
     /** A gate that gives each answer one time, and then confirms. */
     const answers = (...given: (GateFailure | undefined)[]): ConfirmAccess => {
@@ -1663,7 +1668,7 @@ describe("the access of a command", () => {
             async () => (await queryPausesOfWork(livePool(), { analysisId }, RUN_ID))._unsafeUnwrap().find((pause) => pause.workflowId === run.caseId),
             "the wait for the host",
         );
-        expect(row).toMatchObject({ state: "retrying", cause: { kind: "outage" } });
+        expect(row).toMatchObject({ state: "retrying", cause: { kind: "host", reason: "access_unavailable" } });
         expect(backend.execIds).toEqual([]);
 
         down = false;

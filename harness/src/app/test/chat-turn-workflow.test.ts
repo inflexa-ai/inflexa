@@ -1512,7 +1512,9 @@ describe("a chat turn as a workflow", () => {
         let turnId: string;
         try {
             turnId = await startTurn(threadId);
-            expect(await pausedWorkOf(turnId)).toMatchObject({ waiting: [{ workflowId: turnId, state: "retrying", cause: { kind: "outage" } }] });
+            expect(await pausedWorkOf(turnId)).toMatchObject({
+                waiting: [{ workflowId: turnId, state: "retrying", cause: { kind: "host", reason: "service_unavailable" } }],
+            });
             await turns.stop(turnId);
             await DBOS.retrieveWorkflow(turnId)
                 .getResult()

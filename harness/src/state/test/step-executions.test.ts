@@ -1,16 +1,19 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { initCortexState } from "../init.js";
 import { insertRun } from "../runs.js";
 import {
     cancelRunningStepExecutions,
     countStepsByRuns,
     insertStepExecution,
+    queryFilesNotStored,
     queryReusedStepRuns,
     queryStepsByRun,
     seedStepExecutions,
     updateStepExecution,
+    type FileNotStored,
 } from "../step-executions.js";
 import type { LoopStep, LoopToolCall } from "../../loop/run-loop.js";
 import { blockerOf, createStepReportTool } from "../../tools/sandbox/report-blocker.js";
@@ -472,5 +475,144 @@ describe("step-executions: usage", () => {
 
         expect(await usageOf("run-failed", "step-1")).toBeNull();
         expect(await usageOf("run-failed", "step-2")).toBeNull();
+    });
+});
+
+describe("step-executions: files that are not stored", () => {
+    const MIGRATION = "20261224200000_keep_the_files_that_are_not_stored";
+    const COUNTS = { path: "output/counts.csv", error: "The storage is full." };
+    const PLOT = { path: "figures/a-plot.png", error: "The upload was refused." };
+
+    let pool: Pool;
+    let drop: () => Promise<void>;
+
+    beforeEach(async () => {
+        const ctx = await withSchema("step_exec_files_not_stored");
+        pool = ctx.pool;
+        drop = ctx.drop;
+    });
+
+    afterEach(async () => {
+        await drop();
+    });
+
+    async function complete(runId: string, stepId: string, filesNotStored: readonly FileNotStored[]): Promise<void> {
+        await seedRunning(pool, runId, stepId);
+        (await updateStepExecution(pool, runId, stepId, { status: "completed", durationMs: 5, filesNotStored }))._unsafeUnwrap();
+    }
+
+    // A JSONB `null` and an SQL NULL both read as `null` in JavaScript, thus the database tells them apart.
+    async function isSqlNull(runId: string, stepId: string): Promise<boolean | undefined> {
+        const { rows } = await pool.query<{ absent: boolean }>(
+            "SELECT files_not_stored IS NULL AS absent FROM cortex_step_executions WHERE run_id = $1 AND step_id = $2",
+            [runId, stepId],
+        );
+        return rows[0]?.absent;
+    }
+
+    it("gives the files of steps of two runs in the order of the request, and keeps the order of the files", async () => {
+        await complete("run-1", "s1", [COUNTS, PLOT]);
+        await complete("run-2", "s2", [PLOT]);
+
+        const read = await queryFilesNotStored(pool, "analysis-1", [
+            { runId: "run-2", stepId: "s2" },
+            { runId: "run-1", stepId: "s1" },
+        ]);
+
+        expect(read._unsafeUnwrap()).toEqual([
+            { runId: "run-2", stepId: "s2", files: [PLOT] },
+            { runId: "run-1", stepId: "s1", files: [COUNTS, PLOT] },
+        ]);
+    });
+
+    it("matches the exact pairs of a run and a step", async () => {
+        for (const runId of ["run-1", "run-2"]) {
+            for (const stepId of ["s1", "s2"]) await complete(runId, stepId, [{ path: `${runId}/${stepId}.csv`, error: "refused" }]);
+        }
+
+        const read = await queryFilesNotStored(pool, "analysis-1", [
+            { runId: "run-1", stepId: "s1" },
+            { runId: "run-2", stepId: "s2" },
+        ]);
+
+        expect(read._unsafeUnwrap()).toEqual([
+            { runId: "run-1", stepId: "s1", files: [{ path: "run-1/s1.csv", error: "refused" }] },
+            { runId: "run-2", stepId: "s2", files: [{ path: "run-2/s2.csv", error: "refused" }] },
+        ]);
+    });
+
+    it("gives no file of a step of a different analysis", async () => {
+        await complete("run-1", "s1", [COUNTS]);
+
+        const read = (await queryFilesNotStored(pool, "analysis-2", [{ runId: "run-1", stepId: "s1" }]))._unsafeUnwrap();
+
+        expect(read).toEqual([]);
+    });
+
+    it("clears the files when the step starts again", async () => {
+        await complete("run-1", "s1", [COUNTS]);
+        expect(await isSqlNull("run-1", "s1")).toBe(false);
+
+        await seedRunning(pool, "run-1", "s1");
+
+        expect(await isSqlNull("run-1", "s1")).toBe(true);
+    });
+
+    it.each([
+        ["an empty list", []],
+        ["null", null],
+    ])("stores an SQL NULL for %s", async (_name, filesNotStored) => {
+        await complete("run-1", "s1", [COUNTS]);
+
+        (await updateStepExecution(pool, "run-1", "s1", { status: "completed", filesNotStored }))._unsafeUnwrap();
+
+        expect(await isSqlNull("run-1", "s1")).toBe(true);
+    });
+
+    it("leaves the files alone when the update omits them", async () => {
+        await complete("run-1", "s1", [COUNTS, PLOT]);
+
+        (await updateStepExecution(pool, "run-1", "s1", { status: "completed", durationMs: 9 }))._unsafeUnwrap();
+
+        expect((await queryFilesNotStored(pool, "analysis-1", [{ runId: "run-1", stepId: "s1" }]))._unsafeUnwrap()).toEqual([
+            { runId: "run-1", stepId: "s1", files: [COUNTS, PLOT] },
+        ]);
+    });
+
+    it("removes U+0000 and each unpaired surrogate from the path and from the error", async () => {
+        await complete("run-1", "s1", [{ path: "out\u0000put/\ud800a-\u{1f9ec}.csv", error: "re\u0000fused \udc00 \u{1f9ec}" }]);
+
+        expect((await queryFilesNotStored(pool, "analysis-1", [{ runId: "run-1", stepId: "s1" }]))._unsafeUnwrap()).toEqual([
+            { runId: "run-1", stepId: "s1", files: [{ path: "output/a-\u{1f9ec}.csv", error: "refused  \u{1f9ec}" }] },
+        ]);
+    });
+
+    it.each([
+        ["an empty list", []],
+        ["an object", COUNTS],
+        ["101 entries", Array.from({ length: 101 }, () => COUNTS)],
+    ])("refuses %s in the column", async (_name, value) => {
+        await seedRunning(pool, "run-1", "s1");
+
+        const write = pool.query("UPDATE cortex_step_executions SET files_not_stored = $1::jsonb WHERE run_id = 'run-1' AND step_id = 's1'", [
+            JSON.stringify(value),
+        ]);
+
+        await expect(write).rejects.toMatchObject({ code: "23514", constraint: "cortex_step_executions_files_not_stored_check" });
+    });
+
+    it("keeps a row from before the migration, with no files", async () => {
+        await pool.query("ALTER TABLE cortex_step_executions DROP COLUMN files_not_stored");
+        const forgotten = await pool.query("DELETE FROM cortex_migration WHERE name = $1", [MIGRATION]);
+        expect(forgotten.rowCount).toBe(1);
+        expect((await queryFilesNotStored(pool, "analysis-1", []))._unsafeUnwrap()).toEqual([]);
+        (await seedStepExecutions(pool, [{ runId: "run-1", stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst" }]))._unsafeUnwrap();
+
+        await initCortexState(pool);
+
+        expect((await readStep(pool, "run-1", "s1"))?.status).toBe("pending");
+        expect(await isSqlNull("run-1", "s1")).toBe(true);
+        const read = (await queryFilesNotStored(pool, "analysis-1", [{ runId: "run-1", stepId: "s1" }]))._unsafeUnwrap();
+        expect(read).toEqual([]);
     });
 });

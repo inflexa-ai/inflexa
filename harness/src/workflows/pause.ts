@@ -84,21 +84,28 @@ export function pauseTopic(pauseId: string): string {
     return `pause:${pauseId}`;
 }
 
-/** The cause of a pause in a failure, or `undefined` for a failure that no person or time can repair. */
-export function pauseCauseOf(failure: unknown): PauseCause | undefined {
-    if (isTurnCredentialMissing(failure)) return { kind: "credential" };
-    if (failure instanceof CredentialSignInNeeded) return { kind: "sign-in", target: failure.need.target, owner: failure.need.owner };
+/** Why a failure pauses the work, and if time repairs it. The cause `host` alone does not tell: it names an outage and a refusal. */
+export type PauseReason = { readonly cause: PauseCause; readonly timeRepairs: boolean };
+
+const personRepairs = (cause: PauseCause): PauseReason => ({ cause, timeRepairs: false });
+const timeRepairs = (cause: PauseCause): PauseReason => ({ cause, timeRepairs: true });
+
+/** The pause that a failure starts, or `undefined` for a failure that no person or time can repair. */
+export function pauseReasonOf(failure: unknown): PauseReason | undefined {
+    if (isTurnCredentialMissing(failure)) return personRepairs({ kind: "credential" });
+    if (failure instanceof CredentialSignInNeeded) return personRepairs({ kind: "sign-in", target: failure.need.target, owner: failure.need.owner });
     const hostFailure = fatalHostFailureOf(failure);
-    if (hostFailure instanceof AccessRefused) return hostFailure.suspend ? { kind: "host", reason: hostFailure.reason } : undefined;
-    if (hostFailure !== undefined) return { kind: hostFailure instanceof HostOutage ? "outage" : "credential" };
+    if (hostFailure instanceof AccessRefused) return hostFailure.suspend ? personRepairs({ kind: "host", reason: hostFailure.reason }) : undefined;
+    if (hostFailure instanceof HostOutage) return timeRepairs({ kind: "host", reason: hostFailure.code });
+    if (hostFailure !== undefined) return personRepairs({ kind: "credential" });
     const model = modelFailureOf(failure);
     switch (model.kind) {
         case "billing":
-            return { kind: "host", reason: model.reason };
+            return personRepairs({ kind: "host", reason: model.reason });
         case "credential":
-            return { kind: "credential" };
+            return personRepairs({ kind: "credential" });
         case "outage":
-            return { kind: "outage" };
+            return timeRepairs(model.host === undefined ? { kind: "outage" } : { kind: "host", reason: model.host });
         case "other":
             return undefined;
     }
@@ -144,7 +151,7 @@ export type WorkPause = {
      * person and the work is not resumable.
      */
     readonly afterFailure: (failure: unknown, attempt: number, signal?: AbortSignal) => Promise<PauseEnd | undefined>;
-    /** Wait out a cause, for example a gate refusal with the suspend flag. `undefined` where no wait is possible. */
+    /** Wait for a person to repair a cause, for example a gate refusal with the suspend flag. `undefined` where no wait is possible. */
     readonly forCause: (cause: PauseCause, attempt: number, signal?: AbortSignal) => Promise<PauseEnd | undefined>;
     /**
      * Wait out a failure of the host in a place that records nothing: a replay, or a step. After a refused credential,
@@ -202,12 +209,12 @@ export function workPause(scope: PauseScope): WorkPause {
     const log = (scope.logger ?? createNoopLogger()).named("pause");
     const delays = scope.retryDelaysMs ?? DEFAULT_PAUSE_RETRY_DELAYS_MS;
 
-    const forCause = async (cause: PauseCause, attempt: number, signal?: AbortSignal): Promise<PauseEnd | undefined> => {
+    const waitFor = async ({ cause, timeRepairs }: PauseReason, attempt: number, signal?: AbortSignal): Promise<PauseEnd | undefined> => {
         const workflowId = DBOS.workflowID;
         if (!DBOS.isInWorkflow() || DBOS.isInStep() || workflowId === undefined) return undefined;
         if (signal?.aborted === true) return "abort";
         // An outage ends without a person, thus its timer never stops. An empty schedule sends it to `paused` at once.
-        const delayMs = cause.kind === "outage" ? (delays[attempt] ?? delays.at(-1)) : undefined;
+        const delayMs = timeRepairs ? (delays[attempt] ?? delays.at(-1)) : undefined;
         const state = delayMs === undefined ? "paused" : "retrying";
         if (state === "paused" && scope.resumable === false) return undefined;
         const pauseId = await DBOS.randomUUID();
@@ -376,13 +383,13 @@ export function workPause(scope: PauseScope): WorkPause {
 
     return {
         afterFailure: async (failure, attempt, signal) => {
-            const cause = pauseCauseOf(failure);
-            if (cause === undefined) return undefined;
+            const reason = pauseReasonOf(failure);
+            if (reason === undefined) return undefined;
             const canWait = DBOS.isInWorkflow() && !DBOS.isInStep() && signal?.aborted !== true;
-            if (cause.kind === "outage" && attempt === 0 && canWait) reportOutage(failure);
-            return forCause(cause, attempt, signal);
+            if (reason.timeRepairs && attempt === 0 && canWait) reportOutage(failure);
+            return waitFor(reason, attempt, signal);
         },
-        forCause,
+        forCause: (cause, attempt, signal) => waitFor(personRepairs(cause), attempt, signal),
         waitOut: async (failure, attempt, signal) => {
             const workflowId = waitingWorkflow();
             if (!(failure instanceof HostOutage)) return await pollInPlace(workflowId, undefined, 0, undefined);
@@ -390,7 +397,7 @@ export function workPause(scope: PauseScope): WorkPause {
             const until = Date.now() + outageDelayMs(attempt);
             const wait = joinWait(workflowId);
             try {
-                return await pollInPlace(workflowId, wait.look(until), until, signal);
+                return await pollInPlace(workflowId, wait.look({ retryAtMs: until, code: failure.code }), until, signal);
             } finally {
                 await leaveWait(wait, workflowId);
             }
@@ -500,10 +507,10 @@ export async function viewWhenHostAnswers(pause: InPlacePause | undefined, read:
 }
 
 /** The outcome of one build, as the step `agent.credential` records it. `null`: the build passed. */
-type BuildCheck = { readonly failed: "credential" | "outage" } | { readonly need: SignInNeed } | null;
+type BuildCheck = { readonly failed: "credential" } | { readonly failed: "outage"; readonly code: string } | { readonly need: SignInNeed } | null;
 
 function checkOf(built: AgentBuild<unknown> | HostFailure): BuildCheck {
-    if (built instanceof HostOutage) return { failed: "outage" };
+    if (built instanceof HostOutage) return { failed: "outage", code: built.code };
     if (built instanceof CredentialRefused) return { failed: "credential" };
     return "need" in built ? { need: built.need } : null;
 }
@@ -511,13 +518,13 @@ function checkOf(built: AgentBuild<unknown> | HostFailure): BuildCheck {
 function failureOfCheck(check: Exclude<BuildCheck, null>, built: unknown): Error {
     if ("need" in check) return new CredentialSignInNeeded(check.need);
     // A replay can build with a different outcome than the recorded one.
-    if (check.failed === "outage") return built instanceof HostOutage ? built : new HostOutage();
+    if (check.failed === "outage") return built instanceof HostOutage ? built : new HostOutage(undefined, { code: check.code });
     return built instanceof CredentialRefused ? built : new CredentialRefused();
 }
 
 /**
  * Build an agent in the body of a workflow. A failure of the host pauses the work: a refused credential
- * (`CredentialRefused`) with the cause `credential`, and an outage (`HostOutage`) with the cause `outage`. A build that
+ * (`CredentialRefused`) with the cause `credential`, and an outage (`HostOutage`) with the cause `host` and its code. A build that
  * gives a need pauses the work with the cause `sign-in`. After the wait, the agent is built again. A step records the
  * result of the check, thus a replay takes the same path. Outside the body of a workflow, or with no pause, the build
  * runs once, and a need fails it.

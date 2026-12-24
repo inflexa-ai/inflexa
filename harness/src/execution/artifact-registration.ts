@@ -18,19 +18,37 @@ import { passGate, type GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { replaceStepItems, setArtifactIds, type ItemOf } from "../state/items.js";
 import type { ArtifactTemplate } from "../state/schema.js";
+import type { FileNotStored } from "../state/step-executions.js";
 import { analysisOwnerOf } from "../workspace/item-owner.js";
 import { STEP_SUMMARY_FILE } from "../workspace/paths.js";
 import { fileFormatOf, readStepColumns, type TableColumns } from "../workspace/table-columns.js";
-import type { ArtifactRegistry, ArtifactRegistrationInput } from "./artifact-registry.js";
+import { singleLineOf } from "../input-sanitization.js";
+import {
+    MAX_FILES_NOT_STORED,
+    NOT_STORED_ERROR_MAX_CHARS,
+    NOT_STORED_PATH_MAX_CHARS,
+    type ArtifactRegistry,
+    type ArtifactRegistrationInput,
+} from "./artifact-registry.js";
 import { hashOf, sizeOf, stepEntries, type StepEntry } from "./step-datasets.js";
+import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 
 export type { ArtifactRegistrationInput } from "./artifact-registry.js";
 
-/** What the items of a step stand for. The later stages take it, and read no file of the step again. */
-export type RegisteredFiles = {
+/** A log can cut or drop a long record, thus one record names only this count of the files that the host did not store. */
+const REJECTIONS_PER_RECORD = 100;
+
+/** The files of a step on the disk, as its items stand for them. */
+export type StepFiles = {
     readonly entries: readonly StepEntry[];
     /** By the path of an entry. */
     readonly columns: TableColumns;
+};
+
+/** What the items of a step stand for. The later stages take it, and read no file of the step again. */
+export type RegisteredFiles = StepFiles & {
+    /** The files that the host does not hold. They do not fail the step. */
+    readonly notStored: readonly FileNotStored[];
 };
 
 export type ArtifactRegistrationResult = RegisteredFiles & {
@@ -48,6 +66,17 @@ export type ArtifactRegistrationResult = RegisteredFiles & {
 export type ArtifactRegistrationFailure =
     | { readonly kind: "refused"; readonly refusal: GateRefusal }
     | { readonly kind: "ledger_failed"; readonly error: DbError };
+
+/** The entries of a manifest whose files are in the directory of the step, and the headers of their tables. */
+export async function readStepFiles(stepDir: string, manifest: readonly ArtifactManifestEntry[], logger: Logger): Promise<StepFiles> {
+    const entries = await stepEntries(stepDir, manifest);
+    const columns = await readStepColumns(
+        stepDir,
+        entries.flatMap((entry) => (entry.kind === "file" ? [entry.path] : [])),
+        logger,
+    );
+    return { entries, columns };
+}
 
 // ── Registration ─────────────────────────────────────────────────────
 
@@ -80,7 +109,7 @@ export async function registerStepArtifacts(
     const log = logger.named("artifact-registration").with({ runId, stepId });
 
     if (artifacts.length === 0) {
-        return ok({ entries: [], columns: new Map(), localCount: 0, externalRegistered: 0, externalFailed: 0, failureDetails: [] });
+        return ok({ entries: [], columns: new Map(), notStored: [], localCount: 0, externalRegistered: 0, externalFailed: 0, failureDetails: [] });
     }
 
     const dbPathPrefix = `runs/${runId}/${stepId}/`;
@@ -141,12 +170,7 @@ export async function registerStepArtifacts(
             },
         };
     };
-    const entries = await stepEntries(step.dir, artifacts);
-    const columns = await readStepColumns(
-        step.dir,
-        entries.flatMap((entry) => (entry.kind === "file" ? [entry.path] : [])),
-        log,
-    );
+    const { entries, columns } = await readStepFiles(step.dir, artifacts, log);
     const items = entries.map((entry) => itemOf(entry, columns));
 
     const replaced = await replaceStepItems(db, owner, { runId, stepId }, items);
@@ -159,15 +183,16 @@ export async function registerStepArtifacts(
     if (registered.isErr()) return err({ kind: "refused", refusal: registered.error });
     const result = registered.value;
 
-    // The registry excluded these from `failed` by its own severity judgement, so
-    // this is their only record. Logged here rather than left to the registry:
-    // the seam is implementable by an embedder, and a rejection does not get to
-    // go unrecorded because one implementation chose not to log it.
-    if (result.notCounted && result.notCounted.length > 0) {
-        log.warn("registry rejections excluded from the failure count", {
-            rejected: result.notCounted.map((f) => ({ path: f.path, error: f.error })),
-        });
+    // The texts go into the seeds of other agents, thus a name of a file must not start a line there.
+    const notCounted = (result.notCounted ?? []).map(({ path, error }) => ({
+        path: singleLineOf(path, NOT_STORED_PATH_MAX_CHARS),
+        error: singleLineOf(error, NOT_STORED_ERROR_MAX_CHARS),
+    }));
+    for (let first = 0; first < notCounted.length; first += REJECTIONS_PER_RECORD) {
+        const rejected = notCounted.slice(first, first + REJECTIONS_PER_RECORD);
+        log.warn("registry rejections excluded from the failure count", { rejected, total: notCounted.length });
     }
+    const notStored = notCounted.slice(0, MAX_FILES_NOT_STORED);
 
     // The registry can also return a file that is no output of this step, for example a data input.
     const ofStep = result.registered.filter((reg) => localPaths.has(reg.path));
@@ -182,6 +207,7 @@ export async function registerStepArtifacts(
     return ok({
         entries,
         columns,
+        notStored,
         localCount: artifacts.length,
         externalRegistered: new Set(ofStep.map((reg) => reg.path)).size,
         externalFailed: result.failedCount,

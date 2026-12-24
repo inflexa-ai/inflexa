@@ -19,6 +19,7 @@ import type { AnalysisWorkKind, PauseCause, PauseWaiter, WorkKind } from "../con
 import { PauseCauseSchema, PauseWaiterSchema } from "../contracts/schemas/chat-parts.js";
 import { withThreadSignalSql } from "../inbox/thread-events.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { SERVICE_UNAVAILABLE } from "../lib/hooks.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
 
@@ -58,6 +59,7 @@ export type InPlaceRow = {
     readonly state: "retrying" | "paused";
     /** ISO 8601. */
     readonly pausedAt: string;
+    readonly cause: PauseCause;
     /** The message of a person to this topic. */
     readonly message?: "resume" | "hold";
 };
@@ -103,9 +105,17 @@ const InPlaceRowSchema = z
         topic: z.templateLiteral(["in-place:", z.string()]),
         state: z.enum(["retrying", "paused"]),
         paused_at: z.date(),
+        // The wait must end also when the stored cause does not parse, thus a wrong value does not fail the read.
+        cause: PauseCauseSchema.catch({ kind: "host", reason: SERVICE_UNAVAILABLE }),
         message: z.enum(["resume", "hold"]).nullable(),
     })
-    .transform((row): InPlaceRow => ({ topic: row.topic, state: row.state, pausedAt: row.paused_at.toISOString(), message: row.message ?? undefined }));
+    .transform((row): InPlaceRow => ({
+        topic: row.topic,
+        state: row.state,
+        pausedAt: row.paused_at.toISOString(),
+        cause: row.cause,
+        message: row.message ?? undefined,
+    }));
 
 /**
  * The row-reading surface of the reads: one query whose rows the row schema types. A computed test fake satisfies
@@ -304,7 +314,7 @@ export function readInPlaceWait(pool: Querier, workflowId: string): ResultAsync<
         // `DBOS.send` stores an idempotency key as `<key>::<destination>`. The key of a resume is the topic of its wait,
         // and the key of a hold is `<topic>:hold`.
         const { rows } = await pool.query(
-            `SELECT topic, state, paused_at,
+            `SELECT topic, state, paused_at, cause,
                     CASE WHEN EXISTS (SELECT FROM dbos.notifications WHERE message_uuid = cortex_paused_work.topic || '::' || $1) THEN 'resume'
                          WHEN EXISTS (SELECT FROM dbos.notifications WHERE message_uuid = cortex_paused_work.topic || ':hold::' || $1) THEN 'hold'
                     END AS message

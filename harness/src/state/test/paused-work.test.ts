@@ -735,20 +735,25 @@ describe("the row of a wait in place", () => {
         const row = await written();
         await written();
 
-        expect(await read(row.workflowId)).toEqual({ topic: row.topic, state: "retrying", pausedAt: row.pausedAt });
+        expect(await read(row.workflowId)).toEqual({ topic: row.topic, state: "retrying", pausedAt: row.pausedAt, cause: row.cause });
     });
 
     it("reads its own row in the state paused, with no message", async () => {
         const row = await written({ state: "paused", retryAt: undefined });
 
-        expect(await read(row.workflowId)).toEqual({ topic: row.topic, state: "paused", pausedAt: row.pausedAt });
+        expect(await read(row.workflowId)).toEqual({ topic: row.topic, state: "paused", pausedAt: row.pausedAt, cause: row.cause });
     });
 
     it("reads its row when another column holds a value that the lists refuse", async () => {
         const row = await written();
         await pool.query("UPDATE cortex_paused_work SET cause = '{}' WHERE workflow_id = $1", [row.workflowId]);
 
-        expect(await read(row.workflowId)).toEqual({ topic: row.topic, state: "retrying", pausedAt: row.pausedAt });
+        expect(await read(row.workflowId)).toEqual({
+            topic: row.topic,
+            state: "retrying",
+            pausedAt: row.pausedAt,
+            cause: { kind: "host", reason: "service_unavailable" },
+        });
     });
 
     it("reads nothing for the row of a recorded pause with a resume", async () => {
@@ -795,7 +800,7 @@ describe("the row of a wait in place", () => {
         await resume(earlier);
         await hold(earlier);
 
-        expect(await read(row.workflowId)).toEqual({ topic: "in-place:later", state: "retrying", pausedAt: row.pausedAt });
+        expect(await read(row.workflowId)).toEqual({ topic: "in-place:later", state: "retrying", pausedAt: row.pausedAt, cause: row.cause });
     });
 });
 

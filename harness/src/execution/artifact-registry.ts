@@ -66,17 +66,20 @@ export type ExternalRegistrationResult = {
      */
     failedCount: number;
     /**
-     * Rejections the registry judged non-terminal and deliberately kept out of
-     * `failed`/`failedCount`: rows it never attempted, so nothing registered and
-     * no bytes are at risk. Reported rather than dropped — excluding a rejection
-     * decides only that it is not worth failing a step over, never that it goes
-     * unrecorded. Keeping them out of `failed` is what lets the fail-fast message
-     * list only the paths that actually cost the step something; surfacing them
-     * here is what keeps the registry's verdict checkable against what the
-     * external system actually said.
+     * Files that the host did not store, and that do not fail the step. `path` is relative to the analysis, and `error`
+     * is a short sentence for an agent. An entry can stand for a group of files, and its sentence then gives the count. The agents of the dependent steps and the run agent read each entry as a file
+     * that is not stored, thus a file that is not missing has no place here. The harness keeps the first
+     * {@link MAX_FILES_NOT_STORED}, and each text as one line with a limit.
      */
     notCounted?: ReadonlyArray<{ path: string; error: string }>;
 };
+
+/** The entries of `notCounted` that the harness keeps for one step. */
+export const MAX_FILES_NOT_STORED = 100;
+
+/** The characters that the harness keeps of the path and of the sentence of one such entry. */
+export const NOT_STORED_PATH_MAX_CHARS = 500;
+export const NOT_STORED_ERROR_MAX_CHARS = 300;
 
 export type ArtifactRegistry = {
     /**

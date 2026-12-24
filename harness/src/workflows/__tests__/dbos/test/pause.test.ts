@@ -563,8 +563,8 @@ describe("the pause of a loop inside a workflow", () => {
 
         expect(await outageRun.getResult()).toEqual({ reason: "stop", text: "done" });
         expect(outage.current.parts.map(({ state, cause, end }) => ({ state, cause, end }))).toEqual([
-            { state: "retrying", cause: { kind: "outage" }, end: undefined },
-            { state: "running", cause: { kind: "outage" }, end: "retry" },
+            { state: "retrying", cause: { kind: "host", reason: "service_unavailable" }, end: undefined },
+            { state: "running", cause: { kind: "host", reason: "service_unavailable" }, end: "retry" },
         ]);
         // The refused attempt never reached the model, thus each request was billed one time.
         expect(outage.current.script.calls).toHaveLength(2);
@@ -592,8 +592,8 @@ describe("the pause of a loop inside a workflow", () => {
 
         expect(await handle.getResult()).toEqual({ reason: "stop", text: "found" });
         expect(current.parts.map(({ state, cause, end }) => ({ state, cause, end }))).toEqual([
-            { state: "retrying", cause: { kind: "outage" }, end: undefined },
-            { state: "running", cause: { kind: "outage" }, end: "retry" },
+            { state: "retrying", cause: { kind: "host", reason: "service_unavailable" }, end: undefined },
+            { state: "running", cause: { kind: "host", reason: "service_unavailable" }, end: "retry" },
         ]);
         expect(toolRuns).toBe(1);
         const prompt = JSON.stringify(current.script.calls.at(-1)?.prompt);
@@ -638,8 +638,8 @@ describe("the pause of a loop inside a workflow", () => {
 
         expect(await handle.getResult()).toEqual({ reason: "stop", text: "read" });
         expect(current.parts.map(({ state, cause, end }) => ({ state, cause, end }))).toEqual([
-            { state: "retrying", cause: { kind: "outage" }, end: undefined },
-            { state: "running", cause: { kind: "outage" }, end: "retry" },
+            { state: "retrying", cause: { kind: "host", reason: "service_unavailable" }, end: undefined },
+            { state: "running", cause: { kind: "host", reason: "service_unavailable" }, end: "retry" },
         ]);
         const prompt = JSON.stringify(current.script.calls.at(-1)?.prompt);
         expect(prompt).toContain("the notes of the project");
@@ -656,9 +656,14 @@ describe("the pause of a loop inside a workflow", () => {
         expect(records.map(({ fields }) => ({ code: fields.code, workId: fields.workId }))).toEqual([{ code: "work_outage", workId }]);
     });
 
-    for (const { name, failed, state } of [
-        { name: "HostOutage", failed: () => new HostOutage(), state: "retrying" },
-        { name: "CredentialRefused", failed: () => new CredentialRefused(), state: "paused" },
+    for (const { name, failed, state, cause } of [
+        {
+            name: "HostOutage",
+            failed: () => new HostOutage(undefined, { code: "storage_unavailable" }),
+            state: "retrying",
+            cause: { kind: "host", reason: "storage_unavailable" },
+        },
+        { name: "CredentialRefused", failed: () => new CredentialRefused(), state: "paused", cause: { kind: "credential" } },
     ] as const) {
         it(`returns to the wait of a tool call that met ${name} after a crash`, async () => {
             lookupFailures = [failed()];
@@ -666,6 +671,7 @@ describe("the pause of a loop inside a workflow", () => {
             const first = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
             const ended = first.getResult().catch(() => undefined);
             const row = await waitForPause(workId, state);
+            expect(row.cause).toEqual(cause);
 
             await DBOS.cancelWorkflow(workId);
             await ended;
@@ -688,7 +694,7 @@ describe("the pause of a loop inside a workflow", () => {
         const first = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
         const ended = first.getResult().catch(() => undefined);
         const row = await waitForPause(workId, "retrying");
-        expect(row.cause).toEqual({ kind: "outage" });
+        expect(row.cause).toEqual({ kind: "host", reason: "service_unavailable" });
         expect(marks).toEqual(["beside it", "in the script"]);
 
         await DBOS.cancelWorkflow(workId);

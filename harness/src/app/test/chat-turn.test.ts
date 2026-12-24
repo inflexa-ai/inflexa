@@ -48,7 +48,7 @@ import { defineTool, type Tool } from "../../tools/define-tool.js";
 import { viewCode, viewFields, viewJson, viewText } from "../../tools/tool-view.js";
 import { createRememberTool } from "../../tools/memory/remember.js";
 import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
-import { pauseCauseOf } from "../../workflows/pause.js";
+import { pauseReasonOf } from "../../workflows/pause.js";
 import { OUTPUT_LIMIT_REASON, prepareChatTurn, type RunChatTurnDeps } from "../chat-turn.js";
 import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 import { inProcessChatTurns, openInProcessTurn, runInProcessTurn, type InProcessTurnParams } from "../in-process-turn.js";
@@ -1069,7 +1069,7 @@ describe("the run of a chat turn", () => {
 
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "failed", reason: "payment_required", code: "payment_required" } });
         if (result.kind !== "ran" || result.outcome.status !== "failed") throw new Error("unreachable");
-        expect(pauseCauseOf(result.outcome.cause)).toEqual({ kind: "host", reason: "payment_required" });
+        expect(pauseReasonOf(result.outcome.cause)?.cause).toEqual({ kind: "host", reason: "payment_required" });
         expect(await turnRecords()).toEqual([{ status: "failed", reason: "payment_required" }]);
     });
 
