@@ -8,7 +8,8 @@
  * dense cluster reads by its shape.
  *
  * A `group` colors the cells by category, and each category name draws on the data at the median place of its
- * cells, as scanpy `legend_loc="on data"` does. No legend draws beside the names. A `color` colors the cells on
+ * cells, as scanpy `legend_loc="on data"` does. No legend draws beside the names. The cells of the groups draw in
+ * the mixed order of `drawSliceOf`, thus no group covers the others. A `color` colors the cells on
  * a continuous scale: a zero draws in a light gray ground, the scale clips at the 99th percentile, and the high
  * values draw on top. A `facet` splits the cells into panels of one shared range.
  *
@@ -18,14 +19,25 @@
 
 import { err, ok, type Result } from "neverthrow";
 
+import { DRAW_SLICES, drawSliceOf } from "../../contracts/cell-draw-order.js";
 import { channelColumn, channelOrder, channelTransform, type ChartBlock, type ChartChannel, type ChartComposition } from "../../contracts/report-blocks.js";
 import { declaredForColumn, type ColumnMeaning } from "../../contracts/report-reference.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
-import type { Cell, ChartRow, EchartOption } from "../chart.js";
+import type { Cell, ChartFile, ChartRow, EchartOption } from "../chart.js";
 import { CHART_INK, CHART_PAGE_TEXT_PX, DIVERGING_RAMP, SEQUENTIAL_RAMP } from "../design.js";
 import type { RenderProblem } from "../types.js";
-import { categoricalPalette, categoryName, chartProblem, colorScale, firstAppearance, toNumber, transformColumn, valueAxisTitle } from "./common.js";
+import {
+    categoricalPalette,
+    categoryName,
+    chartProblem,
+    colorScale,
+    firstAppearance,
+    SERIES_ROWS_MEMBER,
+    toNumber,
+    transformColumn,
+    valueAxisTitle,
+} from "./common.js";
 import { equalRanges, squareLayout } from "./equal-units.js";
 import { nameAnchors, type PlotRange } from "./label-room.js";
 import type { FigureContext, FigureModule } from "./index.js";
@@ -78,6 +90,12 @@ const NAME_OUTLINE_PX = 2;
  * takes it.
  */
 export const EMBEDDING_LARGE_CELLS = 50_000;
+
+/**
+ * The most layers of a map in mixed order. Each layer takes an entry in each media rule of the page, and a column can hold
+ * a value for each cell. The colors repeat long before this count.
+ */
+export const MAX_MIXED_LAYERS = 2_000;
 
 /** The drawing order of the category names, over each point. */
 const NAME_Z = 10;
@@ -197,16 +215,23 @@ function deriveEmbedding(block: ChartBlock, rows: readonly ChartRow[], context: 
     const option = composed.value;
     const panels = Math.max(1, panelNames.length);
     const pointPx = embeddingPointPx(cells.length);
-    const series = (isUnknownArray(option.series) ? option.series : []).map((entry) => {
+    const layers = (isUnknownArray(option.series) ? option.series : []).map((entry) => {
         const fields = parseUnknownRecord(entry) ?? {};
         const itemStyle = parseUnknownRecord(fields.itemStyle);
         return {
             ...fields,
             large: color === undefined && cells.length >= EMBEDDING_LARGE_CELLS,
+            // A path draws a square for each point. A slice of few cells also draws as a path, thus one map holds one shape.
+            largeThreshold: 1,
             symbolSize: pointPx,
             itemStyle: itemStyle === undefined ? { opacity: EMBEDDING_OPACITY } : { ...itemStyle, opacity: EMBEDDING_OPACITY },
         };
     });
+
+    const names = group === undefined ? [] : firstAppearance(cells.flatMap((cell) => (cell.group === undefined ? [] : [cell.group])));
+    const palette = categoricalPalette(names.length);
+    const isMixed = groups !== undefined && layers.length * DRAW_SLICES <= MAX_MIXED_LAYERS;
+    const series = isMixed ? slicedLayers(layers, palette, groups, context.file) : layers;
 
     const ranges = equalRanges(
         cells.map((cell) => cell.x),
@@ -284,10 +309,9 @@ function deriveEmbedding(block: ChartBlock, rows: readonly ChartRow[], context: 
         media: layout.media,
     };
     if (group !== undefined) {
-        const names = firstAppearance(cells.flatMap((cell) => (cell.group === undefined ? [] : [cell.group])));
         return ok({
             ...out,
-            color: [...categoricalPalette(names.length)],
+            color: [...palette],
             series: [...series, ...nameSeries(cells, names, panels, ranges)],
         });
     }
@@ -304,6 +328,54 @@ function deriveEmbedding(block: ChartBlock, rows: readonly ChartRow[], context: 
     const seriesIndex = composedMaps.find((entry) => entry.dimension === 2)?.seriesIndex ?? series.map((_entry, index) => index);
     const place = layout.visualMap?.[0] ?? {};
     return ok({ ...out, visualMap: [{ type: "continuous", seriesIndex, dimension: 2, ...map, ...place }] });
+}
+
+/**
+ * The layers of the groups, cut into the draw slices of their cells, from the bottom to the top. The groups change their
+ * turn in each slice, and each group of the file counts, thus a filter changes no turn. A slice of a group with no cell
+ * has no layer. Thus each layer states its color, because the runtime gives the palette in the order of the layers.
+ */
+function slicedLayers(
+    layers: readonly EchartOption[],
+    palette: readonly string[],
+    groups: readonly (Cell | null)[],
+    file: ChartFile | undefined,
+): EchartOption[] {
+    // Two groups can have one name in the legend, thus the value of the column tells them apart.
+    const inOrder = file?.groups() ?? groups.flatMap((cell) => (cell === null ? [] : [String(cell)]));
+    const turns = new Map(firstAppearance(inOrder).map((name, place) => [name, place]));
+    const colors = new Map<unknown, unknown>();
+    let next = 0;
+    for (const { name, itemStyle } of layers) {
+        // A muted group has its own color, and it takes none of the palette.
+        if (!colors.has(name)) colors.set(name, parseUnknownRecord(itemStyle)?.color ?? palette[next++ % palette.length]);
+    }
+    const slices = Array.from({ length: DRAW_SLICES }, (): { readonly turn: number; readonly layer: EchartOption }[] => []);
+    for (const layer of layers) {
+        const { data, itemStyle, name, [SERIES_ROWS_MEMBER]: rows } = layer;
+        if (!isUnknownArray(data) || !(rows instanceof Uint32Array)) throw new Error("a layer of an embedding holds no rows");
+        const place = turns.get(String(groups[rows[0] ?? -1]));
+        if (place === undefined) throw new Error("the file of an embedding does not hold each of its groups");
+        const items = Array.from({ length: DRAW_SLICES }, (): { readonly point: unknown; readonly row: number }[] => []);
+        for (const [item, row] of rows.entries()) {
+            const inFile = file === undefined ? row : file.places[row];
+            if (inFile === undefined) throw new Error(`the row ${String(row)} of an embedding has no place in the file`);
+            items[drawSliceOf(inFile)]?.push({ point: data[item], row });
+        }
+        for (const [slice, held] of items.entries()) {
+            if (held.length === 0) continue;
+            slices[slice]?.push({
+                turn: (place + slice) % turns.size,
+                layer: {
+                    ...layer,
+                    itemStyle: { ...parseUnknownRecord(itemStyle), color: colors.get(name) },
+                    data: held.map(({ point }) => point),
+                    [SERIES_ROWS_MEMBER]: Uint32Array.from(held, ({ row }) => row),
+                },
+            });
+        }
+    }
+    return slices.flatMap((held) => held.sort((a, b) => a.turn - b.turn).map(({ layer }) => layer));
 }
 
 /**

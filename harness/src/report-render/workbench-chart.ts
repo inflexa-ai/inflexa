@@ -53,9 +53,12 @@ export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartS
         const palette = isUnknownArray(option.color) ? option.color : CHART_PALETTE;
         const hasColorScale = "color" in view.chart && view.chart.color !== undefined;
         let next = 0;
+        // A path draws a square for each point. The layers of a map are slices of one cloud, thus all of them draw as paths or none does.
+        const cells = seriesRows.reduce((sum, rows) => sum + (rows?.length ?? 0), 0);
+        const largeThreshold = view.chart.type === "embedding" && cells >= LARGE_THRESHOLD ? 1 : LARGE_THRESHOLD;
         const layerOf = (entry: Record<string, unknown>, group: string | null | undefined): Record<string, unknown> => {
             const name = group ?? entry.name;
-            const layer = { ...packed(entry), name: typeof name === "string" ? shortText(name) : name };
+            const layer = { ...packed(entry, largeThreshold), name: typeof name === "string" ? shortText(name) : name };
             if (hasColorScale || hasOwnColors(layer)) return layer;
             const style = parseUnknownRecord(entry.itemStyle);
             const legendName = style?.color === undefined && typeof entry.name === "string" ? entry.name : undefined;
@@ -118,7 +121,7 @@ function scaleOf(axis: unknown, chart: ChartView["chart"], name: "x" | "y"): Axi
 }
 
 /** A layer whose points are all plain pairs of numbers, as one flat list. Another layer stays as it is. */
-function packed(series: Record<string, unknown>): Record<string, unknown> {
+function packed(series: Record<string, unknown>, largeThreshold: number): Record<string, unknown> {
     if (!isUnknownArray(series.data)) return series;
     const flat = new Float64Array(series.data.length * 2);
     for (const [index, item] of series.data.entries()) {
@@ -128,7 +131,13 @@ function packed(series: Record<string, unknown>): Record<string, unknown> {
         flat[2 * index + 1] = pair[1];
     }
     // The runtime reads a flat list only with its dimensions.
-    return { ...series, data: flat, dimensions: ["x", "y"], large: true, largeThreshold: LARGE_THRESHOLD };
+    return {
+        ...series,
+        data: flat,
+        dimensions: ["x", "y"],
+        large: true,
+        largeThreshold,
+    };
 }
 
 /** The place of a point that has only a place, or a place and a name. */

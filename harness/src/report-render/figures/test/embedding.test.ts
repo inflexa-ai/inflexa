@@ -5,9 +5,10 @@
 import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChart, type ChartRow, type EchartOption } from "../../chart.js";
-import { CHART_WIDE_PALETTE, SEQUENTIAL_RAMP } from "../../design.js";
-import { EMBEDDING_GROUND, EMBEDDING_LARGE_CELLS, EMBEDDING_OPACITY, embeddingPointPx } from "../embedding.js";
+import { DRAW_SLICES, drawSliceOf } from "../../../contracts/cell-draw-order.js";
+import { deriveChartOption, deriveChart, type ChartRow, type DerivedChart, type EchartOption } from "../../chart.js";
+import { CHART_PALETTE, CHART_WIDE_PALETTE, SEQUENTIAL_RAMP } from "../../design.js";
+import { EMBEDDING_GROUND, EMBEDDING_LARGE_CELLS, EMBEDDING_OPACITY, embeddingPointPx, MAX_MIXED_LAYERS } from "../embedding.js";
 import { optionArray, optionAt, optionList, optionNumber, optionNumberRows, optionOf, optionsOf, seriesOf } from "../../test/options.js";
 
 type Encoding = NonNullable<ChartBlock["encoding"]>;
@@ -162,6 +163,123 @@ describe("the continuous color of an embedding", () => {
     it("draws the high values on top", () => {
         const colors = optionNumberRows(firstSeries(option).data).map((item) => optionNumber(item[2]));
         expect(colors).toEqual([0, 0, 0.6931472, 1.0986123, 1.3862944, 3.218876, 4.1]);
+    });
+});
+
+describe("the order of the cells of an embedding", () => {
+    const mapOf = (rows: readonly ChartRow[], encoding: Encoding = {}) =>
+        deriveChart(block({ x: "x", y: "y", group: "cluster", ...encoding }), rows)._unsafeUnwrap();
+
+    /** The points in the order in which they draw, the last one on top. */
+    function drawnCells({ option, seriesRows }: DerivedChart): { row: number; place: string; name: unknown; color: unknown }[] {
+        return seriesOf(option).flatMap(({ name, data, itemStyle, silent }, index) =>
+            silent === true
+                ? []
+                : optionNumberRows(data).map((item, at) => ({
+                      row: seriesRows[index]?.[at] ?? -1,
+                      place: item.slice(0, 2).join(" "),
+                      name,
+                      color: asObj(itemStyle).color,
+                  })),
+        );
+    }
+
+    it("scenario: Two groups in one place", () => {
+        const rows = ["A", "B"].flatMap((cluster) => Array.from({ length: 4_000 }, (_, index) => ({ x: index % 20, y: Math.floor(index / 20) % 20, cluster })));
+
+        const cells = drawnCells(mapOf(rows));
+
+        const onTop = new Map(cells.map(({ place, name }) => [place, name]));
+        const share = [...onTop.values()].filter((name) => name === "A").length / onTop.size;
+        expect(onTop.size).toBe(400);
+        expect(share).toBeGreaterThan(0.35);
+        expect(share).toBeLessThan(0.65);
+        expect(cells.map(({ row }) => row).sort((a, b) => a - b)).toEqual([...rows.keys()]);
+        for (const { row, name, place } of cells) expect([name, place]).toEqual([rows[row]?.cluster, `${String(rows[row]?.x)} ${String(rows[row]?.y)}`]);
+    });
+
+    it("draws the slices from the bottom to the top, and the groups change their turn", () => {
+        const names = ["A", "B", "C"];
+        const rows = Array.from({ length: 3_000 }, (_, index) => ({ x: index, y: index, cluster: names[index % 3] ?? "" }));
+
+        const cells = drawnCells(mapOf(rows));
+
+        const slices = cells.map(({ row }) => drawSliceOf(row));
+        expect(slices).toEqual([...slices].sort((a, b) => a - b));
+        const turns = [0, 1, 2, 3].map((slice) => [...new Set(cells.filter(({ row }) => drawSliceOf(row) === slice).map(({ name }) => name))]);
+        expect(turns).toEqual([
+            ["A", "B", "C"],
+            ["C", "A", "B"],
+            ["B", "C", "A"],
+            ["A", "B", "C"],
+        ]);
+    });
+
+    it("two groups with one name in the legend have two turns", () => {
+        const names = ["T_cell", "T cell", "B"];
+        const rows = Array.from({ length: 3_000 }, (_, index) => ({ x: index, y: index, cluster: names[index % 3] ?? "" }));
+
+        const cells = drawnCells(mapOf(rows));
+
+        const turnsIn = (slice: number) => [...new Set(cells.filter(({ row }) => drawSliceOf(row) === slice).map(({ row }) => rows[row]?.cluster))];
+        expect([0, 1, 2].map(turnsIn)).toEqual([
+            ["T_cell", "T cell", "B"],
+            ["B", "T_cell", "T cell"],
+            ["T cell", "B", "T_cell"],
+        ]);
+    });
+
+    it("scenario: A group with its first cell in a high slice", () => {
+        // The cells 0 to 3 are in the slices 2, 3, 1, and 3. In the slice 3, the group B has the place (1 + 3) % 4, and D has (3 + 3) % 4.
+        const rows = ["A", "B", "C", "D"].map((cluster, index) => ({ x: index, y: index, cluster }));
+
+        const cells = drawnCells(mapOf(rows));
+
+        expect(cells.map(({ name }) => name)).toEqual(["C", "A", "B", "D"]);
+        const colors = new Map(cells.map(({ name, color }) => [name, color]));
+        expect(rows.map(({ cluster }) => colors.get(cluster))).toEqual([...CHART_PALETTE.slice(0, 4)]);
+    });
+
+    it("draws each panel of a facet in the same order", () => {
+        const rows = Array.from({ length: 600 }, (_, index) => ({
+            x: index,
+            y: index,
+            cluster: `c${String(index % 2)}`,
+            arm: index < 300 ? "control" : "treated",
+        }));
+
+        const map = mapOf(rows, { facet: "arm" });
+
+        for (const panel of [0, 1]) {
+            const slices = seriesOf(map.option).flatMap(({ xAxisIndex, silent }, index) =>
+                xAxisIndex === panel && silent !== true ? [...(map.seriesRows[index] ?? [])].map(drawSliceOf) : [],
+            );
+            expect(slices).toHaveLength(300);
+            expect(slices).toEqual([...slices].sort((a, b) => a - b));
+        }
+    });
+
+    it("scenario: A column with a value for nearly each cell", () => {
+        const mapWith = (groups: number) => {
+            const rows = Array.from({ length: 6_400 }, (_, index) => ({ x: index, y: index, cluster: `c${String(index % groups)}` }));
+            return seriesOf(mapOf(rows).option).filter(({ silent }) => silent !== true);
+        };
+
+        expect(mapWith(MAX_MIXED_LAYERS / DRAW_SLICES).length).toBeGreaterThan(MAX_MIXED_LAYERS / DRAW_SLICES);
+        expect(mapWith(MAX_MIXED_LAYERS / DRAW_SLICES + 1)).toHaveLength(MAX_MIXED_LAYERS / DRAW_SLICES + 1);
+    });
+
+    it("draws each layer of a large map as one path, also a layer of few cells", () => {
+        const rows = Array.from({ length: EMBEDDING_LARGE_CELLS }, (_, index) => ({
+            x: index % 250,
+            y: Math.floor(index / 250),
+            cluster: `c${String(index % 4)}`,
+        }));
+
+        const layers = seriesOf(mapOf(rows).option).filter(({ silent }) => silent !== true);
+
+        expect(layers.length).toBeGreaterThan(4);
+        expect(layers.every(({ large, largeThreshold }) => large === true && largeThreshold === 1)).toBe(true);
     });
 });
 

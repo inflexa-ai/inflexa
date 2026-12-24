@@ -30,7 +30,10 @@ export function deriveView(view: ChartView, { table, trees }: ViewTables, size?:
     if (shown.isErr()) return err(shown.error);
     if (shown.value.length === 0) return err(`no row passes the filters of the view, and the file has ${String(table.rowCount)} rows; nothing was drawn`);
 
-    const inputs = { trees: { x: treeOf(trees.x), y: treeOf(trees.y) } };
+    const inputs = {
+        trees: { x: treeOf(trees.x), y: treeOf(trees.y) },
+        file: { places: shown.value, groups: () => groupsOf(view, table, allRows(table)).map(({ name }) => name) },
+    };
     const derived = deriveChart(blockOf(view), chartRows(table, shown.value), chartColumns(view.chart), inputs);
     if (derived.isErr()) return err(derived.error.detail);
     const looked = drawSettings(derived.value, { view, table, shown: shown.value, size });
@@ -76,13 +79,12 @@ function unpinned(path: string): ArtifactTableReference {
 function treeOf(table: ViewTable | undefined): RenderTrack | undefined {
     if (table === undefined) return undefined;
     return {
-        rows: chartRows(
-            table,
-            Array.from({ length: table.rowCount }, (_, index) => index),
-        ),
+        rows: chartRows(table, allRows(table)),
         columns: [...table.columns.keys()],
     };
 }
+
+const allRows = ({ rowCount }: ViewTable): number[] => Array.from({ length: rowCount }, (_, index) => index);
 
 /** The rows of each value of the group column. A chart with no such column has no groups. */
 function groupsOf({ chart }: ChartView, { columns }: ViewTable, shown: readonly number[]): ChartGroup[] {
