@@ -95,7 +95,7 @@ describe("a view with no profile", () => {
     it("gives no row when the view holds no index root, or none with a row", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
 
-        expect(await read({ project: { indexRoots: [] }, output: null, siblings: [] })).toEqual([]);
+        expect(await read({ project: { indexRoots: [] }, output: null, outputsProtected: false, siblings: [] })).toEqual([]);
         expect(await read(viewOfSources([{ indexRootId: "src2", name: "Two" }]))).toEqual([]);
     });
 

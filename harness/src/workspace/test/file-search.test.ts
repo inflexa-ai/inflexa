@@ -18,7 +18,7 @@ import { copyOutputColumns, recordStoredFiles, upsertListedItems, upsertStepItem
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createWorkspaceSearchTool } from "../../tools/workspace/workspace-search.js";
 import { diskReads } from "../__fixtures__/read-access.js";
-import type { ProjectSibling, ReaderSession, ResolveProjectView } from "../project-view.js";
+import { EMPTY_PROJECT_VIEW, type ProjectSibling, type ReaderSession, type ResolveProjectView } from "../project-view.js";
 import { createReadAccess, type ReadAccess } from "../read-access.js";
 
 const DE = "runs/r1/de/output/de.csv";
@@ -41,25 +41,31 @@ afterEach(async () => {
 });
 
 /**
- * The analyses that the host lets the person read, and whether it lets them read the drive `d1`. The view lists each of
+ * The analyses that the host lets the person read, and whether it lets them read the drive `d1`, open or protected. The view lists each of
  * `analyses`, and names one of `unlisted` only when an ask names it.
  */
-type Rights = { readonly analyses: readonly string[]; readonly unlisted?: readonly string[]; readonly drive?: boolean };
+type Rights = { readonly analyses: readonly string[]; readonly unlisted?: readonly string[]; readonly drive?: boolean | "protected" };
 
 const siblingOf = (analysisId: string): ProjectSibling => ({
     analysisId,
     name: `Analysis ${analysisId}`,
     output: { indexRootId: "d1", folder: `out/${analysisId}` },
+    outputsProtected: false,
 });
 
 function portOf({ analyses, unlisted = [], drive = false }: Rights): ResolveProjectView {
     return ({ scope }, ask) => {
         const ownId = scope.kind === "analysis" ? scope.analysisId : undefined;
         const named = [...analyses, ...(ask?.analysisIds ?? []).filter((id) => unlisted.includes(id))].filter((id) => id !== ownId);
+        const placeOf = (id: string) => (drive === false ? null : siblingOf(id).output);
         return Promise.resolve({
-            project: { indexRoots: drive ? [{ indexRootId: "d1", name: "Drive", root: { hostPath: "/index-roots/d1" } }] : [] },
-            output: ownId === undefined ? null : siblingOf(ownId).output,
-            siblings: [...new Set(named)].map(siblingOf),
+            project: {
+                indexRoots:
+                    drive === false ? [] : [{ indexRootId: "d1", name: "Drive", root: { hostPath: "/index-roots/d1" }, protected: drive === "protected" }],
+            },
+            output: ownId === undefined ? null : placeOf(ownId),
+            outputsProtected: false,
+            siblings: [...new Set(named)].map((id) => ({ ...siblingOf(id), output: placeOf(id) })),
         });
     };
 }
@@ -190,7 +196,7 @@ describe("an agent and a person search through one function", () => {
 
         const page = await read({ analyses: [] }, { text: "padj", limit: 1 }, IN_DRIVE);
 
-        expect(page).toEqual({ hits: [], unread: [], nextCursor: null });
+        expect(page).toEqual({ hits: [], unread: [], namesOnly: [], nextCursor: null });
     });
 
     describe("a project with many analyses", () => {
@@ -247,7 +253,7 @@ describe("an agent and a person search through one function", () => {
         // The first ask names B, and each later one does not.
         const readAccess = accessOver((_session, ask) => {
             const siblings = ask !== undefined && asks++ === 0 ? [siblingOf("B")] : [];
-            return Promise.resolve({ project: { indexRoots: [] }, output: null, siblings });
+            return Promise.resolve({ project: { indexRoots: [] }, output: null, outputsProtected: false, siblings });
         });
 
         const page = (await searchReadableFiles({ pool, readAccess }, sessionOf(IN_PROJECT), { text: "padj", limit: 1 }))._unsafeUnwrap();
@@ -298,7 +304,7 @@ describe("a search gives no hit that the session cannot read", () => {
     it.each(["padj", "de.csv", "out/E"])("The copy of an unreadable output in a drive that the view does not hold: %s", async (text) => {
         await storedOutput("E");
 
-        expect(await read({ analyses: [] }, { text, limit: 8 })).toEqual({ hits: [], unread: [], nextCursor: null });
+        expect(await read({ analyses: [] }, { text, limit: 8 })).toEqual({ hits: [], unread: [], namesOnly: [], nextCursor: null });
     });
 
     it.each(["padj", "de.csv"])("The copy of an unreadable output in a drive that the view holds: %s", async (text) => {
@@ -428,7 +434,7 @@ describe("a search by name has pages", () => {
         const separators = await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "---", limit: 8 });
         const refused = await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: seventeen, limit: 8 });
 
-        expect(separators._unsafeUnwrap()).toEqual({ hits: [], unread: [], nextCursor: null });
+        expect(separators._unsafeUnwrap()).toEqual({ hits: [], unread: [], namesOnly: [], nextCursor: null });
         expect(refused._unsafeUnwrapErr()).toEqual({ type: "too_many_words", limit: 16 });
     });
 
@@ -439,7 +445,7 @@ describe("a search by name has pages", () => {
         const empty = await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "", limit: 1 });
         const bad = await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "", limit: 1, cursor: "!!" });
 
-        expect(empty._unsafeUnwrap()).toEqual({ hits: [], unread: [], nextCursor: null });
+        expect(empty._unsafeUnwrap()).toEqual({ hits: [], unread: [], namesOnly: [], nextCursor: null });
         expect(bad._unsafeUnwrapErr()).toEqual({ type: "invalid_cursor" });
     });
 
@@ -512,7 +518,12 @@ describe("a search by meaning is the choice of the caller", () => {
 
         expect(empty).toEqual(await read(rights, { text: "padj", limit: 1 }));
         expect(empty.nextCursor).not.toBeNull();
-        expect(await read(rights, { text: "---", vector: [], minSimilarity: 0.6, limit: 1 })).toEqual({ hits: [], unread: [], nextCursor: null });
+        expect(await read(rights, { text: "---", vector: [], minSimilarity: 0.6, limit: 1 })).toEqual({
+            hits: [],
+            unread: [],
+            namesOnly: [],
+            nextCursor: null,
+        });
     });
 
     it("A search with an embedding", async () => {
@@ -592,9 +603,15 @@ describe("a page names the index roots that the search did not read", () => {
         accessOver(() =>
             Promise.resolve({
                 project: {
-                    indexRoots: Object.entries(names).map(([indexRootId, name]) => ({ indexRootId, name, root: { hostPath: `/index-roots/${indexRootId}` } })),
+                    indexRoots: Object.entries(names).map(([indexRootId, name]) => ({
+                        indexRootId,
+                        name,
+                        root: { hostPath: `/index-roots/${indexRootId}` },
+                        protected: false,
+                    })),
                 },
                 output: null,
+                outputsProtected: false,
                 siblings: [],
             }),
         );
@@ -639,6 +656,7 @@ describe("a page names the index roots that the search did not read", () => {
                 { indexRootId: "d1", name: "Drive", reason: "not_indexed" },
                 { indexRootId: "d3", name: "New", reason: "not_indexed" },
             ],
+            namesOnly: [],
             nextCursor: null,
         });
     });
@@ -657,5 +675,222 @@ describe("a page names the index roots that the search did not read", () => {
             [["/project/d1/padj_1.csv"], ["d3"]],
             [["/project/d1/padj_2.csv"], ["d3"]],
         ]);
+    });
+});
+
+describe("a search leaves out the notes of a protected index root", () => {
+    const RAW = "raw/a.csv";
+
+    /** A file of the drive with a column, and a note with a title and an embedding. */
+    async function notedDriveFile(path: string, embedding = [1, 0, 0]): Promise<void> {
+        const owner = { kind: "index_root", indexRootId: "d1" } as const;
+        const file = {
+            kind: "file",
+            path,
+            sizeBytes: 10,
+            format: "csv",
+            columns: ["gene", "padj"],
+            version: "v1",
+            modifiedAt: "2026-12-01T00:00:00.000Z",
+        } as const;
+        (await upsertListedItems(pool, owner, [file]))._unsafeUnwrap();
+        const note = { target: "item", path, note: { title: "Dose table", description: "Treated against control", kind: "result-table" } } as const;
+        (await upsertNotes(pool, owner, [{ note, embedding, textDigest: null }]))._unsafeUnwrap();
+    }
+
+    const entriesFor = async (rights: Rights, text: string): Promise<string[]> => (await read(rights, { text, limit: 8 })).hits.map(({ hit }) => hit.entry);
+
+    /** The words of the note, of its title, of the column, and of the path, in this order. */
+    const foundBy = async (rights: Rights, ofPath: string): Promise<string[][]> =>
+        Promise.all(["treated", "dose", "padj", ofPath].map((text) => entriesFor(rights, text)));
+
+    it("A word is only in the note or in a column", async () => {
+        await notedDriveFile(RAW);
+
+        expect(await foundBy({ analyses: [], drive: true }, "raw")).toEqual([[RAW], [], [RAW], [RAW]]);
+        expect(await foundBy({ analyses: [], drive: "protected" }, "raw")).toEqual([[], [], [], [RAW]]);
+    });
+
+    it("A word is in the path", async () => {
+        await notedDriveFile(RAW);
+
+        const { hits } = await read({ analyses: [], drive: "protected" }, { text: "raw", limit: 8 });
+
+        expect(hits.map(({ hit }) => hit)).toMatchObject([
+            { entry: RAW, title: null, words: "", descriptionOf: "none", kind: null, score: null, why: [{ word: "raw", place: "path" }] },
+        ]);
+    });
+
+    it("The meaning is near", async () => {
+        await notedDriveFile(RAW, [1, 0, 0]);
+        await output("A", DE, null, [0.9, 0.1, 0]);
+        const query = { text: "nothing", limit: 1, vector: [1, 0, 0], minSimilarity: null };
+
+        const open = await read({ analyses: ["A"], drive: true }, query);
+        const closed = await searchReadableFiles({ pool, readAccess: accessOver(openPlace("protected")) }, sessionOf(IN_PROJECT), query);
+
+        expect(pathsOf(open.hits)).toEqual([`/project/d1/${RAW}`]);
+        expect(pathsOf(closed._unsafeUnwrap().hits)).toEqual([`/A/${DE}`]);
+    });
+
+    /** The view of a project with the analysis `A`, the drive `d1`, and the open drive `d2`. The outputs of `A` have a place only in `placeIn`. */
+    function openPlace(drive: "protected" | "gone" | "open", outputsProtected = false, placeIn?: string): ResolveProjectView {
+        const root = { indexRootId: "d1", name: "Clinic", root: { hostPath: "/index-roots/d1" }, protected: drive === "protected" };
+        return () =>
+            Promise.resolve({
+                project: { indexRoots: [...(drive === "gone" ? [] : [root]), { ...root, indexRootId: "d2", name: "Shared", protected: false }] },
+                output: null,
+                outputsProtected: false,
+                siblings: [
+                    { analysisId: "A", name: "Analysis A", output: placeIn === undefined ? null : { indexRootId: placeIn, folder: "out/A" }, outputsProtected },
+                ],
+            });
+    }
+
+    const entriesOver = async (view: ResolveProjectView, text: string): Promise<string[]> =>
+        (await searchReadableFiles({ pool, readAccess: accessOver(view) }, sessionOf(IN_PROJECT), { text, limit: 8 }))
+            ._unsafeUnwrap()
+            .hits.map(({ hit }) => hit.entry);
+
+    const store = async (path: string, indexRootId: string): Promise<void> => {
+        const place = { analysisId: "A", indexRootId, folder: "out/A" };
+        expect((await recordStoredFiles(pool, place, [{ path, sizeBytes: 10, version: "v1" }]))._unsafeUnwrap()).toBe(1);
+    };
+
+    it("The outputs of an analysis are on a protected drive", async () => {
+        await output("A");
+
+        expect(await foundBy({ analyses: ["A"], drive: true }, "de")).toEqual([[DE], [], [DE], [DE]]);
+        expect(await foundBy({ analyses: ["A"], drive: "protected" }, "de")).toEqual([[], [], [], [DE]]);
+        const { hits } = await read({ analyses: ["A"], drive: "protected" }, { text: "de", limit: 8 });
+        expect(hits.map(({ hit }) => hit)).toMatchObject([{ entry: DE, title: null, words: "", descriptionOf: "none", kind: null }]);
+    });
+
+    it("The view does not list the index root of an output place", async () => {
+        await output("A");
+
+        expect(await entriesOver(openPlace("gone", false, "d1"), "treated")).toEqual([]);
+        expect(await entriesOver(openPlace("gone", false, "d1"), "de")).toEqual([DE]);
+    });
+
+    it("The mount of the protected drive is gone", async () => {
+        await output("A");
+        await store(DE, "d1");
+
+        expect(await entriesOver(openPlace("open"), "treated")).toEqual([DE]);
+        expect(await entriesOver(openPlace("protected"), "treated")).toEqual([]);
+        expect(await entriesOver(openPlace("gone"), "treated")).toEqual([]);
+        expect(await entriesOver(openPlace("gone"), "de")).toEqual([DE]);
+    });
+
+    it("The mount is gone, and no copy was recorded", async () => {
+        await output("A");
+
+        expect(await entriesOver(openPlace("gone", true), "treated")).toEqual([]);
+        expect(await entriesOver(openPlace("gone", true), "padj")).toEqual([]);
+        expect(await entriesOver(openPlace("gone", true), "de")).toEqual([DE]);
+    });
+
+    it("The outputs of the own analysis are protected, with no place", async () => {
+        await output("A");
+        const own: ResolveProjectView = () => Promise.resolve({ ...EMPTY_PROJECT_VIEW, outputsProtected: true });
+        const entries = async (text: string) =>
+            (await searchReadableFiles({ pool, readAccess: accessOver(own) }, sessionOf(IN_ANALYSIS), { text, limit: 8 }))
+                ._unsafeUnwrap()
+                .hits.map(({ hit }) => hit.entry);
+
+        expect([await entries("treated"), await entries("de")]).toEqual([[], [DE]]);
+    });
+
+    it("The output place moved to an open drive", async () => {
+        const later = "runs/r2/de/output/later.csv";
+        await output("A");
+        await output("A", later);
+        await store(DE, "d1");
+        await store(later, "d2");
+
+        expect(await entriesOver(openPlace("protected", false, "d2"), "treated")).toEqual([later]);
+    });
+
+    describe("a drive that got a new index root id", () => {
+        const now = { kind: "index_root", indexRootId: "d2" } as const;
+        const listed = (path: string, version = "v1", sizeBytes = 10) =>
+            ({ kind: "file", path, sizeBytes, format: "csv", columns: null, version, modifiedAt: "2026-12-01T00:00:00.000Z" }) as const;
+        const list = async (owner: { kind: "index_root"; indexRootId: string }, file: ReturnType<typeof listed>): Promise<void> => {
+            await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ($1, 'pending') ON CONFLICT DO NOTHING", [
+                owner.indexRootId,
+            ]);
+            (await upsertListedItems(pool, owner, [file]))._unsafeUnwrap();
+        };
+        const inNewPlace = (text: string) => entriesOver(openPlace("gone", false, "d2"), text);
+
+        beforeEach(async () => {
+            await output("A");
+            await store(DE, "d1");
+        });
+
+        it("A new mount of an open drive", async () => {
+            expect(await inNewPlace("treated")).toEqual([]);
+
+            await list(now, listed(`out/A/${DE}`));
+
+            expect(await inNewPlace("treated")).toEqual([DE]);
+        });
+
+        it.each([
+            ["version", "v2", 10],
+            ["size", "v1", 11],
+        ])("Another %s of the file", async (_part, version, sizeBytes) => {
+            await list(now, listed(`out/A/${DE}`, version, sizeBytes));
+
+            expect(await inNewPlace("treated")).toEqual([]);
+        });
+
+        it("A drive that the view still names as protected: an equal file on the open drive opens nothing", async () => {
+            await list(now, listed(`out/A/${DE}`));
+
+            expect(await entriesOver(openPlace("protected", false, "d2"), "treated")).toEqual([]);
+        });
+
+        it("A file in another index root: a folder with the id of the analysis on an open drive", async () => {
+            await list(now, listed(`A/${DE}`));
+
+            (await copyOutputColumns(pool, now.indexRootId, [{ analysisId: "A", folder: "A" }]))._unsafeUnwrap();
+
+            expect(await entriesOver(openPlace("gone"), "treated")).toEqual([]);
+            expect(await entriesOver(openPlace("protected", false, "d1"), "treated")).toEqual([]);
+        });
+
+        it("Two projects mount one drive under two ids: the listing of the other one changes nothing", async () => {
+            const ofOther = { kind: "index_root", indexRootId: "q1" } as const;
+            await list(ofOther, listed(`out/A/${DE}`));
+
+            (await copyOutputColumns(pool, ofOther.indexRootId, [{ analysisId: "A", folder: "out/A" }]))._unsafeUnwrap();
+
+            expect(await entriesOver(openPlace("open", false, "d1"), "treated")).toEqual([DE]);
+        });
+    });
+
+    it("An output with no stored copy", async () => {
+        await output("A");
+        const deps = { pool, readAccess: accessOver(openPlace("protected")) };
+
+        const { hits } = (await searchReadableFiles(deps, sessionOf(IN_PROJECT), { text: "treated", limit: 8 }))._unsafeUnwrap();
+
+        expect(hits.map(({ hit }) => hit)).toMatchObject([{ entry: DE, words: "Treated against control", descriptionOf: "item", kind: "result-table" }]);
+    });
+
+    it("A project with one protected drive", async () => {
+        const deps = { pool, readAccess: accessOver(openPlace("protected")) };
+        const session = sessionOf(IN_PROJECT);
+
+        const byWords = (await searchReadableFiles(deps, session, { text: "treated", limit: 8 }))._unsafeUnwrap();
+        const byMeaning = (await searchReadableFiles(deps, session, { text: "treated", limit: 8, vector: [1, 0, 0], minSimilarity: null }))._unsafeUnwrap();
+
+        for (const page of [byWords, byMeaning]) expect(page.namesOnly).toEqual([{ indexRootId: "d1", name: "Clinic" }]);
+    });
+
+    it("A project with no protected drive", async () => {
+        expect((await read({ analyses: [], drive: true }, { text: "treated", limit: 8 })).namesOnly).toEqual([]);
     });
 });

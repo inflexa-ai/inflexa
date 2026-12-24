@@ -23,6 +23,7 @@ import {
     isPattern,
     rootOf,
     searchReadableFiles,
+    type NamesOnlyIndexRoot,
     type ReadableFileHit,
     type ReadableFileSearchDeps,
     type UnreadIndexRoot,
@@ -71,12 +72,20 @@ export type WorkspaceSearchHit = {
 };
 
 /** `notes` tell an agent which part of the search did not run. */
-type WorkspaceSearchOutput = { results: WorkspaceSearchHit[]; unread?: readonly UnreadIndexRoot[]; notes?: string[] };
+type WorkspaceSearchOutput = {
+    results: WorkspaceSearchHit[];
+    unread?: readonly UnreadIndexRoot[];
+    namesOnly?: readonly NamesOnlyIndexRoot[];
+    notes?: string[];
+};
 
 const NO_MEANING = "The search by meaning failed. These are only the files that hold each word of the query.";
 
 const UNREAD =
     "The search does not have the current files of the index roots in `unread`. A file that no result shows can be in one of them: never say that it does not exist.";
+
+const NAMES_ONLY =
+    "The index roots in `namesOnly` are protected. The search finds a file in them only by the name and the path, and gives no description of it. Say so when a file that you look for can be in one of them.";
 
 /** The search splits the whole query before it counts the words. */
 const MAX_QUERY_CHARS = 1_000;
@@ -174,7 +183,7 @@ export function createWorkspaceSearchTool(
             const vector = embedded.isOk() ? (embedded.value[0] ?? []) : [];
             const hasMeaning = vector.length > 0;
             if (!hasMeaning) logger.warn("the query has no embedding", { reason: embedded.isErr() ? embedded.error.message : "no vector" });
-            const { hits, unread } = unwrapOrThrow(
+            const { hits, unread, namesOnly } = unwrapOrThrow(
                 await searchReadableFiles({ pool, readAccess, logger, itemBound: opts.itemBound }, ctx.session, {
                     text: query,
                     types: type === undefined ? undefined : [type],
@@ -184,8 +193,13 @@ export function createWorkspaceSearchTool(
                 }),
             );
             const results = await viewsOf(hits);
-            const notes = [...(hasMeaning ? [] : [NO_MEANING]), ...(unread.length > 0 ? [UNREAD] : [])];
-            return ok({ results, unread: unread.length > 0 ? unread : undefined, notes: notes.length > 0 ? notes : undefined });
+            const notes = [...(hasMeaning ? [] : [NO_MEANING]), ...(unread.length > 0 ? [UNREAD] : []), ...(namesOnly.length > 0 ? [NAMES_ONLY] : [])];
+            return ok({
+                results,
+                unread: unread.length > 0 ? unread : undefined,
+                namesOnly: namesOnly.length > 0 ? namesOnly : undefined,
+                notes: notes.length > 0 ? notes : undefined,
+            });
         },
     });
 }
