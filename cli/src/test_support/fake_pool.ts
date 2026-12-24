@@ -29,3 +29,13 @@ export function fakeTransactionalPool(answer: (query: FakeQuery) => readonly unk
     const pool = fakePool(answer);
     return { ...pool, connect: () => Promise.resolve({ ...pool, release: () => {} }) };
 }
+
+/** The Postgres handles of a runtime for a test of routes that only read: a route that takes `pool` for a read throws. */
+export function readRuntime(reads: Querier): { readonly pool: Querier; readonly reads: Querier } {
+    return {
+        reads,
+        get pool(): Querier {
+            throw new Error("a read of a route takes `reads`, which has a time limit, not `pool`");
+        },
+    };
+}

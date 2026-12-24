@@ -11,6 +11,7 @@ import {
     createDbosRunLauncher,
     createLocalRunAuthorizer,
     createPool,
+    createReadPool,
     createSandboxClient,
     createWorkspaceDiskFiles,
     createWorkspaceFilesystem,
@@ -33,6 +34,7 @@ import {
     type PackageQuery,
     type PackageRequestOutcome,
     type Pool,
+    type ReadPool,
     type RegisterNotificationSweepDeps,
     type ResolveReportAsset,
     type RunAuthorizer,
@@ -136,6 +138,9 @@ function codemodeRuntime(): ScriptRuntime | undefined {
     return { wasmPath: quickjsWasm, workerUrl: __INFLEXA_CODEMODE_WORKER__ };
 }
 
+/** The slowest read of a route, a search of 50,000 files, takes less than 3 s, thus only a defect reaches this limit. */
+const ROUTE_READ_TIMEOUT_MS = 30_000;
+
 /** The booted runtime — everything the launch command needs to trigger and observe runs. */
 export type HarnessRuntime = {
     /**
@@ -151,6 +156,8 @@ export type HarnessRuntime = {
     readonly sandbox: AgentBackend;
     /** App pool over the provisioned Postgres — shared with the harness ledger queries. */
     readonly pool: Pool;
+    /** The app pool for the reads of a route: the database stops a read after {@link ROUTE_READ_TIMEOUT_MS}. */
+    readonly reads: ReadPool;
     /**
      * The tool-approval gateway of the core runtime, the same one that the chat turn asks
      * through ({@link HarnessRuntime.chatTurns}). On the handle so a TUI surface answers and
@@ -1549,6 +1556,7 @@ async function bootHarnessRuntimeOnce(
             conversation: conversationBackend,
             sandbox: sandboxBackend,
             pool,
+            reads: createReadPool(pool, ROUTE_READ_TIMEOUT_MS),
             askGateway: core.askGateway,
             mcpServerFailures: () => core.mcpServerFailures.all(),
             launchPlanRun: core.launchPlanRun,

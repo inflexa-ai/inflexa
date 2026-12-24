@@ -151,9 +151,9 @@ export const DEFAULT_ANALYSIS_ROUTE_OPTS: AnalysisRouteOpts = {
  */
 export type AnalysisListOpts<R extends PoolRuntime = HarnessRuntime> = {
     /** The newest run of each analysis of the page. The error channel means the ledger is unreadable. */
-    readonly latestRuns: (pool: R["pool"], analysisIds: string[]) => ResultAsync<LatestRunSummary[], unknown>;
+    readonly latestRuns: (pool: R["reads"], analysisIds: string[]) => ResultAsync<LatestRunSummary[], unknown>;
     /** The live durable work of each analysis of the page. The error channel means the ledger is unreadable. */
-    readonly liveWork: (pool: R["pool"], analysisIds: string[]) => ResultAsync<Map<string, LiveDurableWork>, unknown>;
+    readonly liveWork: (pool: R["reads"], analysisIds: string[]) => ResultAsync<Map<string, LiveDurableWork>, unknown>;
     /** Each pending ask of the runtime. It rejects on a failure. */
     readonly pendingAsks: (runtime: R) => Promise<readonly { analysisId: string }[]>;
     /** Whether each path exists, in the order of `paths`, with at most `width` checks in flight. */
@@ -382,8 +382,8 @@ async function summarizePage<R extends PoolRuntime>(
         runtime === null
             ? null
             : await Promise.all([
-                  settled(() => opts.latestRuns(runtime.pool, ids), "the newest runs"),
-                  settled(() => opts.liveWork(runtime.pool, ids), "the live durable work"),
+                  settled(() => opts.latestRuns(runtime.reads, ids), "the newest runs"),
+                  settled(() => opts.liveWork(runtime.reads, ids), "the live durable work"),
                   settled(() => ResultAsync.fromPromise(opts.pendingAsks(runtime), (cause) => cause), "the pending asks"),
               ]);
     const folderPresent = await folderRead;

@@ -13,9 +13,10 @@ import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
+import { readRuntime } from "../../../test_support/fake_pool.ts";
 import { conversationThread } from "../../../test_support/threads.ts";
 import type { ServerBoot } from "../../boot.ts";
-import type { ServerEnv } from "../../http.ts";
+import type { PoolRuntime, ServerEnv } from "../../http.ts";
 import { __resetTurnsForTest, startTurn } from "../../turns.ts";
 import { attentionRoutes, DEFAULT_ATTENTION_ROUTE_OPTS, type AttentionRouteOpts, type AttentionRuntime } from "../attention.ts";
 import { runRoutes, type RunRoutesOpts } from "../runs.ts";
@@ -34,7 +35,7 @@ const attentionBody = z.looseObject({
 /** The pool of the booted runtime of a route test. The reads are fakes that ignore it, thus a stand-in that rejects each query is enough. */
 const standInPool: Querier = { query: () => Promise.reject(new Error("the route must not query the pool")) };
 
-type Handle = AttentionRuntime<Querier>;
+type Handle = AttentionRuntime<Querier> & PoolRuntime;
 
 const identity = { version: "0.0.0-test", apiVersion: 1, startedAt: "2026-10-02T00:00:00.000Z" } as const;
 const BASELINE = "2026-10-05T00:00:00.000Z";
@@ -56,12 +57,11 @@ function gatewayOf(pending: () => Promise<PendingAsk[]>): AskGateway {
 }
 
 function readyBoot(gateway: AskGateway): ServerBoot<Handle> {
-    const runtime: Handle = {
-        pool: standInPool,
+    const runtime: Handle = Object.assign(readRuntime(standInPool), {
         askGateway: gateway,
         work: { attention: () => Promise.resolve([]) },
         runs: { openAsksOfRuns: () => Promise.resolve([]) },
-    };
+    });
     const state: ServerBootState = { ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m" } };
     return { state: () => state, runtime: () => runtime, start: () => Promise.resolve() };
 }

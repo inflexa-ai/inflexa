@@ -13,7 +13,7 @@ import { asStr256 } from "../../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { attachTestSource, freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
-import { fakePool } from "../../../test_support/fake_pool.ts";
+import { fakePool, readRuntime } from "../../../test_support/fake_pool.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import type { PoolRuntime } from "../../http.ts";
@@ -26,7 +26,7 @@ const pageBody = z.object({
     nextCursor: z.string().nullable(),
 });
 
-const RUNTIME: PoolRuntime = { pool: fakePool(() => []) };
+const RUNTIME: PoolRuntime = readRuntime(fakePool(() => []));
 const OUTPUT = "runs/r1/de/output/de.csv";
 const WHY = { word: "de", place: "name", text: "de.csv", start: 0, length: 2 } as const;
 

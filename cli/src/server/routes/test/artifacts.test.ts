@@ -42,6 +42,7 @@ import { readFileReference } from "../../../modules/harness/chat_printer.ts";
 import { buildToolContext } from "../../../test_support/builders.ts";
 import { artifactRoutes, DEFAULT_ARTIFACT_ROUTES_OPTS, type ArtifactRoutesOpts } from "../artifacts.ts";
 import { DEFAULT_FS_ROUTE_OPTS, fsRoutes } from "../fs.ts";
+import { readRuntime } from "../../../test_support/fake_pool.ts";
 import { anyOf } from "../../../test_support/matchers.ts";
 
 // The route alone, mounted at its path with no bearer check and no analysis guard: `app.test.ts` covers
@@ -79,7 +80,7 @@ const listBody = z.looseObject({
 const identity = { version: "0.0.0-test", apiVersion: 1, startedAt: "2026-10-02T00:00:00.000Z" } as const;
 // The routes only pass the pool to the injected read, thus a stand-in that rejects each query is enough.
 const standInPool: Querier = { query: () => Promise.reject(new Error("the route must not query the pool")) };
-const runtime: PoolRuntime = { pool: standInPool };
+const runtime: PoolRuntime = readRuntime(standInPool);
 
 const readyBoot: ServerBoot<PoolRuntime> = {
     state: () => ({ ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m" } }),

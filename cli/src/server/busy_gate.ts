@@ -67,7 +67,7 @@ export async function workspaceBusyReasons(
 ): Promise<BusyReason[]> {
     const turn = analysisIds.some((id) => opts.hasRunningTurn(id));
     if (runtime === null) return busyReasonsOf({ turn, liveRuns: "unknown" });
-    const live = await opts.liveDurableWork(runtime.pool, analysisIds);
+    const live = await opts.liveDurableWork(runtime.reads, analysisIds);
     if (live.isErr()) return busyReasonsOf({ turn, liveRuns: "unreadable" });
     let runs = 0;
     let turns = 0;

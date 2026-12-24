@@ -13,7 +13,7 @@ import {
     type DbError,
     type LoadPageOptions,
     type PendingAsk,
-    type Pool,
+    type ReadPool,
     type ReportPageState,
     type SessionProvenanceEvent,
     type Thread,
@@ -108,15 +108,17 @@ export type WorkspaceRootLookup = { readonly kind: "root"; readonly root: string
  * The part of the runtime handle that the conversation routes read. `P` is the type of the pool: the routes only give
  * it to the reads of {@link ConversationRouteOpts}, thus a test gives a small value for `P`.
  */
-export type ConversationRuntime<P = Pool> = {
+export type ConversationRuntime<P = ReadPool> = {
     readonly pool: P;
+    /** For each read. The resolve of the conversation thread and the retraction of a turn write, thus they take `pool`. */
+    readonly reads: P;
     readonly chatTurns: ChatTurns;
     readonly askGateway: AskGateway;
     readonly work: Pick<WorkSurface, "attention">;
 };
 
 /** What the conversation routes are built from. Tests replace each one, because no cli test reaches Postgres or a model. */
-export type ConversationRouteOpts<P = Pool> = {
+export type ConversationRouteOpts<P = ReadPool> = {
     /** The thread store over the pool. Real: `createThreadStore`. */
     readonly threads: (pool: P) => ThreadStore;
     /** One page of the turns of a thread, newest page first, for the transcript. Real: `createThreadHistory(pool).loadPage`. */
@@ -236,15 +238,14 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
 
     routes.get("/:analysisId/conversation", runtime, async (c) => {
         const analysisId = c.req.param("analysisId");
-        const pool = c.get("runtime").pool;
+        const { pool, reads } = c.get("runtime");
         const resolved = await withConversationResolveLock(analysisId, async () => {
-            const store = opts.threads(pool);
-            const existing = await store.listThreads({ analysisId, type: "conversation", page: 1, perPage: 1 });
+            const existing = await opts.threads(reads).listThreads({ analysisId, type: "conversation", page: 1, perPage: 1 });
             // Never insert blindly if we cannot determine whether a conversation row already exists:
             // otherwise a newly created session could escape signed create-session provenance.
             if (existing.isErr()) return existing;
             const existedBefore = existing.value.total > 0;
-            const threadResult = await store.resolveConversationThread(analysisId, "local");
+            const threadResult = await opts.threads(pool).resolveConversationThread(analysisId, "local");
             if (threadResult.isOk() && !existedBefore && !recordedCreatedThreads.has(threadResult.value.threadId)) {
                 recordedCreatedThreads.add(threadResult.value.threadId);
                 emitSession({
@@ -261,7 +262,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         // Conversation binding must succeed even if auxiliary activity reads fail transiently.
         const [pending, live, attention] = await Promise.all([
             readPendingAsks(c.get("runtime").askGateway).unwrapOr([]),
-            opts.liveTurns(pool, [thread.threadId]).map(runningTurnsOf).unwrapOr(new Map<string, string>()),
+            opts.liveTurns(c.get("runtime").reads, [thread.threadId]).map(runningTurnsOf).unwrapOr(new Map<string, string>()),
             readThreadAttention(c.get("runtime").work, [analysisId]).unwrapOr(new Map<string, ThreadAttention>()),
         ]);
         return c.json<ThreadSummary>(toThreadSummary(thread, threadActivityOf(pending, live, attention)(thread.threadId)));
@@ -277,7 +278,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const page = parsePage(c.req.query("page"), c.req.query("perPage"));
         // The two reads start together.
         const askRead = readPendingAsks(c.get("runtime").askGateway);
-        const threadRead = opts.threads(c.get("runtime").pool).listThreads({
+        const threadRead = opts.threads(c.get("runtime").reads).listThreads({
             analysisId,
             page: page.page,
             perPage: page.perPage,
@@ -288,7 +289,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const listed = threadRead.andThen((result) =>
             opts
                 .liveTurns(
-                    c.get("runtime").pool,
+                    c.get("runtime").reads,
                     result.threads.map((thread) => thread.threadId),
                 )
                 .map((live) => ({ result, live })),
@@ -316,8 +317,8 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const { analysisId, threadId } = c.req.param();
         // The two reads start together.
         const askRead = readPendingAsks(c.get("runtime").askGateway);
-        const threadRead = liveThreadOf(opts.threads(c.get("runtime").pool), analysisId, threadId);
-        const turnRead = opts.liveTurns(c.get("runtime").pool, [threadId]);
+        const threadRead = liveThreadOf(opts.threads(c.get("runtime").reads), analysisId, threadId);
+        const turnRead = opts.liveTurns(c.get("runtime").reads, [threadId]);
         const attentionRead = readThreadAttention(c.get("runtime").work, [analysisId]);
         return Result.combine(await Promise.all([askRead, threadRead, turnRead, attentionRead])).match(
             ([pending, thread, live, attention]) =>
@@ -330,7 +331,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
 
     routes.get("/:analysisId/threads/:threadId/messages", runtime, async (c) => {
         const { analysisId, threadId } = c.req.param();
-        const pool = c.get("runtime").pool;
+        const pool = c.get("runtime").reads;
         // The cursor is checked before any read, thus a bad cursor costs the store nothing.
         const query = transcriptQuery.safeParse({ before: c.req.query("before") });
         if (!query.success) return apiError(c, "validation_error", "`before` must be the cursor of an earlier page.", z.flattenError(query.error));
@@ -369,8 +370,8 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const { analysisId, threadId } = c.req.param();
         const body = await readBody(c, retractBody);
         if (body.isErr()) return body.error;
-        const pool = c.get("runtime").pool;
-        const retracted = await liveThreadOf(opts.threads(pool), analysisId, threadId).andThen((thread) =>
+        const { pool, reads } = c.get("runtime");
+        const retracted = await liveThreadOf(opts.threads(reads), analysisId, threadId).andThen((thread) =>
             thread === null
                 ? ResultAsync.fromSafePromise<RetractResponse | null, DbError>(Promise.resolve(null))
                 : opts.retract(pool, threadId, body.value.ifOrphan === true),
@@ -387,7 +388,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const held = listThreadTurns(analysisId, threadId);
         // The read of the claim needs the pool of the runtime. Before the boot, the registry is the whole list.
         const harness = boot.runtime();
-        const live = harness === null ? ok<LiveTurn[], unknown>([]) : await opts.liveTurns(harness.pool, [threadId]);
+        const live = harness === null ? ok<LiveTurn[], unknown>([]) : await opts.liveTurns(harness.reads, [threadId]);
         if (live.isErr()) return internalError(c, live.error, "list the turns");
         const recovered = live.value
             .filter((turn) => turn.analysisId === analysisId && !held.some((summary) => summary.turnId === turn.turnId))
@@ -419,7 +420,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         // A cursor before each event: the read gives each item, each call, and each turn of the thread from its first.
         // The stored display of an agent instance holds no message, thus its stream is the one source of its conversation.
         const after = resumed ?? (from === "start" ? THREAD_START : undefined);
-        const pool = c.get("runtime").pool;
+        const pool = c.get("runtime").reads;
         const known = await liveThreadOf(opts.threads(pool), analysisId, threadId);
         if (known.isErr()) return internalError(c, known.error, "read the thread");
         if (known.value === null) return threadNotFound(c);
@@ -438,7 +439,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
     routes.get("/:analysisId/threads/:threadId/agents", runtime, async (c) => {
         const { analysisId, threadId } = c.req.param();
         const runtimeHandle = c.get("runtime");
-        const known = await liveThreadOf(opts.threads(runtimeHandle.pool), analysisId, threadId);
+        const known = await liveThreadOf(opts.threads(runtimeHandle.reads), analysisId, threadId);
         if (known.isErr()) return internalError(c, known.error, "read the thread");
         if (known.value === null) return threadNotFound(c);
         const agents = await ResultAsync.fromPromise(runtimeHandle.chatTurns.instancesOf(threadId), (cause) => cause);
@@ -452,7 +453,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
     routes.delete("/:analysisId/threads/:threadId/inbox/:messageId", runtime, async (c) => {
         const { analysisId, threadId, messageId } = c.req.param();
         const runtimeHandle = c.get("runtime");
-        const known = await liveThreadOf(opts.threads(runtimeHandle.pool), analysisId, threadId);
+        const known = await liveThreadOf(opts.threads(runtimeHandle.reads), analysisId, threadId);
         if (known.isErr()) return internalError(c, known.error, "read the thread");
         if (known.value === null) return threadNotFound(c);
         const withdrawn = await ResultAsync.fromPromise(runtimeHandle.chatTurns.withdraw(threadId, messageId), (cause) => cause);
@@ -465,7 +466,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
     routes.get("/:analysisId/threads/:threadId/background", runtime, async (c) => {
         const { analysisId, threadId } = c.req.param();
         const runtimeHandle = c.get("runtime");
-        const known = await liveThreadOf(opts.threads(runtimeHandle.pool), analysisId, threadId);
+        const known = await liveThreadOf(opts.threads(runtimeHandle.reads), analysisId, threadId);
         if (known.isErr()) return internalError(c, known.error, "read the thread");
         if (known.value === null) return threadNotFound(c);
         const items = await ResultAsync.fromPromise(runtimeHandle.chatTurns.backgroundOf(threadId), (cause) => cause);
@@ -489,7 +490,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         // the harness can stop it, thus this branch needs the runtime, and a server with none knows no such turn.
         const harness = boot.runtime();
         if (harness === null) return turnNotFound(c);
-        const holder = await opts.activeTurnId(harness.pool, analysisId, threadId);
+        const holder = await opts.activeTurnId(harness.reads, analysisId, threadId);
         if (holder.isErr()) return internalError(c, holder.error, "read the turn of a thread");
         if (holder.value !== turnId) return turnNotFound(c);
         const stopped = await ResultAsync.fromPromise(harness.chatTurns.stop(turnId), (cause) => cause);
@@ -500,7 +501,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
     routes.post("/:analysisId/threads/:threadId/turns/:turnId/interrupt", runtime, async (c) => {
         const { analysisId, threadId, turnId } = c.req.param();
         const harness = c.get("runtime");
-        const holder = await opts.activeTurnId(harness.pool, analysisId, threadId);
+        const holder = await opts.activeTurnId(harness.reads, analysisId, threadId);
         if (holder.isErr()) return internalError(c, holder.error, "read the turn of a thread");
         // The turn can end between the offer of the client and the key: that is an outcome, not a fault.
         if (holder.value !== turnId) return c.json<InterruptTurnResponse>({ turnId, outcome: "not_found" });
@@ -518,8 +519,8 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         if (body.isErr()) return body.error;
         // One chat per analysis: no client can mint a new thread id through chat, and only the canonical conversation
         // thread (or a spawned report session) accepts turns.
-        const store = opts.threads(c.get("runtime").pool);
-        const thread = await liveThreadOf(store, analysisId, threadId);
+        const { pool, reads } = c.get("runtime");
+        const thread = await liveThreadOf(opts.threads(reads), analysisId, threadId);
         if (thread.isErr()) return internalError(c, thread.error, "read the thread");
         if (thread.value === null) return threadNotFound(c);
         // Only the chat agent of the parent sends to an agent instance, through its tools.
@@ -527,7 +528,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
             return apiError(c, "agent_thread", "The thread belongs to an agent instance. Only the chat agent of its conversation sends to it.");
         }
         if (thread.value.threadType === "conversation") {
-            const canonical = await store.resolveConversationThread(analysisId, "local");
+            const canonical = await opts.threads(pool).resolveConversationThread(analysisId, "local");
             if (canonical.isErr()) return internalError(c, canonical.error, "resolve the conversation");
             if (canonical.value.threadId !== threadId) return threadNotFound(c);
         }
@@ -931,7 +932,7 @@ function toReportPageSummary(page: ReportPageState | null): ReportPageSummary | 
 }
 
 /** The turn that holds a thread of the analysis, by the primary key of the thread. */
-function activeTurnId(pool: Pool, analysisId: string, threadId: string): ResultAsync<string | null, DbError> {
+function activeTurnId(pool: ReadPool, analysisId: string, threadId: string): ResultAsync<string | null, DbError> {
     return ResultAsync.fromPromise(
         pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1 AND analysis_id = $2", [
             threadId,

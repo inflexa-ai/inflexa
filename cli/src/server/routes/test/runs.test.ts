@@ -39,6 +39,7 @@ import { asStr256 } from "../../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { readRuntime } from "../../../test_support/fake_pool.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import type { ServerBoot } from "../../boot.ts";
 import type { ServerEnv } from "../../http.ts";
@@ -91,7 +92,7 @@ const identity = { version: "0.0.0-test", apiVersion: 1, startedAt: "2026-10-02T
 // The routes only pass the pool to the injected reads, and the stream test passes it to the harness reader,
 // whose ledger reads find no rows in this pool. Thus a stand-in object is enough.
 const pool: Querier = { query: () => Promise.resolve({ rows: [], rowCount: 0 }) };
-const runtime = { pool };
+const runtime = readRuntime(pool);
 type Runtime = typeof runtime;
 
 const readyBoot: ServerBoot<Runtime> = {

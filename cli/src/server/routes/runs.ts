@@ -131,7 +131,7 @@ const PLAN_RUN_IDS_LIMIT = 100;
 
 /**
  * The harness reads and the machine probes that the routes call. Tests replace each one, because each needs Postgres, DBOS, or the container engine.
- * `R` is the runtime handle: the routes read its pool, and pass it to the stream, the cancel, the drives, and the approval. A test gives a small handle for `R`.
+ * `R` is the runtime handle: the routes read through its `reads`, and pass it to the stream, the cancel, the drives, and the approval. A test gives a small handle for `R`.
  */
 export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     /** One page of the runs of an analysis that the text `q` selects, newest first, and the count of all the runs that it selects. */
@@ -168,7 +168,7 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     /** One page of the plans of an analysis, newest first, and the count of all its plans. */
     readonly listPlans: (pool: Querier, analysisId: string, query: { limit: number; offset: number }) => ResultAsync<PlanPage, DbError>;
     /** Deliver each part of the run, and of its children, until the run is terminal or the signal aborts. */
-    readonly subscribeRun: (pool: R["pool"], options: RunEventSubscribeOptions) => Promise<void>;
+    readonly subscribeRun: (pool: R["reads"], options: RunEventSubscribeOptions) => Promise<void>;
     /** Cancel the run and its children, and converge the ledgers. Rejects with {@link UnknownRunError} for an unknown run. */
     readonly cancelRun: (runtime: R, runId: string, session: AgentSession) => Promise<CancelRunResult>;
     /** The open ask of each run agent of the analysis, by run id. It rejects on a failure. Real: `CoreRuntime.runs.openAsksOf`. */
@@ -280,7 +280,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
 
     routes.get("/runs", runtimeGate, async (c) => {
         const analysisId = analysisParam(c);
-        const pool = c.get("runtime").pool;
+        const pool = c.get("runtime").reads;
         const page = parsePage(c.req.query("page"), c.req.query("perPage"));
         const q = filterValue(c.req.query("q"));
         const listed = await listRunPage(pool, analysisId, { active: c.req.query("active") === "true", threadId: c.req.query("threadId"), q }, page, opts);
@@ -304,7 +304,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
     routes.get("/run/:runId", runtimeGate, async (c) => {
         const analysisId = analysisParam(c);
         const runId = c.req.param("runId");
-        const pool = c.get("runtime").pool;
+        const pool = c.get("runtime").reads;
         const row = await opts.getRun(pool, runId);
         if (row.isErr()) return internalError(c, row.error, "read the run");
         if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
@@ -335,7 +335,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
     routes.get("/plans", runtimeGate, async (c) => {
         const analysisId = analysisParam(c);
         const page = parsePage(c.req.query("page"), c.req.query("perPage"));
-        const listed = await opts.listPlans(c.get("runtime").pool, analysisId, { limit: page.perPage, offset: page.page * page.perPage });
+        const listed = await opts.listPlans(c.get("runtime").reads, analysisId, { limit: page.perPage, offset: page.page * page.perPage });
         if (listed.isErr()) return internalError(c, listed.error, "list the plans");
 
         const plans = listed.value.entries.map((entry): PlanSummary => ({ ...entry, title: trimmedTitle(entry.title) }));
@@ -345,7 +345,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
     routes.get("/plans/:planId", runtimeGate, async (c) => {
         const analysisId = analysisParam(c);
         const planId = c.req.param("planId");
-        const pool = c.get("runtime").pool;
+        const pool = c.get("runtime").reads;
         // Both reads start before either is awaited, thus the route costs one round trip of latency.
         const read = await ResultAsync.combine([
             opts.loadPlanRecord(pool, planId, analysisId),
@@ -412,7 +412,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         holdConnection(c);
         const analysisId = analysisParam(c);
         const runId = c.req.param("runId");
-        const row = await opts.getRun(c.get("runtime").pool, runId);
+        const row = await opts.getRun(c.get("runtime").reads, runId);
         if (row.isErr()) return internalError(c, row.error, "read the run");
         if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
 
@@ -429,7 +429,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
     routes.get("/run/:runId/methods", runtimeGate, async (c) => {
         const analysisId = analysisParam(c);
         const runId = c.req.param("runId");
-        const pool = c.get("runtime").pool;
+        const pool = c.get("runtime").reads;
         const row = await opts.getRun(pool, runId);
         if (row.isErr()) return internalError(c, row.error, "read the run");
         if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
@@ -445,7 +445,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         const { runId, askId } = c.req.param();
         const body = await readBody(c, answerRunAskBody);
         if (body.isErr()) return body.error;
-        const row = await opts.getRun(c.get("runtime").pool, runId);
+        const row = await opts.getRun(c.get("runtime").reads, runId);
         if (row.isErr()) return internalError(c, row.error, "read the run");
         if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
         const session = personSession(analysisId, "run-ask-answer");
@@ -478,7 +478,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
     routes.get("/run/:runId/decisions", runtimeGate, async (c) => {
         const analysisId = analysisParam(c);
         const runId = c.req.param("runId");
-        const row = await opts.getRun(c.get("runtime").pool, runId);
+        const row = await opts.getRun(c.get("runtime").reads, runId);
         if (row.isErr()) return internalError(c, row.error, "read the run");
         if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
         const decisions = await ResultAsync.fromPromise(opts.decisionsOf(c.get("runtime"), runId), (cause) => cause);
@@ -491,7 +491,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
     routes.get("/run/:runId/stream", runtimeGate, async (c) => {
         const analysisId = analysisParam(c);
         const runId = c.req.param("runId");
-        const pool = c.get("runtime").pool;
+        const pool = c.get("runtime").reads;
         const row = await opts.getRun(pool, runId);
         if (row.isErr()) return internalError(c, row.error, "read the run");
         if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
@@ -507,7 +507,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
     routes.post("/run/:runId/cancel", runtimeGate, async (c) => {
         const analysisId = analysisParam(c);
         const runId = c.req.param("runId");
-        const pool = c.get("runtime").pool;
+        const pool = c.get("runtime").reads;
         const row = await opts.getRun(pool, runId);
         if (row.isErr()) return internalError(c, row.error, "read the run");
         if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
@@ -556,7 +556,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
     routes.post("/run/:runId/seen", runtimeGate, async (c) => {
         const analysisId = analysisParam(c);
         const runId = c.req.param("runId");
-        const row = await opts.getRun(c.get("runtime").pool, runId);
+        const row = await opts.getRun(c.get("runtime").reads, runId);
         if (row.isErr()) return internalError(c, row.error, "read the run");
         if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
         if (!isTerminalRunStatus(row.value.status)) return apiError(c, "conflict", "The run has not ended.");

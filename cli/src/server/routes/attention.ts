@@ -7,7 +7,7 @@ import {
     type EndedRunSummary,
     type ListRecentThreadsInput,
     type PendingAsk,
-    type Pool,
+    type ReadPool,
     type RunProgressSummary,
     type Thread,
     type WorkSurface,
@@ -35,15 +35,15 @@ const DEFAULT_RECENT_THREADS_LIMIT = 10;
  * The part of the runtime handle that the attention read uses. `P` is the type of the pool: the route only gives it
  * to the reads of {@link AttentionRouteOpts}, thus a test gives a small value for `P`.
  */
-export type AttentionRuntime<P = Pool> = {
-    readonly pool: P;
+export type AttentionRuntime<P = ReadPool> = {
+    readonly reads: P;
     readonly askGateway: AskGateway;
     readonly work: Pick<WorkSurface, "attention">;
     readonly runs: Pick<HarnessRuntime["runs"], "openAsksOfRuns">;
 };
 
 /** Each read of an attention request. Tests replace each one, because the reads need Postgres or the SQLite file. */
-export type AttentionRouteOpts<P = Pool> = {
+export type AttentionRouteOpts<P = ReadPool> = {
     /** Each pending ask of the runtime. It rejects on a failure. */
     readonly pendingAsks: (runtime: AttentionRuntime<P>) => Promise<readonly PendingAsk[]>;
     /** The id of each run with a live workflow, the newest start first, at most `limit`. */
@@ -93,7 +93,7 @@ export function attentionRoutes<P>(boot: ServerBoot<AttentionRuntime<P>>, opts: 
 
     routes.get("/", runtimeGate, async (c) => {
         const runtime = c.get("runtime");
-        const pool = runtime.pool;
+        const pool = runtime.reads;
         const limit = parseCount(c.req.query("limit"), DEFAULT_RECENT_THREADS_LIMIT);
 
         const baseline = opts.seenBaseline();
