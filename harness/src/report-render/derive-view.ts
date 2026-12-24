@@ -13,13 +13,21 @@ import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { deriveChart, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
 import { toNumber, type ChartGroup } from "./figures/common.js";
+import { groupTests } from "./p-brackets.js";
 import type { RenderTrack } from "./types.js";
 import { MAX_FACT_GROUPS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
 import { drawSettings, type ChartSize, type LookedChart } from "./view-look.js";
 import { cellOf, chartColumns, chartParts, chartRows, shownRows, type ChartView, type ViewTable } from "./view-rows.js";
 
-/** The tables of a view: its own, and the ones of the trees of a heatmap. */
-export type ViewTables = { readonly table: ViewTable; readonly trees: { readonly x?: ViewTable; readonly y?: ViewTable } };
+/**
+ * The tables of a view: its own, the ones of the trees of a heatmap, and the one of the tests of a bar chart or a box
+ * plot. `tests` holds each column of its file, because a filter of the view also picks the tests.
+ */
+export type ViewTables = {
+    readonly table: ViewTable;
+    readonly trees: { readonly x?: ViewTable; readonly y?: ViewTable };
+    readonly tests?: ViewTable;
+};
 
 /** `shown` is the place in the file of each row of the chart. */
 export type DerivedView = DerivedChart & Pick<LookedChart, "seriesGroups"> & { readonly shown: readonly number[]; readonly facts: ViewFacts };
@@ -31,13 +39,15 @@ const MAX_VIEW_BINS = 200;
 const MAX_HISTOGRAM_GROUPS = 500;
 
 /** Derive the chart of a view from its tables. `size` is the size of the chart in an app, and the page has its own. The error is a sentence for the reader of a refusal. */
-export function deriveView(view: ChartView, { table, trees }: ViewTables, size?: ChartSize): Result<DerivedView, string> {
+export function deriveView(view: ChartView, { table, trees, tests: testTable }: ViewTables, size?: ChartSize): Result<DerivedView, string> {
     const shown = shownRows(view, table);
     if (shown.isErr()) return err(shown.error);
     if (shown.value.length === 0) return err(`no row passes the filters of the view, and the file has ${String(table.rowCount)} rows; nothing was drawn`);
 
     const fault = markFault(view, table, shown.value);
     if (fault !== undefined) return err(fault);
+    const tests = groupTests(view, testTable);
+    if (tests.isErr()) return err(tests.error);
 
     const marks: MarkSettings = {
         means: true,
@@ -52,7 +62,7 @@ export function deriveView(view: ChartView, { table, trees }: ViewTables, size?:
     };
     const derived = deriveChart(blockOf(view), chartRows(table, shown.value), chartColumns(view.chart), inputs);
     if (derived.isErr()) return err(derived.error.detail);
-    const looked = drawSettings(derived.value, { view, table, shown: shown.value, size });
+    const looked = drawSettings(derived.value, { view, table, shown: shown.value, tests: tests.value, size });
     if (looked.isErr()) return err(looked.error);
     const { option, seriesRows, seriesGroups, names, leftOut } = looked.value;
     const { groups } = derived.value;

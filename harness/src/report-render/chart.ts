@@ -1628,14 +1628,14 @@ const BOX_GAP_SHARE = 0.3;
  * The slot of one box of a grouped box chart, as the chart runtime lays out its boxes: the boxes of one category
  * share 80 percent of the band, and a gap of 30 percent of one share sits between two boxes.
  */
-function boxSlot(place: number, count: number): Slot {
+export function boxSlot(place: number, count: number): Slot {
     const gap = (GROUP_SPAN / count) * BOX_GAP_SHARE;
     const width = (GROUP_SPAN - gap * (count - 1)) / count;
     return { center: roundFraction(width / 2 - GROUP_SPAN / 2 + place * (gap + width)), width: roundFraction(width) };
 }
 
 /** The slot of one bar, and of one violin: an equal part of the band for each group. */
-function barSlot(place: number, count: number): Slot {
+export function barSlot(place: number, count: number): Slot {
     return { center: slotOffset(place, count), width: roundFraction(GROUP_SPAN / count) };
 }
 
@@ -1648,7 +1648,7 @@ function roundFraction(value: number): number {
  * The hidden value axis over the category bands of a box or a violin. The value `i` sits at the center of the
  * category `i`, as on the category axis, thus a point or a median line states its place inside a slot.
  */
-function slotAxis(count: number): EchartOption {
+export function slotAxis(count: number): EchartOption {
     return { type: "value", min: -0.5, max: count - 0.5, show: false };
 }
 

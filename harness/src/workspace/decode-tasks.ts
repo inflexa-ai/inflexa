@@ -82,7 +82,7 @@ export type ViewFile = Pick<TableTask, "path" | "bytes" | "archive" | "format">;
 /** The most decompressed bytes and the most cells of the used columns, over all files of a view. */
 export type ViewBudget = { readonly bytes: number; readonly cells: number };
 
-/** The card of a view from its file and the files of its trees. The rows stay in the worker. */
+/** The card of a view from its file, the files of its trees, and the file of its tests. The rows stay in the worker. */
 export type ViewCardTask = { readonly kind: "view-card"; readonly files: ViewFiles<ViewFile>; readonly budget: ViewBudget } & ViewCardInput;
 
 /** The columns and the count of the rows of a Parquet file, from the bytes of its footer. */
@@ -175,7 +175,7 @@ function gzipStart(start: Uint8Array, cap: number): Uint8Array | undefined {
 async function viewFileRows({ files, view, budget }: ViewCardTask): Promise<ViewFiles<ViewFileRows> | FileRefusal | OverBudget> {
     let bytes = 0;
     let cells = 0;
-    const rowsOf = async (file: ViewFile, columns: readonly string[]): Promise<ViewFileRows | FileRefusal | OverBudget> => {
+    const rowsOf = async (file: ViewFile, columns: readonly string[] | undefined): Promise<ViewFileRows | FileRefusal | OverBudget> => {
         const { path, archive, format } = file;
         const refused = (refusal: TableRefusal): FileRefusal => ({ kind: "file", path, refusal });
         const named = namedBytes(file.bytes, path, archive && { ...archive, entryCap: Math.min(archive.entryCap, budget.bytes - bytes) });
@@ -200,7 +200,10 @@ async function viewFileRows({ files, view, budget }: ViewCardTask): Promise<View
         if ("kind" in rows) return rows;
         trees[axis] = rows;
     }
-    return { table, trees };
+    // Each column, because a filter of the view can name one that the chart does not read.
+    const tests = files.tests === undefined ? undefined : await rowsOf(files.tests, undefined);
+    if (tests !== undefined && "kind" in tests) return tests;
+    return { table, trees, tests };
 }
 
 /** Run one decode task. The worker entry calls it, and a test can call it in its own process. */

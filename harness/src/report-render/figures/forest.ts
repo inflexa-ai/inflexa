@@ -317,7 +317,7 @@ function roundRatio(value: number): number {
  * The `p` channel names a p-value column whatever its name, thus the cell takes the kind of a p-value. A stored
  * zero prints the bound under the smallest positive p of the column, and never a bare zero.
  */
-function pText(cell: Cell | undefined, column: string, bound: number | undefined): string {
+export function pText(cell: Cell | undefined, column: string, bound: number | undefined): string {
     if (cell === undefined || cell === "") return "";
     return chartNumberText(formatNumberCell(cell, selectNumberKind(column, cell, "p-value"), bound).text);
 }
