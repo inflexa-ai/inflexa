@@ -156,6 +156,64 @@ function pending(sourceId: string): boolean {
     return getSourceState(sourceId)._unsafeUnwrap()?.state.profilePending ?? false;
 }
 
+describe("a source whose staged folder is empty", () => {
+    const emptied: SourceProfilePorts = {
+        ...profiles,
+        refreshIndexRootFacts: ({ indexRootId }) => {
+            facts.push(indexRootId);
+            return errAsync({ kind: "emptied" });
+        },
+    };
+
+    test("scenario: a person removes the last item, and the profile goes with it", async () => {
+        const work = createSourceWork(optsWith());
+        await work.start({ rows, profiles });
+        const { id, projectId, itemId } = folderSource();
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        expect(removedProfiles).toEqual([]);
+        const removing = createSourceWork(optsWith());
+        await removing.start({ rows, profiles: emptied });
+        removeItem(projectId, itemId, Date.now())._unsafeUnwrap();
+
+        (await removing.pass(id, "remove"))._unsafeUnwrap();
+        await Promise.sleep(20);
+
+        expect(removedProfiles).toEqual([id]);
+    });
+
+    test("scenario: a person removes an item, and another item shows no file: the profile stays", async () => {
+        const work = createSourceWork(optsWith());
+        await work.start({ rows, profiles: emptied });
+        const { id, projectId, dir, itemId } = folderSource();
+        const other = join(tmp("inflexa-queue-src-"), "unmounted");
+        mkdirSync(other);
+        addItems(projectId, [{ id: randomUUIDv7(), path: other, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        removeItem(projectId, itemId, Date.now())._unsafeUnwrap();
+
+        (await work.pass(id, "remove"))._unsafeUnwrap();
+        await Promise.sleep(20);
+
+        expect(existsSync(dir)).toBe(true);
+        expect(facts).not.toEqual([]);
+        expect(removedProfiles).toEqual([]);
+    });
+
+    test("scenario: the folder of an item shows no file, and the profile stays", async () => {
+        const work = createSourceWork(optsWith());
+        await work.start({ rows, profiles: emptied });
+        const { id, dir } = folderSource();
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        rmSync(join(dir, "counts.csv"));
+
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
+        await Promise.sleep(20);
+
+        expect(facts).not.toEqual([]);
+        expect(removedProfiles).toEqual([]);
+    });
+});
+
 describe("the profile trigger of a source", () => {
     test("scenario: an open starts the profile with no message, after the facts", async () => {
         const order: string[] = [];
