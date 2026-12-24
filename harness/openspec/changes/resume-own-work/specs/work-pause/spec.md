@@ -1,0 +1,76 @@
+## MODIFIED Requirements
+
+### Requirement: A host lists the active work, and resumes paused work
+
+The runtime MUST give `CoreRuntime.work`, of the type `WorkSurface`, with `list(analysisId?)`, `stop(session, workId)`, `resume(session, workId)`, and `hold(session, workId)`. A work is a chat turn, a run, or a background call (see "A background call is a kind of work"). The profile of an index root belongs to no analysis, thus it is no work of this surface. `WorkKind` gives its kind, and `Work` is one item of the list.
+
+With an analysis id, `list` MUST give each active work of that analysis. With no analysis id, `list` MUST give each active work of each analysis. Each item MUST carry the analysis id of its work. The count of the reads of one `list` MUST NOT depend on the count of analyses or of work.
+
+`list` MUST give one item for each work id. Each item MUST hold each active waiting workflow of the work in `waiting`, with its waiter. For a work that runs and does not wait, `waiting` MUST be empty. A workflow is active when its DBOS status is `PENDING` or `ENQUEUED`. `list` MUST find the work as follows:
+
+- A turn: the turn that holds a thread, only when the workflow of the turn is active. A claim of a thread can stay after its turn ends.
+- A run: each run whose row is `running`. The run canceler also closes a row whose workflow ended.
+- The work of each active waiting workflow that belongs to an analysis.
+
+`list` MUST skip and delete a row of a pause whose workflow is no longer active.
+
+`resume` MUST send one message to the topic of each waiting workflow of the work. The send MUST carry an idempotency key from the id of the pause. Thus a message never ends a later pause, and a second resume of the same pause sends nothing new. For a turn, `resume` MUST first put the credential of the session for the turn. Work of a different analysis than the session MUST give `not_found`.
+
+Only the person who started the work MUST resume it: the `identity.user` of the session MUST equal the user id of each waiting workflow of the work. This applies to each kind of work, and to a sub-agent and a background call that wait under a turn. For another person, and for work with no recorded person, `resume` MUST give `refused` with a reason. It MUST send no message, MUST NOT renew a run credential, and MUST NOT change the credential or the identity of the thread.
+
+A resume in `retrying` MUST end the wait at once. Thus one call gives "retry now" and "resume".
+
+#### Scenario: A resume ends each wait of a run
+
+- **GIVEN** a run whose two sandbox steps wait in `paused`
+- **WHEN** a host calls `resume` with the run id
+- **THEN** the result is `resumed` with two workflows, and each step sends its request again
+
+#### Scenario: A second resume does no harm
+
+- **GIVEN** a step that waits in `paused`
+- **WHEN** a host calls `resume` two times, and the step pauses again after the first resume
+- **THEN** the second pause still waits
+
+#### Scenario: A list does not show a row of an ended workflow
+
+- **GIVEN** a row of a pause of a turn whose workflow an operator canceled
+- **WHEN** a host lists the active work of the analysis
+- **THEN** the list does not hold that turn, and the row is gone
+
+#### Scenario: A run that runs is active work
+
+- **GIVEN** a run whose row is `running`, and no waiting workflow of the run
+- **WHEN** a host lists the active work of the analysis
+- **THEN** the list holds the run with the kind `run` and an empty `waiting`
+
+#### Scenario: A turn that ended is not active work
+
+- **GIVEN** a turn whose workflow ended
+- **WHEN** a host lists the active work of the analysis
+- **THEN** the list does not hold that turn
+
+#### Scenario: A list with no analysis id gives the work of each analysis
+
+- **GIVEN** a turn of the analysis `a1` that waits in `paused`, and a run of the analysis `a2` whose step waits in `paused`
+- **WHEN** a host calls `list` with no analysis id
+- **THEN** the list holds the turn with the analysis id `a1` and the run with the analysis id `a2`, each with its waiting workflow
+
+#### Scenario: A list with no analysis id and no work
+
+- **GIVEN** no active work in any analysis
+- **WHEN** a host calls `list` with no analysis id
+- **THEN** the list is empty
+
+#### Scenario: Another person cannot resume a turn
+
+- **GIVEN** a paused turn that one person started, and a second person of the same analysis
+- **WHEN** the second person resumes the turn
+- **THEN** the result is `refused`, the turn stays paused, and the thread keeps the credential of the first person
+- **AND** a resume by the first person continues the turn under their credential
+
+#### Scenario: Another person cannot resume a call of a turn
+
+- **GIVEN** a turn whose sub-agent waits in `paused`, and a second person of the same analysis
+- **WHEN** the second person resumes the work of the turn
+- **THEN** the result is `refused`, and the sub-agent stays paused
