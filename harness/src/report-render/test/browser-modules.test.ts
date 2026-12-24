@@ -19,6 +19,7 @@ import { ReferenceLedger } from "../references.js";
 import { walkBlocks } from "../../report-model/block-walk.js";
 
 const BROWSER_MODULES = [
+    "contracts/cell-draw-order",
     "contracts/report-blocks",
     "contracts/report-reference",
     "contracts/report-view",

@@ -285,6 +285,9 @@ export function deriveChartOption(
     return deriveChart(block, rows, columns, inputs, opts).map((derived) => derived.option);
 }
 
+/** What a filter hides from the rows of a chart: the place in the file of each row, and each value of the group column in the order of the file. */
+export type ChartFile = { readonly places: readonly number[]; readonly groups: () => readonly string[] };
+
 /**
  * The resolved parts of a chart beside the rows of its binding: the value of each statistic, in block order,
  * the rows of the track, and the rows of the tree of each axis. A block that declares none of them takes no
@@ -294,6 +297,8 @@ export type ChartInputs = {
     readonly statistics?: readonly RenderStatistic[];
     readonly track?: RenderTrack;
     readonly trees?: RenderTrees;
+    /** Absent when the rows are the whole file. */
+    readonly file?: ChartFile;
 };
 
 /** The options of the chart derivation: the figure modules that the dispatch asks first. */
@@ -650,6 +655,7 @@ function deriveFigure(
         track: track.value,
         trees: trees.value,
         textPx: CHART_PAGE_TEXT_PX,
+        file: inputs.file,
         compose: (composition, extras) => deriveComposition(block.id, composition, rows, columns, labels, { ...extras, focus: block.focus, meanings }),
     };
     return figure.derive(block, rows, context);
