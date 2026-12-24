@@ -815,6 +815,10 @@ export type { FinishedWorkReader } from "./execution/run-synthesis.js";
 export { FILE_KINDS, FILE_KIND_IDS } from "./contracts/file-notes.js";
 export type { FileKind, FileNote, GroupMembers, NoteTarget } from "./contracts/file-notes.js";
 
+// The kept state of the workbench of a person in an analysis. The host takes the person from its session, and checks the access and the types of a request.
+export { MAX_WORKBENCH_STATE_BYTES, readWorkbenchState, writeWorkbenchState } from "./state/workbench-states.js";
+export type { WorkbenchState, WorkbenchWrite, WorkbenchWriteError } from "./state/workbench-states.js";
+
 // Analysis reclamation — `purgeAnalysis` reclaims an analysis's whole Postgres
 // footprint from its id alone; workspace files stay the embedder's to dispose of.
 export { createAnalysisPurge } from "./state/purge-analysis.js";
