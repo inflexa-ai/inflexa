@@ -21,7 +21,7 @@ Each group starts with its red tests, and it is complete when they pass.
 
 ## 4. The names of a volcano plot
 
-- [ ] 4.1 Eight names. Test: the count of the names
+- [x] 4.1 Eight names. Test: the count of the names
 
 ## 5. The review
 

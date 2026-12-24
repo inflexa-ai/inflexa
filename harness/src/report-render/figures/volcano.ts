@@ -5,7 +5,7 @@
  * - The null points draw under the signal points, in gray and smaller. The down side takes the blue of the
  *   palette and the up side takes its vermilion.
  * - The legend names each side with the count of its points.
- * - The ten most significant signal points that carry a name show it. The derivation places each name clear of
+ * - The eight most significant signal points that carry a name show it. The derivation places each name clear of
  *   the other names and of the points, with a leader line to its point. The names place again for the plot and
  *   the text size of each export, and a name that finds no place clear of the earlier names does not print
  *   there.
@@ -56,7 +56,7 @@ import type { FigureContext, FigureMember, FigureModule } from "./index.js";
 import { placeLeaderNames, type NamedPoint } from "./label-room.js";
 
 /** The count of signal points that show their name. */
-export const VOLCANO_LABEL_COUNT = 10;
+export const VOLCANO_LABEL_COUNT = 8;
 
 /** The sides of a point where a volcano name sits, in the order that the figure tries them. */
 export const VOLCANO_NAME_SIDES = ["right", "left", "top"] as const;
