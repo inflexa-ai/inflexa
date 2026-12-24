@@ -4,7 +4,7 @@
 
 ### Requirement: The page of the frame for HTML files has its own headers
 
-The bundle can hold the page `html-frame.html` at its root. The app shows an untrusted HTML file of an analysis in this page. `/gui/html-frame.html` MUST give the file of the bundle byte for byte. Its responses with status 200, 206, and 304 MUST carry exactly these values:
+The bundle can hold the page `html-frame.html` at its root. The app shows an untrusted HTML file of an analysis in this page. `/gui/html-frame.html` MUST give the file of the bundle byte for byte. Its responses to `GET` and `HEAD` with status 200, 206, and 304 MUST carry exactly these values:
 
 - `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src blob: data:; font-src blob: data:; media-src blob: data:; worker-src blob: data:; form-action 'none'; frame-ancestors 'self'`
 - `X-Content-Type-Options: nosniff`
