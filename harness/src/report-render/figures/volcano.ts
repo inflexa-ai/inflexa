@@ -26,7 +26,7 @@ import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import type { ChartRow, EchartOption } from "../chart.js";
 import { CHART_PALETTE, MUTED_CHART_COLOR } from "../design.js";
 import type { RenderProblem } from "../types.js";
-import { pValueFault, transformColumn, withFigureGroups, type ChartGroup } from "./common.js";
+import { pValueFault, SERIES_ROWS_MEMBER, transformColumn, withFigureGroups, type ChartGroup } from "./common.js";
 import {
     axisOf,
     BELOW_RESOLUTION_SYMBOL,
@@ -199,9 +199,8 @@ function zeroSeries(
     nameOf: ((index: number) => string) | undefined,
 ): EchartOption[] {
     return classification.categories.flatMap((category, place) => {
-        const data = zeroRows
-            .filter((index) => classification.categoryOf(xs[index] ?? null, zeroY, index) === category.name)
-            .map((index) => (nameOf === undefined ? [xs[index] ?? 0, zeroY] : { name: nameOf(index), value: [xs[index] ?? 0, zeroY] }));
+        const members = zeroRows.filter((index) => classification.categoryOf(xs[index] ?? null, zeroY, index) === category.name);
+        const data = members.map((index) => (nameOf === undefined ? [xs[index] ?? 0, zeroY] : { name: nameOf(index), value: [xs[index] ?? 0, zeroY] }));
         if (data.length === 0) return [];
         return [
             {
@@ -211,6 +210,7 @@ function zeroSeries(
                 ...sideLayer(place, BELOW_RESOLUTION_SYMBOL_PX, BELOW_RESOLUTION_SYMBOL_PX),
                 tooltip: BELOW_RESOLUTION_TOOLTIP,
                 data,
+                [SERIES_ROWS_MEMBER]: Uint32Array.from(members),
             },
         ];
     });

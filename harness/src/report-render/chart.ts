@@ -85,6 +85,7 @@ import {
     continuousScale,
     FIGURE_BODY_MEMBER,
     FIGURE_GROUPS_MEMBER,
+    SERIES_ROWS_MEMBER,
     type ChartGroup,
     firstAppearance,
     guideLine,
@@ -312,7 +313,24 @@ function reportLayout(raw: EchartOption, title: string | undefined): EchartOptio
     const { [FIGURE_BODY_MEMBER]: _body, [FIGURE_GROUPS_MEMBER]: _groups, ...rest } = raw;
     const option = normalizeEchartSpec(rest, { title });
     delete option.toolbox;
+    if (isUnknownArray(option.series)) option.series = option.series.map(withoutRows);
     return applyFigureRules(thinnedLabels(option));
+}
+
+function withoutRows(entry: unknown): unknown {
+    const series = parseUnknownRecord(entry);
+    if (series?.[SERIES_ROWS_MEMBER] === undefined) return entry;
+    const { [SERIES_ROWS_MEMBER]: _rows, ...rest } = series;
+    return rest;
+}
+
+/** The rows of the items of each series, in the order of the series. A series that draws no row for an item has none. */
+function seriesRowsOf({ series }: EchartOption): DerivedChart["seriesRows"] {
+    if (!isUnknownArray(series)) return [];
+    return series.map((entry) => {
+        const rows = parseUnknownRecord(entry)?.[SERIES_ROWS_MEMBER];
+        return rows instanceof Uint32Array ? rows : undefined;
+    });
 }
 
 /**
@@ -363,6 +381,8 @@ export type DerivedChart = {
     readonly widthPx?: number;
     /** The groups that the figure makes itself, for example the two sides of a volcano. A chart whose groups are the values of a column has none here. */
     readonly groups?: readonly ChartGroup[];
+    /** For each series, the place of each item in the rows of the chart, or `undefined` where an item is not one row. */
+    readonly seriesRows: readonly (Uint32Array | undefined)[];
 };
 
 const GroupsSchema = z.array(z.object({ name: z.string(), rows: z.number() }));
@@ -379,7 +399,7 @@ export function deriveChart(
         const option = reportLayout(raw, block.title);
         const bodyPx = bodyPxOf(raw, option);
         const groups = GroupsSchema.safeParse(raw[FIGURE_GROUPS_MEMBER]);
-        return { option, bodyPx, widthPx: blockWidthOf(option, bodyPx), groups: groups.success ? groups.data : undefined };
+        return { option, bodyPx, widthPx: blockWidthOf(option, bodyPx), groups: groups.success ? groups.data : undefined, seriesRows: seriesRowsOf(raw) };
     });
 }
 
@@ -1262,23 +1282,24 @@ function derivePointForm(
     const yAxis = orderedAxis(block.id, rows, y, "y", axisTitles(block.labels, y), block.orders.y, namesCategories(block.meanings, y));
     if (yAxis.isErr()) return err(yAxis.error);
     // A line runs along its x axis. An ordered category axis sets that order, and every other axis reads the cells.
-    const places = block.orders.x !== undefined ? categoryPlaces(xAxis.value) : undefined;
+    const xPlaces = block.orders.x !== undefined ? categoryPlaces(xAxis.value) : undefined;
     const xText = xAxis.value.type === "category";
     const yText = yAxis.value.type === "category";
     const pairOf = (row: ChartRow): (Cell | undefined)[] => [xText ? categoryCell(row[x]) : row[x], yText ? categoryCell(row[y]) : row[y]];
 
-    const series = groupedSeries(rows, group, (groupRows, name) => {
+    const series = groupedSeries(rows, group, (groupRows, name, places) => {
         const entry: EchartOption = {
             type: form,
             ...categoryStyle(name, focused.value),
-            data: form === "line" ? sortByX(groupRows.map(pairOf), places) : groupRows.map(pairOf),
+            data: form === "line" ? sortByX(groupRows.map(pairOf), xPlaces) : groupRows.map(pairOf),
         };
         if (name !== undefined) entry.name = categoryName(name);
         if (form === "line") {
             entry.showSymbol = false;
         } else {
             entry.large = true;
-            entry.largeThreshold = 2000;
+            entry.largeThreshold = LARGE_SCATTER_THRESHOLD;
+            entry[SERIES_ROWS_MEMBER] = Uint32Array.from(places);
         }
         return entry;
     });
@@ -3032,7 +3053,14 @@ function buildSeries(
     const { data, itemObjects } = seriesData(entry, points, context.labeled, isHorizontalBar(entry.declared), itemFocus);
     // A color or a size reads one member of each item, and the large path of the runtime draws one fill.
     const perPoint = itemObjects || entry.color !== undefined || entry.size !== undefined;
-    const option = { type: runtimeType(form), name, ...seriesItemStyle(color, form, context.density), ...formOptions(form, context.density, perPoint), data };
+    const option: EchartOption = {
+        type: runtimeType(form),
+        name,
+        ...seriesItemStyle(color, form, context.density),
+        ...formOptions(form, context.density, perPoint),
+        data,
+    };
+    if (form === "scatter") option[SERIES_ROWS_MEMBER] = Uint32Array.from(points, ({ index }) => index);
     const drawn: EmittedSeries = { option, carriesMarks: true, muted: color === MUTED_CHART_COLOR, empty: data.length === 0, auxiliary: false, entry };
     if (entry.low === undefined || entry.high === undefined) {
         return ok([drawn]);
@@ -3799,21 +3827,20 @@ function inferAxis(rows: readonly ChartRow[], column: string, axis: "x" | "y", t
 function groupedSeries(
     rows: readonly ChartRow[],
     groupCol: string | undefined,
-    make: (groupRows: readonly ChartRow[], name: Cell | undefined) => EchartOption,
+    make: (groupRows: readonly ChartRow[], name: Cell | undefined, places: readonly number[]) => EchartOption,
 ): EchartOption[] {
     if (groupCol === undefined) {
-        return [make(rows, undefined)];
+        return [make(rows, undefined, [...rows.keys()])];
     }
-    const series: EchartOption[] = [];
-    for (const name of firstAppearance(rows.map((row) => row[groupCol]))) {
-        series.push(
-            make(
-                rows.filter((row) => row[groupCol] === name),
-                name,
-            ),
-        );
+    const groups = new Map<Cell | undefined, { rows: ChartRow[]; places: number[] }>();
+    for (const [place, row] of rows.entries()) {
+        const name = row[groupCol];
+        const group = groups.get(name) ?? { rows: [], places: [] };
+        group.rows.push(row);
+        group.places.push(place);
+        groups.set(name, group);
     }
-    return series;
+    return [...groups].map(([name, group]) => make(group.rows, name, group.places));
 }
 
 /**
