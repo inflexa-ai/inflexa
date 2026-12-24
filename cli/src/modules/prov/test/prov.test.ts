@@ -787,7 +787,7 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
         await flushProvenanceAsync();
 
         expect(present(getAnalysisProvenance("a1")._unsafeUnwrap())).toContain("CreateAnalysis");
-        expect(await verifyAnalysisIntegrity("a1")).toEqual({ status: "valid" });
+        expect(await verifyAnalysisIntegrity("a1")).toEqual({ status: "valid", chainHash: present(getAnalysisIntegrity("a1")._unsafeUnwrap()?.chainHash) });
         expect(readFileSync(key, "utf8")).toBe(good);
 
         resetSigningForTests(null);

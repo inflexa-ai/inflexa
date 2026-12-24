@@ -261,14 +261,42 @@ describe("GET {A}/provenance/verify", () => {
         expect(await jsonBody(get("verify"))).toHaveProperty("status", "tampered");
     });
 
+    test("names the stored document that it checked with its chain hash, for each status (scenarios: The verdict names its document, The document has no signature)", async () => {
+        const both = async (): Promise<{ verified: unknown; shown: unknown }> => {
+            const verified = await jsonBody(get("verify"));
+            const shown = z.object({ chainHash: z.string() }).parse(await jsonBody(get("document")));
+            return { verified, shown: shown.chainHash };
+        };
+        updateAnalysisProvenance(ANALYSIS.id, "{}", "first", "00")._unsafeUnwrap();
+        expect(await both()).toEqual({ verified: { status: "no-key", chainHash: "first" }, shown: "first" });
+
+        (await loadOrGenerateKeypair())._unsafeUnwrap();
+        updateAnalysisProvenance(ANALYSIS.id, "{}", "second", "00")._unsafeUnwrap();
+        const detail = "chain hash mismatch: the PROV-JSON has been modified since it was signed";
+        expect(await both()).toEqual({ verified: { status: "tampered", detail, chainHash: "second" }, shown: "second" });
+
+        db()._unsafeUnwrap().run("UPDATE analyses SET provenance_chain_hash = NULL, provenance_signature = NULL WHERE id = ?", [ANALYSIS.id]);
+        expect(await both()).toEqual({ verified: { status: "unsigned", chainHash: "" }, shown: "" });
+    });
+
+    test("gives no chain hash without a document (scenario: No document)", async () => {
+        expect(await jsonBody(get("verify"))).toEqual({ status: "empty" });
+        writeFileSync(join(home, "prov_key.json"), "not json");
+        const damaged = await jsonBody(get("verify"));
+        expect(damaged).toHaveProperty("status", "verify-error");
+        expect(damaged).not.toHaveProperty("chainHash");
+    });
+
     test("a damaged key gives `verify-error` with the file and the remedy, for each state of the chain", async () => {
         const key = join(home, "prov_key.json");
         writeFileSync(key, "not json");
-        const verdict = z.object({ status: z.literal("verify-error"), detail: z.string() });
+        const verdict = z.strictObject({ status: z.literal("verify-error"), detail: z.string(), chainHash: z.string().optional() });
 
         expect(verdict.parse(await jsonBody(get("verify"))).detail).toContain(`${key} is damaged`);
         storeLineageDocument();
-        expect(verdict.parse(await jsonBody(get("verify"))).detail).toContain(`${key} is damaged`);
+        const withDocument = verdict.parse(await jsonBody(get("verify")));
+        expect(withDocument.detail).toContain(`${key} is damaged`);
+        expect(withDocument.chainHash).toBe("chain");
         expect(readFileSync(key, "utf8")).toBe("not json");
     });
 
@@ -284,7 +312,10 @@ describe("GET {A}/provenance/verify", () => {
             await flushProvenanceAsync();
             writeFileSync(key, good);
 
-            expect(await jsonBody(get("verify"))).toEqual({ status: "valid" });
+            expect(await jsonBody(get("verify"))).toEqual({
+                status: "valid",
+                chainHash: present(getAnalysisIntegrity(ANALYSIS.id)._unsafeUnwrap()?.chainHash),
+            });
         } finally {
             resetProvenanceRecorderForTests();
         }
@@ -293,7 +324,7 @@ describe("GET {A}/provenance/verify", () => {
     test("an absent key gives `no-key`, and the check makes no key", async () => {
         storeLineageDocument();
 
-        expect(await jsonBody(get("verify"))).toEqual({ status: "no-key" });
+        expect(await jsonBody(get("verify"))).toEqual({ status: "no-key", chainHash: "chain" });
         expect(existsSync(join(home, "prov_key.json"))).toBe(false);
     });
 });
@@ -436,7 +467,7 @@ describe("a stored document of tsprov 0.6.0", () => {
     test("verifies, and gives the same lineage with each size, duration, and exit code", async () => {
         await storeSigned();
 
-        expect(await jsonBody(get("verify"))).toEqual({ status: "valid" });
+        expect(await jsonBody(get("verify"))).toEqual({ status: "valid", chainHash: stored.chainHash });
         expect<object>(deriveLineageModel(stored.document)._unsafeUnwrap()).toEqual(stored.lineage);
         expect(await jsonBody(get("lineage?ref=runs/r1/s1/output/result.csv&format=json"))).toMatchObject({
             lineage: {
@@ -494,7 +525,10 @@ describe("a stored document of tsprov 0.6.0", () => {
             const integrity = getAnalysisIntegrity(ANALYSIS.id)._unsafeUnwrap();
             expect(integrity).toMatchObject({ prevChainHash: stored.chainHash });
             expect(integrity?.provenance).toContain('"inflexa:durationMs":{"$":"200000","type":"xsd:int"}');
-            expect(await jsonBody(get("verify"))).toEqual({ status: "valid" });
+            expect(await jsonBody(get("verify"))).toEqual({
+                status: "valid",
+                chainHash: present(getAnalysisIntegrity(ANALYSIS.id)._unsafeUnwrap()?.chainHash),
+            });
             expect(await jsonBody(get("runs/r1?format=json"))).toEqual(before);
         } finally {
             resetProvenanceRecorderForTests();

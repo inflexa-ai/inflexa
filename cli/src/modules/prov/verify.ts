@@ -10,7 +10,7 @@ import {
     type ProvAttestation,
     type ProvSigningError,
 } from "@inflexa-ai/prov-kernel";
-import type { VerifyResult } from "../../types/prov.ts";
+import type { ProvenanceVerification } from "../../api/provenance.ts";
 import { getAnalysisIntegrity } from "../../db/primary_query.ts";
 import { readFileResult } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
@@ -28,10 +28,11 @@ const log = getLogger("prov:verify");
 /**
  * Verify an analysis's stored provenance from its DB integrity columns: load the integrity data,
  * load the public key, and run the kernel's chained verification. Returns `null` when the analysis row
- * does not exist, or when its integrity columns cannot be read. The route `GET {A}/provenance/verify`
+ * does not exist, or when its integrity columns cannot be read. The chain hash of the result comes from the same read as the
+ * document that the kernel checks, because the recorder can store a newer document after it. The route `GET {A}/provenance/verify`
  * serves it to the `prov verify` command and to the TUI palette command.
  */
-export async function verifyAnalysisIntegrity(analysisId: string): Promise<VerifyResult | null> {
+export async function verifyAnalysisIntegrity(analysisId: string): Promise<ProvenanceVerification | null> {
     const integrity = getAnalysisIntegrity(analysisId).match(
         (i) => i,
         (e) => {
@@ -41,10 +42,12 @@ export async function verifyAnalysisIntegrity(analysisId: string): Promise<Verif
     );
     if (!integrity) return null;
 
+    const checked = integrity.provenance === null ? {} : { chainHash: integrity.chainHash ?? "" };
     const publicKey = await loadPublicKey();
     // Before the kernel sees the chain: a damaged key also stops the record, thus "empty" or "unsigned" would hide the cause.
-    if (publicKey.isErr()) return { status: "verify-error", detail: damagedKeyMessage(publicKey.error) };
-    return verifyProvenance(integrity.provenance, integrity.prevChainHash, integrity.chainHash, integrity.signature, publicKey.value);
+    if (publicKey.isErr()) return { status: "verify-error", detail: damagedKeyMessage(publicKey.error), ...checked };
+    const result = await verifyProvenance(integrity.provenance, integrity.prevChainHash, integrity.chainHash, integrity.signature, publicKey.value);
+    return { ...result, ...checked };
 }
 
 /**
