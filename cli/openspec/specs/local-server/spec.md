@@ -1431,7 +1431,7 @@ The list route MUST answer 400 `validation_error` when `path` is absent, is not 
 
 Each route under `/api/v1/fs` MUST take each path as an absolute path. The client MUST expand `~` with the home path before it sends a path. The server MUST remove each `.` and `..` segment of a path as text, before it resolves a symbolic link. Each path that a route gives MUST be absolute, with each symbolic link of its folders resolved. The one exception is `link.target` of a list entry, because it is the text that the link stores. The server MUST change a path to a relative path only inside its own code.
 
-The routes MUST NOT limit a path to a root. A person can browse and preview each place on the machine. The routes give what the same OS user can read with `ls -l` and `cat`. The routes MUST NOT write to the disk, with three exceptions. The guard of `analysisId` writes the lock file of the instance lock. The routes of the pins and of the recent files write their rows in the database of the server. `POST /api/v1/fs/folders` makes one empty folder for the picker. This write is permitted because it cannot change or remove data. The folder list, the recent-file read, and the input entries of the places read read the artifact ledger through the harness runtime for `origin` only. The places read also reads the run ledger, for the runs of an analysis only. Each route MUST answer while the boot of the runtime is not ready.
+The routes MUST NOT limit a path to a root. One rule for the links of an analysis applies to a preview and to a read with an `analysisId`. A person can browse and preview each place on the machine. The routes give what the same OS user can read with `ls -l` and `cat`. The routes MUST NOT write to the disk, with three exceptions. The guard of `analysisId` writes the lock file of the instance lock. The routes of the pins and of the recent files write their rows in the database of the server. `POST /api/v1/fs/folders` makes one empty folder for the picker. This write is permitted because it cannot change or remove data. The folder list, the recent-file read, and the input entries of the places read read the artifact ledger through the harness runtime for `origin` only. The places read also reads the run ledger, for the runs of an analysis only. Each route MUST answer while the boot of the runtime is not ready.
 
 #### Scenario: A folder outside each analysis
 
@@ -1457,7 +1457,7 @@ The routes MUST NOT limit a path to a root. A person can browse and preview each
 
 ### Requirement: The server gives the bytes of a file at an absolute path
 
-`GET /api/v1/fs/read?path=<absolute path>` MUST give the bytes of the file at the path. The path can name each file of the machine: a file of a workspace, a file of a declared input, or a file outside each analysis. The query value `analysisId` MUST NOT change which file the route reads.
+`GET /api/v1/fs/read?path=<absolute path>` MUST give the bytes of the file at the path. The path can name each file of the machine: a file of a workspace, a file of a declared input, or a file outside each analysis. The query value `analysisId` MUST NOT change which file the route reads. It adds only the rule for the links of an analysis.
 
 The server MUST do these steps:
 
@@ -1838,7 +1838,7 @@ The kind and the language MUST come from the file name only. The folder of the f
 
 ### Requirement: The server gives a preview of a file or a folder
 
-`GET /api/v1/fs/preview?path=<absolute path>` MUST give one member of the preview union for the file or the folder at the path. The path can name each file and each folder of the machine. The query value `analysisId` MUST NOT change the preview.
+`GET /api/v1/fs/preview?path=<absolute path>` MUST give one member of the preview union for the file or the folder at the path. The path can name each file and each folder of the machine. The query value `analysisId` MUST NOT change the content of the preview. It adds only the rule for the links of an analysis.
 
 The server MUST remove each `.` and `..` segment of the path as text. It MUST resolve each symbolic link of the path, and preview the real path. Thus a link gives the preview of its target. A symbolic link that replaces the last part of the real path after this resolve MUST NOT give a preview of its target. For a folder, the server MUST make sure after the read that the real path is still the folder that it opened. Otherwise it MUST answer 403 `forbidden`.
 
@@ -1941,6 +1941,59 @@ The server MUST run each disk operation of the route off the event loop. A file 
 - **GIVEN** the file `paper.pdf`, whose head holds a byte sequence that is not UTF-8
 - **WHEN** a client asks for its preview
 - **THEN** the member is `card` with the format `pdf` and the media type `application/pdf`
+
+### Requirement: A preview and a read of an analysis keep the links of an agent inside the project
+
+An agent can write into the workspace of its analysis and into the download folder of the project. `GET /api/v1/fs/preview` and `GET /api/v1/fs/read` with an `analysisId` MUST follow the path link by link. A link that one of these folders holds MUST end in the workspace, in the download folder, or in the Local files of the project. Otherwise the server MUST answer 403 `forbidden` with `details.code` `outside_project`, and the response holds no byte of the target.
+
+The folder that holds the link decides, not the start of the path. Thus a link of the person into the workspace does not open a link of the workspace that leads outside. The download folder counts as a folder of the agent, also when it is inside a folder of the Local files.
+
+When the disk does not show one of these folders now, the rule MUST apply to each link, because the link can be in that folder.
+
+A link in each other folder is the work of the person, and it MUST open as before. A path with no link MUST open as before. The server looks for the target before it applies the rule, thus a link to an absent path MUST answer 404 `not_found`, also when that path is outside the project. A request with no `analysisId` MUST NOT get this rule, thus the file picker can open each place on the machine. The routes `list` and `search` do not get this rule, because they take an `analysisId` for the origin of the entries only.
+
+The server MUST open the path that it checked. A link that comes into this path after the check MUST NOT give a byte of its target.
+
+#### Scenario: A link of the workspace that leads outside
+
+- **GIVEN** a link in the workspace of analysis `a1` to a file outside the project
+- **WHEN** a client asks for the preview or the bytes of the link with `analysisId=a1`
+- **THEN** the server answers 403 `forbidden` with `details.code` `outside_project`
+
+#### Scenario: A link of the download folder
+
+- **GIVEN** a link in the download folder of the project to a file outside the project
+- **WHEN** a client asks for the preview or the bytes of the link with the `analysisId`
+- **THEN** the server answers 403 `forbidden` with `details.code` `outside_project`
+
+#### Scenario: A link inside the project
+
+- **GIVEN** a link in the workspace to a file of the Local files of the project
+- **WHEN** a client asks for the preview or the bytes of the link with the `analysisId`
+- **THEN** the server gives the file
+
+#### Scenario: A link of the person
+
+- **GIVEN** a link to a file outside the project, in a folder of the Local files that is not the download folder
+- **WHEN** a client asks for the preview or the bytes of the link with the `analysisId`
+- **THEN** the server gives the file
+
+#### Scenario: A link that comes after the check
+
+- **GIVEN** a file of the workspace that becomes a link to outside after the server checked the path
+- **WHEN** the server opens the path
+- **THEN** the open fails, and the response holds no byte of the target
+
+#### Scenario: The folder of the analysis is not on the disk
+
+- **GIVEN** an analysis whose folder the disk does not show now
+- **WHEN** a client asks for the bytes of a link that leads outside the project, with the `analysisId`
+- **THEN** the server answers 403 `forbidden` with `details.code` `outside_project`
+
+#### Scenario: A link with no analysis
+
+- **WHEN** a client asks for the preview or the bytes of a link with no `analysisId`
+- **THEN** the server gives the target of the link
 
 ### Requirement: The preview route refuses a bad request with a named error
 
