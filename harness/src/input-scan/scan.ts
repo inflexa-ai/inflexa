@@ -49,8 +49,10 @@ export type ScanInputTreeArgs = {
 
 export type ListedInput = { readonly path: string; readonly file: ReadableFile };
 
-/** A file or a dataset that is known from its item, and that the listing did not name. */
-export type UnlistedFile = Pick<ScannedFile, "path" | "size" | "dataset">;
+type KnownFile = Pick<ScannedFile, "path" | "size" | "dataset">;
+
+/** A file or a dataset that is known from its item, and that the listing did not name. The version is that of the item. */
+export type UnlistedFile = KnownFile & { readonly version: string };
 
 /** A tree as the host lists it, with the folders that are one dataset taken out of its files. */
 export type TreeListing = {
@@ -130,7 +132,7 @@ export async function listTree(args: ScanInputTreeArgs): Promise<TreeListing> {
 
 /** The files and the datasets with their formats: from the bytes of the file that speaks for each group, else from the name. */
 async function withFormats({ session, fs }: ScanInputTreeArgs, { files: listed, datasets, unlisted }: TreeListing): Promise<ScannedFile[]> {
-    const known: UnlistedFile[] = [
+    const known: KnownFile[] = [
         ...listed.map(({ path, file }) => ({ path, size: file.size })),
         ...datasets.map(({ kind, path, members }) => ({
             path,

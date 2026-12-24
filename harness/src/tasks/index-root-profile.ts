@@ -37,9 +37,10 @@ import {
     ensureIndexRootRow,
     lockIndexRootProfiles,
     type IndexRootProfileEnd,
+    type IndexRootProfileEnding,
 } from "../state/index-root-profiles.js";
 import { resolveProjectViewOf, type ResolveProjectView, type ViewSession } from "../workspace/project-view.js";
-import { DATA_PROFILE_AGENT_ID, DATA_PROFILE_STEP_LITERAL, profileRevoke, runProfileBody, type DataProfileDeps, type ProfileEnd } from "./data-profile.js";
+import { DATA_PROFILE_AGENT_ID, DATA_PROFILE_STEP_LITERAL, profileRevoke, runProfileBody, type DataProfileDeps } from "./data-profile.js";
 
 /** The name of the workflow of an index root profile. */
 export const INDEX_ROOT_PROFILE_WORKFLOW = "index-root-profile";
@@ -118,7 +119,7 @@ export async function runIndexRootProfileBody(input: IndexRootProfileWorkflowInp
 async function settleProfile(
     input: IndexRootProfileWorkflowInput,
     workflowId: string,
-    end: ProfileEnd,
+    end: IndexRootProfileEnding,
     deps: IndexRootProfileBodyDeps,
     logger: Logger,
 ): Promise<void> {
@@ -140,7 +141,8 @@ async function settleProfile(
                 logger.warn("the row is not running under this attempt", { write: end.status });
                 return (await DBOS.getWorkflowStatus(nextWorkflowId)) !== null;
             }
-            recordRunCompleted({ workflow: "data_profile", status: end.status, durationMs: elapsedSinceIso(written.end.startedAt) });
+            if (end.status !== "unchanged")
+                recordRunCompleted({ workflow: "data_profile", status: end.status, durationMs: elapsedSinceIso(written.end.startedAt) });
             return written.end.kind === "next";
         },
         { name: "index-root-profile.settle" },
@@ -149,7 +151,7 @@ async function settleProfile(
         logger.info("the next attempt of the profile holds the run session", { nextWorkflowId });
         return;
     }
-    await profileRevoke(deps, runSession, logger)(end.status === "completed" ? "data-profile-completed" : "data-profile-failed");
+    await profileRevoke(deps, runSession, logger)(end.status === "failed" ? "data-profile-failed" : "data-profile-completed");
 }
 
 function launchOptionsOf(queue: LaunchQueue, workflowId: string, priority: number | undefined): LaunchOptions {

@@ -5,20 +5,27 @@
  * embedding is optional: a note whose embedding failed has none, and a search finds its file by the path and the columns.
  */
 
+import { createHash } from "node:crypto";
+
 import type { AgentSession } from "../auth/types.js";
 import type { FileNote } from "../contracts/file-notes.js";
 import type { Logger } from "../lib/logger.js";
 import type { EmbeddingProvider } from "../providers/types.js";
-import type { NoteWrite } from "../state/file-notes.js";
+import { noteKeyOf, type NoteWrite } from "../state/file-notes.js";
 
 /** `text` is `null` for a note with no words, which gets no embedding. */
-export type NoteToEmbed = Omit<NoteWrite, "embedding"> & { readonly text: string | null };
+export type NoteToEmbed = Omit<NoteWrite, "embedding" | "textDigest"> & { readonly text: string | null };
 
 /**
  * Notes embedded in one request. The embeddings API refuses a request over 300,000 tokens, and one input can hold 8,191,
  * thus 32 full inputs still fit in one request.
  */
 export const NOTE_EMBED_BATCH = 32;
+
+/** The digest of an embedded text. It holds the dimensions, thus a provider of another width embeds each text again. */
+export function textDigestOf({ dimensions }: EmbeddingProvider, text: string): string {
+    return createHash("sha256").update(`${dimensions}\n${text}`).digest("hex");
+}
 
 /** The words of a note as one text, with its warning. */
 export function noteText({ description, watchOut }: FileNote): string {
@@ -36,11 +43,15 @@ export function embeddedText(parts: readonly (string | null | undefined)[]): str
  *
  * A request that fails runs again note by note, thus a text that the provider refuses costs only its own embedding. When
  * each note of a page fails alone too, the provider is down, and the rest of the notes gets no request.
+ *
+ * `held` gives the digest of each stored note that has a vector. A note with an equal digest gets no request, and its
+ * write holds no vector, thus the store keeps the vector that it has.
  */
 export async function* embedNotes(
     deps: { readonly embedding: EmbeddingProvider; readonly logger: Logger },
     session: AgentSession,
     notes: readonly NoteToEmbed[],
+    held: ReadonlyMap<string, string> = new Map(),
 ): AsyncGenerator<NoteWrite[]> {
     const vectorsOf = async (texts: readonly string[]): Promise<readonly (readonly number[])[] | string> => {
         const embedded = await deps.embedding.embed([...texts], session);
@@ -50,8 +61,11 @@ export async function* embedNotes(
     let isDown = false;
     let failed = 0;
     for (let start = 0; start < notes.length; start += NOTE_EMBED_BATCH) {
-        const batch = notes.slice(start, start + NOTE_EMBED_BATCH);
-        const texts = batch.flatMap(({ text }) => (text === null ? [] : [text]));
+        const batch = notes.slice(start, start + NOTE_EMBED_BATCH).map((entry) => {
+            const textDigest = entry.text === null ? null : textDigestOf(deps.embedding, entry.text);
+            return { ...entry, textDigest, isHeld: textDigest !== null && held.get(noteKeyOf(entry.note)) === textDigest };
+        });
+        const texts = batch.flatMap(({ text, isHeld }) => (text === null || isHeld ? [] : [text]));
         const vectors = new Map<string, readonly number[]>();
         if (texts.length > 0 && !isDown) {
             const together = await vectorsOf(texts);
@@ -65,9 +79,9 @@ export async function* embedNotes(
                 isDown = texts.length > 1 && vectors.size === 0;
             }
         }
-        yield batch.map(({ text, ...write }) => {
-            const embedding = text === null ? null : (vectors.get(text) ?? null);
-            if (text !== null && embedding === null) failed++;
+        yield batch.map(({ text, isHeld, ...write }) => {
+            const embedding = text === null || isHeld ? null : (vectors.get(text) ?? null);
+            if (text !== null && !isHeld && embedding === null) failed++;
             return { ...write, embedding };
         });
     }

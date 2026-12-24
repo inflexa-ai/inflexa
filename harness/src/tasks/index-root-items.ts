@@ -20,7 +20,7 @@ import { recordIndexRootListing } from "../state/index-root-profiles.js";
 import { copyOutputColumns, ITEM_PAGE_ROWS, knownAnalyses, readListedPage } from "../state/items.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { PROJECT_ROOT } from "../workspace/read-access.js";
-import { belowRoot, bytesOf, digestOf, provesGone, writeListedItems } from "./listed-items.js";
+import { belowRoot, bytesOf, itemDigestOf, provesGone, writeListedItems } from "./listed-items.js";
 import { withStoredItems } from "./stored-listing.js";
 
 export type IndexRootItemsDeps = {
@@ -40,8 +40,8 @@ type IndexRootListing = {
 };
 
 /**
- * The files that a profile of the index root covers, each member of a dataset included. The signature holds only the files
- * that the listing named.
+ * The files that a profile of the index root covers, each member of a dataset included. The signature holds each of them,
+ * also one that the listing did not reach.
  */
 export type ListingSummary = {
     readonly count: number;
@@ -51,8 +51,8 @@ export type ListingSummary = {
     readonly provesGone: boolean;
 };
 
-/** What a profile of the index root covers, from the listing of the sync. */
-export type SyncedIndexRoot = { readonly described: TreeListing; readonly summary: ListingSummary };
+/** What a profile of the index root covers, from the listing of the sync. `outputFolders`: the folders of the known analyses, below the root. */
+export type SyncedIndexRoot = { readonly described: TreeListing; readonly summary: ListingSummary; readonly outputFolders: readonly string[] };
 
 export type IndexRootSyncFailure =
     | { readonly kind: "store_failed"; readonly cause: DbError }
@@ -135,12 +135,14 @@ function splitListing(root: string, all: TreeListing, known: ReadonlySet<string>
     return { all, described, places: [...places.values()] };
 }
 
-function summaryOf({ all, described: { files, datasets, unlisted } }: IndexRootListing): ListingSummary {
+function summaryOf(root: string, { all, described }: IndexRootListing): ListingSummary {
+    const { files, datasets, unlisted } = described;
     const inputs = [...files, ...datasets.flatMap(({ members }) => members)];
+    const count = unlisted.reduce((sum, { dataset }) => sum + (dataset?.members ?? 1), inputs.length);
     return {
-        count: unlisted.reduce((sum, { dataset }) => sum + (dataset?.members ?? 1), inputs.length),
+        count,
         totalBytes: unlisted.reduce((sum, { size }) => sum + size, bytesOf(inputs)),
-        signature: { count: inputs.length, digest: digestOf(inputs) },
+        signature: { count, digest: itemDigestOf(root, described) },
         provesGone: provesGone(all),
     };
 }
@@ -208,7 +210,11 @@ export function syncIndexRootItems(deps: IndexRootItemsDeps, session: AgentSessi
                 if (unreadCandidates.length > 0)
                     logger.warn("the metadata of folders that can be datasets was not read", { unreadCandidates: unreadCandidates.length });
                 return new ResultAsync(writeListing({ ...deps, logger }, indexRootId, listing, listedAfter))
-                    .map((): SyncedIndexRoot => ({ described: listing.described, summary: summaryOf(listing) }))
+                    .map((): SyncedIndexRoot => ({
+                        described: listing.described,
+                        summary: summaryOf(canonicalRootOf(indexRootId), listing),
+                        outputFolders: listing.places.map(({ folder }) => folder),
+                    }))
                     .mapErr((cause): IndexRootSyncFailure => ({ kind: "store_failed", cause }));
             }),
         );

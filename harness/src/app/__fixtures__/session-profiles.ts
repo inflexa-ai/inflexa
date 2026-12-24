@@ -57,7 +57,7 @@ export async function completeProfileOfSource(
     workflowId = `wf-${indexRootId}`,
 ): Promise<void> {
     await startSourceProfile(pool, indexRootId, workflowId);
-    await endSourceProfile(pool, indexRootId, workflowId, { status: "completed", result });
+    await endSourceProfile(pool, indexRootId, workflowId, { status: "completed", result, attempt: null });
 }
 
 /** A view whose project part holds the sources, in the order given, and no other analysis. */

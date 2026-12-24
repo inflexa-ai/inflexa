@@ -16,7 +16,7 @@ import type { Querier } from "../state/db.js";
 import { ITEM_PAGE_ROWS, readListedPage, type DatasetKind, type ItemOwner, type StoredListedItem } from "../state/items.js";
 
 /** A stored dataset. Its path starts with the root of the listing. */
-type StoredDataset = { readonly path: string; readonly kind: DatasetKind; readonly members: number; readonly size: number };
+type StoredDataset = { readonly path: string; readonly kind: DatasetKind; readonly members: number; readonly size: number; readonly version: string };
 
 /** The items that a listing does not prove gone. A data file with its index is here only when the listing does not name the two. */
 type StoredPart = { readonly files: readonly UnlistedFile[]; readonly datasets: readonly StoredDataset[] };
@@ -41,12 +41,12 @@ async function readStoredPart(pool: Querier, owner: ItemOwner, root: string, lis
         for (const item of page.value) {
             const path = `${root}/${item.path}`;
             if (item.kind === "file") {
-                if (truncated && !named.has(path)) files.push({ path, size: item.sizeBytes });
+                if (truncated && !named.has(path)) files.push({ path, size: item.sizeBytes, version: item.version });
                 continue;
             }
             const isWhole = named.has(path) && 1 + (indexes.get(path)?.length ?? 0) >= item.members;
             const isKept = item.dataset === "indexed" ? truncated && !isWhole : !named.has(path) && (truncated || isUnread(path));
-            if (isKept) datasets.push({ path, kind: item.dataset, members: item.members, size: item.sizeBytes });
+            if (isKept) datasets.push({ path, kind: item.dataset, members: item.members, size: item.sizeBytes, version: item.version });
         }
         if (files.length + datasets.length > MAX_SCANNED_FILES) return ok("too_large");
         after = page.value.length < ITEM_PAGE_ROWS ? null : (page.value.at(-1)?.path ?? null);
@@ -107,7 +107,9 @@ function joinStored(listing: TreeListing, stored: StoredPart): TreeListing {
         unlisted: [
             ...stored.files.filter(({ path }) => !kinds.has(path) && !pairOf.has(path) && datasetAbove(kinds, path) === undefined),
             // The scan reads a data file with its index as a file.
-            ...cut.map(({ path, kind, members, size }): UnlistedFile => (kind === "indexed" ? { path, size } : { path, size, dataset: { kind, members } })),
+            ...cut.map(({ path, kind, members, size, version }): UnlistedFile =>
+                kind === "indexed" ? { path, size, version } : { path, size, version, dataset: { kind, members } },
+            ),
         ],
     };
 }

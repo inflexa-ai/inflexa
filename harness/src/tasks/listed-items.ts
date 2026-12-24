@@ -30,9 +30,9 @@ export function belowRoot(root: string, path: string): string {
     return root === "" ? path : path.slice(root.length + 1);
 }
 
-/** A digest over the path and the version of each file, whatever their order. */
-export function digestOf(files: readonly ListedInput[]): string {
-    const lines = files.map(({ path, file }) => JSON.stringify([path, file.version])).sort((a, b) => (a < b ? -1 : 1));
+/** A digest over the path and the version of each entry, whatever their order. */
+function digestOf(entries: readonly { readonly path: string; readonly version: string }[]): string {
+    const lines = entries.map(({ path, version }) => JSON.stringify([path, version])).sort((a, b) => (a < b ? -1 : 1));
     return createHash("sha256").update(lines.join("\n")).digest("hex");
 }
 
@@ -50,7 +50,7 @@ function datasetItem(path: string, dataset: DatasetKind, format: string | null, 
         sizeBytes: bytesOf(members),
         format,
         columns: null,
-        version: digestOf(members),
+        version: digestOf(members.map(({ path: member, file }) => ({ path: member, version: file.version }))),
         modifiedAt: new Date(newest).toISOString(),
     };
 }
@@ -79,6 +79,14 @@ function itemsOf(root: string, { files, datasets }: Pick<TreeListing, "files" | 
         items.set(path, datasetItem(path, kind, kind, members));
     }
     return items;
+}
+
+/**
+ * A digest over the items that a listing and the stored items give. An unlisted file has the version of its item, thus the
+ * place where a listing stopped does not change the digest.
+ */
+export function itemDigestOf(root: string, listing: TreeListing): string {
+    return digestOf([...itemsOf(root, listing).values(), ...listing.unlisted.map(({ path, version }) => ({ path: belowRoot(root, path), version }))]);
 }
 
 /**

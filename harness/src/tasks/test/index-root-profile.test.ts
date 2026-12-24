@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 
+import { APICallError } from "@ai-sdk/provider";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import type { Pool, QueryConfig, QueryResultRow } from "pg";
@@ -24,6 +25,7 @@ import { silentLogger } from "../../__tests__/setup/logger.js";
 import { makeFakeSandboxClient } from "../../agents/sandbox/__fixtures__/deps.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { AgentSession, RunSession } from "../../auth/types.js";
+import { CredentialRefused } from "../../catalog/sign-in.js";
 import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
 import { createDbosRunLauncher } from "../../execution/dbos-run-launcher.js";
 import { dbosClientFor } from "../../execution/dbos-workflow-purger.js";
@@ -73,7 +75,13 @@ if (DBOS.isInitialized()) {
 }
 
 /** The model and the sandbox module of one source: each test profiles its own source. */
-type Case = { readonly provider: ChatProvider; readonly leases: FakeLeases; readonly workspaceFs?: WorkspaceFilesystem; readonly runLauncher?: RunLauncher };
+type Case = {
+    readonly provider: ChatProvider;
+    readonly leases: FakeLeases;
+    readonly workspaceFs?: WorkspaceFilesystem;
+    readonly runLauncher?: RunLauncher;
+    readonly pauseRetryDelaysMs?: readonly number[];
+};
 const cases = new Map<string, Case>();
 let shared: Omit<IndexRootProfileDeps, "provider" | "leases"> | undefined;
 
@@ -100,9 +108,20 @@ const sourceWorkflow: (input: IndexRootProfileWorkflowInput) => Promise<void> = 
 /** The gate of the next embedding request: it holds the replace of the notes after its start and before its page. */
 let embeddingGate: { readonly enter: () => void; readonly opened: Promise<void> } | undefined;
 
+/** The texts that went to the embedding provider. */
+const embeddedTexts: string[] = [];
+
+/** The provider refuses each request with a text that holds it. */
+let refusedText: string | undefined;
+
 const embedding: EmbeddingProvider = {
     dimensions: 3,
     embed: (texts) => {
+        embeddedTexts.push(...texts);
+        const refused = refusedText;
+        if (refused !== undefined && texts.some((entry) => entry.includes(refused))) {
+            return errAsync({ type: "provider", retryable: false, message: "the text is refused" });
+        }
         const held = embeddingGate;
         embeddingGate = undefined;
         const vectors = texts.map(() => [1, 0, 0]);
@@ -130,7 +149,7 @@ function holdNextEmbedding(): { readonly entered: Promise<void>; readonly open: 
 async function indexedSource(indexRootId: string, entry = "group/earlier"): Promise<void> {
     (await claimIndexRootProfile(pool, indexRootId, `${indexRootId}-attempt`))._unsafeUnwrap();
     (await replaceProfileNotes(pool, { kind: "index_root", indexRootId }, [[groupNote(entry)]]))._unsafeUnwrap();
-    (await endIndexRootProfile(pool, indexRootId, `${indexRootId}-attempt`, { status: "completed", result: null }, "none"))._unsafeUnwrap();
+    (await endIndexRootProfile(pool, indexRootId, `${indexRootId}-attempt`, { status: "completed", result: null, attempt: null }, "none"))._unsafeUnwrap();
 }
 
 /** The pool, with a look at each statement of a transaction before it goes out. A throw of the look fails the statement. */
@@ -437,7 +456,7 @@ async function notesOf(indexRootId: string): Promise<NoteRow[]> {
 }
 
 function groupNote(key: string): NoteWrite {
-    return { note: { target: "group", key, name: key, pattern: "raw/{}", files: 1, note: null, header: null }, embedding: null };
+    return { note: { target: "group", key, name: key, pattern: "raw/{}", files: 1, note: null, header: null }, embedding: null, textDigest: null };
 }
 
 async function runningWorkflowOf(indexRootId: string): Promise<string> {
@@ -522,6 +541,8 @@ describe("a listing that takes longer than a trigger can wait", () => {
     }, 30_000);
 });
 
+const reported = callTools(toolCall("r1", "report", { reason: "The files hold no data." }));
+
 describe("the profile of a source", () => {
     it("completes over the staged files of the source, with member paths under /project/{indexRootId}/ and a run session of the source scope", async () => {
         const indexRootId = await newSource(READS);
@@ -562,6 +583,326 @@ describe("the profile of a source", () => {
         expect(second.result?.overview?.summary).toBe(first.result?.overview?.summary);
         expect(run.calls).toHaveLength(callsOfFirst);
         expect(run.leases.bindings).toHaveLength(1);
+    }, 30_000);
+
+    /** Trigger the profile one time, and give its end with the count of the model calls and the embedded texts. */
+    async function day(
+        indexRootId: string,
+        calls: readonly unknown[],
+    ): Promise<{ readonly row: IndexRootProfile; readonly modelCalls: number; readonly embedded: string[] }> {
+        const before = { calls: calls.length, texts: embeddedTexts.length };
+        expect(await trigger(indexRootId)).toBe("started");
+        const row = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        return { row, modelCalls: calls.length - before.calls, embedded: embeddedTexts.slice(before.texts) };
+    }
+
+    async function endedHoursAgo(indexRootId: string, hours: number): Promise<void> {
+        await pool.query("UPDATE cortex_index_root_profiles SET attempt_at = clock_timestamp() - make_interval(hours => $2) WHERE index_root_id = $1", [
+            indexRootId,
+            hours,
+        ]);
+        await pool.query("UPDATE cortex_items SET changed_at = changed_at - make_interval(hours => $2) WHERE owner_id = $1", [indexRootId, hours]);
+    }
+
+    /** Trigger the profile on two more days with no change, and give what the model and the embedding provider got. */
+    async function twoQuietDays(indexRootId: string, calls: readonly unknown[]): Promise<{ readonly modelCalls: number; readonly embedded: string[] }> {
+        const days = [await day(indexRootId, calls), await day(indexRootId, calls)];
+        return { modelCalls: days.reduce((sum, { modelCalls }) => sum + modelCalls, 0), embedded: days.flatMap(({ embedded }) => embedded) };
+    }
+
+    it("Two days with no change: no model call and no embedding, and the result and the notes stay", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+        expect(await trigger(indexRootId)).toBe("started");
+        const first = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const notes = await notesOf(indexRootId);
+        expect(notes).toHaveLength(3);
+
+        expect(await twoQuietDays(indexRootId, run.calls)).toEqual({ modelCalls: 0, embedded: [] });
+
+        const [row] = (await readIndexRootProfiles(pool, [indexRootId]))._unsafeUnwrap();
+        expect(row).toMatchObject({ status: "completed", error: null, result: first.result });
+        expect(await notesOf(indexRootId)).toEqual(notes);
+    }, 30_000);
+
+    it("A completed profile with no note: two days with no change make no model call", async () => {
+        const indexRootId = await newSource(READS);
+        const lost = callTools(
+            toolCall("s1", "submit_profile", {
+                notes: [{ target: { kind: "file", path: `/project/${indexRootId}/gone.csv`, title: "Gone" }, description: "Nothing.", kind: "other" }],
+                summary: "Files that the agent cannot describe.",
+                varies: [],
+                organism: null,
+            }),
+        );
+        const done = reply([text("done")]);
+        const run = caseOf(indexRootId, [lost, done, done, ...Array.from({ length: 6 }, () => done)]);
+        expect(await trigger(indexRootId)).toBe("started");
+        const first = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        expect(first.status).toBe("completed");
+        expect(first.result?.items.map((item) => item.note)).toEqual([null]);
+
+        expect(await twoQuietDays(indexRootId, run.calls)).toEqual({ modelCalls: 0, embedded: [] });
+
+        expect((await readIndexRootProfiles(pool, [indexRootId]))._unsafeUnwrap()[0]).toMatchObject({ status: "completed", result: first.result });
+    }, 30_000);
+
+    it("A drive that always fails: no model call before the end of each wait, and one attempt after it", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(
+            indexRootId,
+            Array.from({ length: 6 }, () => reported),
+        );
+        const failed = { status: "failed", error: "The profiler reported a problem: The files hold no data." };
+        const first = await day(indexRootId, run.calls);
+        expect(first).toMatchObject({ row: failed, modelCalls: 1 });
+
+        for (const wait of [20, 44, 92, 164, 164]) {
+            await endedHoursAgo(indexRootId, wait - 1);
+            expect(await day(indexRootId, run.calls)).toMatchObject({ row: failed, modelCalls: 0 });
+            await endedHoursAgo(indexRootId, wait);
+            expect(await day(indexRootId, run.calls)).toMatchObject({ row: failed, modelCalls: 1 });
+        }
+    }, 60_000);
+
+    it("A changed file ends the wait", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(indexRootId, [reported, reported]);
+        await day(indexRootId, run.calls);
+        expect((await day(indexRootId, run.calls)).modelCalls).toBe(0);
+
+        await stage(indexRootId, { "raw/s3.fastq": fastq("s3") });
+
+        expect((await day(indexRootId, run.calls)).modelCalls).toBe(1);
+    }, 30_000);
+
+    const modelError = (statusCode: number): ScriptStep => ({
+        fail: new APICallError({
+            message: "refused",
+            url: "https://model.test/v1/messages",
+            requestBodyValues: {},
+            statusCode,
+            isRetryable: statusCode >= 500,
+        }),
+    });
+    const listing = callTools(toolCall("l1", "list_files", { path: "/project" }));
+
+    it.each<[name: string, script: ScriptStep[], paid: number, next: number]>([
+        ["a refused credential", [modelError(401)], 1, 1],
+        ["a refused credential after a finished model call", [listing, modelError(401)], 2, 1],
+        ["a stop of the billing", [modelError(402)], 1, 1],
+        ["an outage before the first answer", [modelError(529)], 1, 1],
+        ["a stop of the billing after a finished model call", [listing, modelError(402)], 2, 1],
+        ["an outage after a finished model call", [listing, modelError(529)], 2, 0],
+        ["an outage after a reply with no tool call", [reply([text("I am done.")]), modelError(529)], 2, 0],
+        ["a request that the model refuses", [modelError(400)], 1, 0],
+    ])(
+        "After %s, the next trigger waits only when the files or a paid call count",
+        async (_name, script, paid, next) => {
+            const indexRootId = await newSource(READS);
+            const run = caseOf(indexRootId, [...script, reported]);
+            // With no delay, an outage fails the profile and does not wait in place.
+            cases.set(indexRootId, { ...presentCase(indexRootId), pauseRetryDelaysMs: [] });
+            const first = await day(indexRootId, run.calls);
+            expect(first).toMatchObject({ row: { status: "failed" }, modelCalls: paid });
+
+            const second = await day(indexRootId, run.calls);
+
+            expect(second).toMatchObject({ row: { status: "failed" }, modelCalls: next });
+            if (next === 0) expect(second.row.error).toBe(first.row.error);
+        },
+        30_000,
+    );
+
+    it("A host that refuses the credential of a tool: the next trigger runs", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(indexRootId, [callTools(toolCall("a1", "acquire_sandbox", { cpu: 2, memoryGb: 4 })), reported]);
+        const grant = (): never => {
+            throw new CredentialRefused("the host refuses the credential");
+        };
+        cases.set(indexRootId, { ...presentCase(indexRootId), leases: fakeLeases(leaseOverClient(makeFakeSandboxClient(), MACHINE, { held: false, grant })) });
+        expect(await day(indexRootId, run.calls)).toMatchObject({ row: { status: "failed" }, modelCalls: 1 });
+
+        expect((await day(indexRootId, run.calls)).modelCalls).toBe(1);
+    }, 30_000);
+
+    /** The reads of a source from memory, thus a file that is back has the version that it had. */
+    const over = (files: Readonly<Record<string, string>>): WorkspaceFilesystem =>
+        createWorkspaceFilesystem({ files: memoryHost(files).host, resolveProjectView });
+    const { "meta/samples.csv": _sheet, ...WITHOUT_SHEET } = READS;
+
+    async function dayOver(indexRootId: string, files: Readonly<Record<string, string>>, calls: readonly unknown[]): ReturnType<typeof day> {
+        cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs: over(files) });
+        return day(indexRootId, calls);
+    }
+
+    it("A file that goes, a refused credential, and the file is back: its note is written again", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")]), modelError(401)]);
+        await dayOver(indexRootId, READS, run.calls);
+        const notes = await notesOf(indexRootId);
+        expect(notes).toHaveLength(3);
+
+        expect((await dayOver(indexRootId, WITHOUT_SHEET, run.calls)).row.status).toBe("failed");
+        expect(await notesOf(indexRootId)).toHaveLength(2);
+
+        expect((await dayOver(indexRootId, READS, run.calls)).row.status).toBe("completed");
+        expect(await notesOf(indexRootId)).toEqual(notes);
+    }, 30_000);
+
+    it("A file that goes, a refresh, and the file is back: the next trigger gives it to the agent as new", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")]), reported]);
+        await dayOver(indexRootId, READS, run.calls);
+        const params = { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId };
+        const refreshed = await refreshIndexRootFacts({ pool, workspaceFs: over(WITHOUT_SHEET), resolveProjectView, runAuthorizer }, params);
+        expect(refreshed._unsafeUnwrap()).toMatchObject({ kind: "updated" });
+
+        expect((await dayOver(indexRootId, READS, run.calls)).modelCalls).toBe(1);
+
+        expect(JSON.stringify(run.calls.at(-1))).toContain(`- /project/${indexRootId}/meta/samples.csv`);
+    }, 30_000);
+
+    /** A refresh that read the row, and that waits for its listing. `land` gives it the listing of `files` and waits for its end. */
+    async function slowRefresh(indexRootId: string, files: Readonly<Record<string, string>>): Promise<{ readonly land: () => Promise<unknown> }> {
+        const listed = gate();
+        const { host } = memoryHost(files);
+        const slow: HostFiles = { ...host, list: (...args) => ResultAsync.fromSafePromise(listed.wait()).andThen(() => host.list(...args)) };
+        const params = { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId };
+        const refreshed = refreshIndexRootFacts(
+            { pool, workspaceFs: createWorkspaceFilesystem({ files: slow, resolveProjectView }), resolveProjectView, runAuthorizer },
+            params,
+        );
+        await listed.entered;
+        return {
+            land: async () => {
+                listed.open();
+                return (await refreshed)._unsafeUnwrap();
+            },
+        };
+    }
+
+    it.each(["during the write of the notes", "after the end of the profile"] as const)(
+        "An old listing of a refresh deletes a described file %s: the next trigger writes its note again, and the day after is quiet",
+        async (moment) => {
+            const indexRootId = await newSource(READS);
+            const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+            cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs: over(READS) });
+            const refresh = await slowRefresh(indexRootId, WITHOUT_SHEET);
+            const embeddingHeld = moment === "during the write of the notes" ? holdNextEmbedding() : undefined;
+            expect(await trigger(indexRootId)).toBe("started");
+            const workflowId = await runningWorkflowOf(indexRootId);
+            if (embeddingHeld !== undefined) {
+                await embeddingHeld.entered;
+                expect(await refresh.land()).toEqual({ kind: "running" });
+                embeddingHeld.open();
+            }
+            expect(await settled(indexRootId, workflowId)).toMatchObject({ status: "completed" });
+            if (embeddingHeld === undefined) expect(await refresh.land()).toEqual({ kind: "running" });
+            expect((await notesOf(indexRootId)).map(({ key }) => key)).toEqual(["dimension/condition", "group/reads"]);
+
+            const next = await day(indexRootId, run.calls);
+
+            expect(next).toMatchObject({ row: { status: "completed" }, modelCalls: 0, embedded: [expect.stringContaining("The samples.")] });
+            const { rows } = await pool.query("SELECT key, embedding IS NOT NULL AS embedded FROM cortex_file_notes WHERE owner_id = $1 ORDER BY key", [
+                indexRootId,
+            ]);
+            expect(rows).toEqual(["dimension/condition", "group/reads", "meta/samples.csv"].map((key) => ({ key, embedded: true })));
+            expect(await day(indexRootId, run.calls)).toMatchObject({ row: { status: "completed", result: next.row.result }, modelCalls: 0, embedded: [] });
+        },
+        30_000,
+    );
+
+    it("A restart continues a profile of the earlier release, whose listing holds no time: the profile ends", async () => {
+        const indexRootId = await newSource(READS);
+        const held = gate();
+        const submit = submission(indexRootId, await setIdOf(indexRootId, "raw/"));
+        const done = reply([text("done")]);
+        const run = caseOf(indexRootId, [held.step(submit), submit, done, done]);
+        const ended = bodyEnd(indexRootId);
+        expect(await trigger(indexRootId)).toBe("started");
+        await held.entered;
+        const workflowId = await runningWorkflowOf(indexRootId);
+        // The cancel is the crash.
+        await DBOS.cancelWorkflow(workflowId);
+        held.open();
+        await ended;
+        const { rowCount } = await rig.pool.query(
+            `UPDATE dbos.operation_outputs SET output = (output::jsonb #- '{json,listedAt}' #- '{json,rests}')::text
+             WHERE workflow_uuid = $1 AND function_name = 'index-root-profile.items' AND output::jsonb #> '{json,listedAt}' IS NOT NULL`,
+            [workflowId],
+        );
+        expect(rowCount).toBe(1);
+
+        await DBOS.resumeWorkflow(workflowId);
+
+        const row = await settled(indexRootId, workflowId);
+        expect(row).toMatchObject({ status: "completed", error: null });
+        expect(row.result?.items.length).toBeGreaterThan(0);
+        const attempt = async (): Promise<unknown> =>
+            (await pool.query("SELECT attempt_digest IS NOT NULL AS recorded FROM cortex_index_root_profiles WHERE index_root_id = $1", [indexRootId])).rows;
+        expect(await attempt()).toEqual([{ recorded: false }]);
+
+        expect((await day(indexRootId, run.calls)).row.status).toBe("completed");
+        expect(await attempt()).toEqual([{ recorded: true }]);
+    }, 30_000);
+
+    it("A new output of a known analysis ends no rest of a drive", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+        const first = await day(indexRootId, run.calls);
+        const analysisId = rig.nextWorkflowId("an-");
+        const origin = { by: "step", runId: "r1", stepId: "de", stepTitle: "DE", role: "output", hash: "h", artifactType: "output", template: null } as const;
+        const output = { path: "runs/r1/de/output/t.csv", sizeBytes: 5, format: "csv", columns: null, kind: "file" as const, origin };
+        (await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "p1" }, [output]))._unsafeUnwrap();
+        await stage(indexRootId, { [`out/${analysisId}/t.csv`]: "gene\nTP53\n", [`out/${analysisId}/cells/zarr.json`]: '{"zarr_format":3}' });
+
+        const second = await day(indexRootId, run.calls);
+
+        expect(second).toMatchObject({ row: { status: "completed", result: first.row.result }, modelCalls: 0, embedded: [] });
+        const { rows } = await pool.query("SELECT path FROM cortex_items WHERE owner_id = $1 AND path LIKE 'out/%' ORDER BY path", [indexRootId]);
+        expect(rows).toEqual([`out/${analysisId}/cells`, `out/${analysisId}/t.csv`].map((path) => ({ path })));
+    }, 30_000);
+
+    it("One refused embedding: after the wait only its text is embedded, with no model call, and the next day embeds nothing", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+        const vectors = async (): Promise<string[]> =>
+            (
+                await pool.query<{ key: string }>("SELECT key FROM cortex_file_notes WHERE owner_id = $1 AND embedding IS NOT NULL ORDER BY key", [indexRootId])
+            ).rows.map(({ key }) => key);
+        refusedText = "The samples.";
+        const first = await day(indexRootId, run.calls).finally(() => {
+            refusedText = undefined;
+        });
+        expect(first.row).toMatchObject({ status: "completed", error: null });
+        expect(await vectors()).toEqual(["dimension/condition", "group/reads"]);
+        expect(await day(indexRootId, run.calls)).toMatchObject({
+            row: { status: "completed", error: null, result: first.row.result },
+            modelCalls: 0,
+            embedded: [],
+        });
+        const quiet = { row: { status: "completed", error: null, result: { items: first.row.result?.items } }, modelCalls: 0, embedded: [] };
+
+        await endedHoursAgo(indexRootId, 20);
+        expect(await day(indexRootId, run.calls)).toMatchObject({ ...quiet, embedded: [expect.stringContaining("The samples.")] });
+
+        expect(await vectors()).toEqual(["dimension/condition", "group/reads", "meta/samples.csv"]);
+        await endedHoursAgo(indexRootId, 200);
+        expect(await day(indexRootId, run.calls)).toMatchObject(quiet);
+    }, 30_000);
+
+    it("One file changes: only the texts that changed are embedded, and each note has its vector", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+        await day(indexRootId, run.calls);
+
+        await stage(indexRootId, { "meta/samples.csv": "sample,condition,batch\ns1,a,1\ns2,b,1\n" });
+        const changed = await day(indexRootId, run.calls);
+
+        expect(changed).toMatchObject({ row: { status: "completed" }, modelCalls: 0, embedded: [expect.stringContaining("batch")] });
+        const { rows } = await pool.query("SELECT key FROM cortex_file_notes WHERE owner_id = $1 AND embedding IS NULL", [indexRootId]);
+        expect(rows).toEqual([]);
     }, 30_000);
 
     it("asks no model about the outputs of a known analysis, and completes a drive that holds only them as empty", async () => {
@@ -1187,6 +1528,25 @@ describe("a listing that is not complete deletes no note", () => {
         },
         60_000,
     );
+
+    it("A drive that failed waits, also when each listing stops at another place, and a refresh between them does not end the wait", async () => {
+        const indexRootId = rig.nextWorkflowId("src-cut-");
+        held.add(indexRootId);
+        const run = caseOf(
+            indexRootId,
+            Array.from({ length: 4 }, () => reported),
+        );
+        const failed = { status: "failed", error: "The profiler reported a problem: The files hold no data." };
+        expect(await profileOver(indexRootId, overHost(memoryHost(STUDY).host))).toMatchObject(failed);
+        expect(run.calls).toHaveLength(1);
+
+        expect(await profileOver(indexRootId, await cutAfter(["raw/s1.fastq", "cells/c/0"]))).toMatchObject(failed);
+        expect((await refresh(indexRootId, await cutAfter(["tables/counts.tsv"])))._unsafeUnwrap()).toMatchObject({ kind: "updated" });
+        expect(await profileOver(indexRootId, await cutAfter(["meta/samples.csv", "cells/zarr.json"]))).toMatchObject(failed);
+        expect(await profileOver(indexRootId, overHost(memoryHost(STUDY).host))).toMatchObject(failed);
+
+        expect(run.calls).toHaveLength(1);
+    }, 60_000);
 
     const notesNow = async (indexRootId: string): Promise<{ target: string; key: string | null; words: string }[]> =>
         (

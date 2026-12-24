@@ -17,6 +17,7 @@ import type { DataProfileResult } from "../../contracts/data-profile.js";
 import { tryMutation, withTransaction, type TransactionQuerier } from "../../lib/db-result.js";
 import type { Querier } from "../db.js";
 import { replaceProfileNotes, type NoteWrite } from "../file-notes.js";
+import { deleteListedItems, upsertListedItems, type ListedItem } from "../items.js";
 import {
     beginIndexRootProfile,
     claimIndexRootProfile,
@@ -30,11 +31,13 @@ import {
     readBoundedIndexRootProfiles,
     readIndexRootProfiles,
     recordIndexRootListing,
+    readAttemptState,
     updateIndexRootFacts,
     type IndexRootProfile,
     type IndexRootProfileClaim,
     type IndexRootProfileEnd,
     type IndexRootProfileEnding,
+    type LastProfileAttempt,
 } from "../index-root-profiles.js";
 
 const RESULT = profileResult([fileItem("counts.csv", null)]);
@@ -70,10 +73,10 @@ async function end(indexRootId: string, workflowId: string, ending: IndexRootPro
 }
 
 const complete = (indexRootId: string, workflowId: string, result: DataProfileResult | null = RESULT): Promise<IndexRootProfileEnd> =>
-    end(indexRootId, workflowId, { status: "completed", result });
+    end(indexRootId, workflowId, { status: "completed", result, attempt: null });
 
 const fail = (indexRootId: string, workflowId: string, reason: string): Promise<IndexRootProfileEnd> =>
-    end(indexRootId, workflowId, { status: "failed", reason });
+    end(indexRootId, workflowId, { status: "failed", reason, failedListing: null });
 
 async function read(indexRootId: string): Promise<IndexRootProfile | undefined> {
     return (await readIndexRootProfiles(pool, [indexRootId]))._unsafeUnwrap()[0];
@@ -113,7 +116,7 @@ async function behind<T>(held: (client: PoolClient) => Promise<unknown>, other: 
 
 /** The note of a group, as a profile writes it. */
 function groupNote(key: string): NoteWrite {
-    return { note: { target: "group", key, name: key, pattern: key, files: 1, note: null, header: null }, embedding: [1, 0, 0] };
+    return { note: { target: "group", key, name: key, pattern: key, files: 1, note: null, header: null }, embedding: [1, 0, 0], textDigest: null };
 }
 
 describe("the ledger of the index root profiles", () => {
@@ -147,6 +150,18 @@ describe("the ledger of the index root profiles", () => {
             await expect(insert("('s1', 'running', NULL, NULL)")).rejects.toMatchObject({ constraint: "cortex_index_root_profiles_running_check" });
             await expect(insert("('s1', 'completed', NULL, NULL)")).rejects.toMatchObject({ constraint: "cortex_index_root_profiles_completed_check" });
             await expect(insert("('s1', 'queued', NULL, NULL)")).rejects.toMatchObject({ constraint: "cortex_index_root_profiles_status_check" });
+        });
+
+        it("refuses an attempt digest with no count, a negative count, and an attempt error with the count 0", async () => {
+            const insert = (values: string): Promise<unknown> =>
+                pool.query(`INSERT INTO cortex_index_root_profiles (index_root_id, status, attempt_digest, attempt_failures, attempt_at, attempt_error)
+                            VALUES ${values}`);
+            const refusal = { constraint: "cortex_index_root_profiles_attempt_check" };
+            await expect(insert("('s1', 'pending', 'a', NULL, now(), NULL)")).rejects.toMatchObject(refusal);
+            await expect(insert("('s1', 'pending', 'a', NULL, NULL, NULL)")).rejects.toMatchObject(refusal);
+            await expect(insert("('s1', 'pending', NULL, 1, NULL, NULL)")).rejects.toMatchObject(refusal);
+            await expect(insert("('s1', 'pending', 'a', -1, now(), NULL)")).rejects.toMatchObject(refusal);
+            await expect(insert("('s1', 'pending', 'a', 0, now(), 'boom')")).rejects.toMatchObject(refusal);
         });
     });
 
@@ -240,7 +255,8 @@ describe("the ledger of the index root profiles", () => {
 
             await claim("s2", "wf-3");
             const after = await behind(
-                async (client) => (await endIndexRootProfile(client, "s2", "wf-3", { status: "completed", result: null }, "wf-4"))._unsafeUnwrap(),
+                async (client) =>
+                    (await endIndexRootProfile(client, "s2", "wf-3", { status: "completed", result: null, attempt: null }, "wf-4"))._unsafeUnwrap(),
                 () => claim("s2", "wf-5"),
             );
             expect(after).toEqual({ kind: "claimed", deadWorkflowId: null });
@@ -260,6 +276,209 @@ describe("the ledger of the index root profiles", () => {
                 await reader;
             }
             expect([...seen].filter((status) => status !== "running" && status !== "completed")).toEqual([]);
+        });
+    });
+
+    describe("the last attempt", () => {
+        let attempts = 0;
+
+        /** Claim `s1` and end the attempt. */
+        async function attempt(ending: IndexRootProfileEnding): Promise<void> {
+            const workflowId = `wf-${++attempts}`;
+            await claim("s1", workflowId);
+            await end("s1", workflowId, ending);
+        }
+
+        const LISTED_AT = "2026-12-01 10:00:00.123456+00";
+
+        const failed = (digest: string, reason = "boom", listedAt = LISTED_AT): IndexRootProfileEnding => ({
+            status: "failed",
+            reason,
+            failedListing: { digest, listedAt },
+        });
+
+        const completed = (succeeded: boolean, digest = RESULT.inputSignature.digest, listedAt = LISTED_AT): IndexRootProfileEnding => ({
+            status: "completed",
+            result: RESULT,
+            attempt: { digest, listedAt, succeeded },
+        });
+
+        const state = async ({ digest = "a", outputFolders = [] }: { readonly digest?: string; readonly outputFolders?: readonly string[] } = {}) =>
+            (await readAttemptState(pool, "s1", { digest, outputFolders }))._unsafeUnwrap();
+
+        const last = async (): Promise<LastProfileAttempt | null> => (await state()).last;
+
+        const columns = async (): Promise<unknown> =>
+            (
+                await pool.query(
+                    `SELECT attempt_digest AS digest, attempt_failures AS failures, attempt_at::timestamptz = $1::timestamptz AS at_listing,
+                            attempt_error AS error
+                     FROM cortex_index_root_profiles WHERE index_root_id = 's1'`,
+                    [LISTED_AT],
+                )
+            ).rows[0];
+
+        const NONE = { digest: null, failures: null, at_listing: null, error: null };
+
+        it("gives the time of the database with no row and with no attempt", async () => {
+            const bare = await state();
+            expect(bare.last).toBeNull();
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+            const pending = await state();
+            expect(pending.last).toBeNull();
+
+            const { rows } = await pool.query<{ ordered: boolean }>("SELECT $1::timestamptz < $2::timestamptz AS ordered", [bare.now, pending.now]);
+            expect(rows).toEqual([{ ordered: true }]);
+        });
+
+        it("holds the time of the listing and the error after each kind of end", async () => {
+            await attempt(failed("a"));
+            expect(await columns()).toEqual({ digest: "a", failures: 1, at_listing: true, error: "boom" });
+
+            await attempt({ status: "unchanged" });
+            expect(await columns()).toEqual({ digest: "a", failures: 1, at_listing: true, error: "boom" });
+
+            await attempt({ status: "failed", reason: "outage", failedListing: null });
+            expect(await columns()).toEqual({ digest: "a", failures: 1, at_listing: true, error: "boom" });
+
+            await attempt(completed(false, "a"));
+            expect(await columns()).toEqual({ digest: "a", failures: 2, at_listing: true, error: null });
+
+            await attempt(completed(true, "a"));
+            expect(await columns()).toEqual({ digest: "a", failures: 0, at_listing: true, error: null });
+
+            await attempt({ status: "completed", result: null, attempt: null });
+            expect(await columns()).toEqual(NONE);
+        });
+
+        /** Write the listed items of `s1`: a file, or a dataset for a path in `datasets`. */
+        async function items(paths: readonly string[], version = "v1", datasets: readonly string[] = []): Promise<void> {
+            const listed = paths.map((path): ListedItem => {
+                const file = { path, sizeBytes: 1, format: null, columns: null, version, modifiedAt: "2026-12-01T00:00:00.000Z" };
+                return datasets.includes(path) ? { ...file, kind: "dataset", dataset: "zarr", members: 2 } : { ...file, kind: "file" };
+            });
+            (await upsertListedItems(pool, { kind: "index_root", indexRootId: "s1" }, listed))._unsafeUnwrap();
+        }
+
+        /** A success whose listing is the items of now. */
+        async function succeed(): Promise<void> {
+            await attempt(completed(true, "a", (await state()).now));
+        }
+
+        const newer = async (outputFolders: readonly string[] = []): Promise<boolean | undefined> => (await state({ outputFolders })).last?.hasNewerItem;
+
+        it("has no newer item right after a listing, also when a write gives the same version again", async () => {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+            await items(["a.csv", "b.csv"]);
+            await succeed();
+            await items(["a.csv", "b.csv"]);
+
+            expect(await newer()).toBe(false);
+        });
+
+        it("has a newer item for one that was deleted and written again", async () => {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+            await items(["a.csv"]);
+            await succeed();
+
+            (await deleteListedItems(pool, { kind: "index_root", indexRootId: "s1" }, ["a.csv"]))._unsafeUnwrap();
+            expect(await newer()).toBe(false);
+            await items(["a.csv"]);
+
+            expect(await newer()).toBe(true);
+        });
+
+        it("has a newer item for a new version", async () => {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+            await items(["a.csv"]);
+            await succeed();
+
+            await items(["a.csv"], "v2");
+
+            expect(await newer()).toBe(true);
+        });
+
+        it("does not count a new item in an output folder, or a dataset whose path is the folder", async () => {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+            await succeed();
+
+            await items(["out/a1/table.csv", "out/b_%"], "v1", ["out/b_%"]);
+
+            expect(await newer(["out/a1", "out/b_%"])).toBe(false);
+            expect(await newer(["out/a1"])).toBe(true);
+        });
+
+        it("counts an item of a sibling folder with the same prefix", async () => {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+            await succeed();
+
+            await items(["out/a10/table.csv"]);
+
+            expect(await newer(["out/a1"])).toBe(true);
+        });
+
+        it("asks for no newer item after a success over another digest", async () => {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+            await attempt(completed(true, "a"));
+            await items(["new.csv"]);
+
+            expect((await state({ digest: "b" })).last).toMatchObject({ digest: "a", failures: 0, hasNewerItem: false });
+        });
+
+        it("asks for no newer item after a failure over the digest of the listing", async () => {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+            await attempt(failed("a"));
+            await items(["new.csv"]);
+
+            expect((await state({ digest: "a" })).last).toMatchObject({ digest: "a", failures: 1, hasNewerItem: false });
+        });
+
+        it("counts the failures in a row over one digest, and a success gives 0", async () => {
+            expect(await last()).toBeNull();
+
+            await attempt(failed("a"));
+            await attempt(failed("a"));
+            expect(await last()).toMatchObject({ digest: "a", failures: 2 });
+
+            await attempt(failed("b"));
+            expect(await last()).toMatchObject({ digest: "b", failures: 1 });
+
+            await attempt(completed(true, "b"));
+            expect(await last()).toMatchObject({ digest: "b", failures: 0 });
+        });
+
+        it("puts back the earlier error after a failure, and the result after a success", async () => {
+            await attempt(failed("a", "first"));
+            await attempt({ status: "unchanged" });
+            expect(await read("s1")).toMatchObject({ status: "failed", error: "first" });
+            expect(await last()).toMatchObject({ digest: "a", failures: 1 });
+
+            await attempt(completed(true));
+            await attempt({ status: "unchanged" });
+            expect(await read("s1")).toMatchObject({ status: "completed", error: null, result: RESULT });
+        });
+
+        it("counts a completion that did not succeed with no error", async () => {
+            await attempt(completed(false));
+            expect(await last()).toMatchObject({ failures: 1 });
+
+            await attempt({ status: "unchanged" });
+            expect(await read("s1")).toMatchObject({ status: "completed", error: null });
+        });
+
+        it("keeps the attempt at a failure that says nothing about the files", async () => {
+            await attempt(failed("a"));
+            await attempt({ status: "failed", reason: "outage", failedListing: null });
+
+            expect(await read("s1")).toMatchObject({ status: "failed", error: "outage" });
+            expect(await last()).toMatchObject({ digest: "a", failures: 1 });
+        });
+
+        it("gives the hours since its listing", async () => {
+            const { rows } = await pool.query<{ at: string }>("SELECT (clock_timestamp() - interval '30 hours')::text AS at");
+            await attempt(failed("a", "boom", rows[0]?.at ?? ""));
+
+            expect((await last())?.hoursAgo).toBeCloseTo(30, 1);
         });
     });
 
@@ -463,6 +682,16 @@ describe("the ledger of the index root profiles", () => {
             expect((await pool.query("SELECT 1 FROM cortex_file_notes WHERE owner_id = 's1'")).rowCount).toBe(0);
         });
 
+        it("clears the last attempt", async () => {
+            await claim("s1", "wf-1");
+            await end("s1", "wf-1", { status: "failed", reason: "boom", failedListing: { digest: "a", listedAt: "2026-12-01 10:00:00+00" } });
+
+            (await completeEmpty(pool, "s1"))._unsafeUnwrap();
+
+            expect((await readAttemptState(pool, "s1", { digest: "a", outputFolders: [] }))._unsafeUnwrap().last).toBeNull();
+            expect(await stored("s1")).toMatchObject({ attempt_digest: null, attempt_failures: null, attempt_at: null, attempt_error: null });
+        });
+
         it("leaves a running row to its attempt", async () => {
             await claim("s1", "wf-1");
 
@@ -601,6 +830,44 @@ describe("the ledger of the index root profiles", () => {
             expect(after).toMatchObject({ status: "failed", error: "boom", result: FACTS, startedAt: seen?.startedAt });
             expect(after?.completedAt).not.toBe(seen?.completedAt);
             expect(await writeFacts("s1", seen, NEWER)).toBe(false);
+        });
+
+        /** A failed attempt of `s1` over `digest`, and the row as a caller then reads it. */
+        async function failedOver(digest: string): Promise<IndexRootProfile | undefined> {
+            await claim("s1", "wf-1");
+            await end("s1", "wf-1", { status: "failed", reason: "boom", failedListing: { digest, listedAt: "2026-12-01 10:00:00+00" } });
+            return read("s1");
+        }
+
+        const attemptColumns = ["attempt_digest", "attempt_failures", "attempt_at", "attempt_error"] as const;
+
+        const attemptOf = async (): Promise<unknown[]> => {
+            const row = await stored("s1");
+            return attemptColumns.map((column) => row?.[column]);
+        };
+
+        it("keeps the attempt at a write with the same digest", async () => {
+            const seen = await failedOver(FACTS.inputSignature.digest);
+            const before = await attemptOf();
+
+            expect(await writeFacts("s1", seen)).toBe(true);
+            expect(await attemptOf()).toEqual(before);
+        });
+
+        it("clears the attempt at a write with another digest", async () => {
+            const seen = await failedOver("another");
+
+            expect(await writeFacts("s1", seen)).toBe(true);
+            expect(await attemptOf()).toEqual([null, null, null, null]);
+        });
+
+        it("keeps the attempt of a row that runs, also at a write with another digest", async () => {
+            const seen = await failedOver("another");
+            await claim("s1", "wf-2");
+            const before = await attemptOf();
+
+            expect(await writeFacts("s1", seen)).toBe(false);
+            expect(await attemptOf()).toEqual(before);
         });
 
         it("lets a claim follow, and the attempt reads the facts as its earlier result", async () => {
