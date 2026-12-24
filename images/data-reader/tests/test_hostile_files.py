@@ -393,12 +393,13 @@ def test_a_large_chunk_that_is_not_in_the_file(reader: Reader, host: Host, files
     np.testing.assert_array_equal(reader.feature(host.grant("empty.h5ad"), "g"), np.full(1_000, 2))
 
 
-def test_a_large_chunk_by_gene_that_is_not_in_the_file(reader: Reader, host: Host, files: Path) -> None:
-    in_chunks(files / "fill.h5ad", "csc_matrix", 1_000_000)
+@pytest.mark.parametrize(("layout", "chunk"), [("csc_matrix", 175_000_000), ("csr_matrix", 90_000_000)])
+def test_large_sparse_chunks_that_are_not_in_the_file(reader: Reader, host: Host, files: Path, layout: str, chunk: int) -> None:
+    in_chunks(files / "fill.h5ad", layout, 1_000_000)
     with h5py.File(files / "fill.h5ad", "r+") as file:
         for name in ("X/data", "X/indices"):
             del file[name]
-            file.create_dataset(name, shape=(1_000_000,), maxshape=(None,), dtype="i4", chunks=(175_000_000,), compression="gzip")
+            file.create_dataset(name, shape=(1_000_000,), maxshape=(None,), dtype="i4", chunks=(chunk,), compression="gzip", shuffle=True)
     np.testing.assert_array_equal(reader.feature(host.grant("fill.h5ad"), "7"), np.zeros(1_000))
 
 

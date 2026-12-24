@@ -95,11 +95,11 @@ class Hdf5:
         if unpacked > READ_BYTES:
             return unpacked
         packed = np.maximum(self._index(data).size, 1)
-        buffer = np.full(len(packed), unpacked)
-        if data.compression == "gzip":
-            # HDF5 starts with a buffer of the packed size, and doubles it until the chunk fits.
-            buffer = packed * 2 ** np.ceil(np.log2(np.maximum(unpacked / packed, 1)))
-        needed = int((2 * packed + buffer).max(initial=0)) + (copies + bool(data.shuffle)) * unpacked
+        if not len(packed):
+            return 0
+        # The gzip of HDF5 starts with a buffer of the packed size, and doubles it until the chunk fits.
+        buffer = packed * 2 ** np.ceil(np.log2(np.maximum(unpacked / packed, 1))) if data.compression == "gzip" else unpacked
+        needed = int((2 * packed + buffer).max()) + (copies + bool(data.shuffle)) * unpacked
         return needed if needed > CHUNK_BYTES else 0
 
     def _bound(self, stored: h5py.Dataset, shape: Iterable[int], dtype: np.dtype[Any]) -> None:
