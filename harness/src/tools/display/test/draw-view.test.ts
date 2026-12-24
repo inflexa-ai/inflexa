@@ -254,8 +254,10 @@ describe("the formats of a file", () => {
         ["genes.json", JSON.stringify(GENE_ROWS)],
         ["genes.csv.gz", gzipSync(csvOf(GENE_ROWS))],
         ["genes.json.gz", gzipSync(JSON.stringify(GENE_ROWS))],
+        ["genes.tsv.gz", gzipSync(tsv)],
+        ["genes.parquet", undefined],
     ])("%s draws the same rows as the CSV file", async (path, content) => {
-        await writeFile(join(root, path), content);
+        await writeFile(join(root, path), content ?? (await readFile(new URL("../__fixtures__/genes.parquet", import.meta.url))));
         await writeFile(join(root, "genes.csv"), csvOf(GENE_ROWS));
 
         expect((await drawnCard(viewOf(path, VOLCANO))).facts).toEqual((await drawnCard(viewOf("genes.csv", VOLCANO))).facts);
@@ -458,17 +460,29 @@ describe("a view that does not draw", () => {
         expect(await refusalOf(viewOf("past.csv", chart))).toStartWith("past.csv is 16777217 bytes, over the 16 MiB cap");
     });
 
-    it("a table and its trees share the limit of the bytes, also as gzip files", async () => {
-        const table = paddedCsv(heatmapRows(100, 100), 9 * MIB);
-        const tree = paddedCsv(TREE_ROWS, 9 * MIB);
-        await writeFile(join(root, "wide.csv"), table);
-        await writeFile(join(root, "tree.csv"), tree);
-        await writeFile(join(root, "wide.csv.gz"), gzipSync(table));
-        await writeFile(join(root, "tree.csv.gz"), gzipSync(tree));
-        const reason = "the table and the trees of the view hold more than 16 MiB together; nothing was drawn, and you did not see a picture";
+    const SHARED = "the table and the trees of the view hold at most 16 MiB together; nothing was drawn, and you did not see a picture";
+    const heatmapWith = (table: string, tree: string) => viewOf(table, { ...HEATMAP, trees: { y: treeAt(tree) } });
 
-        expect(await refusalOf(viewOf("wide.csv", { ...HEATMAP, trees: { y: treeAt("tree.csv") } }))).toStartWith(reason);
-        expect(await refusalOf(viewOf("wide.csv.gz", { ...HEATMAP, trees: { y: treeAt("tree.csv.gz") } }))).toStartWith(reason);
+    it("a table and its trees share the limit of the bytes", async () => {
+        const rows = heatmapRows(100, 100);
+        const tree = Array.from({ length: 100 }, (_, i) => ({ parent: "root", child: `GENE${String(i)}`, height: 1 }));
+        await writeFile(join(root, "wide.csv"), paddedCsv(rows, 9 * MIB));
+        await writeFile(join(root, "rest.csv"), paddedCsv(tree, 7 * MIB));
+        await writeFile(join(root, "past.csv"), paddedCsv(tree, 7 * MIB + 1));
+
+        expect((await drawnCard(heatmapWith("wide.csv", "rest.csv"))).facts.rows.shown).toBe(10_000);
+        // The host reads no more of a file than the rest of the limit.
+        expect(await refusalOf(heatmapWith("wide.csv", "past.csv"))).toStartWith(`past.csv is 7340033 bytes, over the 7 MiB cap of a script read; ${SHARED}`);
+    });
+
+    it.each([
+        ["9 MiB", 9 * MIB],
+        ["17 MiB", 17 * MIB],
+    ])("a gzip tree of %s counts with its decompressed bytes", async (_name, bytes) => {
+        await writeFile(join(root, "wide.csv.gz"), gzipSync(paddedCsv(heatmapRows(100, 100), 9 * MIB)));
+        await writeFile(join(root, "tree.csv.gz"), gzipSync(paddedCsv(TREE_ROWS, bytes)));
+
+        expect(await refusalOf(heatmapWith("wide.csv.gz", "tree.csv.gz"))).toStartWith(SHARED);
     });
 
     it("a gzip file over the limit of the bytes is not read", async () => {
@@ -498,23 +512,44 @@ describe("a view that does not draw", () => {
         expect(drawn._unsafeUnwrapErr()).toBe("the picture did not draw (timed out); plot fewer points");
     });
 
-    it("an answer of the worker in another shape is a reason", async () => {
-        const good = {
-            kind: "card",
-            card: JSON.stringify({ markup: "<svg/>" }),
-            png: new Uint8Array([1]),
-            facts: { rows: { file: 1, shown: 1 }, groups: [], names: [], leftOut: [] },
-        };
+    describe("the host reads the answer of the worker as data from outside", () => {
+        const png = Buffer.from("89504e470d0a1a0a", "hex");
+        const facts = { rows: { file: 1, shown: 1 }, groups: [], names: [], leftOut: [] };
+        const good = { kind: "card", card: JSON.stringify({ markup: "<svg/>" }), png, facts };
         const errorOf = async (answer: unknown): Promise<unknown> => {
             const draw: DrawView = () => Promise.resolve(ok(AnyAnswer.parse(answer)));
             const drawn = await drawView(tableView.parse(viewOf("genes.csv", VOLCANO)), undefined, { ...tools().files, draw, signal: undefined });
             return drawn.isErr() ? drawn.error : "drawn";
         };
 
-        expect(await errorOf(good)).toBe("drawn");
-        for (const wrong of [{ card: "{" }, { card: "{}" }, { card: 7 }, { png: "a text" }, { facts: undefined }, { facts: { ...good.facts, names: "x" } }]) {
-            expect(await errorOf({ ...good, ...wrong })).toBe("the picture did not draw, because the worker gave an answer in another form");
-        }
+        it("an answer in its form passes", async () => {
+            expect(await errorOf(good)).toBe("drawn");
+            expect(await errorOf({ kind: "unreadable", detail: "a reason" })).toBe("a reason");
+            expect(await errorOf({ kind: "file", path: "a.csv", refusal: { kind: "missing_columns", missing: ["p"], columns: ["q"] } })).toBe(
+                "a.csv has no column p; its columns are q",
+            );
+        });
+
+        it.each([
+            ["a card that is no JSON", { ...good, card: "{" }],
+            ["a card with no markup", { ...good, card: "{}" }],
+            ["a card that is no text", { ...good, card: 7 }],
+            ["a card over its limit", { ...good, card: JSON.stringify({ markup: "<svg/>", title: "t".repeat(TOOL_OUTPUT_KEEP_MAX) }) }],
+            ["a markup over its limit", { ...good, card: JSON.stringify({ markup: "m".repeat(MIB + 1) }) }],
+            ["a picture that is a text", { ...good, png: "a text" }],
+            ["a picture that is no PNG", { ...good, png: new Uint8Array([1]) }],
+            ["no facts", { ...good, facts: undefined }],
+            ["a negative count", { ...good, facts: { ...facts, rows: { file: -1, shown: 0 } } }],
+            ["too many groups", { ...good, facts: { ...facts, groups: Array.from({ length: 51 }, () => ({ name: "a", rows: 1 })) } }],
+            ["too many names", { ...good, facts: { ...facts, names: Array.from({ length: 101 }, String) } }],
+            ["a refusal with no text", { kind: "unreadable", detail: 7 }],
+            ["a refusal of a file with no reason", { kind: "file", path: "a.csv" }],
+            ["a refusal of a file with another reason", { kind: "file", path: "a.csv", refusal: { kind: "missing_columns" } }],
+            ["a count of cells that is a text", { kind: "over_cells", cells: "many" }],
+            ["another kind", { kind: "other" }],
+        ])("%s is a reason", async (_name, answer) => {
+            expect(await errorOf(answer)).toBe("the picture did not draw, because the worker gave an answer in another form");
+        });
     });
 
     it("a view with no chart gives a reason", async () => {

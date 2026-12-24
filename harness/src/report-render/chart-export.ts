@@ -185,8 +185,8 @@ export function thinPointLayers(echarts: ChartRuntime, option: EchartOption, siz
 export function onePathLayers(option: EchartOption): EchartOption {
     if (!isUnknownArray(option.series) || option.visualMap !== undefined) return option;
     const series = option.series.map((entry) => {
-        const layer = pointLayerOf(entry);
-        return layer === undefined || layer.data.some(hasOwnLook) ? entry : { ...layer.fields, large: true, largeThreshold: 1 };
+        const points = pointSeriesOf(entry);
+        return points === undefined || points.data.some(hasOwnLook) ? entry : { ...points.fields, large: true, largeThreshold: 1 };
     });
     return { ...option, series };
 }
@@ -197,25 +197,31 @@ function hasOwnLook(item: unknown): boolean {
     return fields !== undefined && Object.keys(fields).some((member) => member !== "value" && member !== "name");
 }
 
+type PointSeries = { readonly fields: Record<string, unknown>; readonly data: readonly unknown[] };
+
 /** The points of one layer. `ends` are the places of the points that give each axis its range. */
-type PointLayer = {
-    readonly fields: Record<string, unknown>;
-    readonly data: readonly unknown[];
+type PointLayer = PointSeries & {
     readonly values: readonly (Coordinate[] | undefined)[];
     readonly ends: ReadonlySet<number>;
 };
 
 /**
- * The layer of a series that draws a point for each row: a `scatter` whose symbol draws and which shows no series
+ * The parts of a series that draws a point for each row: a `scatter` whose symbol draws and which shows no series
  * label. A scatter of size zero, or one with a shown label, carries names, and each name stays.
  */
-function pointLayerOf(series: unknown): PointLayer | undefined {
+function pointSeriesOf(series: unknown): PointSeries | undefined {
     const fields = parseUnknownRecord(series);
     if (fields === undefined || !isUnknownArray(fields.data)) return undefined;
     if (fields.type !== "scatter" || fields.symbolSize === 0 || fields.symbol === "none") return undefined;
     if (parseUnknownRecord(fields.label)?.show === true) return undefined;
-    const values = fields.data.map(pointValue);
-    return { fields, data: fields.data, values, ends: extremeIndexes(values) };
+    return { fields, data: fields.data };
+}
+
+function pointLayerOf(series: unknown): PointLayer | undefined {
+    const points = pointSeriesOf(series);
+    if (points === undefined) return undefined;
+    const values = points.data.map(pointValue);
+    return { ...points, values, ends: extremeIndexes(values) };
 }
 
 /**

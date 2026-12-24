@@ -226,7 +226,7 @@ A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it
 
 ### Requirement: A look gives facts beside the picture
 
-The result of a drawn view MUST have the member `facts`. Its `rows` give the count `file` of the whole file and the count `shown` after the filters. Its `groups` give the `name` and the `rows` of each group of the chart, at most 50, the largest first. Its `names` are the points that the picture names. Its `leftOut` names each of `axes`, `labels`, `look`, and `selection` that the view sets and that the picture does not show.
+The result of a drawn view MUST have the member `facts`. Its `rows` give the count `file` of the whole file and the count `shown` after the filters. Its `groups` give the `name` and the `rows` of each group of the chart, at most 50, the largest first. Its `names` are the points that the picture names, at most 100. Its `leftOut` names each of `axes`, `labels`, `look`, and `selection` that the view sets and that the picture does not show.
 
 #### Scenario: The groups of a volcano plot
 

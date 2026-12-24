@@ -17,7 +17,7 @@ import { CHART_GROUND, chartPageSize, SCATTER_CROWD_ROWS, type ChartExportSize }
 import { imageDataUrl } from "./figure-image.js";
 import type { ChartGroup } from "./figures/common.js";
 import type { RenderTrack } from "./types.js";
-import { LEFT_OUT, type ViewFacts } from "./view-facts.js";
+import { LEFT_OUT, MAX_FACT_GROUPS, MAX_FACT_NAMES, type ViewFacts } from "./view-facts.js";
 import { cellOf, chartColumns, chartRows, shownRows, viewTable, type ChartView, type ViewTable } from "./view-rows.js";
 
 /** The rows of one file that a view reads. `hasTypes` says that the format of the file tells a number from a text. */
@@ -38,8 +38,6 @@ export type ViewFiles<File> = { readonly table: File; readonly trees: { readonly
 export type ViewCardAnswer =
     | { readonly kind: "card"; readonly card: string; readonly png: Uint8Array; readonly facts: ViewFacts }
     | { readonly kind: "unreadable"; readonly detail: string };
-
-const MAX_FACT_GROUPS = 50;
 
 /** The fewest characters of one point in the JSON of an option: `[1,2],`. */
 const POINT_MIN_CHARS = 6;
@@ -151,7 +149,7 @@ function namesOf(option: EchartOption, { chart }: ChartView, { columns }: ViewTa
         const value = cellOf(column, index);
         if (value !== undefined && names.has(String(value))) cells.add(String(value));
     }
-    return [...names].filter((name) => cells.has(name));
+    return [...names].filter((name) => cells.has(name)).slice(0, MAX_FACT_NAMES);
 }
 
 /** A view that sets nothing, thus each member holds its default. */
