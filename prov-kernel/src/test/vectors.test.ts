@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 
 import { z } from "zod";
 
+import { verifyLegacyCopy } from "../bundle.js";
 import { canonicalText } from "../canonical.js";
 import { openEnvelope, pae, signEnvelope } from "../dsse.js";
 import {
@@ -19,6 +20,8 @@ import {
 import { createMemoryLog } from "../memory_log.js";
 import { type JsonObject, openStatement, type ProvStatement, readStatement, signStatement, subjectIdOf } from "../predicates.js";
 import { keyIdOf, publicKeyBytes, publicKeySchema, trustedKey, type TrustedKey } from "../public_key.js";
+import { createKeypairSigner } from "../signing.js";
+import { buildAttestation } from "../verify.js";
 import { ANALYSIS_ID, makeAuthor, noSigner, ORIGIN, utf8 } from "./log_entries.js";
 
 // The rules are in vectors/README.md. The kernel uses the reasons of the vectors as its error types.
@@ -201,6 +204,19 @@ describe("dsse.json", () => {
             const opened = await openEnvelope("envelope" in v ? utf8(v.envelope) : bytes(v.envelopeHex), trusted(v.trustedKeys));
             expect<string>(opened._unsafeUnwrapErr().type).toBe(v.reason);
         });
+    });
+
+    test.each([
+        ["no Ed25519", noEd25519],
+        ["no WebCrypto", {}],
+    ])("the old format in a runtime with %s", async (_, runtime) => {
+        const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+        const attestation = (await buildAttestation(createKeypairSigner(pair), "{}"))._unsafeUnwrap();
+        const codeOf = async (document: string): Promise<string[]> =>
+            (await withCrypto(runtime, async () => await verifyLegacyCopy(document, attestation)))
+                ._unsafeUnwrap()
+                .results.bytes.reasons.map(({ code }) => code);
+        expect([await codeOf("{}"), await codeOf("{} ")]).toEqual([["LEGACY_FORMAT"], ["LEGACY_DIFFERS"]]);
     });
 
     test("another failure of WebCrypto is not a runtime with no Ed25519", async () => {

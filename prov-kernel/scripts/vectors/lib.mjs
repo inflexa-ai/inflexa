@@ -52,7 +52,7 @@ export function uniqueNames() {
 
 export const keyId = (x) => `urn:ietf:params:oauth:jwk-thumbprint:sha-256:${base64url(sha256(utf8(`{"crv":"Ed25519","kty":"OKP","x":"${x}"}`)))}`;
 
-function testKey(name, test, seedHex) {
+export function testKey(name, test, seedHex) {
     // The fixed PKCS #8 prefix of an Ed25519 private key (RFC 8410): node:crypto does not import a raw seed.
     const key = createPrivateKey({ key: unhex(`302e020100300506032b657004220420${seedHex}`), format: "der", type: "pkcs8" });
     const { x } = createPublicKey(key).export({ format: "jwk" });

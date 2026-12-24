@@ -34,7 +34,14 @@ export function parseCanonical(text: string): unknown {
 }
 
 /** Whether a schema kept each field of a value, thus the value has no unknown field. A strict zod object does not see a field `__proto__`. */
-export const isWhole = (parsed: unknown, value: unknown): boolean => canonicalText(parsed) === canonicalText(value);
+export function isWhole(parsed: unknown, value: unknown): boolean {
+    // A schema gives a free object as it is, thus the largest part of a record needs no walk.
+    if (parsed === value) return true;
+    // oxlint-disable-next-line @inflexa-ai/no-typeof-object -- this walks each JSON value, and it validates none
+    if (parsed === null || value === null || typeof parsed !== "object" || typeof value !== "object") return false;
+    const fields = new Map<string, unknown>(Object.entries(parsed));
+    return Object.entries(value).every(([name, item]) => isWhole(fields.get(name), item));
+}
 
 /** The value that `JSON.stringify` writes for a value of a caller, or `null` when it has no text or when a parse changes the text. */
 export function jsonValue(value: unknown): unknown {

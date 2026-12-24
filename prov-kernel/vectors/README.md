@@ -340,13 +340,19 @@ A reader of one record does no check of the relations between two parts. A verif
 | Authorship | A key that the log binds at that place signed each record |
 | Completeness | Each payload, each part of an event, and each `order` is there, or a `gap` declares it |
 | Freshness | The last leaf of the history is the last one of the analysis at the size of the checkpoint |
+| Bytes | The document is the fold of the history, and no `entry` comes after its last leaf |
+| Receipts | Each checkpoint that the caller kept is of the history of this log. It can be older or newer than the checkpoint of the bundle |
 
 A result has reasons, and each reason has a code. The code decides the state of the reason:
 
 - `not checked`: a part is absent, or the verifier cannot read it or trust it. More evidence can make it a `pass`.
+- `declared reset`: a record of the operator of the log explains why the log does not continue a receipt.
 - `conflict`: two parts that are there do not agree. A damaged file or a wrong writer can also cause this. Thus a verifier names the place, and it accuses nobody.
+- `fork`: keys of the log signed two trees of one size with two roots.
 
-A question with no reason is a `pass`. Else its state is the worst state of its reasons: first `conflict`, then `not checked`. An absent part is never a `conflict`, because each person who moves a bundle can remove a file or a line.
+A question with no reason is a `pass`. Else its state is the worst state of its reasons: first `fork`, then `conflict`, then `declared reset`, then `not checked`. An absent part is never a `conflict`, because each person who moves a bundle can remove a file or a line.
+
+A verifier confirms a bundle when each question is a `pass`. If the caller gives no receipt, `NO_RECEIPT` is the only reason that a confirmed bundle can have. The verifier then says that it compared no receipt.
 
 ### The steps
 
@@ -354,10 +360,13 @@ A verifier does the steps in this order. A step uses only the results of the ste
 
 1. **The version.** `manifest.json` has the exact text of "The files of a bundle". For each other text, and with no such file, inclusion has the reason `FORMAT_UNSUPPORTED`, and the verifier stops.
 2. **The checkpoint.** It must have a good signature of a key of the trust file. Else inclusion has the reason of "The signatures", and the verifier stops. With no checkpoint file, that reason is `NO_CHECKPOINT`, which is `not checked`. No other part of the bundle then counts, because nothing shows that it is from a log.
+   - If the verifier stops at one of these two steps, it compares no receipt, also not with another receipt. Thus no reason of the checkpoint goes to the receipts: they have `NEEDS_INCLUSION`, or `NO_RECEIPT` when the caller gives none.
 3. **The key folders**, from `keys/0/` to the first number with no history. A key folder needs the trust file only.
 4. **The folder `log/`.**
 5. **The root**, with the keys that step 3 gave.
-6. **The results.** First, each `conflict` of a folder with leaves that are not proven goes away. Then, if inclusion is not a `pass`, each other question with no reason gets `NEEDS_INCLUSION`, which is `not checked`. Without this rule, a new history that is in no log can pass.
+6. **The document**, but only when the root gives no reason to inclusion and has no `RECORD_UNKNOWN`. Else a record that names the document can be absent, and the fold ends at the wrong leaf. A reason of `log/` does not stop this step.
+7. **The receipts.**
+8. **The results.** First, each `conflict` of a folder with leaves that are not proven goes away. Then, if inclusion is not a `pass`, each other question with no reason gets `NEEDS_INCLUSION`, which is `not checked`. Without this rule, a new history that is in no log can pass. The receipts are the exception after step 2, because they need only the checkpoint.
 
 The verifier reads each chain folder in one way: `subject.json`, then each line in its order, then the proof, then the head claim.
 
@@ -377,12 +386,12 @@ The tables below give the question of a reason in the root. In the other folders
 | A leaf record has another first line than version 1 | `FORMAT_UNSUPPORTED` | `not checked` | inclusion |
 | Two folders have a `key` record of one key with a good signature | `FILE_UNREADABLE` | `not checked` | authorship |
 
-- The question of a head claim is freshness. The question of each other file is inclusion.
+- The question of a head claim is freshness, that of `document.prov.json` is bytes, and that of a receipt and of a consistency proof is receipts. The question of each other file is inclusion.
 - The verifier asks for a history file by its name, with the `subjectSeq` that comes next. If the first line of the file has another number, "The chain" gives the reason.
 - A history file with a byte that is not UTF-8, with no line, or with no line feed at its end is not in its format. None of its lines counts.
 - In each other history file, the lines before the first line that is not in its format count. The history of the folder ends there, because the place of the next leaf is then not known.
 - If no line of a folder counts, the folder has no last leaf. The verifier then reads no proof and no head claim, and it gives no reason for them.
-- Each verifier sets its own limits for the bytes of all files together, for the key folders, and for the values of the events. The question of too many key folders is authorship, and that of too many values is completeness.
+- Each verifier sets its own limits for the bytes of all files together, for the key folders, and for the memory. The question of too many key folders is authorship. If the leaves, the keys, the events, and the records of the operator need too much memory, the questions are inclusion and completeness. A folder of a key that is above the limit also gives authorship. If the document needs too much, the question is bytes. The document needs a second read of the history, and the limit of the bytes applies to that read again.
 
 ### The signatures
 
@@ -397,7 +406,7 @@ The trust file is the only source of the keys of the log. Such a key signs the c
 | It names another known key, and it is not valid | `SIGNATURE_WRONG` | `conflict` |
 
 - **The question.** The checkpoint goes to inclusion, a record goes to authorship, and a head claim goes to freshness.
-- **More than one signature.** The mildest one counts, thus one good signature is sufficient. If two have the same state, the first one in the envelope counts. A part with no signature has the reason of a key that is not known.
+- **More than one signature.** The mildest one counts, thus one good signature is sufficient. The state of a signature of a recorder includes the state of each reason in the folder of its key. If two have the same state, the first one in the envelope counts. A part with no signature has the reason of a key that is not known.
 - **The note.** The note format refuses a checkpoint with a wrong signature of a known key, also when another signature is valid. Here a `compromised` key is not a known key. Its signature counts only when no other one names a known key, and it then gives `LOG_KEY_COMPROMISED`.
 - **A `compromised` key** can sign a `key`, a `redact`, or an `operator`, because a good checkpoint covers these leaves. No checkpoint covers a head claim. The keys with the status `retired` and `lost` count.
 - **A declaration needs a good signature.** A `bind`, a `revoke`, a `redact`, a `gap`, or a `close` with no good signature declares nothing. An `entry` with no good signature is still a leaf of the log, thus it counts in "The events".
@@ -447,7 +456,7 @@ If one of the first two rows gives a reason, no later row applies.
 | --- | --- | --- | --- | --- |
 | The envelope and the nonce of a line, and its leaf record | They give the commitment | `COMMITMENT_WRONG` | `conflict` | inclusion |
 | A leaf, and a correct head claim as its envelope | A head claim is never a leaf | `LEAF_KIND` | `conflict` | inclusion |
-| A leaf, and its envelope with its payload | A reader accepts the two. Else it can be a record of a later version, or a record that breaks its format. The verifier does not know what the record says | `RECORD_UNKNOWN` | `not checked` | authorship, completeness |
+| A leaf, and its envelope with its payload | A reader accepts the two. Else it can be a record of a later version, or a record that breaks its format. The verifier does not know what the record says | `RECORD_UNKNOWN` | `not checked` | authorship, completeness, bytes |
 | The kind of a leaf, and the predicate type of a known kind | The two are equal, also when the kind of the leaf is not known | `LEAF_KIND` | `conflict` | inclusion |
 | A record, and its folder | The root has `entry`, `snapshot`, `gap`, and `redact`. `keys/<n>/` has `key`. `log/` has `operator` | `LEAF_KIND` | `conflict` | inclusion |
 | The `origin` of a predicate, and the checkpoint | The two origins are equal. A `key` has none | `LEAF_ORIGIN` | `conflict` | inclusion |
@@ -467,9 +476,13 @@ If one of the first two rows gives a reason, no later row applies.
 | --- | --- | --- | --- | --- |
 | A `close`, and the checkpoint | The `close` is the last leaf: its index is the size of the checkpoint minus 1 | `LEAF_AFTER_CLOSE` | `conflict` | inclusion |
 | A `replay`, and its own leaf | `last` is less than the index of the `replay` | `REPLAY_RANGE` | `conflict` | inclusion |
+| A `recovery`, and its own leaf | `sizeAfter` is not more than the index of the `recovery`: the log had that size before the record | `RECOVERY_RANGE` | `conflict` | inclusion |
 
+- A `rotation` gives no key. The trust file is the only source of the keys of the log, thus a signature of the new key counts only after a new release of the trust file.
+- A `successor`, and a `close` with a `lost` range, have a relation with a receipt. Refer to "The receipts".
+- A verifier names each `operator` record with a good signature, also one with an unknown type. For a `replay`, it gives the count of the `entry` leaves of the analysis in the range, also of a leaf with no payload. It gives no count when the log does not prove these leaves. They are an import of an older document, and this changes no result.
 - An `operator` with an unknown type has no relation in this table. An `operator` of a later version is `RECORD_UNKNOWN`: it can say that the log is closed.
-- An absent `log/` gives no reason. A person can remove the folder, and with it each reason that it gives, for example a leaf after a `close`. Thus a verifier must not say that the log has no `operator` record.
+- An absent `log/` gives no reason. A person can remove the folder, and with it each reason that it gives, for example a leaf after a `close`. Thus a verifier must not say that the log has no `operator` record. It says that the bundle shows none.
 
 ### The signer
 
@@ -523,6 +536,58 @@ The question is freshness. The rows are steps: the first one that gives a reason
 | The claim, and a later leaf, when the leaves are proven | The claim names the last leaf. The proof shows that a writer made this bundle from an older history | `HEAD_NOT_NEWEST` | `conflict` |
 | The claim, and the last leaf | They have one index and one leaf hash | `HEAD_CLAIM_WRONG` | `conflict` |
 
+### The document
+
+The question is bytes. The rows are steps: the first one that gives a reason is the last one.
+
+A `snapshot` *names* the document when its `sha256` is the digest of the bytes of `document.prov.json`. If more than one names it, one with the transform `none` and a fold that the verifier has wins, and then the one with the highest `throughSeq`. A `snapshot` with no good signature also selects the last leaf. Else the removal of a key folder changes that leaf, and an absent part then gives a `conflict`. But nobody vouches for such a `snapshot`, thus it gives no `conflict` itself.
+
+| Relation | Rule | Reason | State |
+| --- | --- | --- | --- |
+| The bundle, and its document | `document.prov.json` is there | `NO_DOCUMENT` | `not checked` |
+| The document, and the transform of the `snapshot` that names it | The transform is `none`. The history cannot give a copy with no personal data | `TRANSFORMED_COPY` | `not checked` |
+| The document, and the fold of the `snapshot` that names it | The verifier has that fold | `FOLD_VERSION_UNKNOWN` | `not checked` |
+| Each `entry` through the last leaf of the document, and the fold | The fold accepts the delta | `FOLD_REFUSED` | `not checked` |
+| The document, and a `snapshot` with no good signature that names it | The fold of each `entry` through `throughSeq` gives each byte of the document | `SNAPSHOT_NOT_SIGNED` | `not checked` |
+| The document, and a `snapshot` with a good signature that names it | The fold of each `entry` through `throughSeq` gives each byte of the document | `SNAPSHOT_DIFFERS` | `conflict` |
+| A document that no `snapshot` names, and the history, when completeness has a reason that is `not checked` | The fold of each `entry` of the history gives each byte of the document. Else the document can hold the event that is absent in the history | `HISTORY_NOT_COMPLETE` | `not checked` |
+| A document that no `snapshot` names, and the history, when a `snapshot` of the history has a fold that the verifier does not have | The fold of each `entry` of the history gives each byte of the document. Else that other fold can be the one of the document | `FOLD_VERSION_UNKNOWN` | `not checked` |
+| Each other document that no `snapshot` names, and the history | The fold of each `entry` of the history gives each byte of the document | `DOCUMENT_DIFFERS` | `conflict` |
+| The document, and the later leaves | No `entry` is after the last leaf of the document. A `gap` or a `snapshot` changes nothing in it | `DOCUMENT_BEHIND_HEAD` | `not checked` |
+
+- **The last leaf of the document** is the `throughSeq` of the `snapshot` that names it, or the last leaf of the history. An `entry` can be between a `snapshot` and the leaf that it names.
+- Each `entry` through the last leaf of the document is in the fold, also one with no good signature. Authorship gives the reason of that signature.
+- An absent event does not explain a `SNAPSHOT_DIFFERS`. The signer of the `snapshot` made the document from the leaves of the log, and an absent event is not one of them.
+- A person can put another document into the bundle. The same rows apply to it.
+- `DOCUMENT_DIFFERS` does not say that a person changed the document. It can be the document of another state, for example one with an event that a `gap` declares as lost.
+
+### The receipts
+
+A receipt is a checkpoint that the caller kept, in its exact bytes. The question is receipts, and each receipt gives its own reasons.
+
+| Relation | Rule | Reason | State |
+| --- | --- | --- | --- |
+| A receipt, and its form | It is a signed note, and each signature of a known key is valid. A person or a mail program can cause damage to a receipt, thus a wrong signature says nothing about the log | `RECEIPT_UNREADABLE` | `not checked` |
+| A receipt, and its signature | "The signatures" gives no reason, as for `checkpoint.txt` | that reason | `not checked` |
+| Two signed notes with one origin and one size: the checkpoint and a receipt, or two receipts | They have one root | `TWO_ROOTS` | `fork` |
+| A receipt, and the origin of the checkpoint | The two origins are equal, or a `successor` names the origin of the receipt | `RECEIPT_OTHER_LOG` | `not checked` |
+| A receipt of another log, and the `successor` that names it | The `retired` tree of the `successor` has another size, or it has the root of the receipt | `SUCCESSOR_ROOT` | `conflict` |
+| A receipt of another log, and the log of the checkpoint | A `successor` never shows that this log continues the other one | `DECLARED_SUCCESSOR` | `declared reset` |
+| The receipt, the checkpoint, and the consistency proof of the two sizes | The file is there, and it has the count of hashes for the two sizes | `NO_CONSISTENCY_PROOF` | `not checked` |
+| The consistency proof, and the two roots | The proof connects the two roots | `CONSISTENCY_WRONG` | `conflict` |
+
+- `TWO_ROOTS` does not stop the later rows. Each other row is a step: the first one that gives a reason is the last one.
+- **A receipt of this log** has the origin of the checkpoint. It has the size and the root of the checkpoint, or the consistency proof connects the two trees. It gives no reason. If another receipt has its size and another root, only the other receipt gives a reason.
+- A verifier reads each receipt before it compares the roots. Thus the order of the receipts changes no answer, when no limit stops a read. Near the limit of the bytes, the order decides which consistency proof the verifier can read, and the others give `LIMIT`.
+- The last two rows apply when the origins are equal and the sizes are not. Two trees of one size need no proof. The empty tree has no consistency proof. Thus a receipt of the size 0 is `NO_CONSISTENCY_PROOF`, when the checkpoint has another size.
+- The smaller tree can be the one of the receipt or the one of the checkpoint.
+- **A declared loss.** A receipt is *lost* when a `close` has a `lost` range with the last leaf of the receipt: the leaf with the index of the size of the receipt minus 1. For a lost receipt that is not of this log, these reasons become `DECLARED_LOSS`, which is a `declared reset`:
+  - Each reason of the consistency proof but `LIMIT`, also `CONSISTENCY_WRONG`. The correct proof of this log does not connect a lost tree. A verifier cannot know if the file or the tree is the cause. A limit of the verifier says nothing about the tree, thus `LIMIT` stays.
+  - `TWO_ROOTS`, when the signed notes have two roots of this size in all, and the size is not more than that of the checkpoint. One of the two trees is then a lost one, and the other one can be of this log. This log has no tree above the size of its checkpoint, and a loss does not explain a third root. Thus these stay a `fork`. Only the root of a signed note counts: a verifier does not compute a root from a consistency proof.
+- A receipt gives each code one time.
+- **A declaration counts only in a proven `log/`.** Without it, or without a part of it that the declaration needs, two roots of one size are a `fork`, and a proof that does not connect a lost tree is a `conflict`. The records of the operator of another log are never in the bundle. In these cases, a verifier says beside the reason that the bundle does not show each record of the operator of that log, and that one can declare a loss. It does not say this beside a reason about another log. The operator can also close the log after the checkpoint. A bundle never shows that record, and a verifier does not name it. The operator makes the bundle, thus an absent record must not hide a fork.
+- A receipt has the same maximum size as `checkpoint.txt`.
+
 ### What a bundle does not show
 
 - **A leaf outside its chain.** The operator of the log can keep a record of the analysis outside the chain. Only a read of the full log finds it.
@@ -531,14 +596,6 @@ The question is freshness. The rows are steps: the first one that gives a reason
 - **A time.** The log proves an order. A time in a record is a statement of its writer.
 - **The analysis that a person asked for.** A bundle names its log and its analysis. The caller compares the two with the ones that it expects.
 - **Another history.** The operator of the log can sign two trees. Only a receipt that a person kept shows it.
-
-### The open relations
-
-No verifier examines these relations yet (#1104). Each one comes with a rule, a reason, and a vector. An open relation is not a permission: a writer must obey each rule of this file.
-
-- `document.prov.json`, and the history.
-- A receipt, and the checkpoint.
-- A `recovery`, a `rotation`, or a `successor`, and the log.
 
 ## The files
 
@@ -575,8 +632,8 @@ The program `scripts/vectors/generate.mjs` makes each JSON file of this director
 `bundle.json`:
 
 - `trust`: the trust file of each case, if the case has no `trust` of its own.
-- `base`: a good bundle. It maps the path of each file to its text. The first case shows that each question is a `pass`.
-- `cases`: `change` maps a path to the text of that file, or to `null` for an absent file. Each other file is that of `base`. `results` has the state of each question and the set of its codes, sorted. A verifier can give more facts about a reason, for example its place.
+- `base`: a good bundle with no document. It maps the path of each file to its text. The first case shows that each question about the history is a `pass`.
+- `cases`: `change` maps a path to the text of that file, or to `null` for an absent file. Each other file is that of `base`. `receipts` has the text of each receipt of the caller, and it is absent when there is none. `results` has the state of each question and the set of its codes, sorted. The first cases have no result for bytes and receipts. A verifier can give more facts about a reason, for example its place.
   - Each case comes from a full log with a correct tree, or it changes one thing in the bundle of such a log. Thus only the thing that the name gives is wrong.
 
 `leaf-record.json`:

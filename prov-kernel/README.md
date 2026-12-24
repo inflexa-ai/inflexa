@@ -6,8 +6,8 @@ injectable digest, and the `appendLifecycleAction` extension primitive), the
 lineage read model (`deriveLineageModel`, `computeLineage`, `computeReachable`,
 `findFileEntity`),
 the chain-hash and Ed25519 sign/verify primitives, the signed-attestation
-schema, the formats of the provenance log, and the actor and ref value types
-that the events carry.
+schema, the formats of the provenance log, the verifier of a proof bundle, and
+the actor and ref value types that the events carry.
 [`SPEC.md`](SPEC.md) gives the exact wire format, sufficient for an independent
 implementation. The [log vectors](https://github.com/inflexa-ai/inflexa/tree/main/prov-kernel/vectors)
 give the rules of the log formats.
@@ -107,6 +107,46 @@ the entries through its `throughSeq`.
 `createFoldV1(snapshot)` starts from the document of a snapshot. If a later
 entry changes a value of the snapshot, the result is the error `history`: fold
 the entries from the first leaf. The rules are in "The fold" of the
+[log vectors](https://github.com/inflexa-ai/inflexa/tree/main/prov-kernel/vectors).
+
+### The verification of a proof bundle
+
+A proof bundle holds the history of one analysis with its proofs. The verifier
+needs no network, and it trusts only the keys of the trust file:
+
+```ts
+import { bundleSummaryOf, formatBundleVerdict, parseTrustFile, verifyBundle } from "@inflexa-ai/prov-kernel";
+
+const trustFile = parseTrustFile(trustText);
+if (trustFile.isErr()) throw new Error("no trust file");
+
+// `read` gives the bytes of one file, or `null` when the bundle does not have it.
+// It stops after `limit` + 1 bytes, thus a small archive cannot fill the memory.
+const files = { read: (path, limit) => readFromArchive(path, limit) };
+const verdict = await verifyBundle(files, { trustFile: trustFile.value, receipts });
+if (verdict.isErr()) throw new Error("the host or the runtime failed");
+
+console.log(formatBundleVerdict(verdict.value));
+const summary = bundleSummaryOf(verdict.value); // "confirmed", "cannot confirm", or "failed"
+```
+
+- `receipts` holds the exact bytes of each checkpoint that the person kept. Without
+  one, the operator of the log can show another history.
+- The verdict names the log and the analysis. Compare the two with the ones that the
+  person expects: a good bundle of another analysis also passes.
+- `BUNDLE_LIMITS` holds the limits of the memory and of the time. Above one of them,
+  the answer is `not checked` with the reason `LIMIT`. A history of 100,000 entries
+  with a document of 50 MB is below each limit. `memory` is an estimate of the bytes
+  that the verifier keeps. The process needs more, because an engine does not free
+  its garbage immediately. At the default, the highest measured peak of a hostile
+  bundle was 1.3 GB in Node and 1.6 GB in Bun. Give `read` an asynchronous read,
+  because Bun needs its event loop to free the memory. Give other `limits` for a
+  larger history.
+- `verifyLegacyCopy(document, attestation)` gives the verdict of an old export. It is
+  never a `pass`, because the key of the attestation is in the attestation. It gives
+  an error only for a failure of the runtime, as `verifyBundle` does.
+
+The rules and the codes are in "The relations of a bundle" of the
 [log vectors](https://github.com/inflexa-ai/inflexa/tree/main/prov-kernel/vectors).
 
 ## License
