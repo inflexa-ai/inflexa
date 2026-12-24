@@ -5,7 +5,7 @@
  * the file, no option of a chart, no theme, and no pixel. It names a column as the file does.
  *
  * A member with a default is always present after the parse, and each default is null, false, or empty. Thus a text can
- * leave such a member out, and the parse gives it back.
+ * leave such a member out, and the parse gives it back. The kind `region` of a region filter of cells is the one other default.
  *
  * Browser-safe: imports only `zod`.
  */
@@ -283,8 +283,8 @@ export const TEXT_TESTS = ["contains", "notContains", "equals", "notEqual", "sta
 /** Whether the filter removes the rows that match, in place of the other rows. */
 const exclude = z.boolean().default(false);
 
-/** One condition of the shown rows. A row shows when it passes each filter. */
-export const ViewFilterSchema = z.discriminatedUnion("kind", [
+/** The conditions of one column. */
+const columnFilters = [
     z.strictObject({ kind: z.literal("number"), column: column(), test: z.enum(NUMBER_TESTS), value: z.number() }),
     z
         .strictObject({
@@ -297,6 +297,11 @@ export const ViewFilterSchema = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("text"), column: column(), test: z.enum(TEXT_TESTS), value: z.string() }),
     z.strictObject({ kind: z.literal("blank").describe("The rows with no value in the column."), column: column(), exclude }),
     z.strictObject({ kind: z.literal("set"), column: column(), values: z.array(z.string()).min(1).max(MAX_FILTER_ITEMS), exclude }),
+] as const;
+
+/** One condition of the shown rows. A row shows when it passes each filter. */
+export const ViewFilterSchema = z.discriminatedUnion("kind", [
+    ...columnFilters,
     z.strictObject({ kind: z.literal("rows"), rows: z.array(ViewRowSchema).min(1).max(MAX_FILTER_ITEMS), exclude }),
     z.strictObject({ kind: z.literal("region"), region: ViewRegionSchema, exclude }),
 ]);
@@ -307,11 +312,13 @@ export function isInRange(value: number, { from, to }: { readonly from: number; 
     return value >= from && value <= to;
 }
 
+const rowRule = z.strictObject({ kind: z.literal("row"), ...ViewRowSchema.shape });
+
 /** What the person selected. A rule names it, thus a selection of any size has one length. */
 export const ViewSelectionRuleSchema = z.discriminatedUnion("kind", [
     boxRule,
     lassoRule,
-    z.strictObject({ kind: z.literal("row"), ...ViewRowSchema.shape }),
+    rowRule,
     z.strictObject({ kind: z.literal("cell"), ...ViewRowSchema.shape, column: column() }),
     z.strictObject({ kind: z.literal("column"), column: column() }),
     z.strictObject({ kind: z.literal("values"), column: column(), values: z.array(z.string()).min(1).max(MAX_VIEW_NAMES) }),
@@ -348,6 +355,16 @@ const look = z
     })
     .prefault({});
 
+const form = orNull(z.enum(["chart", "both", "table"])).describe("Null lets the app pick.");
+
+const tableState = z
+    .strictObject({
+        sort: listOf(z.strictObject({ column: column(), descending: z.boolean().default(false) }), 8).describe("The first key first."),
+        hidden: listOf(column(), 1_000).describe("The hidden columns."),
+        search: orNull(z.string().min(1)),
+    })
+    .prefault({});
+
 const pair = z.tuple([z.number(), z.number()]);
 
 /** A place on one map of cells, in the values of its axes. */
@@ -356,21 +373,28 @@ const cellRegion = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("lasso"), corners: lassoCorners }),
 ]);
 
+/** One condition of the shown cells. A filter with no kind is a region. */
+const cellFilter = z.discriminatedUnion("kind", [
+    z.strictObject({
+        kind: z.literal("region").optional().default("region"),
+        region: cellRegion,
+        map: z.string().min(1).describe("The map of the region, because the filter stays when another map shows."),
+        exclude,
+    }),
+    ...columnFilters,
+]);
+
+const CELL_COLUMN = "A column names a column of the cells, or the gene of that name when the cells have no such column.";
+
 export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
         kind: z.literal("table"),
         source,
-        form: orNull(z.enum(["chart", "both", "table"])).describe("Null lets the app pick."),
+        form,
         chart: orNull(ViewChartSchema).describe("Null lets the app pick the chart from the columns."),
         axes: z.strictObject({ x: axis, y: axis }).prefault({}),
         filters: listOf(ViewFilterSchema, MAX_VIEW_FILTERS),
-        table: z
-            .strictObject({
-                sort: listOf(z.strictObject({ column: column(), descending: z.boolean().default(false) }), 8).describe("The first key first."),
-                hidden: listOf(column(), 1_000).describe("The hidden columns."),
-                search: orNull(z.string().min(1)),
-            })
-            .prefault({}),
+        table: tableState,
         labels: z
             .strictObject({
                 top: orNull(z.int().min(0).max(MAX_VIEW_NAMES)).describe("The count of the names that the chart picks. Null is the count of the chart."),
@@ -398,6 +422,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
         kind: z.literal("cells"),
         source,
+        form,
         map: orNull(z.string().min(1)).describe("The name of the map, for example of a UMAP."),
         color: orNull(
             z.discriminatedUnion("by", [
@@ -415,12 +440,11 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         pointSize,
         hiddenGroups,
         hideNames: z.boolean().default(false).describe("The names of the groups on the map."),
-        filters: listOf(z.strictObject({ region: cellRegion, map: z.string().min(1), exclude }), MAX_VIEW_FILTERS).describe(
-            "Each one names its map, because it stays when another map shows.",
-        ),
+        filters: listOf(cellFilter, MAX_VIEW_FILTERS).describe(CELL_COLUMN),
+        table: tableState.describe(CELL_COLUMN),
         selection: orNull(
             z.strictObject({
-                rule: cellRegion,
+                rule: z.discriminatedUnion("kind", [...cellRegion.options, rowRule]).describe("A region of the shown map, or one row of the table."),
                 ...selected,
             }),
         ),

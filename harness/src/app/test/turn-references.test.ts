@@ -296,6 +296,53 @@ describe("the view of the app", () => {
         expect(fitView(view)).toEqual(view);
     });
 
+    it("scenario: A dataset with many hidden columns", () => {
+        const filters = [{ kind: "number", column: "n_genes", test: "greaterThan", value: 200 }] as const;
+        const hidden = Array.from({ length: 400 }, (_, at) => `score-${String(at)}-`.padEnd(40, "s"));
+        const names = Array.from({ length: 50 }, (_, at) => `cell-${String(at)}-${"n".repeat(300)}`);
+        const cellsWith = (members: Pick<Extract<ViewInput, { kind: "cells" }>, "table" | "selection">): object =>
+            viewOf({ kind: "cells", source: { path: "/a1/data/inputs/f1/pbmc.h5ad" }, map: "X_umap", filters: [...filters], ...members });
+
+        const wide = checked(cellsWith({ table: { hidden } }));
+        const named = checked(cellsWith({ selection: { rule: { kind: "box", x: [0, 1], y: [2, 3] }, count: 900, names } }));
+
+        expect(wide.cut).toEqual(["the hidden columns: 0 of 400"]);
+        expect(wide.active?.view).toMatchObject({ kind: "cells", map: "X_umap", filters, table: { hidden: [] } });
+        expect(named.cut).toEqual(["the names of the selection: 0 of 900"]);
+        expect(named.active?.view).toMatchObject({ kind: "cells", selection: { count: 900, names: [] } });
+        for (const view of [wide, named]) expect(viewText(view).length).toBeLessThanOrEqual(MAX_VIEW_TEXT_CHARS);
+    });
+
+    it("of cells reads as short JSON, and the parse gives the whole view back", () => {
+        const view = checked(
+            viewOf({
+                kind: "cells",
+                source: { path: "/a1/data/inputs/f1/pbmc.h5ad" },
+                form: "both",
+                table: { sort: [{ column: "ISG15", descending: true }] },
+                filters: [
+                    { map: "X_umap", region: { kind: "box", x: [0, 1], y: [2, 3] } },
+                    { kind: "blank", column: "cell_type" },
+                ],
+                selection: { rule: { kind: "row", row: 41, name: "AAACCTG-1" } },
+            }),
+        );
+        const text = viewText(view);
+
+        expect(view.cut).toEqual([]);
+        expect(view.active?.view).toMatchObject({
+            form: "both",
+            table: { sort: [{ column: "ISG15", descending: true }] },
+            filters: [
+                { kind: "region", map: "X_umap" },
+                { kind: "blank", column: "cell_type" },
+            ],
+            selection: { rule: { kind: "row", row: 41 } },
+        });
+        expect(text).not.toContain("null");
+        expect(ViewTurnReferenceSchema.parse({ kind: "view", version: 1, ...parseJsonAs(text, ViewTurnReferenceSchema.partial()) })).toEqual(view);
+    });
+
     it("keeps the open tab when only the names of an empty selection, or only the notes, are too long", () => {
         const names = Array.from({ length: 50 }, (_, at) => `gene-${String(at)}-${"n".repeat(300)}`);
         const empty = checked(viewOf(table({ selection: { rule: { kind: "column", column: "gene" }, count: 0, names } })));
