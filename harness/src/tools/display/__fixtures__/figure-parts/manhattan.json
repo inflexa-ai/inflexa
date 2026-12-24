@@ -1,0 +1,1180 @@
+{
+    "type": "data-presentation",
+    "id": "figure-manhattan",
+    "title": "A manhattan figure",
+    "content": {
+        "kind": "svg",
+        "markup": "<svg width=\"600\" height=\"400\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" baseProfile=\"full\" viewBox=\"0 0 600 400\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n<rect width=\"600\" height=\"400\" x=\"0\" y=\"0\" fill=\"none\"></rect>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"-6.6000000000000005\" transform=\"matrix(0,-1,1,0,26.316,176)\" fill=\"#6b7280\">−log10(p)</text>\n<path d=\"M60 320L60 32\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(315 354)\" fill=\"#6b7280\">Chromosome</text>\n<path d=\"M60 320L570 320\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" stroke-linecap=\"round\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 320L55 320\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 272L55 272\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 224L55 224\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 176L55 176\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 128L55 128\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 80L55 80\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 32L55 32\" fill=\"none\" pointer-events=\"visible\" stroke=\"#9ca3af\" stroke-width=\"1.5\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 320)\" fill=\"#6b7280\">0</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 272)\" fill=\"#6b7280\">2</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 224)\" fill=\"#6b7280\">4</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 176)\" fill=\"#6b7280\">6</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 128)\" fill=\"#6b7280\">8</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 80)\" fill=\"#6b7280\">10</text>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" transform=\"translate(52 32)\" fill=\"#6b7280\">12</text>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,60,320)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,65.7303,282.0852)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,71.4607,274.9985)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,77.191,287.7819)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,82.9213,277.4996)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"4\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,88.6517,301.3244)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"5\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,94.382,280.7968)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"6\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,100.1124,274.3258)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"7\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,105.8427,285.6473)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"8\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,111.573,276.6517)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"9\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,117.3034,295.0066)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"10\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,123.0337,279.6502)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"11\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,128.764,273.6939)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"12\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,134.4944,283.8764)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"13\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,140.2247,275.8676)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"14\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,145.9551,291.1011)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"15\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,151.6854,278.6174)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"16\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,157.4157,273.0982)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"17\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,163.1461,282.3632)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"18\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,168.8764,275.1384)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"19\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,174.6067,288.2667)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"20\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,180.3371,277.6777)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"21\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,186.0674,303.2247)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"22\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,191.7978,281.042)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"23\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,197.5281,274.4569)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"24\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,203.2584,286.0406)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"25\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,208.9888,276.8158)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"26\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,214.7191,296)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"27\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,220.4494,279.8697)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"28\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,226.1798,273.8173)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"0\" ecmeta_data_index=\"29\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,231.9101,284.2073)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,237.6404,276.0198)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,243.3708,291.7738)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,249.1011,278.8159)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,254.8315,273.2146)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"4\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,260.5618,282.6487)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"5\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,266.2921,275.2803)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"6\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,272.0225,288.7753)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"7\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,277.7528,277.859)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"8\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,283.4831,305.5506)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"9\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,289.2135,63.2247)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"10\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,294.9438,274.5897)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"11\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,300.6742,286.4494)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"12\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,306.4045,276.9826)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"13\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,312.1348,297.0982)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"14\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,317.8652,280.0938)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"15\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,323.5955,273.9421)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"16\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,329.3258,284.5491)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"17\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,335.0562,276.1742)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"18\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,340.7865,292.4929)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"19\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,346.5169,279.0183)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"20\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,352.2472,273.3324)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"21\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,357.9775,282.9424)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"22\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,363.7079,275.424)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"23\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,369.4382,289.3099)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"24\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,375.1685,278.0435)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"25\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,380.8989,308.5491)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"26\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,386.6292,281.5506)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"27\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,392.3596,274.7242)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"28\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,398.0899,286.8749)\" fill=\"#94a3b8\" fill-opacity=\"0.85\" ecmeta_series_index=\"1\" ecmeta_data_index=\"29\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-2\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,403.8202,277.1521)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,409.5506,298.3258)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,415.2809,280.3229)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,421.0112,274.0685)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"3\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,426.7416,284.9024)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"4\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,432.4719,276.3309)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"5\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,438.2022,293.2654)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"6\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,443.9326,279.2247)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"7\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,449.6629,273.4515)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"8\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,455.3933,283.2445)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"9\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,461.1236,275.5698)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"10\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,466.8539,289.8735)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"11\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,472.5843,278.2313)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"12\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,478.3146,312.7753)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"13\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,484.0449,281.8144)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"14\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,489.7753,274.8605)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"15\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,495.5056,287.3185)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"16\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,501.236,277.3244)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"17\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,506.9663,299.7176)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"18\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,512.6966,280.5571)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"19\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,518.427,274.1964)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"20\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,524.1573,285.2682)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"21\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,529.8876,276.4901)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"22\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,535.618,294.0997)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"23\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,541.3483,279.4353)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"24\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,547.0787,273.572)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"25\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,552.809,283.5557)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"26\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,558.5393,275.7176)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"27\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,564.2697,290.4692)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"28\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(1.5,0,0,1.5,570,278.4225)\" fill=\"#0072b2\" fill-opacity=\"0.85\" ecmeta_series_index=\"2\" ecmeta_data_index=\"29\" ecmeta_ssr_type=\"chart\" class=\"zr0-cls-1\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,143.0899,320)\" fill=\"#0072b2\" fill-opacity=\"0.8\" ecmeta_series_index=\"3\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,315,320)\" fill=\"#0072b2\" fill-opacity=\"0.8\" ecmeta_series_index=\"3\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,486.9101,320)\" fill=\"#0072b2\" fill-opacity=\"0.8\" ecmeta_series_index=\"3\" ecmeta_data_index=\"2\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M1 0A1 1 0 1 1 1 -0.1A1 1 0 0 1 1 0\" transform=\"matrix(0,0,0,0,289.2135,57.6668)\" fill=\"#d55e00\" fill-opacity=\"0.8\" ecmeta_series_index=\"4\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(143.0899 326)\" fill=\"#111827\" fill-opacity=\"0.8\">1</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(315 326)\" fill=\"#111827\" fill-opacity=\"0.8\">2</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"6.6000000000000005\" transform=\"translate(486.9101 326)\" fill=\"#111827\" fill-opacity=\"0.8\">3</text>\n<text dominant-baseline=\"central\" text-anchor=\"middle\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" y=\"-6.6000000000000005\" transform=\"translate(289.2135 57.6668)\" fill=\"#111827\" fill-opacity=\"0.8\">rs1040</text>\n<path d=\"M60 145.5L570 145.5\" fill=\"none\" pointer-events=\"visible\" stroke=\"#8c8c8c\" stroke-dasharray=\"4,2\" ecmeta_series_index=\"0\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M60 200.5L570 200.5\" fill=\"none\" pointer-events=\"visible\" stroke=\"#8c8c8c\" stroke-dasharray=\"4,2\" ecmeta_series_index=\"0\" ecmeta_data_index=\"1\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<path d=\"M289.5 63.2L289.5 57.7\" fill=\"none\" pointer-events=\"visible\" stroke=\"#111827\" stroke-width=\"0.5\" ecmeta_series_index=\"4\" ecmeta_data_index=\"0\" ecmeta_ssr_type=\"chart\" ecmeta_silent=\"true\" class=\"zr0-cls-0\"></path>\n<text dominant-baseline=\"central\" text-anchor=\"end\" style=\"font-size:12px;font-family:Inter, Helvetica, Arial, sans-serif;\" xml:space=\"preserve\" y=\"-6.6000000000000005\" transform=\"translate(565 139.8)\" fill=\"#111827\">p 5e-8</text>\n<style ><![CDATA[\n.zr0-cls-0:hover {\npointer-events:none;\n}\n.zr0-cls-1:hover {\ncursor:pointer;\nfill:rgba(0,125,195,1);\n}\n.zr0-cls-2:hover {\ncursor:pointer;\nfill:rgba(162,179,202,1);\n}\n\n]]>\n\n</style>\n</svg>",
+        "figure": {
+            "type": "manhattan",
+            "option": {
+                "tooltip": {
+                    "trigger": "item",
+                    "formatter": "{b}<br/>{a}: {c}"
+                },
+                "xAxis": {
+                    "type": "value",
+                    "scale": true,
+                    "name": "Chromosome",
+                    "nameLocation": "middle",
+                    "nameGap": 34,
+                    "min": 0,
+                    "max": 89000000,
+                    "axisLabel": {
+                        "show": false,
+                        "formatter": "genome-position",
+                        "interval": 0
+                    },
+                    "axisTick": {
+                        "show": false
+                    },
+                    "genome": {
+                        "names": "Chromosome names",
+                        "starts": [
+                            [
+                                0,
+                                "chr1"
+                            ],
+                            [
+                                29000000,
+                                "chr2"
+                            ],
+                            [
+                                59000000,
+                                "chr3"
+                            ]
+                        ]
+                    }
+                },
+                "yAxis": {
+                    "type": "value",
+                    "scale": true,
+                    "name": "−log10(p)",
+                    "nameLocation": "middle",
+                    "nameRotate": 90,
+                    "nameGap": 10,
+                    "min": 0,
+                    "max": 12,
+                    "axisLabel": {
+                        "interval": 0
+                    }
+                },
+                "series": [
+                    {
+                        "type": "scatter",
+                        "name": "1",
+                        "data": [
+                            {
+                                "value": [
+                                    0,
+                                    0
+                                ],
+                                "name": "rs1000"
+                            },
+                            {
+                                "value": [
+                                    1000000,
+                                    1.5797835966168101
+                                ],
+                                "name": "rs1001"
+                            },
+                            {
+                                "value": [
+                                    2000000,
+                                    1.8750612633917
+                                ],
+                                "name": "rs1002"
+                            },
+                            {
+                                "value": [
+                                    3000000,
+                                    1.3424226808222062
+                                ],
+                                "name": "rs1003"
+                            },
+                            {
+                                "value": [
+                                    4000000,
+                                    1.7708520116421442
+                                ],
+                                "name": "rs1004"
+                            },
+                            {
+                                "value": [
+                                    5000000,
+                                    0.7781512503836436
+                                ],
+                                "name": "rs1005"
+                            },
+                            {
+                                "value": [
+                                    6000000,
+                                    1.6334684555795866
+                                ],
+                                "name": "rs1006"
+                            },
+                            {
+                                "value": [
+                                    7000000,
+                                    1.9030899869919435
+                                ],
+                                "name": "rs1007"
+                            },
+                            {
+                                "value": [
+                                    8000000,
+                                    1.4313637641589874
+                                ],
+                                "name": "rs1008"
+                            },
+                            {
+                                "value": [
+                                    9000000,
+                                    1.806179973983887
+                                ],
+                                "name": "rs1009"
+                            },
+                            {
+                                "value": [
+                                    10000000,
+                                    1.041392685158225
+                                ],
+                                "name": "rs1010"
+                            },
+                            {
+                                "value": [
+                                    11000000,
+                                    1.6812412373755872
+                                ],
+                                "name": "rs1011"
+                            },
+                            {
+                                "value": [
+                                    12000000,
+                                    1.9294189257142926
+                                ],
+                                "name": "rs1012"
+                            },
+                            {
+                                "value": [
+                                    13000000,
+                                    1.505149978319906
+                                ],
+                                "name": "rs1013"
+                            },
+                            {
+                                "value": [
+                                    14000000,
+                                    1.8388490907372552
+                                ],
+                                "name": "rs1014"
+                            },
+                            {
+                                "value": [
+                                    15000000,
+                                    1.2041199826559248
+                                ],
+                                "name": "rs1015"
+                            },
+                            {
+                                "value": [
+                                    16000000,
+                                    1.7242758696007892
+                                ],
+                                "name": "rs1016"
+                            },
+                            {
+                                "value": [
+                                    17000000,
+                                    1.9542425094393248
+                                ],
+                                "name": "rs1017"
+                            },
+                            {
+                                "value": [
+                                    18000000,
+                                    1.568201724066995
+                                ],
+                                "name": "rs1018"
+                            },
+                            {
+                                "value": [
+                                    19000000,
+                                    1.8692317197309762
+                                ],
+                                "name": "rs1019"
+                            },
+                            {
+                                "value": [
+                                    20000000,
+                                    1.3222192947339193
+                                ],
+                                "name": "rs1020"
+                            },
+                            {
+                                "value": [
+                                    21000000,
+                                    1.7634279935629373
+                                ],
+                                "name": "rs1021"
+                            },
+                            {
+                                "value": [
+                                    22000000,
+                                    0.6989700043360187
+                                ],
+                                "name": "rs1022"
+                            },
+                            {
+                                "value": [
+                                    23000000,
+                                    1.6232492903979006
+                                ],
+                                "name": "rs1023"
+                            },
+                            {
+                                "value": [
+                                    24000000,
+                                    1.8976270912904414
+                                ],
+                                "name": "rs1024"
+                            },
+                            {
+                                "value": [
+                                    25000000,
+                                    1.414973347970818
+                                ],
+                                "name": "rs1025"
+                            },
+                            {
+                                "value": [
+                                    26000000,
+                                    1.7993405494535817
+                                ],
+                                "name": "rs1026"
+                            },
+                            {
+                                "value": [
+                                    27000000,
+                                    1
+                                ],
+                                "name": "rs1027"
+                            },
+                            {
+                                "value": [
+                                    28000000,
+                                    1.6720978579357175
+                                ],
+                                "name": "rs1028"
+                            },
+                            {
+                                "value": [
+                                    29000000,
+                                    1.9242792860618816
+                                ],
+                                "name": "rs1029"
+                            }
+                        ],
+                        "markLine": {
+                            "silent": true,
+                            "symbol": "none",
+                            "lineStyle": {
+                                "color": "#8c8c8c",
+                                "width": 1,
+                                "type": "dashed"
+                            },
+                            "data": [
+                                {
+                                    "yAxis": 7.301029995663981,
+                                    "label": {
+                                        "show": true,
+                                        "position": "insideEndTop",
+                                        "formatter": "p 5e-8",
+                                        "color": "#222222"
+                                    }
+                                },
+                                {
+                                    "yAxis": 5,
+                                    "label": {
+                                        "show": false
+                                    }
+                                }
+                            ]
+                        },
+                        "itemStyle": {
+                            "color": "#0072b2",
+                            "opacity": 0.85
+                        },
+                        "symbolSize": 3
+                    },
+                    {
+                        "type": "scatter",
+                        "name": "2",
+                        "data": [
+                            {
+                                "value": [
+                                    30000000,
+                                    1.4913616938342726
+                                ],
+                                "name": "rs1030"
+                            },
+                            {
+                                "value": [
+                                    31000000,
+                                    1.8325089127062364
+                                ],
+                                "name": "rs1031"
+                            },
+                            {
+                                "value": [
+                                    32000000,
+                                    1.1760912590556813
+                                ],
+                                "name": "rs1032"
+                            },
+                            {
+                                "value": [
+                                    33000000,
+                                    1.7160033436347992
+                                ],
+                                "name": "rs1033"
+                            },
+                            {
+                                "value": [
+                                    34000000,
+                                    1.9493900066449128
+                                ],
+                                "name": "rs1034"
+                            },
+                            {
+                                "value": [
+                                    35000000,
+                                    1.5563025007672873
+                                ],
+                                "name": "rs1035"
+                            },
+                            {
+                                "value": [
+                                    36000000,
+                                    1.863322860120456
+                                ],
+                                "name": "rs1036"
+                            },
+                            {
+                                "value": [
+                                    37000000,
+                                    1.3010299956639813
+                                ],
+                                "name": "rs1037"
+                            },
+                            {
+                                "value": [
+                                    38000000,
+                                    1.7558748556724915
+                                ],
+                                "name": "rs1038"
+                            },
+                            {
+                                "value": [
+                                    39000000,
+                                    0.6020599913279624
+                                ],
+                                "name": "rs1039"
+                            },
+                            {
+                                "value": [
+                                    40000000,
+                                    10.698970004336019
+                                ],
+                                "name": "rs1040"
+                            },
+                            {
+                                "value": [
+                                    41000000,
+                                    1.8920946026904804
+                                ],
+                                "name": "rs1041"
+                            },
+                            {
+                                "value": [
+                                    42000000,
+                                    1.3979400086720375
+                                ],
+                                "name": "rs1042"
+                            },
+                            {
+                                "value": [
+                                    43000000,
+                                    1.792391689498254
+                                ],
+                                "name": "rs1043"
+                            },
+                            {
+                                "value": [
+                                    44000000,
+                                    0.9542425094393249
+                                ],
+                                "name": "rs1044"
+                            },
+                            {
+                                "value": [
+                                    45000000,
+                                    1.662757831681574
+                                ],
+                                "name": "rs1045"
+                            },
+                            {
+                                "value": [
+                                    46000000,
+                                    1.919078092376074
+                                ],
+                                "name": "rs1046"
+                            },
+                            {
+                                "value": [
+                                    47000000,
+                                    1.4771212547196624
+                                ],
+                                "name": "rs1047"
+                            },
+                            {
+                                "value": [
+                                    48000000,
+                                    1.8260748027008264
+                                ],
+                                "name": "rs1048"
+                            },
+                            {
+                                "value": [
+                                    49000000,
+                                    1.146128035678238
+                                ],
+                                "name": "rs1049"
+                            },
+                            {
+                                "value": [
+                                    50000000,
+                                    1.7075701760979363
+                                ],
+                                "name": "rs1050"
+                            },
+                            {
+                                "value": [
+                                    51000000,
+                                    1.9444826721501687
+                                ],
+                                "name": "rs1051"
+                            },
+                            {
+                                "value": [
+                                    52000000,
+                                    1.5440680443502757
+                                ],
+                                "name": "rs1052"
+                            },
+                            {
+                                "value": [
+                                    53000000,
+                                    1.8573324964312685
+                                ],
+                                "name": "rs1053"
+                            },
+                            {
+                                "value": [
+                                    54000000,
+                                    1.278753600952829
+                                ],
+                                "name": "rs1054"
+                            },
+                            {
+                                "value": [
+                                    55000000,
+                                    1.7481880270062005
+                                ],
+                                "name": "rs1055"
+                            },
+                            {
+                                "value": [
+                                    56000000,
+                                    0.47712125471966244
+                                ],
+                                "name": "rs1056"
+                            },
+                            {
+                                "value": [
+                                    57000000,
+                                    1.6020599913279623
+                                ],
+                                "name": "rs1057"
+                            },
+                            {
+                                "value": [
+                                    58000000,
+                                    1.8864907251724818
+                                ],
+                                "name": "rs1058"
+                            },
+                            {
+                                "value": [
+                                    59000000,
+                                    1.3802112417116061
+                                ],
+                                "name": "rs1059"
+                            }
+                        ],
+                        "itemStyle": {
+                            "color": "#94a3b8",
+                            "opacity": 0.85
+                        },
+                        "symbolSize": 3
+                    },
+                    {
+                        "type": "scatter",
+                        "name": "3",
+                        "data": [
+                            {
+                                "value": [
+                                    60000000,
+                                    1.785329835010767
+                                ],
+                                "name": "rs1060"
+                            },
+                            {
+                                "value": [
+                                    61000000,
+                                    0.9030899869919435
+                                ],
+                                "name": "rs1061"
+                            },
+                            {
+                                "value": [
+                                    62000000,
+                                    1.6532125137753437
+                                ],
+                                "name": "rs1062"
+                            },
+                            {
+                                "value": [
+                                    63000000,
+                                    1.9138138523837167
+                                ],
+                                "name": "rs1063"
+                            },
+                            {
+                                "value": [
+                                    64000000,
+                                    1.462397997898956
+                                ],
+                                "name": "rs1064"
+                            },
+                            {
+                                "value": [
+                                    65000000,
+                                    1.8195439355418686
+                                ],
+                                "name": "rs1065"
+                            },
+                            {
+                                "value": [
+                                    66000000,
+                                    1.1139433523068367
+                                ],
+                                "name": "rs1066"
+                            },
+                            {
+                                "value": [
+                                    67000000,
+                                    1.6989700043360187
+                                ],
+                                "name": "rs1067"
+                            },
+                            {
+                                "value": [
+                                    68000000,
+                                    1.9395192526186185
+                                ],
+                                "name": "rs1068"
+                            },
+                            {
+                                "value": [
+                                    69000000,
+                                    1.5314789170422551
+                                ],
+                                "name": "rs1069"
+                            },
+                            {
+                                "value": [
+                                    70000000,
+                                    1.8512583487190752
+                                ],
+                                "name": "rs1070"
+                            },
+                            {
+                                "value": [
+                                    71000000,
+                                    1.255272505103306
+                                ],
+                                "name": "rs1071"
+                            },
+                            {
+                                "value": [
+                                    72000000,
+                                    1.7403626894942439
+                                ],
+                                "name": "rs1072"
+                            },
+                            {
+                                "value": [
+                                    73000000,
+                                    0.3010299956639812
+                                ],
+                                "name": "rs1073"
+                            },
+                            {
+                                "value": [
+                                    74000000,
+                                    1.5910646070264993
+                                ],
+                                "name": "rs1074"
+                            },
+                            {
+                                "value": [
+                                    75000000,
+                                    1.8808135922807914
+                                ],
+                                "name": "rs1075"
+                            },
+                            {
+                                "value": [
+                                    76000000,
+                                    1.3617278360175928
+                                ],
+                                "name": "rs1076"
+                            },
+                            {
+                                "value": [
+                                    77000000,
+                                    1.7781512503836436
+                                ],
+                                "name": "rs1077"
+                            },
+                            {
+                                "value": [
+                                    78000000,
+                                    0.8450980400142568
+                                ],
+                                "name": "rs1078"
+                            },
+                            {
+                                "value": [
+                                    79000000,
+                                    1.6434526764861874
+                                ],
+                                "name": "rs1079"
+                            },
+                            {
+                                "value": [
+                                    80000000,
+                                    1.9084850188786497
+                                ],
+                                "name": "rs1080"
+                            },
+                            {
+                                "value": [
+                                    81000000,
+                                    1.4471580313422192
+                                ],
+                                "name": "rs1081"
+                            },
+                            {
+                                "value": [
+                                    82000000,
+                                    1.8129133566428555
+                                ],
+                                "name": "rs1082"
+                            },
+                            {
+                                "value": [
+                                    83000000,
+                                    1.0791812460476249
+                                ],
+                                "name": "rs1083"
+                            },
+                            {
+                                "value": [
+                                    84000000,
+                                    1.6901960800285136
+                                ],
+                                "name": "rs1084"
+                            },
+                            {
+                                "value": [
+                                    85000000,
+                                    1.9344984512435677
+                                ],
+                                "name": "rs1085"
+                            },
+                            {
+                                "value": [
+                                    86000000,
+                                    1.5185139398778875
+                                ],
+                                "name": "rs1086"
+                            },
+                            {
+                                "value": [
+                                    87000000,
+                                    1.845098040014257
+                                ],
+                                "name": "rs1087"
+                            },
+                            {
+                                "value": [
+                                    88000000,
+                                    1.2304489213782739
+                                ],
+                                "name": "rs1088"
+                            },
+                            {
+                                "value": [
+                                    89000000,
+                                    1.7323937598229686
+                                ],
+                                "name": "rs1089"
+                            }
+                        ],
+                        "itemStyle": {
+                            "color": "#0072b2",
+                            "opacity": 0.85
+                        },
+                        "symbolSize": 3
+                    },
+                    {
+                        "type": "scatter",
+                        "name": "Chromosome names",
+                        "silent": true,
+                        "symbolSize": 0,
+                        "tooltip": {
+                            "show": false
+                        },
+                        "label": {
+                            "show": true,
+                            "position": "bottom",
+                            "distance": 6,
+                            "color": "#222222",
+                            "formatter": "{b}"
+                        },
+                        "labelLayout": {
+                            "hideOverlap": true
+                        },
+                        "data": [
+                            {
+                                "name": "1",
+                                "value": [
+                                    14500000,
+                                    0
+                                ]
+                            },
+                            {
+                                "name": "2",
+                                "value": [
+                                    44500000,
+                                    0
+                                ]
+                            },
+                            {
+                                "name": "3",
+                                "value": [
+                                    74500000,
+                                    0
+                                ]
+                            }
+                        ]
+                    },
+                    {
+                        "type": "scatter",
+                        "name": "Point names",
+                        "silent": true,
+                        "symbolSize": 0,
+                        "tooltip": {
+                            "show": false
+                        },
+                        "label": {
+                            "show": true,
+                            "distance": 0,
+                            "color": "#222222",
+                            "formatter": "{b}"
+                        },
+                        "labelLayout": {
+                            "hideOverlap": true
+                        },
+                        "data": [
+                            {
+                                "name": "rs1040",
+                                "value": [
+                                    40000000,
+                                    10.9305489517
+                                ],
+                                "label": {
+                                    "position": "top"
+                                }
+                            }
+                        ],
+                        "markLine": {
+                            "silent": true,
+                            "symbol": "none",
+                            "label": {
+                                "show": false
+                            },
+                            "lineStyle": {
+                                "color": "#222222",
+                                "width": 0.5,
+                                "type": "solid"
+                            },
+                            "data": [
+                                [
+                                    {
+                                        "coord": [
+                                            40000000,
+                                            10.698970004336019
+                                        ]
+                                    },
+                                    {
+                                        "coord": [
+                                            40000000,
+                                            10.9305489517
+                                        ]
+                                    }
+                                ]
+                            ]
+                        }
+                    }
+                ],
+                "sizedSeries": {
+                    "names": [
+                        "Chromosome names",
+                        "Point names"
+                    ],
+                    "widths": {
+                        "336": [
+                            {
+                                "type": "scatter",
+                                "name": "Chromosome names",
+                                "silent": true,
+                                "symbolSize": 0,
+                                "tooltip": {
+                                    "show": false
+                                },
+                                "label": {
+                                    "show": true,
+                                    "position": "bottom",
+                                    "distance": 6,
+                                    "color": "#222222",
+                                    "formatter": "{b}"
+                                },
+                                "labelLayout": {
+                                    "hideOverlap": true
+                                },
+                                "data": [
+                                    {
+                                        "name": "1",
+                                        "value": [
+                                            14500000,
+                                            0
+                                        ]
+                                    },
+                                    {
+                                        "name": "2",
+                                        "value": [
+                                            44500000,
+                                            0
+                                        ]
+                                    },
+                                    {
+                                        "name": "3",
+                                        "value": [
+                                            74500000,
+                                            0
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "type": "scatter",
+                                "name": "Point names",
+                                "silent": true,
+                                "symbolSize": 0,
+                                "tooltip": {
+                                    "show": false
+                                },
+                                "label": {
+                                    "show": true,
+                                    "distance": 0,
+                                    "color": "#222222",
+                                    "formatter": "{b}"
+                                },
+                                "labelLayout": {
+                                    "hideOverlap": true
+                                },
+                                "data": [
+                                    {
+                                        "name": "rs1040",
+                                        "value": [
+                                            41882692.3077,
+                                            10.6989700043
+                                        ],
+                                        "label": {
+                                            "position": "right"
+                                        }
+                                    }
+                                ],
+                                "markLine": {
+                                    "silent": true,
+                                    "symbol": "none",
+                                    "label": {
+                                        "show": false
+                                    },
+                                    "lineStyle": {
+                                        "color": "#222222",
+                                        "width": 0.5,
+                                        "type": "solid"
+                                    },
+                                    "data": [
+                                        [
+                                            {
+                                                "coord": [
+                                                    40000000,
+                                                    10.698970004336019
+                                                ]
+                                            },
+                                            {
+                                                "coord": [
+                                                    41882692.3077,
+                                                    10.6989700043
+                                                ]
+                                            }
+                                        ]
+                                    ]
+                                }
+                            }
+                        ],
+                        "692": [
+                            {
+                                "type": "scatter",
+                                "name": "Chromosome names",
+                                "silent": true,
+                                "symbolSize": 0,
+                                "tooltip": {
+                                    "show": false
+                                },
+                                "label": {
+                                    "show": true,
+                                    "position": "bottom",
+                                    "distance": 6,
+                                    "color": "#222222",
+                                    "formatter": "{b}"
+                                },
+                                "labelLayout": {
+                                    "hideOverlap": true
+                                },
+                                "data": [
+                                    {
+                                        "name": "1",
+                                        "value": [
+                                            14500000,
+                                            0
+                                        ]
+                                    },
+                                    {
+                                        "name": "2",
+                                        "value": [
+                                            44500000,
+                                            0
+                                        ]
+                                    },
+                                    {
+                                        "name": "3",
+                                        "value": [
+                                            74500000,
+                                            0
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "type": "scatter",
+                                "name": "Point names",
+                                "silent": true,
+                                "symbolSize": 0,
+                                "tooltip": {
+                                    "show": false
+                                },
+                                "label": {
+                                    "show": true,
+                                    "distance": 0,
+                                    "color": "#222222",
+                                    "formatter": "{b}"
+                                },
+                                "labelLayout": {
+                                    "hideOverlap": true
+                                },
+                                "data": [
+                                    {
+                                        "name": "rs1040",
+                                        "value": [
+                                            40000000,
+                                            10.9683577594
+                                        ],
+                                        "label": {
+                                            "position": "top"
+                                        }
+                                    }
+                                ],
+                                "markLine": {
+                                    "silent": true,
+                                    "symbol": "none",
+                                    "label": {
+                                        "show": false
+                                    },
+                                    "lineStyle": {
+                                        "color": "#222222",
+                                        "width": 0.5,
+                                        "type": "solid"
+                                    },
+                                    "data": [
+                                        [
+                                            {
+                                                "coord": [
+                                                    40000000,
+                                                    10.698970004336019
+                                                ]
+                                            },
+                                            {
+                                                "coord": [
+                                                    40000000,
+                                                    10.9683577594
+                                                ]
+                                            }
+                                        ]
+                                    ]
+                                }
+                            }
+                        ],
+                        "1920": [
+                            {
+                                "type": "scatter",
+                                "name": "Chromosome names",
+                                "silent": true,
+                                "symbolSize": 0,
+                                "tooltip": {
+                                    "show": false
+                                },
+                                "label": {
+                                    "show": true,
+                                    "position": "bottom",
+                                    "distance": 6,
+                                    "color": "#222222",
+                                    "formatter": "{b}"
+                                },
+                                "labelLayout": {
+                                    "hideOverlap": true
+                                },
+                                "data": [
+                                    {
+                                        "name": "1",
+                                        "value": [
+                                            14500000,
+                                            0
+                                        ]
+                                    },
+                                    {
+                                        "name": "2",
+                                        "value": [
+                                            44500000,
+                                            0
+                                        ]
+                                    },
+                                    {
+                                        "name": "3",
+                                        "value": [
+                                            74500000,
+                                            0
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "type": "scatter",
+                                "name": "Point names",
+                                "silent": true,
+                                "symbolSize": 0,
+                                "tooltip": {
+                                    "show": false
+                                },
+                                "label": {
+                                    "show": true,
+                                    "distance": 0,
+                                    "color": "#222222",
+                                    "formatter": "{b}"
+                                },
+                                "labelLayout": {
+                                    "hideOverlap": true
+                                },
+                                "data": [
+                                    {
+                                        "name": "rs1040",
+                                        "value": [
+                                            40000000,
+                                            10.7858121096
+                                        ],
+                                        "label": {
+                                            "position": "top"
+                                        }
+                                    }
+                                ],
+                                "markLine": {
+                                    "silent": true,
+                                    "symbol": "none",
+                                    "label": {
+                                        "show": false
+                                    },
+                                    "lineStyle": {
+                                        "color": "#222222",
+                                        "width": 0.5,
+                                        "type": "solid"
+                                    },
+                                    "data": [
+                                        [
+                                            {
+                                                "coord": [
+                                                    40000000,
+                                                    10.698970004336019
+                                                ]
+                                            },
+                                            {
+                                                "coord": [
+                                                    40000000,
+                                                    10.7858121096
+                                                ]
+                                            }
+                                        ]
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                },
+                "legend": {
+                    "show": false
+                },
+                "grid": {
+                    "top": "8%",
+                    "bottom": "20%",
+                    "left": "10%",
+                    "right": "5%"
+                }
+            },
+            "heightPx": 400
+        }
+    }
+}

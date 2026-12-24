@@ -22,7 +22,7 @@ import { createDrawCard, createDrawFigure } from "../../report-render/picture.js
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { TableRows } from "../script/file-tools.js";
 import { readChartTable } from "./chart-table.js";
-import { drawFigure, figureCardSchema, figureInput } from "./draw-figure.js";
+import { drawFigure, FIGURE_DESCRIPTION, figureCardSchema, figureInput } from "./draw-figure.js";
 import { defineTool, withToolResultImage, type Tool, type ToolError } from "../define-tool.js";
 import { headerRowCount, normalizeEchartSpec } from "./normalize-echart-spec.js";
 
@@ -51,7 +51,7 @@ const ONE_FORM = "Give `spec`, with an optional `dataPath`, or `figure`, which h
 
 const drawChartInput = chartOption
     .partial({ spec: true })
-    .extend({ figure: figureInput.optional().describe("A canonical figure of its field, drawn from the columns of a CSV file. Give it in place of `spec`.") })
+    .extend({ figure: figureInput.optional().describe(FIGURE_DESCRIPTION) })
     .refine(({ spec, dataPath, figure }) => (figure === undefined ? spec !== undefined : spec === undefined && dataPath === undefined), { message: ONE_FORM });
 
 export type DrawChartInput = z.infer<typeof drawChartInput>;
@@ -92,7 +92,7 @@ export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInpu
             "Look for labels that overlap or are cut, for an empty plot, for marks that hide each other, and for a wrong scale. Correct the option and draw again until a person can read it, then show only the last one. " +
             "`missingColumns` names each column of an `encode` that the data does not have: such a chart draws other data than you mean. " +
             "The colors of the app can differ from the picture. " +
-            "For a heatmap of a matrix, the intersections of sets, a survival curve, a distribution in each group (violin), a forest plot, and an enrichment or marker dot plot, give `figure`: it draws the canonical form, with its risk table, trees, or legend. For each other chart, author `spec`. " +
+            "For a heatmap of a matrix, the intersections of sets, a survival curve, a distribution in each group (violin), a forest plot, an enrichment or marker dot plot, a volcano, MA, Manhattan, QQ, PCA, ROC, or GSEA plot, and flows between stages (sankey), give `figure`: it draws the canonical form, with its risk table, trees, guide lines, or legend. For each other chart, author `spec`. " +
             "For a chart file in a document, use `render_chart` in a script.",
         inputSchema: drawChartInput,
         view: "none",

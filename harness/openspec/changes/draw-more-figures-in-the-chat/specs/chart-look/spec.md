@@ -57,7 +57,7 @@ Each of these types of `draw_chart` MUST take the columns of its row, and no oth
 
 ### Requirement: A figure refuses a value that is no p value
 
-`draw_chart` MUST refuse a volcano plot, an MA plot, and a Manhattan plot whose p column holds a number under 0 or over 1. The reason MUST name the column and the value, and it MUST say that the figure takes the p value itself and not its logarithm. A row with no number in the p column is not refused, because an analysis gives no p value to a gene that it filtered.
+A volcano plot, an MA plot, and a Manhattan plot MUST refuse a p column that holds a number under 0 or over 1, in the chat and in a report. The reason MUST name the column and the value, and it MUST say that the figure takes the p value itself and not its logarithm. A row with no number in the p column is not refused, because an analysis gives no p value to a gene that it filtered.
 
 #### Scenario: A column of logarithms
 
