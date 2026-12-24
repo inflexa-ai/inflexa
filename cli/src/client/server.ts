@@ -596,16 +596,20 @@ export async function refuseServerOnOtherPort(command: string): Promise<void> {
  * boot can read the settings now, or in which that is not known: see {@link setupRunRefusal}.
  *
  * Until the release, SIGINT stops the process through the shutdown chain, thus the exit hook of src/index.ts removes the
- * marker. The default SIGINT ends the process with no exit hook.
+ * marker. The default SIGINT ends the process with no exit hook, thus the handler comes before the marker and goes
+ * after it.
  */
 export async function claimSetupRun(command: string, opts: ServerLookupOpts = DEFAULT_SERVER_LOOKUP_OPTS): Promise<Result<() => void, string>> {
-    const held = acquireInstanceLock(SETUP_RUN_LOCK_KEY);
-    if (!held.acquired) return err(`An \`${command}\` run holds the setup (pid ${held.holderPid}). Run \`${command}\` again when it ends.`);
     const onInterrupt = (): void => stopForSignal(SIGINT_EXIT_CODE);
     process.on("SIGINT", onInterrupt);
-    const release = (): void => {
+    const held = acquireInstanceLock(SETUP_RUN_LOCK_KEY);
+    if (!held.acquired) {
         process.off("SIGINT", onInterrupt);
+        return err(`An \`${command}\` run holds the setup (pid ${held.holderPid}). Run \`${command}\` again when it ends.`);
+    }
+    const release = (): void => {
         releaseInstanceLock(SETUP_RUN_LOCK_KEY);
+        process.off("SIGINT", onInterrupt);
     };
     // The acquire passes when the lock file cannot be written. It also keeps a record of this pid with a different start,
     // which the gate reads as a dead run. The release then removes that record.
