@@ -114,7 +114,7 @@ The queue of the runs MUST poll at an interval that keeps the delay from the com
 
 ### Requirement: The run launcher starts work only in a transaction
 
-`RunLauncher` SHALL have one method, `launchWith`, which commits the rows of its caller and the enqueue of the workflow in one transaction. When the caller gives no input for the workflow, the rows SHALL commit and no workflow SHALL start, and the result SHALL say it. A start SHALL be able to name a queue with its limit, and a priority in that queue. The launcher SHALL write the limit that the caller gives. With no queue, the workflow SHALL go into the queue of the runs.
+`RunLauncher` SHALL have one method, `launchWith`, which commits the rows of its caller and the enqueue of the workflow in one transaction. When the caller gives no input for the workflow, the rows SHALL commit and no workflow SHALL start, and the result SHALL say it. A start SHALL be able to name a queue with its limit, and a priority in that queue. The launcher SHALL write the limit that the caller gives. With no queue, the workflow SHALL go into the queue of the runs. A start SHALL be able to name the run whose row its caller ended. The launcher SHALL then enqueue the workflow that ends the work of that run in the same transaction (see the `run-cancellation` capability).
 
 #### Scenario: Rows with no start
 
@@ -132,3 +132,10 @@ The queue of the runs MUST poll at an interval that keeps the delay from the com
 - **GIVEN** a queue that an earlier host registered with the limit 1
 - **WHEN** a host starts work in that queue with the limit 3
 - **THEN** the limit of the queue is 3
+
+#### Scenario: A start that ends a run
+
+- **GIVEN** a caller of `launchWith` that names an ended run
+- **WHEN** the transaction commits
+- **THEN** the workflow of the start and the workflow `end:{runId}` of the ended run exist
+- **AND** when the caller refuses its rows, neither of them exists
