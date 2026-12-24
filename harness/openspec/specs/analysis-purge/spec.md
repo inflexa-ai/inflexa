@@ -223,7 +223,7 @@ The single-statement form of the thread delete is not what prevents this. A pare
 
 `purgeAnalysis` MUST remove this footprint:
 
-- the analysis rows of `cortex_analysis_state`, `cortex_items`, `cortex_file_notes`, `cortex_runs`, `cortex_step_executions`, `cortex_plans`, `cortex_report_versions`, `cortex_analysis_threads`, `cortex_working_memory`, `cortex_applied_memory_edits`, `cortex_asks`, `cortex_ask_grants`, `cortex_tool_outputs`, `cortex_memory_embeddings`, `cortex_memory_links`, `cortex_memory_entries`, and `cortex_memory_writes`
+- the analysis rows of `cortex_analysis_state`, `cortex_items`, `cortex_file_notes`, `cortex_runs`, `cortex_step_executions`, `cortex_plans`, `cortex_report_versions`, `cortex_analysis_threads`, `cortex_working_memory`, `cortex_applied_memory_edits`, `cortex_asks`, `cortex_ask_grants`, `cortex_tool_outputs`, `cortex_memory_embeddings`, `cortex_memory_links`, `cortex_memory_entries`, `cortex_memory_writes`, and `cortex_workbench_states`
 - the `messages` rows of each thread of the analysis
 - the `cortex_message_ids` rows of each thread of the analysis
 - the `cortex_thread_turns` rows of each thread of the analysis
@@ -299,6 +299,12 @@ Coverage of the workflow footprint is normative, and it is not optional. The DBO
 - **GIVEN** an analysis whose run step holds a lease
 - **WHEN** `purgeAnalysis` completes successfully
 - **THEN** the lease is `released`, and the sandbox reconciler deletes its row when the backend has no machine of the lease
+
+#### Scenario: The workbench states of each person are deleted
+
+- **GIVEN** an analysis with the workbench states of two persons, and a second analysis with a workbench state of one of them
+- **WHEN** `purgeAnalysis` completes successfully for the first analysis
+- **THEN** no `cortex_workbench_states` row remains for the first analysis, and the row of the second analysis stays
 
 ### Requirement: A run that starts during a purge stays reachable
 
