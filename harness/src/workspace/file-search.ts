@@ -154,6 +154,7 @@ async function readableOf({ pool, readAccess }: ReadableFileSearchDeps, session:
     const searched = [...own, ...siblings].filter(({ analysisId }) => analysisIds.has(analysisId));
     const openIds = new Set(project.indexRoots.filter((indexRoot) => !indexRoot.protected).map(({ indexRootId }) => indexRootId));
     const reach: FileSearchReach = {
+        ownAnalysisId: scope.kind === "analysis" ? scope.analysisId : null,
         analysisIds: [...analysisIds],
         indexRootIds: project.indexRoots.map((indexRoot) => indexRoot.indexRootId),
         outputs: searched.flatMap(({ analysisId, output: place }) => (place === null ? [] : [{ analysisId, ...place }])),

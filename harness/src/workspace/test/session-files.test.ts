@@ -160,7 +160,13 @@ describe("each session file is one item", () => {
         await writeFile(withSessionItems({ pool, logger: createCapturingLogger() }, undefined), "notes/top.csv", "gene,padj\nTP53,1\n", "thread-2");
 
         // The reach of a search names the analysis and no thread, thus it is the same for each chat.
-        const reach = { analysisIds: [ANALYSIS], indexRootIds: [], outputs: [], namesOnly: { analysisIds: [], indexRootIds: [] } } as const;
+        const reach = {
+            ownAnalysisId: null,
+            analysisIds: [ANALYSIS],
+            indexRootIds: [],
+            outputs: [],
+            namesOnly: { analysisIds: [], indexRootIds: [] },
+        } as const;
         const { hits } = (await searchFiles(pool, { reach, vector: null, ...searchedText("padj"), limit: 5 }))._unsafeUnwrap();
 
         expect(hits.map((hit) => [hit.entry, hit.why.map(({ place }) => place), hit.origin.threadId])).toEqual([["notes/top.csv", ["column"], "thread-2"]]);
