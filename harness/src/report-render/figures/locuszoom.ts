@@ -32,7 +32,18 @@ import type { ChartRow, EchartOption } from "../chart.js";
 import { CHART_BODY_MAX_PX, CHART_BODY_PX, CHART_EXPORT_SIZES, CHART_INK, exportSizeFor } from "../design.js";
 import { pGuideText } from "../number-format.js";
 import type { RenderProblem } from "../types.js";
-import { categoryName, chartProblem, columnPresent, firstFreeLanes, toNumber, transformColumn, valueAxis, valueAxisTitle, withFigureBody } from "./common.js";
+import {
+    categoryName,
+    chartProblem,
+    columnPresent,
+    firstFreeLanes,
+    pValueFault,
+    toNumber,
+    transformColumn,
+    valueAxis,
+    valueAxisTitle,
+    withFigureBody,
+} from "./common.js";
 import {
     axisOf,
     BELOW_RESOLUTION_SYMBOL,
@@ -214,6 +225,9 @@ function deriveLocusZoom(block: ChartBlock, rows: readonly ChartRow[], context: 
             ),
         );
     }
+
+    const fault = pValueFault(context.blockId, rows, p);
+    if (fault !== undefined) return err(fault);
 
     const line = -Math.log10(MANHATTAN_P_THRESHOLD);
     const finite = transformColumn(rows, p, "neg_log10");

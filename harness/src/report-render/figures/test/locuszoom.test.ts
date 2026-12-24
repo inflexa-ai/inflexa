@@ -398,6 +398,14 @@ describe("the refusals of the regional association plot", () => {
         );
     });
 
+    it("refuses a p column of logarithms", () => {
+        const logs = ROWS.map((row) => ({ ...row, pvalue: "7.3" }));
+
+        expect(deriveChartOption(locuszoom(), logs, undefined, INPUTS, OPTS)._unsafeUnwrapErr().detail).toContain(
+            'The column "pvalue" holds 7.3, and a p value',
+        );
+    });
+
     it("refuses a block with no r² column", () => {
         expect(refusal(locuszoom({ x: "position", y: "pvalue" }, {}))).toBe(
             'The locuszoom chart needs a column for the "color" channel: the r² of each variant with the lead variant.',

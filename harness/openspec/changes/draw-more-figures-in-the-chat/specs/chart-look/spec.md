@@ -57,9 +57,18 @@ Each of these types of `draw_chart` MUST take the columns of its row, and no oth
 
 ### Requirement: A figure refuses a value that is no p value
 
-A volcano plot, an MA plot, and a Manhattan plot MUST refuse a p column that holds a number under 0 or over 1, in the chat and in a report. The reason MUST name the column and the value, and it MUST say that the figure takes the p value itself and not its logarithm. A row with no number in the p column is not refused, because an analysis gives no p value to a gene that it filtered.
+A volcano plot, an MA plot, a Manhattan plot, a regional association plot, and a QQ plot that takes the logarithm itself MUST refuse a p column that holds a number under 0, a number over 1, or an infinite number, in the chat and in a report. The reason MUST name the column and the value, and it MUST say that the figure takes the p value itself and not its logarithm. A row with no number in the p column is not refused, because an analysis gives no p value to a gene that it filtered.
 
 #### Scenario: A column of logarithms
 
 - **WHEN** a figure `ma` names a column of `-log10(p)` values as its p value
+- **THEN** the result holds the reason, and nothing is drawn
+
+### Requirement: A figure refuses more categories than its legend shows
+
+A GSEA plot of more than 12 gene sets, and a Sankey diagram of more than 12 categories of flows, MUST give a reason with the count and the limit, in the chat and in a report. The refusal of a cycle in a Sankey diagram MUST name at most 10 nodes and the count of the others.
+
+#### Scenario: Too many gene sets
+
+- **WHEN** a figure `gsea` names a file with 13 gene sets
 - **THEN** the result holds the reason, and nothing is drawn

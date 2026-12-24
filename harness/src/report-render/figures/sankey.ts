@@ -111,6 +111,12 @@ function nodeName(cell: Cell | undefined): string | undefined {
     return text === "" ? undefined : text;
 }
 
+/** The nodes of a cycle that its refusal names. */
+const CYCLE_NODES_NAMED = 10;
+
+/** Above it, the legend takes the room of the flows. */
+const LEGEND_GROUPS_MAX = 12;
+
 /**
  * The stage of each node, in the order of first appearance: the longest chain of flows from a node with no
  * inflow. A node with no outflow takes the last stage. A cycle has no stage, thus it refuses, and the error
@@ -122,8 +128,10 @@ export function sankeyStages(edges: readonly SankeyEdge[]): Result<Map<string, n
     for (const edge of edges) outgoing.get(edge.source)?.push(edge.target);
     const cycle = findCycle(nodes, outgoing);
     if (cycle !== undefined) {
+        const named = cycle.slice(0, CYCLE_NODES_NAMED).map((node) => `"${node}"`);
+        const rest = cycle.length - named.length;
         return err(
-            `The flows ${cycle.map((node) => `"${node}"`).join(" → ")} close a cycle. A Sankey diagram draws each flow in one direction, thus a cycle refuses.`,
+            `The flows ${[...named, ...(rest > 0 ? [`${String(rest)} more`] : [])].join(" → ")} close a cycle. A Sankey diagram draws each flow in one direction, thus a cycle refuses.`,
         );
     }
     const stages = new Map<string, number>(nodes.map((node) => [node, 0]));
@@ -313,6 +321,14 @@ function deriveSankey(block: ChartBlock, rows: readonly ChartRow[], context: Fig
     for (const stage of stages.value.values()) stageSizes.set(stage, (stageSizes.get(stage) ?? 0) + 1);
     const stageNodes = largest([...stageSizes.values()]) ?? 0;
     const groups = group.value === undefined ? [] : firstAppearance(flows.value.map((entry) => entry.group ?? ""));
+    if (groups.length > LEGEND_GROUPS_MAX) {
+        return err(
+            chartProblem(
+                context.blockId,
+                `The group column holds ${String(groups.length)} categories, and the legend has room for ${String(LEGEND_GROUPS_MAX)}. Join the small ones.`,
+            ),
+        );
+    }
     const groupPalette = categoricalPalette(groups.length);
     const groupColors = new Map(groups.map((name, place) => [name, groupPalette[place % groupPalette.length] ?? CHART_INK]));
     const grouped = group.value !== undefined;

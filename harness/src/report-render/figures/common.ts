@@ -74,18 +74,27 @@ export function chartProblem(blockId: string, detail: string): RenderProblem {
 /**
  * The fault of a p column that holds a number outside of 0 to 1, for example a column of `-log10(p)`. Such a column draws,
  * and the split of its colors is then wrong with no sign of it. A row with no number passes, because an analysis gives no
- * p value to a feature that it filtered.
+ * p value to a feature that it filtered. An infinite cell fails, because it is the logarithm of a p value of 0.
  */
 export function pValueFault(blockId: string, rows: readonly ChartRow[], column: string): RenderProblem | undefined {
     for (const row of rows) {
-        const p = toNumber(row[column]);
-        if (p !== null && (p < 0 || p > 1))
+        const cell = row[column];
+        const p = toNumber(cell);
+        if (isInfinite(cell) || (p !== null && (p < 0 || p > 1)))
             return chartProblem(
                 blockId,
-                `The column "${column}" holds ${String(p)}, and a p value is from 0 to 1. Give the p value itself, not its logarithm.`,
+                `The column "${column}" holds ${String(p ?? cell)}, and a p value is from 0 to 1. Give the p value itself, not its logarithm.`,
             );
     }
     return undefined;
+}
+
+/** The words for an infinite number that Python, R, and JavaScript write. */
+const INFINITE_WORDS: ReadonlySet<string> = new Set(["inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"]);
+
+function isInfinite(cell: unknown): boolean {
+    if (typeof cell === "string") return INFINITE_WORDS.has(cell.trim().toLowerCase());
+    return cell === Number.POSITIVE_INFINITY || cell === Number.NEGATIVE_INFINITY;
 }
 
 /** Convert one cell to a finite number, or `null` when it is absent or not numeric. */
