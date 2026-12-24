@@ -20,7 +20,7 @@ The decoder has 1 GiB of address space, and some 646 MiB of it are free before t
 - the chunk one more time for a shuffle, which 10x files have
 - the chunk one more time for a matrix by cell, because a read takes the whole chunk out of HDF5
 
-**The bound is 640 MiB,** 1 % below the largest read that worked, because the free memory can differ a little. With it, 42 other random matrices gave the gene for each promise of the facts, and `too-large` for each other one. An unpacked chunk above 512 MiB is always refused. Columns and maps have this bound too, and the dense reads above it failed.
+**The bound is 640 MiB,** 1 % below the largest read that worked, because the free memory can differ a little. With it, 42 other random matrices gave the gene for each promise of the facts, and `too-large` for each other one. A chunk of the file above 512 MiB unpacked is always refused. Columns and maps have this bound too, and the dense reads above it failed.
 
 **The facts and the read use the same rule.** `parts_of` gives 0 parts, and a read of a gene asks it first. Maps and columns never ask it, thus the index of a matrix cannot stop them.
 
@@ -36,3 +36,4 @@ The decoder has 1 GiB of address space, and some 646 MiB of it are free before t
 - [Another version of HDF5 can use its memory in another way] → The tests have chunks near the bound for each layout.
 - [A chunk whose own filter mask leaves out the shuffle] → The rule counts the shuffle for it, and can refuse a gene that fits. No known writer of these files sets such a mask.
 - [More than some 30,000,000 rows in the pointers of a sparse matrix] → The reader makes them 8-byte numbers, as before. The rule does not count this copy.
+- [A matrix by cell with one index chunk of some 47,000,000 entries or more, beside much smaller chunks of 8-byte values] → A gene can fail although the facts promise it. In 36 random files with unequal chunks, two did. No known writer makes such a file.
