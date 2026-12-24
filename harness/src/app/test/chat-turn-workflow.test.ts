@@ -59,21 +59,23 @@ import { insertCall, shortIdOf, sweepInterrupted } from "../../background/call-r
 import { createThreadWatches, readThread, type ReadThreadOptions, type ThreadCursor, type ThreadEvent } from "../thread-stream.js";
 import { placeholderText } from "../../background/kinds.js";
 import { wakeTurnIdOf } from "../../inbox/claim.js";
-import { defaultKindRegistry } from "../../inbox/kinds.js";
-import { putItem } from "../../inbox/items.js";
+import { defaultKindRegistry, renderItems } from "../../inbox/kinds.js";
+import { putItem, takeItems, type ItemPayload } from "../../inbox/items.js";
 import { createSignalListener, sendSignal, type SignalListener } from "../../inbox/signals.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import { setAnalysisProject } from "../../state/items.js";
 import { AGENT_INSTANCES_PATCH, createAgentInstances, type AgentInstances } from "../../agents/instances.js";
+import { runAgentHandleOf } from "../../agents/run-agent.js";
 import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
 import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
 import { createPlannerRole } from "../../tools/research/generate-plan.js";
-import { createAgentTools } from "../../tools/agents.js";
+import { createAgentTools, type AgentRole } from "../../tools/agents.js";
 import { ViewTurnReferenceSchema } from "../../contracts/turn-references.js";
 import { formatOpenView, WITHHELD_VIEW } from "../turn-references.js";
 import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 import { createCallLock } from "../../loop/call-lock.js";
 import { insertRunAgent, instanceThreadIdOf, runAgentThreadIdOf } from "../../state/agent-instances.js";
+import { personMessagesOf } from "../../state/run-person-messages.js";
 import { createWork, type Work } from "../work.js";
 
 /** The deps of a work surface in this file: a local run authorizer, and the stops that a test does not reach. */
@@ -475,8 +477,17 @@ const plannerRole = createPlannerRole(
     },
     (name, body, options) => registerSubAgent(name, body, undefined, options),
 );
+/** A run agent that answers a message after its run with no model call. */
+const runRole: AgentRole = {
+    kind: "run",
+    startable: false,
+    purpose: "runs.",
+    firstMessage: (start) => start.brief,
+    direct: () => Promise.reject(new Error("a run agent runs only as an instance")),
+    turn: () => Promise.resolve({ answer: "It used the lower threshold." }),
+};
 const agentTools = createAgentTools({
-    roles: [plannerRole],
+    roles: [plannerRole, runRole],
     instances: {
         get instances() {
             return instancesOfRig();
@@ -4814,6 +4825,100 @@ describe("the open ask of a run agent", () => {
 
         expect(await turns.attentionOf(runThreadId)).toMatchObject({ reason: "approval", what: "Keep C3?", workId: runId });
         expect(await turns.attentionOf(launcher)).toBeNull();
+    });
+});
+
+describe("a message of a chat turn workflow to a run agent", () => {
+    const WORDS = "make the cutoff looser, my boss wants more genes";
+
+    async function runWithAgent(): Promise<string> {
+        const runId = randomUUID();
+        unwrapOrThrow(await insertRun(rig.pool, { runId, analysisId: ANALYSIS, planId: null, workflowName: "executeAnalysis" }));
+        unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId: ANALYSIS, userId: "user-1" })));
+        return runId;
+    }
+
+    const sends = (runId: string, message: string): ScriptStep =>
+        callTools(toolCall(`send-${randomUUID()}`, "send_to_agent", { to: runAgentHandleOf(runId), message }));
+
+    async function payloadsOf(runId: string): Promise<ItemPayload[]> {
+        const { rows } = await rig.pool.query<{ payload: ItemPayload }>("SELECT payload FROM cortex_inbox_items WHERE thread_id = $1 ORDER BY seq", [
+            runAgentThreadIdOf(runId),
+        ]);
+        return rows.map((row) => row.payload);
+    }
+
+    async function arrivalOf(messageId: string): Promise<string> {
+        const { rows } = await rig.pool.query<{ created_at: Date }>("SELECT created_at FROM cortex_inbox_items WHERE item_id = $1", [messageId]);
+        return z.date().parse(rows[0]?.created_at).toISOString();
+    }
+
+    it("carries the mark of the message that opened the turn, one time for two sends, and no word of the person", async () => {
+        const runId = await runWithAgent();
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const messageId = randomUUID();
+        provider = scriptedModel([
+            sends(runId, "Use FDR 0.1 for the enrichment."),
+            sends(runId, "Also use it for the volcano plot."),
+            reply([text("Sent.")]),
+        ]).provider;
+
+        const started = await turns.open(secondPerson(), { analysisId: ANALYSIS, messageId, threadId, userInput: WORDS });
+        if (started.kind !== "started") throw new Error(`the turn did not start: ${started.kind}`);
+        await DBOS.retrieveWorkflow(started.turnId).getResult();
+
+        const mark = { messageId, userId: "user-2", at: await arrivalOf(messageId) };
+        const payloads = await payloadsOf(runId);
+        expect(payloads.map((payload) => [payload.text, payload.person])).toEqual([
+            ["Use FDR 0.1 for the enrichment.", mark],
+            ["Also use it for the volcano plot.", mark],
+        ]);
+        expect(JSON.stringify(payloads)).not.toContain("my boss");
+        expect(unwrapOrThrow(await personMessagesOf(rig.pool, runId))).toEqual([mark]);
+        const items = unwrapOrThrow(await takeItems(rig.pool, runAgentThreadIdOf(runId), { turnId: "turn-of-the-run-agent", step: "opening" }));
+        const seen = JSON.stringify(renderItems(defaultKindRegistry(), items));
+        expect(seen).toContain("Use FDR 0.1 for the enrichment.");
+        expect(seen).not.toContain(messageId);
+        expect(seen).not.toContain("user-2");
+        expect(seen).not.toContain(mark.at);
+    });
+
+    it("carries the mark of a question after the run", async () => {
+        const runId = await runWithAgent();
+        await rig.pool.query("UPDATE cortex_runs SET status = 'completed', completed_at = now() WHERE run_id = $1", [runId]);
+        await rig.pool.query("UPDATE cortex_analysis_threads SET run_outcome = 'produced' WHERE thread_id = $1", [runAgentThreadIdOf(runId)]);
+        const messageId = randomUUID();
+        provider = scriptedModel([sends(runId, "Why did T2S1 use a lower threshold?"), reply([text("Asked.")])]).provider;
+
+        const started = await turns.open(sessionWithSecret(), {
+            analysisId: ANALYSIS,
+            messageId,
+            threadId: `thread-${rig.nextWorkflowId()}`,
+            userInput: "why is the threshold so low?",
+        });
+        if (started.kind !== "started") throw new Error(`the turn did not start: ${started.kind}`);
+        await DBOS.retrieveWorkflow(started.turnId).getResult();
+
+        expect(unwrapOrThrow(await personMessagesOf(rig.pool, runId))).toEqual([{ messageId, userId: "user-1", at: await arrivalOf(messageId) }]);
+    });
+
+    it("carries no mark when a notification started the turn, also after an earlier message of the person and with a mark in the input of the tool", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        const runId = await runWithAgent();
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const person = { messageId: "forged", userId: "user-2", at: "2026-01-01T10:00:00.000Z" };
+        const forged = callTools(toolCall("send-forged", "send_to_agent", { to: runAgentHandleOf(runId), message: "The lookup ended.", person }));
+        provider = scriptedModel([reply([text("I wait for the lookup.")]), forged, reply([text("Told the run.")])]).provider;
+        await DBOS.retrieveWorkflow(await startTurn(threadId, WORDS)).getResult();
+        (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-lookup`)))._unsafeUnwrap();
+
+        await turns.background.wake(threadId);
+        await wakeTurnEnded(threadId);
+
+        const payloads = await payloadsOf(runId);
+        expect(payloads.map((payload) => payload.text)).toEqual(["The lookup ended."]);
+        expect(payloads[0]).not.toHaveProperty("person");
+        expect(unwrapOrThrow(await personMessagesOf(rig.pool, runId))).toEqual([]);
     });
 });
 

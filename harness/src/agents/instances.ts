@@ -42,6 +42,7 @@ import {
     type StartableKind,
 } from "../state/agent-instances.js";
 import { recordRunDecisionCounted, type Latitude } from "../state/run-decisions.js";
+import { lastPersonMessageOf, type RunPersonMessage } from "../state/run-person-messages.js";
 import type { Querier } from "../state/db.js";
 import { analysisScopeOf, type AgentSession } from "../auth/types.js";
 import type { CallLock } from "../loop/call-lock.js";
@@ -122,6 +123,8 @@ export type AgentInstances = {
         readonly from?: string;
         /** The thread of the chat that sends. A run agent replies to it under its chat handle. */
         readonly fromThread?: string;
+        /** The message of the person behind a message to a run agent. The item carries it as its mark. */
+        readonly person?: RunPersonMessage;
         /** The message only reaches a turn that runs, and it starts no turn: a message of a run agent to a step. */
         readonly onlyRunning?: boolean;
     }): Promise<SendOutcome>;
@@ -214,6 +217,7 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
             readonly turnId: string;
             readonly from?: string;
             readonly fromThread?: string;
+            readonly person?: RunPersonMessage;
             readonly onlyRunning?: boolean;
         },
     ): ResultAsync<SendOutcome, DbError> =>
@@ -238,7 +242,7 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
     const decideForRun = (
         client: TransactionQuerier,
         instance: AgentInstance,
-        request: { readonly text: string; readonly callId: string; readonly from?: string; readonly fromThread?: string },
+        request: { readonly text: string; readonly callId: string; readonly from?: string; readonly fromThread?: string; readonly person?: RunPersonMessage },
     ): ResultAsync<SendOutcome, DbError> => {
         const payload: ItemPayload = {
             from: request.from ?? (request.fromThread === undefined ? PARENT_HANDLE : chatHandleOf(request.fromThread)),
@@ -250,6 +254,7 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
         };
         // The run agent replies to the thread of the chat that wrote, under the handle of the chat.
         if (request.fromThread !== undefined) payload.replyTo = request.fromThread;
+        if (request.person !== undefined) payload.person = request.person;
         const made = deps.kinds.itemOf("agent.message", {
             threadId: instance.threadId,
             source: `thread:${request.fromThread ?? request.from ?? "chat"}`,
@@ -265,7 +270,14 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
     const decideForInstance = (
         client: TransactionQuerier,
         locked: AgentInstance,
-        request: { readonly text: string; readonly callId: string; readonly turnId: string; readonly from?: string; readonly onlyRunning?: boolean },
+        request: {
+            readonly text: string;
+            readonly callId: string;
+            readonly turnId: string;
+            readonly from?: string;
+            readonly person?: RunPersonMessage;
+            readonly onlyRunning?: boolean;
+        },
     ): ResultAsync<SendOutcome, DbError> =>
         okAsync<AgentInstance, DbError>(locked).andThen((instance) => {
             const runs = async (turnId: string): Promise<boolean> => {
@@ -285,10 +297,12 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
                         generation: instance.generation,
                         text: request.text,
                     };
+                    const payload: ItemPayload = { ...base, callId: request.callId };
+                    if (request.person !== undefined) payload.person = request.person;
                     const message = deps.kinds.itemOf("agent.message", {
                         threadId: instance.threadId,
                         source: `thread:${instance.parentThreadId ?? instance.analysisId}`,
-                        payload: { ...base, callId: request.callId },
+                        payload,
                     });
                     // A message to a turn that runs waits in the inbox, and the turn takes it at its next step.
                     const queue = (): ResultAsync<SendOutcome, DbError> =>
@@ -812,7 +826,18 @@ export async function callInstance<R>(args: {
                     return { sent: undefined, reply: { kind: "refused" as const, error: refusal } };
                 }
             }
-            const outcome = await target.instances.send({ instance, text: args.text(), callId: ctx.invocationId, turnId, fromThread: threadId });
+            const taken =
+                instance.kind === "run" && DBOS.workflowID !== undefined
+                    ? unwrapOrThrow(await lastPersonMessageOf(target.pool, { threadId, turnId: DBOS.workflowID }))
+                    : undefined;
+            const outcome = await target.instances.send({
+                instance,
+                text: args.text(),
+                callId: ctx.invocationId,
+                turnId,
+                fromThread: threadId,
+                person: taken === undefined ? undefined : { ...taken, userId: ctx.session.identity.user },
+            });
             return { sent: outcome, reply: replyOfSend(outcome) };
         });
         if (reply !== undefined || sent === undefined) return { reply: reply ?? { kind: "refused", error: "The message reached no agent." } };
