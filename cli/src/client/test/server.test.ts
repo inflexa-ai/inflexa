@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test, spyOn } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -641,6 +641,34 @@ describe("claimSetupRun", () => {
         expect(process.listenerCount("SIGINT")).toBe(listeners);
     });
 
+    test("Ctrl+C has its handler for the whole time that the marker is on disk, thus it never leaves the marker", async () => {
+        const { opts } = machine();
+        const markerAt: [string, boolean][] = [];
+        const onAdd = (event: string | symbol): void => {
+            if (event === "SIGINT") markerAt.push(["handler added", existsSync(marker())]);
+        };
+        process.on("newListener", onAdd);
+        // Bun gives no `removeListener` event for the process.
+        const removal = spyOn(process, "off").mockImplementation((...args: Parameters<typeof process.off>) => {
+            if (args[0] === "SIGINT") markerAt.push(["handler removed", existsSync(marker())]);
+            return process.removeListener(...args);
+        });
+        try {
+            const release = (await claimSetupRun("inflexa setup", opts))._unsafeUnwrap();
+            markerAt.push(["claimed", existsSync(marker())]);
+            release();
+        } finally {
+            removal.mockRestore();
+            process.off("newListener", onAdd);
+        }
+
+        expect(markerAt).toEqual([
+            ["handler added", false],
+            ["claimed", true],
+            ["handler removed", false],
+        ]);
+    });
+
     test("a server whose state is not known refuses the run: a silent server, a file that cannot be read, a server of a different host, and a refusing listener of a live pid", async () => {
         const silent = machine();
         silent.world.file = BUSY_DISCOVERY;
@@ -771,11 +799,13 @@ describe("claimSetupRun", () => {
         mkdirSync(env.locksDir, { recursive: true });
         const first = JSON.stringify(processIdentity(process.ppid));
         writeFileSync(marker(), first);
+        const listeners = process.listenerCount("SIGINT");
 
         expect((await claimSetupRun("inflexa setup", opts))._unsafeUnwrapErr()).toBe(
             `An \`inflexa setup\` run holds the setup (pid ${process.ppid}). Run \`inflexa setup\` again when it ends.`,
         );
         expect(readFileSync(marker(), "utf8")).toBe(first);
+        expect(process.listenerCount("SIGINT")).toBe(listeners);
     });
 });
 
