@@ -27,7 +27,7 @@ import type { ToolCallValue } from "../contracts/chat-events.js";
 import { analysisScopeOf, type AgentSession } from "../auth/types.js";
 import { stripNulCharacters } from "../input-sanitization.js";
 import type { Logger } from "../lib/logger.js";
-import { ResultError } from "../lib/result.js";
+import { ResultError, toThrowable } from "../lib/result.js";
 import { errorMessageOf, errorNameOf, errorOf } from "../lib/thrown.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { textOf } from "../lib/unknown-text.js";
@@ -35,7 +35,7 @@ import { describeZodIssueShapes } from "../lib/zod-issue-shape.js";
 import { hintForZodIssue, repairToolInput } from "../lib/zod-issues.js";
 import { classifyProviderError } from "../providers/errors.js";
 import type { ProviderCapabilities } from "../providers/types.js";
-import { AccessRefused, CredentialRefused, fatalHostFailureOf, HostOutage } from "../catalog/sign-in.js";
+import { AccessRefused, CredentialRefused, fatalHostFailureOf, HostOutage, type HostFailure } from "../catalog/sign-in.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { BackgroundedCallSignal, type Backgrounded, type BackgroundCalls, type TurnOfCall, type WorkEnd } from "../background/promote.js";
 import {
@@ -107,7 +107,7 @@ const HostFailedCallSchema = z.object({
 
 type HostFailedCall = z.infer<typeof HostFailedCallSchema>;
 
-function hostErrorOf({ failure }: HostFailedCall): Error {
+export function hostErrorOf({ failure }: HostFailedCall): HostFailure | AccessRefused {
     switch (failure.name) {
         case "AccessRefused":
             return new AccessRefused(failure.reason, failure.suspend);
@@ -122,13 +122,15 @@ function hostErrorOf({ failure }: HostFailedCall): Error {
     }
 }
 
+/** What the step of a call records when the reply was cut before the call got its turn. */
+const NotStartedCallSchema = z.object({ kind: z.literal("not_started") });
+
+type NotStartedCall = z.infer<typeof NotStartedCallSchema>;
+
 /** What the step of a call records. */
-const SettledStepSchema = z.union([ToolCallOutputSchema, HostFailedCallSchema]);
+const SettledStepSchema = z.union([ToolCallOutputSchema, HostFailedCallSchema, NotStartedCallSchema]);
 
 export type SettledStep = z.infer<typeof SettledStepSchema>;
-
-/** The calls whose step did not yet show if it replays or runs, by the id of the call. */
-type UndecidedCalls = Map<string, { readonly decided: Promise<undefined>; readonly decide: () => void }>;
 
 /** The facts of a run that each tool call of the run reads. */
 export type ToolRunContext = {
@@ -143,6 +145,12 @@ export type ToolRunContext = {
     readonly log: Logger;
     /** Ends the run with a fatal error of a tool call. */
     readonly fail: (err: unknown) => void;
+    /** Cuts the reply at once: no other call starts. Only `fail` selects how the run ends, after the step of the call is stored. */
+    readonly cutReply: (err: unknown) => void;
+    /** Takes each call of a reply, also one that waits for its turn. `ended` resolves after its `settled` or `fail`. */
+    readonly called: (ended: Promise<unknown>) => void;
+    /** Takes the id of a call whose body starts, or whose step has no result on a replay. */
+    readonly started: (toolCallId: string) => void;
     /** Takes what the step of a call recorded, on the first run and on each replay. */
     readonly settled: (toolCallId: string, step: SettledStep) => void;
     /**
@@ -166,6 +174,11 @@ export function recordedInputOf<T>(schema: z.ZodType<T>, raw: unknown): T | unde
     if (parsed.success) return parsed.data;
     const repaired = schema.safeParse(repairToolInput(raw, parsed.error));
     return repaired.success ? repaired.data : undefined;
+}
+
+/** The reason of the cut of a reply. It names no cause, thus a call that rejects with it does not count as a call that met the cause. */
+export function cutReply(): DOMException {
+    return new DOMException("The reply was cut.", "AbortError");
 }
 
 /** A cancel of the run or of its workflow is control flow, never a result that the model reads. */
@@ -208,15 +221,14 @@ export function adaptTools(tools: readonly Tool[], run: ToolRunContext): ToolSet
     const loud = tools.find((tool) => tool.quiet === true && (tool.inline !== true || tool.approval !== undefined));
     if (loud !== undefined) throw new Error(`the quiet tool ${loud.id} must be inline and cannot ask an approval`);
     const callLock = createCallLock();
-    const undecided: UndecidedCalls = new Map();
-    const declared = adaptToolSet(tools, run, callLock, undecided);
+    const declared = adaptToolSet(tools, run, callLock);
     const declaredIds = new Set(tools.map((tool) => tool.id));
     const unavailable = new Map<string, ToolSet[string]>();
     const fallbackOf = (name: string | symbol): ToolSet[string] | undefined => {
         if (typeof name !== "string" || aliasedToolName(name, declaredIds) !== undefined) return undefined;
         let made = unavailable.get(name);
         if (made === undefined) {
-            made = adaptToolSet([unavailableTool(name)], run, callLock, undecided)[name];
+            made = adaptToolSet([unavailableTool(name)], run, callLock)[name];
             if (made !== undefined) unavailable.set(name, made);
         }
         return made;
@@ -238,7 +250,7 @@ export function adaptTools(tools: readonly Tool[], run: ToolRunContext): ToolSet
     });
 }
 
-function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: CallLock, undecided: UndecidedCalls): ToolSet {
+function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: CallLock): ToolSet {
     const set: ToolSet = {};
     // The AI SDK starts the calls in the order of the reply, with the same awaits before each `execute`. The durable step
     // of a call then awaits again before it runs the call. Thus each call takes its place in the lock synchronously at
@@ -256,12 +268,10 @@ function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: Cal
             execute: (
                 input: unknown,
                 options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal },
-            ): Promise<ToolCallOutput | HostFailedCall> => {
-                undecided.get(options.toolCallId)?.decide();
-                return runToolCall(harnessTool, input, options, run, callLock, tickets.get(options.toolCallId));
-            },
-            toModelOutput: ({ output }: { readonly output: ToolCallOutput | HostFailedCall }): ToolResultOutput => {
-                if ("kind" in output) throw new Error("a call that met a failure of the host gives the model no output");
+            ): Promise<ToolCallOutput | HostFailedCall | NotStartedCall> =>
+                runToolCall(harnessTool, input, options, run, callLock, tickets.get(options.toolCallId)),
+            toModelOutput: ({ output }: { readonly output: ToolCallOutput | HostFailedCall | NotStartedCall }): ToolResultOutput => {
+                if ("kind" in output) throw new Error("a call of a cut reply gives the model no output");
                 return modelViewOf(output);
             },
         });
@@ -281,29 +291,22 @@ function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: Cal
             execute: async (input: unknown, options: Parameters<typeof execute>[1]): Promise<unknown> => {
                 const ticket = byId.get(name)?.concurrent === true ? undefined : callLock.reserve();
                 if (ticket !== undefined) tickets.set(options.toolCallId, ticket);
-                const { promise: decided, resolve } = Promise.withResolvers<undefined>();
-                const decide = (): void => resolve(undefined);
-                undecided.set(options.toolCallId, { decided, decide });
+                const { promise: ended, resolve: end } = Promise.withResolvers<undefined>();
+                run.called(ended);
                 try {
                     const settled = SettledStepSchema.parse(await execute(input, options));
                     run.settled(options.toolCallId, settled);
-                    if ("kind" in settled) {
-                        // The failure cuts the reply. On a replay, it can come back before a call that completed, thus it
-                        // waits until each other call came back from its record or runs its body. A body cannot hold it.
-                        decide();
-                        await Promise.all([...undecided.values()].map((call) => call.decided));
-                        throw hostErrorOf(settled);
-                    }
+                    if ("kind" in settled) throw settled.kind === "not_started" ? cutReply() : hostErrorOf(settled);
                     return settled;
                 } catch (err) {
+                    run.started(options.toolCallId);
                     run.fail(err);
                     throw err;
                 } finally {
                     // A step that replays from its record runs no call, thus its place is given up here.
                     ticket?.release();
                     tickets.delete(options.toolCallId);
-                    decide();
-                    undecided.delete(options.toolCallId);
+                    end(undefined);
                 }
             },
         };
@@ -396,7 +399,7 @@ async function runToolCall(
     run: ToolRunContext,
     callLock: CallLock,
     ticket: CallTicket | undefined,
-): Promise<ToolCallOutput | HostFailedCall> {
+): Promise<ToolCallOutput | HostFailedCall | NotStartedCall> {
     const { toolCallId } = options;
     const { input, background: startsInBackground } = tool.backgroundable === true ? splitBackground(rawInput) : { input: rawInput, background: false };
     const quiet = tool.quiet === true;
@@ -442,8 +445,7 @@ async function runToolCall(
     const background = run.background;
     // A call can move to the background only inside its step, because the step records its placeholder.
     const promotable = background !== undefined && tool.inline !== true && tool.startsWorkflow !== true && DBOS.isInStep();
-    const settle = (): Promise<SettledCall | HostFailedCall | Backgrounded> => {
-        startedAt = performance.now();
+    const work = (): Promise<SettledCall | HostFailedCall | Backgrounded> => {
         if (!promotable) return settleCall(tool, input, ctx, run, showsValues);
         // The end of a promoted call runs outside the step, where the key of a kept text has no workflow, thus the
         // step names the reference first.
@@ -462,12 +464,34 @@ async function runToolCall(
             },
         });
     };
+    // The signal of the call can hold the cut before the cancel of the workflow comes, and it then aborts no second time.
+    const canceled = DBOS.isInStep() ? DBOS.stepStatus?.cancelSignal : undefined;
+    const settle = async (): Promise<SettledCall | HostFailedCall | NotStartedCall | Backgrounded> => {
+        startedAt = performance.now();
+        if (canceled?.aborted === true) throw toThrowable(canceled.reason);
+        if (ctx.signal.aborted) {
+            if (isWorkflowCancellation(ctx.signal.reason)) throw toThrowable(ctx.signal.reason);
+            return { kind: "not_started" };
+        }
+        canceled?.addEventListener("abort", () => run.cutReply(canceled.reason), { once: true });
+        run.started(toolCallId);
+        // The end of this body gives the turn to the next call, and the step of this call is recorded only later. Thus the
+        // failure cuts the reply here, before the next call can start.
+        try {
+            const done = await work();
+            if ("kind" in done && done.kind === "host_failed") run.cutReply(hostErrorOf(done));
+            return done;
+        } catch (err) {
+            run.cutReply(err);
+            throw err;
+        }
+    };
     // A concurrent call settles before its first `await`, thus a call that starts a workflow starts its child in order.
     const settling = tool.concurrent === true ? settle() : (ticket ?? callLock.reserve()).run(settle);
     // One wait reads the two, thus a failed emit leaves no rejection of the call unread.
     const [, done] = await Promise.all([started, settling]);
     if ("kind" in done) {
-        if (done.kind === "host_failed") return done;
+        if (done.kind === "host_failed" || done.kind === "not_started") return done;
         const placeholder: ToolCallOutput = { outcome: "backgrounded", callId: done.callId, shortId: done.shortId, text: done.text };
         await emit({
             type: "tool-finished",

@@ -27,6 +27,7 @@ import { AccessRefused, CredentialRefused, HostOutage } from "../../../../catalo
 import type { RunAuthorizer } from "../../../../execution/run-authorizer.js";
 import type { GateFailure } from "../../../../lib/hooks.js";
 import { presentFirst } from "../../../../lib/present.js";
+import { NOT_RUN_TOOL_RESULT, STOPPED_TOOL_RESULT } from "../../../../memory/tool-call-integrity.js";
 import { CONTINUE_REQUEST, finalText, runLoop } from "../../../../loop/run-loop.js";
 import { registerSubAgent } from "../../../../loop/sub-agent.js";
 import { makeSession } from "../../../../providers/__fixtures__/session.js";
@@ -78,15 +79,24 @@ const echo = defineTool({
 
 /** The failures that the next calls of `lookup` throw, in order. */
 let lookupFailures: Error[] = [];
+/** The call that `lookup` waits for before it answers. */
+let besideLookup = Promise.withResolvers<undefined>();
+/** Hold `lookup` until the call beside it runs its body. */
+const holdLookup = (): void => {
+    besideLookup = Promise.withResolvers<undefined>();
+};
+besideLookup.resolve(undefined);
 const lookup = defineTool({
     id: "lookup",
     description: "Look a value up with a credential of the host.",
     inputSchema: z.object({}),
     view: "none",
     describeCall: "none",
-    execute: () => {
+    execute: async () => {
+        await besideLookup.promise;
         const failed = lookupFailures.shift();
-        return failed === undefined ? Promise.resolve(ok({ found: true })) : Promise.reject(failed);
+        if (failed !== undefined) throw failed;
+        return ok({ found: true });
     },
 });
 
@@ -128,6 +138,7 @@ const lateMark = defineTool({
     },
     execute: async ({ name }, ctx) => {
         markRuns += 1;
+        besideLookup.resolve(undefined);
         await cutOf(ctx.signal);
         await sleep(100);
         return ok(withToolCallRecord({ marked: name }, { name }));
@@ -143,8 +154,44 @@ const stoppedByTheCut = defineTool({
     view: "none",
     describeCall: "none",
     execute: async (_input, ctx) => {
+        besideLookup.resolve(undefined);
         await cutOf(ctx.signal);
-        throw new DOMException("the reply was cut", "AbortError");
+        throw ctx.signal.reason;
+    },
+});
+
+/** Resolves when a call of `ends_at_the_signal` or `ignores_the_signal` runs, or got the cut. */
+let reached = Promise.withResolvers<undefined>();
+/** Ends the calls of `ignores_the_signal`. */
+let released = Promise.withResolvers<undefined>();
+
+/** A call that completes at the abort of its signal, and that the next call waits for. */
+const endsAtTheSignal = defineTool({
+    id: "ends_at_the_signal",
+    description: "Work until the signal.",
+    inputSchema: z.object({}),
+    view: "none",
+    describeCall: "none",
+    execute: async (_input, ctx) => {
+        reached.resolve(undefined);
+        await cutOf(ctx.signal);
+        return ok({ ended: true });
+    },
+});
+
+const ignoresTheSignal = defineTool({
+    id: "ignores_the_signal",
+    description: "Work with no look at the signal.",
+    inputSchema: z.object({}),
+    concurrent: true,
+    view: "none",
+    describeCall: "none",
+    execute: async (_input, ctx) => {
+        besideLookup.resolve(undefined);
+        await cutOf(ctx.signal);
+        reached.resolve(undefined);
+        await released.promise;
+        return ok({ ended: true });
     },
 });
 
@@ -202,7 +249,7 @@ const pausingLoop = DBOS.registerWorkflow(
                 id: "pause-agent",
                 systemPrompt: "Test.",
                 model: "scripted-model",
-                tools: [echo, lookup, mark, lateMark, stoppedByTheCut, readFile],
+                tools: [echo, lookup, mark, lateMark, stoppedByTheCut, endsAtTheSignal, ignoresTheSignal, readFile],
                 scriptTools: [lookup, mark],
                 maxIterations: 5,
             },
@@ -357,6 +404,14 @@ async function waitForPause(workId: string, state: "retrying" | "paused", timeou
         if (Date.now() > deadline) throw new Error(`timed out: the ${state} pause of ${workId}`);
         await sleep(25);
     }
+}
+
+/** The tool results of the last request, by the id of the call. */
+function lastResultsOf(current: Case): [string, unknown][] {
+    const messages = current.script.calls.at(-1)?.prompt ?? [];
+    return messages
+        .flatMap((message) => (message.role === "tool" ? message.content : []))
+        .flatMap((part) => (part.type === "tool-result" ? [[part.toolCallId, part.output] satisfies [string, unknown]] : []));
 }
 
 async function recordedPauses(runId: string): Promise<{ cause: string; paused_at: Date }[]> {
@@ -673,18 +728,23 @@ describe("the pause of a loop inside a workflow", () => {
         expect(await handle.getResult()).toEqual({ reason: "stop", text: "on" });
     }, 30_000);
 
-    it("keeps the record and the result of a call that ends after the refusal beside it, also after a crash", async () => {
-        for (const crash of [false, true]) {
+    for (const { failed, state, crash } of [
+        { failed: () => new AccessRefused("account_frozen", true), state: "paused", crash: false },
+        { failed: () => new AccessRefused("account_frozen", true), state: "paused", crash: true },
+        { failed: () => new HostOutage(), state: "retrying", crash: true },
+    ] as const) {
+        it(`keeps the record and the result of a call that ends after the failure beside it (${state}${crash ? ", with a crash" : ""})`, async () => {
             marks = [];
             markRuns = 0;
-            lookupFailures = [new AccessRefused("account_frozen", true)];
-            const { workId, current } = start([
-                callTools(toolCall("c1", "late_mark", { name: "after it" }), toolCall("c2", "lookup", {})),
-                reply([text("on")]),
-            ]);
+            lookupFailures = [failed()];
+            holdLookup();
+            const { workId, current } = start(
+                [callTools(toolCall("c1", "late_mark", { name: "after it" }), toolCall("c2", "lookup", {})), reply([text("on")])],
+                { retryDelaysMs: [60_000] },
+            );
             const first = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
             const ended = first.getResult().catch(() => undefined);
-            const row = await waitForPause(workId, "paused");
+            const row = await waitForPause(workId, state);
             expect(marks).toEqual(["after it"]);
 
             if (crash) {
@@ -693,7 +753,7 @@ describe("the pause of a loop inside a workflow", () => {
                 marks = [];
                 await DBOS.resumeWorkflow(workId);
                 await waitFor(() => marks.length === 1);
-                expect(await waitForPause(workId, "paused")).toEqual(row);
+                expect(await waitForPause(workId, state)).toEqual(row);
             }
             expect(await createWork({ pool, ...WORK_DEPS }).resume(session, workId)).toEqual({ kind: "resumed", workflows: 1 });
             expect(await DBOS.retrieveWorkflow(workId).getResult()).toEqual({ reason: "stop", text: "on" });
@@ -701,27 +761,95 @@ describe("the pause of a loop inside a workflow", () => {
             expect(marks).toEqual(["after it"]);
             expect(markRuns).toBe(1);
             // The model reads that the call ran, thus it does not call it a second time.
-            const results = (current.script.calls.at(-1)?.prompt ?? []).flatMap((message) => (message.role === "tool" ? message.content : []));
-            const ofCall = results.flatMap((part) => (part.type === "tool-result" && part.toolCallId === "c1" ? [part.output] : []));
-            expect(ofCall).toEqual([{ type: "json", value: { marked: "after it" } }]);
-        }
-    }, 40_000);
+            expect(lastResultsOf(current)).toEqual([
+                ["c1", { type: "json", value: { marked: "after it" } }],
+                ["c2", { type: "error-text", value: NOT_RUN_TOOL_RESULT }],
+            ]);
+        }, 30_000);
+    }
 
-    it("returns to the wait after a crash when the refusal stopped the call beside it", async () => {
+    it("does not start the call behind a refused call, also after a crash", async () => {
+        marks = [];
+        markRuns = 0;
         lookupFailures = [new AccessRefused("account_frozen", true)];
-        const { workId } = start([callTools(toolCall("c1", "stopped_by_the_cut", {}), toolCall("c2", "lookup", {})), reply([text("on")])]);
+        const { workId, current } = start([callTools(toolCall("c1", "lookup", {}), toolCall("c2", "mark", { name: "behind it" })), reply([text("on")])]);
         const first = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
         const ended = first.getResult().catch(() => undefined);
-        const row = await waitForPause(workId, "paused");
+        // The row comes before the part, thus a cancel after the row alone can leave the first run with no part.
+        await waitFor(() => current.parts.some((part) => part.state === "paused"));
 
         await DBOS.cancelWorkflow(workId);
         await ended;
         const handle = await DBOS.resumeWorkflow<{ reason: string; text: string }>(workId);
-        await sleep(500);
+        await waitFor(() => current.parts.filter((part) => part.state === "paused").length === 2);
+        expect(await createWork({ pool, ...WORK_DEPS }).resume(session, workId)).toEqual({ kind: "resumed", workflows: 1 });
+        expect(await handle.getResult()).toEqual({ reason: "stop", text: "on" });
+
+        expect({ marks, markRuns }).toEqual({ marks: [], markRuns: 0 });
+        expect(lastResultsOf(current)).toEqual([
+            ["c1", { type: "error-text", value: NOT_RUN_TOOL_RESULT }],
+            ["c2", { type: "error-text", value: NOT_RUN_TOOL_RESULT }],
+        ]);
+    }, 30_000);
+
+    it("returns to the wait after a crash when the refusal stopped the call beside it", async () => {
+        lookupFailures = [new AccessRefused("account_frozen", true)];
+        holdLookup();
+        const { workId, current } = start([callTools(toolCall("c1", "stopped_by_the_cut", {}), toolCall("c2", "lookup", {})), reply([text("on")])]);
+        const first = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
+        const ended = first.getResult().catch(() => undefined);
+        const row = await waitForPause(workId, "paused");
+        await waitFor(() => current.parts.some((part) => part.state === "paused"));
+
+        await DBOS.cancelWorkflow(workId);
+        await ended;
+        const handle = await DBOS.resumeWorkflow<{ reason: string; text: string }>(workId);
+        // The row of the first run is still there, thus the second part proves that the replay came back to the wait.
+        await waitFor(() => current.parts.filter((part) => part.state === "paused").length === 2);
         expect(await waitForPause(workId, "paused")).toEqual(row);
 
         expect(await createWork({ pool, ...WORK_DEPS }).resume(session, workId)).toEqual({ kind: "resumed", workflows: 1 });
         expect(await handle.getResult()).toEqual({ reason: "stop", text: "on" });
+        expect(lastResultsOf(current)).toEqual([
+            ["c1", { type: "error-text", value: STOPPED_TOOL_RESULT }],
+            ["c2", { type: "error-text", value: NOT_RUN_TOOL_RESULT }],
+        ]);
+    }, 30_000);
+
+    it("does not start the call behind a call that a cancel of the workflow ended", async () => {
+        markRuns = 0;
+        reached = Promise.withResolvers<undefined>();
+        const { workId } = start([callTools(toolCall("c1", "ends_at_the_signal", {}), toolCall("c2", "mark", { name: "behind it" }))]);
+        const handle = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
+        const ended = handle.getResult().catch(() => undefined);
+        await reached.promise;
+
+        await DBOS.cancelWorkflow(workId);
+        await ended;
+
+        expect(markRuns).toBe(0);
+    }, 30_000);
+
+    it("ends at a cancel of the workflow during the wait for a call that ignores its signal", async () => {
+        lookupFailures = [new HostOutage()];
+        holdLookup();
+        reached = Promise.withResolvers<undefined>();
+        released = Promise.withResolvers<undefined>();
+        const { workId, current } = start([callTools(toolCall("c1", "ignores_the_signal", {}), toolCall("c2", "lookup", {}))]);
+        const handle = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
+        const ended = handle.getResult().then(
+            () => "completed",
+            () => "canceled",
+        );
+        await reached.promise;
+
+        await DBOS.cancelWorkflow(workId);
+        const end = await Promise.race([ended, sleep(15_000, "waits for the call")]);
+        released.resolve(undefined);
+        await ended;
+
+        expect(end).toBe("canceled");
+        expect(current.parts).toEqual([]);
     }, 30_000);
 
     it("ends a wait in retrying on its timer with the end retry, after the time of the next retry", async () => {

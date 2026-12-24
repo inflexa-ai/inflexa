@@ -15,6 +15,8 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { durableCalls } from "@dbos-inc/vercel-ai";
@@ -53,7 +55,7 @@ import {
 } from "../memory/ai-sdk-message-storage.js";
 import { conversationView, lastRequestInputTokens, unobservedOf } from "../memory/conversation-view.js";
 import { countTokens } from "../memory/count-tokens.js";
-import { answerUnansweredToolCalls } from "../memory/tool-call-integrity.js";
+import { answerUnansweredToolCalls, stoppedResult } from "../memory/tool-call-integrity.js";
 import { aliasedToolName } from "./tool-name-repair.js";
 import { fallbackModelOf, isFallbackPart, recommendedModelOf } from "../providers/ai-sdk.js";
 import { extractStatus, findProviderError } from "../providers/errors.js";
@@ -70,8 +72,10 @@ import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { addChatUsage, hasReportedUsage, recordAgentRun, recordModelRefusal, type AgentRunUsage } from "./metrics.js";
 import {
     adaptTools,
+    cutReply,
     deniedReason,
     foldCallRecords,
+    hostErrorOf,
     isFatalToolError,
     modelViewOf,
     recordedInputOf,
@@ -87,7 +91,7 @@ import { textToolValue } from "./tool-value.js";
 import type { ToolCallValue } from "../contracts/chat-events.js";
 import type { AgentDefinition, EmitFn, EventSource, LoopMessage } from "./types.js";
 import { INTERRUPT_MEDIA_TYPE, interruptLengthOf, PREEMPT_PART_KIND, preemptedMessagesOf } from "./preempt.js";
-import { fatalHostFailureOf } from "../catalog/sign-in.js";
+import { AccessRefused, fatalHostFailureOf, type HostFailure } from "../catalog/sign-in.js";
 
 export type AgentFinish = {
     /**
@@ -1086,13 +1090,23 @@ async function runSeries(
 
     // The work before the current request, which an abort of the stream does not wait for.
     let preparing: Promise<void> | undefined;
+    // The tool calls of the reply that did not end. The SDK does not wait for them when it cuts a reply.
+    const running = new Set<Promise<unknown>>();
     // The first fatal error of a tool call or of an approval ends the series, and the series throws it.
     let fatal: unknown;
     const fatalController = new AbortController();
+    const cut = AbortSignal.any([opts.signal, fatalController.signal]);
+    // The cut can come first with another reason, thus the cancel of the workflow has its own signal.
+    const canceled = new AbortController();
+    const cutTheReply = (err: unknown): void => {
+        if (isWorkflowCancellation(err)) canceled.abort(err);
+        fatalController.abort(isWorkflowCancellation(err) ? err : cutReply());
+    };
+    // The calls of a replay come back in another order, thus the rank selects the end and not the first failure.
     const failRun = (err: unknown): void => {
-        if (fatal !== undefined) return;
-        fatal = err;
-        fatalController.abort(err);
+        const canReplace = !opts.signal.aborted || isWorkflowCancellation(err);
+        if (fatal === undefined || (canReplace && failureRank(err) > failureRank(fatal))) fatal = err;
+        cutTheReply(err);
     };
     // The patch comes before the calls of the request start, thus its function id does not depend on their timing. Only
     // an agent with a tool that starts a child workflow takes it.
@@ -1111,6 +1125,14 @@ async function runSeries(
         log,
         writer: opts.toolWriter,
         fail: failRun,
+        cutReply: cutTheReply,
+        called: (ended) => {
+            running.add(ended);
+            void ended.then(() => running.delete(ended));
+        },
+        started: (toolCallId) => {
+            open.started.add(toolCallId);
+        },
         settled: (toolCallId, step) => {
             open.settled.set(toolCallId, step);
         },
@@ -1211,7 +1233,7 @@ async function runSeries(
         // The retry envelope of the provider owns the retries, inside the step of the call.
         maxRetries: 0,
         experimental_download: refuseDownloads,
-        abortSignal: AbortSignal.any([opts.signal, fatalController.signal]),
+        abortSignal: cut,
         telemetry: bound.telemetry,
         repairToolCall: ({ toolCall, tools: declared, error }) => {
             if (!NoSuchToolError.isInstance(error)) return Promise.resolve(null);
@@ -1343,6 +1365,10 @@ async function runSeries(
     // An abort ends the stream while the work before a request can still run, for example a compaction that
     // writes its round. The series ends after that work, thus the run never writes a round beside it.
     await preparing?.catch(() => undefined);
+    // A call that ends after the cut did its work, thus its record and its result belong to the reply. After a cancel,
+    // the recovery owns the calls.
+    if (!isWorkflowCancellation(fatal) && !isWorkflowCancellation(failure)) await endOfCalls(running, opts.signal, canceled.signal);
+    if (canceled.signal.aborted) failRun(canceled.signal.reason);
 
     // The messages that a preempt took are taken in the inbox, thus a request that did not complete keeps them too.
     messages.push(...open.preempted);
@@ -1350,7 +1376,7 @@ async function runSeries(
     if (!isWorkflowCancellation(fatal) && !isWorkflowCancellation(failure)) foldRecords(open);
     const callerAborted = opts.signal.aborted;
     // A tool that met a failure of the host ends the series as a failed request, thus the work pauses on it.
-    const hostFailure = fatalHostFailureOf(fatal);
+    const hostFailure = failureRank(fatal) === HOST_FAILURE_RANK ? (firstHostFailureOf(open) ?? fatalHostFailureOf(fatal)) : undefined;
     if (hostFailure !== undefined) {
         answerUnansweredToolCalls(messages, startIndex);
         return { kind: "failed", failure: hostFailure, partial: await recordedPartialReply(agent.id, open, target.onText) };
@@ -1404,10 +1430,58 @@ async function recordedPartialReply(agentId: string, open: OpenStep, onText: Loo
     return partial;
 }
 
+const HOST_FAILURE_RANK = 1;
+
+/**
+ * Which of the failures of one reply ends the run: a cancel of the workflow, then a failure with no wait, for example a
+ * step that is not stored or a refused access, then a failure of the host that the work waits for. The cut stops the
+ * calls beside it, thus an `AbortError` comes last.
+ */
+function failureRank(err: unknown): number {
+    if (isWorkflowCancellation(err)) return 3;
+    if (errorNameOf(err) === "AbortError") return 0;
+    const hostFailure = fatalHostFailureOf(err);
+    const waits = hostFailure !== undefined && !(hostFailure instanceof AccessRefused && !hostFailure.suspend);
+    return waits ? HOST_FAILURE_RANK : 2;
+}
+
+/** The first failure of the host in the order of the calls, from the stored steps. Thus a replay gives the same pause. */
+function firstHostFailureOf(open: OpenStep): HostFailure | AccessRefused | undefined {
+    for (const { toolCallId } of open.calls) {
+        const step = open.settled.get(toolCallId);
+        if (step !== undefined && "kind" in step && step.kind === "host_failed") return hostErrorOf(step);
+    }
+    return undefined;
+}
+
+/** How long a stop waits for the calls that already run. A tool that ignores the abort must not hold the stop of a person. */
+const STOPPED_CALLS_GRACE_MS = 5_000;
+
+/**
+ * Wait until each running call ended. After the abort of the caller, wait at most {@link STOPPED_CALLS_GRACE_MS}. A cancel
+ * of the workflow ends the wait at once.
+ */
+async function endOfCalls(running: ReadonlySet<Promise<unknown>>, signal: AbortSignal, canceled: AbortSignal): Promise<void> {
+    if (running.size === 0 || canceled.aborted) return;
+    const waited = new AbortController();
+    const grace = async (): Promise<void> => {
+        if (!signal.aborted) await once(signal, "abort", { signal: waited.signal });
+        await sleep(STOPPED_CALLS_GRACE_MS, undefined, { signal: waited.signal });
+    };
+    try {
+        // The end of the wait aborts the timer, and that is the one rejection of the grace.
+        await Promise.race([Promise.all(running), grace().catch(() => undefined), once(canceled, "abort", { signal: waited.signal }).catch(() => undefined)]);
+    } finally {
+        waited.abort();
+    }
+}
+
 /** What the step in flight streamed so far. An exit that cuts the step keeps it, because `onStepEnd` does not run. */
 type OpenStep = {
     text: string;
     readonly calls: ToolCallPart[];
+    /** The ids of the calls that started. */
+    readonly started: Set<string>;
     /** What the step of each settled call recorded, by the id of the call. */
     readonly settled: Map<string, SettledStep>;
     /** The messages that a preempt took for the request of the step. They go before its reply. */
@@ -1415,10 +1489,13 @@ type OpenStep = {
 };
 
 function openStep(): OpenStep {
-    return { text: "", calls: [], settled: new Map(), preempted: [] };
+    return { text: "", calls: [], started: new Set(), settled: new Map(), preempted: [] };
 }
 
-/** The reply of a cut step and the results of its calls that completed. A step with no text and no call gives nothing. */
+/**
+ * The reply of a cut step and the results of its calls that started. A call that met a failure of the host gets none
+ * here, thus it reads as not run. A step with no text and no call gives nothing.
+ */
 function openStepMessages(open: OpenStep): LoopMessage[] {
     if (open.text.length === 0 && open.calls.length === 0) return [];
     if (open.calls.length === 0) return [{ role: "assistant", content: open.text }];
@@ -1426,7 +1503,8 @@ function openStepMessages(open: OpenStep): LoopMessage[] {
     const messages: LoopMessage[] = [{ role: "assistant", content: [...text, ...open.calls] }];
     const results = open.calls.flatMap(({ toolCallId, toolName }): ToolResultPart[] => {
         const step = open.settled.get(toolCallId);
-        return step === undefined || "kind" in step ? [] : [{ type: "tool-result", toolCallId, toolName, output: modelViewOf(step) }];
+        if (step === undefined) return open.started.has(toolCallId) ? [stoppedResult({ toolCallId, toolName })] : [];
+        return "kind" in step ? [] : [{ type: "tool-result", toolCallId, toolName, output: modelViewOf(step) }];
     });
     if (results.length > 0) messages.push({ role: "tool", content: results });
     return messages;
