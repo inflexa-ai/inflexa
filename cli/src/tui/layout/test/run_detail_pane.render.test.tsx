@@ -77,6 +77,7 @@ function sampleRunDetail(over: Partial<RunDetail> = {}): RunDetail {
             },
         ],
         unattributedUsage: null,
+        personMessages: [],
         ...over,
     };
 }

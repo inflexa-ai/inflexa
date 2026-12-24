@@ -137,6 +137,7 @@ const UNEXPECTED: RunRoutesOpts<Runtime> = {
     subscribeRun: failing("subscribeRun"),
     cancelRun: failing("cancelRun"),
     decisionsOf: failing("decisionsOf"),
+    personMessagesOf: failing("personMessagesOf"),
     runAsks: () => Promise.resolve(new Map()),
     answerRunAsk: failing("answerRunAsk"),
     readiness: failing("readiness"),
@@ -156,6 +157,7 @@ function appWith(opts: Partial<RunRoutesOpts<Runtime>>, boot: ServerBoot<Runtime
             ...UNEXPECTED,
             countArtifacts: () => okAsync([]),
             countSteps: () => okAsync([]),
+            personMessagesOf: () => Promise.resolve([]),
             ...opts,
         }),
     );
@@ -610,6 +612,7 @@ describe("GET {A}/run/:runId", () => {
         const detail = runDetailBody.parse(await jsonBody(app.request(`/api/v1/analyses/${analysisId}/run/r1`)));
 
         expect(detail).toMatchObject({ runId: "r1", planTitle: "Plan", usage: { calls: 2, inputTokens: 10 }, unattributedUsage: { calls: 1, inputTokens: 3 } });
+        expect(detail.personMessages).toEqual([]);
         const stepList: unknown = detail.steps;
         expect(stepList).toEqual([
             objectContaining({ stepId: "T1S1", name: "Align reads", status: "completed", usage: { calls: 1, inputTokens: 7 } }),
@@ -617,6 +620,37 @@ describe("GET {A}/run/:runId", () => {
         ]);
         expect(detail.steps[1]).not.toHaveProperty("name");
         expect(detail.steps[1]).not.toHaveProperty("usage");
+    });
+
+    test("the run carries the marks of the messages of persons to it", async () => {
+        const analysisId = seedAnalysis();
+        const marks = [
+            { messageId: "m1", userId: "u1", at: "2026-12-24T14:05:00.000Z" },
+            { messageId: "m2", userId: "u2", at: "2026-12-24T14:07:00.000Z" },
+        ];
+        const app = appWith({
+            getRun: () => okAsync(runRow({ runId: "r1", analysisId })),
+            listSteps: () => okAsync([]),
+            personMessagesOf: (_runtime, runId) => Promise.resolve(runId === "r1" ? marks : []),
+        });
+
+        const detail = runDetailBody.parse(await jsonBody(app.request(`/api/v1/analyses/${analysisId}/run/r1`)));
+
+        expect(detail.personMessages).toEqual(marks);
+    });
+
+    test("500 `internal_error` when the read of the messages of persons fails", async () => {
+        const analysisId = seedAnalysis();
+        const app = appWith({
+            getRun: () => okAsync(runRow({ runId: "r1", analysisId })),
+            listSteps: () => okAsync([]),
+            personMessagesOf: () => Promise.reject(new Error("the read of the marks failed")),
+        });
+
+        const response = await app.request(`/api/v1/analyses/${analysisId}/run/r1`);
+
+        expect(response.status).toBe(500);
+        expect(await jsonBody(response)).toMatchObject({ error: "internal_error" });
     });
 
     test("the run carries its artifact count, from a read of the one run", async () => {

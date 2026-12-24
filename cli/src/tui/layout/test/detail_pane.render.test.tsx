@@ -69,6 +69,7 @@ const mockRunOpts: RunDetailOpts = {
                 },
             ],
             unattributedUsage: null,
+            personMessages: [],
         }),
     loadSynthesis: () => okAsync({ status: "skipped_no_summaries", reason: null, synthesis: null }),
     loadMethods: () => okAsync({ steps: [] }),

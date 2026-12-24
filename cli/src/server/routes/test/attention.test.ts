@@ -187,6 +187,7 @@ function appOver(
                 subscribeRun: () => Promise.resolve(),
                 cancelRun: () => Promise.reject(new Error("unused")),
                 decisionsOf: () => Promise.reject(new Error("unused")),
+                personMessagesOf: () => Promise.reject(new Error("unused")),
                 runAsks: () => Promise.resolve(new Map()),
                 answerRunAsk: () => Promise.reject(new Error("unused")),
                 readiness: () => Promise.reject(new Error("unused")),
