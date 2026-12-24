@@ -131,6 +131,32 @@ def test_millions_of_pages_with_one_tag(reader: Reader, host: Host, path: Path) 
     assert read(reader, host, path, "facts") == (422, "too-large")
 
 
+@pytest.mark.parametrize("big", [False, True])
+@pytest.mark.parametrize("tags", [0, 1])
+def test_very_many_pages_in_each_form_of_a_file(reader: Reader, host: Host, path: Path, tags: int, big: bool) -> None:
+    pages, start = 300_000, 16 if big else 8
+    count, place, entry = ("Q", "Q", struct.pack("<HHQQ", WIDTH, 4, 1, 8)) if big else ("H", "I", struct.pack("<HHII", WIDTH, 4, 1, 8))
+    head = struct.pack("<" + count, tags) + tags * entry
+    size = len(head) + struct.calcsize(place)
+    data = np.zeros((pages, size), "u1")
+    data[:, : len(head)] = np.frombuffer(head, "u1")
+    data[:, len(head) :] = (start + size * (np.arange(pages) + 1)).astype("<u8" if big else "<u4").view("u1").reshape(pages, -1)
+    data[-1, len(head) :] = 0
+    first = b"II+\0" + struct.pack("<HHQ", 8, 0, start) if big else b"II*\0" + struct.pack("<I", start)
+    path.write_bytes(first + data.tobytes())
+    before = reader.next_line()
+    refusal = read(reader, host, path, "facts")
+    line = reader.line(before)
+    assert line["memory_bytes"] < 300 << 20
+    if tags == 0:
+        # The library takes a page with no tags for a broken file.
+        assert refusal == (422, "unsupported")
+        return
+    # The refusal comes at the first page above the bound for the tags.
+    assert (refusal, line["reason"]) == ((422, "too-large"), "address_space")
+    assert (32 << 20) < line["needed_bytes"] <= (32 << 20) + 300
+
+
 def test_a_page_that_comes_after_itself(reader: Reader, host: Host, path: Path) -> None:
     """The chain ends at the first page that comes again."""
     path.write_bytes((b"II*\0" + struct.pack("<I", 8) + page(8)).ljust(PIXELS, b"\0") + bytes(range(64)))
