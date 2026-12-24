@@ -158,6 +158,22 @@ The reader SHALL permit browser calls only from the origins of its settings.
 - **WHEN** a page of an origin that is not in the settings sends a read
 - **THEN** the browser gets no permission to read the answer
 
+### Requirement: The host chooses where the reader listens
+
+The reader SHALL listen only on the IP address of its settings, and on each address of its machine when the settings name none.
+
+#### Scenario: Only the same machine
+- **WHEN** the setting is `127.0.0.1`
+- **THEN** a client on the same machine reaches the reader, and a client on the network cannot connect to its port
+
+#### Scenario: No address in the settings
+- **WHEN** the settings name no address
+- **THEN** the reader listens on each address of its machine
+
+#### Scenario: A setting that is not an IP address
+- **WHEN** the setting is empty, is not one IP address, or names an interface, as `::%1` does
+- **THEN** the service does not start and says why
+
 ### Requirement: The reads fit the machine
 
 The reader SHALL run at most 8 reads at the same time, and only as many as the memory of its machine or of its container holds, with the limit of each read. A read that finds no room SHALL wait in the order of its arrival, and SHALL end no other read. After 5 seconds the reader SHALL answer 503 `busy`. A read that this machine can never hold SHALL give `too-large` at once.

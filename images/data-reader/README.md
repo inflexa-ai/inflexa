@@ -37,6 +37,7 @@ folder make the storage as slow as a real one.
 | `GRANT_KEYS_URL` | The address of the key set of the host. The service does not start without it. `http` works only in a private network of IPv4 or on the machine of the reader. A storage on the machine of the reader works only with `http`, at the same host and port as this address. |
 | `ORIGINS` | The origins that can call the reader from a browser, with a comma between them. Empty: none. |
 | `PORT` | The port of the service. 8080 if it is not set. |
+| `HOST` | The IP address that the service listens on. Each address if it is not set. With `127.0.0.1`, only the same machine reaches the service. Use it with the network of the host. In a network of its own, a container with `127.0.0.1` gets nothing through a published port. |
 
 The bounds are constants in [`limits.py`](./data_reader/limits.py). They are not
 settings.

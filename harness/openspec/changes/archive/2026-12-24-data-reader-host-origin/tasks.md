@@ -13,6 +13,7 @@
 
 - [x] 2.1 `storage.py`: a session for the origin of the key set, and no general rule for loopback
 - [x] 2.2 `CONTRACT.md` and `README.md` give the rule to a host
+- [x] 2.3 `HOST`: the address that the service listens on, with its tests first
 
 ## 3. Proof
 
