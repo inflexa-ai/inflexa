@@ -7,7 +7,7 @@ An app draws the open plot with the builder of the harness, thus the person and 
 
 ### Requirement: The plot of the app is the chart of the agent
 
-The harness MUST export a function that makes the chart of a view from the typed columns of its table, in a module that a browser can load. It MUST apply the filters of the view. Its facts MUST be equal to the facts that `draw_chart` gives for the same view and file. A view that `draw_chart` refuses for its columns, its values, or its filters MUST give the same reason.
+The harness MUST export a function that makes the chart of a view from the typed columns of its table and the size of the chart in pixels, with the labels of its axes, in a module that a browser can load. It MUST apply the filters of the view. Its facts MUST be equal to the facts that `draw_chart` gives for the same view and file, but a chart of another size can have no place for a name that the picture has, and the reverse. A view that `draw_chart` refuses for its columns, its values, its limits, or its filters MUST give the same reason.
 
 #### Scenario: A volcano plot with a filter
 
@@ -19,6 +19,12 @@ The harness MUST export a function that makes the chart of a view from the typed
 
 - **WHEN** no row passes the filters of the view
 - **THEN** the function gives the reason with the count of the rows of the file
+
+#### Scenario: A small plot
+
+- **GIVEN** a volcano plot with ten names at the size of the page
+- **WHEN** the app makes it for a chart of 260 by 180 pixels
+- **THEN** the facts hold only the names that draw at this size
 
 ### Requirement: The app draws the parts around the plot
 
