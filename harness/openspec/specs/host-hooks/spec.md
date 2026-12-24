@@ -33,7 +33,7 @@ If `credential` is true and `suspend` is false, the host refuses the credential 
 
 If `transient` is true, the host reports a failure that time can repair. Examples are an outage of a service and a failed write of the host. The flags `suspend` and `credential` win over it. Thus, when `suspend` and `credential` are false, the gate helper MUST give a refusal of the kind `failed` with `transient: true`.
 
-Each refusal of the kind `failed` MUST carry `transient`. It is false when the host did not set the flag. The launch of a stored plan gives the flag to the host, as the `plan-approval` capability describes. The request headers hook gives a retryable error, thus the work pauses with the cause `outage`. Each other gate MUST treat a transient failure as a failure, with no other change.
+Each refusal of the kind `failed` MUST carry `transient`. It is false when the host did not set the flag. The launch of a stored plan gives the flag to the host, as the `plan-approval` capability describes. The request headers hook gives a retryable error, thus the work pauses with the cause `outage`. The gates `resolveSandboxLabels` and `resolveReadVolume` make the start of the machine wait with the cause `outage`, as the `sandbox-leases` capability describes. Each other gate MUST treat a transient failure as a failure, with no other change.
 
 If a notice gives an `err`, the harness MUST log the reason at the error level. The outcome of the operation MUST NOT change, because the work is complete.
 
