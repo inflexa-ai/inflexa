@@ -14,7 +14,7 @@ The harness store keeps one row for each analysis and user: `revision`, `format`
 
 **The server does not read `state`.** The route checks only that it is an object. The page owns the shape and its number `format`.
 
-**The store decides on the revision and on the size.** The compare and the write are one step in the database, thus two first writes at the same time cannot both succeed. The limit of 256 KiB is a rule of the store, thus the two hosts refuse at the same size. The body limit of the server (1 MiB) is above it, thus the answer comes from the store for each body of compact JSON.
+**The store decides on the revision, the size, and the depth.** The compare and the write are one step in the database, thus two first writes at the same time cannot both succeed. The limit of 256 KiB is a rule of the store, thus the two hosts refuse at the same size. The body limit of the server (1 MiB) is above it, thus the answer comes from the store for each body of compact JSON.
 
 **The current revision is a field of the 409 body beside `error` and `message`**, not in `details`. The page of the managed deployment reads it there, and an error body can carry more fields.
 

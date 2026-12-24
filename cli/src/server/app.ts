@@ -45,6 +45,7 @@ import { updateRoutes } from "./routes/updates.ts";
 import { farmLinkRoutes, storeRoutes } from "./routes/store.ts";
 import { structureRoutes } from "./routes/structures.ts";
 import { usageRoutes } from "./routes/usage.ts";
+import { workbenchRoutes } from "./routes/workbench.ts";
 
 /** What the HTTP app of the server is built from. */
 export type AppDeps = {
@@ -141,6 +142,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1/analyses/:analysisId/paused-work", pausedWorkRoutes(deps.boot));
     app.route("/api/v1/analyses/:analysisId/work", workRoutes(deps.boot));
     app.route("/api/v1/analyses/:analysisId", evidenceRoutes(deps.boot));
+    app.route("/api/v1/analyses/:analysisId", workbenchRoutes(deps.boot));
     app.route("/api/v1/analyses/:analysisId", runRoutes(deps.boot, DEFAULT_RUN_ROUTES_OPTS));
     app.route("/api/v1/analyses/:analysisId", farmLinkRoutes());
     app.get("/gui", (c) => c.redirect("/gui/", 301));
