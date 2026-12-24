@@ -116,7 +116,12 @@ const hostFiles: HostFiles = {
 };
 
 const resolveProjectView: ResolveProjectView = () =>
-    Promise.resolve({ project: { indexRoots: [{ indexRootId: ROOT, name: "Local files", root: { hostPath: "/x" } }] }, output: null, siblings: [] });
+    Promise.resolve({
+        project: { indexRoots: [{ indexRootId: ROOT, name: "Local files", root: { hostPath: "/x" }, protected: false }] },
+        output: null,
+        outputsProtected: false,
+        siblings: [],
+    });
 
 /** A host that stages each file under the entry `downloads` of one index root, as a real one does. */
 function portWith(over: Partial<ProjectDownloads> = {}, limits: { maxFileBytes?: number; maxCallBytes?: number } = {}): ProjectDownloads {

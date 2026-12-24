@@ -64,6 +64,7 @@ const PROJECTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
 type ViewOf = {
     readonly listed?: readonly string[];
     readonly indexRoots?: readonly string[];
+    readonly protectedRoots?: readonly string[];
     readonly outputs?: Readonly<Record<string, OutputFolder>>;
 };
 
@@ -77,8 +78,13 @@ function portOf(viewOf: ViewOf, asks: ProjectViewAsk[] = []) {
         const scope = session.scope;
         if (scope.kind === "index_root") {
             return Promise.resolve({
-                project: { indexRoots: [{ indexRootId: scope.indexRootId, name: scope.indexRootId, root: { hostPath: `/index-roots/${scope.indexRootId}` } }] },
+                project: {
+                    indexRoots: [
+                        { indexRootId: scope.indexRootId, name: scope.indexRootId, root: { hostPath: `/index-roots/${scope.indexRootId}` }, protected: false },
+                    ],
+                },
                 output: null,
+                outputsProtected: false,
                 siblings: [],
             });
         }
@@ -92,10 +98,17 @@ function portOf(viewOf: ViewOf, asks: ProjectViewAsk[] = []) {
                     indexRootId,
                     name: indexRootId,
                     root: { hostPath: `/index-roots/${indexRootId}` },
+                    protected: viewOf.protectedRoots?.includes(indexRootId) ?? false,
                 })),
             },
             output: ownId === undefined ? null : outputOf(ownId),
-            siblings: [...new Set(named)].map((analysisId) => ({ analysisId, name: analyses[analysisId] ?? analysisId, output: outputOf(analysisId) })),
+            outputsProtected: false,
+            siblings: [...new Set(named)].map((analysisId) => ({
+                analysisId,
+                name: analyses[analysisId] ?? analysisId,
+                output: outputOf(analysisId),
+                outputsProtected: false,
+            })),
         });
     };
 }
@@ -152,7 +165,7 @@ async function output(analysisId: string, projectId: string, path: string, more:
 /** Files of an index root, as a sync writes them. */
 async function driveFiles(
     indexRootId: string,
-    files: readonly (Pick<ListedItem, "path"> & Partial<Pick<ListedItem, "sizeBytes" | "format">>)[],
+    files: readonly (Pick<ListedItem, "path"> & Partial<Pick<ListedItem, "sizeBytes" | "format" | "columns">>)[],
 ): Promise<void> {
     const items = files.map((file): ListedItem => ({
         kind: "file",
@@ -427,7 +440,22 @@ describe("workspace_search over the view of the session", () => {
         expect(result.results).toEqual([]);
         expect(result.unread).toEqual([{ indexRootId: "src1", name: "src1", reason: "indexing" }]);
         expect(result.notes?.join()).toContain("A file that no result shows can be in one of them");
-        expect(await readsOf([])).toEqual({ results: [], unread: undefined, notes: undefined });
+        expect(await readsOf([])).toEqual({ results: [], unread: undefined, namesOnly: undefined, notes: undefined });
+    });
+
+    it("The agent knows which index roots it searched by name only", async () => {
+        await driveFiles("src1", [{ path: "raw/dose.csv", columns: ["gene", "padj"] }]);
+        const note = { target: "item", path: "raw/dose.csv", note: { title: "Dose", description: "Treated samples", kind: "result-table" } } as const;
+        await driveNotes("src1", [{ note, embedding: [1, 0, 0], textDigest: null }]);
+        const viewOf = { indexRoots: ["src1", "src2"], protectedRoots: ["src1"] };
+        const search = async (query: string) => (await toolFor(viewOf).execute({ query, limit: 8 }, contextOf()))._unsafeUnwrap();
+
+        const result = await search("dose.csv");
+
+        for (const query of ["treated", "padj"]) expect((await search(query)).results).toEqual([]);
+        expect(result.results).toMatchObject([{ path: "/project/src1/raw/dose.csv", description: "", dataType: undefined, descriptionOf: undefined }]);
+        expect(result.namesOnly).toEqual([{ indexRootId: "src1", name: "src1" }]);
+        expect(result.notes?.join()).toContain("only by the name and the path");
     });
 
     it("says where each word of the query is, with no position", async () => {

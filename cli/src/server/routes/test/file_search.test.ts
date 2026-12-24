@@ -22,6 +22,7 @@ import { DEFAULT_FILE_SEARCH_ROUTE_OPTS, fileSearchRoutes, type FileSearchRouteO
 const pageBody = z.object({
     hits: z.array(z.looseObject({ entry: z.string(), path: z.string().nullable() })),
     unread: z.array(z.object({ indexRootId: z.string(), name: z.string(), reason: z.string() })),
+    namesOnly: z.array(z.object({ indexRootId: z.string(), name: z.string() })),
     nextCursor: z.string().nullable(),
 });
 
@@ -97,7 +98,7 @@ function appOf(answer: Partial<ReadableFilePage> | FileSearchFailure = {}): { ge
     const asked: Asked[] = [];
     const search: FileSearchRouteOpts["search"] = (_deps, session, query) => {
         asked.push({ scope: session.scope, query });
-        return "type" in answer ? errAsync(answer) : okAsync({ hits: [], unread: [], nextCursor: null, ...answer });
+        return "type" in answer ? errAsync(answer) : okAsync({ hits: [], unread: [], namesOnly: [], nextCursor: null, ...answer });
     };
     const routes = fileSearchRoutes({ ...idleBoot<PoolRuntime>(), runtime: () => RUNTIME }, { ...DEFAULT_FILE_SEARCH_ROUTE_OPTS, search });
     const app = new Hono().route("/projects/:projectId/files", routes);
@@ -131,6 +132,7 @@ describe("GET /projects/:projectId/files/search", () => {
                 },
             ],
             unread: [],
+            namesOnly: [],
             nextCursor: "next",
         });
         expect(asked).toEqual([{ scope: { kind: "project", projectId: "p1" }, query: { text: "de", cursor: undefined, limit: 50 } }]);
@@ -153,7 +155,17 @@ describe("GET /projects/:projectId/files/search", () => {
 
     test("an index root that the search did not have is in the answer with no hit (scenario: An index root that was not indexed)", async () => {
         const unread = [{ indexRootId: "s1", name: "Local files", reason: "not_indexed" }] as const;
-        expect(pageBody.parse(await jsonBody(await appOf({ unread }).get("q=de&by=words")))).toEqual({ hits: [], unread: [...unread], nextCursor: null });
+        expect(pageBody.parse(await jsonBody(await appOf({ unread }).get("q=de&by=words")))).toEqual({
+            hits: [],
+            unread: [...unread],
+            namesOnly: [],
+            nextCursor: null,
+        });
+    });
+
+    test("an index root that the search read by name only is in the answer (scenario: An index root that was read by name only)", async () => {
+        const namesOnly = [{ indexRootId: "s1", name: "Clinic" }];
+        expect(pageBody.parse(await jsonBody(await appOf({ namesOnly }).get("q=de&by=words"))).namesOnly).toEqual(namesOnly);
     });
 
     test("a file of the Local files gives the file of the person (scenario: A file in a folder of the Local files)", async () => {

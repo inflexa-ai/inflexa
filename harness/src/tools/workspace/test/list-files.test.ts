@@ -45,9 +45,11 @@ describe("list_files", () => {
                             indexRootId,
                             name: indexRootId,
                             root: { hostPath: join(base, "sources", indexRootId) },
+                            protected: false,
                         })),
                     },
                     output: null,
+                    outputsProtected: false,
                     siblings: [],
                 }),
         }),
@@ -105,7 +107,12 @@ describe("list_files", () => {
             diskReads({
                 resolveWorkspaceRoot: (id) => Promise.resolve(join(base, "analyses", id)),
                 resolveProjectView: () =>
-                    Promise.resolve({ project: { indexRoots: [] }, output: null, siblings: [{ analysisId: "B", name: "Cohort B", output: null }] }),
+                    Promise.resolve({
+                        project: { indexRoots: [] },
+                        output: null,
+                        outputsProtected: false,
+                        siblings: [{ analysisId: "B", name: "Cohort B", output: null, outputsProtected: false }],
+                    }),
             }),
         );
         const list = createListFilesTool(fs, pool);

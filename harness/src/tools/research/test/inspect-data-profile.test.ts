@@ -374,7 +374,7 @@ describe("the profiles of the sources of the view", () => {
 
     it("gives no content of an index root profile when the view holds no index roots", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
-        view = { project: { indexRoots: [] }, output: null, siblings: [] };
+        view = { project: { indexRoots: [] }, output: null, outputsProtected: false, siblings: [] };
 
         const unprofiled = await runAs(OWN);
         expect(unprofiled.state).toBe("absent");

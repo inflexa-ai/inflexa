@@ -250,7 +250,7 @@ export function projectViewOf(
             return getViewSource(scope.indexRootId).andThen((source): Result<ProjectView, ViewRefusal | DbError> =>
                 source === null
                     ? err({ type: "source_not_viewable", sourceId: scope.indexRootId })
-                    : ok({ project: { indexRoots: [viewSourceOf(source, opts.sourcesDir)] }, output: null, siblings: [] }),
+                    : ok({ project: { indexRoots: [viewSourceOf(source, opts.sourcesDir)] }, output: null, outputsProtected: false, siblings: [] }),
             );
         default: {
             const exhaustive: never = scope;
@@ -276,9 +276,13 @@ function projectView(projectId: string, ownId: string | null, asked: readonly st
                 project: { indexRoots: sources.map((source) => viewSourceOf(source, opts.sourcesDir)) },
                 // The outputs of an analysis stay in its own tree, and no source holds a copy of them.
                 output: null,
+                outputsProtected: false,
                 siblings: [
                     ...new Map(
-                        [...listed, ...askedSiblings].map((sibling) => [sibling.id, { analysisId: sibling.id, name: sibling.name, output: null }]),
+                        [...listed, ...askedSiblings].map((sibling) => [
+                            sibling.id,
+                            { analysisId: sibling.id, name: sibling.name, output: null, outputsProtected: false },
+                        ]),
                     ).values(),
                 ],
             })),
@@ -287,7 +291,7 @@ function projectView(projectId: string, ownId: string | null, asked: readonly st
 }
 
 function viewSourceOf(source: ViewSource, sourcesDir: string): ProjectIndexRoot {
-    return { indexRootId: source.id, name: source.name, root: { hostPath: join(sourcesDir, source.id) } };
+    return { indexRootId: source.id, name: source.name, root: { hostPath: join(sourcesDir, source.id) }, protected: false };
 }
 
 /** The place of a host path in the Local files of a project: the source, and the path below its files as the items of the harness name it. */

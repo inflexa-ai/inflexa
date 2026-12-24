@@ -23,6 +23,11 @@ export type ProjectIndexRoot = {
     readonly name: string;
     /** The host root of the index root, the same in each project that attaches it. The harness mounts parts of it, never the root. */
     readonly root: { readonly hostPath: string };
+    /**
+     * The host permits no extract of the content of these files. A search then finds a file by its name and its path only.
+     * Nothing else reads the value: the profile still writes the notes.
+     */
+    readonly protected: boolean;
 };
 
 /**
@@ -32,12 +37,23 @@ export type ProjectIndexRoot = {
 export type OutputFolder = { readonly indexRootId: string; readonly folder: string };
 
 /** Another analysis of the project of the session. `output` is `null` when no index root holds its outputs. */
-export type ProjectSibling = { readonly analysisId: string; readonly name: string; readonly output: OutputFolder | null };
+export type ProjectSibling = {
+    readonly analysisId: string;
+    readonly name: string;
+    readonly output: OutputFolder | null;
+    readonly outputsProtected: boolean;
+};
 
 export type ProjectView = {
     readonly project: { readonly indexRoots: readonly ProjectIndexRoot[] };
     /** The place of the outputs of the own analysis. `null` when no index root holds them, and for a session of an index root. */
     readonly output: OutputFolder | null;
+    /**
+     * The outputs of the analysis can be on a drive whose host permits no extract. A search then finds them by name and path
+     * only. A host says it also when `output` is `null`: after the drive leaves the project, no place names it any more.
+     * `false` for a session with no own analysis.
+     */
+    readonly outputsProtected: boolean;
     /**
      * Other analyses of the project, the newest change first: at most {@link MAX_LISTED_SIBLINGS} of them, and each
      * analysis of the ask that belongs to the project.
@@ -70,7 +86,7 @@ export const MAX_LISTED_SIBLINGS = 50;
 export const MAX_ASKED_ANALYSES = 50;
 
 /** The empty view: a project with no index roots and no other analyses. */
-export const EMPTY_PROJECT_VIEW: ProjectView = { project: { indexRoots: [] }, output: null, siblings: [] };
+export const EMPTY_PROJECT_VIEW: ProjectView = { project: { indexRoots: [] }, output: null, outputsProtected: false, siblings: [] };
 
 export type ProjectViewFailure =
     | { readonly kind: "port_failed"; readonly cause: unknown }
@@ -92,6 +108,7 @@ const ProjectIndexRootSchema = z.object({
     indexRootId: z.string(),
     name: z.string(),
     root: z.object({ hostPath: z.string() }),
+    protected: z.boolean(),
 });
 
 const OutputFolderSchema = z.object({ indexRootId: z.string(), folder: z.string() }).nullable();
@@ -100,11 +117,13 @@ const ProjectSiblingSchema = z.object({
     analysisId: z.string(),
     name: z.string(),
     output: OutputFolderSchema,
+    outputsProtected: z.boolean(),
 });
 
 const ProjectViewSchema = z.object({
     project: z.object({ indexRoots: z.array(ProjectIndexRootSchema) }),
     output: OutputFolderSchema,
+    outputsProtected: z.boolean(),
     siblings: z.array(ProjectSiblingSchema),
 });
 
@@ -136,6 +155,15 @@ export function checkProjectView(rawView: unknown, scope: ReadScope, ask: Projec
             return err({ kind: "invalid", reason: `the output folder ${JSON.stringify(output.folder)} is not a safe path` });
     }
 
+    const rootFlags = view.project.indexRoots.map((indexRoot) => [indexRoot.indexRootId, indexRoot.protected] as const);
+    const analyses = [...(scope.kind === "analysis" ? [{ analysisId: scope.analysisId, ...view }] : []), ...view.siblings];
+    const contradicted = contradictedId(rootFlags) ?? contradictedId(analyses.map((entry) => [entry.analysisId, entry.outputsProtected]));
+    if (contradicted !== undefined) {
+        return err({ kind: "invalid", reason: `the view names ${JSON.stringify(contradicted)} as protected and as not protected` });
+    }
+    const moved = contradictedId(analyses.map(({ analysisId, output }) => [analysisId, JSON.stringify(output && [output.indexRootId, output.folder])]));
+    if (moved !== undefined) return err({ kind: "invalid", reason: `the view names ${JSON.stringify(moved)} with two output places` });
+
     const log = logger.named("project-view");
     const indexRoots: ProjectIndexRoot[] = [];
     const seenIndexRoots = new Set<string>();
@@ -149,7 +177,7 @@ export function checkProjectView(rawView: unknown, scope: ReadScope, ask: Projec
         indexRoots.push(indexRoot);
     }
     const project = { indexRoots };
-    if (scope.kind === "index_root") return ok({ project, output: null, siblings: [] });
+    if (scope.kind === "index_root") return ok({ project, output: null, outputsProtected: false, siblings: [] });
 
     const ownId = scope.kind === "analysis" ? scope.analysisId : undefined;
     const siblings: ProjectSibling[] = [];
@@ -163,7 +191,18 @@ export function checkProjectView(rawView: unknown, scope: ReadScope, ask: Projec
         seenSiblings.add(id);
         siblings.push(sibling);
     }
-    return ok({ project, output: ownId === undefined ? null : view.output, siblings });
+    const own = ownId === undefined ? EMPTY_PROJECT_VIEW : view;
+    return ok({ project, output: own.output, outputsProtected: own.outputsProtected, siblings });
+}
+
+/** The first id whose entries disagree. The harness cannot know which one is right. */
+function contradictedId(entries: readonly (readonly [id: string, value: string | boolean])[]): string | undefined {
+    const first = new Map<string, string | boolean>();
+    for (const [id, value] of entries) {
+        if ((first.get(id) ?? value) !== value) return id;
+        first.set(id, value);
+    }
+    return undefined;
 }
 
 /** Resolve the view of a session through the port, and check it. A rejection of the port is a failure value. */

@@ -177,8 +177,11 @@ describe("refreshIndexRootFacts over a staged folder", () => {
 
     const resolveProjectView: ResolveProjectView = () =>
         Promise.resolve({
-            project: { indexRoots: ["src1", "src2", "src3"].map((id) => ({ indexRootId: id, name: id, root: { hostPath: join(root, id) } })) },
+            project: {
+                indexRoots: ["src1", "src2", "src3"].map((id) => ({ indexRootId: id, name: id, root: { hostPath: join(root, id) }, protected: false })),
+            },
             output: null,
+            outputsProtected: false,
             siblings: [],
         });
     const noAnalysis = (): Promise<string> => Promise.reject(new Error("no analysis is read"));
@@ -234,8 +237,9 @@ describe("refreshIndexRootFacts over a staged folder", () => {
         const { host } = memoryHost({ "counts.csv": "gene,s1,s2\nTP53,1,2\n" });
         const managed: ResolveProjectView = () =>
             Promise.resolve({
-                project: { indexRoots: [{ indexRootId: "managed", name: "managed", root: { hostPath: "/unused" } }] },
+                project: { indexRoots: [{ indexRootId: "managed", name: "managed", root: { hostPath: "/unused" }, protected: false }] },
                 output: null,
+                outputsProtected: false,
                 siblings: [],
             });
         const deps = {
@@ -321,8 +325,9 @@ describe("refreshIndexRootFacts over a staged folder", () => {
         await pool.query("UPDATE dbos.workflow_status SET status = 'ERROR' WHERE workflow_uuid = $1", [`wf-${indexRootId}`]);
         const view: ResolveProjectView = () =>
             Promise.resolve({
-                project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: "/unused" } }] },
+                project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: "/unused" }, protected: false }] },
                 output: null,
+                outputsProtected: false,
                 siblings: [],
             });
         const deps = {

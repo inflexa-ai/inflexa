@@ -18,7 +18,12 @@ const session: AgentSession = {
     auth: makeLocalAuth(),
 };
 
-const sourceAt = (indexRootId: string): ProjectIndexRoot => ({ indexRootId, name: indexRootId, root: { hostPath: join(base, "sources", indexRootId) } });
+const sourceAt = (indexRootId: string): ProjectIndexRoot => ({
+    indexRootId,
+    name: indexRootId,
+    root: { hostPath: join(base, "sources", indexRootId) },
+    protected: false,
+});
 
 function depsFor(view: ProjectView | { readonly rejection: string }) {
     return {
@@ -48,7 +53,8 @@ describe("readMountsOf", () => {
         const view: ProjectView = {
             project: { indexRoots: [sourceAt("s1"), sourceAt("unstaged"), sourceAt("linked"), sourceAt("s0")] },
             output: null,
-            siblings: [{ analysisId: "B", name: "Cohort B", output: null }],
+            outputsProtected: false,
+            siblings: [{ analysisId: "B", name: "Cohort B", output: null, outputsProtected: false }],
         };
         const mounts = (await readMountsOf(depsFor(view), session, "/own/A"))._unsafeUnwrap();
         expect(mounts).toEqual({
@@ -65,7 +71,8 @@ describe("readMountsOf", () => {
         const view: ProjectView = {
             project: { indexRoots: [] },
             output: null,
-            siblings: ["B", "C", "D", "E"].map((analysisId) => ({ analysisId, name: analysisId, output: null })),
+            outputsProtected: false,
+            siblings: ["B", "C", "D", "E"].map((analysisId) => ({ analysisId, name: analysisId, output: null, outputsProtected: false })),
         };
         const mounts = (await readMountsOf(depsFor(view), session, "/own/A"))._unsafeUnwrap();
         expect(mounts.siblings).toEqual([
@@ -76,14 +83,18 @@ describe("readMountsOf", () => {
 
     it("mounts the first 64 staged index roots in the order of the view", async () => {
         const indexRoots = [sourceAt("unstaged"), ...Array.from({ length: 70 }, (_, index) => sourceAt(`s${index}`))];
-        const mounts = (await readMountsOf(depsFor({ project: { indexRoots }, output: null, siblings: [] }), session, "/own/A"))._unsafeUnwrap();
+        const mounts = (
+            await readMountsOf(depsFor({ project: { indexRoots }, output: null, outputsProtected: false, siblings: [] }), session, "/own/A")
+        )._unsafeUnwrap();
         expect(mounts.indexRoots).toHaveLength(64);
         expect(mounts.indexRoots[0]?.indexRootId).toBe("s0");
         expect(mounts.indexRoots.at(-1)?.indexRootId).toBe("s63");
     });
 
     it("mounts no index root when the project has none", async () => {
-        const mounts = (await readMountsOf(depsFor({ project: { indexRoots: [] }, output: null, siblings: [] }), session, "/own/A"))._unsafeUnwrap();
+        const mounts = (
+            await readMountsOf(depsFor({ project: { indexRoots: [] }, output: null, outputsProtected: false, siblings: [] }), session, "/own/A")
+        )._unsafeUnwrap();
         expect(mounts).toEqual({ ownRoot: "/own/A", indexRoots: [], siblings: [] });
     });
 
@@ -93,7 +104,12 @@ describe("readMountsOf", () => {
         await chmod(locked, 0o000);
         try {
             const logger = createCapturingLogger();
-            const view: ProjectView = { project: { indexRoots: [] }, output: null, siblings: [{ analysisId: "L", name: "L", output: null }] };
+            const view: ProjectView = {
+                project: { indexRoots: [] },
+                output: null,
+                outputsProtected: false,
+                siblings: [{ analysisId: "L", name: "L", output: null, outputsProtected: false }],
+            };
             const mounts = (await readMountsOf({ ...depsFor(view), logger }, session, "/own/A"))._unsafeUnwrap();
 
             expect(mounts.siblings).toEqual([]);

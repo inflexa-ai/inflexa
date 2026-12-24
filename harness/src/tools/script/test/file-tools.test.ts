@@ -158,7 +158,12 @@ describe("read_table", () => {
 
     test("names a read of a project file by the version of the host, thus the script chains to the download of the file", async () => {
         const resolveProjectView = (): Promise<ProjectView> =>
-            Promise.resolve({ project: { indexRoots: [{ indexRootId: "s1", name: "Raw", root: { hostPath: "/unused" } }] }, output: null, siblings: [] });
+            Promise.resolve({
+                project: { indexRoots: [{ indexRootId: "s1", name: "Raw", root: { hostPath: "/unused" }, protected: false }] },
+                output: null,
+                outputsProtected: false,
+                siblings: [],
+            });
         const table = "gene,n\nTP53,4\n";
         const { host } = memoryHost({ "raw/counts.csv": table }, { "raw/counts.csv": "v7" });
         const [readTable] = createScriptFileTools({

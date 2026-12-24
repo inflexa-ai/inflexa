@@ -63,10 +63,15 @@ export type ReadableFileHit = {
 /** An index root of the view whose files the search did not have, or did not have since its last index. */
 export type UnreadIndexRoot = { readonly indexRootId: string; readonly name: string; readonly reason: UnreadIndexRootReason };
 
+/** A protected index root of the view: the search reads the names and the paths of its files, and no note and no column. */
+export type NamesOnlyIndexRoot = { readonly indexRootId: string; readonly name: string };
+
 export type ReadableFilePage = {
     readonly hits: readonly ReadableFileHit[];
     /** Empty: the search had the files of each index root of the view. */
     readonly unread: readonly UnreadIndexRoot[];
+    /** Empty: the view has no protected index root. */
+    readonly namesOnly: readonly NamesOnlyIndexRoot[];
     /** The cursor of the next page, or `null` when no match is left. */
     readonly nextCursor: string | null;
 };
@@ -142,16 +147,23 @@ async function readableOf({ pool, readAccess }: ReadableFileSearchDeps, session:
     const opened = await readAccess.reader(session, recorded.value);
     if (opened.isErr()) return err({ type: "read_failed", op: "fileSearch.view", cause: opened.error });
     const reader = opened.value;
-    const { project, output, siblings } = reader.view;
+    const { project, output, outputsProtected, siblings } = reader.view;
     const named = new Set(siblings.map((sibling) => sibling.analysisId));
-    const own = scope.kind === "analysis" ? [{ analysisId: scope.analysisId, output }] : [];
+    const own = scope.kind === "analysis" ? [{ analysisId: scope.analysisId, output, outputsProtected }] : [];
     const analysisIds = new Set([...own.map(({ analysisId }) => analysisId), ...recorded.value.filter((id) => named.has(id))]);
+    const searched = [...own, ...siblings].filter(({ analysisId }) => analysisIds.has(analysisId));
+    const openIds = new Set(project.indexRoots.filter((indexRoot) => !indexRoot.protected).map(({ indexRootId }) => indexRootId));
     const reach: FileSearchReach = {
         analysisIds: [...analysisIds],
         indexRootIds: project.indexRoots.map((indexRoot) => indexRoot.indexRootId),
-        outputs: [...own, ...siblings].flatMap(({ analysisId, output: place }) =>
-            place === null || !analysisIds.has(analysisId) ? [] : [{ analysisId, ...place }],
-        ),
+        outputs: searched.flatMap(({ analysisId, output: place }) => (place === null ? [] : [{ analysisId, ...place }])),
+        namesOnly: {
+            analysisIds: searched
+                // The view can name no index root for a place. Its state is then not known, thus the outputs are protected.
+                .filter((analysis) => analysis.outputsProtected || (analysis.output !== null && !openIds.has(analysis.output.indexRootId)))
+                .map(({ analysisId }) => analysisId),
+            indexRootIds: project.indexRoots.filter((indexRoot) => indexRoot.protected).map(({ indexRootId }) => indexRootId),
+        },
     };
     return ok({ reach, reader });
 }
@@ -199,7 +211,8 @@ async function search(
     if (items > itemBound) {
         (deps.logger ?? createNoopLogger()).warn(`a search reads more files than the bound of ${itemBound}`, { items, ...scopeFields(session.scope) });
     }
-    const rootNames = new Map(reader.view.project.indexRoots.map(({ indexRootId, name }) => [indexRootId, cleanDisplayName(name)]));
+    const { indexRoots } = reader.view.project;
+    const rootNames = new Map(indexRoots.map(({ indexRootId, name }) => [indexRootId, cleanDisplayName(name)]));
     return reader.decide(hits.map(decidedPathOf)).map((decisions) => ({
         hits: hits.flatMap((hit, index) => {
             const target = decisions[index];
@@ -211,6 +224,9 @@ async function search(
             const reason = unread.value.get(indexRootId);
             return reason === undefined ? [] : [{ indexRootId, name, reason }];
         }),
+        namesOnly: indexRoots.flatMap((indexRoot) =>
+            indexRoot.protected ? [{ indexRootId: indexRoot.indexRootId, name: cleanDisplayName(indexRoot.name) }] : [],
+        ),
         nextCursor: last === null ? null : cursorOf(last),
     }));
 }
@@ -225,6 +241,6 @@ export function searchReadableFiles(
     if (after === null) return errAsync({ type: "invalid_cursor" });
     const words = searchWordsOf(query.text);
     if (words.isErr()) return errAsync(words.error);
-    if (words.value.length === 0 && meaningOf(query) === null) return okAsync({ hits: [], unread: [], nextCursor: null });
+    if (words.value.length === 0 && meaningOf(query) === null) return okAsync({ hits: [], unread: [], namesOnly: [], nextCursor: null });
     return new ResultAsync(search(deps, session, query, words.value, after));
 }

@@ -449,18 +449,60 @@ export function hasUnembeddedNote(q: Querier, owner: ItemOwner, generation: stri
     });
 }
 
+/** What a host gives with a read of the notes of an analysis: what the project view of the reader says at this time. */
+export type FileNotesAccess = {
+    /** Each index root of the view, as the view gives it. */
+    readonly indexRoots: readonly { readonly indexRootId: string; readonly protected: boolean }[];
+    /** The output place of the analysis in the view, or `null` for a view with none. `folder` is a path as the project view gives it, `""` for the top. */
+    readonly output: { readonly indexRootId: string; readonly folder: string } | null;
+    /** `outputsProtected` of the analysis in the view. */
+    readonly outputsProtected: boolean;
+};
+
+/**
+ * Whether the index root `indexRootId` lists the output of the item row `item` again: a file at the folder and the path of
+ * the output, with its shape, the version of its stored copy, and its size. The search has the same rule, as a set for all
+ * files of a reach (`fileSearchStatement`): change the two together. The `OFFSET 0` keeps the planner from a join, thus the
+ * test is one probe of the primary key for each row, also with old statistics.
+ */
+function listedAgainSql(item: string, indexRootId: string, folder: string): string {
+    return `EXISTS (SELECT FROM cortex_items f
+                    WHERE f.owner_id = ${indexRootId} AND f.owner_kind = 'index_root'
+                      AND f.path = CASE WHEN ${folder} = '' THEN ${item}.path ELSE ${folder} || '/' || ${item}.path END
+                      AND f.shape = ${item}.shape AND f.version = ${item}.stored_version AND f.size_bytes = ${item}.size_bytes
+                    OFFSET 0)`;
+}
+
 /**
  * The own note of each file of `paths` in an analysis, by path. A file with no own note has no entry, because the words
  * of its group do not say what the one file is.
+ *
+ * The rule of the search for a protected output also holds here. With `outputsProtected`, or with an `output` whose index
+ * root is no open index root of `indexRoots`, no path has an entry. A file whose stored copy is in a protected index root
+ * has no entry. A file whose stored copy is in an index root that `indexRoots` does not name has an entry only when the
+ * index root of `output` lists it again. An index root that `indexRoots` names as protected and as open is protected.
  */
-export function queryFileNotes(q: Querier, analysisId: string, paths: readonly string[]): ResultAsync<ReadonlyMap<string, FileNote>, DbError> {
+export function queryFileNotes(
+    q: Querier,
+    analysisId: string,
+    paths: readonly string[],
+    access: FileNotesAccess,
+): ResultAsync<ReadonlyMap<string, FileNote>, DbError> {
+    const { indexRoots, output, outputsProtected } = access;
+    const protectedIndexRootIds = new Set(indexRoots.filter((indexRoot) => indexRoot.protected).map(({ indexRootId }) => indexRootId));
+    const openIndexRootIds = new Set(indexRoots.map(({ indexRootId }) => indexRootId).filter((id) => !protectedIndexRootIds.has(id)));
+    if (outputsProtected || (output !== null && !openIndexRootIds.has(output.indexRootId))) return okAsync(new Map());
+    // With no output place, `$4` is NULL and no file of an index root matches it.
     return eachPage(paths, (page) =>
         tryQuery("fileNotes.queryFileNotes", async () => {
             const { rows } = await q.query({
                 // `scope` completes the prefix of the primary key, thus the index condition reaches down to the path.
-                text: `SELECT key AS path, title, words, kind, watch_out FROM cortex_file_notes
-                       WHERE owner_id = $1 AND owner_kind = 'analysis' AND scope = 'item' AND target = 'item' AND key = ANY($2::text[])`,
-                values: [analysisId, page],
+                text: `SELECT n.key AS path, n.title, n.words, n.kind, n.watch_out FROM cortex_file_notes n
+                       JOIN cortex_items i ON i.owner_id = n.owner_id AND i.owner_kind = n.owner_kind AND i.path = n.key
+                       WHERE n.owner_id = $1 AND n.owner_kind = 'analysis' AND n.scope = 'item' AND n.target = 'item' AND n.key = ANY($2::text[])
+                         AND (i.stored_index_root_id IS NULL OR i.stored_index_root_id = ANY($3::text[])
+                              OR (i.stored_index_root_id <> ALL($6::text[]) AND ${listedAgainSql("i", "$4::text", "$5::text")}))`,
+                values: [analysisId, page, [...openIndexRootIds], output?.indexRootId ?? null, output?.folder ?? null, [...protectedIndexRootIds]],
             });
             return rows.map((row): [string, FileNote] => {
                 const { path, title, words, kind, watch_out } = ItemNoteRowSchema.parse(row);

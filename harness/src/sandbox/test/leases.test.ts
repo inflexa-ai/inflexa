@@ -450,12 +450,13 @@ describe("a lease", () => {
         projectView = {
             project: {
                 indexRoots: [
-                    { indexRootId: "other", name: "other", root: { hostPath: otherRoot } },
-                    { indexRootId, name: indexRootId, root: { hostPath: join(root, "sources", indexRootId) } },
+                    { indexRootId: "other", name: "other", root: { hostPath: otherRoot }, protected: false },
+                    { indexRootId, name: indexRootId, root: { hostPath: join(root, "sources", indexRootId) }, protected: false },
                 ],
             },
             output: null,
-            siblings: [{ analysisId: "B", name: "Cohort B", output: null }],
+            outputsProtected: false,
+            siblings: [{ analysisId: "B", name: "Cohort B", output: null, outputsProtected: false }],
         };
         // The root that the analysis resolver would give for the id: the lease of a source never uses it.
         const decoy = tailWritePrefix({ workspaceRoot: join(root, indexRootId), tail: leaseRecordTail("decoy") });
@@ -609,8 +610,9 @@ async function indexRootCase(): Promise<CaseSource> {
     const indexRootId = rig.nextWorkflowId("src-");
     await mkdir(join(root, "sources", indexRootId, "files"), { recursive: true });
     projectView = {
-        project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: join(root, "sources", indexRootId) } }] },
+        project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: join(root, "sources", indexRootId) }, protected: false }] },
         output: null,
+        outputsProtected: false,
         siblings: [],
     };
     return { indexRootId, root: join(root, "sources", indexRootId, "profile") };
@@ -1497,9 +1499,10 @@ describe("the read volume of the host", () => {
         await mkdir(join(root, "sources", "ir-1", "files"), { recursive: true });
         await mkdir(join(root, "an-sibling"), { recursive: true });
         projectView = {
-            project: { indexRoots: [{ indexRootId: "ir-1", name: "ir-1", root: { hostPath: join(root, "sources", "ir-1") } }] },
+            project: { indexRoots: [{ indexRootId: "ir-1", name: "ir-1", root: { hostPath: join(root, "sources", "ir-1") }, protected: false }] },
             output: null,
-            siblings: [{ analysisId: "an-sibling", name: "sibling", output: null }],
+            outputsProtected: false,
+            siblings: [{ analysisId: "an-sibling", name: "sibling", output: null, outputsProtected: false }],
         };
         resolveReadVolume = () => okAsync(READ_VOLUME);
         const run = start(analysisId, (lease) => lease.acquire(SMALL));

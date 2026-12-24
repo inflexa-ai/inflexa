@@ -48,9 +48,10 @@ const session: AgentSession = {
 const rootOf = (id: string): string => join(base, "analyses", id);
 
 const view: ProjectView = {
-    project: { indexRoots: [{ indexRootId: "s1", name: "Raw", root: { hostPath: "/unused" } }] },
+    project: { indexRoots: [{ indexRootId: "s1", name: "Raw", root: { hostPath: "/unused" }, protected: false }] },
     output: null,
-    siblings: [{ analysisId: "B", name: "Cohort B", output: null }],
+    outputsProtected: false,
+    siblings: [{ analysisId: "B", name: "Cohort B", output: null, outputsProtected: false }],
 };
 
 /** The calls of the view port since the last reconcile started. */

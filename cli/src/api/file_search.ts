@@ -44,5 +44,8 @@ export type FileSearchHit = {
 /** An index root whose files the search did not have. */
 export type UnreadFiles = { indexRootId: string; name: string; reason: "not_indexed" | "indexing" | "failed" };
 
+/** An index root whose host permits no extract. The search found its files by name and path only. */
+export type NamesOnlyFiles = { indexRootId: string; name: string };
+
 /** The answer of `GET /api/v1/projects/:projectId/files/search`. `nextCursor` is `null` on the last page. */
-export type FileSearchPage = { hits: FileSearchHit[]; unread: UnreadFiles[]; nextCursor: string | null };
+export type FileSearchPage = { hits: FileSearchHit[]; unread: UnreadFiles[]; namesOnly: NamesOnlyFiles[]; nextCursor: string | null };

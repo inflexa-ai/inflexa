@@ -419,7 +419,12 @@ describe("composeStepSeed", () => {
 
     it("names each other analysis of the project map by its root and its quoted name", async () => {
         const root = await makeWorkspace();
-        const view = { project: { indexRoots: [] }, output: null, siblings: [{ analysisId: "B", name: "Cohort B", output: null }] } as const;
+        const view = {
+            project: { indexRoots: [] },
+            output: null,
+            outputsProtected: false,
+            siblings: [{ analysisId: "B", name: "Cohort B", output: null, outputsProtected: false }],
+        } as const;
 
         const { prompt } = await composeStepSeed({
             input: input([planStep("T1S1")]),
@@ -435,13 +440,21 @@ describe("composeStepSeed", () => {
 
     it("names 50 other analyses, and states that more are readable, for a project with more analyses", async () => {
         const root = await makeWorkspace();
-        const siblings = Array.from({ length: 50 }, (_, index) => ({ analysisId: `b${index}`, name: `Analysis ${index}`, output: null }));
+        const siblings = Array.from({ length: 50 }, (_, index) => ({
+            analysisId: `b${index}`,
+            name: `Analysis ${index}`,
+            output: null,
+            outputsProtected: false,
+        }));
 
         const { prompt } = await composeStepSeed({
             input: input([planStep("T1S1")]),
             stepId: "T1S1",
             runId: RUN_ID,
-            deps: { ...deps(root), resolveProjectView: () => Promise.resolve({ project: { indexRoots: [] }, output: null, siblings }) },
+            deps: {
+                ...deps(root),
+                resolveProjectView: () => Promise.resolve({ project: { indexRoots: [] }, output: null, outputsProtected: false, siblings }),
+            },
         });
 
         expect(prompt.split("\n").filter((line) => line.startsWith("- /b"))).toHaveLength(50);

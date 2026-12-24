@@ -5,6 +5,14 @@
  * item, a group, or a dimension. The whole text in the name comes first, then the weakest of the best places of the words
  * gives the order. Then comes the cosine rank of the notes that have an embedding of the width of the query and are
  * not weak for it. No hit comes twice. A group is one hit.
+ *
+ * A protected file matches by its name and its path only. It is a file of an owner of `namesOnly`, or an output whose
+ * stored copy is in no open index root of the reach: one in a protected index root of the reach, or one in an index root
+ * that the reach does not have, when its open output place does not list it again. It lists it again with a file at the
+ * folder and the path of the output, with its shape, the version of its stored copy, and its size. `queryFileNotes` has
+ * the same rule, as one probe for each file: change the two together.
+ * No note of it and no name of its columns reaches the statement's result. A group note is protected when one of its
+ * files is, and a dimension note of an analysis when one file of the analysis is.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -57,12 +65,14 @@ export type OutputPlace = { readonly analysisId: string; readonly indexRootId: s
 
 /**
  * The owners that a search reads, and no other: the caller decides before the search which ones it can read. `outputs`
- * names the places of the analyses that the view knows.
+ * names the places of the analyses that the view knows, at most one for each analysis.
  */
 export type FileSearchReach = {
     readonly analysisIds: readonly string[];
     readonly indexRootIds: readonly string[];
     readonly outputs: readonly OutputPlace[];
+    /** The owners of the reach whose notes and column names reach no hit, order, count, or cursor. */
+    readonly namesOnly: { readonly analysisIds: readonly string[]; readonly indexRootIds: readonly string[] };
 };
 
 /** The position of a match by words in the order of the search. */
@@ -163,6 +173,13 @@ function lowerSql(text: string): string {
 /**
  * The search as one statement: its text and its values.
  *
+ * A new mount gives an index root a new id, thus the stored id of an old output can name no index root that is left.
+ * Only for such an id can the output be open again: a version is unique in one index root only. `reopened` is the set of
+ * those copies: the `INTERSECT` of the old outputs at their output places and the listed files of those index roots. A set
+ * operation is a hash or a sort, never a nested loop, thus old statistics cannot make it quadratic. Its keys are one
+ * `jsonb` object, and the test of an item is one `?`. A probe of the primary key for each item costs the same when it
+ * runs, but the estimate charges it for each item of the reach, and that estimate turns on the costly steps of JIT.
+ *
  * The matches by words come from each item, group note, and dimension note of the reach, and `worded` takes at most
  * `limit` of them. With no vector it takes them after the position of `after`. Each distance is then NULL, thus the
  * position holds no distance, and the statement reads one match past `limit` to show whether a match follows the page.
@@ -171,8 +188,8 @@ function lowerSql(text: string): string {
  * With a vector, `matched` keeps each match by words, thus `semantic` gives none of them, also none past the limit of
  * `worded`. `worded` leaves half of the limit, without the fraction, to `semantic`, or fewer places when `semantic` has
  * fewer rows. `semantic` drops the weak notes before its limit, thus the matches by words take their places. `noted`
- * reads each note of the reach one time and keeps the distance, not the embedding, thus no sort and no hash holds a
- * vector.
+ * reads each note of the reach that is not protected one time and keeps the distance, not the embedding, thus no sort
+ * and no hash holds a vector.
  */
 export function fileSearchStatement(query: FileSearchQuery): { readonly text: string; readonly values: unknown[] } {
     const values: unknown[] = [];
@@ -187,8 +204,93 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
     const withs: string[] = [];
     // A value, not a subquery: inside the `OR`, the array is the key of one scan of the key of the items.
     const analyses = `${param([...reach.analysisIds])}::text[]`;
-    const inReach = (alias: string): string =>
-        `((${alias}.owner_kind = 'analysis' AND ${alias}.owner_id = ANY(${analyses})) OR (${alias}.owner_kind = 'index_root' AND ${alias}.owner_id = ANY(${roots})))`;
+    const ownedBy = (alias: string, analysisIds: string, rootIds: string): string =>
+        `((${alias}.owner_kind = 'analysis' AND ${alias}.owner_id = ANY(${analysisIds})) OR (${alias}.owner_kind = 'index_root' AND ${alias}.owner_id = ANY(${rootIds})))`;
+    const inReach = (alias: string): string => ownedBy(alias, analyses, roots);
+
+    const hiddenAnalyses = new Set(reach.namesOnly.analysisIds);
+    const hiddenRoots = new Set(reach.namesOnly.indexRootIds);
+    const openAnalysisIds = reach.analysisIds.filter((id) => !hiddenAnalyses.has(id));
+    const openAnalyses = `${param(openAnalysisIds)}::text[]`;
+    const openRootIds = new Set(reach.indexRootIds.filter((id) => !hiddenRoots.has(id)));
+    const openRoots = `${param([...openRootIds])}::text[]`;
+    const ofOpenOwner = (alias: string): string => ownedBy(alias, openAnalyses, openRoots);
+    const hasOpenAnalysis = new Set(openAnalysisIds);
+    const openPlaces = reach.outputs.filter((place) => hasOpenAnalysis.has(place.analysisId) && openRootIds.has(place.indexRootId));
+    // NULL for an analysis with no open place, and for a file with no size. A path holds no control character (`isItemPathSql`),
+    // thus only the version can hold a line break, and a key splits into its parts one way.
+    const copyKey = (indexRootId: string, path: string, shape: string, version: string, size: string): string =>
+        [indexRootId, shape, size, version, path].join(" || chr(10) || ");
+    let notReopened = (_alias: string): string => "";
+    if (openPlaces.length > 0) {
+        const places = `${param(JSON.stringify(Object.fromEntries(openPlaces.map((place) => [place.analysisId, place]))))}::jsonb`;
+        /** The columns of the copy of the output row `alias` at its output place, as the listed file has them. */
+        const copyOf = (alias: string): [indexRootId: string, path: string, shape: string, version: string, size: string] => {
+            const place = `${places} -> ${alias}.owner_id`;
+            return [
+                `(${place} ->> 'indexRootId')`,
+                `CASE WHEN ${place} ->> 'folder' = '' THEN ${alias}.path ELSE (${place} ->> 'folder') || '/' || ${alias}.path END`,
+                `${alias}.shape`,
+                `${alias}.stored_version`,
+                `${alias}.size_bytes`,
+            ];
+        };
+        const protectedRoots = `${param([...hiddenRoots])}::text[]`;
+        withs.push(`reopened AS (
+            SELECT COALESCE(jsonb_object_agg(k.key, 1) FILTER (WHERE k.key IS NOT NULL), '{}') AS keys
+            FROM (
+                SELECT ${copyKey("c.index_root_id", "c.path", "c.shape", "c.version", "c.size_bytes")} AS key
+                FROM (
+                    SELECT ${copyOf("i").join(", ")}
+                    FROM cortex_items i
+                    WHERE i.owner_kind = 'analysis' AND i.owner_id = ANY(${param(openPlaces.map((place) => place.analysisId))}::text[])
+                      AND i.stored_index_root_id <> ALL(${openRoots}) AND i.stored_index_root_id <> ALL(${protectedRoots})
+                    INTERSECT
+                    SELECT f.owner_id, f.path, f.shape, f.version, f.size_bytes
+                    FROM cortex_items f
+                    WHERE f.owner_kind = 'index_root' AND f.owner_id = ANY(${param([...new Set(openPlaces.map((place) => place.indexRootId))])}::text[])
+                ) AS c(index_root_id, path, shape, version, size_bytes)
+            ) AS k)`);
+        // Another analysis can have the same copy at the same place, thus a protected stored id is its own test.
+        // `IS NOT TRUE`, not `NOT`: a NULL key gives NULL, and the file stays protected.
+        notReopened = (alias) =>
+            ` AND (${alias}.stored_index_root_id = ANY(${protectedRoots}) OR ((SELECT keys FROM reopened) ? (${copyKey(...copyOf(alias))})) IS NOT TRUE)`;
+    }
+    // NULL for the no row of an outer join, thus a negation of it there is `IS NOT TRUE`.
+    const protectedItem = (alias: string): string =>
+        `(NOT ${ofOpenOwner(alias)} OR (${alias}.owner_kind = 'analysis' AND ${alias}.stored_index_root_id IS NOT NULL
+              AND ${alias}.stored_index_root_id <> ALL(${openRoots})${notReopened(alias)}))`;
+    const columnsOfItem = (isProtected: string): string => `CASE WHEN ${isProtected} THEN NULL ELSE i.columns END`;
+    // Materialized, thus the test of an item runs one time, not one time for each reader.
+    withs.push(`judged AS MATERIALIZED (
+        SELECT i.owner_id, i.owner_kind, i.path, i.group_key, i.columns, i.origin, i.role, ${protectedItem("i")} AS is_protected
+        FROM cortex_items i WHERE ${inReach("i")})`);
+    // A note row holds no stored copy, thus the items give the keys of the protected notes. An index root has no
+    // stored copy, thus only an analysis needs them.
+    if (openAnalysisIds.length > 0) {
+        withs.push(`shielded_items AS (
+            SELECT i.owner_id, i.owner_kind, i.path, i.group_key FROM judged i
+            WHERE i.owner_kind = 'analysis' AND i.owner_id = ANY(${openAnalyses}) AND i.is_protected)`);
+        // A dimension gives its own keys, thus each key of a note is one equality. With a `CASE` on the key of the
+        // note, the planner takes the key out of the join condition, and the anti-join reads each pair of an owner.
+        // Only `noted` reads a note of the scope `item` through {@link openNote}, thus only a vector needs those keys.
+        const itemKey = query.vector === null ? "" : ", ('item', i.path)";
+        withs.push(`shielded AS (
+            SELECT i.owner_id, i.owner_kind, k.scope, k.key
+            FROM shielded_items i
+            CROSS JOIN LATERAL (VALUES ('group', i.group_key COLLATE "C")${itemKey}) AS k(scope, key)
+            WHERE k.key IS NOT NULL
+            UNION ALL
+            SELECT d.owner_id, d.owner_kind, d.scope, d.key FROM cortex_file_notes d
+            WHERE d.owner_kind = 'analysis' AND d.owner_id = ANY(${openAnalyses}) AND d.scope = 'dimension'
+              AND (d.owner_id, d.owner_kind) IN (SELECT owner_id, owner_kind FROM shielded_items))`);
+    }
+    // `NOT EXISTS` of equalities only, thus the planner can make it an anti-join by hash or by merge.
+    const openNote = (alias: string): string =>
+        openAnalysisIds.length === 0
+            ? ofOpenOwner(alias)
+            : `(${ofOpenOwner(alias)} AND NOT EXISTS (SELECT FROM shielded s
+                   WHERE s.owner_id = ${alias}.owner_id AND s.owner_kind = ${alias}.owner_kind AND s.scope = ${alias}.scope AND s.key = ${alias}.key))`;
 
     const rootIds = new Set(reach.indexRootIds);
     const outputs = reach.outputs.filter((place) => rootIds.has(place.indexRootId));
@@ -222,7 +324,7 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
                 SELECT n.owner_id, n.owner_kind, n.scope, n.key, ${noteType} AS note_type,
                        CASE WHEN vector_dims(n.embedding) = vector_dims(${vector}) THEN n.embedding <=> ${vector} END AS distance
                 FROM cortex_file_notes n
-                WHERE ${inReach("n")} AND ${visibleSql("n.key")}
+                WHERE ${openNote("n")} AND ${visibleSql("n.key")}
                 OFFSET 0
             ) AS d
             WHERE d.distance IS NOT NULL)`);
@@ -280,11 +382,12 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
                                ${lowerSql("t.name")} AS name_lower, ${lowerSql("t.path")} AS path_lower,
                                ${lowerSql("array_to_string(t.columns, chr(10))")} AS columns_lower, ${lowerSql("t.note")} AS note_lower
                         FROM (
-                            SELECT i.owner_id, i.owner_kind, 'item' AS scope, i.path AS key, NULL::text AS name, i.path, i.columns,
-                                   ${noteText("n")} AS note
-                            FROM cortex_items i
+                            SELECT i.owner_id, i.owner_kind, 'item' AS scope, i.path AS key, NULL::text AS name, i.path,
+                                   ${columnsOfItem("i.is_protected")} AS columns, ${noteText("n")} AS note
+                            FROM judged i
                             LEFT JOIN cortex_file_notes n ON n.owner_id = i.owner_id AND n.owner_kind = i.owner_kind AND n.scope = 'item' AND n.key = i.path
-                            WHERE ${inReach("i")} AND ${visibleSql("i.path")} AND ${notCovered("i", "i.path")}
+                              AND NOT i.is_protected
+                            WHERE ${visibleSql("i.path")} AND ${notCovered("i", "i.path")}
                               AND ${types === null ? "true" : `${itemTypeSql("i")} = ANY(${types})`}
                             UNION ALL
                             SELECT n.owner_id, n.owner_kind, n.scope, n.key, n.name, n.pattern,
@@ -292,7 +395,7 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
                                         ELSE ARRAY(SELECT s.place ->> 'column' FROM jsonb_array_elements(n.seen_in) WITH ORDINALITY AS s(place, at) ORDER BY s.at) END,
                                    ${noteText("n")}
                             FROM cortex_file_notes n
-                            WHERE ${inReach("n")} AND n.scope <> 'item' AND ${visibleSql("n.key")}
+                            WHERE ${openNote("n")} AND n.scope <> 'item' AND ${visibleSql("n.key")}
                               AND ${types === null ? "true" : `${noteType} = ANY(${types})`}
                         ) AS t
                         OFFSET 0
@@ -343,7 +446,7 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
     const cut = (alias: string): string => `left(concat_ws(' Watch out: ', ${alias}.words, ${alias}.watch_out), ${FILE_HIT_WORDS_CHARS})`;
     const statement = `WITH ${withs.join(",\n")}
         SELECT c.items, h.owner_id, h.owner_kind, h.scope, h.key, h.rank, h.places, 1 - h.distance AS score,
-               i.origin, i.role, i.shape, i.members, i.format, i.size_bytes::text AS size_bytes, i.version, i.thread_id, i.columns,
+               i.origin, i.role, i.shape, i.members, i.format, i.size_bytes::text AS size_bytes, i.version, i.thread_id, ${columnsOfItem(protectedItem("i"))} AS columns,
                CASE WHEN i.origin = 'listed' THEN i.modified_at ELSE i.created_at END AS file_time,
                COALESCE(i.run_id, n.run_id) AS run_id, COALESCE(i.step_id, n.step_id) AS step_id,
                COALESCE(i.step_title, n.step_title) AS step_title,
@@ -353,7 +456,9 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
         LEFT JOIN hits h ON true
         LEFT JOIN cortex_items i ON h.scope = 'item' AND i.owner_id = h.owner_id AND i.owner_kind = h.owner_kind AND i.path = h.key
         LEFT JOIN cortex_file_notes n ON n.owner_id = h.owner_id AND n.owner_kind = h.owner_kind AND n.scope = h.scope AND n.key = h.key
+                                        AND ${protectedItem("i")} IS NOT TRUE
         LEFT JOIN cortex_file_notes g ON g.owner_id = i.owner_id AND g.owner_kind = i.owner_kind AND g.scope = 'group' AND g.key = i.group_key
+                                        AND ${openNote("g")}
         ORDER BY h.rank, h.distance, h.key, h.owner_id, h.owner_kind, h.scope`;
     return { text: statement, values };
 }

@@ -17,12 +17,22 @@ import {
     replaceProfileNotes,
     setItemGroups,
     upsertNotes,
+    type FileNotesAccess,
     type NoteWrite,
     type StoredNote,
 } from "../file-notes.js";
 import { completeEmpty } from "../__fixtures__/index-root-profiles.js";
 import { deleteIndexRootProfiles } from "../index-root-profiles.js";
-import { deleteListedItems, upsertListedItems, upsertStepItems, upsertSynthesisItem, type AnalysisOwner, type WriteOwner } from "../items.js";
+import {
+    deleteListedItems,
+    recordStoredFiles,
+    upsertListedItems,
+    upsertStepItems,
+    upsertSynthesisItem,
+    type AnalysisOwner,
+    type ItemShape,
+    type WriteOwner,
+} from "../items.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -530,6 +540,10 @@ describe("queryFileNotes", () => {
     const TABLE = "runs/r1/s1/output/de.csv";
     const PLOT = "runs/r1/s1/figures/gene1.png";
 
+    /** A view with no output place and no protected output. */
+    const open = (indexRootId: string) => ({ indexRootId, protected: false });
+    const reads = (...openIndexRootIds: string[]): FileNotesAccess => ({ indexRoots: openIndexRootIds.map(open), output: null, outputsProtected: false });
+
     it("gives the own note of a file, also when its group has a note", async () => {
         await stepItems([TABLE, PLOT]);
         const warned = { description: "the statistics of each gene", kind: "result-table", watchOut: "log scale" } as const;
@@ -542,7 +556,7 @@ describe("queryFileNotes", () => {
         )._unsafeUnwrap();
         (await setItemGroups(pool, ANALYSIS, [{ path: TABLE, key: "g1" }], { kind: "step", runId: "r1", stepId: "s1" }))._unsafeUnwrap();
 
-        const notes = (await queryFileNotes(pool, "a1", [TABLE, PLOT]))._unsafeUnwrap();
+        const notes = (await queryFileNotes(pool, "a1", [TABLE, PLOT], reads()))._unsafeUnwrap();
 
         expect(notes.size).toBe(2);
         expect(notes.get(TABLE)).toStrictEqual(warned);
@@ -560,7 +574,7 @@ describe("queryFileNotes", () => {
             await upsertNotes(pool, ANALYSIS, [itemNote(TABLE, "from before the titles"), plot("\u0007 Volcano,\n basaloid\u202e vs SCC\u0007 ")])
         )._unsafeUnwrap();
 
-        const notes = (await queryFileNotes(pool, "a1", [TABLE, PLOT]))._unsafeUnwrap();
+        const notes = (await queryFileNotes(pool, "a1", [TABLE, PLOT], reads()))._unsafeUnwrap();
 
         expect(notes.get(PLOT)).toStrictEqual({ title: "Volcano, basaloid vs SCC", description: "the volcano plot", kind: "figure" });
         expect(notes.get(TABLE)).toStrictEqual({ description: "from before the titles", kind: "result-table" });
@@ -577,7 +591,7 @@ describe("queryFileNotes", () => {
 
         (await upsertNotes(pool, ANALYSIS, [plot(title === undefined ? words : { ...words, title })]))._unsafeUnwrap();
 
-        expect((await queryFileNotes(pool, "a1", [PLOT]))._unsafeUnwrap().get(PLOT)).toStrictEqual(words);
+        expect((await queryFileNotes(pool, "a1", [PLOT], reads()))._unsafeUnwrap().get(PLOT)).toStrictEqual(words);
     });
 
     it("gives no entry for a path with no note of its own", async () => {
@@ -595,9 +609,44 @@ describe("queryFileNotes", () => {
         (await setItemGroups(pool, ANALYSIS, [{ path: PLOT, key: "g1" }], { kind: "step", runId: "r1", stepId: "s1" }))._unsafeUnwrap();
         expect((await upsertNotes(pool, other, [itemNote(elsewhere)]))._unsafeUnwrap()).toEqual({ written: 1, refused: 0 });
 
-        const notes = (await queryFileNotes(pool, "a1", [PLOT, summary, "runs/r1/s1/output/gone.csv", elsewhere]))._unsafeUnwrap();
+        const notes = (await queryFileNotes(pool, "a1", [PLOT, summary, "runs/r1/s1/output/gone.csv", elsewhere], reads()))._unsafeUnwrap();
 
         expect([...notes]).toEqual([]);
+    });
+
+    it("gives no note for a path whose stored copy is in no open index root", async () => {
+        const local = "runs/r1/s1/output/local.csv";
+        await stepItems([TABLE, PLOT, local]);
+        (await upsertNotes(pool, ANALYSIS, [itemNote(TABLE), itemNote(PLOT), itemNote(local)]))._unsafeUnwrap();
+        const stored = async (indexRootId: string, path: string): Promise<void> => {
+            (await recordStoredFiles(pool, { analysisId: "a1", indexRootId, folder: "out" }, [{ path, sizeBytes: 1, version: "v1" }]))._unsafeUnwrap();
+        };
+        await stored("src1", TABLE);
+        await stored("src2", PLOT);
+        const paths = [TABLE, PLOT, local];
+
+        expect([...(await queryFileNotes(pool, "a1", paths, reads("src1")))._unsafeUnwrap().keys()].sort()).toEqual([TABLE, local]);
+        expect([...(await queryFileNotes(pool, "a1", paths, reads()))._unsafeUnwrap().keys()]).toEqual([local]);
+    });
+
+    const shielded = (indexRootId: string) => ({ indexRootId, protected: true });
+
+    it.each([
+        ["the stored index root, open first", [open("src1"), open("src2"), shielded("src2")]],
+        ["the stored index root, protected first", [shielded("src2"), open("src2"), open("src1")]],
+        ["the index root of the output place, open first", [open("src2"), open("src1"), shielded("src1")]],
+        ["the index root of the output place, protected first", [shielded("src1"), open("src1"), open("src2")]],
+    ])("gives no note when the view names as protected and as open %s", async (_what, indexRoots) => {
+        await stepItems([TABLE]);
+        (await upsertNotes(pool, ANALYSIS, [itemNote(TABLE)]))._unsafeUnwrap();
+        (
+            await recordStoredFiles(pool, { analysisId: "a1", indexRootId: "src2", folder: "out" }, [{ path: TABLE, sizeBytes: 1, version: "v1" }])
+        )._unsafeUnwrap();
+        const access: FileNotesAccess = { indexRoots, output: { indexRootId: "src1", folder: "out" }, outputsProtected: false };
+
+        const notes = (await queryFileNotes(pool, "a1", [TABLE], access))._unsafeUnwrap();
+
+        expect([...notes.keys()]).toEqual([]);
     });
 
     it("sends one statement for each 1000 paths, and none for an empty list", async () => {
@@ -612,12 +661,82 @@ describe("queryFileNotes", () => {
         )._unsafeUnwrap();
         const { querier, calls } = countingQuerier(pool);
 
-        expect((await queryFileNotes(querier, "a1", paths.slice(0, 200)))._unsafeUnwrap().size).toBe(200);
+        expect((await queryFileNotes(querier, "a1", paths.slice(0, 200), reads()))._unsafeUnwrap().size).toBe(200);
         expect(calls()).toBe(1);
-        expect((await queryFileNotes(querier, "a1", []))._unsafeUnwrap().size).toBe(0);
+        expect((await queryFileNotes(querier, "a1", [], reads()))._unsafeUnwrap().size).toBe(0);
         expect(calls()).toBe(1);
-        expect((await queryFileNotes(querier, "a1", paths))._unsafeUnwrap().size).toBe(1001);
+        expect((await queryFileNotes(querier, "a1", paths, reads()))._unsafeUnwrap().size).toBe(1001);
         expect(calls()).toBe(3);
+    });
+
+    describe("an output whose stored copy names an index root that is gone", () => {
+        const COPY = `out/${TABLE}`;
+        const place = { indexRootId: "src1", folder: "out" };
+        const access: FileNotesAccess = { indexRoots: [open("src1"), open("src2")], output: place, outputsProtected: false };
+
+        beforeEach(async () => {
+            await stepItems([TABLE]);
+            (await upsertNotes(pool, ANALYSIS, [itemNote(TABLE)]))._unsafeUnwrap();
+            (
+                await recordStoredFiles(pool, { analysisId: "a1", indexRootId: "gone", folder: "out" }, [{ path: TABLE, sizeBytes: 1, version: "v1" }])
+            )._unsafeUnwrap();
+        });
+
+        async function listedAt(
+            indexRootId: string,
+            path: string,
+            over: { version?: string; sizeBytes?: number } | Extract<ItemShape, { kind: "dataset" }> = {},
+        ): Promise<void> {
+            const item = { path, sizeBytes: 1, format: "csv", columns: null, version: "v1", modifiedAt: "2026-12-01T00:00:00.000Z", kind: "file" as const };
+            (await upsertListedItems(pool, { kind: "index_root", indexRootId }, [{ ...item, ...over }]))._unsafeUnwrap();
+        }
+
+        const noted = async (given: FileNotesAccess): Promise<string[]> => [...(await queryFileNotes(pool, "a1", [TABLE], given))._unsafeUnwrap().keys()];
+
+        it("gives its note when its open output place lists it again, also at the top of the index root", async () => {
+            await listedAt("src1", COPY);
+            await listedAt("src2", TABLE);
+
+            expect(await noted(access)).toEqual([TABLE]);
+            expect(await noted({ ...access, output: { indexRootId: "src2", folder: "" } })).toEqual([TABLE]);
+        });
+
+        it.each([
+            ["another version", "src1", COPY, { version: "v2" }],
+            ["another size", "src1", COPY, { sizeBytes: 2 }],
+            ["another shape", "src1", COPY, { kind: "dataset", dataset: "zarr", members: 1 } as const],
+            ["another folder", "src1", `else/${TABLE}`, {}],
+            ["an open index root that is not the output place", "src2", COPY, {}],
+        ])("gives no note when the file is listed with %s", async (_what, indexRootId, path, over) => {
+            await listedAt(indexRootId, path, over);
+
+            expect(await noted(access)).toEqual([]);
+        });
+
+        it("gives no note when the view still names its stored index root as protected", async () => {
+            await listedAt("src1", COPY);
+
+            expect(await noted({ ...access, indexRoots: [...access.indexRoots, { indexRootId: "gone", protected: true }] })).toEqual([]);
+        });
+
+        it("gives no note with no output place", async () => {
+            await listedAt("src1", COPY);
+
+            expect(await noted({ ...access, output: null })).toEqual([]);
+        });
+    });
+
+    it.each<[string, Partial<FileNotesAccess>]>([
+        ["the outputs are protected", { outputsProtected: true }],
+        ["the output place is no open index root", { output: { indexRootId: "src2", folder: "out" } }],
+    ])("gives no note, with no statement, when %s", async (_what, over) => {
+        await stepItems([TABLE]);
+        (await upsertNotes(pool, ANALYSIS, [itemNote(TABLE)]))._unsafeUnwrap();
+        const { querier, calls } = countingQuerier(pool);
+
+        const notes = (await queryFileNotes(querier, "a1", [TABLE], { ...reads("src1"), ...over }))._unsafeUnwrap();
+
+        expect([[...notes], calls()]).toEqual([[], 0]);
     });
 });
 

@@ -56,10 +56,15 @@ export function fileSearchRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opt
             if (error.type === "too_many_words") return invalid(c, "q", `must have at most ${error.limit} words`);
             return internalError(c, error, "search the files of the project");
         }
-        const { hits, unread, nextCursor } = found.value;
+        const { hits, unread, namesOnly, nextCursor } = found.value;
         const views = hitViews(projectId, hits);
         if (views.isErr()) return internalError(c, views.error, "read the places of the files");
-        const body: FileSearchPage = { hits: views.value, unread: unread.map((root) => ({ ...root })), nextCursor };
+        const body: FileSearchPage = {
+            hits: views.value,
+            unread: unread.map((root) => ({ ...root })),
+            namesOnly: namesOnly.map((root) => ({ ...root })),
+            nextCursor,
+        };
         return c.json(body);
     });
 
