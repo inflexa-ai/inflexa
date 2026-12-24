@@ -180,8 +180,8 @@ The harness MUST give a function that approves a plan by its id. It takes the an
 The function MUST refuse these cases before it launches anything:
 
 - `thread_not_found`: the thread is absent, archived, or of a different analysis
-- `plan_not_found`: the plan is unknown, or of a different analysis
-- `superseded`: a newer plan of the analysis names the plan as its parent. The refusal carries `supersededBy`, the id of the newest such plan.
+- `plan_not_found`: the plan is unknown, of a different analysis, or a draft that the person does not see
+- `superseded`: a newer plan of the analysis that the person sees names the plan as its parent. The refusal carries `supersededBy`, the id of the newest such plan.
 
 Then the function MUST launch the plan through the launch function of a stored plan, with the newest run id that the host gave. The session of the launch MUST hold the identity and the auth that the host gave, and the scope of the analysis and the thread. Its provenance MUST be the agent `plan-approval`, with a call path of that one entry. A refusal of the launch MUST pass through as the refusal of the approval.
 
@@ -241,6 +241,12 @@ A refusal emits nothing and appends nothing. A failed append of the record MUST 
 - **WHEN** a host approves a plan and the launch starts the run
 - **THEN** the provenance sink receives the `approve-plan` event with the analysis id, the thread id, the plan id, the run id, `atMs`, and `approvedBy` equal to `input.identity.user`
 - **AND** `atMs` is not later than the start of the launch
+
+#### Scenario: A hidden revision does not stop an approval
+
+- **GIVEN** plan `pln-0000000a` that a run names, and its revision `pln-0000000b` in a chat of another person that no run names
+- **WHEN** a host approves `pln-0000000a` with its newest run id
+- **THEN** a new run of `pln-0000000a` starts, and the result does not hold `pln-0000000b`
 
 ### Requirement: The approval record tells the model that the run started
 
