@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import socket
 import subprocess
 import sys
 import time
@@ -15,7 +16,7 @@ import pytest
 from data_reader.errors import ReadError
 from data_reader.grant import Keys, check
 from tests.client import ORIGIN, Reader
-from tests.host import Host, new_key, public, send
+from tests.host import Host, network_address, new_key, public, send
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -406,3 +407,25 @@ def test_the_browser_of_another_origin_cannot_call(reader: Reader) -> None:
             answer = reader.post(b"", {"Origin": origin}, method=method)
             assert "Access-Control-Allow-Origin" not in answer.headers
             assert answer.headers["Vary"] == "Origin"
+
+
+@pytest.mark.parametrize(("settings", "open_to_the_network"), [({}, True), ({"HOST": "127.0.0.1"}, False)])
+def test_the_address_that_the_service_listens_on(
+    monkeypatch: pytest.MonkeyPatch, host: Host, settings: dict[str, str], open_to_the_network: bool
+) -> None:
+    monkeypatch.delenv("HOST", raising=False)
+    reader = Reader(f"{host.url}/keys", **settings)
+    try:
+        assert reader.read(host.grant("by_cell.h5ad"), "facts").status == 200
+        with socket.socket() as probe:
+            assert (probe.connect_ex((network_address(), reader.port)) == 0) == open_to_the_network
+    finally:
+        reader.close()
+
+
+@pytest.mark.parametrize("address", ["", "localhost", "127.0.0.1:8080", "127.0.0.1,0.0.0.0", "::%1", "::1%lo"])
+def test_an_address_to_listen_on_that_is_not_one(address: str) -> None:
+    """An empty address opens each interface in the library, thus a variable that a host forgot must not start the service."""
+    settings = {"GRANT_KEYS_URL": "http://127.0.0.1:1/keys", "HOST": address}
+    ended = subprocess.run([sys.executable, "-m", "data_reader"], env=settings, capture_output=True, text=True, timeout=10)
+    assert (ended.returncode, "HOST" in ended.stderr) == (1, True)

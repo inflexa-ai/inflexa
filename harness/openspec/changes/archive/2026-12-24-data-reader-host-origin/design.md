@@ -30,6 +30,8 @@ The address of a storage comes only from a grant that the host signed. The reade
 
 **A session of its own, not a check in the shared one.** The check of a socket sees the address and not the URL. With one session for each rule, a connection that one rule opened also never serves an address of another rule.
 
+**`HOST` takes one IP address, and nothing else.** The library takes an empty address as each interface. Thus a variable that a host forgot would open the port to the network, and the service does not start with it. A name such as `localhost` can lead to more than one address.
+
 ## Risks / Trade-offs
 
 - [Another program on the machine takes the port after the host ends, and gives its own keys] → The reader must end with its host. This is the work of the host that starts it.

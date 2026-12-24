@@ -81,3 +81,21 @@ The reader SHALL answer a read only with a grant that a host signed for the data
 #### Scenario: A request that is too large
 - **WHEN** the body of a request is larger than 1 MB
 - **THEN** the answer is 413 `bad_request`, and the reader does not read the rest
+
+## ADDED Requirements
+
+### Requirement: The host chooses where the reader listens
+
+The reader SHALL listen only on the IP address of its settings, and on each address of its machine when the settings name none.
+
+#### Scenario: Only the same machine
+- **WHEN** the setting is `127.0.0.1`
+- **THEN** a client on the same machine reaches the reader, and a client on the network cannot connect to its port
+
+#### Scenario: No address in the settings
+- **WHEN** the settings name no address
+- **THEN** the reader listens on each address of its machine
+
+#### Scenario: A setting that is not an IP address
+- **WHEN** the setting is empty, is not one IP address, or names an interface, as `::%1` does
+- **THEN** the service does not start and says why
