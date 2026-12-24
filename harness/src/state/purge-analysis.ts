@@ -114,6 +114,7 @@ const ANALYSIS_KEYED_STATEMENTS: readonly { readonly op: string; readonly sql: s
     { op: "purgeAnalysis.memoryLinks", sql: "DELETE FROM cortex_memory_links WHERE analysis_id = $1" },
     { op: "purgeAnalysis.memoryEntries", sql: "DELETE FROM cortex_memory_entries WHERE analysis_id = $1" },
     { op: "purgeAnalysis.memoryWrites", sql: "DELETE FROM cortex_memory_writes WHERE analysis_id = $1" },
+    { op: "purgeAnalysis.workbenchStates", sql: "DELETE FROM cortex_workbench_states WHERE analysis_id = $1" },
     { op: "purgeAnalysis.analysisState", sql: "DELETE FROM cortex_analysis_state WHERE analysis_id = $1" },
 ];
 

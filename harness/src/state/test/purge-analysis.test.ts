@@ -75,6 +75,7 @@ const ANALYSIS_KEYED_TABLES = [
     "cortex_items",
     "cortex_file_notes",
     "cortex_analysis_projects",
+    "cortex_workbench_states",
 ] as const;
 
 /** Tables that name their analysis as the owner of a row (`owner_kind`, `owner_id`). */
@@ -108,6 +109,7 @@ const NOTHING_LEFT: Record<string, number> = {
     cortex_items: 0,
     cortex_file_notes: 0,
     cortex_analysis_projects: 0,
+    cortex_workbench_states: 0,
 };
 
 /** The counts after the purge of a seeded analysis: the row of its lease stays, released, for the sweep. */
@@ -139,6 +141,7 @@ const FULLY_SEEDED: Record<string, number> = {
     cortex_items: 2,
     cortex_file_notes: 2,
     cortex_analysis_projects: 1,
+    cortex_workbench_states: 2,
 };
 
 const SEEDED_MESSAGES = 4;
@@ -221,6 +224,12 @@ describe("createAnalysisPurge", () => {
         await rig.pool.query({
             text: `INSERT INTO cortex_ask_grants (analysis_id, user_id, grant_key, created_at) VALUES ($1, 'user-1', 'Rscript go.R', $2)`,
             values: [analysisId, now],
+        });
+
+        await rig.pool.query({
+            text: `INSERT INTO cortex_workbench_states (analysis_id, user_id, revision, format, state)
+                   SELECT $1, u, 1, 1, '{}'::json FROM unnest(ARRAY['user-1', 'user-2']) AS u`,
+            values: [analysisId],
         });
 
         const threadIds = [`thread-a-${analysisId}`, `thread-b-${analysisId}`];
