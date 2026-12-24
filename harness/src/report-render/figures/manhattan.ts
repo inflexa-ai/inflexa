@@ -64,7 +64,7 @@ import {
     smallest,
 } from "./dense.js";
 import type { FigureContext, FigureMember, FigureModule } from "./index.js";
-import { placeLeaderNames, textWidthPx, type Box, type NamedPoint, type NameFrame } from "./label-room.js";
+import { guideLabelBox, placeLeaderNames, textWidthPx, type NamedPoint, type NameFrame } from "./label-room.js";
 
 /** The two colors that alternate between the chromosomes: the blue of the palette and the muted gray. */
 export const MANHATTAN_COLORS = [CHART_PALETTE[0], MUTED_CHART_COLOR] as const;
@@ -116,22 +116,6 @@ export const MANHATTAN_NAME_GAP_SHARE = 0.5;
  */
 const GUIDE_OVER_LINE = "insideEndTop";
 
-/** The gap between a guide line and its label, in pixels: the default distance of the chart runtime. */
-const GUIDE_LABEL_DISTANCE_PX = 5;
-
-/** The height of one line of the label text, as a share of the text size. */
-const GUIDE_LINE_SHARE = 1.3;
-
-/**
- * The box in data units that the label of the genome-wide line takes at the right end of the line, over it, in
- * the plot of one render.
- */
-export function guideLabelBox(line: number, x: { readonly min: number; readonly max: number }, top: number, text: string, frame: NameFrame): Box {
-    const width = (textWidthPx(text, frame.textPx) + GUIDE_LABEL_DISTANCE_PX) / frame.widthPx;
-    const height = (GUIDE_LINE_SHARE * frame.textPx + GUIDE_LABEL_DISTANCE_PX) / frame.heightPx;
-    return { left: x.max - width * (x.max - x.min), right: x.max, bottom: line, top: line + height * top };
-}
-
 /** The name of the series that carries the chromosome names. */
 const CHROMOSOME_NAMES = "Chromosome names";
 
@@ -166,6 +150,7 @@ function printedNames(found: readonly Chromosome[], x: { readonly min: number; r
 function chromosomeNames(found: readonly Chromosome[]): EchartOption {
     return {
         type: "scatter",
+        id: CHROMOSOME_NAMES,
         name: CHROMOSOME_NAMES,
         silent: true,
         symbolSize: 0,
@@ -357,7 +342,7 @@ function deriveManhattan(block: ChartBlock, rows: readonly ChartRow[], context: 
         if (span === undefined) return [];
         const tried = leadsThatFit(names, frame);
         const placed = placeLeaderNames(tried, { xs, ys, pointPx: DENSE_NULL_SYMBOL_PX }, { x: span, y: { min: 0, max: top } }, LEAD_NAME_SIDES, top, frame, [
-            guideLabelBox(line, span, top, pGuideText(MANHATTAN_P_THRESHOLD), frame),
+            guideLabelBox(line, { x: span, y: { min: 0, max: top } }, pGuideText(MANHATTAN_P_THRESHOLD), frame),
         ]);
         return [chromosomeNames(printedNames(found, span, frame)), ...pointNameSeries(tried, placed)];
     });

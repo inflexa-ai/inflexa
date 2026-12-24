@@ -33,6 +33,7 @@
                     "nameRotate": 90,
                     "nameGap": 10,
                     "min": 0,
+                    "max": 12,
                     "axisLabel": {
                         "interval": 0
                     }
@@ -526,6 +527,7 @@
                     },
                     {
                         "type": "scatter",
+                        "id": "Point names",
                         "name": "Point names",
                         "silent": true,
                         "symbolSize": 0,
@@ -752,13 +754,14 @@
                     }
                 ],
                 "sizedSeries": {
-                    "names": [
+                    "ids": [
                         "Point names"
                     ],
                     "widths": {
                         "336": [
                             {
                                 "type": "scatter",
+                                "id": "Point names",
                                 "name": "Point names",
                                 "silent": true,
                                 "symbolSize": 0,
@@ -818,7 +821,7 @@
                                     {
                                         "name": "GENE47",
                                         "value": [
-                                            3.473,
+                                            3.36268923077,
                                             10.9065750243
                                         ],
                                         "label": {
@@ -943,7 +946,7 @@
                                             },
                                             {
                                                 "coord": [
-                                                    3.473,
+                                                    3.36268923077,
                                                     10.9065750243
                                                 ]
                                             }
@@ -1011,6 +1014,7 @@
                         "692": [
                             {
                                 "type": "scatter",
+                                "id": "Point names",
                                 "name": "Point names",
                                 "silent": true,
                                 "symbolSize": 0,
@@ -1121,7 +1125,7 @@
                                         "name": "GENE35",
                                         "value": [
                                             3.19265517241,
-                                            7.52669809971
+                                            6.93262463033
                                         ],
                                         "label": {
                                             "position": "right"
@@ -1276,7 +1280,7 @@
                                             {
                                                 "coord": [
                                                     3.19265517241,
-                                                    7.52669809971
+                                                    6.93262463033
                                                 ]
                                             }
                                         ]
@@ -1287,6 +1291,7 @@
                         "1920": [
                             {
                                 "type": "scatter",
+                                "id": "Point names",
                                 "name": "Point names",
                                 "silent": true,
                                 "symbolSize": 0,
@@ -1336,11 +1341,11 @@
                                     {
                                         "name": "GENE47",
                                         "value": [
-                                            3.5055,
-                                            10.4190750243
+                                            3.473,
+                                            10.5217066033
                                         ],
                                         "label": {
-                                            "position": "right"
+                                            "position": "top"
                                         }
                                     },
                                     {
@@ -1356,11 +1361,11 @@
                                     {
                                         "name": "GENE32",
                                         "value": [
-                                            3.2965,
-                                            10.4797943542
+                                            3.3615,
+                                            9.0018996174
                                         ],
                                         "label": {
-                                            "position": "left"
+                                            "position": "right"
                                         }
                                     },
                                     {
@@ -1377,7 +1382,7 @@
                                         "name": "GENE17",
                                         "value": [
                                             3.2035,
-                                            9.02023004558
+                                            8.03496688768
                                         ],
                                         "label": {
                                             "position": "right"
@@ -1457,8 +1462,8 @@
                                             },
                                             {
                                                 "coord": [
-                                                    3.5055,
-                                                    10.4190750243
+                                                    3.473,
+                                                    10.5217066033
                                                 ]
                                             }
                                         ],
@@ -1485,8 +1490,8 @@
                                             },
                                             {
                                                 "coord": [
-                                                    3.2965,
-                                                    10.4797943542
+                                                    3.3615,
+                                                    9.0018996174
                                                 ]
                                             }
                                         ],
@@ -1514,7 +1519,7 @@
                                             {
                                                 "coord": [
                                                     3.2035,
-                                                    9.02023004558
+                                                    8.03496688768
                                                 ]
                                             }
                                         ],

@@ -43,9 +43,9 @@ describe("placeLeaderNames", () => {
 
     it("moves a name over a point near the edge of the plot inside the plot", () => {
         const [placed] = placeLeaderNames([{ x: 1, y: 10, text: "rs657452" }], { xs: [1], ys: [10], pointPx: 4 }, PLOT, ["top"], 100, FRAME);
-        // The name is 8 characters of 6 pixels, thus its center sits 24 pixels, or 12 units, from the left edge.
+        // The name is 8 characters of 6.2 pixels, thus its center sits 24.8 pixels, or 12.4 units, from the left edge.
         expect(placed?.side).toBe("top");
-        expect(placed?.x).toBe(12);
+        expect(placed?.x).toBe(12.4);
     });
 
     it("takes the place that covers the fewest points where no place is free", () => {

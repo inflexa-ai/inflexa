@@ -76,11 +76,11 @@ const SIZED_NAMES: EchartOption = {
     yAxis: { type: "value" },
     series: [
         { type: "scatter", name: "Points", data: [[1, 2]] },
-        { type: "scatter", name: "Point names", symbolSize: 0, data: [{ name: "a", value: [1.5, 2] }] },
+        { type: "scatter", id: "Point names", name: "Point names", symbolSize: 0, data: [{ name: "a", value: [1.5, 2] }] },
     ],
     [SIZED_SERIES_MEMBER]: {
-        names: ["Point names"],
-        widths: { "336": [{ type: "scatter", name: "Point names", symbolSize: 0, data: [{ name: "a", value: [1, 3] }] }], "692": [] },
+        ids: ["Point names"],
+        widths: { "336": [{ type: "scatter", id: "Point names", name: "Point names", symbolSize: 0, data: [{ name: "a", value: [1, 3] }] }], "692": [] },
     },
 };
 
@@ -414,7 +414,7 @@ describe("the export option", () => {
         return option;
     }
 
-    it("takes the series of the export width in place of the page series of the sized names", () => {
+    it("takes the series of the export width in place of the page series of the sized ids", () => {
         const names = (option: EchartOption): unknown[] => optionArray(option, "series").map((series) => [series.name, series.data]);
         const single = exportOption(SIZED_NAMES, CHART_PRINT_TEXT_PX, 336, 253);
         expect(names(single)).toEqual([

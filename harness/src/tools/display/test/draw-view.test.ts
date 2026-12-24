@@ -394,8 +394,10 @@ describe("the rows and the facts of a view", () => {
             selection: { rule: { kind: "row", row: 0, name: "UP1" } },
         };
 
-        expect((await drawnCard(viewOf("genes.csv", VOLCANO, set))).facts.leftOut).toEqual(["axes", "labels", "look", "selection"]);
-        expect((await drawnCard(viewOf("genes.csv", VOLCANO, { axes: set.axes }))).facts.leftOut).toEqual(["axes"]);
+        expect((await drawnCard(viewOf("genes.csv", VOLCANO, set))).facts.leftOut).toEqual(["selection"]);
+        const bar = { type: "bar", x: "gene", y: "effect" };
+        expect((await drawnCard(viewOf("genes.csv", bar, set))).facts.leftOut).toEqual(["axes", "labels", "look", "selection"]);
+        expect((await drawnCard(viewOf("genes.csv", bar, { axes: set.axes }))).facts.leftOut).toEqual(["axes"]);
     });
 
     it("the picture shows the genes at the ends of a range", async () => {

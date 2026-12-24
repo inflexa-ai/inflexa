@@ -24,6 +24,7 @@ const GENES: readonly ChartRow[] = [
     { gene: "NONE", effect: 1, arm: "A", depth: 6 },
 ];
 const WITHOUT_GONE: TableInput["filters"] = [{ kind: "set", column: "gene", values: ["GONE"], exclude: true }];
+const PAGE = { widthPx: 600, heightPx: 400 };
 const VOLCANO = { type: "volcano", x: "effect", y: "p", label: "gene" } as const;
 
 function viewOf(chart: TableInput["chart"], more: Partial<TableInput> = {}): ChartView {
@@ -35,7 +36,7 @@ function viewOf(chart: TableInput["chart"], more: Partial<TableInput> = {}): Cha
 const tableOf = (rows: readonly ChartRow[]): ViewTable => viewTable(Object.keys(rows[0] ?? {}), rows, true);
 
 const chartOf = (view: ChartView, rows: readonly ChartRow[] = GENES): WorkbenchChart =>
-    workbenchChart(view, { table: tableOf(rows), trees: {} })._unsafeUnwrap();
+    workbenchChart(view, { table: tableOf(rows), trees: {} }, PAGE)._unsafeUnwrap();
 
 /** The points of each series that has rows: the name of the series, the place in the file, and the coordinates. */
 function pointsOf({ option, rows }: WorkbenchChart) {
@@ -82,7 +83,7 @@ describe("the chart of a view for the workbench", () => {
     it("scenario: Each filter together leaves no row", () => {
         const filters: TableInput["filters"] = [{ kind: "number", column: "effect", test: "greaterThan", value: 100 }];
 
-        expect(workbenchChart(viewOf(VOLCANO, { filters }), { table: tableOf(GENES), trees: {} })._unsafeUnwrapErr()).toStartWith(
+        expect(workbenchChart(viewOf(VOLCANO, { filters }), { table: tableOf(GENES), trees: {} }, PAGE)._unsafeUnwrapErr()).toStartWith(
             "no row passes the filters of the view, and the file has 6 rows",
         );
     });
@@ -188,6 +189,23 @@ describe("the chart of a view for the workbench", () => {
             expect(drawn).toBe(color);
         }
         if ("group" in chart && chart.type === "scatter") expect([...colors.values()]).toEqual([MUTED_CHART_COLOR, CHART_PALETTE[0], CHART_PALETTE[1]]);
+    });
+
+    it("two groups with one name in the legend have one color, as the agent sees them", () => {
+        const arms = ["Group_A", "Group A", "Beta"];
+        const rows = GENES.map((row, index) => ({ ...row, arm: arms[index % 3] ?? "" }));
+
+        const view = viewOf({ type: "scatter", x: "effect", y: "depth", group: "arm" });
+
+        const { colors } = chartOf(view, rows);
+
+        const ofAgent = drawnColors(deriveView(view, { table: tableOf(rows), trees: {} })._unsafeUnwrap().option);
+        expect([ofAgent.get("Group A"), ofAgent.get("Beta")]).toEqual([CHART_PALETTE[0], CHART_PALETTE[1]]);
+        expect([...colors]).toEqual([
+            ["Group_A", CHART_PALETTE[0]],
+            ["Group A", CHART_PALETTE[0]],
+            ["Beta", CHART_PALETTE[1]],
+        ]);
     });
 
     it("points with their own colors have no color of a group", () => {

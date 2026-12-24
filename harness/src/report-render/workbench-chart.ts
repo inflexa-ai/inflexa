@@ -17,10 +17,11 @@ import { VOLCANO_EFFECT_THRESHOLD, VOLCANO_P_THRESHOLD } from "./chart-presets.j
 import { SIZED_SERIES_MEMBER } from "./chart-renderers.js";
 import { deriveView, type ViewTables } from "./derive-view.js";
 import { CHART_PALETTE } from "./design.js";
-import type { ChartGroup } from "./figures/common.js";
-import { BELOW_RESOLUTION_SYMBOL, countText } from "./figures/dense.js";
+import { itemPlace } from "./figures/common.js";
+import { BELOW_RESOLUTION_SYMBOL } from "./figures/dense.js";
 import { MA_P_THRESHOLD } from "./figures/ma.js";
 import { shortText, type ViewFacts } from "./view-facts.js";
+import type { ChartSize } from "./view-look.js";
 import { chartScale, type AxisScale, type ChartView } from "./view-rows.js";
 
 /** The chart runtime draws a layer of this many points, and of more, as one path. */
@@ -42,27 +43,32 @@ export type WorkbenchChart = {
     readonly facts: ViewFacts;
 };
 
-/** The chart of a view for a live plot. The error is a sentence for the person. */
-export function workbenchChart(view: ChartView, tables: ViewTables): Result<WorkbenchChart, string> {
-    return deriveView(view, tables).map(({ option, seriesRows, shown, facts, groups = [] }) => {
+/** The chart of a view for a live plot of the given size, because the names have their places for one size. The error is a sentence for the person. */
+export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartSize): Result<WorkbenchChart, string> {
+    return deriveView(view, tables, size).map(({ option, seriesRows, seriesGroups, shown, facts }) => {
         const { legend: _legend, tooltip: _tooltip, [SIZED_SERIES_MEMBER]: _sized, xAxis, yAxis, ...rest } = option;
         const colors = new Map<string, string>();
+        // The runtime gives one color of the palette to each name in the legend, and two groups can have one name there.
+        const taken = new Map<string, unknown>();
         const palette = isUnknownArray(option.color) ? option.color : CHART_PALETTE;
         const hasColorScale = "color" in view.chart && view.chart.color !== undefined;
         let next = 0;
-        const layerOf = (entry: Record<string, unknown>): Record<string, unknown> => {
-            const layer = { ...packed(entry), name: plainName(entry.name, groups) };
+        const layerOf = (entry: Record<string, unknown>, group: string | null | undefined): Record<string, unknown> => {
+            const name = group ?? entry.name;
+            const layer = { ...packed(entry), name: typeof name === "string" ? shortText(name) : name };
             if (hasColorScale || hasOwnColors(layer)) return layer;
             const style = parseUnknownRecord(entry.itemStyle);
-            const known = style?.color ?? (typeof layer.name === "string" ? colors.get(layer.name) : undefined);
+            const legendName = style?.color === undefined && typeof entry.name === "string" ? entry.name : undefined;
+            const known = style?.color ?? (legendName === undefined ? undefined : taken.get(legendName));
             // The runtime takes the next color of the palette only for a series that has none.
             const color = known ?? palette[next++ % palette.length];
+            if (legendName !== undefined) taken.set(legendName, color);
             if (typeof layer.name === "string" && typeof color === "string") colors.set(layer.name, color);
             return { ...layer, itemStyle: { ...style, color } };
         };
         const seriesOf = (entry: unknown, index: number): unknown => {
             const { tooltip: _hover, ...fields } = parseUnknownRecord(entry) ?? {};
-            return seriesRows[index] === undefined ? fields : layerOf(fields);
+            return seriesRows[index] === undefined ? fields : layerOf(fields, seriesGroups[index]);
         };
         const series = isUnknownArray(option.series) ? option.series : [];
         return {
@@ -74,10 +80,10 @@ export function workbenchChart(view: ChartView, tables: ViewTables): Result<Work
             },
             rows: seriesRows.map((places) => places?.map((place) => fileRow(shown, place))),
             axes: {
-                x: { title: titleOf(xAxis), scale: chartScale(view.chart, "x") },
+                x: { title: titleOf(xAxis), scale: scaleOf(xAxis, view.chart, "x") },
                 y: {
                     title: titleOf(yAxis),
-                    scale: chartScale(view.chart, "y"),
+                    scale: scaleOf(yAxis, view.chart, "y"),
                     zeroAt: chartScale(view.chart, "y") === "neg_log10" ? zeroHeight(series) : undefined,
                 },
             },
@@ -105,10 +111,10 @@ function thresholdsOf({ chart }: ChartView): WorkbenchChart["thresholds"] {
     return undefined;
 }
 
-/** The name of a group as the facts have it. A figure writes the count of the group into the name of its series. */
-function plainName(name: unknown, groups: readonly ChartGroup[]): unknown {
-    const plain = groups.find((group) => name === `${group.name} (${countText(group.rows)})`)?.name ?? name;
-    return typeof plain === "string" ? shortText(plain) : plain;
+/** The type of the chart can set the scale, and the view can make a straight axis a log axis. */
+function scaleOf(axis: unknown, chart: ChartView["chart"], name: "x" | "y"): AxisScale {
+    const ofType = chartScale(chart, name);
+    return ofType === "linear" && parseUnknownRecord(axis)?.type === "log" ? "log" : ofType;
 }
 
 /** A layer whose points are all plain pairs of numbers, as one flat list. Another layer stays as it is. */
@@ -133,14 +139,13 @@ function plainPair(item: unknown): readonly unknown[] | undefined {
 }
 
 function zeroHeight(series: readonly unknown[]): number | undefined {
-    const zeros = series.map(parseUnknownRecord).find((entry) => entry?.symbol === BELOW_RESOLUTION_SYMBOL);
-    const height = isUnknownArray(zeros?.data) ? plainOrStyledPair(zeros.data[0])?.[1] : undefined;
-    return typeof height === "number" ? height : undefined;
-}
-
-function plainOrStyledPair(item: unknown): readonly unknown[] | undefined {
-    const pair = parseUnknownRecord(item)?.value ?? item;
-    return isUnknownArray(pair) ? pair : undefined;
+    for (const entry of series.map(parseUnknownRecord)) {
+        // The series of a hidden group has no point.
+        const first = entry?.symbol === BELOW_RESOLUTION_SYMBOL && isUnknownArray(entry.data) ? entry.data[0] : undefined;
+        const height = itemPlace(first)?.[1];
+        if (height !== undefined) return height;
+    }
+    return undefined;
 }
 
 /** The first axis belongs to the main plot of a figure. The others keep their titles, because only the option can place them. */
