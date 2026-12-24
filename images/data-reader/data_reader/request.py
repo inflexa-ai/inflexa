@@ -6,12 +6,12 @@ from dataclasses import dataclass
 from typing import Any, Literal, NoReturn
 
 from data_reader.errors import ReadError
-from data_reader.limits import CELLS, FEATURE_TEXT, PARTS, ROWS_CELLS
+from data_reader.limits import CELLS, FEATURE_TEXT, PARTS, ROWS_CELLS, TILES
 
 # The largest integer that each program that reads JSON has.
 _LARGEST = (1 << 53) - 1
 
-Kind = Literal["facts", "map", "column", "feature", "features", "rows"]
+Kind = Literal["facts", "map", "column", "feature", "features", "rows", "tiles"]
 
 
 @dataclass(frozen=True)
@@ -26,13 +26,19 @@ class Read:
     kind: Kind
     limit: int
     region: Region | None = None
-    # The name of the map, the column, the feature, or the table, or the text of the search.
+    # The name of the map, the column, the feature, the table, or the image, or the text of the search.
     name: str = ""
     part: int = 0
     # A read of rows: the places of the columns, the first row, and the count of the rows.
     columns: tuple[int, ...] = ()
     first: int = 0
     count: int = 0
+    # A read of tiles: the level, the plane, the time, the places of the channels, and the column and the row of each tile.
+    level: int = 0
+    plane: int = 0
+    time: int = 0
+    channels: tuple[int, ...] = ()
+    places: tuple[tuple[int, int], ...] = ()
 
 
 def parse(body: bytes) -> tuple[str, Read]:
@@ -64,13 +70,23 @@ def parse(body: bytes) -> tuple[str, Read]:
             read = Read("features", limit, region, text)
         case "rows":
             asked = _fields(fields["read"], {"kind", "table", "columns", "from", "count"})
-            if not isinstance(asked["columns"], list) or not 1 <= len(asked["columns"]) <= ROWS_CELLS:
-                _refuse()
-            columns = tuple(_integer(at, 0, _LARGEST) for at in asked["columns"])
-            if len(set(columns)) != len(columns):
-                _refuse()
+            columns = _different(_list(asked["columns"], 1, ROWS_CELLS))
             first, count = _integer(asked["from"], 0, _LARGEST), _integer(asked["count"], 1, ROWS_CELLS // len(columns))
             read = Read("rows", limit, region, _text(asked["table"]), columns=columns, first=first, count=count)
+        case "tiles":
+            asked = _fields(fields["read"], {"kind", "image", "level", "plane", "time", "channels", "tiles"})
+            pairs = [_list(pair, 2, 2) for pair in _list(asked["tiles"], 1, TILES)]
+            read = Read(
+                "tiles",
+                limit,
+                region,
+                _text(asked["image"]),
+                level=_integer(asked["level"], 0, _LARGEST),
+                plane=_integer(asked["plane"], 0, _LARGEST),
+                time=_integer(asked["time"], 0, _LARGEST),
+                channels=_different(_list(asked["channels"], 0, TILES)),
+                places=tuple((_integer(column, 0, _LARGEST), _integer(row, 0, _LARGEST)) for column, row in pairs),
+            )
         case _:
             _refuse()
     if "grant" not in fields:
@@ -95,6 +111,16 @@ def _text(value: Any) -> str:
 def _integer(value: Any, least: int, most: int) -> int:
     # In Python, True is an integer too.
     return value if type(value) is int and least <= value <= most else _refuse()
+
+
+def _list(value: Any, least: int, most: int) -> list[Any]:
+    return value if isinstance(value, list) and least <= len(value) <= most else _refuse()
+
+
+def _different(values: list[Any]) -> tuple[int, ...]:
+    """Places from 0, each one time."""
+    places = tuple(_integer(at, 0, _LARGEST) for at in values)
+    return places if len(set(places)) == len(places) else _refuse()
 
 
 def _region(value: Any) -> Region:

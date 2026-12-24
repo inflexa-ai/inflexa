@@ -6,6 +6,7 @@ import pytest
 from tests import study
 from tests.client import Reader
 from tests.host import Host
+from tests.image_file import File
 
 
 @pytest.fixture(scope="session")
@@ -33,3 +34,10 @@ def reader(host: Host) -> Iterator[Reader]:
 def no_fault(host: Host) -> Iterator[None]:
     yield
     host.fault = None
+
+
+@pytest.fixture
+def file(reader: Reader, host: Host, files: Path) -> Iterator[File]:
+    made = File(reader, host, files)
+    yield made
+    (files / "image.tif").unlink(missing_ok=True)

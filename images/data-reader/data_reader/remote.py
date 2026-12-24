@@ -5,11 +5,13 @@ import struct
 from collections.abc import Iterable, Sequence
 
 from data_reader.errors import ReadError
-from data_reader.limits import KIB, RANGE_BYTES, READ_BYTES
+from data_reader.limits import KIB, RANGE_BYTES, READ_BYTES, STRIP_BYTES
 
 Range = tuple[int, int]
 
 BLOCK = 256 * KIB
+# A whole strip of an image, because a second call of the library can need the same strip.
+_BLOCKS_KEPT = STRIP_BYTES // BLOCK
 _BLOCKS_AT_ONCE = 16
 _GAP = 64 * KIB
 
@@ -56,12 +58,15 @@ class Remote:
     blocks at a time while the reads go forward. HDF5 reads the index of the chunks one node at a time, from everywhere in the file.
     Thus a node that goes by brings all its children at the same time.
 
-    HDF5 can hide an error of this object, thus the object also keeps it in `error`.
+    A library can hide an error of this object, thus the object also keeps it in `error`. `waits` is how often a read may still wait for the
+    storage. `has_nodes` says that the file is HDF5. In another file, bytes that look like a node are something else.
     """
 
     def __init__(self, descriptor: int, size: int) -> None:
         self.size = size
         self.error: ReadError | None = None
+        self.waits: int | None = None
+        self.has_nodes = False
         self._descriptor = descriptor
         self._position = 0
         self._fetched = 0
@@ -84,10 +89,14 @@ class Remote:
                 raise ReadError("unsupported", "outside_file")
             if needed > READ_BYTES:
                 raise ReadError("too-large", "source_bytes", needed=needed)
+            if self.waits == 0:
+                raise ReadError("too-large", "time")
         except ReadError as error:
             self.error = error
             raise
         self._fetched = needed
+        if self.waits is not None:
+            self.waits -= 1
         write_all(self._descriptor, struct.pack(f"<I{2 * len(ranges)}Q", len(ranges), *(n for r in ranges for n in (r[0], r[1] - r[0]))))
         return [read_all(self._descriptor, end - start) for start, end in ranges]
 
@@ -96,8 +105,10 @@ class Remote:
             self._ahead = min(2 * self._ahead, _BLOCKS_AT_ONCE) if number - 1 in self._blocks else 1
             start = number * BLOCK
             [data] = self._fetch([(start, min(start + self._ahead * BLOCK, self.size))])
-            for at in range(0, len(data), BLOCK):
-                self._blocks[number + at // BLOCK] = data[at : at + BLOCK]
+            new = {number + at // BLOCK: data[at : at + BLOCK] for at in range(0, len(data), BLOCK)}
+            for old in list(self._blocks)[: max(0, len(self._blocks) + len(new) - _BLOCKS_KEPT)]:
+                del self._blocks[old]
+            self._blocks.update(new)
         return self._blocks[number]
 
     def _bring_children(self, node: bytes) -> None:
@@ -125,7 +136,7 @@ class Remote:
         else:
             node = b""
         done = len(node) or self._read(view)
-        if done == len(view) > _NODE_HEAD and bytes(view[:4]) == b"TREE":
+        if self.has_nodes and done == len(view) > _NODE_HEAD and bytes(view[:4]) == b"TREE":
             self._bring_children(bytes(view))
         return done
 

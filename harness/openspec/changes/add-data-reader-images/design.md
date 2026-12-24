@@ -20,7 +20,7 @@ Invented images of 8,192 x 8,192 pixels with 3 channels of 16 bits, read through
 - **The library gives the stored numbers with no word about their colors.** Inverted gray, colors through a table, CMYK, and CIELAB all come as plain numbers. A viewer would draw them wrong, and no error shows it.
 - An OME-TIFF that names another file for a plane gives an error for this plane, and no empty tile. A file with a new name still opens.
 - The library takes a failed read for the end of the file. A chain of 700 pages then has 601 with no error. Thus the decoder keeps the failure of each read, and gives no answer after one.
-- Pages with other colors become another image. Thus the first page of an image tells its colors.
+- Pages of a plain TIFF with other colors become another image. In an OME-TIFF they stay in one image.
 - 3,000 compressed planes of 89 KB open with 68 trips, because the reader fetches ahead. Pages that are farther apart than 256 KiB cost one trip each.
 - The library starts one thread for each processor at the first read of pixels. No setting changes the count. In the lock with 1 GiB, 18 threads used up the address space, and the process ended. With `MALLOC_ARENA_MAX=2` each read below worked.
 - A process that forks after this start gives its child no threads, and the child waits without end.
@@ -58,7 +58,7 @@ The design of the first step chose this library for images, and the numbers abov
 
 - A file with the first bytes of a TIFF goes to this viewer. The name in the grant does not matter.
 - The library reports the kind of a TIFF. Only the four kinds of the proposal open, because only these have a test.
-- The reader takes the kind of the colors from the first page of each image in the file, because the library does not tell it. Only three kinds open: gray where 0 is black, red with green and blue, and the colors of JPEG.
+- The reader takes the kind of the colors from each page in the file, because the library does not tell it. Only three kinds open: gray where 0 is black, red with green and blue, and the colors of JPEG. An OME-TIFF can put pages with different colors into one image, thus the first page is not enough. The library walks from page to page, and `tiff.py` keeps the tags of each page that goes by. A second walk would fetch the file again.
 
 ### 2. The reader makes the small levels from the smallest one of the file
 
@@ -71,7 +71,7 @@ The facts give the levels of the file. When the smallest one is larger than a ti
 
 ### 3. A read has more than one tile
 
-Each read starts a new decoder, which opens the file again. This costs some trips before the first pixel. Thus one read takes up to 100 tiles of one level, plane, and time, and the client joins the tiles that a viewer asks for at the same moment. The tiles of a view come from one call of the library, thus a strip that they share is unpacked one time. For 12 tiles of an image in one strip this took 2.6 s, and 6.1 s with one call for each tile.
+Each read starts a new decoder, which opens the file again. This costs some trips before the first pixel. Thus one read takes up to 100 tiles of one level, plane, and time, and the client joins the tiles that a viewer asks for at the same moment. When the tiles fill at least half of the box around them, they come from one call of the library. Thus a strip that they share is unpacked one time. For 12 tiles of an image in one strip this took 2.6 s, and 6.1 s with one call for each tile.
 
 A tile has 512 x 512 pixels in each image, also when the tiles of the file have another size. The library reads any rectangle, thus one size is enough: files with tiles of 256 give 4 whole ones, and larger tiles are unpacked more than one time in a view. 100 tiles are 26 million pixels, more than a screen has. One channel of 16 bits is then 0.5 MB, and an answer holds 9 of them. When the asked tiles do not fit, the answer has the first ones, as the rows of a table do. Thus a client needs no estimate of the size of a JPEG picture.
 
@@ -91,8 +91,10 @@ The library ends the process when memory is short, thus the reader compares the 
 | --- | --- |
 | the pixels of one plane of the smallest level | 480 MiB, because a read fetches at most 512 MiB |
 | the pixels of one compressed strip or tile, because the library unpacks it as a whole | 64 MiB |
-| the pixels that one call of the library gives | 64 MiB, thus a large plane comes in bands |
+| the pixels that one call of the library gives | 64 MiB, thus a large plane comes in bands. A row of squares of a very wide image comes in parts |
+| one row of an image, and one tile with all its numbers for each pixel | 64 MiB |
 | the blocks of the file that the decoder keeps | 64 MiB, the oldest ones go first |
+| the tags of all pages | 32 MiB, because pages can lie over each other |
 | the waits for the storage of one read of an image | 600, which is 12 s with 20 ms for each |
 
 A warm decoder has 378 MiB of its 1 GiB in use before the first byte, mostly the code of the libraries. One call can touch two strips, packed and unpacked. With strips of 128 MiB the decoder passed 1 GiB. An image above 64 MiB in one compressed strip is thus refused. Few programs write such a file, and the log line counts the refusals.
