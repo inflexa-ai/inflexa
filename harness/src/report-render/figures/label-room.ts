@@ -17,9 +17,17 @@ import { CHART_EXPORT_SIZES, CHART_PAGE_TEXT_PX } from "../design.js";
 /** The square side, in pixels, at which the derivation measures a name. */
 const ESTIMATE_SQUARE_PX = 240;
 
-/** The width of one character, and the height of one line, as a share of the text size. */
-const CHARACTER_SHARE = 0.6;
+/** The height of one line, as a share of the text size. */
 const LINE_SHARE = 1.3;
+
+/**
+ * The width of a character as a share of the text size. A gene name is mostly capitals and digits, and one share for
+ * each character makes such a name up to a third too narrow.
+ */
+const WIDEST_CHARACTERS: ReadonlySet<string> = new Set("MWm@%");
+const WIDEST_SHARE = 1.05;
+const CAPITAL_SHARE = 0.8;
+const CHARACTER_SHARE = 0.62;
 
 /** The gap between a point and its name, in pixels. */
 export const NAME_GAP_PX = 4;
@@ -64,7 +72,7 @@ function inside(box: Box, side: NameSide, plot: PlotRange): boolean {
 /** The size of one name in data units, for an axis of the given length. */
 function nameSize(text: string, length: number): { readonly width: number; readonly height: number } {
     const unit = length / ESTIMATE_SQUARE_PX;
-    return { width: text.length * CHARACTER_SHARE * CHART_PAGE_TEXT_PX * unit, height: LINE_SHARE * CHART_PAGE_TEXT_PX * unit };
+    return { width: textWidthPx(text, CHART_PAGE_TEXT_PX) * unit, height: LINE_SHARE * CHART_PAGE_TEXT_PX * unit };
 }
 
 /** One named point: its place in data units and its name. */
@@ -207,7 +215,12 @@ export type NameFrame = {
 
 /** The width of one text in pixels at one text size: the estimate of each figure that places its own text. */
 export function textWidthPx(text: string, textPx: number): number {
-    return text.length * CHARACTER_SHARE * textPx;
+    let shares = 0;
+    for (const character of text) {
+        if (WIDEST_CHARACTERS.has(character)) shares += WIDEST_SHARE;
+        else shares += character >= "A" && character <= "Z" ? CAPITAL_SHARE : CHARACTER_SHARE;
+    }
+    return shares * textPx;
 }
 
 /** The frame of the page: the plot inside the 600 by 400 pixel chart body. */
@@ -228,6 +241,19 @@ export const EXPORT_PLOT_FRAMES: Readonly<Record<keyof typeof CHART_EXPORT_SIZES
     double: DOUBLE_COLUMN_PLOT_FRAME,
     slide: SLIDE_PLOT_FRAME,
 };
+
+/** The gap between a guide line and its label, in pixels: the default distance of the chart runtime. */
+const GUIDE_LABEL_DISTANCE_PX = 5;
+
+/**
+ * The box in data units that the label of a horizontal guide line takes at the right end of the line, over it, in
+ * the plot of one render.
+ */
+export function guideLabelBox(line: number, { x, y }: PlotRange, text: string, frame: NameFrame): Box {
+    const width = (textWidthPx(text, frame.textPx) + GUIDE_LABEL_DISTANCE_PX) / frame.widthPx;
+    const height = (LINE_SHARE * frame.textPx + GUIDE_LABEL_DISTANCE_PX) / frame.heightPx;
+    return { left: x.max - width * (x.max - x.min), right: x.max, bottom: line, top: line + height * (y.max - y.min) };
+}
 
 /**
  * The three places of a name beside its anchor: the text starts at the anchor, the text ends at the anchor,
@@ -267,7 +293,8 @@ const LEADER_STEPS = 12;
  * `plot` is the range of the two axes in data units. `top` is the highest y in data units that the text of a
  * name can reach, because the chart runtime can end the y axis at the largest point. `reserved` holds the boxes
  * in data units that other text of the figure takes, for example the label of a guide line, and no name covers
- * one. A leader line can pass one, because a point can lie under the text.
+ * one. A name beside its point can go to the far side of such a box. A leader line can pass a box, because a point can
+ * lie under the text.
  */
 export function placeLeaderNames(
     names: readonly NamedPoint[],
@@ -336,7 +363,8 @@ export function placeLeaderNames(
         search: for (let step = 0; step <= LEADER_STEPS; step += 1) {
             for (const side of sides) {
                 for (const direction of side === "top" || step === 0 ? [1] : [1, -1]) {
-                    const anchor = leaderAnchor(point, side, step, direction, reach, lineHeight, width, frame.widthPx);
+                    const beside = leaderAnchor(point, side, step, direction, reach, lineHeight, width, frame.widthPx);
+                    const anchor = clearOf(kept, beside, side, leaderBox(beside, side, width, lineHeight));
                     const box = leaderBox(anchor, side, width, lineHeight);
                     const inside = box.left >= 0 && box.right <= frame.widthPx && box.bottom >= 0 && box.top <= ceiling;
                     if (!inside || kept.some((other) => overlaps(box, other))) continue;
@@ -414,6 +442,16 @@ function leaderAnchor(
         case "top":
             return { x: Math.min(Math.max(point.x, width / 2), plotWidth - width / 2), y: point.y + reach + gap + step * lineHeight };
     }
+}
+
+/** The gap between a name and the reserved box that it goes past, in pixels. */
+const RESERVED_GAP_PX = 1;
+
+/** The anchor of a name that lies on a reserved box, moved to the far side of it. A name over its point has no far side. */
+function clearOf(reserved: readonly Box[], anchor: Point, side: LeaderSide, box: Box): Point {
+    const covered = side === "top" ? undefined : reserved.find((other) => overlaps(box, other));
+    if (covered === undefined) return anchor;
+    return { x: side === "right" ? covered.right + RESERVED_GAP_PX : covered.left - RESERVED_GAP_PX, y: anchor.y };
 }
 
 /** The box of a name in pixels at its anchor. */

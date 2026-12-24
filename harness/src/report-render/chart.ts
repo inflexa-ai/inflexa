@@ -85,8 +85,10 @@ import {
     continuousScale,
     FIGURE_BODY_MEMBER,
     FIGURE_GROUPS_MEMBER,
+    FIGURE_RANK_MEMBER,
     SERIES_ROWS_MEMBER,
     type ChartGroup,
+    type PointRank,
     firstAppearance,
     guideLine,
     guideMarkLine,
@@ -310,7 +312,7 @@ export const DEFAULT_CHART_OPTS: ChartOpts = { figures: FIGURE_MODULES };
  * Every other rule of the discipline stays. The normalizer gives a copy, thus the delete touches no input.
  */
 function reportLayout(raw: EchartOption, title: string | undefined): EchartOption {
-    const { [FIGURE_BODY_MEMBER]: _body, [FIGURE_GROUPS_MEMBER]: _groups, ...rest } = raw;
+    const { [FIGURE_BODY_MEMBER]: _body, [FIGURE_GROUPS_MEMBER]: _groups, [FIGURE_RANK_MEMBER]: _rank, ...rest } = raw;
     const option = normalizeEchartSpec(rest, { title });
     delete option.toolbox;
     if (isUnknownArray(option.series)) option.series = option.series.map(withoutRows);
@@ -381,10 +383,13 @@ export type DerivedChart = {
     readonly widthPx?: number;
     /** The groups that the figure makes itself, for example the two sides of a volcano. A chart whose groups are the values of a column has none here. */
     readonly groups?: readonly ChartGroup[];
+    /** The points that the figure can name, for example the significant genes of a volcano plot. A chart that ranks no point has none. */
+    readonly ranked?: PointRank;
     /** For each series, the place of each item in the rows of the chart, or `undefined` where an item is not one row. */
     readonly seriesRows: readonly (Uint32Array | undefined)[];
 };
 
+const RankSchema = z.object({ rows: z.instanceof(Uint32Array), count: z.number() });
 const GroupsSchema = z.array(z.object({ name: z.string(), rows: z.number() }));
 
 /** Derive one chart block over its resolved rows. */
@@ -399,7 +404,15 @@ export function deriveChart(
         const option = reportLayout(raw, block.title);
         const bodyPx = bodyPxOf(raw, option);
         const groups = GroupsSchema.safeParse(raw[FIGURE_GROUPS_MEMBER]);
-        return { option, bodyPx, widthPx: blockWidthOf(option, bodyPx), groups: groups.success ? groups.data : undefined, seriesRows: seriesRowsOf(raw) };
+        const rank = RankSchema.safeParse(raw[FIGURE_RANK_MEMBER]);
+        return {
+            option,
+            bodyPx,
+            widthPx: blockWidthOf(option, bodyPx),
+            groups: groups.success ? groups.data : undefined,
+            ranked: rank.success ? rank.data : undefined,
+            seriesRows: seriesRowsOf(raw),
+        };
     });
 }
 
@@ -2794,7 +2807,7 @@ function sharedRange(axis: EchartOption, values: readonly number[], room: boolea
  * range of one value widens by a tenth of that value on each side. The ends round to twelve significant
  * digits, thus a float residue never reaches an axis label.
  */
-function roundExtent(low: number, high: number): [number, number] {
+export function roundExtent(low: number, high: number): [number, number] {
     let min = low;
     let max = high;
     if (min === max) {

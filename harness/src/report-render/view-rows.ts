@@ -7,7 +7,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import { readTableCell } from "../contracts/table-cell.js";
-import { isInRange, type ViewChart, type ViewFilter, type ViewOf, type ViewRegion } from "../contracts/view.js";
+import { isInRange, type ViewChart, type ViewFilter, type ViewOf, type ViewRegion, type ViewRow } from "../contracts/view.js";
 import type { ChartRow } from "./chart.js";
 
 /** One column of a table. A missing cell is `NaN` in a column of numbers, and `undefined` in a column of text. */
@@ -218,15 +218,22 @@ function numberIn(text: string): number | undefined {
     return cell.kind === "number" ? cell.value : undefined;
 }
 
-function rowsTest(rows: Extract<ViewFilter, { kind: "rows" }>["rows"], { chart }: ChartView, table: ViewTable): Result<Passes, string> {
-    const names = "label" in chart && chart.label !== undefined ? table.columns.get(chart.label) : undefined;
+/** The named rows of a view, after a check of each name against the file. */
+export function checkedRows(rows: readonly ViewRow[], { chart }: ChartView, table: ViewTable): Result<readonly ViewRow[], string> {
+    const names = "label" in chart && chart.label !== undefined ? readColumn(table, chart.label) : undefined;
     for (const { row, name } of rows) {
         if (row >= table.rowCount) return err(`the view names the row ${String(row)} ("${name}"), and the file has ${String(table.rowCount)} rows`);
         const found = names === undefined ? name : String(cellOf(names, row) ?? "");
         if (found !== name) return err(`the view names the row ${String(row)} as "${name}", and the file has "${found}" there; the file changed`);
     }
-    const places = new Set(rows.map(({ row }) => row));
-    return ok((index) => places.has(index));
+    return ok(rows);
+}
+
+function rowsTest(rows: readonly ViewRow[], view: ChartView, table: ViewTable): Result<Passes, string> {
+    return checkedRows(rows, view, table).map((checked) => {
+        const places = new Set(checked.map(({ row }) => row));
+        return (index) => places.has(index);
+    });
 }
 
 function regionTest(region: ViewRegion, view: ChartView, table: ViewTable): Result<Passes, string> {
@@ -282,12 +289,14 @@ function isInside(x: number, y: number, corners: readonly (readonly [number, num
     return inside;
 }
 
-function columnIn(table: ViewTable, name: string): Result<ViewColumn, string> {
+function readColumn(table: ViewTable, name: string): ViewColumn {
     const column = table.columns.get(name);
     // The read refuses a column that the file does not have, thus a missing one here is a fault of the caller.
     if (column === undefined) throw new Error(`the table was read without the column ${name}`);
-    return ok(column);
+    return column;
 }
+
+const columnIn = (table: ViewTable, name: string): Result<ViewColumn, string> => ok(readColumn(table, name));
 
 function numbersOf(table: ViewTable, name: string): Result<Extract<ViewColumn, { kind: "number" }>, string> {
     return columnIn(table, name).andThen((column) =>

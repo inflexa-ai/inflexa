@@ -9,23 +9,23 @@ import { err, ok, type Result } from "neverthrow";
 
 import type { ChartBlock } from "../contracts/report-blocks.js";
 import type { ArtifactTableReference } from "../contracts/report-reference.js";
-import { ViewSchema } from "../contracts/view.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { deriveChart, type DerivedChart, type EchartOption } from "./chart.js";
 import type { ChartGroup } from "./figures/common.js";
 import type { RenderTrack } from "./types.js";
-import { LEFT_OUT, MAX_FACT_GROUPS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
+import { MAX_FACT_GROUPS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
+import { drawSettings, type ChartSize, type LookedChart } from "./view-look.js";
 import { cellOf, chartColumns, chartRows, shownRows, type ChartView, type ViewTable } from "./view-rows.js";
 
 /** The tables of a view: its own, and the ones of the trees of a heatmap. */
 export type ViewTables = { readonly table: ViewTable; readonly trees: { readonly x?: ViewTable; readonly y?: ViewTable } };
 
 /** `shown` is the place in the file of each row of the chart. */
-export type DerivedView = DerivedChart & { readonly shown: readonly number[]; readonly facts: ViewFacts };
+export type DerivedView = DerivedChart & Pick<LookedChart, "seriesGroups"> & { readonly shown: readonly number[]; readonly facts: ViewFacts };
 
-/** Derive the chart of a view from its tables. The error is a sentence for the reader of a refusal. */
-export function deriveView(view: ChartView, { table, trees }: ViewTables): Result<DerivedView, string> {
+/** Derive the chart of a view from its tables. `size` is the size of the chart in an app, and the page has its own. The error is a sentence for the reader of a refusal. */
+export function deriveView(view: ChartView, { table, trees }: ViewTables, size?: ChartSize): Result<DerivedView, string> {
     const shown = shownRows(view, table);
     if (shown.isErr()) return err(shown.error);
     if (shown.value.length === 0) return err(`no row passes the filters of the view, and the file has ${String(table.rowCount)} rows; nothing was drawn`);
@@ -33,17 +33,20 @@ export function deriveView(view: ChartView, { table, trees }: ViewTables): Resul
     const inputs = { trees: { x: treeOf(trees.x), y: treeOf(trees.y) } };
     const derived = deriveChart(blockOf(view), chartRows(table, shown.value), chartColumns(view.chart), inputs);
     if (derived.isErr()) return err(derived.error.detail);
-    const { option, groups } = derived.value;
+    const looked = drawSettings(derived.value, { view, table, shown: shown.value, size });
+    if (looked.isErr()) return err(looked.error);
+    const { option, seriesRows, seriesGroups, names, leftOut } = looked.value;
+    const { groups } = derived.value;
     const facts: ViewFacts = {
         rows: { file: table.rowCount, shown: shown.value.length },
         groups: [...(groups ?? groupsOf(view, table, shown.value))]
             .sort((a, b) => b.rows - a.rows)
             .slice(0, MAX_FACT_GROUPS)
             .map(({ name, rows }) => ({ name: shortText(name), rows })),
-        names: namesOf(option, view, table, shown.value),
-        leftOut: leftOutOf(view),
+        names: [...new Set(names ?? namesOf(option, view, table, shown.value))].slice(0, MAX_FACT_NAMES).map((name) => shortText(name)),
+        leftOut,
     };
-    return ok({ ...derived.value, shown: shown.value, facts });
+    return ok({ ...derived.value, option, seriesRows, seriesGroups, shown: shown.value, facts });
 }
 
 function blockOf({ chart, source, columnNames }: ChartView): ChartBlock & { readonly chartType: string } {
@@ -111,16 +114,5 @@ function namesOf(option: EchartOption, { chart }: ChartView, { columns }: ViewTa
         const value = cellOf(column, index);
         if (value !== undefined && names.has(String(value))) cells.add(String(value));
     }
-    return [...names]
-        .filter((name) => cells.has(name))
-        .slice(0, MAX_FACT_NAMES)
-        .map((name) => shortText(name));
-}
-
-/** A view that sets nothing, thus each member holds its default. */
-const PLAIN = ViewSchema.parse({ kind: "table", source: { path: "-" } });
-
-function leftOutOf(view: ChartView): ViewFacts["leftOut"] {
-    const plain: Record<string, unknown> = { ...PLAIN };
-    return LEFT_OUT.filter((member) => JSON.stringify(view[member]) !== JSON.stringify(plain[member]));
+    return [...names].filter((name) => cells.has(name));
 }
