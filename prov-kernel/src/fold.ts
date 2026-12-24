@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { err, ok, type Result } from "neverthrow";
 
 import { canonicalText, parseCanonical } from "./canonical.js";
@@ -76,29 +78,45 @@ export type Fold = {
     /** The entries can come in each order and one page at a time. After an error, an entry has no effect. */
     add(entry: FoldEntry): void;
     result(): Result<Folded, FoldError>;
+    /** The SHA-256 of the UTF-8 bytes of the document, with no copy of its full text in memory. */
+    digest(): Result<{ sha256: string; amended: AmendedAttribute[] }, FoldError>;
+    /** An estimate of the bytes that the fold keeps, and not less than the real ones in Node and Bun. */
+    kept(): number;
 };
 
 type Key = Omit<FoldEntry, "delta">;
 /** `key` is `null` for a value of the snapshot. */
 type Register = { text: string; key: Key | null; amended: boolean };
 /** Each value is its canonical text. */
-type FoldRecord = { single: Map<string, Register>; sets: Map<string, readonly string[]> };
+type ValueList = readonly string[] | Set<string>;
+type FoldRecord = { single: Map<string, Register>; sets: Map<string, ValueList> };
+/** A record that one statement gave, as its text. Most records have one statement, and the two maps need about five times this memory. */
+type PackedRecord = { text: string; key: Key | null };
 type Statement = { section: string; id: string; single: [name: string, text: string][]; sets: [name: string, texts: string[]][] };
+
+/** The bytes of each part of the fold in memory, without its text: the higher number of Node and Bun. */
+const COST = { entry: 160, section: 400, packed: 230, record: 480, value: 180 };
+const DIGEST_PIECE = 2 ** 16;
+/** The two engines keep a text with one byte for each character, if each character is below U+0100. */
+export const textCost = (text: string): number => (/[\u0100-\uffff]/.test(text) ? 2 : 1) * text.length;
 
 /** The order of the UTF-16 code units, as in RFC 8785. */
 const compare = <T extends string | number>(a: T, b: T): number => (a < b ? -1 : a > b ? 1 : 0);
 const compareKeys = (a: Key, b: Key): number => compare(a.scope, b.scope) || compare(a.order, b.order) || compare(a.eventId, b.eventId);
 
-const objectText = (fields: [name: string, text: string][]): string =>
-    `{${fields
-        .sort(([a], [b]) => compare(a, b))
-        .map(([name, text]) => `${JSON.stringify(name)}:${text}`)
-        .join(",")}}`;
-
-const listText = (texts: readonly string[]): string => (texts.length === 1 ? texts[0] : `[${texts.join(",")}]`);
-
-function recordText(single: Iterable<[string, string]>, sets: Iterable<[string, readonly string[]]>): string {
-    return objectText([...single, ...[...sets].map(([name, texts]): [string, string] => [name, listText(texts)])]);
+/** The text of a record in pieces, because a list can have the values of very many entries. */
+function* recordPieces(single: Iterable<[string, string]>, sets: Iterable<[string, ValueList]>): Generator<string> {
+    const fields: [name: string, values: ValueList][] = [...[...single].map(([name, text]): [string, string[]] => [name, [text]]), ...sets];
+    let before = "{";
+    for (const [name, values] of fields.sort(([a], [b]) => compare(a, b))) {
+        yield `${before}${JSON.stringify(name)}:`;
+        before = ",";
+        const texts = values instanceof Set ? [...values].sort(compare) : values;
+        if (texts.length !== 1) yield "[";
+        for (const [index, text] of texts.entries()) yield index === 0 ? text : `,${text}`;
+        if (texts.length !== 1) yield "]";
+    }
+    yield before === "{" ? "{}" : "}";
 }
 
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value]);
@@ -153,10 +171,16 @@ function settle(name: string, held: Register & { key: Key }, next: Register & { 
     return { text, key, amended: held.amended || next.text !== held.text };
 }
 
-/** A list that each entry gives as it is keeps its order. This rule is associative, thus the arrival has no effect. */
-function unite(held: readonly string[], next: readonly string[]): readonly string[] {
-    if (held.length === next.length && held.every((text, index) => text === next[index])) return held;
-    return [...new Set([...held, ...next])].sort(compare);
+/**
+ * A list that each entry gives as it is keeps its order, and the values of two different lists are sorted. This rule is associative,
+ * thus the arrival has no effect. A `Set` holds the values of different lists: an entry must not copy the values of all entries before it.
+ */
+function unite(held: ValueList, next: readonly string[]): ValueList {
+    if (held instanceof Set) {
+        for (const text of next) held.add(text);
+        return held;
+    }
+    return held.length === next.length && held.every((text, index) => text === next[index]) ? held : new Set([...held, ...next]);
 }
 
 function getOrAdd<K, V>(map: Map<K, V>, key: K, make: () => V): V {
@@ -172,59 +196,123 @@ function getOrAdd<K, V>(map: Map<K, V>, key: K, make: () => V): V {
  * one analysis, and it does each check of the log. A `snapshot` is the document of an earlier fold of the same log.
  */
 export function createFoldV1(snapshot?: string): Fold {
-    const sections = new Map<string, Map<string, FoldRecord>>();
+    const sections = new Map<string, Map<string, FoldRecord | PackedRecord>>();
     const relations = new Map<string, Set<string>>();
     let error: FoldError | null = null;
+    let kept = 0;
+
+    const contentsOf = <T>(all: Map<string, T>, section: string, make: () => T): T =>
+        getOrAdd(all, section, () => {
+            kept += COST.section + textCost(section);
+            return make();
+        });
+
+    /** The text of a record gives its one statement again, as the text of a snapshot does. */
+    function unpack(section: string, id: string, { text, key }: PackedRecord): FoldRecord {
+        const content: unknown = JSON.parse(text);
+        const [{ single, sets }] = readStatements({ [section]: { [id]: content } }).unwrapOr([{ section, id, single: [], sets: [] }]);
+        kept += COST.record + (single.length + sets.reduce((count, [, texts]) => count + texts.length, 0)) * COST.value + textCost(text);
+        return { single: new Map(single.map(([name, value]) => [name, { text: value, key, amended: false }])), sets: new Map(sets) };
+    }
 
     /** Returns `false` when a value of the snapshot changes. */
     function place({ section, id, single, sets }: Statement, key: Key | null): boolean {
         if (isBlank(id)) {
-            getOrAdd(relations, section, () => new Set<string>()).add(recordText(single, sets));
+            const contents = contentsOf(relations, section, () => new Set<string>());
+            const text = [...recordPieces(single, sets)].join("");
+            if (!contents.has(text)) kept += COST.packed + textCost(text);
+            contents.add(text);
             return true;
         }
-        const record = getOrAdd(
-            getOrAdd(sections, section, () => new Map<string, FoldRecord>()),
-            id,
-            (): FoldRecord => ({ single: new Map(), sets: new Map() }),
-        );
+        const records = contentsOf(sections, section, () => new Map<string, FoldRecord | PackedRecord>());
+        const known = records.get(id);
+        if (known === undefined) {
+            const text = [...recordPieces(single, sets)].join("");
+            kept += COST.packed + textCost(id) + textCost(text);
+            records.set(id, { text, key });
+            return true;
+        }
+        const record = "text" in known ? unpack(section, id, known) : known;
+        records.set(id, record);
         for (const [name, texts] of sets) {
             const held = record.sets.get(name);
-            record.sets.set(name, held === undefined ? texts : unite(held, texts));
+            const added = held === undefined ? texts : new Set(held instanceof Set ? texts.filter((text) => !held.has(text)) : texts);
+            const next = held === undefined ? texts : unite(held, texts);
+            if (next !== held || next instanceof Set) for (const text of added) kept += COST.value + textCost(text);
+            if (held === undefined) kept += textCost(name);
+            record.sets.set(name, next);
         }
         for (const [name, text] of single) {
             const held = record.single.get(name);
-            if (held === undefined) record.single.set(name, { text, key, amended: false });
-            else if (held.key !== null && key !== null) record.single.set(name, settle(name, { ...held, key: held.key }, { text, key, amended: false }));
-            else if (held.text !== text) return false;
+            if (held === undefined) {
+                kept += COST.value + textCost(name) + textCost(text);
+                record.single.set(name, { text, key, amended: false });
+            } else if (held.key !== null && key !== null) {
+                const settled = settle(name, { ...held, key: held.key }, { text, key, amended: false });
+                kept += textCost(settled.text) - textCost(held.text);
+                record.single.set(name, settled);
+            } else if (held.text !== text) return false;
         }
         return true;
     }
 
-    function fold(): Folded {
-        const texts = new Map<string, [id: string, text: string][]>([
+    /** The text of the document in pieces. It makes the text of one record at a time, because all of them are a second copy of the document. */
+    function* pieces(amended: AmendedAttribute[]): Generator<string> {
+        const fields = new Map<string, [id: string, held: string | FoldRecord | PackedRecord][]>([
             ["prefix", [...PREFIXES].map(([name, iri]): [string, string] => [name, JSON.stringify(iri)])],
         ]);
-        const amended: AmendedAttribute[] = [];
-        for (const [section, records] of sections) {
-            const fields = getOrAdd(texts, section, (): [string, string][] => []);
-            for (const [id, { single, sets }] of records) {
-                fields.push([
-                    id,
-                    recordText(
-                        [...single].map(([name, { text }]): [string, string] => [name, text]),
-                        sets,
-                    ),
-                ]);
-                for (const [attribute, register] of single) if (register.amended) amended.push({ section, id, attribute });
-            }
-        }
+        for (const [section, records] of sections) fields.set(section, [...(fields.get(section) ?? []), ...records]);
         let count = 0;
         for (const [section, contents] of [...relations].sort(([a], [b]) => compare(a, b))) {
-            const fields = getOrAdd(texts, section, (): [string, string][] => []);
-            for (const text of [...contents].sort(compare)) fields.push([`_:id${String(++count)}`, text]);
+            const held = getOrAdd(fields, section, (): [string, string][] => []);
+            for (const text of [...contents].sort(compare)) held.push([`_:id${String(++count)}`, text]);
         }
+        let before = "{";
+        for (const [section, contents] of [...fields].sort(([a], [b]) => compare(a, b))) {
+            yield `${before}${JSON.stringify(section)}:`;
+            before = "{";
+            for (const [id, held] of contents.sort(([a], [b]) => compare(a, b))) {
+                yield `${before}${JSON.stringify(id)}:`;
+                before = ",";
+                if (typeof held === "string") yield held;
+                else yield* heldPieces(section, id, held, amended);
+            }
+            yield before === "{" ? "{}" : "}";
+            before = ",";
+        }
+        yield "}";
         amended.sort((a, b) => compare(a.section, b.section) || compare(a.id, b.id) || compare(a.attribute, b.attribute));
-        return { document: objectText([...texts].map(([section, fields]): [string, string] => [section, objectText(fields)])), amended };
+    }
+
+    function* heldPieces(section: string, id: string, held: FoldRecord | PackedRecord, amended: AmendedAttribute[]): Generator<string> {
+        if ("text" in held) {
+            yield held.text;
+            return;
+        }
+        for (const [attribute, register] of held.single) if (register.amended) amended.push({ section, id, attribute });
+        yield* recordPieces(
+            [...held.single].map(([name, { text }]): [string, string] => [name, text]),
+            held.sets,
+        );
+    }
+
+    function fold(): Folded {
+        const amended: AmendedAttribute[] = [];
+        return { document: [...pieces(amended)].join(""), amended };
+    }
+
+    function digest(): { sha256: string; amended: AmendedAttribute[] } {
+        const amended: AmendedAttribute[] = [];
+        const hash = sha256.create();
+        const utf8 = new TextEncoder();
+        let text = "";
+        for (const piece of pieces(amended)) {
+            text += piece;
+            if (text.length < DIGEST_PIECE) continue;
+            hash.update(utf8.encode(text));
+            text = "";
+        }
+        return { sha256: bytesToHex(hash.update(utf8.encode(text)).digest()), amended };
     }
 
     if (snapshot !== undefined) {
@@ -238,10 +326,13 @@ export function createFoldV1(snapshot?: string): Fold {
         add({ eventId, scope, order, delta }) {
             if (error !== null) return;
             const statements = readDelta(delta);
+            kept += COST.entry + textCost(eventId) + textCost(scope);
             if (statements.isErr()) error = { type: "delta", eventId, path: statements.error };
             else if (!statements.value.every((statement) => place(statement, { eventId, scope, order }))) error = { type: "history" };
         },
         result: () => (error === null ? ok(fold()) : err(error)),
+        digest: () => (error === null ? ok(digest()) : err(error)),
+        kept: () => kept,
     };
 }
 
