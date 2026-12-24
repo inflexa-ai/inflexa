@@ -6,7 +6,7 @@ Do not add a PNG: it is a third copy of the same result.
 - **Width:** 89 mm for one column, 183 mm for two columns. The height obeys the content, up to 170 mm.
 - **Text:** 5 to 7 points at the final size. Do not scale a figure after you draw it.
 - **Many marks:** draw more than 10,000 marks as a raster of 300 DPI. The axes and the text stay vectors.
-- **Color:** use the colors below. A person with a color vision deficiency can tell them apart.
+- **Color:** use the colors below. A person with a color vision deficiency can tell them apart. After the last color, the first one comes again. Thus join the small groups into `Other` when a figure has more groups than colors.
 - **Labels:** give each axis its quantity and its unit, and give the number of samples.
 - **Statistics:** take a p value from the results of the analysis, corrected for its family. A plot function must not make a test of its own.
 
@@ -33,6 +33,8 @@ Run the style block of the language first.
 `save_figure` does not use `bbox_inches="tight"`, because it changes the width of the page.
 
 ```python
+from itertools import cycle
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -70,18 +72,20 @@ theme_set(theme_classic(base_size = 6, base_line_size = 0.25) +
 save_figure <- function(name, draw, width_mm = 89, height_mm = 60) {
   width <- width_mm / 25.4
   height <- height_mm / 25.4
-  cairo_pdf(paste0(name, ".pdf"), width, height, pointsize = 6)
-  draw()
-  dev.off()
+  draw_on <- function(open_device) {
+    open_device()
+    on.exit(dev.off())
+    draw()
+  }
   svg <- paste0(name, ".svg")
-  ggiraph::dsvg(svg, width, height, pointsize = 6, standalone = TRUE)
-  draw()
-  dev.off()
+  draw_on(function() cairo_pdf(paste0(name, ".pdf"), width, height, pointsize = 6))
+  draw_on(function() ggiraph::dsvg(svg, width, height, pointsize = 6, standalone = TRUE))
   # The device writes no unit for the size, and an editor then reads pixels.
   lines <- readLines(svg)
-  root <- grep("^<svg ", lines)
-  size <- sprintf("width='%smm' height='%smm'>", width_mm, height_mm)
-  lines[root] <- sub("width='[0-9.]+' height='[0-9.]+'>", size, lines[root])
+  pixels <- "^(<svg .*)width='[0-9.]+' height='[0-9.]+'>"
+  root <- grep(pixels, lines)
+  stopifnot(length(root) == 1)
+  lines[root] <- sub(pixels, sprintf("\\1width='%smm' height='%smm'>", width_mm, height_mm), lines[root])
   writeLines(lines, svg)
 }
 ```
@@ -97,7 +101,7 @@ For a ggplot `p`, call `save_figure(name, function() print(p))`.
 fig, axes = plt.subplots(1, 2, figsize=(183 * MM, 75 * MM))
 raster = len(spots) > 10_000
 size = 0.5 * 72 * 60 * MM / np.sqrt(len(spots))
-for color, (domain, part) in zip(COLORS, spots.groupby("domain", observed=True)):
+for color, (domain, part) in zip(cycle(COLORS), spots.groupby("domain", observed=True)):
     axes[0].scatter(part.x, part.y, s=size**2, color=color, linewidths=0, label=domain, rasterized=raster)
 legend = axes[0].legend(loc="center left", bbox_to_anchor=(1, 0.5))
 for handle in legend.legend_handles:
@@ -168,9 +172,9 @@ save_figure(fig, "waterfall")
 ordered = patients.sort_values("months").reset_index(drop=True)
 row_of = {patient: row for row, patient in enumerate(ordered.patient)}
 fig, ax = plt.subplots(figsize=(89 * MM, (15 + 3 * len(ordered)) * MM))
-for color, (arm, part) in zip([COLORS[5], COLORS[4]], ordered.groupby("arm")):
+for color, (arm, part) in zip(cycle(COLORS[::-1]), ordered.groupby("arm")):
     ax.barh(part.index, part.months, color=color, height=0.7, label=arm)
-for marker, (event, part) in zip("^oDs", events.groupby("event")):
+for marker, (event, part) in zip(cycle("^oDsvP*X"), events.groupby("event")):
     ax.scatter(part.month, part.patient.map(row_of), marker=marker, s=8, color="black", linewidths=0, label=event, zorder=3)
 ongoing = ordered[ordered.ongoing]
 ax.scatter(ongoing.months + 0.02 * ordered.months.max(), ongoing.index, marker=">", s=8, color=COLORS[2], linewidths=0, label="Ongoing")
@@ -190,7 +194,7 @@ order = list(pd.unique(samples.group))
 values = [samples.value[samples.group == group] for group in order]
 fig, ax = plt.subplots(figsize=(89 * MM, 70 * MM))
 boxes = ax.boxplot(values, positions=range(len(order)), widths=0.55, showfliers=False, patch_artist=True, medianprops={"color": "black"})
-for box, color in zip(boxes["boxes"], COLORS):
+for box, color in zip(boxes["boxes"], cycle(COLORS)):
     box.set(facecolor=color, alpha=0.5, linewidth=0.5)
 jitter = np.random.default_rng(0)
 for position, group in enumerate(values):
@@ -229,7 +233,8 @@ save_figure("alluvial", function() {
 ```python
 order = neighborhoods.groupby("cell_type", observed=True).logFC.median().sort_values().index
 significant = neighborhoods.SpatialFDR < 0.1
-limit = neighborhoods.logFC.abs().max()
+limit = neighborhoods.logFC.abs().max() or 1
+raster = len(neighborhoods) > 10_000
 fig, ax = plt.subplots(figsize=(89 * MM, (20 + 8 * len(order)) * MM))
 for row, cell_type in enumerate(order):
     part = neighborhoods[neighborhoods.cell_type == cell_type].sort_values("logFC")
@@ -238,8 +243,8 @@ for row, cell_type in enumerate(order):
     place = part.groupby(band).cumcount() - (part.groupby(band).logFC.transform("size") - 1) / 2
     offset = row + place * min(0.09, 0.4 / max(place.abs().max(), 1))
     chosen = significant[part.index]
-    ax.scatter(part.logFC[~chosen], offset[~chosen], s=4, color="#CCCCCC", linewidths=0)
-    points = ax.scatter(part.logFC[chosen], offset[chosen], s=4, c=part.logFC[chosen], cmap="RdBu_r", vmin=-limit, vmax=limit, linewidths=0)
+    ax.scatter(part.logFC[~chosen], offset[~chosen], s=4, color="#CCCCCC", linewidths=0, rasterized=raster)
+    points = ax.scatter(part.logFC[chosen], offset[chosen], s=4, c=part.logFC[chosen], cmap="RdBu_r", vmin=-limit, vmax=limit, linewidths=0, rasterized=raster)
 ax.axvline(0, color="black", linewidth=0.5, linestyle="--")
 ax.set_yticks(range(len(order)), order)
 ax.set(xlabel="log2 fold change of abundance", xlim=(-1.05 * limit, 1.05 * limit))
@@ -261,7 +266,7 @@ graph.add_weighted_edges_from(overlaps[overlaps.jaccard > 0.15][["term1", "term2
 places = nx.spring_layout(graph, seed=1, k=2.5 / np.sqrt(len(terms)))
 fig, ax = plt.subplots(figsize=(89 * MM, 80 * MM))
 nx.draw_networkx_edges(graph, places, ax=ax, edge_color="#BBBBBB", width=[2 * weight for _, _, weight in graph.edges(data="weight")])
-for color, (module, part) in zip(COLORS, terms.groupby("module")):
+for color, (module, part) in zip(cycle(COLORS), terms.groupby("module")):
     spots = np.array([places[term] for term in part.term])
     ax.scatter(*spots.T, s=0.8 * part.genes, color=color, linewidths=0, label=module, zorder=2)
 for term, (x, y) in places.items():
