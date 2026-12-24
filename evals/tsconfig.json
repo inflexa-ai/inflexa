@@ -19,6 +19,12 @@
       "@inflexa-ai/harness/*": [
         "../harness/src/*"
       ],
+      "zod": [
+        "./node_modules/zod/index"
+      ],
+      "zod/*": [
+        "./node_modules/zod/*/index"
+      ],
       "@/*": [
         "../cli/src/*"
       ]
