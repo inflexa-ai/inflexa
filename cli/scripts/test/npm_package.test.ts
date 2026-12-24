@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -94,5 +94,48 @@ describe("the postinstall of the npm package", () => {
         expect(cases[0]?.stderr).toContain("download failed (HTTP 404)");
         expect(cases[1]?.stderr).toContain("checksum mismatch for inflexa-linux-arm64");
         expect(cases[2]?.stderr).toContain("no prebuilt binary exists for freebsd-x64");
+    });
+});
+
+describe("the wait for the tarballs", () => {
+    /** Run the wait with a registry that gives the next of `answers` to each request, and the last one from then on. */
+    function wait(answers: string[], args: string[], until = Math.floor(Date.now() / 1000) + 60) {
+        const bin = mkdtempSync(join(root, "bin-"));
+        writeFileSync(join(bin, "answers"), answers.map((answer) => `${answer}\n`).join(""));
+        // Each fake `curl` records its URL, prints one status, and fails for the status `000`, as the real one does.
+        writeFileSync(
+            join(bin, "curl"),
+            `#!/usr/bin/env bash
+cd "${bin}"; echo "\${!#}" >> urls; status=$(head -1 answers)
+if [ "$(wc -l < answers)" -gt 1 ]; then tail -n +2 answers > next && mv next answers; fi
+printf '%s' "$status"; [ "$status" != 000 ]
+`,
+        );
+        writeFileSync(join(bin, "sleep"), "#!/usr/bin/env bash\n");
+        for (const name of ["curl", "sleep"]) chmodSync(join(bin, name), 0o755);
+        const ran = Bun.spawnSync(["bash", join(NPM_DIR, "await-tarballs.sh"), ...args], {
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, AWAIT_UNTIL: String(until) },
+        });
+        const urls = existsSync(join(bin, "urls")) ? readFileSync(join(bin, "urls"), "utf8").trim().split("\n") : [];
+        return { exitCode: ran.exitCode, stdout: ran.stdout.toString(), urls };
+    }
+
+    test("asks again after a 404 and after a network fault, and ends when each tarball answers", () => {
+        const { exitCode, urls } = wait(["404", "000", "206", "200"], ["1.2.3", "inflexa-linux-x64", "inflexa"]);
+        const platform = "https://registry.npmjs.org/@inflexa-ai/inflexa-linux-x64/-/inflexa-linux-x64-1.2.3.tgz";
+        expect({ exitCode, urls }).toEqual({
+            exitCode: 0,
+            urls: [platform, platform, platform, "https://registry.npmjs.org/@inflexa-ai/inflexa/-/inflexa-1.2.3.tgz"],
+        });
+    });
+
+    test("fails at the deadline and names the tarball", () => {
+        const { exitCode, stdout } = wait(["404"], ["1.2.3", "inflexa-linux-x64"], 0);
+        expect(exitCode).toBe(1);
+        expect(stdout).toContain("inflexa-linux-x64-1.2.3.tgz (last status: 404)");
+    });
+
+    test("fails with no package, because it then proves nothing", () => {
+        expect(wait(["206"], ["1.2.3"])).toMatchObject({ exitCode: 2, urls: [] });
     });
 });

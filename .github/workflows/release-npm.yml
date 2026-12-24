@@ -89,8 +89,10 @@ jobs:
 
       # Platform packages first, wrapper last: the wrapper pins exact
       # versions, so it must never appear on the registry before the binaries
-      # it resolves. The npm-view gate makes re-runs cheap and lets a run
-      # that died mid-sequence resume where it stopped.
+      # it resolves. `npm publish` returns before the registry serves a
+      # package, and the packages come up in any order, so the wrapper waits
+      # until each platform tarball answers. The npm-view gate makes re-runs
+      # cheap and lets a run that died mid-sequence resume where it stopped.
       #
       # Each publish gets a few attempts because the registry intermittently
       # 503s on these ~80MB binary uploads. The gate is re-checked before
@@ -101,7 +103,8 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          for name in inflexa-darwin-arm64 inflexa-darwin-x64 inflexa-linux-x64 inflexa-linux-arm64 inflexa-win32-x64 inflexa; do
+          publish() {
+            local name="$1" attempt
             for attempt in 1 2 3; do
               if npm view "@inflexa-ai/${name}@${VERSION}" version >/dev/null 2>&1; then
                 echo "@inflexa-ai/${name}@${VERSION} is already on npm — skipping"
@@ -117,4 +120,12 @@ jobs:
               fi
               sleep $((30 * attempt))
             done
-          done
+          }
+          names=$(jq -r '.optionalDependencies | keys[] | ltrimstr("@inflexa-ai/")' npm-dist/inflexa/package.json)
+          mapfile -t platforms <<< "$names"
+          for name in "${platforms[@]}"; do publish "$name"; done
+          # The two waits share this limit.
+          export AWAIT_UNTIL=$(($(date +%s) + 1800))
+          .github/npm/await-tarballs.sh "$VERSION" "${platforms[@]}"
+          publish inflexa
+          .github/npm/await-tarballs.sh "$VERSION" inflexa
