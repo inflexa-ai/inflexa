@@ -10,18 +10,24 @@
 import OpenAI from "openai";
 import { ResultAsync, err, ok, okAsync, type Result } from "neverthrow";
 
-import { scopeWorkloadId } from "../auth/types.js";
+import { scopeWorkloadId, type ResolvableSession } from "../auth/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { createRetry, failureOf, headersForAttempt, type HookCall } from "./ai-sdk.js";
 import { DEFAULT_SUSPEND_ON, type ProviderError, type SuspendOn } from "./errors.js";
 import type { ResolveRequestHeaders } from "./request-headers.js";
 import type { EmbeddingProvider, FetchLike } from "./types.js";
-import type { AgentSession } from "../auth/types.js";
 
 const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
 /** Vector width of the default model — `text-embedding-3-small` emits 1536-dim vectors. */
 const DEFAULT_EMBEDDING_DIMENSIONS = 1536;
+/**
+ * The {@link EmbeddingProvider.minSimilarity} of `text-embedding-3-small`. In a measurement, 16 of 18 right files were at
+ * 0.318 or higher, two were at 0.269 and 0.289, and the searches with no right file reached 0.47. The value is the middle
+ * of the gap at 0.289 to 0.318, because a lost file is worse than a weak hit. A host that serves the model under another
+ * id, for example with the prefix of a gateway, gives this value itself.
+ */
+export const TEXT_EMBEDDING_3_SMALL_MIN_SIMILARITY = 0.3;
 /**
  * The retries of one embed call: the default count of the OpenAI client. The
  * harness envelope owns them, and the client makes one attempt, thus the
@@ -44,6 +50,11 @@ export type EmbeddingProviderDeps = {
      * the matching width.
      */
     readonly dimensions?: number;
+    /**
+     * The measured value of the configured model (see {@link EmbeddingProvider.minSimilarity}). Only
+     * `text-embedding-3-small` has a default, because the value of one model says nothing about another.
+     */
+    readonly minSimilarity?: number;
     readonly resolveRequestHeaders?: ResolveRequestHeaders;
     /** Absent, the provider uses `DEFAULT_SUSPEND_ON`. */
     readonly suspendOn?: SuspendOn;
@@ -65,13 +76,15 @@ export function createEmbeddingProvider(deps: EmbeddingProviderDeps): EmbeddingP
     });
     const model = deps.model ?? DEFAULT_EMBEDDING_MODEL;
     const dimensions = deps.dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS;
+    const minSimilarity = deps.minSimilarity ?? (model === DEFAULT_EMBEDDING_MODEL ? TEXT_EMBEDDING_3_SMALL_MIN_SIMILARITY : undefined);
     const suspendOn = deps.suspendOn ?? DEFAULT_SUSPEND_ON;
     const logger = deps.logger ?? createNoopLogger();
 
-    function embed(texts: readonly string[], session: AgentSession): ResultAsync<number[][], ProviderError> {
+    function embed(texts: readonly string[], session: ResolvableSession): ResultAsync<number[][], ProviderError> {
         if (texts.length === 0) return okAsync([]);
 
-        const workload = `${session.scope.kind}:${scopeWorkloadId(session.scope)}`;
+        const { scope } = session;
+        const workload = `${scope.kind}:${scope.kind === "project" ? scope.projectId : scopeWorkloadId(scope)}`;
         const run = async (): Promise<Result<number[][], ProviderError>> => {
             const hookCall: HookCall = { unsettled: false };
             const retry = createRetry(undefined, logger, EMBEDDING_MAX_RETRIES, suspendOn, hookCall);
@@ -92,5 +105,5 @@ export function createEmbeddingProvider(deps: EmbeddingProviderDeps): EmbeddingP
         return new ResultAsync(run());
     }
 
-    return { embed, dimensions };
+    return { embed, dimensions, minSimilarity };
 }

@@ -2,7 +2,9 @@ import { describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 
 import { createEmbeddingProvider } from "../embedding.js";
+import type { ReadScope, ResolvableSession } from "../../auth/types.js";
 import { makeSession } from "../__fixtures__/session.js";
+import type { ResolveRequestHeaders } from "../request-headers.js";
 import type { FetchLike } from "../types.js";
 
 const hostHeaders: Record<string, string> = {
@@ -68,6 +70,36 @@ describe("createEmbeddingProvider.embed", () => {
             [0.1, 0.2, 0.3],
             [0.4, 0.5, 0.6],
         ]);
+    });
+
+    it("gives the hook the project of a search with no analysis, and names it in a failure", async () => {
+        const scopes: ReadScope[] = [];
+        const session: ResolvableSession = { ...makeSession(), scope: { kind: "project", projectId: "P" } };
+        const fake = fakeEmbeddingFetch([{ object: "embedding", index: 0, embedding: [0.1] }]);
+        const over = (hook: ResolveRequestHeaders) =>
+            createEmbeddingProvider({ baseURL: "http://billing.test/openai", token: "t", resolveRequestHeaders: hook, fetch: fake.fetch });
+
+        const embedded = await over(({ scope }) => {
+            scopes.push(scope);
+            return okAsync(hostHeaders);
+        }).embed(["alpha"], session);
+        const refused = await over(() => errAsync({ reason: "no funds", suspend: true })).embed(["alpha"], session);
+
+        expect(embedded._unsafeUnwrap()).toEqual([[0.1]]);
+        expect(scopes).toEqual([{ kind: "project", projectId: "P" }]);
+        expect(fake.lastHeaders().get("X-Attribution-Context")).toBe("ctx-emb");
+        expect(refused._unsafeUnwrapErr().type).toBe("suspend");
+        expect(refused._unsafeUnwrapErr().message).toContain("project:P");
+    });
+
+    it("gives the lowest similarity that the host names, and none for a model with no measurement", () => {
+        const deps = { baseURL: "http://billing.test/openai", token: "t" };
+        const custom = { ...deps, model: "m", dimensions: 8 };
+
+        expect(createEmbeddingProvider({ ...custom, minSimilarity: 0.4 })).toMatchObject({ dimensions: 8, minSimilarity: 0.4 });
+        expect(createEmbeddingProvider(custom).minSimilarity).toBeUndefined();
+        expect(createEmbeddingProvider(deps).minSimilarity).toBe(0.3);
+        expect(createEmbeddingProvider({ ...deps, model: "text-embedding-3-small" }).minSimilarity).toBe(0.3);
     });
 
     it("re-keys out-of-order response data by index", async () => {
