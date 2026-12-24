@@ -3,8 +3,8 @@
  *
  * First come the matches by words: each word of the query is in the name, the path, a column name, or the own note of an
  * item, a group, or a dimension. The whole text in the name comes first, then the weakest of the best places of the words
- * gives the order. Then comes the cosine rank of the notes that have an embedding of the width of the query. No hit
- * comes twice. A group is one hit.
+ * gives the order. Then comes the cosine rank of the notes that have an embedding of the width of the query and are
+ * not weak for it. No hit comes twice. A group is one hit.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -27,6 +27,9 @@ export const FILE_HIT_WORDS_CHARS = 400;
 
 /** The most items of a reach within the cost that the spec states. A search past it gives its hits, and the tool logs it. */
 export const FILE_SEARCH_BOUND = 50_000;
+
+/** With no lowest similarity, nothing tells a weak note from a near one, thus only the nearest few are hits by meaning. */
+const UNMEASURED_SEMANTIC_HITS = 5;
 
 /** The places of a word, the best one first. The statement gives a place as its position here, from 1. */
 const PLACES = ["name", "path", "column", "note"] as const;
@@ -72,11 +75,12 @@ export type FileSearchPosition = {
 };
 
 /**
- * `vector` is the embedding of the query, never an empty array, and its width selects the notes. With `null` only matches
- * by words come, and only with `null` can `after` give the position that the matches must follow.
+ * `vector` is the embedding of the query, never an empty array, and its width selects the notes. `minSimilarity` is the
+ * lowest cosine similarity of a hit by meaning, or `null` for a model with no such value. With the `vector` `null` only
+ * matches by words come, and only then can `after` give the position that the matches must follow.
  */
 export type FileSearchQuery = (
-    | { readonly vector: readonly number[] | null; readonly after?: never }
+    | { readonly vector: readonly number[]; readonly minSimilarity: number | null; readonly after?: never }
     | { readonly vector: null; readonly after?: FileSearchPosition }
 ) & {
     readonly reach: FileSearchReach;
@@ -166,8 +170,9 @@ function lowerSql(text: string): string {
  *
  * With a vector, `matched` keeps each match by words, thus `semantic` gives none of them, also none past the limit of
  * `worded`. `worded` leaves half of the limit, without the fraction, to `semantic`, or fewer places when `semantic` has
- * fewer rows. `noted` reads each note of the reach one time and keeps the distance, not the embedding, thus no sort and
- * no hash holds a vector.
+ * fewer rows. `semantic` drops the weak notes before its limit, thus the matches by words take their places. `noted`
+ * reads each note of the reach one time and keeps the distance, not the embedding, thus no sort and no hash holds a
+ * vector.
  */
 export function fileSearchStatement(query: FileSearchQuery): { readonly text: string; readonly values: unknown[] } {
     const values: unknown[] = [];
@@ -301,7 +306,7 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
             WHERE num_nulls(VARIADIC p.places) < 1`;
     const order = "ORDER BY rank, distance, key, owner_id, owner_kind, scope";
 
-    if (vector === null) {
+    if (query.vector === null) {
         withs.push(`worded AS (
         SELECT * FROM (${matches}
         ) AS matched
@@ -311,15 +316,20 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
     } else {
         const typedJoin =
             types === null ? "" : "LEFT JOIN cortex_items i ON o.scope = 'item' AND i.owner_id = o.owner_id AND i.owner_kind = o.owner_kind AND i.path = o.key";
+        // The bound is on the distance, not on `1 - distance`: that second subtraction rounds, and it can drop a note exactly
+        // at the value. The `NaN` distance of a zero vector is above each bound.
+        const near = query.minSimilarity === null ? "true" : `o.distance <= 1 - ${param(query.minSimilarity)}::float8`;
+        const semanticLimit = query.minSimilarity === null ? `LEAST(${limit}, ${UNMEASURED_SEMANTIC_HITS})` : limit;
         withs.push(`matched AS MATERIALIZED (${matches})`);
         withs.push(`semantic AS (
             SELECT o.owner_id, o.owner_kind, o.scope, o.key, ${SEMANTIC_RANK} AS rank, o.distance, NULL::int[] AS places
             FROM noted o ${typedJoin}
             WHERE ${notCovered("o", "o.key")}
+              AND ${near}
               AND ${types === null ? "true" : `COALESCE(o.note_type, ${itemTypeSql("i")}) = ANY(${types})`}
               AND NOT EXISTS (SELECT FROM matched e WHERE e.owner_id = o.owner_id AND e.owner_kind = o.owner_kind AND e.scope = o.scope AND e.key = o.key)
             ${order}
-            LIMIT ${limit})`);
+            LIMIT ${semanticLimit})`);
         withs.push(`worded AS (
             SELECT * FROM matched
             ${order}

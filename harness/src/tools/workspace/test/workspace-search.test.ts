@@ -186,7 +186,7 @@ describe("workspace_search over the view of the session", () => {
     it.each([1, 30])("shows only the id of another analysis with %p hits, and the model reads the name", async (count) => {
         const description = "Treated against control. ".repeat(16);
         for (let i = 0; i < count; i += 1) await output("B", "P", `runs/r1/de/output/de-${String(i)}.csv`, { note: { description, kind: "result-table" } });
-        const tool = toolFor({});
+        const tool = toolFor({}, undefined, undefined, { ...embedding, minSimilarity: 0 });
         const input = { query: "differential expression", limit: 50 };
 
         const result = (await tool.execute(input, contextOf()))._unsafeUnwrap();
@@ -378,6 +378,17 @@ describe("workspace_search over the view of the session", () => {
 
         expect(inputSchema.safeParse({ query: "a".repeat(1_000) }).success).toBe(true);
         expect(inputSchema.safeParse({ query: "a".repeat(1_001) }).success).toBe(false);
+    });
+
+    it("gives no hit by meaning below the lowest similarity of its provider, and 5 for a provider with none", async () => {
+        await output("A", "P", "runs/r1/de/output/far.csv", { embedding: [0.5, 0.8, 0] });
+        for (let index = 0; index < 5; index++) await output("A", "P", `runs/r1/de/output/${index}.csv`, { embedding: [0.4, 0.9, 0] });
+        const search = async (minSimilarity?: number): Promise<number> => {
+            const tool = toolFor({}, undefined, undefined, { ...embedding, minSimilarity });
+            return (await tool.execute({ query: "lunch menu", limit: 8 }, contextOf()))._unsafeUnwrap().results.length;
+        };
+
+        expect([await search(0.6), await search(0.5), await search()]).toEqual([0, 1, 5]);
     });
 
     it("says that the search by meaning failed when the embedding is empty", async () => {

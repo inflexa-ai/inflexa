@@ -208,7 +208,8 @@ async function register(deps: { readonly pool: Pool }, postCtx: PostStepContext,
 
 async function search(pool: Pool, analysisId: string, { vector, text }: Pick<FileSearchQuery, "vector"> & { readonly text: string }): Promise<FileHit[]> {
     const reach = { analysisIds: [analysisId], indexRootIds: [], outputs: [] } as const;
-    return (await searchFiles(pool, { reach, limit: 50, vector, ...searchedText(text) }))._unsafeUnwrap().hits;
+    const meaning = vector === null ? { vector } : { vector, minSimilarity: null };
+    return (await searchFiles(pool, { reach, limit: 50, ...meaning, ...searchedText(text) }))._unsafeUnwrap().hits;
 }
 
 const cleanups: Array<() => Promise<void>> = [];

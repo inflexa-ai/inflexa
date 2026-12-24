@@ -240,6 +240,7 @@ describe("the migration that keeps one item for each file", () => {
             await searchFiles(pool, {
                 reach: { analysisIds: ["a1"], indexRootIds: ["d1"], outputs: [] },
                 vector: [1, 0, 0],
+                minSimilarity: null,
                 ...searchedText("padj"),
                 limit: 10,
             })
