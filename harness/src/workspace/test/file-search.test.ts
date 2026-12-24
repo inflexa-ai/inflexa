@@ -8,6 +8,7 @@ import { searchReadableFiles, type ReadableFileHit, type ReadableFilePage, type 
 
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { silentLogger } from "../../__tests__/setup/logger.js";
+import type { ReadScope } from "../../auth/types.js";
 import type { Logger } from "../../lib/logger.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
@@ -17,7 +18,7 @@ import { copyOutputColumns, recordStoredFiles, upsertListedItems, upsertStepItem
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createWorkspaceSearchTool } from "../../tools/workspace/workspace-search.js";
 import { diskReads } from "../__fixtures__/read-access.js";
-import type { ProjectSibling, ReaderSession, ReadScope, ResolveProjectView } from "../project-view.js";
+import type { ProjectSibling, ReaderSession, ResolveProjectView } from "../project-view.js";
 import { createReadAccess, type ReadAccess } from "../read-access.js";
 
 const DE = "runs/r1/de/output/de.csv";

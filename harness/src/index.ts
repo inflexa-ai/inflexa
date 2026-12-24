@@ -378,6 +378,8 @@ export type {
     Scope,
     AnalysisScope,
     IndexRootScope,
+    ProjectScope,
+    ReadScope,
     Credential,
     Provenance,
     RunFrame,
@@ -393,7 +395,7 @@ export { makeLocalAuth } from "./auth/local-auth-context.js";
 // `openai-compatible`.
 export { createConfiguredAiSdkProvider, DEFAULT_MAX_OUTPUT_TOKENS } from "./providers/ai-sdk.js";
 export type { AiSdkProviderConfig, ConfiguredAiSdkProviderDeps, ProviderHostPolicy } from "./providers/ai-sdk.js";
-export { createEmbeddingProvider } from "./providers/embedding.js";
+export { createEmbeddingProvider, TEXT_EMBEDDING_3_SMALL_MIN_SIMILARITY } from "./providers/embedding.js";
 export type { EmbeddingProviderDeps } from "./providers/embedding.js";
 export type {
     BoundModel,
@@ -830,12 +832,10 @@ export { EMPTY_PROJECT_VIEW, MAX_ASKED_ANALYSES, MAX_LISTED_SIBLINGS } from "./w
 export type {
     OutputFolder,
     ProjectIndexRoot,
-    ProjectScope,
     ProjectSibling,
     ProjectView,
     ProjectViewAsk,
     ReaderSession,
-    ReadScope,
     ResolveProjectView,
 } from "./workspace/project-view.js";
 // The search over the files that a session or a person can read, for a route of a host. It calls no model.

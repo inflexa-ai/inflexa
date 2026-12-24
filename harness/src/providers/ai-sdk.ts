@@ -14,7 +14,7 @@ import { APICallError, type LanguageModelV4, type LanguageModelV4StreamPart } fr
 import { retryWithExponentialBackoff, type RetryFunction } from "@ai-sdk/provider-utils";
 import { trace } from "@opentelemetry/api";
 
-import { scopeResource, scopeWorkloadId, type AgentSession } from "../auth/types.js";
+import { scopeResource, scopeWorkloadId, type AgentSession, type ResolvableSession } from "../auth/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
@@ -505,7 +505,7 @@ export type HookCall = {
 };
 
 /** A refusal of the hook throws `HeadersRefused`. */
-export async function headersForAttempt(hook: ResolveRequestHeaders | undefined, session: AgentSession, call: HookCall): Promise<Record<string, string>> {
+export async function headersForAttempt(hook: ResolveRequestHeaders | undefined, session: ResolvableSession, call: HookCall): Promise<Record<string, string>> {
     call.unsettled = true;
     const resolved = await requestHeadersFor(hook, session);
     call.unsettled = false;
