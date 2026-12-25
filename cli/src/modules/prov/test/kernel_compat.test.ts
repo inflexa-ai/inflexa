@@ -53,11 +53,12 @@ function commandKind(command: { readonly kind: string }): string {
     return command.kind;
 }
 
+/** The lifecycle events of the fixture. The kernel after 0.12.0 has no event for an input. */
+const LIFECYCLE_KINDS: ReadonlySet<string> = new Set(["analysis_created", "input_added", "input_removed"]);
+
 const executionEvents = fixture.events.filter(
     (e) =>
-        e.type !== "analysis_created" &&
-        e.type !== "input_added" &&
-        e.type !== "input_removed" &&
+        !LIFECYCLE_KINDS.has(e.type) &&
         // Widened to `string`: the current ProvCommandRef types `kind` as the literal "command", but the
         // frozen pre-kernel fixture holds the retired "file_tool" value behind the cast above.
         !(e.type === "command_executed" && commandKind(e.command) !== "command"),

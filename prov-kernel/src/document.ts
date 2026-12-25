@@ -3,7 +3,6 @@ import { ProvDocument, type UnifiedOptions } from "@inflexa-ai/tsprov";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
     ProvActor,
-    ProvInputRef,
     ProvModelId,
     ProvRunRef,
     ProvPlanApprovalRef,
@@ -27,6 +26,7 @@ import type {
     ProvSessionRef,
     ProvTemplateRender,
 } from "./types.js";
+import { shellText } from "./shell_text.js";
 
 // The tsprov-facing layer: seeding, appending to, and serializing an analysis's PROV document.
 // The `@inflexa-ai/tsprov` dependency is confined to this file — hosts drive core provenance
@@ -93,7 +93,6 @@ export type ProvDocumentModelOptions = {
  */
 export type ProvDocumentModelInternal = {
     analysisQName(analysisId: string): string;
-    inputQName(input: ProvInputRef): string;
     runQName(runId: string): string;
     stepQName(step: ProvStepRef): string;
     fileQName(file: ProvFileKey): string;
@@ -109,8 +108,6 @@ export type ProvDocumentModelInternal = {
         activityType: string,
     ): { analysisQn: string; actionQn: string; time: string; agentQn: string };
     appendCreation(doc: ProvDocument, analysisId: string, actor: ProvActor): void;
-    appendInputAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, input: ProvInputRef, derivedFromAnalysisId: string | null): void;
-    appendInputRemoved(doc: ProvDocument, analysisId: string, actor: ProvActor, input: ProvInputRef): void;
     appendRunStarted(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvRunRef): void;
     appendRunCompleted(doc: ProvDocument, analysisId: string, actor: ProvActor, outcome: ProvRunOutcome): void;
     appendPlanApproved(doc: ProvDocument, analysisId: string, actor: ProvActor, approval: ProvPlanApprovalRef): void;
@@ -147,16 +144,7 @@ export type ProvDocumentModelInternal = {
  */
 export type ProvDocumentModel = Pick<
     ProvDocumentModelInternal,
-    | "analysisQName"
-    | "inputQName"
-    | "runQName"
-    | "stepQName"
-    | "fileQName"
-    | "commandQName"
-    | "modelAgentQName"
-    | "freshDocument"
-    | "loadDocument"
-    | "appendLifecycleAction"
+    "analysisQName" | "runQName" | "stepQName" | "fileQName" | "commandQName" | "modelAgentQName" | "freshDocument" | "loadDocument" | "appendLifecycleAction"
 >;
 
 /** The host constructor: the full model, typed to the supported {@link ProvDocumentModel} surface. */
@@ -185,9 +173,13 @@ function templateAttributes(render: ProvTemplateRender | undefined): Record<stri
     return attributes;
 }
 
-/** Replace every character a PROV qualified-name localpart disallows, so any string can seed an identifier. */
-function qnameSafe(s: string): string {
-    return s.replace(/[^A-Za-z0-9_-]/g, "_");
+/**
+ * A field that comes before a `|` in the digest of a source. An empty field reads as an absent one, and a `|` moves the
+ * border between two fields. Each one gives two sources one name, thus the kernel refuses the event.
+ */
+function sourceField(s: string): string {
+    if (s === "" || s.includes("|")) throw new Error("a field of a download source is empty or holds a `|`");
+    return s;
 }
 
 /**
@@ -221,20 +213,15 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         return `${NS_PREFIX}:analysis-${analysisId}`;
     }
 
-    /** A stable input-entity QName keyed by (source anchor, path), so an add and its later removal touch the same entity. */
-    function inputQName(input: ProvInputRef): string {
-        return `${NS_PREFIX}:input-${digest(`${input.anchorId ?? ""}|${input.path}`)}`;
-    }
-
     /** Declare (re-declare) the responsible agent on `doc`, returning its QName. Re-declaration is fine — `unified()` collapses it later. */
     function appendAgent(doc: ProvDocument, actor: ProvActor): string {
         switch (actor.kind) {
             case "user": {
-                const qn = `${NS_PREFIX}:agent-user-${qnameSafe(actor.id)}`;
-                doc.agent(qn, {
-                    "prov:type": "prov:Person",
-                    "inflexa:email": actor.email,
-                });
+                // The replacement can give two ids one text, thus the digest of the id tells them apart. A safe id holds no
+                // dot, thus it is never equal to the name of another id.
+                const safe = actor.id.replace(/[^A-Za-z0-9_-]/g, "_");
+                const qn = `${NS_PREFIX}:agent-user-${safe === actor.id ? safe : `${safe}.${digest(actor.id)}`}`;
+                doc.agent(qn, { "prov:type": "prov:Person" });
                 return qn;
             }
             case "anonymous": {
@@ -257,13 +244,6 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
                 throw new Error(`unhandled actor kind: ${String(never)}`);
             }
         }
-    }
-
-    /** Declare (re-declare) an input entity on `doc`, returning its QName. */
-    function appendInput(doc: ProvDocument, input: ProvInputRef): string {
-        const qn = inputQName(input);
-        doc.entity(qn, { "prov:type": "inflexa:Input", "inflexa:path": input.path, "inflexa:isDir": input.isDir });
-        return qn;
     }
 
     /** A fresh provenance document for an analysis: the namespace plus the subject entity. */
@@ -300,8 +280,8 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         return { analysisQn, agentQn, time };
     }
 
-    // The analysis-lifecycle builders (create / add-input / remove-input) each mint a fresh action
-    // activity stamped at append time — one distinct activity per genuinely distinct user action.
+    // The analysis-lifecycle builder mints a fresh action activity stamped at append time — one
+    // distinct activity per genuinely distinct user action.
     // The execution builders (run / step / file) instead key off deterministic QNames so durable
     // workflow re-execution on recovery re-emits the same records and unified() dedups them.
 
@@ -329,23 +309,6 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         const { analysisQn, actionQn, time, agentQn } = appendLifecycleAction(doc, analysisId, actor, "inflexa:CreateAnalysis");
         doc.wasGeneratedBy(analysisQn, actionQn, time);
         doc.wasAttributedTo(analysisQn, agentQn);
-    }
-
-    /** Append the PROV records for an input addition: the action used the input, and the analysis derives from it. */
-    function appendInputAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, input: ProvInputRef, derivedFromAnalysisId: string | null): void {
-        const { analysisQn, actionQn, time, agentQn } = appendLifecycleAction(doc, analysisId, actor, "inflexa:AddInput");
-        const inputQn = appendInput(doc, input);
-        doc.used(actionQn, inputQn, time);
-        doc.wasAttributedTo(inputQn, agentQn);
-        doc.wasDerivedFrom(analysisQn, inputQn);
-        if (derivedFromAnalysisId) doc.wasDerivedFrom(inputQn, analysisQName(derivedFromAnalysisId));
-    }
-
-    /** Append the PROV records for an input removal: the input was invalidated by the action. */
-    function appendInputRemoved(doc: ProvDocument, analysisId: string, actor: ProvActor, input: ProvInputRef): void {
-        const { actionQn, time } = appendLifecycleAction(doc, analysisId, actor, "inflexa:RemoveInput");
-        const inputQn = appendInput(doc, input);
-        doc.wasInvalidatedBy(inputQn, actionQn, time);
     }
 
     /** The run-activity QName — one activity per run regardless of how many events reference it. */
@@ -606,12 +569,12 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
                 : undefined;
         const unresolvedScript = command.scriptPath !== undefined && scriptKey === undefined ? command.scriptPath : undefined;
 
-        // Args are joined into one string. No formal start/end time — the only timestamp at this
-        // seam is replay-unstable.
+        // No formal start/end time — the only timestamp here is replay-unstable. The arguments are one
+        // text and not a list, because an attribute holds a set of values: a repeated argument goes away.
         doc.activity(cmdQn, undefined, undefined, {
             "prov:type": "inflexa:Command",
             "inflexa:command": command.command,
-            "inflexa:args": command.args !== undefined && command.args.length > 0 ? command.args.join(" ") : undefined,
+            "inflexa:args": command.args !== undefined && command.args.length > 0 ? shellText(command.args) : undefined,
             "inflexa:exitCode": command.exitCode,
             "inflexa:durationMs": command.durationMs,
             "inflexa:unresolvedScript": unresolvedScript,
@@ -775,12 +738,13 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
 
     /**
      * Declare the entity of a source and the derivation of the file from it. A download and a read of the same file write
-     * the same identifiers, thus the records of a document that holds the two merge.
+     * the same identifiers, thus the records of a document that holds the two merge. The id of the derivation covers its
+     * ends and its attribute, thus two derivations with one id never differ.
      */
     function appendDownloadSource(doc: ProvDocument, file: ProvFileKey, source: ProvDownloadSource): void {
-        const derivationId = `${NS_PREFIX}:deriv-source-${fileDigest(file)}`;
+        const derivationId = (sourceKey: string): string => `${NS_PREFIX}:deriv-source-${fileDigest(file)}-${digest(sourceKey)}`;
         if (source.kind === "repository") {
-            const commitQn = `${NS_PREFIX}:commit-${digest(`${source.host}|${source.repository}|${source.commit}`)}`;
+            const commitQn = `${NS_PREFIX}:commit-${digest(`${sourceField(source.host)}|${sourceField(source.repository)}|${source.commit}`)}`;
             doc.entity(commitQn, {
                 "prov:type": "inflexa:RepositoryCommit",
                 "prov:label": `${source.host}/${source.repository}@${source.commit}`,
@@ -788,12 +752,14 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
                 "inflexa:repository": source.repository,
                 "inflexa:commit": source.commit,
             });
-            doc.wasDerivedFrom(fileQName(file), commitQn, undefined, undefined, undefined, derivationId, { "inflexa:repositoryPath": source.path });
+            doc.wasDerivedFrom(fileQName(file), commitQn, undefined, undefined, undefined, derivationId(`${commitQn}|${source.path}`), {
+                "inflexa:repositoryPath": source.path,
+            });
             return;
         }
-        const accession = source.kind === "geo" ? source.accession : undefined;
-        const dataset = source.kind === "dataset" ? source.name : undefined;
-        const version = source.kind === "dataset" ? source.version : undefined;
+        const accession = source.kind === "geo" ? sourceField(source.accession) : undefined;
+        const dataset = source.kind === "dataset" ? sourceField(source.name) : undefined;
+        const version = source.kind === "dataset" ? sourceField(source.version) : undefined;
         // The digest covers each attribute, thus two entities with one identifier never differ under the last-write-wins unify.
         const sourceQn = `${NS_PREFIX}:source-${digest(`${accession ?? ""}|${dataset ?? ""}|${version ?? ""}|${source.url}`)}`;
         doc.entity(sourceQn, {
@@ -804,7 +770,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:dataset": dataset,
             "inflexa:version": version,
         });
-        doc.wasDerivedFrom(fileQName(file), sourceQn, undefined, undefined, undefined, derivationId);
+        doc.wasDerivedFrom(fileQName(file), sourceQn, undefined, undefined, undefined, derivationId(sourceQn));
     }
 
     /**
@@ -1065,7 +1031,6 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
 
     return {
         analysisQName,
-        inputQName,
         runQName,
         stepQName,
         fileQName,
@@ -1076,8 +1041,6 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         loadDocument,
         appendLifecycleAction,
         appendCreation,
-        appendInputAdded,
-        appendInputRemoved,
         appendRunStarted,
         appendRunCompleted,
         appendPlanApproved,

@@ -8,7 +8,6 @@ import type {
     ProvCommandRef,
     ProvDownloadRef,
     ProvFileRef,
-    ProvInputRef,
     ProvModelId,
     ProvRunRef,
     ProvRunOutcome,
@@ -16,7 +15,7 @@ import type {
     ProvStepRef,
     ProvUsedInputRef,
 } from "../types/prov.ts";
-import { provModel, provSubject } from "../modules/prov/document.ts";
+import { cliProvDigest, provModel, provSubject } from "../modules/prov/document.ts";
 
 // Statement production goes through `applyProvEvent` (the kernel's sole supported producer); these
 // helpers keep the per-builder call shape the prov fixtures were written against, so a document reads
@@ -32,14 +31,11 @@ export function appendCreation(doc: ProvDocument, analysisId: string, actor: Pro
     applyProvEvent(provModel, doc, { type: "analysis_created", analysisId, actor });
 }
 
-/** An input added to the analysis scope, possibly derived from another analysis's outputs. */
-export function appendInputAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, input: ProvInputRef, derivedFromAnalysisId: string | null): void {
-    applyProvEvent(provModel, doc, { type: "input_added", analysisId, actor, input, derivedFromAnalysisId });
-}
-
-/** An input removed from the analysis scope. */
-export function appendInputRemoved(doc: ProvDocument, analysisId: string, actor: ProvActor, input: ProvInputRef): void {
-    applyProvEvent(provModel, doc, { type: "input_removed", analysisId, actor, input });
+/** Declare an input as a stored document of the kernel 0.12.0 holds it, and return its QName. No later kernel writes one. */
+export function declareStoredInput(doc: ProvDocument, path: string, isDir: boolean): string {
+    const qn = `inflexa:input-${cliProvDigest(`anchor1|${path}`)}`;
+    doc.entity(qn, { "prov:type": "inflexa:Input", "inflexa:path": path, "inflexa:isDir": isDir });
+    return qn;
 }
 
 /** A run opened under the analysis. */

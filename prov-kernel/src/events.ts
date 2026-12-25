@@ -8,7 +8,6 @@ import type {
     ProvCallRef,
     ProvCommandRef,
     ProvFileRef,
-    ProvInputRef,
     ProvModelId,
     ProvPlanApprovalRef,
     ProvReportBlockRef,
@@ -36,14 +35,6 @@ import type {
  */
 export type ProvEvent =
     | { type: "analysis_created"; analysisId: string; actor: ProvActor }
-    | {
-          type: "input_added";
-          analysisId: string;
-          actor: ProvActor;
-          input: ProvInputRef;
-          derivedFromAnalysisId: string | null;
-      }
-    | { type: "input_removed"; analysisId: string; actor: ProvActor; input: ProvInputRef }
     | { type: "run_started"; analysisId: string; actor: ProvActor; run: ProvRunRef }
     | { type: "run_completed"; analysisId: string; actor: ProvActor; outcome: ProvRunOutcome }
     | { type: "plan_approved"; analysisId: string; actor: ProvActor; approval: ProvPlanApprovalRef }
@@ -112,12 +103,6 @@ export function applyProvEvent(model: ProvDocumentModel, doc: ProvDocument, even
     switch (event.type) {
         case "analysis_created":
             m.appendCreation(doc, event.analysisId, event.actor);
-            return;
-        case "input_added":
-            m.appendInputAdded(doc, event.analysisId, event.actor, event.input, event.derivedFromAnalysisId);
-            return;
-        case "input_removed":
-            m.appendInputRemoved(doc, event.analysisId, event.actor, event.input);
             return;
         case "run_started":
             m.appendRunStarted(doc, event.analysisId, event.actor, event.run);
