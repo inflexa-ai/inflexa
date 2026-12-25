@@ -51,6 +51,7 @@ import { isUnknownArray } from "../lib/unknown-array.js";
 import { nullProtoRecord } from "../lib/null-proto.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { normalizeEchartSpec } from "../tools/display/normalize-echart-spec.js";
+import { inChangeOrder, isChangeColumn } from "./change-column.js";
 import { type PresetAxisTitles, type PresetClassification } from "./chart-presets.js";
 import { categoryInterval, INTERVAL_RENDERER, LABEL_LINE_SHARE, OUTLINE_RENDERER, VIOLIN_GRID_POINTS } from "./chart-renderers.js";
 import {
@@ -95,7 +96,7 @@ import {
     firstAppearance,
     guideLine,
     guideMarkLine,
-    isNullCategory,
+    groupColor,
     nameEmptyCells,
     noNumberFault,
     orderCategories,
@@ -150,16 +151,6 @@ type BaseChartType = Exclude<ChartType, ModuleOnlyType>;
 type ChartOrientation = ChartSeries["orientation"];
 
 /**
- * The item style of one grouped series of a base chart type.
- *
- * A null category states no finding, thus it recedes behind the categories that do. Every other series
- * names no color, and the theme palette assigns one by the series order.
- */
-function nullCategoryStyle(name: Cell | undefined): EchartOption {
-    return isNullCategory(name) ? { itemStyle: { color: MUTED_CHART_COLOR } } : {};
-}
-
-/**
  * The color of one category under a focus, or `undefined` when the chart declares no focus.
  *
  * A focus names the categories of the finding. Each named category takes the one focus color, and every
@@ -171,10 +162,21 @@ function focusColor(focus: ReadonlySet<string> | undefined, category: Cell | und
     return focus.has(String(category)) ? FOCUS_CHART_COLOR : MUTED_CHART_COLOR;
 }
 
-/** The item style of one grouped series: the focus color where the chart declares a focus, else the null rule. */
-function categoryStyle(name: Cell | undefined, focus: ReadonlySet<string> | undefined): EchartOption {
-    const color = focusColor(focus, name);
-    return color !== undefined ? { itemStyle: { color } } : nullCategoryStyle(name);
+/** The color that one grouped series states: the focus color where the chart declares a focus, else the color of its group. */
+function seriesColor(name: Cell | undefined, focus: ReadonlySet<string> | undefined, isChange: boolean): string | undefined {
+    return focusColor(focus, name) ?? groupColor(name, isChange);
+}
+
+/** The item style of one grouped series. A series that states no color takes the next one of the theme palette. */
+function categoryStyle(name: Cell | undefined, focus: ReadonlySet<string> | undefined, isChange: boolean): EchartOption {
+    const color = seriesColor(name, focus, isChange);
+    return color === undefined ? {} : { itemStyle: { color } };
+}
+
+/** The groups of a column in the order of their first row, or in the order of the change. */
+function orderedGroups(rows: readonly ChartRow[], column: string, isChange: boolean): (Cell | undefined)[] {
+    const groups = firstAppearance(rows.map((row) => row[column]));
+    return isChange ? inChangeOrder(groups, (name) => name) : groups;
 }
 
 /**
@@ -203,6 +205,8 @@ type ResolvedChartBlock = {
     orientation: ChartOrientation;
     focus?: readonly string[];
     facet?: string;
+    /** Whether the group column is a change column. */
+    isChange: boolean;
     /** The name of the rows with no category, by the column that lacks it. */
     noGroup?: ReadonlyMap<string, string>;
 };
@@ -261,7 +265,7 @@ function yAxisName(title: string): EchartOption {
  *
  * The normalizer owns the bottom legend and the axis-label discipline. Thus the derivation sets no `title`,
  * and it sets a `legend` only where an auxiliary series would show an orphan entry. The theme palette assigns
- * the series colors by their order, and a null category or a focus is the one case that names a color.
+ * the series colors by their order, and only a null category, a change column, and a focus name a color.
  *
  * The axis of a channel names the label that the binding declares for its column. The semantic title of a
  * preset answers next, and the raw column name answers last.
@@ -276,8 +280,11 @@ export function deriveChartOption(
     return deriveChart(block, rows, columns, inputs, opts).map((derived) => derived.option);
 }
 
-/** What a filter hides from the rows of a chart: the place in the file of each row, and each value of the group column in the order of the file. */
-export type ChartFile = { readonly places: readonly number[]; readonly groups: () => readonly string[] };
+/**
+ * What a filter hides from the rows of a chart: the place in the file of each row, and each value of a column in the order of
+ * the file. A column that the file lacks has no values, for example one that a transform makes.
+ */
+export type ChartFile = { readonly places: readonly number[]; readonly groups: (column: string) => readonly string[] | undefined };
 
 /** How the bars, the bins, and the boxes draw the rows of a chart. */
 export type MarkSettings = {
@@ -488,7 +495,7 @@ function deriveRaw(
             // draws no second table.
             return err(problem(block.id, `A composition reads no ${unread}. ${readersSentence(unread)}`));
         }
-        return deriveComposition(block.id, block.composition, rows, columns, labels, { focus: block.focus, meanings });
+        return deriveComposition(block.id, block.composition, rows, columns, labels, { focus: block.focus, meanings, file: inputs.file });
     }
     const chartType = block.chartType;
     const encoding = block.encoding;
@@ -525,15 +532,17 @@ function deriveRaw(
     // A stacked form draws its own panels, because a composition series stacks no parts.
     const stackedFacet = STACKED_FORMS.has(chartType) ? encoding.facet : undefined;
     if (routesThroughComposition(stackedFacet === undefined ? encoding : { ...encoding, facet: undefined })) {
-        return deriveAsComposition(block.id, chartType, encoding, rows, columns, labels, orientation, { focus: block.focus, meanings });
+        return deriveAsComposition(block.id, chartType, encoding, rows, columns, labels, orientation, { focus: block.focus, meanings, file: inputs.file });
     }
     if (stackedFacet !== undefined && channelTransform(stackedFacet) !== undefined) {
         return err(problem(block.id, FACET_TRANSFORM));
     }
     const quick = resolveQuickPath(block.id, chartType, encoding, rows, columns, labels, orientation);
     if (quick.isErr()) return err(quick.error);
+    const { group } = quick.value.block.encoding;
     const resolved = {
         ...quick.value.block,
+        isChange: group !== undefined && isChangeColumn(inputs.file?.groups(group) ?? quick.value.rows.map((row) => row[group])),
         meanings,
         focus: block.focus,
         facet: stackedFacet === undefined ? undefined : channelColumn(stackedFacet),
@@ -685,7 +694,8 @@ function deriveFigure(
         trees: trees.value,
         textPx: CHART_PAGE_TEXT_PX,
         file: inputs.file,
-        compose: (composition, extras) => deriveComposition(block.id, composition, rows, columns, labels, { ...extras, focus: block.focus, meanings }),
+        compose: (composition, extras) =>
+            deriveComposition(block.id, composition, rows, columns, labels, { ...extras, focus: block.focus, meanings, file: inputs.file }),
     };
     return figure.derive(block, rows, context);
 }
@@ -964,7 +974,7 @@ function resolveQuickPath(
     columns: readonly string[] | undefined,
     labels: ColumnLabels,
     orientation: ChartOrientation,
-): Result<{ block: ResolvedChartBlock; rows: readonly ChartRow[] }, RenderProblem> {
+): Result<{ block: Omit<ResolvedChartBlock, "isChange">; rows: readonly ChartRow[] }, RenderProblem> {
     if (BAR_FORMS.has(chartType) && encoding.y !== undefined) {
         const empty = emptyBarFault(blockId, encoding.y, rows, columns);
         if (empty !== undefined) return err(empty);
@@ -1003,7 +1013,7 @@ function resolveQuickPath(
         }
         orders[axis] = order;
     }
-    const block: ResolvedChartBlock = {
+    const block: Omit<ResolvedChartBlock, "isChange"> = {
         id: blockId,
         chartType,
         encoding: resolved,
@@ -1080,10 +1090,10 @@ function deriveBar(
         const focused = focusSet(block.id, block.focus, rows.length, group === undefined ? categories : firstAppearance(rows.map((row) => row[group])));
         if (focused.isErr()) return err(focused.error);
         const focus = focused.value;
-        const bars = groupedSeries(rows, group, (groupRows, name, places) => {
+        const bars = groupedSeries(rows, group, block.isChange, (groupRows, name, places) => {
             const bar: EchartOption = {
                 type: "bar",
-                ...categoryStyle(name, focus),
+                ...categoryStyle(name, focus, block.isChange),
                 barGap: 0,
                 barCategoryGap: BAR_CATEGORY_GAP,
                 [SERIES_ROWS_MEMBER]: places.map((place, index) => (toNumber(groupRows[index]?.[y]) === null ? new Uint32Array() : Uint32Array.of(place))),
@@ -1167,7 +1177,7 @@ function deriveMeanBars(
         return [
             {
                 type: "bar",
-                ...nullCategoryStyle(name),
+                ...categoryStyle(name, undefined, block.isChange),
                 name: seriesTitle,
                 barGap: 0,
                 barCategoryGap: BAR_CATEGORY_GAP,
@@ -1254,7 +1264,7 @@ function stackedSeries(
     const groupResult = requireColumn(block, rows, columns, "group");
     if (groupResult.isErr()) return err(groupResult.error);
     const group = groupResult.value;
-    const groups = tableGroups ?? firstAppearance(rows.map((row) => row[group]));
+    const groups = tableGroups ?? orderedGroups(rows, group, block.isChange);
     const bound = slotFault(block.id, categories.length, groups.length);
     if (bound !== undefined) return err(bound);
     const focused = focusSet(block.id, block.focus, rows.length, groups);
@@ -1280,7 +1290,7 @@ function stackedSeries(
         groups.map((name) => ({
             type: "bar",
             name: categoryName(name),
-            ...categoryStyle(name, focused.value),
+            ...categoryStyle(name, focused.value, block.isChange),
             stack: STACK_NAME,
             data: categories.map((category) => {
                 const part = parts.get(pairKey(category, name)) ?? null;
@@ -1321,7 +1331,7 @@ function deriveStackedFacets(
     const groupResult = requireColumn(block, rows, columns, "group");
     if (groupResult.isErr()) return err(groupResult.error);
     const group = groupResult.value;
-    const groups = firstAppearance(rows.map((row) => row[group]));
+    const groups = orderedGroups(rows, group, block.isChange);
     const names = firstAppearance(rows.map((row) => row[facet]));
     if (names.length > FACET_PANEL_LIMIT) {
         return err(
@@ -1415,12 +1425,12 @@ function derivePointForm(
     const yText = yAxis.value.type === "category";
     const pairOf = (row: ChartRow): (Cell | undefined)[] => [xText ? categoryCell(row[x]) : row[x], yText ? categoryCell(row[y]) : row[y]];
 
-    const series = groupedSeries(rows, group, (groupRows, name, places) => {
+    const series = groupedSeries(rows, group, block.isChange, (groupRows, name, places) => {
         const points = groupRows.map((row, index) => ({ pair: pairOf(row), place: places[index] ?? index }));
         if (form === "line") points.sort((a, b) => compareAlong(a.pair[0], b.pair[0], xPlaces));
         const entry: EchartOption = {
             type: form,
-            ...categoryStyle(name, focused.value),
+            ...categoryStyle(name, focused.value, block.isChange),
             data: points.map(({ pair }) => pair),
             [SERIES_ROWS_MEMBER]: Uint32Array.from(points, ({ place }) => place),
         };
@@ -1473,7 +1483,10 @@ function deriveHistogram(
     }
     const edges = histogramEdges(values, maxBins);
     const shared = groupCol === undefined ? undefined : arrangement;
-    const series = groupedSeries(rows, groupCol, (groupRows, name, places) => histogramSeries(groupRows, places, x, edges, name, shared));
+    const series = groupedSeries(rows, groupCol, block.isChange, (groupRows, name, places) => ({
+        ...histogramSeries(groupRows, places, x, edges, name, shared),
+        ...histogramStyle(groupColor(name, block.isChange), shared),
+    }));
 
     return ok({
         xAxis: histogramXAxis(block.labels, x),
@@ -1517,7 +1530,7 @@ function deriveBox(
     const samples = samplePlacing(few, grouped, marks.samples);
     const slotted: EchartOption[] = [];
     for (const [place, lane] of lanes.entries()) {
-        const color = focusColor(focused.value, lane.name);
+        const color = seriesColor(lane.name, focused.value, block.isChange);
         const slot = boxSlot(place, groups.length);
         const boxData: (number[] | string)[] = [];
         const outliers: { data: number[][]; rows: number[] } = { data: [], rows: [] };
@@ -1540,7 +1553,7 @@ function deriveBox(
 
         const box: EchartOption = {
             type: "boxplot",
-            // A box draws its median in the border color, thus a focus colors the border and never the fill.
+            // A box draws its median in the border color, thus its group colors the border and never the fill.
             itemStyle: { borderColor: color },
             data: boxData,
             [SERIES_ROWS_MEMBER]: lane.slots.map(({ rows: slotRows }) => Uint32Array.from(slotRows)),
@@ -1848,7 +1861,7 @@ function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], colu
         const slot = barSlot(place, groups.length);
         const shaped = new Set(lane.shapes.map((shape) => shape.category));
         const medians = lane.slots.flatMap(({ values }, index) => (shaped.has(index) || values.length === 0 ? [] : [medianLine(values, index, slot)]));
-        const color = focusColor(focused.value, lane.name);
+        const color = seriesColor(lane.name, focused.value, block.isChange);
         const onSlots = slotSeries(name, samples === "slotted" ? slotPoints(lane.slots, slot) : NO_POINTS, medians, grouped ? color : CHART_INK);
         if (onSlots !== undefined) slotted.push(onSlots);
         const halfWidth = VIOLIN_HALF_WIDTH / groups.length;
@@ -1858,7 +1871,7 @@ function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], colu
             renderItem: OUTLINE_RENDERER,
             silent: true,
             encode: { x: 0, y: [1, 2] },
-            itemStyle: color !== undefined ? { color } : nullCategoryStyle(lane.name).itemStyle,
+            itemStyle: color === undefined ? undefined : { color },
             data: lane.shapes.map((shape) => [
                 shape.category,
                 shape.grid[0],
@@ -1916,7 +1929,7 @@ function deriveRadar(block: ResolvedChartBlock, rows: readonly ChartRow[], colum
     const group = groupResult.value;
 
     const categories = firstAppearance(rows.map((row) => row[x]));
-    const groups = firstAppearance(rows.map((row) => row[group]));
+    const groups = orderedGroups(rows, group, block.isChange);
     const bound = slotFault(block.id, categories.length, groups.length);
     if (bound !== undefined) return err(bound);
     const focused = focusSet(block.id, block.focus, rows.length, groups);
@@ -1953,7 +1966,7 @@ function deriveRadar(block: ResolvedChartBlock, rows: readonly ChartRow[], colum
                 data: groups.map((name, index) => ({
                     name: names[index],
                     value: categories.map((category) => cells.get(pairKey(category, name)) ?? null),
-                    ...categoryStyle(name, focused.value),
+                    ...categoryStyle(name, focused.value, block.isChange),
                 })),
             },
         ],
@@ -2032,7 +2045,7 @@ function slotGroupsOf(
 ): Result<{ groupColumn: string | undefined; groups: Array<{ name: Cell | undefined }> }, RenderProblem> {
     const groupColumn = block.encoding.group;
     const groups: Array<{ name: Cell | undefined }> =
-        groupColumn === undefined ? [{ name: undefined }] : firstAppearance(rows.map((row) => row[groupColumn])).map((name) => ({ name }));
+        groupColumn === undefined ? [{ name: undefined }] : orderedGroups(rows, groupColumn, block.isChange).map((name) => ({ name }));
     const bound = slotFault(block.id, categories.length, groups.length);
     if (bound !== undefined) return err(bound);
     return ok({ groupColumn, groups });
@@ -2115,6 +2128,8 @@ type ResolvedSeries = {
     y: ResolvedChannel;
     y0?: ResolvedChannel;
     group?: ResolvedChannel;
+    /** Whether the group column is a change column. */
+    isChange: boolean;
     label?: readonly (Cell | null)[];
     color?: ResolvedChannel;
     size?: ResolvedChannel;
@@ -2196,6 +2211,7 @@ type CompositionExtras = {
     readonly focus?: readonly string[];
     readonly meanings?: ColumnMeanings;
     readonly colorOnTop?: boolean;
+    readonly file?: ChartFile;
 };
 
 /**
@@ -2245,7 +2261,7 @@ function deriveComposition(
 
     const resolved: ResolvedSeries[] = [];
     for (const declared of composition.series) {
-        const series = resolveSeries(blockId, declared, rows, columns);
+        const series = resolveSeries(blockId, declared, rows, columns, extras.file);
         if (series.isErr()) return err(series.error);
         resolved.push(series.value);
     }
@@ -2980,6 +2996,7 @@ function resolveSeries(
     declared: ChartSeries,
     rows: readonly ChartRow[],
     columns: readonly string[] | undefined,
+    file: ChartFile | undefined,
 ): Result<ResolvedSeries, RenderProblem> {
     const x = resolveChannel(blockId, declared.encoding.x, rows, columns);
     if (x.isErr()) return err(x.error);
@@ -2992,7 +3009,7 @@ function resolveSeries(
         y.value.values = y.value.values.map((cell) => (cell === null ? null : toNumber(cell)));
         y.value.numeric = true;
     }
-    const resolved: ResolvedSeries = { declared, x: x.value, y: y.value };
+    const resolved: ResolvedSeries = { declared, x: x.value, y: y.value, isChange: false };
 
     const declaredY0 = declared.encoding.y0;
     if (declaredY0 !== undefined) {
@@ -3005,6 +3022,7 @@ function resolveSeries(
         const group = resolveChannel(blockId, declaredGroup, rows, columns);
         if (group.isErr()) return err(group.error);
         resolved.group = group.value;
+        resolved.isChange = isChangeColumn(file?.groups(group.value.name) ?? group.value.values);
     }
     const labelColumn = declared.encoding.label;
     if (labelColumn !== undefined) {
@@ -3119,7 +3137,8 @@ function splitSeries(rows: readonly ChartRow[], entry: ResolvedSeries, classific
     if (entry.group === undefined && classification !== undefined) {
         return splitByClassification(rows, entry, classification);
     }
-    return splitByChannel(rows, entry.group);
+    const splits = splitByChannel(rows, entry.group);
+    return entry.isChange ? inChangeOrder(splits, ({ name }) => name) : splits;
 }
 
 /**
@@ -3176,14 +3195,14 @@ function splitByChannel(rows: readonly ChartRow[], group: ResolvedChannel | unde
  * Build the runtime series of one declared series over one split of rows.
  *
  * A series of the null category takes the muted chart color, thus it recedes behind the categories that
- * carry a finding. A preset classification states its null category itself, and a group channel of an
- * agent-derived column answers through the null-token test. A focus replaces both rules: the named group
+ * carry a finding. A preset classification states its null category itself, and a group channel answers through
+ * `groupColor`, which also gives the colors of a change column. A focus replaces these rules: the named group
  * takes the focus color, and every other group takes the muted color. A bar with no group reads the focus
  * over its own categories, one item at a time. Every other series takes no color of its own, and the theme
  * palette assigns one by the series order.
  *
- * A band draws two stacked line series, and no preset emits a band. Thus the null-category color never
- * reaches one, and neither half of a band reports as muted.
+ * A band draws two stacked line series, which take the color of their group, as the line of the group does. No
+ * preset emits a band, thus neither half of a band reports as muted.
  *
  * A series with an interval gives its interval series after it, at the slot offset of the series.
  */
@@ -3206,9 +3225,13 @@ function buildSeries(
         points.sort((a, b) => (a.color ?? 0) - (b.color ?? 0));
     }
     const name = seriesName(entry, split.name, context.labels, context.preset?.y);
+    const focus = context.focus;
+    const seriesFocus = entry.group !== undefined ? focusColor(focus, split.name) : undefined;
+    const ownColor = split.muted === undefined ? groupColor(split.name, entry.isChange) : undefined;
+    const color = seriesFocus ?? (split.muted === true ? MUTED_CHART_COLOR : ownColor);
 
     if (entry.y0 !== undefined) {
-        const band = bandSeries(context.blockId, entry, name, points, stack);
+        const band = bandSeries(context.blockId, entry, name, points, stack, color);
         if (band.isErr()) return err(band.error);
         return ok([
             { option: band.value[0], carriesMarks: false, muted: false, empty: points.length === 0, auxiliary: false, entry },
@@ -3216,10 +3239,7 @@ function buildSeries(
         ]);
     }
 
-    const focus = context.focus;
-    const seriesFocus = entry.group !== undefined ? focusColor(focus, split.name) : undefined;
     const itemFocus = focus !== undefined && entry.group === undefined && form === "bar" ? (point: Point) => focusColor(focus, point.x) : undefined;
-    const color = seriesFocus ?? ((split.muted ?? isNullCategory(split.name)) ? MUTED_CHART_COLOR : undefined);
     const { data, itemObjects } = seriesData(entry, points, context.labeled, isHorizontalBar(entry.declared), itemFocus);
     // A color or a size reads one member of each item, and the large path of the runtime draws one fill.
     const perPoint = itemObjects || entry.color !== undefined || entry.size !== undefined;
@@ -3395,6 +3415,7 @@ function bandSeries(
     name: string,
     points: readonly Point[],
     stack: string,
+    color: string | undefined,
 ): Result<[EchartOption, EchartOption], RenderProblem> {
     const lower: unknown[] = [];
     const upper: unknown[] = [];
@@ -3411,9 +3432,10 @@ function bandSeries(
         lower.push([point.x, base]);
         upper.push([point.x, top - base]);
     }
+    const style: EchartOption = color === undefined ? {} : { itemStyle: { color } };
     return ok<[EchartOption, EchartOption], RenderProblem>([
-        { type: "line", name, stack, showSymbol: false, silent: true, lineStyle: { opacity: 0 }, tooltip: { show: false }, data: lower },
-        { type: "line", name, stack, showSymbol: false, areaStyle: { opacity: BAND_OPACITY }, tooltip: { show: false }, data: upper },
+        { type: "line", name, ...style, stack, showSymbol: false, silent: true, lineStyle: { opacity: 0 }, tooltip: { show: false }, data: lower },
+        { type: "line", name, ...style, stack, showSymbol: false, areaStyle: { opacity: BAND_OPACITY }, tooltip: { show: false }, data: upper },
     ]);
 }
 
@@ -4026,12 +4048,13 @@ function inferAxis(rows: readonly ChartRow[], column: string, axis: "x" | "y", t
 }
 
 /**
- * Build one series per group, in first-appearance order of the group values. A chart with no group
- * column gets one series over every row.
+ * Build one series per group, in first-appearance order of the group values, or in the order of the change. A
+ * chart with no group column gets one series over every row.
  */
 function groupedSeries(
     rows: readonly ChartRow[],
     groupCol: string | undefined,
+    isChange: boolean,
     make: (groupRows: readonly ChartRow[], name: Cell | undefined, places: readonly number[]) => EchartOption,
 ): EchartOption[] {
     if (groupCol === undefined) {
@@ -4045,7 +4068,8 @@ function groupedSeries(
         group.places.push(place);
         groups.set(name, group);
     }
-    return [...groups].map(([name, group]) => ({ ...make(group.rows, name, group.places), ...groupMember(groupCol, name) }));
+    const ordered = isChange ? inChangeOrder([...groups], ([name]) => name) : [...groups];
+    return ordered.map(([name, group]) => ({ ...make(group.rows, name, group.places), ...groupMember(groupCol, name) }));
 }
 
 /** Compare two x cells along an ordered category axis, or by the compare of a sort where no axis order applies. */
@@ -4151,8 +4175,14 @@ function histogramSeries(
     };
     if (arrangement === "stacked") series.stack = STACK_NAME;
     if (name === undefined) return series;
-    const overlaid = arrangement === "overlaid" ? { barGap: "-100%", itemStyle: { opacity: 0.7 } } : {};
-    return { ...series, name: categoryName(name), ...overlaid };
+    return { ...series, name: categoryName(name) };
+}
+
+/** The look of one group of a histogram. The bars of overlaid groups lie on each other, thus each one shows the ones behind it. */
+function histogramStyle(color: string | undefined, arrangement: MarkSettings["arrangement"] | undefined): EchartOption {
+    const own = color === undefined ? {} : { color };
+    if (arrangement === "overlaid") return { barGap: "-100%", itemStyle: { ...own, opacity: 0.7 } };
+    return color === undefined ? {} : { itemStyle: own };
 }
 
 // ── The box math ────────────────────────────────────────────────────────────
