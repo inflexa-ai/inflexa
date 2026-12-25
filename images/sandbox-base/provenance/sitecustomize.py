@@ -50,6 +50,19 @@ def _send(path: str, op: str) -> None:
 
 # CPython raises an audit event before the call that it names, thus each report
 # first asks the kernel if the call can succeed.
+def _can_open(path: str, access: int, makes: bool, exclusive: bool) -> bool:
+    if access & os.W_OK and os.path.isdir(path):
+        return False
+    if exclusive and os.path.lexists(path):
+        return False
+    if os.path.exists(path):
+        return os.access(path, access)
+    # realpath, because an open makes the target of a link that has none.
+    return makes and os.access(
+        os.path.dirname(os.path.realpath(path)), os.W_OK | os.X_OK
+    )
+
+
 def _can_delete(path: str) -> bool:
     try:
         mode = os.lstat(path).st_mode
@@ -82,17 +95,34 @@ def _audit_hook(event: str, args: tuple) -> None:
 
         # Classify by mode
         op = "read"  # default
+        access = os.R_OK
+        makes = exclusive = False
         if len(args) > 1 and isinstance(args[1], str):
             mode = args[1]
             if any(c in mode for c in ("w", "a", "x")):
                 op = "write"
+                makes = True
+                exclusive = "x" in mode
+                access = os.W_OK
+            if "+" in mode:
+                access = os.R_OK | os.W_OK
         elif len(args) > 2:
+            # The event of os.open does not show its dir_fd, thus the folder of a
+            # relative path is not known. The native hook reports that open.
+            if not os.path.isabs(path):
+                return
             # flags-based open (os.open)
             flags = args[2] if isinstance(args[2], int) else 0
             if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
                 op = "write"
+            if flags & os.O_RDWR:
+                access = os.R_OK | os.W_OK
+            elif flags & os.O_WRONLY:
+                access = os.W_OK
+            makes = bool(flags & os.O_CREAT)
+            exclusive = makes and bool(flags & os.O_EXCL)
 
-        _check_and_send(path, op, lambda _: True)
+        _check_and_send(path, op, lambda p: _can_open(p, access, makes, exclusive))
 
     elif event in ("os.remove", "os.unlink"):
         if args and isinstance(args[0], str):

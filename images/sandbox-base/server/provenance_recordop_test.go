@@ -9,15 +9,10 @@ import (
 // The watch dir as provenanceWatchDirs builds it: absolute, trailing slash.
 const testWatchDir = "/019f6a20-1a3b-7000-a942-ae871e5de040/"
 
-// The watch-dir cases assert what the bound does, so they answer every presence
-// probe with true: none of their paths exists on the machine running the test,
-// and a tracker on the real filesystem would drop them for being absent — the
-// guard under test would then pass while doing nothing.
 func newTestTracker() *ProvenanceTracker {
 	return &ProvenanceTracker{
-		watchDirs:  []string{testWatchDir},
-		ops:        make(map[string]map[string]map[string]bool),
-		pathExists: func(string) bool { return true },
+		watchDirs: []string{testWatchDir},
+		ops:       make(map[string]map[string]map[string]bool),
 	}
 }
 
@@ -71,8 +66,8 @@ func TestRecordOp_KeepsInTreeRead(t *testing.T) {
 	}
 }
 
-// realTracker watches a temp dir and probes the real filesystem, so the
-// presence rule is exercised against actual files rather than a stub.
+// realTracker watches a temp dir, so the presence rule of an open event is
+// exercised against actual files rather than a stub.
 func realTracker(t *testing.T) (*ProvenanceTracker, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -82,100 +77,69 @@ func realTracker(t *testing.T) (*ProvenanceTracker, string) {
 	}, root
 }
 
-func TestRecordOp_DropsReadOfAbsentPath(t *testing.T) {
-	// The reported failure: a step's script died with an uncaught pandas
-	// KeyError, and CPython's traceback printer looked for the Cython source of
-	// the frame by probing "<entry>/hashtable_class_helper.pxi" for every
-	// sys.path entry. The script's own directory is sys.path[0] and lives in the
-	// analysis tree, so the audit hook — which fires before the open, not after
-	// — reported an in-tree read of a file that never existed. The host then
-	// failed the step trying to hash it.
-	pt, root := realTracker(t)
-	phantom := filepath.Join(root, "runs", "r1", "T1S1", "scripts", "hashtable_class_helper.pxi")
-	pt.recordOp("read", phantom, "python")
+func TestRecordOp_KeepsReadOfADeletedFile(t *testing.T) {
+	// The layer that saw the read decided that it succeeded. The server can get
+	// the report after the command deleted the file.
+	for _, layer := range []string{"python", "r", "preload", "inotify"} {
+		pt, root := realTracker(t)
+		gone := filepath.Join(root, "gone.csv")
+		pt.recordOp("read", gone, layer)
 
-	if got := recordedPaths(pt, "read"); len(got) != 0 {
-		t.Fatalf("a read of a path that is not there must not be recorded; got %v", got)
+		if got := recordedPaths(pt, "read"); len(got) != 1 || got[0] != gone {
+			t.Fatalf("%s: a read of a deleted file must survive; want [%s], got %v", layer, gone, got)
+		}
 	}
 }
 
-func TestRecordOp_KeepsReadOfPresentPath(t *testing.T) {
+func TestRecordOpenEvent_DropsAbsentPath(t *testing.T) {
+	pt, root := realTracker(t)
+	pt.recordOpenEvent(filepath.Join(root, "tmp.csv"))
+
+	if got := recordedPaths(pt, "read"); len(got) != 0 {
+		t.Fatalf("an open of a path that is not there must not become a read; got %v", got)
+	}
+}
+
+func TestRecordOpenEvent_KeepsPresentPath(t *testing.T) {
 	pt, root := realTracker(t)
 	want := filepath.Join(root, "counts.csv")
 	if err := os.WriteFile(want, []byte("gene,count\n"), 0o644); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}
-	pt.recordOp("read", want, "python")
+	pt.recordOpenEvent(want)
 
 	got := recordedPaths(pt, "read")
 	if len(got) != 1 || got[0] != want {
-		t.Fatalf("a read of a file that is there must survive; want [%s], got %v", want, got)
+		t.Fatalf("an open of a file that is there must survive; want [%s], got %v", want, got)
 	}
 }
 
-func TestRecordOp_ProbesEachReadPathOnce(t *testing.T) {
+func TestRecordOpenEvent_ProbesOnlyANewPath(t *testing.T) {
 	// inotify reports every open of every file in the tree, so a script reading
 	// one file in a loop reaches here thousands of times for one frame entry.
-	// The probe belongs to the entry, not to the report.
 	probes := 0
-	pt := &ProvenanceTracker{
-		watchDirs: []string{testWatchDir},
-		ops:       make(map[string]map[string]map[string]bool),
-		pathExists: func(string) bool {
-			probes++
-			return true
-		},
+	pt := newTestTracker()
+	pt.pathExists = func(string) bool {
+		probes++
+		return true
 	}
 	path := testWatchDir + "data/inputs/f1/counts.csv"
-	pt.recordOp("read", path, "python")
-	pt.recordOp("read", path, "preload")
-	pt.recordOp("read", path, "inotify")
+	pt.recordOpenEvent(path)
+	pt.recordOpenEvent(path)
+	other := testWatchDir + "data/inputs/f1/other.csv"
+	pt.recordOp("read", other, "python")
+	pt.recordOpenEvent(other)
 
 	if probes != 1 {
-		t.Fatalf("a path already in the frame must not be re-probed; got %d probes", probes)
+		t.Fatalf("a path already in the frame must not be probed; got %d probes", probes)
 	}
-	if layers := pt.ops["read"][path]; len(layers) != 3 {
+	if layers := pt.ops["read"][other]; !layers["python"] || !layers["inotify"] {
 		t.Fatalf("every layer must still be attributed; got %v", layers)
 	}
 }
 
-func TestRecordOp_DropsReadOfBrokenSymlink(t *testing.T) {
-	// A link whose target is gone fails the open exactly as a name that never
-	// existed does, and the layer reporting it fired before finding that out.
-	pt, root := realTracker(t)
-	link := filepath.Join(root, "counts.csv")
-	if err := os.Symlink(filepath.Join(root, "gone.csv"), link); err != nil {
-		t.Fatalf("symlink fixture: %v", err)
-	}
-	pt.recordOp("read", link, "python")
-
-	if got := recordedPaths(pt, "read"); len(got) != 0 {
-		t.Fatalf("a read through a broken symlink must not be recorded; got %v", got)
-	}
-}
-
-func TestRecordOp_KeepsReadThroughSymlink(t *testing.T) {
-	pt, root := realTracker(t)
-	target := filepath.Join(root, "counts.csv")
-	if err := os.WriteFile(target, []byte("gene,count\n"), 0o644); err != nil {
-		t.Fatalf("write fixture: %v", err)
-	}
-	link := filepath.Join(root, "latest.csv")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatalf("symlink fixture: %v", err)
-	}
-	pt.recordOp("read", link, "python")
-
-	// Under the name the workload used: the layers report names, not inodes.
-	got := recordedPaths(pt, "read")
-	if len(got) != 1 || got[0] != link {
-		t.Fatalf("a read through a live symlink must survive; want [%s], got %v", link, got)
-	}
-}
-
 func TestRecordOp_KeepsWriteOfAbsentPath(t *testing.T) {
-	// A write is reported before the file it creates exists — the presence rule
-	// is about reads only. Phantom writes are dropped host-side at reconcile,
+	// A write is reported before the file it creates exists. Phantom writes are dropped host-side at reconcile,
 	// where the file has had its chance to appear.
 	pt, root := realTracker(t)
 	want := filepath.Join(root, "runs", "r1", "T1S2", "output", "de.csv")

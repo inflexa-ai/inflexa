@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -221,4 +222,150 @@ func TestHooks_AFailedDeleteOfRIsNotReported(t *testing.T) {
 	tree := newHookTree(t)
 	frame := tree.run(t, command...)
 	assertFiles(t, "deletes", frame.deletes, "d1/z.csv")
+}
+
+// manyFiles is the count of files that one command writes, reads, and deletes:
+// each file is one chance for the server to handle the read after the delete.
+const manyFiles = 200
+
+func manyNames() []string {
+	names := make([]string, manyFiles)
+	for i := range names {
+		names[i] = "t" + strconv.Itoa(i) + ".csv"
+	}
+	return names
+}
+
+func assertAllThree(t *testing.T, frame hookFrame) {
+	t.Helper()
+	for _, name := range manyNames() {
+		if frame.reads[name] == nil || frame.writes[name] == nil || frame.deletes[name] == nil {
+			t.Fatalf("%s: want a read, a write, and a delete; got %v, %v, %v; %d of %d reads",
+				name, frame.reads[name], frame.writes[name], frame.deletes[name], len(frame.reads), manyFiles)
+		}
+	}
+}
+
+func TestHooks_AReadStaysWhenTheSameCommandDeletesTheFile(t *testing.T) {
+	count := strconv.Itoa(manyFiles)
+	t.Run("python", func(t *testing.T) {
+		assertAllThree(t, newHookTree(t).run(t, python("import os\nfor i in range("+count+"):\n"+
+			"  p = f't{i}.csv'\n  open(p, 'w').close()\n  open(p).close()\n  os.remove(p)")...))
+	})
+	t.Run("shell", func(t *testing.T) {
+		assertAllThree(t, newHookTree(t).run(t, "sh", "-c",
+			"i=0; while [ $i -lt "+count+" ]; do echo x > t$i.csv; cat t$i.csv > /dev/null; rm t$i.csv; i=$((i+1)); done"))
+	})
+	t.Run("r", func(t *testing.T) {
+		command := rscript(t, "for (p in file.path(getwd(), paste0('t', 0:("+count+" - 1), '.csv'))) {\n"+
+			"  writeLines('x', p); readLines(p); file.remove(p) }")
+		assertAllThree(t, newHookTree(t).run(t, command...))
+	})
+	t.Run("static binary", func(t *testing.T) {
+		t.Setenv("PROVENANCE_TEST_STATIC", "1")
+		assertAllThree(t, newHookTree(t).run(t, os.Args[0], "-test.run=^TestHelper_StaticBinary$"))
+	})
+}
+
+// TestHelper_StaticBinary is the command of the case "static binary". Go does
+// its system calls with no libc, thus the native hook does not see them.
+func TestHelper_StaticBinary(t *testing.T) {
+	if os.Getenv("PROVENANCE_TEST_STATIC") == "" {
+		t.Skip("a command of a different test")
+	}
+	for _, name := range manyNames() {
+		if err := os.WriteFile(name, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		if _, err := os.ReadFile(name); err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		if err := os.Remove(name); err != nil {
+			t.Fatalf("remove: %v", err)
+		}
+	}
+}
+
+func TestHooks_AFailedReadIsNotReported(t *testing.T) {
+	t.Run("python", func(t *testing.T) {
+		frame := newHookTree(t).run(t, refusedPython("lambda: open('nope.csv')", "lambda: open('noperm.csv')",
+			"lambda: open('broken.csv')", "lambda: open('ro/keep.csv', 'r+')")...)
+		assertFiles(t, "reads", frame.reads)
+	})
+	t.Run("r", func(t *testing.T) {
+		command := rscript(t, "for (p in file.path(getwd(), c('nope.csv', 'noperm.csv', 'broken.csv')))\n"+
+			"  stopifnot(inherits(suppressWarnings(try(readLines(p), silent = TRUE)), 'try-error'))")
+		assertFiles(t, "reads", newHookTree(t).run(t, command...).reads)
+	})
+	t.Run("shell", func(t *testing.T) {
+		frame := newHookTree(t).run(t, "sh", "-c", "! cat nope.csv && ! cat noperm.csv && ! cat broken.csv")
+		assertFiles(t, "reads", frame.reads)
+	})
+}
+
+func TestHooks_AReadAfterAFailedOneIsReported(t *testing.T) {
+	t.Run("python", func(t *testing.T) {
+		frame := newHookTree(t).run(t, python("import os\ntry: open('noperm.csv')\nexcept OSError: pass\n"+
+			"else: raise SystemExit('a call succeeded')\nos.chmod('noperm.csv', 0o600)\nopen('noperm.csv').close()")...)
+		assertLayer(t, "reads", frame.reads, "noperm.csv", "python")
+	})
+	t.Run("r", func(t *testing.T) {
+		command := rscript(t, "p <- file.path(getwd(), 'noperm.csv')\n"+
+			"stopifnot(inherits(suppressWarnings(try(readLines(p), silent = TRUE)), 'try-error'))\nSys.chmod(p, '600'); readLines(p)")
+		assertLayer(t, "reads", newHookTree(t).run(t, command...).reads, "noperm.csv", "r")
+	})
+}
+
+func TestHooks_AnOpenForReadAndWriteIsARead(t *testing.T) {
+	frame := newHookTree(t).run(t, python("import os\nos.close(os.open(os.path.abspath('in.csv'), os.O_RDWR))")...)
+	assertLayer(t, "reads", frame.reads, "in.csv", "inotify")
+	assertLayer(t, "writes", frame.writes, "in.csv", "python")
+}
+
+func TestHooks_AFailedWriteIsNotReported(t *testing.T) {
+	t.Run("python", func(t *testing.T) {
+		frame := newHookTree(t).run(t, refusedPython("lambda: open('ro/keep.csv', 'w')", "lambda: open('ro/new.csv', 'w')",
+			"lambda: open('nodir/new.csv', 'w')", "lambda: open('in.csv', 'x')", "lambda: open('d1', 'w')",
+			"lambda: os.open(os.path.abspath('nope.csv'), os.O_WRONLY)",
+			"lambda: os.open(os.path.abspath('in.csv'), os.O_WRONLY | os.O_CREAT | os.O_EXCL)")...)
+		assertFiles(t, "writes", frame.writes)
+	})
+	t.Run("r", func(t *testing.T) {
+		command := rscript(t, "for (p in file.path(getwd(), c('ro/keep.csv', 'ro/new.csv', 'nodir/new.csv', 'd1')))\n"+
+			"  stopifnot(inherits(suppressWarnings(try(writeLines('x', p), silent = TRUE)), 'try-error'))")
+		assertFiles(t, "writes", newHookTree(t).run(t, command...).writes)
+	})
+}
+
+func TestHooks_AWriteIsReported(t *testing.T) {
+	want := []string{"broken.csv", "d1/new.csv", "in.csv"}
+	t.Run("python", func(t *testing.T) {
+		frame := newHookTree(t).run(t, python("import os\nopen('in.csv', 'a').close()\nopen('broken.csv', 'w').close()\n"+
+			"os.close(os.open(os.path.abspath('d1/new.csv'), os.O_RDWR | os.O_CREAT | os.O_EXCL))")...)
+		for _, path := range want {
+			assertLayer(t, "writes", frame.writes, path, "python")
+		}
+	})
+	t.Run("r", func(t *testing.T) {
+		command := rscript(t, "for (p in file.path(getwd(), c('d1/new.csv', 'in.csv', 'broken.csv'))) writeLines('x', p)")
+		frame := newHookTree(t).run(t, command...)
+		for _, path := range want {
+			assertLayer(t, "writes", frame.writes, path, "r")
+		}
+	})
+}
+
+func TestHooks_OsOpenWithADirFdDoesNotNameTheWorkingDirectory(t *testing.T) {
+	frame := newHookTree(t).run(t, python("import os\nd = os.open(os.environ['OUT'], os.O_RDONLY)\n"+
+		"os.close(os.open('in.csv', os.O_RDONLY, dir_fd=d))\nos.close(os.open('new.csv', os.O_WRONLY | os.O_CREAT, dir_fd=d))")...)
+	assertFiles(t, "reads", frame.reads)
+	assertFiles(t, "writes", frame.writes)
+}
+
+func TestHooks_ARelativeOsOpenIsStillReported(t *testing.T) {
+	frame := newHookTree(t).run(t, python("import os\nos.close(os.open('in.csv', os.O_RDONLY))\n"+
+		"os.close(os.open('z.csv', os.O_RDONLY, dir_fd=os.open(os.path.abspath('d1'), os.O_RDONLY)))")...)
+	assertFiles(t, "reads", frame.reads, "d1/z.csv", "in.csv")
+	assertLayer(t, "reads", frame.reads, "in.csv", "preload")
+	assertLayer(t, "reads", frame.reads, "d1/z.csv", "preload")
 }

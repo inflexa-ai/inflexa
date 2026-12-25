@@ -31,7 +31,12 @@ local({
   # A tracer runs before the call that it names, thus each report first asks the
   # kernel if the call can succeed. file.access() takes the mode bits of access(2).
   can_succeed <- function(path, op) {
-    if (op != "delete") return(TRUE)
+    if (op == "read") return(file.access(path, 4L) == 0L)
+    if (op == "write") {
+      if (dir.exists(path)) return(FALSE)
+      if (file.exists(path)) return(file.access(path, 2L) == 0L)
+      return(file.access(dirname(path), 3L) == 0L)
+    }
     # Sys.readlink() gives NA for an absent path and "" for a path that is no link.
     is_link <- isTRUE(Sys.readlink(path) != "")
     (is_link || (file.exists(path) && !dir.exists(path))) &&
