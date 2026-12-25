@@ -25,6 +25,7 @@ import {
     type ViewSource,
 } from "../../db/primary_query.ts";
 import { env } from "../../lib/env.ts";
+import { isHiddenBelow } from "../../lib/source_entry.ts";
 import { withinDeadline } from "../../lib/timer.ts";
 
 /** The tail of the queue of the holders of each lock. A holder waits for the tail that it found, and the last holder removes its tail. */
@@ -294,25 +295,30 @@ function viewSourceOf(source: ViewSource, sourcesDir: string): ProjectIndexRoot 
     return { indexRootId: source.id, name: source.name, root: { hostPath: join(sourcesDir, source.id) }, protected: false };
 }
 
+/** A path on the disk to look up. The source keeps some hidden files, and no other hidden entry. */
+export type HostEntry = { readonly path: string; readonly isFile: boolean };
+
 /** The place of a host path in the Local files of a project: the source, and the path below its files as the items of the harness name it. */
 export type SourcePlace = { readonly sourceId: string; readonly path: string };
 
 /**
- * The place of each of `paths` that is a live item of the Local files of the project, or inside a folder item: one read
- * of the paths and of each folder above them, thus no item count bounds the places. The nearest item gives the place.
+ * The place of each of `entries` that is a live item of the Local files of the project, or inside a folder item: one read
+ * of the paths and of each folder above them, thus no item count bounds the places. The nearest item gives the place. A
+ * hidden path below a folder item has none, because the pass leaves it out.
  */
-export function sourcePlacesOf(projectId: string, paths: readonly string[]): Result<Map<string, SourcePlace>, DbError> {
+export function sourcePlacesOf(projectId: string, entries: readonly HostEntry[]): Result<Map<string, SourcePlace>, DbError> {
     const candidates = new Set<string>();
-    for (const path of paths) for (let current = path; !candidates.has(current); current = dirname(current)) candidates.add(current);
+    for (const { path } of entries) for (let current = path; !candidates.has(current); current = dirname(current)) candidates.add(current);
     return listLiveItemPaths(projectId, [...candidates]).map((items) => {
         const places = new Map<string, SourcePlace>();
-        for (const path of paths) {
+        for (const { path, isFile } of entries) {
             for (let current = path; ; current = dirname(current)) {
                 // The path itself counts as an item of either kind, and a folder above it only as a folder item.
                 const item = items.get(current);
                 if (item !== undefined && (current === path || item.isDir)) {
-                    const below = relative(current, path).split(sep);
-                    places.set(path, { sourceId: item.sourceId, path: [item.entry, ...below].filter((part) => part !== "").join("/") });
+                    const below = relative(current, path).split(sep).join("/");
+                    if (!isHiddenBelow(below, isFile))
+                        places.set(path, { sourceId: item.sourceId, path: below === "" ? item.entry : `${item.entry}/${below}` });
                     break;
                 }
                 if (dirname(current) === current) break;
