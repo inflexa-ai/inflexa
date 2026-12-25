@@ -364,6 +364,55 @@ describe("a dataset of a drive", () => {
         expect(await pathsOf("never-proven")).toEqual(["cells/c/0", "cells/zarr.json"]);
     });
 
+    it("keeps the store in a DICOM folder, and the file beside its slices, when the slices do not read", async () => {
+        const slice = `${"\0".repeat(128)}DICM\x20\0\x0e\0UI\x04\x001.23`;
+        const tree = { "ct/1.dcm": slice, "ct/2.dcm": slice, "ct/I10": "x", "ct/seg2/zarr.json": '{"zarr_format":3}', "ct/seg2/c/0": "x" };
+        await sync("series", tree);
+        const before = await itemsOf("series");
+        expect(before.map((row) => [row.path, row.shape, row.members])).toEqual([
+            ["ct", "dicom", 2],
+            ["ct/I10", "file", null],
+            ["ct/seg2", "zarr", 2],
+        ]);
+        const { host } = memoryHost(tree);
+        const failed = { kind: "failed", error: { type: "read_failed", op: "hostFiles.read", cause: new Error("the host is down") } } as const;
+        const slicesDown: HostFiles = {
+            ...host,
+            read: (session, root, ranges) =>
+                host
+                    .read(session, root, ranges)
+                    .map((outcomes) => outcomes.map((outcome, i) => (ranges[i]?.file.path.endsWith(".dcm") === true ? failed : outcome))),
+        };
+
+        (await syncOver("series", slicesDown).result)._unsafeUnwrap();
+
+        expect(await itemsOf("series")).toEqual(before);
+    });
+
+    it.each<[name: string, reached: string[]]>([
+        ["one slice", ["1.dcm"]],
+        ["its slices", ["1.dcm", "2.dcm"]],
+        ["one slice and the files beside it", ["1.dcm", "I10", "reads"]],
+    ])("keeps the items of the files beside its .dcm slices when a listing stops after %s", async (name, reached) => {
+        const slice = `${"\0".repeat(128)}DICM\x20\0\x0e\0UI\x04\x001.23`;
+        const id = `beside-${name.replaceAll(" ", "-")}`;
+        const tree: Tree = { "ct/1.dcm": slice, "ct/2.dcm": slice, "ct/I10": "x", "ct/reads": "xx", "ct/reads.bai": "x" };
+        await sync(id, tree);
+        const before = await itemsOf(id);
+        expect(before.map((row) => [row.path, row.shape, row.members])).toEqual([
+            ["ct", "dicom", 2],
+            ["ct/I10", "file", null],
+            ["ct/reads", "indexed", 2],
+        ]);
+
+        const named = Object.fromEntries(Object.entries(tree).filter(([path]) => reached.includes(path.slice("ct/".length))));
+        const { described } = (await syncOver(id, endlessHost(named, "store")).result)._unsafeUnwrap();
+
+        expect((await itemsOf(id)).filter((row) => row.path !== "store")).toEqual(before);
+        const covered = [...described.files, ...described.datasets, ...described.unlisted].map(({ path }) => path.slice(`/project/${id}/`.length));
+        expect(covered.filter((path) => path !== "store").sort()).toEqual(["ct", "ct/I10", "ct/reads"]);
+    });
+
     it("keeps its item when a cut listing names fewer members, and a file next to the members of a 10x folder keeps its own item", async () => {
         const tenx = { "cells/matrix.mtx": "%%MatrixMarket matrix", "cells/barcodes.tsv": "x", "cells/genes.tsv": "x", "cells/readme.md": "x" };
         await sync("part", tenx);

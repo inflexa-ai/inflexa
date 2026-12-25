@@ -9,7 +9,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import { indexFilesOf } from "../input-scan/companions.js";
-import { foldersAbove, isMemberOf, type FolderDataset } from "../input-scan/datasets.js";
+import { foldersAbove, isDcm, isMemberOf, slicesOf, type FolderDataset } from "../input-scan/datasets.js";
 import { MAX_SCANNED_FILES, type ListedInput, type TreeListing, type UnlistedFile } from "../input-scan/scan.js";
 import type { DbError } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
@@ -19,7 +19,12 @@ import { ITEM_PAGE_ROWS, readListedPage, type DatasetKind, type ItemOwner, type 
 type StoredDataset = { readonly path: string; readonly kind: DatasetKind; readonly members: number; readonly size: number; readonly version: string };
 
 /** The items that a listing does not prove gone. A data file with its index is here only when the listing does not name the two. */
-type StoredPart = { readonly files: readonly UnlistedFile[]; readonly datasets: readonly StoredDataset[] };
+type StoredPart = {
+    readonly files: readonly UnlistedFile[];
+    readonly datasets: readonly StoredDataset[];
+    /** The path of each stored file, and of each data file with its index. A member of a dataset has no item. */
+    readonly own: ReadonlySet<string>;
+};
 
 /**
  * After a listing that stopped, each stored file that it does not name, and each stored dataset folder. After a whole
@@ -34,12 +39,14 @@ async function readStoredPart(pool: Querier, owner: ItemOwner, root: string, lis
     const isUnread = (path: string): boolean => unread.has(path) || [...foldersAbove(path)].some((folder) => unread.has(folder));
     const files: UnlistedFile[] = [];
     const datasets: StoredDataset[] = [];
+    const own = new Set<string>();
     let after: string | null = null;
     do {
         const page: Result<StoredListedItem[], DbError> = await readListedPage(pool, owner, after);
         if (page.isErr()) return err(page.error);
         for (const item of page.value) {
             const path = `${root}/${item.path}`;
+            if (item.kind === "file" || item.dataset === "indexed") own.add(path);
             if (item.kind === "file") {
                 if (truncated && !named.has(path)) files.push({ path, size: item.sizeBytes, version: item.version });
                 continue;
@@ -51,7 +58,7 @@ async function readStoredPart(pool: Querier, owner: ItemOwner, root: string, lis
         if (files.length + datasets.length > MAX_SCANNED_FILES) return ok("too_large");
         after = page.value.length < ITEM_PAGE_ROWS ? null : (page.value.at(-1)?.path ?? null);
     } while (after !== null);
-    return ok({ files, datasets });
+    return ok({ files, datasets, own });
 }
 
 /** The nearest dataset folder above a path that holds the path as a member. */
@@ -61,6 +68,11 @@ function datasetAbove(kinds: ReadonlyMap<string, DatasetKind>, path: string): st
         if (kind !== undefined && kind !== "indexed" && isMemberOf(kind, path.slice(folder.length + 1))) return folder;
     }
     return undefined;
+}
+
+/** The nearest store above a dataset. Each other kind holds only files, also when the name of a folder is one of a member. */
+function storeAbove(kinds: ReadonlyMap<string, DatasetKind>, path: string): string | undefined {
+    return [...foldersAbove(path)].find((folder) => kinds.get(folder) === "zarr");
 }
 
 /**
@@ -73,12 +85,12 @@ function joinStored(listing: TreeListing, stored: StoredPart): TreeListing {
     // After a cut, a stored dataset holds the stored ones in it. A whole listing deletes an item that this drops.
     const all = new Map([...(listing.truncated ? stored.datasets : []).map(({ path, kind }) => [path, kind] as const), ...proven]);
     const unproven = new Map(
-        stored.datasets.flatMap(({ path, kind }) => (proven.has(path) || datasetAbove(all, path) !== undefined ? [] : [[path, kind] as const])),
+        stored.datasets.flatMap(({ path, kind }) => (proven.has(path) || storeAbove(all, path) !== undefined ? [] : [[path, kind] as const])),
     );
     const outer: FolderDataset<ListedInput>[] = [];
     const inputs = [...listing.files];
     for (const dataset of listing.datasets) {
-        if (datasetAbove(unproven, dataset.path) === undefined) outer.push(dataset);
+        if (storeAbove(unproven, dataset.path) === undefined) outer.push(dataset);
         else for (const member of dataset.members) inputs.push(member);
     }
 
@@ -86,9 +98,23 @@ function joinStored(listing: TreeListing, stored: StoredPart): TreeListing {
     const indexes = indexFilesOf<{ readonly path: string }>([...listing.files, ...stored.files, ...pairs]);
     const pairOf = new Map(pairs.flatMap((pair) => [pair, ...(indexes.get(pair.path) ?? [])].map(({ path }) => [path, pair.path] as const)));
 
+    // A cut listing does not show the slices that keep another name out, but the item of the file does.
+    const dcmOnly = new Set(outer.filter(({ kind, members }) => kind === "dicom" && members.every(({ path }) => isDcm(path))).map(({ path }) => path));
+    const holderOf = (kinds: ReadonlyMap<string, DatasetKind>, path: string): string | undefined => {
+        const folder = datasetAbove(kinds, path);
+        if (folder === undefined || kinds.get(folder) !== "dicom" || isDcm(path)) return folder;
+        return dcmOnly.has(folder) || (unproven.has(folder) && stored.own.has(path)) ? undefined : folder;
+    };
+
     const files: ListedInput[] = [];
     const claimed = new Map([...unproven.keys()].map((path): [string, ListedInput[]] => [path, []]));
-    for (const input of inputs) (claimed.get(datasetAbove(unproven, input.path) ?? pairOf.get(input.path) ?? "") ?? files).push(input);
+    for (const input of inputs) (claimed.get(holderOf(unproven, input.path) ?? pairOf.get(input.path) ?? "") ?? files).push(input);
+    for (const [path, held] of claimed) {
+        if (unproven.get(path) !== "dicom") continue;
+        const slices = new Set(slicesOf(held));
+        claimed.set(path, [...slices]);
+        files.push(...held.filter((input) => !slices.has(input)));
+    }
 
     const kinds = new Map([...outer.map(({ path, kind }) => [path, kind] as const), ...unproven]);
     const listed: FolderDataset<ListedInput>[] = [
@@ -105,7 +131,7 @@ function joinStored(listing: TreeListing, stored: StoredPart): TreeListing {
         files,
         datasets: listed.filter(({ path, members }) => members.length > 0 && !cutPaths.has(path)),
         unlisted: [
-            ...stored.files.filter(({ path }) => !kinds.has(path) && !pairOf.has(path) && datasetAbove(kinds, path) === undefined),
+            ...stored.files.filter(({ path }) => !kinds.has(path) && !pairOf.has(path) && holderOf(kinds, path) === undefined),
             // The scan reads a data file with its index as a file.
             ...cut.map(({ path, kind, members, size, version }): UnlistedFile =>
                 kind === "indexed" ? { path, size, version } : { path, size, version, dataset: { kind, members } },

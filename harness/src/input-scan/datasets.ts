@@ -47,8 +47,16 @@ const TENX_ROLES: readonly ReadonlySet<string>[] = [
     new Set(["features.tsv", "features.tsv.gz", "genes.tsv", "genes.tsv.gz"]),
 ];
 
-function isSlice(name: string): boolean {
+export function isDcm(name: string): boolean {
     return name.toLowerCase().endsWith(".dcm");
+}
+
+/** The index of a disc, and the text beside a series. Only the sampled files of a series are read, thus the name keeps these two out. */
+const NO_SLICES: ReadonlySet<string> = new Set(["dicomdir", "readme"]);
+
+function isSliceName(name: string): boolean {
+    const lower = name.toLowerCase();
+    return isDcm(name) || lower.endsWith(".ima") || (!name.includes(".") && !NO_SLICES.has(lower));
 }
 
 /** Whether a file is a member of a dataset, by its path below the folder of the dataset. */
@@ -59,12 +67,18 @@ export function isMemberOf(kind: FolderDatasetKind, below: string): boolean {
         case "10x":
             return TENX_ROLES.some((names) => names.has(below));
         case "dicom":
-            return isSlice(below) && !below.includes("/");
+            return !below.includes("/") && isSliceName(below);
         default: {
             const unhandled: never = kind;
             throw new Error(`unhandled kind of a dataset: ${JSON.stringify(unhandled)}`);
         }
     }
+}
+
+/** The slices among the files of one folder. Two `.dcm` files show how the folder names its slices, thus no other name is one. */
+export function slicesOf<F extends { readonly path: string }>(files: readonly F[]): F[] {
+    const named = files.filter((file) => isDcm(file.path));
+    return named.length > 1 ? named : files.filter((file) => isSliceName(basenameOf(file.path)));
 }
 
 /** The element (0020,000E), Series Instance UID, in little endian. */
@@ -164,6 +178,8 @@ function candidatesOf<F extends { readonly path: string }>(root: string, files: 
         probes: members.filter((file) => dirnameOf(file.path) === path && ZARR_METADATA.has(basenameOf(file.path))).slice(0, 1),
         proves: isZarrMetadata,
     }));
+    // Many folders hold names with no extension and no slice, thus their probes come after those of each other candidate.
+    const last: Candidate<F>[] = [];
     for (const [path, held] of folders) {
         const rest = held.filter((file) => !inStore.has(file));
         const roles = TENX_ROLES.map((names) => rest.filter((file) => names.has(basenameOf(file.path))));
@@ -172,12 +188,13 @@ function candidatesOf<F extends { readonly path: string }>(root: string, files: 
             candidates.push({ kind: "10x", path, members, probes: members.slice(0, 1), proves: isMatrixMarket });
             continue;
         }
-        const slices = rest.filter((file) => isSlice(file.path));
+        const slices = slicesOf(rest);
         if (slices.length < 2) continue;
         const sorted = slices.sort((a, b) => (a.path < b.path ? -1 : 1));
-        candidates.push({ kind: "dicom", path, members: sorted, probes: spread(sorted, MAX_DICOM_PROBES), proves: isOneSeries });
+        const series: Candidate<F> = { kind: "dicom", path, members: sorted, probes: spread(sorted, MAX_DICOM_PROBES), proves: isOneSeries };
+        (sorted.every((file) => isDcm(file.path)) ? candidates : last).push(series);
     }
-    return candidates;
+    return [...candidates, ...last];
 }
 
 /** The datasets of a listing. A candidate that its bytes do not prove stays files. */

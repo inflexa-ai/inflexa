@@ -3,7 +3,7 @@
 import { describe, expect, it } from "bun:test";
 import { gzipSync } from "node:zlib";
 
-import { findDatasets, MAX_DICOM_PROBES } from "../datasets.js";
+import { findDatasets, isMemberOf, MAX_DATASET_PROBES, MAX_DICOM_PROBES } from "../datasets.js";
 
 const ROOT = "/project/d1";
 const MATRIX = "%%MatrixMarket matrix coordinate integer general\n3 2 1\n1 1 5\n";
@@ -162,6 +162,70 @@ describe("a DICOM series", () => {
         expect(found.datasets).toEqual([]);
         expect(found.files).toHaveLength(13);
     });
+
+    const named = (folder: string, names: readonly string[], series = "1.2.840.1"): Record<string, Buffer> =>
+        Object.fromEntries(names.map((name) => [`${folder}/${name}`, dicom(series)]));
+
+    it("is one dataset with no extension in its names, and with the names of Siemens", async () => {
+        const philips = Array.from({ length: 200 }, (_, i) => `I${(i + 1) * 10}`);
+        const found = await find({
+            ...named("ct", philips),
+            ...named("mr", ["a.ima", "b.IMA"]),
+            ...named("words", ["first", "second"]),
+            "ct/README": "x",
+            "ct/DICOMDIR": dicom("1.2.3"),
+        });
+        expect(found.datasets).toEqual([
+            { kind: "dicom", path: "ct", members: 200 },
+            { kind: "dicom", path: "mr", members: 2 },
+            { kind: "dicom", path: "words", members: 2 },
+        ]);
+        expect(found.files).toEqual(["ct/DICOMDIR", "ct/README"]);
+        expect(found.reads.filter((path) => path.startsWith("ct/"))).toHaveLength(MAX_DICOM_PROBES);
+        expect(["I10", "IM_0001", "1.dcm", "a.IMA"].every((name) => isMemberOf("dicom", name))).toBe(true);
+        expect(["README", "DICOMDIR", "notes.txt", "seg/I10"].some((name) => isMemberOf("dicom", name))).toBe(false);
+    });
+
+    it("stays files with no extension in its names when one file is a slice, when the bytes are no DICOM, or with two series", async () => {
+        const found = await find({
+            ...named("one", ["I1"]),
+            "one/table1.csv": "x",
+            "one/table2.csv": "x",
+            "text/chr1": "x",
+            "text/chr2": "x",
+            ...named("two", ["I1"], "1.2.1"),
+            ...named("two", ["I2"], "1.2.2"),
+        });
+        expect(found.datasets).toEqual([]);
+        expect(found.files).toHaveLength(7);
+    });
+
+    it("holds only the .dcm files of a folder that has two of them, and each slice of a folder that has one", async () => {
+        const found = await find({ ...named("ct", ["1.dcm", "2.dcm", "I10"]), "ct/I20": "x", "ct/3.ima": "x", ...named("mr", ["1.dcm", "I10", "2.IMA"]) });
+        expect(found.datasets).toEqual([
+            { kind: "dicom", path: "ct", members: 2 },
+            { kind: "dicom", path: "mr", members: 3 },
+        ]);
+        expect(found.files).toEqual(["ct/3.ima", "ct/I10", "ct/I20"]);
+    });
+});
+
+it("reads the folders of the other names of slices last, thus they leave no other dataset unread", async () => {
+    const others = Array.from({ length: MAX_DATASET_PROBES }, (_, i) => [`objects/${i}/a1`, `objects/${i}/a2`, `siemens/${i}/a.ima`, `siemens/${i}/b.ima`]);
+    const tree = {
+        ...Object.fromEntries(others.flat().map((path) => [path, "x"])),
+        "ct/1.dcm": dicom("1.2"),
+        "ct/2.dcm": dicom("1.2"),
+        "tenx/matrix.mtx": MATRIX,
+        "tenx/barcodes.tsv": "x",
+        "tenx/genes.tsv": "x",
+        "cells/zarr.json": '{"zarr_format":3}',
+    };
+    const found = await find(tree);
+    expect(found.datasets.map(({ path }) => path).sort()).toEqual(["cells", "ct", "tenx"]);
+    expect(found.reads).toHaveLength(MAX_DATASET_PROBES);
+    expect(found.unread.length).toBeGreaterThan(0);
+    expect(found.unread.filter((path) => !path.startsWith("objects/") && !path.startsWith("siemens/"))).toEqual([]);
 });
 
 it("holds the first bytes of a bounded count of files at one time, also for folders with many probes", async () => {
