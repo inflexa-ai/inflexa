@@ -474,16 +474,10 @@ describe("createAnalysisPurge", () => {
         expect(rows.map((row) => row.table_name).sort()).toEqual(WORKFLOW_CASCADE_TABLES.map((table) => `dbos.${table}`).sort());
     });
 
-    it("leaves a second analysis, an orphaned message, the shared corpus, and scheduled workflows untouched", async () => {
+    it("leaves a second analysis, an orphaned message, and scheduled workflows untouched", async () => {
         const doomed = await seedAnalysis(`purge-neighbour-${run}`);
         const bystander = await seedAnalysis(`purge-survivor-${run}`);
 
-        // The regulatory corpus is shared: no analysis owns a chunk of it.
-        await rig.pool.query({
-            text: `INSERT INTO cortex_regulatory_chunks (source, doc_id, doc_title, doc_url, chunk_index, chunk_text)
-                   VALUES ('FDA-CDER', $1, 'A guidance', 'https://example.invalid/g', 0, 'text')`,
-            values: [`doc-${run}`],
-        });
         // A message whose thread row is gone carries no analysis attribution, so no
         // purge can reach it — the spec's "unreachable by construction" exclusion.
         const orphanThreadId = `purge-orphan-thread-${run}`;
@@ -504,12 +498,7 @@ describe("createAnalysisPurge", () => {
         expect(await ledger.countStatusRows(bystander.workflowIds)).toBe(5);
         expect(await ledger.countDependentRows(bystander.workflowIds)).toEqual(ledger.dependentRows(5));
 
-        const { rows: survivors } = await rig.pool.query<{ chunks: number; orphans: number }>({
-            text: `SELECT (SELECT COUNT(*)::int FROM cortex_regulatory_chunks WHERE doc_id = $1) AS chunks,
-                          (SELECT COUNT(*)::int FROM messages WHERE thread_id = $2) AS orphans`,
-            values: [`doc-${run}`, orphanThreadId],
-        });
-        expect(survivors[0]).toEqual({ chunks: 1, orphans: 1 });
+        expect(await countMessages([orphanThreadId])).toBe(1);
 
         expect(await ledger.countStatusRows([scheduled])).toBe(1);
         expect(await ledger.countDependentRows([scheduled])).toEqual(ledger.dependentRows(1));

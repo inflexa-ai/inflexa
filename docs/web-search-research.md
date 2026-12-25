@@ -89,7 +89,7 @@ to read.
 | The redirect rules | `ssrf-protection.ts:267-302` | Obey a maximum of 5 redirects, and obey each redirect in the tool code. Do the address check again for each redirect |
 | The size limit | `extract.ts:1339-1350`, `extract.ts:1191-1258`, `pdf-extract.ts:67-70` | HTML and text: 5 MB. PDF: 20 MB by default, 50 MB at most, and the first 100 pages. Refuse a body from the `Content-Length` header. Stop the stream when the body gets to the limit |
 | The HTML extraction | `extract.ts:1471-1527` | Parse the page with `linkedom`. Extract the article with Readability, and use Defuddle if Readability fails. Change the article to Markdown with Turndown |
-| The PDF extraction | `pdf-extract.ts` | `pi-web-access` uses `unpdf`. The harness already has `pdf-parse` (`harness/src/lib/regulatory-corpus/fetch-ich.ts`) |
+| The PDF extraction | `pdf-extract.ts` | `pi-web-access` uses `unpdf`. The harness already has `unpdf` (`harness/src/lib/pdf-text.ts`) |
 | The inline limit | `web-tool-core.ts:291-300` | Return 30,000 characters by default. The harness tool output store keeps the remaining text |
 
 **A gap to close.** `pi-web-access` resolves the host name for the check

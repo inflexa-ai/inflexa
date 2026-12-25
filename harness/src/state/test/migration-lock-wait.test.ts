@@ -136,10 +136,7 @@ describe("the connection of the migrations", () => {
             await initCortexState(limited);
 
             expect(seen).toEqual(["the optional index fails", "a later index is slow"]);
-            const { rows } = await own.pool.query<{ name: string }>("SELECT indexname AS name FROM pg_indexes WHERE indexname IN ($1, $2)", [
-                LATER_INDEX,
-                "idx_cortex_regulatory_chunks_embedding",
-            ]);
+            const { rows } = await own.pool.query<{ name: string }>("SELECT indexname AS name FROM pg_indexes WHERE indexname = $1", [LATER_INDEX]);
             expect(rows).toEqual([{ name: LATER_INDEX }]);
         } finally {
             await limited.end();
