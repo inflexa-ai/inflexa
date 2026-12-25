@@ -9,4 +9,4 @@
 
 ## 3. Proof
 
-- [ ] 3.1 Types, lint, and the tests of the state, the tasks, and the library
+- [x] 3.1 Types, lint, and the tests of the state, the tasks, and the library
