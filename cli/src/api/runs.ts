@@ -61,6 +61,11 @@ export type RunSummary = {
      * Absent when the step count read failed.
      */
     totalSteps?: number;
+    /**
+     * The count of the plan steps that a retry of the run keeps, the synthesis step not included. `null` when no retry
+     * accepts the run. Absent when the read of the kept steps failed.
+     */
+    retryKeepsSteps?: number | null;
     /** The open ask of the run agent of the run, which the person answers on its card. Absent when no ask waits. */
     ask?: RunAskView;
 };
