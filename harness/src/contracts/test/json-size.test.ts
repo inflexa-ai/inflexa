@@ -15,6 +15,16 @@ describe("measureJson", () => {
         expect(measureJson(value, 1_000)).toEqual({ kind: "within", chars: JSON.stringify(value).length });
     });
 
+    test("gives the exact length with the escapes of each string and each key", () => {
+        // A computed `__proto__` is an own key, the same as in a parsed text.
+        const value = { 'a "b"\n': ["\u0001\\", "\u00e9 \ud83e\uddec", "\ud800"], ["__proto__"]: { "x\t": "" } };
+        const chars = JSON.stringify(value).length;
+
+        expect(measureJson(value, chars, "exact")).toEqual({ kind: "within", chars });
+        expect(measureJson(value, chars - 1, "exact")).toEqual({ kind: "over", limit: chars - 1 });
+        expect(measureJson(value, chars)).toMatchObject({ kind: "within" });
+    });
+
     test("stops past the limit", () => {
         expect(measureJson({ blob: "x".repeat(100) }, 50)).toEqual({ kind: "over", limit: 50 });
     });

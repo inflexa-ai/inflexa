@@ -35,7 +35,7 @@ import {
     startScriptWorker,
     type SlotQueue,
 } from "../../lib/host-workers.js";
-import { measureJson } from "../../lib/json-size.js";
+import { measureJson } from "../../contracts/json-size.js";
 import { CredentialRefused, HostOutage, hostFailureOf, type HostFailure } from "../../catalog/sign-in.js";
 import { errorMessageOf, errorNameOf } from "../../lib/thrown.js";
 import type { Logger } from "../../lib/logger.js";
