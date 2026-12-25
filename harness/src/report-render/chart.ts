@@ -1198,7 +1198,7 @@ function deriveMeanBars(
                 // The renderer draws in the ink. With no color here, the series takes one of the palette from the next group.
                 itemStyle: { color: CHART_INK },
                 silent: true,
-                z: INTERVAL_Z,
+                z: OVER_POINTS_Z,
                 encode: { x: 0, y: [1, 2, 3] },
                 data: spread.map(({ index, mean, sd }) => [index, mean, mean - sd, mean + sd, 1, offset, 0]),
                 [SERIES_ROWS_MEMBER]: spread.map((bar) => bar.rows),
@@ -1530,11 +1530,8 @@ function deriveBox(
     const buckets = slotBuckets(rows, x, y, groupColumn);
     const lanes = groups.map((group) => ({ name: group.name, slots: categories.map((category) => buckets.get(slotKey(group.name, category)) ?? EMPTY_SLOT) }));
     const grouped = groups.length > 1;
-    const samples = samplePlacing(
-        lanes.flatMap((lane) => lane.slots),
-        grouped,
-        marks.samples,
-    );
+    const few = drawsDistributionPoints(lanes.flatMap((lane) => lane.slots.map(({ values }) => values)));
+    const samples = samplePlacing(few, grouped, marks.samples);
     const slotted: EchartOption[] = [];
     for (const [place, lane] of lanes.entries()) {
         const color = focusColor(focused.value, lane.name);
@@ -1566,6 +1563,11 @@ function deriveBox(
             [SERIES_ROWS_MEMBER]: lane.slots.map(({ rows: slotRows }) => Uint32Array.from(slotRows)),
             ...groupMember(groupColumn, lane.name),
         };
+        // A person can ask for the points of a large category, and they would hide the lines of the box.
+        if (samples !== "none" && !few) {
+            box.z = OVER_POINTS_Z;
+            box.itemStyle = { borderColor: color, color: "transparent" };
+        }
         if (lane.name !== undefined) box.name = categoryName(lane.name);
         series.push(box);
         // The outlier scatter pairs with its box series, thus it only appears when an outlier exists. A box with
@@ -1741,8 +1743,7 @@ function drawsDistributionPoints(categoryValues: readonly (readonly number[])[])
  * How the points over the marks of a chart draw. The axis jitter centers each point on its category and not on its
  * slot, and its time grows with the square of the count, thus a grouped chart and a large slot take the slot axis.
  */
-function samplePlacing(slots: readonly SlotValues[], grouped: boolean, samples: boolean | null): "none" | "jittered" | "slotted" {
-    const few = drawsDistributionPoints(slots.map(({ values }) => values));
+function samplePlacing(few: boolean, grouped: boolean, samples: boolean | null): "none" | "jittered" | "slotted" {
     if (!(samples ?? few)) return "none";
     return grouped || !few ? "slotted" : "jittered";
 }
@@ -1750,6 +1751,8 @@ function samplePlacing(slots: readonly SlotValues[], grouped: boolean, samples: 
 /** The symbol size and the opacity of each point over a box or a violin. The shape stays readable under them. */
 const DISTRIBUTION_POINT_SIZE = 3;
 const DISTRIBUTION_POINT_OPACITY = 0.6;
+const DISTRIBUTION_POINT_Z = 5;
+export const OVER_POINTS_Z = DISTRIBUTION_POINT_Z + 1;
 
 /**
  * The category axis of a box or a violin with points: the chart runtime spreads the points of each category
@@ -1766,7 +1769,7 @@ function pointSeries({ data, rows }: RowPoints, name: string | undefined): Echar
         silent: true,
         symbolSize: DISTRIBUTION_POINT_SIZE,
         itemStyle: { color: CHART_INK, opacity: DISTRIBUTION_POINT_OPACITY },
-        z: 5,
+        z: DISTRIBUTION_POINT_Z,
         data,
         [SERIES_ROWS_MEMBER]: Uint32Array.from(rows),
     };
@@ -1849,11 +1852,8 @@ function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], colu
     }
 
     const grouped = groups.length > 1;
-    const samples = samplePlacing(
-        lanes.flatMap((lane) => lane.slots),
-        grouped,
-        null,
-    );
+    const few = drawsDistributionPoints(lanes.flatMap((lane) => lane.slots.map(({ values }) => values)));
+    const samples = samplePlacing(few, grouped, null);
     const slotted: EchartOption[] = [];
 
     const series: EchartOption[] = [];
@@ -2075,7 +2075,7 @@ function scatterDensity(rowCount: number): ScatterDensity {
 }
 
 /** The point count from which the scatter renderer takes its large path. */
-const LARGE_SCATTER_THRESHOLD = 2000;
+export const LARGE_SCATTER_THRESHOLD = 2000;
 
 /** The opacity of the band that an `area` series draws between its two bounds. */
 const BAND_OPACITY = 0.25;

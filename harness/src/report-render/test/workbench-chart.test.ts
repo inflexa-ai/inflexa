@@ -12,7 +12,7 @@ import { CHART_PALETTE, chartPageSize, MUTED_CHART_COLOR } from "../design.js";
 import type { ChartRow, EchartOption } from "../chart.js";
 import { viewTable, type ChartView, type ViewTable } from "../view-rows.js";
 import { workbenchChart, type WorkbenchChart } from "../workbench-chart.js";
-import { optionArray, optionAt, pointRows, seriesOf } from "./options.js";
+import { optionArray, optionAt, optionList, pointRows, seriesOf } from "./options.js";
 
 type TableInput = Extract<ViewInput, { kind: "table" }>;
 
@@ -328,5 +328,54 @@ describe("the chart of a view for the workbench", () => {
 
             expect(structuredClone(made)).toEqual(made);
         }
+    });
+});
+
+describe("the paint of many points", () => {
+    /** `groups` layers with the same count of points. */
+    const rows = (count: number, groups = 1): ChartRow[] =>
+        Array.from({ length: count }, (_, i) => ({ x: Math.sin(i), y: Math.cos(i * 7), p: 0.5, arm: "a", group: `g${String(i % groups)}`, depth: i }));
+
+    /** Whether each layer of points draws as one path. */
+    const pathsOf = (option: EchartOption): boolean[] =>
+        seriesOf(option).flatMap(({ type, large, largeThreshold, data, label }) => {
+            // The names of the groups of a map are a layer too.
+            if (parseUnknownRecord(label)?.show === true) return [];
+            const points = data instanceof Float64Array ? data.length / 2 : optionList(data).length;
+            return type !== "scatter" || points === 0 ? [] : [large === true && points >= Number(largeThreshold)];
+        });
+
+    /** The paint in the app, after a check that the picture has the same one. */
+    function paintOf(chart: TableInput["chart"], table: readonly ChartRow[]): boolean[] {
+        const [view, tables] = [viewOf(chart, { look: { samples: chart?.type === "box" ? true : null } }), { table: tableOf(table), trees: {} }];
+        const app = pathsOf(workbenchChart(view, tables, PAGE)._unsafeUnwrap().option);
+        expect(app).toEqual(pathsOf(deriveView(view, tables)._unsafeUnwrap().option));
+        return app;
+    }
+
+    it.each([
+        ["a scatter plot", { type: "scatter", x: "x", y: "y" }],
+        ["a volcano plot", { type: "volcano", x: "x", y: "p" }],
+        ["the samples of a box plot", { type: "box", x: "arm", y: "y" }],
+    ] as const)("scenario: The same paint in the app and in the picture, for %s", (_name, chart) => {
+        expect([paintOf(chart, rows(1_999)), paintOf(chart, rows(2_000))]).toEqual([[false], [true]]);
+    });
+
+    it("scenario: Many small layers", () => {
+        const chart = { type: "scatter", x: "x", y: "y", group: "group" } as const;
+
+        expect(paintOf(chart, rows(10_000, 10))).toEqual(Array.from({ length: 10 }, () => false));
+        expect(paintOf(chart, rows(12_000, 10))).toEqual(Array.from({ length: 10 }, () => true));
+    });
+
+    it("the layers of a map count together", () => {
+        const chart = { type: "embedding", x: "x", y: "y", group: "group" } as const;
+
+        expect(new Set(paintOf(chart, rows(1_999, 3)))).toEqual(new Set([false]));
+        expect(new Set(paintOf(chart, rows(2_000, 3)))).toEqual(new Set([true]));
+    });
+
+    it("points with a scale of colors stay single points", () => {
+        expect(paintOf({ type: "scatter", x: "x", y: "y", color: "depth" }, rows(12_000))).toEqual([false]);
     });
 });

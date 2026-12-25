@@ -8,7 +8,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import { readTableCell } from "../contracts/table-cell.js";
-import type { EchartOption } from "./chart.js";
+import { OVER_POINTS_Z, type EchartOption } from "./chart.js";
 import { CHART_INK } from "./design.js";
 import { pText } from "./figures/forest.js";
 import { textWidthPx, type NameFrame } from "./figures/label-room.js";
@@ -62,10 +62,16 @@ export function groupTests(view: ChartView, table: ViewTable | undefined): Resul
             first: String(from),
             second: String(to),
             category: inside === undefined ? undefined : String(inside),
-            text: `p ${pText(value, tests.p, bound)}`,
+            text: pLabel(pText(value, tests.p, bound)),
         });
     }
     return ok(found);
+}
+
+/** A stored 0 prints as a bound, `<0.001`, and it has its sign already. */
+function pLabel(text: string): string {
+    const [sign = ""] = text;
+    return sign === "<" || sign === "≈" ? `p ${sign} ${text.slice(1)}` : `p = ${text}`;
 }
 
 function pValueOf(cell: string | number | undefined): number | undefined {
@@ -184,7 +190,7 @@ export function bracketSeries(brackets: readonly Bracket[], value: (drawn: numbe
             xAxisIndex: 1,
             silent: true,
             symbolSize: 0,
-            z: 6,
+            z: OVER_POINTS_Z + 1,
             itemStyle: { color: CHART_INK },
             tooltip: { show: false },
             label,

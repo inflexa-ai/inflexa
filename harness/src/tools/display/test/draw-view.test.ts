@@ -801,7 +801,7 @@ describe("the tests of a run on a plot", () => {
     it.each([`${STEP}/tests.csv`, `/analysis-a/${STEP}/tests.csv`])("draws the p value of %s", async (path) => {
         const { markup, facts } = await drawnCard(boxWith(path));
 
-        expect(markup).toContain("p 0.003");
+        expect(markup).toContain("p = 0.003");
         expect(facts.leftOut).toEqual([]);
     });
 
@@ -826,8 +826,8 @@ describe("the tests of a run on a plot", () => {
 
         const { markup } = await drawnCard({ ...boxWith(`${STEP}/genes.csv`), source: { path: "gene-values.csv" }, filters });
 
-        expect(markup).toContain("p 0.8");
-        expect(markup).not.toContain("p 0.003");
+        expect(markup).toContain("p = 0.8");
+        expect(markup).not.toContain("p = 0.003");
     });
 
     it("the tests share the limits of the bytes and of the cells, with each column of their file", async () => {

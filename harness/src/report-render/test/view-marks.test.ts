@@ -492,6 +492,37 @@ describe("the samples of a view", () => {
         expect([axisOf(200), axisOf(201)]).toEqual([false, "the slot axis"]);
     });
 
+    it("scenario: Many samples over a box and over a bar", () => {
+        const twoGroups = crowd(3_000).map((row, i) => ({ ...row, batch: i % 2 === 0 ? "a" : "b" }));
+        for (const [chart, type, marks] of [
+            [BOX, "boxplot", 1],
+            [{ ...BOX, group: "batch" }, "boxplot", 2],
+            [BAR, "custom", 1],
+            [{ ...BAR, group: "batch" }, "custom", 2],
+        ] as const) {
+            const series = seriesOf(pictureOf(viewOf(chart, { look: { samples: true } }), twoGroups).option);
+
+            const over = series.filter((entry) => entry.type === type);
+            const highest = Math.max(...series.flatMap((entry) => (entry.type === "scatter" ? [Number(entry.z)] : [])));
+            expect(over).toHaveLength(marks);
+            for (const mark of over) {
+                expect(Number(mark.z)).toBeGreaterThan(highest);
+                // The fill of a box is the ground of the page, and it would cover the samples.
+                if (type === "boxplot") expect(optionAt(mark, "itemStyle").color).toBe("transparent");
+            }
+        }
+    });
+
+    it("201 samples are too many for a box under its points, and 200 are not", () => {
+        const zOf = (count: number): unknown => seriesOf(pictureOf(viewOf(BOX, { look: { samples: true } }), crowd(count)).option)[0]?.z;
+
+        expect([zOf(200), zOf(201)]).toEqual([undefined, 6]);
+    });
+
+    it("a box with few samples stays the box of a report", () => {
+        expect(pictureOf(viewOf(BOX), crowd(200)).option).toEqual(reportOf(BOX, crowd(200)));
+    });
+
     it("the radius and the opacity apply to the samples", () => {
         const { option, facts } = pictureOf(viewOf(BOX, { look: { pointSize: 4, opacity: 0.5 } }));
 

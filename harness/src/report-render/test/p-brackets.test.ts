@@ -73,7 +73,7 @@ describe("the p values over a plot", () => {
         for (const { option, facts } of [pictureOf(viewOf(chart), tables), appOf(viewOf(chart), tables)]) {
             const [bracket, ...others] = bracketsOf(option);
             expect(others).toEqual([]);
-            expect(bracket).toMatchObject({ text: "p 0.003", from: 0, to: 1 });
+            expect(bracket).toMatchObject({ text: "p = 0.003", from: 0, to: 1 });
             expect(facts.leftOut).toEqual([]);
         }
     });
@@ -89,7 +89,7 @@ describe("the p values over a plot", () => {
     it("scenario: Two groups in one category", () => {
         const [bracket] = bracketsOf(pictureOf(viewOf(GROUPED), tablesOf([testOf("high", "low", 0.04, { arm: "b" })])).option);
 
-        expect(bracket?.text).toBe("p 0.04");
+        expect(bracket?.text).toBe("p = 0.04");
         expect(bracket?.from).toBeGreaterThan(0.5);
         expect(bracket?.from).toBeLessThan(1);
         expect(bracket?.to).toBeCloseTo(2 - (bracket?.from ?? 0), 5);
@@ -103,8 +103,10 @@ describe("the p values over a plot", () => {
             const brackets = bracketsOf(option);
             expect(new Set(brackets.map(({ y }) => y)).size).toBe(3);
             const layout = drawnLayout(echarts, option, { widthPx: 760, heightPx: 320 });
-            expect(coveredNames(layout, ["p 0.001", "p 0.02", "p 0.5"])).toEqual([]);
-            expect(new Set(layout.texts.map(({ text }) => text).filter((text) => text.startsWith("p ")))).toEqual(new Set(["p 0.001", "p 0.02", "p 0.5"]));
+            expect(coveredNames(layout, ["p = 0.001", "p = 0.02", "p = 0.5"])).toEqual([]);
+            expect(new Set(layout.texts.map(({ text }) => text).filter((text) => text.startsWith("p ")))).toEqual(
+                new Set(["p = 0.001", "p = 0.02", "p = 0.5"]),
+            );
             expect(Math.min(...layout.texts.filter(({ text }) => text.startsWith("p ")).map(({ box }) => box.bottom))).toBeGreaterThanOrEqual(0);
         }
     });
@@ -138,8 +140,8 @@ describe("the p values over a plot", () => {
         for (const { widthPx, heightPx, textPx, theme } of Object.values(CHART_EXPORT_SIZES)) {
             const layout = drawnLayout(echarts, exportOption(option, textPx, widthPx, heightPx), { widthPx, heightPx, theme });
 
-            expect(layout.texts.flatMap(({ text }) => (text.startsWith("p ") ? [text] : [])).sort()).toEqual(["p 0.001", "p 0.02", "p 0.5"]);
-            expect(coveredNames(layout, ["p 0.001", "p 0.02", "p 0.5"])).toEqual([]);
+            expect(layout.texts.flatMap(({ text }) => (text.startsWith("p ") ? [text] : [])).sort()).toEqual(["p = 0.001", "p = 0.02", "p = 0.5"]);
+            expect(coveredNames(layout, ["p = 0.001", "p = 0.02", "p = 0.5"])).toEqual([]);
         }
     });
 
@@ -158,8 +160,9 @@ describe("the p values over a plot", () => {
     it("a stored p value of 0 prints the bound of the table", () => {
         const textsOf = (...tests: ChartRow[]): string[] => bracketsOf(pictureOf(viewOf(BOX), tablesOf(tests)).option).map(({ text }) => text);
 
-        expect(textsOf(testOf("a", "b", 0), testOf("b", "c", 0.001)).sort()).toEqual(["p 0.001", "p <0.001"]);
-        expect(textsOf(testOf("a", "b", 0))).toEqual(["p ≈0"]);
+        expect(textsOf(testOf("a", "b", 0), testOf("b", "c", 0.001)).sort()).toEqual(["p < 0.001", "p = 0.001"]);
+        expect(textsOf(testOf("a", "b", 0), testOf("b", "c", 0.0004)).sort()).toEqual(["p < 0.0004", "p = 0.0004"]);
+        expect(textsOf(testOf("a", "b", 0))).toEqual(["p ≈ 0"]);
     });
 
     it("a hidden group, a group that the plot does not show, and a missing p value draw nothing", () => {
@@ -167,7 +170,7 @@ describe("the p values over a plot", () => {
         const some = pictureOf(viewOf(GROUPED), tablesOf(tests));
         const hidden = pictureOf(viewOf(GROUPED, { look: { hiddenGroups: ["low"] } }), tablesOf(tests));
 
-        expect(bracketsOf(some.option).map(({ text }) => text)).toEqual(["p 0.01"]);
+        expect(bracketsOf(some.option).map(({ text }) => text)).toEqual(["p = 0.01"]);
         expect([bracketsOf(hidden.option), hidden.facts.leftOut]).toEqual([[], ["tests"]]);
     });
 });
@@ -187,7 +190,7 @@ describe("a p value is true for the drawn rows", () => {
     it("scenario: The tests of one gene", () => {
         const view = viewOf(BOX, { filters: [{ kind: "set", column: "gene", values: ["TP53"] }] });
 
-        expect(bracketsOf(pictureOf(view, tablesOf(ofGenes)).option).map(({ text }) => text)).toEqual(["p 0.0005"]);
+        expect(bracketsOf(pictureOf(view, tablesOf(ofGenes)).option).map(({ text }) => text)).toEqual(["p = 0.0005"]);
     });
 
     it.each([
@@ -273,6 +276,6 @@ describe("a wrong table of tests", () => {
     it("scenario: A p value that the test did not give", () => {
         const { option } = pictureOf(viewOf(BOX), tablesOf([testOf("a", "b", "NA"), testOf("b", "c", 0.02)]));
 
-        expect(bracketsOf(option).map(({ text }) => text)).toEqual(["p 0.02"]);
+        expect(bracketsOf(option).map(({ text }) => text)).toEqual(["p = 0.02"]);
     });
 });

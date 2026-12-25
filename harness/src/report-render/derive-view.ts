@@ -11,7 +11,9 @@ import type { ChartBlock } from "../contracts/report-blocks.js";
 import type { ArtifactTableReference } from "../contracts/report-reference.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { deriveChart, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
+import { onePathLayers } from "./chart-export.js";
+import { deriveChart, LARGE_SCATTER_THRESHOLD, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
+import { SCATTER_CROWD_ROWS } from "./design.js";
 import { toNumber, type ChartGroup } from "./figures/common.js";
 import { groupTests } from "./p-brackets.js";
 import type { RenderTrack } from "./types.js";
@@ -75,7 +77,19 @@ export function deriveView(view: ChartView, { table, trees, tests: testTable }: 
         names: [...new Set(names ?? namesOf(option, view, table, shown.value))].slice(0, MAX_FACT_NAMES).map((name) => shortText(name)),
         leftOut,
     };
-    return ok({ ...derived.value, option, seriesRows, seriesGroups, shown: shown.value, facts });
+    return ok({ ...derived.value, option: paintedOnce(option, view, seriesRows), seriesRows, seriesGroups, shown: shown.value, facts });
+}
+
+/**
+ * The option with each large layer of points as one path. A path fills each pixel one time, and single points add up where
+ * they lie together. Thus the picture of the agent and the plot of the app need one rule for the same shades.
+ */
+function paintedOnce(option: EchartOption, { chart }: ChartView, seriesRows: DerivedChart["seriesRows"]): EchartOption {
+    const points = seriesRows.reduce((sum, rows) => sum + (rows instanceof Uint32Array ? rows.length : 0), 0);
+    // A path draws a square for each point. The layers of a map are slices of one cloud, thus all of them draw as paths or
+    // none does. In a crowd each layer is a path, because an element for each point fills the memory of the runtime.
+    const isOneCloud = points > SCATTER_CROWD_ROWS || (chart.type === "embedding" && points >= LARGE_SCATTER_THRESHOLD);
+    return onePathLayers(option, isOneCloud ? 1 : LARGE_SCATTER_THRESHOLD);
 }
 
 /** The reason why the rows give no marks, or `undefined`. */

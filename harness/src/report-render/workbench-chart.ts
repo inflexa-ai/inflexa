@@ -24,9 +24,6 @@ import { shortText, type ViewFacts } from "./view-facts.js";
 import type { ChartSize } from "./view-look.js";
 import { cellOf, chartScale, type AxisScale, type ChartView, type ViewTable } from "./view-rows.js";
 
-/** The chart runtime draws a layer of this many points, and of more, as one path. */
-const LARGE_THRESHOLD = 2_000;
-
 export type WorkbenchAxis = { readonly title: string | undefined; readonly scale: AxisScale };
 
 export type WorkbenchChart = {
@@ -61,12 +58,9 @@ export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartS
         const palette = isUnknownArray(option.color) ? option.color : CHART_PALETTE;
         const hasColorScale = "color" in view.chart && view.chart.color !== undefined;
         let next = 0;
-        // A path draws a square for each point. The layers of a map are slices of one cloud, thus all of them draw as paths or none does.
-        const cells = seriesRows.reduce((sum, rows) => sum + (rows?.length ?? 0), 0);
-        const largeThreshold = view.chart.type === "embedding" && cells >= LARGE_THRESHOLD ? 1 : LARGE_THRESHOLD;
         const layerOf = (entry: Record<string, unknown>, places: SeriesRows, group: string | null | undefined): Record<string, unknown> => {
             const name = group ?? entry.name;
-            const drawn = places instanceof Uint32Array ? packed(entry, largeThreshold) : entry;
+            const drawn = places instanceof Uint32Array ? packed(entry) : entry;
             const layer = { ...drawn, name: typeof name === "string" ? shortText(name) : name };
             if (hasColorScale || hasOwnColors(layer)) return layer;
             const style = parseUnknownRecord(entry.itemStyle);
@@ -160,7 +154,7 @@ function scaleOf(axis: unknown, chart: ChartView["chart"], name: "x" | "y"): Axi
 }
 
 /** A layer whose points are all plain pairs of numbers, as one flat list. Another layer stays as it is. */
-function packed(series: Record<string, unknown>, largeThreshold: number): Record<string, unknown> {
+function packed(series: Record<string, unknown>): Record<string, unknown> {
     if (!isUnknownArray(series.data)) return series;
     const flat = new Float64Array(series.data.length * 2);
     for (const [index, item] of series.data.entries()) {
@@ -174,8 +168,6 @@ function packed(series: Record<string, unknown>, largeThreshold: number): Record
         ...series,
         data: flat,
         dimensions: ["x", "y"],
-        large: true,
-        largeThreshold,
     };
 }
 
