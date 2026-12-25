@@ -70,15 +70,14 @@ export function stripNulCharacters(text: string): string {
  * Secret Assignment" pattern are intentionally absent — both are domain-blind
  * and false-positive on nucleotide / protein sequences.
  *
- * Order matters: `sk-ant-` is redacted before the generic `sk-` so the
- * Anthropic label wins; `sk-(?!ant-)` additionally excludes it by lookahead.
+ * `sk-(?!ant-)` excludes `sk-ant-` by lookahead, thus the Anthropic label wins.
  */
 const SECRET_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp }> = [
     // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the AWS access-key format with its fixed AKIA prefix and 16-character id body.
     { name: "AWS Access Key", pattern: /\bAKIA[0-9A-Z]{16}\b/g },
     // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the Anthropic key format with its sk-ant- prefix and base64url body.
     { name: "Anthropic API Key", pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g },
-    // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the generic OpenAI sk- format; the (?!ant-) lookahead keeps the Anthropic label ahead of it.
+    // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the generic OpenAI sk- format; the (?!ant-) lookahead leaves the Anthropic keys to their own label.
     { name: "OpenAI API Key", pattern: /\bsk-(?!ant-)[A-Za-z0-9_-]{20,}\b/g },
     // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the GitHub token format with its gh*_ prefix and 36-character body.
     { name: "GitHub Token", pattern: /\bgh[psoru]_[A-Za-z0-9_]{36,}\b/g },
@@ -96,18 +95,99 @@ const SECRET_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp }> = [
     },
 ];
 
+/** A secret in a text, from its first character to the place after its last one. */
+type SecretSpan = { readonly name: string; readonly from: number; readonly to: number };
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- only a Unicode property names each mark that composes with the character before it.
+const MARK = /\p{M}/u;
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the characters that {@link normalizeUnicode} can change: the control characters, and each one from U+0300 on.
+const CAN_CHANGE = /[^\t\n\r -~\u00A0-\u02FF]/;
+
 /**
- * Replace structured secret formats with `[REDACTED: <name>]`.
+ * The text as {@link normalizeUnicode} gives it, with the place in the source of each character. Letters that compose
+ * with no mark, for example of Hangul, stay decomposed, because no secret holds them.
+ */
+function composedWithPlaces(source: string): { readonly text: string; readonly from: readonly number[]; readonly to: readonly number[] } {
+    let text = "";
+    const fromAt: number[] = [];
+    const toAt: number[] = [];
+    let piece = "";
+    let end = 0;
+    const close = (): void => {
+        const composed = normalizeUnicode(piece);
+        text += composed;
+        for (let i = 0; i < composed.length; i++) {
+            fromAt.push(end - piece.length);
+            toAt.push(end);
+        }
+        piece = "";
+    };
+    for (const char of source) {
+        // No character before U+0300 is a mark.
+        if (char < "\u0300" || !MARK.test(char)) close();
+        piece += char;
+        end += char.length;
+    }
+    close();
+    return { text, from: fromAt, to: toAt };
+}
+
+type SpansOf = (form: string) => readonly SecretSpan[];
+
+/** A removal can show a secret beside it, thus the search runs again. More rounds than this are no normal text. */
+const MAX_REDACTION_ROUNDS = 8;
+
+/**
+ * The text with a marker in place of each secret that `spansOf` finds in the text or in its composed form. The result
+ * holds none in both forms, and the rest of the text keeps its form.
+ */
+function withoutSpans(text: string, spansOf: SpansOf): string {
+    let out = text;
+    for (let round = 0; round < MAX_REDACTION_ROUNDS; round++) {
+        const spans = spansInBothForms(out, spansOf);
+        if (spans.length === 0) return out;
+        out = withMarkers(out, spans);
+    }
+    return spansInBothForms(out, spansOf).length === 0 ? out : "[REDACTED: Text with secrets]";
+}
+
+function spansInBothForms(text: string, spansOf: SpansOf): readonly SecretSpan[] {
+    const spans = spansOf(text);
+    if (!CAN_CHANGE.test(text)) return spans;
+    const composed = composedWithPlaces(text);
+    if (composed.text === text) return spans;
+    const placed = spansOf(composed.text).map(({ name, from, to }) => ({
+        name,
+        from: composed.from[from] ?? text.length,
+        to: composed.to[to - 1] ?? text.length,
+    }));
+    return [...spans, ...placed];
+}
+
+/** Spans that overlap are one secret. */
+function withMarkers(text: string, spans: readonly SecretSpan[]): string {
+    let out = "";
+    let copied = 0;
+    for (const { name, from, to } of [...spans].sort((a, b) => a.from - b.from || b.to - a.to)) {
+        if (from >= copied) out += `${text.slice(copied, from)}[REDACTED: ${name}]`;
+        copied = Math.max(copied, to);
+    }
+    return out + text.slice(copied);
+}
+
+/**
+ * Replace structured secret formats with `[REDACTED: <name>]`, in the text and in its composed form.
  *
  * Only prefixed formats are matched — a 40-nucleotide `ACGT…` string or a
  * 40-residue protein sequence passes through unchanged.
  */
 export function redactSecrets(text: string): string {
-    let out = text;
-    for (const { name, pattern } of SECRET_PATTERNS) {
-        out = out.replace(pattern, `[REDACTED: ${name}]`);
-    }
-    return out;
+    return withoutSpans(text, (form) =>
+        SECRET_PATTERNS.flatMap(({ name, pattern }) =>
+            Array.from(form.matchAll(pattern), ({ index, 0: secret }) => ({ name, from: index, to: index + secret.length })),
+        ),
+    );
 }
 
 /** A key format that {@link redactSplitSecrets} finds by its shape. `name` is the name of the format in {@link SECRET_PATTERNS}. */
@@ -449,21 +529,23 @@ function splitConnectionsOf(seen: readonly SeenChar[]): ReadonlyMap<number, numb
  * {@link KEY_CHANGE_SHARE}.
  */
 export function redactSplitSecrets(text: string): string {
+    return withoutSpans(text, splitSecretsOf);
+}
+
+function splitSecretsOf(text: string): SecretSpan[] {
     const seen = seenCharsOf(text);
     const connections = splitConnectionsOf(seen);
-    let out = "";
-    let copied = 0;
+    const spans: SecretSpan[] = [];
     for (let i = 0; i < seen.length; i++) {
         const connectionEnd = connections.get(i);
         const secret = connectionEnd === undefined ? splitKeyAt(seen, i) : { name: "Connection String", end: connectionEnd };
         const first = seen[i];
         const last = secret === undefined ? undefined : seen[secret.end - 1];
         if (secret === undefined || first === undefined || last === undefined) continue;
-        out += `${text.slice(copied, first.from)}[REDACTED: ${secret.name}]`;
-        copied = last.to;
+        spans.push({ name: secret.name, from: first.from, to: last.to });
         i = secret.end - 1;
     }
-    return out + text.slice(copied);
+    return spans;
 }
 
 /**

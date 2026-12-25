@@ -54,6 +54,31 @@ describe("redactSecrets", () => {
     });
 });
 
+describe("the form of a text with no secret", () => {
+    it("scenario: A text with no secret keeps its form", () => {
+        const name = "Zellgro\u0308\u00dfe U\u0308bersicht.csv";
+
+        for (const redact of [redactSecrets, redactSplitSecrets]) {
+            expect(redact(name)).toBe(name);
+            expect(redact(name.normalize("NFC"))).toBe(name.normalize("NFC"));
+        }
+    });
+
+    it("a key beside a decomposed accent is removed, and the text around it keeps its form", () => {
+        const text = (key: string): string => `Schlu\u0308ssel ${key} fu\u0308r Proben`;
+
+        expect(redactSecrets(text("sk-ant-api03-123456789012345678901234"))).toBe(text("[REDACTED: Anthropic API Key]"));
+    });
+});
+
+describe("two secrets that overlap", () => {
+    it("scenario: Two secrets that overlap", () => {
+        const text = "see postgres://user:s3cr3t@db.internal/sk-ant-api03-123456789012345678901234 now";
+
+        expect(redactSecrets(text)).toBe("see [REDACTED: Connection String] now");
+    });
+});
+
 describe("redactSecrets and the word bearer", () => {
     it("keeps a bearer of a mutation, and removes a token", () => {
         for (const kept of ["She is a bearer of the BRCA1 mutation.", "Bearer of three risk alleles", "the bearer protein p53"]) {
