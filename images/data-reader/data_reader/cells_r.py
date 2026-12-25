@@ -6,7 +6,7 @@ from functools import partial
 import numpy as np
 
 from data_reader import table
-from data_reader.cells import Column, Part, Study
+from data_reader.cells import Column, Index, Part, Study
 from data_reader.hdf5 import Array, within
 from data_reader.limits import KEPT_BYTES
 from data_reader.matrix import Matrix, checked_starts
@@ -21,6 +21,8 @@ NUMBERS = "assays"
 # No read needs these slots, and they can be larger than the numbers of the genes.
 NEVER_NEEDED = frozenset(("scale.data", "graphs", "neighbors", "images", "tools"))
 
+# R gives the names of the cells no name of their own.
+_INDEX = "cell.names"
 _WINDOW = 1 << 22
 
 
@@ -136,7 +138,7 @@ def _seurat(file: RFile, study: Object) -> list[Part]:
     if about is None or about.names is None:
         raise unsupported()
     cells = texts(file, about.names)
-    parts = [Part(count=len(cells), columns=_columns(file, about.columns, len(cells)))]
+    parts = [Part(count=len(cells), columns=_columns(file, about.columns, len(cells)), index=Index(_INDEX, lambda: cells))]
     embeddings = {name: slot(found, "cell.embeddings") for name, found in named(file, slot(study, "reductions")).items()}
     for name, (load, size) in _maps(file, embeddings).items():
         # Names decide which cells a map has. Without them, the reader cannot know.
@@ -206,6 +208,7 @@ def _experiment(file: RFile, study: Object) -> list[Part]:
         Part(
             count=about.rows,
             columns=_columns(file, about.columns, about.rows),
+            index=Index(_INDEX, partial(texts, file, about.names)) if about.names else None,
             maps={name: load for name, (load, size) in maps.items() if size.rows == about.rows},
             features=lambda: _names_of_genes(file, study, genes, count) if genes else Names([], []),
             feature_count=count,

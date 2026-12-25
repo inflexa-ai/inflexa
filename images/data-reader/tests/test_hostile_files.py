@@ -104,7 +104,8 @@ def test_a_small_file_that_declares_a_huge_map(reader: Reader, host: Host, files
     assert reader.read(grant, "map", map="X_umap").refusal == (422, "too-large")
     assert reader.read(grant, "column", column="one_chunk").refusal == (422, "too-large")
     assert reader.read(grant, "features", text="a").refusal == (422, "too-large")
-    assert all(reader.line(at + i)["storage_bytes"] < 1 << 20 for i in range(4))
+    assert reader.read(grant, "column", column="names").refusal == (422, "too-large")
+    assert all(reader.line(at + i)["storage_bytes"] < 1 << 20 for i in range(5))
 
 
 @pytest.mark.parametrize(("count", "opens"), [((1 << 63) - 1, True), (1 << 63, False), ((1 << 64) - 2, False)])
@@ -326,6 +327,44 @@ def test_one_text_that_is_in_another_file(reader: Reader, host: Host, files: Pat
     grant, at = host.grant("text.h5ad"), reader.next_line()
     assert reader.read(grant, "column", column="cell_type").refusal == (422, "unsupported")
     assert reader.line(at)["reason"] == "outside_file"
+
+
+@pytest.mark.parametrize("path", ["/obs/quality", "cell_type/codes", "/uns/other", "."], ids=["root", "child", "other", "self"])
+def test_an_index_that_is_a_path_gives_no_names(reader: Reader, host: Host, change: Change, path: str) -> None:
+    def edit(file: h5py.File) -> None:
+        file["uns/other"] = np.array([b"other"] * CELLS)
+        file["obs"].attrs["_index"] = path
+
+    grant = host.grant(change(edit))
+    facts = reader.read(grant, "facts")
+    assert facts.refusal == (422, "unsupported") or facts.json["index"] is None
+    assert reader.read(grant, "column", column=path).refusal in [(404, "not_found"), (422, "unsupported")]
+
+
+def test_an_index_of_numbers_gives_no_names(reader: Reader, host: Host, change: Change) -> None:
+    def edit(file: h5py.File) -> None:
+        del file["obs/_index"]
+        file["obs/_index"] = np.where(np.arange(CELLS) % 2, np.nan, 1.0)
+
+    grant = host.grant(change(edit))
+    assert reader.read(grant, "facts").json["index"] is None
+    assert reader.read(grant, "column", column="_index").refusal == (404, "not_found")
+
+
+def test_the_names_of_too_many_cells_end_only_their_own_read(reader: Reader, host: Host, files: Path) -> None:
+    """A small file can declare the same long name for each cell, thus the names take more memory than a decoder has."""
+    with h5py.File(files / "names.h5ad", "w") as file:
+        for table, count in (("obs", 20_000_000), ("var", 1)):
+            file.create_group(table).attrs["_index"] = "names"
+            file[table].create_dataset(
+                "names", shape=(count,), dtype="S24", chunks=(100_000 if count > 1 else 1,), compression="gzip", fillvalue=b"x" * 24
+            )
+    assert (files / "names.h5ad").stat().st_size < 20_000
+    grant, at = host.grant("names.h5ad"), reader.next_line()
+    assert reader.read(grant, "column", column="names", limit=1).refusal == (422, "too-large")
+    line = reader.line(at)
+    assert (line["result"], line["reason"]) == ("too-large", "address_space")
+    assert reader.read(grant, "facts", limit=1).json["index"] == "names"
 
 
 def test_arrays_and_references_are_no_text(reader: Reader, host: Host, change: Change) -> None:

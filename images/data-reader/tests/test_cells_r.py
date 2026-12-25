@@ -7,6 +7,7 @@ import struct
 from collections.abc import Callable
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pytest
 
@@ -20,7 +21,7 @@ from data_reader.viewers import answer_of
 from data_reader.warm import Held
 from tests.client import Reader, decoded
 from tests.host import Host
-from tests.test_cells import groups
+from tests.test_cells import cell_names, groups
 from tests.test_r import plain
 
 FOLDER = Path(__file__).parent / "r"
@@ -62,7 +63,15 @@ def test_the_facts(reader: Reader, host: Host, file: str) -> None:
     facts = reader.read(host.grant(file), "facts").json
     columns = {column["name"]: column["kind"] for column in facts.pop("columns")}
     maps = {found["name"]: found["axes"] for found in facts.pop("maps")}
-    assert facts == {"viewer": "cells", "cells": CELLS, "matching": CELLS, "shown": CELLS, "features": GENES, "featureParts": 1}
+    assert facts == {
+        "viewer": "cells",
+        "cells": CELLS,
+        "matching": CELLS,
+        "shown": CELLS,
+        "features": GENES,
+        "featureParts": 1,
+        "index": "cell.names",
+    }
     expected = {"cell_type": "groups", "score": "values", "n": "values", "flag": "groups", "text": "groups"}
     assert {name: columns.get(name) for name in expected} == expected
     assert maps[umap(file)] == {"x": "UMAP 1", "y": "UMAP 2"}
@@ -84,6 +93,24 @@ def test_the_columns(reader: Reader, host: Host, file: str) -> None:
     # H5Seurat has no missing text. SeuratDisk writes the letters.
     missing = "NA" if file.endswith(".h5seurat") else None
     assert groups(reader, grant, "text") == [value or missing for value in names("text")]
+
+
+def test_the_names_of_the_cells(reader: Reader, host: Host, file: str) -> None:
+    grant = host.grant(file)
+    assert cell_names(reader, grant) == names("cell")
+    assert cell_names(reader, grant, limit=2) == [names("cell")[0], names("cell")[CELLS // 2]]
+
+
+def test_a_column_with_the_name_of_the_index(reader: Reader, host: Host) -> None:
+    """The file has another column with this name, thus the name would find two things."""
+    (host.folder / "twice.h5seurat").write_bytes((FOLDER / "seurat.h5seurat").read_bytes())
+    with h5py.File(host.folder / "twice.h5seurat", "r+") as changed:
+        changed["meta.data/cell.names"] = np.arange(CELLS)
+    grant = host.grant("twice.h5seurat")
+    facts = reader.read(grant, "facts").json
+    assert facts["index"] is None
+    assert {"name": "cell.names", "kind": "values"} in facts["columns"]
+    np.testing.assert_array_equal(reader.read(grant, "column", column="cell.names").arrays["values"], np.arange(CELLS))
 
 
 def test_the_genes(reader: Reader, host: Host, file: str) -> None:
@@ -131,6 +158,7 @@ def test_an_assay_of_some_cells(reader: Reader, host: Host) -> None:
 def test_an_experiment_with_no_names_of_cells(reader: Reader, host: Host) -> None:
     """Its parts have the same order, and its counts are a dense matrix of integers."""
     grant = opened(host, "sce_bare.rds")
+    assert reader.read(grant, "facts").json["index"] is None
     np.testing.assert_array_equal(reader.feature(grant, "GENE15"), numbers("last_count"))
     np.testing.assert_array_equal(reader.read(grant, "map", map="UMAP").arrays["y"], np.array(numbers("umap_2")).astype("f4"))
 
