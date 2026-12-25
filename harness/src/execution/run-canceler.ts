@@ -30,8 +30,8 @@
  *
  * `endDeadRun` does the same convergence for a run whose workflow ended and whose row did not: DBOS gave the
  * workflow up after too many recoveries, or the status write of the body failed. DBOS runs no code of a workflow
- * that it gave up, thus only a later caller can end such a run. It acts under the session of the
- * run, from the input of its workflow, thus the caller can be a different person than the owner of the run.
+ * that it gave up, thus only a later caller can end such a run. It acts under the session of that caller, because a
+ * pause can have suspended the mandate of the run.
  *
  * No stream writes: `DBOS.writeStream` writes only from inside the workflow
  * that owns the stream, so the run-event reader (`run-event-stream.ts`)
@@ -80,6 +80,11 @@ type ExternalEnd = {
     readonly session: AgentSession;
     /** Revoke the mandate of the run, and give whether the host did it. */
     readonly revoke: (mandateId: string) => Promise<boolean>;
+    /**
+     * Close the charge and revoke the mandate before the terminal write, and reject when the host refuses one of the two.
+     * The row then stays `running`, thus a later caller tries again.
+     */
+    readonly hostFirst?: true;
     /** The transaction of a retry already wrote the end of the row, thus this end does each act of the writer that won the row. */
     readonly rowEnded?: true;
 };
@@ -94,6 +99,11 @@ const STOPPED_NOTICE = "A person stopped the run.";
 export const DEAD_RUN_REASON = "The workflow of the run ended before the run.";
 
 const RunInputSchema = z.tuple([z.looseObject({ runSession: StoredRunSessionSchema })]);
+
+/** The session without its frame, which names a different run. A host can take the run of an act from the frame. */
+function withoutRunFrame({ identity, scope, provenance, auth }: AgentSession): AgentSession {
+    return { identity, scope, provenance, auth };
+}
 
 export class UnknownRunError extends Error {
     constructor(readonly runId: string) {
@@ -156,10 +166,11 @@ export type RunCanceler = {
 };
 
 /**
- * End a `running` run as `failed` when its workflow ended, and give whether the run is over. A run whose workflow still
+ * End a `running` run of the analysis of `session` as `failed` when its workflow ended, and give whether the run is over.
+ * The run stays `running` until the host closed its charge and revoked its mandate under `session`. A run whose workflow still
  * works stays. Never rejects: a failure goes to the log and gives `false`, and the next call tries again.
  */
-export type EndDeadRun = (runId: string) => Promise<boolean>;
+export type EndDeadRun = (runId: string, session: AgentSession) => Promise<boolean>;
 
 /**
  * End the work of a paused run whose row a retry set to `canceled` in the transaction of its launch: its workflows, its
@@ -307,6 +318,13 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
             logger.error("the read of the recorded run end failed", { runId, ...logger.errorFields(err) });
         }
 
+        const endAtHost = async (): Promise<{ readonly charge: boolean; readonly mandate: boolean }> => {
+            const closed = await closeCharge(row, end);
+            return { charge: closed, mandate: row.mandateId === null || (await end.revoke(row.mandateId)) };
+        };
+        const atHost = end.hostFirst !== undefined && recorded === null && !readFailed ? await endAtHost() : undefined;
+        if (atHost !== undefined && !(atHost.charge && atHost.mandate)) throw new Error(`the host refused the end of the run ${runId}`);
+
         // Convergence — each phase isolated so one failure skips nothing after it.
         // The terminal write has three outcomes: changed (this cancel won the row),
         // refused (the body won it), failed (the row is unchanged). A failed read of
@@ -396,8 +414,7 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
         let charge = recorded !== null ? recorded.closed : writeOutcome === "refused";
         let mandate = recorded !== null ? recorded.revoked : writeOutcome === "refused" || (writeOutcome === "failed" && row.mandateId === null);
         if (transitioned && recorded === null) {
-            charge = await closeCharge(row, end);
-            mandate = row.mandateId === null || (await end.revoke(row.mandateId));
+            ({ charge, mandate } = atHost ?? (await endAtHost()));
         }
 
         // No transition means the run reached a terminal state on its own (or the
@@ -420,6 +437,15 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
 
     const runSessionOf = (workflow: WorkflowStatus): RunSession => RunInputSchema.parse(workflow.input)[0].runSession;
 
+    const revokeUnder =
+        (runId: string, session: AgentSession, reason: string): ExternalEnd["revoke"] =>
+        (mandateId) =>
+            deliverNotice(
+                logger.with({ runId, mandateId }),
+                "RunAuthorizer.revokeByMandateId",
+                runAuthorizer.revokeByMandateId({ mandateId, auth: session.auth }, reason),
+            );
+
     /** The end of a run that a person stopped or continued with a retry, under a session of that person. */
     const endByPerson = (runId: string, session: AgentSession): ExternalEnd => ({
         status: "canceled",
@@ -427,12 +453,7 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
         notice: STOPPED_NOTICE,
         charge: { kind: "canceled" },
         session,
-        revoke: (mandateId) =>
-            deliverNotice(
-                logger.with({ runId, mandateId }),
-                "RunAuthorizer.revokeByMandateId",
-                runAuthorizer.revokeByMandateId({ mandateId, auth: session.auth }, EXTERNAL_CANCEL_REASON),
-            ),
+        revoke: revokeUnder(runId, session, EXTERNAL_CANCEL_REASON),
     });
 
     /**
@@ -459,9 +480,8 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
     };
 
     const endRetriedRun: EndRetriedRun = async (runId, retryId) => {
-        // A host can take the run of an act from the frame of its session, and the frame names the retry.
-        const { identity, scope, provenance, auth } = runSessionOf(await workflowOf(retryId));
-        const { converged } = await endRun(runId, { ...endByPerson(runId, { identity, scope, provenance, auth }), rowEnded: true });
+        const session = withoutRunFrame(runSessionOf(await workflowOf(retryId)));
+        const { converged } = await endRun(runId, { ...endByPerson(runId, session), rowEnded: true });
         // Another attempt would do the acts that passed again, and a failed notice changes no outcome. No person reads the
         // result of this end, thus the log is the only place that names what is left.
         if (!(converged.steps && converged.charge && converged.mandate)) logger.error("the end of a retried run left work open", { runId, ...converged });
@@ -475,21 +495,25 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
             return { ...canceled, converged: { steps, charge: charge && source.charge, mandate: mandate && source.mandate } };
         },
         endRetriedRun,
-        async endDeadRun(runId) {
+        async endDeadRun(runId, caller) {
             try {
+                if (caller.scope.kind !== "analysis") return false;
+                const row = unwrapOrThrow(await queryRun(pool, runId, { analysisId: caller.scope.analysisId }));
+                if (row === null) return false;
                 const workflow = await workflowOf(runId);
                 if (isActive(workflow)) return false;
                 logger.error("the workflow of a running run ended, thus the run ends", { runId, workflowStatus: workflow.status });
-                const session = runSessionOf(workflow);
-                const { finalStatus } = await endRun(runId, {
+                const session = withoutRunFrame(caller);
+                const { finalStatus, converged } = await endRun(runId, {
                     status: "failed",
                     reason: DEAD_RUN_REASON,
                     notice: DEAD_RUN_REASON,
                     charge: { kind: "error" },
                     session,
-                    revoke: (mandateId) =>
-                        deliverNotice(logger.with({ runId, mandateId }), "RunAuthorizer.revoke", runAuthorizer.revoke(session, DEAD_RUN_REASON)),
+                    revoke: revokeUnder(runId, session, DEAD_RUN_REASON),
+                    hostFirst: true,
                 });
+                if (!converged.steps) logger.error("the step rows of a run whose workflow ended did not settle", { runId });
                 return finalStatus !== "running";
             } catch (err) {
                 logger.error("a run whose workflow ended did not end", { runId, ...logger.errorFields(err) });

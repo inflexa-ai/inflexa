@@ -36,9 +36,9 @@ import { noDeadRun, recordingRunLauncher } from "../../../../__tests__/setup/run
 import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
 import { createLocalRunAuthorizer } from "../../../../auth/local-run-authorizer.js";
 import { createWork } from "../../../../app/work.js";
-import { retryRun, type RetryRunInput } from "../../../../app/retry-run.js";
+import { retryRun, type RetryRunDeps, type RetryRunInput } from "../../../../app/retry-run.js";
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
-import type { AuthContext, RunSession } from "../../../../auth/types.js";
+import type { AgentSession, AuthContext, RunSession } from "../../../../auth/types.js";
 import type { RunChargeOutcome } from "../../../../billing/run-charge.js";
 import { createInMemoryCatalog, testCatalogServices, testRunSetup, TEST_RUN_MODELS } from "../../../../catalog/memory.js";
 import { CredentialRefused, HostOutage } from "../../../../catalog/sign-in.js";
@@ -77,6 +77,7 @@ import {
     upsertAnalysis,
     upsertPlan,
 } from "../../../../state/index.js";
+import { launchPlanRun } from "../../../../tools/execute-analysis.js";
 import { queryAnalysisTimeline, type TimelineEvent } from "../../../../state/timeline.js";
 import { queryPausesOfWork, type PauseRecord } from "../../../../state/paused-work.js";
 import { reply, scriptedModel, text, type ScriptedFailure, type ScriptStep } from "../../../../testing.js";
@@ -1358,31 +1359,27 @@ describe("the retry of a paused run", () => {
         };
         cases.set(attemptId, next);
         const revoked: string[] = [];
-        const run = async () => {
-            const outcome = await retryRun(
-                {
-                    pool: rig.pool,
-                    runLauncher: over.runLauncher ?? createDbosRunLauncher({ pool: rig.pool }),
-                    runAuthorizer: {
-                        ...local,
-                        authorize:
-                            over.authorize ??
-                            ((input) => ResultAsync.fromSafePromise(over.duringAuthorization?.() ?? Promise.resolve()).andThen(() => local.authorize(input))),
-                        revoke: (_session, reason) => {
-                            revoked.push(reason);
-                            return okAsync(undefined);
-                        },
-                    },
-                    executeAnalysisWorkflow: parent,
-                    runModels: TEST_RUN_MODELS,
-                    services: testCatalogServices(createInMemoryCatalog()),
-                    endDeadRun: noDeadRun,
+        const launchDeps: RetryRunDeps = {
+            pool: rig.pool,
+            runLauncher: over.runLauncher ?? createDbosRunLauncher({ pool: rig.pool }),
+            runAuthorizer: {
+                ...local,
+                authorize:
+                    over.authorize ??
+                    ((input) => ResultAsync.fromSafePromise(over.duringAuthorization?.() ?? Promise.resolve()).andThen(() => local.authorize(input))),
+                revoke: (_session, reason) => {
+                    revoked.push(reason);
+                    return okAsync(undefined);
                 },
-                { attemptId, analysisId, projectId: "p1", runId: source.runId, identity: SECOND, auth: makeLocalAuth() },
-            );
-            return outcome;
+            },
+            executeAnalysisWorkflow: parent,
+            runModels: TEST_RUN_MODELS,
+            services: testCatalogServices(createInMemoryCatalog()),
+            endDeadRun: noDeadRun,
         };
-        return { attemptId, next, revoked, run };
+        const run = async () =>
+            await retryRun(launchDeps, { attemptId, analysisId, projectId: "p1", runId: source.runId, identity: SECOND, auth: makeLocalAuth() });
+        return { attemptId, next, revoked, run, launchDeps };
     }
 
     const stopSession = ({ analysisId }: RunCase) => ({ ...sessionOf(analysisId), provenance: { agentId: "stop", callPath: ["stop"] } });
@@ -1696,6 +1693,73 @@ describe("the retry of a paused run", () => {
         expect([...revokesOf(source.current), ...revokesOf(next)]).toEqual([]);
         expect(await statusOf(source.runId)).toBe("failed");
         await DBOS.cancelWorkflow(source.runId, { cancelChildren: true });
+    }, 60_000);
+
+    it("closes the charge and ends the mandate of a run that DBOS gave up during its pause, when a person launches the plan again", async () => {
+        const host = signingHost();
+        const source = await pausedRun("dead-paused-host", { host });
+        const mandateId = mandateIdOf(source.runId);
+        await waitFor("the suspension of the mandate", () => Promise.resolve(host.mandates.get(mandateId) === "suspended" || undefined));
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'MAX_RECOVERY_ATTEMPTS_EXCEEDED' WHERE workflow_uuid = $1", [source.runId]);
+        const { attemptId, launchDeps } = retryOf(source);
+        const closedUnder: AgentSession[] = [];
+        const runCharge: SigningHost["runCharge"] = {
+            ...host.runCharge,
+            close: (args) => {
+                closedUnder.push(args.session);
+                return host.runCharge.close(args);
+            },
+        };
+        const { endDeadRun } = cancelerOf(source.current, { runCharge });
+
+        // The frame of the caller names a different run.
+        const session = { ...stopSession(source.current), identity: SECOND, runFrame: { runId: "another-run" } };
+        const launched = await launchPlanRun({ ...launchDeps, endDeadRun }, { session, planId: source.planId, runId: attemptId });
+
+        expect(closedUnder.map(({ identity, runFrame }) => ({ user: identity.user, runFrame }))).toEqual([{ user: "u-2", runFrame: undefined }]);
+
+        expect(launched._unsafeUnwrap()).toEqual({ runId: attemptId, started: true });
+        expect(await statusOf(source.runId)).toBe("failed");
+        expect(host.openCharges.has(source.runId)).toBe(false);
+        expect(host.mandates.get(mandateId)).toBe("ended");
+        expect((await DBOS.getWorkflowStatus(source.pause.workflowId))?.status).toBe("CANCELLED");
+        expect((await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(attemptId).getResult()).status).toBe("completed");
+    }, 60_000);
+
+    it("leaves a dead run running when the host refuses the session of the launch, thus a later launch ends it", async () => {
+        const host = signingHost();
+        const source = await pausedRun("dead-paused-refused", { host });
+        await waitFor("the suspension of the mandate", () => Promise.resolve(host.mandates.get(mandateIdOf(source.runId)) === "suspended" || undefined));
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'MAX_RECOVERY_ATTEMPTS_EXCEEDED' WHERE workflow_uuid = $1", [source.runId]);
+        const { attemptId, launchDeps } = retryOf(source);
+        const deps = { ...launchDeps, endDeadRun: cancelerOf(source.current).endDeadRun };
+        const session = { ...stopSession(source.current), identity: SECOND };
+
+        const refused = await launchPlanRun(deps, { session: { ...session, auth: hostAuth("mandate-that-ended") }, planId: source.planId, runId: attemptId });
+
+        expect(refused._unsafeUnwrap()).toEqual({ runId: source.runId, started: false });
+        expect(await statusOf(source.runId)).toBe("running");
+        expect([...host.openCharges]).toEqual([source.runId]);
+
+        const launched = await launchPlanRun(deps, { session, planId: source.planId, runId: attemptId });
+        expect(launched._unsafeUnwrap()).toEqual({ runId: attemptId, started: true });
+        expect(await statusOf(source.runId)).toBe("failed");
+        expect(host.openCharges.has(source.runId)).toBe(false);
+        expect(host.mandates.get(mandateIdOf(source.runId))).toBe("ended");
+        await DBOS.retrieveWorkflow(attemptId).getResult();
+    }, 60_000);
+
+    it("ends no dead run of a different analysis than the session", async () => {
+        const source = await pausedRun("dead-other-analysis");
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'MAX_RECOVERY_ATTEMPTS_EXCEEDED' WHERE workflow_uuid = $1", [source.runId]);
+
+        const session = { ...sessionOf("a-different-analysis"), provenance: { agentId: "launch", callPath: ["launch"] } };
+        expect(await cancelerOf(source.current).endDeadRun(source.runId, session)).toBe(false);
+
+        expect(await statusOf(source.runId)).toBe("running");
+        expect(source.current.ends).toEqual([]);
+        expect((await DBOS.getWorkflowStatus(source.pause.workflowId))?.status).toBe("PENDING");
+        await cancelerOf(source.current).cancel(source.runId, stopSession(source.current));
     }, 60_000);
 
     it("ends no work of a run whose row did not end", async () => {
