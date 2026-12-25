@@ -173,6 +173,9 @@ export const CHART_WIDE_PALETTE = [
 export const GUIDE_LINE_COLOR = "#8c8c8c";
 export const GUIDE_LINE_WIDTH_PX = 1;
 
+/** The category of the rows that hold none. An app compares a category with it, for example to translate it. */
+export const NO_GROUP_NAME = "No group";
+
 /** The one focus color of a chart. It is the first hue of the palette, thus a focus reads as the lead series. */
 export const FOCUS_CHART_COLOR = CHART_PALETTE[0];
 

@@ -9,7 +9,7 @@ import { describe, expect, it } from "bun:test";
 import * as echarts from "echarts";
 
 import type { ChartBlock } from "../../contracts/report-blocks.js";
-import { deriveChartOption, type ChartRow, type EchartOption } from "../chart.js";
+import { deriveChartOption, slotAxis, type ChartRow, type EchartOption } from "../chart.js";
 import { renderChartSvg } from "../chart-export.js";
 import { CHART_EXPORT_SIZES, CHART_INK } from "../design.js";
 import { optionArray, optionAt, optionList, optionMaybe, optionNumber, optionNumberRows, optionPair, optionPairRows, seriesOf } from "./options.js";
@@ -119,6 +119,16 @@ describe("the points of a box and of a violin", () => {
             ["boxplot", "s2"],
             ["scatter", "s2"],
         ]);
+    });
+
+    it("draws each outlier of a grouped box chart over the box of its group", () => {
+        const outlier = (group: string): ChartRow => ({ cluster: "B", sample: group, pct_counts_mt: 90 });
+        const rows = ["s1", "s2", "s3"].flatMap((group) => [...cells("B", 201, group), outlier(group)]);
+        const option = deriveChartOption(block("box", { x: "cluster", y: "pct_counts_mt", group: "sample" }), rows)._unsafeUnwrap();
+
+        const outliers = seriesOf(option).filter((entry) => entry.type === "scatter");
+        expect(outliers.map(({ xAxisIndex, data }) => [xAxisIndex, data])).toEqual([-0.293333, 0, 0.293333].map((x) => [1, [[x, 90]]]));
+        expect(option.xAxis).toMatchObject([{ type: "category", data: ["B"] }, slotAxis(1)]);
     });
 
     it("keeps the axis plain where each category passes the limit", () => {
