@@ -70,7 +70,7 @@ The system SHALL release each held analysis lock on process exit, the graceful s
 
 #### Scenario: Graceful quit releases the held lock
 
-- **WHEN** the local server stops gracefully (`inflexa server stop`, or Ctrl+C in its terminal)
+- **WHEN** the local server stops gracefully (`inflexa server stop`, or SIGINT or SIGTERM)
 - **THEN** each analysis lock that it held is released
 
 #### Scenario: Process exit releases the held lock

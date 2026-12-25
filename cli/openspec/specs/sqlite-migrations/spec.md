@@ -165,13 +165,13 @@ When a migration is pending, the runner MUST hold the instance lock `db-migrate`
 #### Scenario: No request during the migration
 
 - **GIVEN** a database at version 13
-- **WHEN** `inflexa serve` starts
+- **WHEN** the server starts
 - **THEN** the port answers no request before migration 14 commits
 
 #### Scenario: A failed migration starts no server
 
 - **GIVEN** a database at version 13, and a copy that fails with `SQLITE_FULL`
-- **WHEN** `inflexa serve` starts
+- **WHEN** the server starts
 - **THEN** the process exits with the message of `migration_failed`, binds no port, and writes no discovery file
 
 ### Requirement: Migration 14 moves the analyses and the inputs
