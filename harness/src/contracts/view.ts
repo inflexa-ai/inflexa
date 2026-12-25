@@ -5,7 +5,8 @@
  * the file, no option of a chart, no theme, and no pixel. It names a column as the file does.
  *
  * A member with a default is always present after the parse, and each default is null, false, or empty. Thus a text can
- * leave such a member out, and the parse gives it back. The kind `region` of a region filter of cells is the one other default.
+ * leave such a member out, and the parse gives it back. The other defaults are the kind `region` of a region filter of
+ * cells, and the plane `axial` of a volume.
  *
  * Browser-safe: imports only `zod`.
  */
@@ -543,6 +544,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
         kind: z.literal("volume"),
         source,
+        plane: z.enum(["axial", "coronal", "sagittal"]).default("axial"),
         place: orNull(z.tuple([z.number(), z.number(), z.number()])).describe("The point of the three planes, in mm."),
         window: orNull(pair),
     }),
