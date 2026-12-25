@@ -14,7 +14,7 @@
 # sandbox-server binary in the base image.
 #
 # Usage:
-#   scripts/provenance-bench/run.sh [--image <ref>] [--out-dir <dir>] \
+#   scripts/provenance-bench/run.sh [--image <ref>] [--env-from <container>] [--out-dir <dir>] \
 #       [--json <file>] [--md <file>] [--keep-image]
 #
 # Env:
@@ -29,6 +29,7 @@ OUT_DIR=""
 JSON_OUT=""
 MD_OUT=""
 KEEP_IMAGE=0
+ENV_ARGS=()
 
 usage() {
     cat <<'EOF'
@@ -36,6 +37,7 @@ Usage: scripts/provenance-bench/run.sh [options]
 
 Options:
   --image <ref>      sandbox-base image to measure (default: $SANDBOX_BASE_IMAGE or sandbox-base:local)
+  --env-from <ctr>   mount the volumes of this container read-only, for an image that holds no language
   --out-dir <dir>    directory to write provenance-bench.json and provenance-bench.md
   --json <file>      explicit output path for the JSON report
   --md <file>        explicit output path for the Markdown report
@@ -49,6 +51,11 @@ while [[ $# -gt 0 ]]; do
         --image)
             [[ $# -ge 2 ]] || { echo "error: --image requires an argument" >&2; exit 2; }
             SANDBOX_BASE_IMAGE="$2"
+            shift 2
+            ;;
+        --env-from)
+            [[ $# -ge 2 ]] || { echo "error: --env-from requires an argument" >&2; exit 2; }
+            ENV_ARGS=(--volumes-from "$2:ro")
             shift 2
             ;;
         --out-dir)
@@ -156,6 +163,7 @@ EXEC_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
 # container's native Linux overlayfs (not a host bind mount) so Linux inotify
 # semantics match production on both macOS Docker Desktop and Linux hosts.
 "$CTR" run -d \
+    ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} \
     --name "$CONTAINER_NAME" \
     --user 1000:1000 \
     --cap-add SYS_PTRACE \

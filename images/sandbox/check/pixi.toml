@@ -1,0 +1,21 @@
+# The environment of images/sandbox/check.py. `default` goes to /opt/env, and `tools` to /opt/tools.
+# After a change, run `pixi lock` here.
+[workspace]
+name = "sandbox-check"
+channels = ["conda-forge"]
+platforms = ["linux-64", "linux-aarch64"]
+channel-priority = "strict"
+
+[dependencies]
+r-base = "==4.6.2"
+python = "3.12.*"
+plotly = "*"
+python-kaleido = ">=1"
+
+[feature.tools]
+channels = ["conda-forge", "bioconda"]
+[feature.tools.dependencies]
+bedtools = "*"
+
+[environments]
+tools = { features = ["tools"], no-default-feature = true }

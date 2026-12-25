@@ -43,6 +43,10 @@ local builds.
 |`sandbox-entrypoint.sh`|Seeds the prepared caches, installs the egress firewall, drops privileges, execs the server.|
 |`inflexa-seed-caches.sh`|The `seed_caches` function, at `/usr/local/lib/` in the image. The entrypoint sources it, and the cache check of the build sources the same file.|
 
+The thin image [`../sandbox`](../sandbox) builds from `server/`, `provenance/`,
+and the two scripts too. After a change of one of them, run
+`images/sandbox/check.py`.
+
 ## Exec protocol
 
 The server listens on `:8765` (override `SANDBOX_SERVER_PORT`) and exposes:
@@ -123,6 +127,9 @@ The env of the harness selects the workload user:
 | `SANDBOX_UID`, `SANDBOX_GID`, `SANDBOX_GROUPS` | A rootful engine on Linux | The host user, with its supplementary groups. The entrypoint gives the `sandbox` entries of `/etc/passwd` and `/etc/group` the same ids. A uid of 0 stays 1000. |
 | `SANDBOX_KEEP_GROUPS=1` | Rootless Podman 5.1 or later with `keep-id` | uid 1000, with the groups that the engine kept from the host user. When the engine did not keep them, the drop clears the groups, thus the workload never keeps gid 0 of the container root. |
 | none | An engine in a VM | uid 1000. |
+
+The entrypoint takes each command from the system directories of the image, for
+each value of `PATH`. The server then gets the `PATH` of the container.
 
 A malformed id, and a gid of 0, stop the start. Under the firewall flag,
 sandbox-server also refuses to start when it holds gid 0. `/home/sandbox` has the mode
