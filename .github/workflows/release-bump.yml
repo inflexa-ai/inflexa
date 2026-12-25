@@ -83,8 +83,8 @@ jobs:
         run: |
           # One table, read by every step below: where the manifest lives, which
           # existing workflow reacts to the bump, and what "published" means for
-          # this component. Each deadline covers that workflow's own 30-minute
-          # wait for the commit's checks, plus its build and publish.
+          # this component. Each deadline covers that workflow's own wait
+          # for the commit's checks, plus its build and publish.
           case "$COMPONENT" in
             cli)
               # The cli ships binaries and a GitHub release. @inflexa-ai/inflexa
@@ -97,7 +97,7 @@ jobs:
                 echo "dir=cli"
                 echo "workflow=release.yml"
                 echo "package="
-                echo "deadline_minutes=90"
+                echo "deadline_minutes=120"
               } >> "$GITHUB_OUTPUT"
               ;;
             harness)
@@ -105,7 +105,7 @@ jobs:
                 echo "dir=harness"
                 echo "workflow=release-harness.yml"
                 echo "package=@inflexa-ai/harness"
-                echo "deadline_minutes=60"
+                echo "deadline_minutes=90"
               } >> "$GITHUB_OUTPUT"
               ;;
             prov-kernel)
