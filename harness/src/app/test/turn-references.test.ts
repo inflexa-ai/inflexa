@@ -417,7 +417,12 @@ describe("the view of the app", () => {
     });
 
     it("keeps the notes of the closed list, and no other text beside the view", () => {
-        const notes = ["the chart: you drew it in an earlier message", "the names of the selection: 50 of 412", "the open tab, a view of the kind table"];
+        const notes = [
+            "the chart: you drew it in an earlier message",
+            "the names of the cells: the selection names their largest groups",
+            "the names of the selection: 50 of 412",
+            "the open tab, a view of the kind table",
+        ];
         const free = ["lost-cohort.csv", "the names of the selection: TP53", "the names of the selection: 50 of 412 of lost-cohort.csv"];
 
         expect(checked(viewOf(table(), { cut: notes })).cut).toEqual(notes);

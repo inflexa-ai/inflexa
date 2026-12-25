@@ -7,7 +7,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import { readTableCell } from "../contracts/table-cell.js";
-import { isInRange, type ViewChart, type ViewFilter, type ViewOf, type ViewRegion, type ViewRow } from "../contracts/view.js";
+import { isInRange, lassoTest, type ViewChart, type ViewFilter, type ViewOf, type ViewRegion, type ViewRow } from "../contracts/view.js";
 import type { ChartRow } from "./chart.js";
 
 /**
@@ -121,7 +121,7 @@ export function filterColumns(filter: ViewFilter): string[] {
         case "rows":
             return [];
         case "region":
-            return filter.region.kind === "box" ? [filter.region.x.column, filter.region.y.column] : [filter.region.x, filter.region.y];
+            return [filter.region.x.column, filter.region.y.column];
         default: {
             const unhandled: never = filter;
             throw new Error(`unhandled filter: ${JSON.stringify(unhandled)}`);
@@ -163,7 +163,7 @@ function testOf(filter: ViewFilter, view: ChartView, table: ViewTable): Result<P
         case "rows":
             return rowsTest(filter.rows, view, table).map((passes) => unless(filter.exclude, passes));
         case "region":
-            return regionTest(filter.region, view, table).map((passes) => unless(filter.exclude, passes));
+            return regionTest(filter.region, table).map((passes) => unless(filter.exclude, passes));
         default: {
             const unhandled: never = filter;
             throw new Error(`unhandled filter: ${JSON.stringify(unhandled)}`);
@@ -265,11 +265,10 @@ function rowsTest(rows: readonly ViewRow[], view: ChartView, table: ViewTable): 
     });
 }
 
-function regionTest(region: ViewRegion, view: ChartView, table: ViewTable): Result<Passes, string> {
-    const [xName, yName] = region.kind === "box" ? [region.x.column, region.y.column] : [region.x, region.y];
-    const x = numbersOf(table, xName);
+function regionTest(region: ViewRegion, table: ViewTable): Result<Passes, string> {
+    const x = numbersOf(table, region.x.column);
     if (x.isErr()) return err(x.error);
-    const y = numbersOf(table, yName);
+    const y = numbersOf(table, region.y.column);
     if (y.isErr()) return err(y.error);
     const xs = x.value.values;
     const ys = y.value.values;
@@ -277,10 +276,8 @@ function regionTest(region: ViewRegion, view: ChartView, table: ViewTable): Resu
         const { x: across, y: up } = region;
         return ok((index) => isInRange(at(xs, index), across) && isInRange(at(ys, index), up));
     }
-    const drawnX = drawnPlace(view, xName);
-    const drawnY = drawnPlace(view, yName);
-    const corners = region.corners.map(([cornerX, cornerY]) => [drawnX(cornerX), drawnY(cornerY)] as const);
-    return ok((index) => isInside(drawnX(at(xs, index)), drawnY(at(ys, index)), corners));
+    const isIn = lassoTest(region);
+    return ok((index) => isIn(at(xs, index), at(ys, index)));
 }
 
 /**
@@ -293,29 +290,6 @@ export type AxisScale = "linear" | "log" | "neg_log10";
 export function chartScale({ type }: ViewChart, axis: "x" | "y"): AxisScale {
     if (axis === "y" && (type === "volcano" || type === "manhattan")) return "neg_log10";
     return axis === "x" && type === "ma" ? "log" : "linear";
-}
-
-/** The place of a number on the drawn axis of its column. A logarithm has no place for 0, thus 0 takes the end of the scale. */
-function drawnPlace({ chart, axes }: ChartView, column: string): (value: number) => number {
-    const isLog =
-        ("x" in chart && chart.x === column && (chartScale(chart, "x") !== "linear" || axes.x.log)) ||
-        ("y" in chart && chart.y === column && (chartScale(chart, "y") !== "linear" || axes.y.log));
-    return isLog ? (value) => Math.log10(Math.max(value, Number.MIN_VALUE)) : (value) => value;
-}
-
-/** Whether a point is inside a closed line: a ray from it crosses the line an odd number of times. */
-function isInside(x: number, y: number, corners: readonly (readonly [number, number])[]): boolean {
-    let inside = false;
-    let last = corners.at(-1);
-    for (const corner of corners) {
-        if (last !== undefined) {
-            const [x1, y1] = last;
-            const [x2, y2] = corner;
-            if (y1 > y !== y2 > y && x < ((x2 - x1) * (y - y1)) / (y2 - y1) + x1) inside = !inside;
-        }
-        last = corner;
-    }
-    return inside;
 }
 
 function readColumn(table: ViewTable, name: string): ViewColumn {
