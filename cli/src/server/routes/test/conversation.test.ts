@@ -1123,7 +1123,7 @@ describe("POST {T}/chat", () => {
         const references = [{ kind: "page", path: "x" }, { kind: "view", version: 99, screen, active: { tab: "t" } }, run];
         const response = await routes.request(`/${A}/threads/${T}/chat`, json("POST", { messageId: "m-1", message: "why?", references }));
         expect(response.status).toBe(202);
-        expect(seen[0]?.references).toEqual([{ kind: "view", version: 1, others: [], screen, cut: ["the open tab: this server cannot read its view"] }, run]);
+        expect(seen[0]?.references).toEqual([{ kind: "view", version: 1, screen, cut: ["the open tab: this server cannot read its view"] }, run]);
     });
 
     test("400 `validation_error` for a reference that the contract refuses, and no turn starts", async () => {

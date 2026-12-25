@@ -8,7 +8,7 @@
 import { z } from "zod";
 
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { VIEW_VERSION, ViewSchema, type ViewOf } from "./view.js";
+import { VIEW_VERSION, ViewSchema, type View, type ViewOf } from "./view.js";
 
 export const MAX_TURN_REFERENCES = 32;
 export const MAX_REFERENCE_SELECTION_ITEMS = 64;
@@ -111,6 +111,45 @@ export const MAX_VIEW_TEXT_CHARS = 8_000;
 const MAX_VIEW_READ_CHARS = 64 * 1024;
 const MAX_VIEW_CUTS = 32;
 
+const EARLIER_NOTES = "earlier notes on what is cut";
+export const UNSAFE_NOTE = "each part with a credential or a control character";
+export const UNSAFE_VIEW_NOTE = "the whole view: it holds a credential or a control character";
+const UNREAD_NOTE = "the open tab: this server cannot read its view";
+const COMPARE_NOTE = "the second side of the comparison";
+const tabNote = (kind: View["kind"]): string => `the open tab, a view of the kind ${kind}`;
+
+const NOTES: ReadonlySet<string> = new Set([
+    EARLIER_NOTES,
+    UNSAFE_NOTE,
+    UNSAFE_VIEW_NOTE,
+    UNREAD_NOTE,
+    COMPARE_NOTE,
+    ...ViewSchema.options.map(({ shape }) => tabNote(shape.kind.value)),
+    "the chart: you drew it in an earlier message",
+]);
+
+const COUNTED_NOTES = ["the hidden columns", "the names of the selection", "the names of the columns for a person"] as const;
+type CountedNote = (typeof COUNTED_NOTES)[number];
+
+const countNote = (what: CountedNote, shown: number, total: number): string => `${what}: ${String(shown)} of ${String(total)}`;
+
+function isNote(text: string): boolean {
+    if (NOTES.has(text)) return true;
+    const what = COUNTED_NOTES.find((note) => text.startsWith(`${note}: `));
+    if (what === undefined) return false;
+    const [shown = NaN, total = NaN] = text
+        .slice(what.length + 2)
+        .split(" of ")
+        .map(Number);
+    return [shown, total].every((count) => Number.isSafeInteger(count) && count >= 0) && text === countNote(what, shown, total);
+}
+
+/**
+ * The notes of `cut`, each one time. The access decision reads the paths of the open tab, thus a note is a text of a closed
+ * list, and one note stands for the other texts.
+ */
+const closedNotes = (cut: readonly string[]): string[] => [...new Set(cut.map((text) => (isNote(text) ? text : EARLIER_NOTES)))];
+
 /** What the person sees beside the chat at the send of the message. The app attaches it, and the person does not. */
 export const ViewTurnReferenceSchema = z.strictObject({
     kind: z.literal("view"),
@@ -126,12 +165,10 @@ export const ViewTurnReferenceSchema = z.strictObject({
                 .default(null),
         })
         .optional(),
-    /** The names of the other tabs. */
-    others: z.array(z.string().min(1)).max(64).default([]),
     /** What only the app knows of the drawing: its theme, and the size of the tab in CSS pixels. */
     screen: z.strictObject({ theme: z.enum(["light", "dark"]), width: z.int().positive(), height: z.int().positive() }),
-    /** What the message does not hold, for example `names: 50 of 412`. */
-    cut: z.array(z.string().min(1)).max(MAX_VIEW_CUTS).default([]),
+    /** What the message does not hold, for example `the names of the selection: 50 of 412`. See {@link closedNotes}. */
+    cut: z.array(z.string().min(1)).max(MAX_VIEW_CUTS).transform(closedNotes).default([]),
 });
 
 export type ViewTurnReference = z.infer<typeof ViewTurnReferenceSchema>;
@@ -147,6 +184,15 @@ export const TurnReferenceSchema = z.discriminatedUnion("kind", [
 
 export type TurnReference = z.infer<typeof TurnReferenceSchema>;
 
+/** A reference that a person attached. */
+export type AttachedReference = Exclude<TurnReference, ViewTurnReference>;
+
+/**
+ * The references that a reader of the thread can get. A reader can lack the right to the file of a view, and the view holds
+ * names and values of that file. Thus no frame and no transcript holds a view.
+ */
+export const attachedOf = (references: readonly TurnReference[]): AttachedReference[] => references.filter((reference) => reference.kind !== "view");
+
 /** The entries that a read walks at most. The references of a person, a view, and the kinds of a newer app are far below it. */
 export const MAX_REFERENCE_ENTRIES = 4 * MAX_TURN_REFERENCES;
 
@@ -156,7 +202,7 @@ const EntrySchema = z.looseObject({ kind: z.string() });
 
 export const withCuts = (view: ViewTurnReference, cuts: readonly string[]): ViewTurnReference => ({
     ...view,
-    cut: [...cuts, ...view.cut].slice(0, MAX_VIEW_CUTS),
+    cut: [...new Set([...cuts, ...view.cut])].slice(0, MAX_VIEW_CUTS),
 });
 
 /** The part of a view reference that this build reads, or `undefined` when it reads none. */
@@ -166,7 +212,7 @@ function readableView(entry: Record<string, unknown>): ViewTurnReference | undef
         if (whole.success) return whole.data;
     }
     const screen = ViewTurnReferenceSchema.safeParse({ kind: "view", version: VIEW_VERSION, screen: entry.screen });
-    return screen.success ? withCuts(screen.data, ["the open tab: this server cannot read its view"]) : undefined;
+    return screen.success ? withCuts(screen.data, [UNREAD_NOTE]) : undefined;
 }
 
 /**
@@ -200,6 +246,9 @@ export const TurnReferencesSchema = z.preprocess(
     }),
 );
 
+/** The references of a frame or a transcript, with no view. See {@link attachedOf}. */
+export const AttachedReferencesSchema = TurnReferencesSchema.transform(attachedOf);
+
 /** The value with no member that is null or false, or that `isLeftOut` names. */
 function withoutMembers(value: unknown, isLeftOut: (member: unknown) => boolean): unknown {
     if (Array.isArray(value)) return value.map((item) => withoutMembers(item, isLeftOut));
@@ -221,8 +270,8 @@ const isEmptyList = (member: unknown): boolean => Array.isArray(member) && membe
  * and it has its own meaning where the default is null, for example an image with no shown channel. Thus the text leaves
  * the empty lists out only when the parse gives the same view back.
  */
-export function viewText({ active, others, screen, cut }: ViewTurnReference): string {
-    const shown = { active, others, screen, cut };
+export function viewText({ active, screen, cut }: ViewTurnReference): string {
+    const shown = { active, screen, cut };
     const short = withoutMembers(shown, (member) => isEmptyRecord(member) || isEmptyList(member));
     const parsed = ViewTurnReferenceSchema.omit({ kind: true, version: true }).safeParse(short);
     const isSame = parsed.success && JSON.stringify(parsed.data.active) === JSON.stringify(active);
@@ -236,9 +285,7 @@ const MAX_CUT_CHARS = 1_000;
 
 /** The steps that make a view shorter, the least useful part first. A step gives `undefined` when it has nothing to cut. */
 const CUT_STEPS: readonly ((view: ViewTurnReference) => Cut | undefined)[] = [
-    (view) => (JSON.stringify(view.cut).length <= MAX_CUT_CHARS ? undefined : { view: { ...view, cut: [] }, what: "earlier notes on what is cut" }),
-    (view) =>
-        view.others.length === 0 ? undefined : { view: { ...view, others: [] }, what: `the names of the other tabs: 0 of ${String(view.others.length)}` },
+    (view) => (JSON.stringify(view.cut).length <= MAX_CUT_CHARS ? undefined : { view: { ...view, cut: [] }, what: EARLIER_NOTES }),
     ofRows((shown) => ({ shown: { ...shown, table: { ...shown.table, hidden: [] } }, count: shown.table.hidden.length, what: "the hidden columns" })),
     ofRows((shown) => ({
         shown: withoutNames(shown),
@@ -253,22 +300,22 @@ const CUT_STEPS: readonly ((view: ViewTurnReference) => Cut | undefined)[] = [
     (view) =>
         view.active === undefined || view.active.compare === null
             ? undefined
-            : { view: { ...view, active: { ...view.active, compare: null } }, what: "the second side of the comparison" },
-    ({ active, ...rest }) => (active === undefined ? undefined : { view: rest, what: `the open tab, a view of the kind ${active.view.kind}` }),
+            : { view: { ...view, active: { ...view.active, compare: null } }, what: COMPARE_NOTE },
+    ({ active, ...rest }) => (active === undefined ? undefined : { view: rest, what: tabNote(active.view.kind) }),
 ];
 
 type RowsView = ViewOf<"table" | "cells">;
 
 /** A step that empties one list of an open view of rows. `count` is the length of the list. */
 function ofRows(
-    empty: (shown: RowsView) => { readonly shown: RowsView; readonly count: number; readonly what: string } | undefined,
+    empty: (shown: RowsView) => { readonly shown: RowsView; readonly count: number; readonly what: CountedNote } | undefined,
 ): (view: ViewTurnReference) => Cut | undefined {
     return (view) => {
         if (view.active?.view.kind !== "table" && view.active?.view.kind !== "cells") return undefined;
         const emptied = empty(view.active.view);
         if (emptied === undefined || emptied.count === 0) return undefined;
         const { shown, count, what } = emptied;
-        return { view: { ...view, active: { ...view.active, view: shown } }, what: `${what}: 0 of ${String(count)}` };
+        return { view: { ...view, active: { ...view.active, view: shown } }, what: countNote(what, 0, count) };
     };
 }
 

@@ -4711,15 +4711,36 @@ describe("a view of a file that the person cannot read", () => {
         active: { tab: "tab-1", view: { kind: "table", source: { path: "/project/drive-1/de.csv" }, table: { search: "ISG15" } } },
         screen: { theme: "light", width: 900, height: 600 },
     });
+    const run = { kind: "run", runId: "run-7f3a" } as const;
+
+    /** What a reader of the thread gets: the frames of the turn, and the transcript after a reload. */
+    const shownIn = async (threadId: string, turnId: string): Promise<string> => JSON.stringify([await readAll(turnId), await transcriptOf(threadId)]);
+
+    it("reaches no reader of the thread from the message that opens a turn", async () => {
+        provider = scriptedModel([reply([text("I cannot see it.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const message = { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "is this right?", references: [view, run] };
+        const started = await turns.open(sessionWithSecret(), message);
+        if (started.kind !== "started") throw new Error(`the turn did not start: ${started.kind}`);
+
+        const shown = await shownIn(threadId, started.turnId);
+        expect(shown).toContain(run.runId);
+        expect(shown).not.toContain("ISG15");
+    });
 
     it("is withheld in the request after an interrupt", async () => {
         const { controlled, threadId, turnId } = await turnWithTextInFlight();
-        const message = { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "send it now", references: [view] };
+        const message = { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "send it now", references: [view, run] };
         expect((await turns.open(sessionWithSecret(), message)).kind).toBe("queued");
         expect(await turns.interrupt(turnId)).toEqual({ kind: "interrupted" });
         expect(await DBOS.retrieveWorkflow(turnId).getResult()).toMatchObject({ status: "done" });
 
-        expect(promptTexts(controlled.calls[1]).slice(-2)).toEqual(["user:send it now", `user:${WITHHELD_VIEW}`]);
+        const [asked, attached, withheld] = promptTexts(controlled.calls[1]).slice(-3);
+        expect([asked, withheld]).toEqual(["user:send it now", `user:${WITHHELD_VIEW}`]);
+        expect(attached).toContain(run.runId);
+        const shown = await shownIn(threadId, turnId);
+        expect(shown).toContain(run.runId);
+        expect(shown).not.toContain("ISG15");
     });
 
     it("is withheld in the turn that its waiting message opens", async () => {
@@ -4731,7 +4752,7 @@ describe("a view of a file that the person cannot read", () => {
         const item = defaultKindRegistry().itemOf("user.message", {
             threadId,
             source: "user",
-            payload: { messageId: `${threadId}-m1`, text: "and this one?", references: [view] },
+            payload: { messageId: `${threadId}-m1`, text: "and this one?", references: [view, run] },
         });
         (await putItem(rig.pool, item))._unsafeUnwrap();
 
@@ -4742,6 +4763,9 @@ describe("a view of a file that the person cannot read", () => {
         expect(texts).toContain("user:and this one?");
         expect(texts).toContain(`user:${WITHHELD_VIEW}`);
         expect(texts.join("\n")).not.toContain("ISG15");
+        const shown = await shownIn(threadId, wakeTurnIdOf(item.id));
+        expect(shown).toContain(run.runId);
+        expect(shown).not.toContain("ISG15");
     });
 });
 

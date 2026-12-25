@@ -58,7 +58,7 @@ import {
 import { ToolCallOutcomeSchema, ToolCallValueSchema } from "../contracts/schemas/chat-events.js";
 import type { ToolCallOutcome } from "../contracts/chat-events.js";
 import type { ChatMessage, MessagePart, ToolCallPart } from "../contracts/message.js";
-import { TurnReferencesSchema, type TurnReference } from "../contracts/turn-references.js";
+import { AttachedReferencesSchema, type AttachedReference } from "../contracts/turn-references.js";
 import type { Logger } from "../lib/logger.js";
 
 export const SUPPORTED_DISPLAY_SCHEMA_VERSION = 1;
@@ -98,7 +98,7 @@ export type ConversationDisplayMetadata = {
     /** The item of the inbox that a notification shows. */
     notification?: { kind: string; itemId: string };
     /** Typed references attached to a user message apart from its prose text. */
-    references?: TurnReference[];
+    references?: AttachedReference[];
 };
 
 export type ConversationUIMessage = UIMessage<ConversationDisplayMetadata, ConversationUIData>;
@@ -264,7 +264,7 @@ export async function parseStoredDisplayEnvelope(value: unknown, identity: strin
                     interrupted: z.boolean().optional(),
                     author: z.string().optional(),
                     notification: z.object({ kind: z.string(), itemId: z.string() }).optional(),
-                    references: TurnReferencesSchema.optional(),
+                    references: AttachedReferencesSchema.optional(),
                 })
                 .optional(),
         });

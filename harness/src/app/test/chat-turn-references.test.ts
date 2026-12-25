@@ -10,7 +10,7 @@ import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createNoopUsageRecorder } from "../../billing/noop-usage-recorder.js";
 import type { ChatFrame } from "../../contracts/chat-events.js";
 import { applyChatFrame, toChatFrame } from "../../contracts/chat-frame.js";
-import { ViewTurnReferenceSchema, type TurnReference } from "../../contracts/turn-references.js";
+import { TurnReferencesSchema, ViewTurnReferenceSchema, type AttachedReference, type TurnReference } from "../../contracts/turn-references.js";
 import { createInboxHub } from "../../inbox/hub.js";
 import { putItem } from "../../inbox/items.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
@@ -95,7 +95,7 @@ describe("chat turn typed references", () => {
     it("delivers references as a synthetic turn-references context record and round-trips display metadata", async () => {
         const { deps, scripted } = makeDeps(["Got it."]);
         const frames: ChatFrame[] = [];
-        const refs: TurnReference[] = [
+        const refs: AttachedReference[] = [
             {
                 kind: "file",
                 path: "/analysis-refs-1/runs/r1/T1S1/output/de.csv",
@@ -236,7 +236,7 @@ describe("chat turn typed references", () => {
     it("preserves references for queued mid-turn takes and wake-turn openWith + display replay", async () => {
         (await createThreadStore(pool).createThread({ userId: "u-1", threadId: THREAD_ID, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
         const registry = defaultKindRegistry();
-        const findingRef: TurnReference[] = [{ kind: "finding", findingId: "mem-7", runId: "run-9", label: "Key biomarker" }];
+        const findingRef: AttachedReference[] = [{ kind: "finding", findingId: "mem-7", runId: "run-9", label: "Key biomarker" }];
 
         // 1. Mid-turn queued take via createTurnInbox.forRun(0).take
         const queuedItem = registry.itemOf("user.message", {
@@ -305,7 +305,7 @@ describe("chat turn typed references", () => {
     });
 
     it("round-trips empty user text with attached references through display storage validation", async () => {
-        const refs: TurnReference[] = [{ kind: "run", runId: "run-empty-text" }];
+        const refs: AttachedReference[] = [{ kind: "run", runId: "run-empty-text" }];
         const recorder = createConversationDisplayRecorder({
             userText: "",
             references: refs,
@@ -420,6 +420,72 @@ describe("the view of the app in a chat turn", () => {
         await send("What is this?", [reference]);
 
         expect(viewsOf(0)).toEqual([formatOpenView(reference)]);
+    });
+
+    it.each([
+        ["no open tab", {}],
+        ["an open run", { active: { tab: "t", view: { kind: "run", runId: "run-7f3a" } } }],
+        ["an open file that the person can read", { active: { tab: "t", view: ownTable } }],
+    ])("with %s gives the model no text of a file that the app does not name", async (_name, shown) => {
+        const { send, scripted, viewsOf } = turnsOver(["Yes.", "No."], { held: [] });
+        const sent = { kind: "view", version: 1, screen: SCREEN, ...shown };
+
+        await send("What is this?", TurnReferencesSchema.parse([{ ...sent, others: ["lost-cohort.csv"] }]));
+        await send("And this?", TurnReferencesSchema.parse([{ ...sent, cut: ["the genes of lost-cohort.csv: TP53"] }]));
+
+        const prompt = JSON.stringify(scripted.calls[1]?.prompt);
+        expect(prompt).toContain(OPEN_VIEW_HEADER);
+        expect(prompt).not.toContain("lost-cohort.csv");
+        expect(prompt).not.toContain("TP53");
+        expect(viewsOf(1).at(-1)).toContain("earlier notes on what is cut");
+    });
+
+    describe("reaches no reader of the thread", () => {
+        const run: AttachedReference = { kind: "run", runId: "run-7f3a" };
+        const view = viewOf(`/${ANALYSIS_ID}/runs/r1/T1S1/output/de.csv`);
+        const readersOf = async () => storedMessagesToChat((await createThreadHistory(pool).loadPage(THREAD_ID, { limit: 20 }))._unsafeUnwrap().turns.flat());
+
+        it("in the frames of the turn and in the transcript", async () => {
+            const { deps } = makeDeps(["Yes."]);
+            const frames: ChatFrame[] = [];
+            await runInProcessTurn(deps, {
+                analysisId: ANALYSIS_ID,
+                threadId: THREAD_ID,
+                userInput: "Is this plot right?",
+                references: [view, run],
+                session: sessionFor(),
+                signal: new AbortController().signal,
+                emit: (event) => {
+                    const frame = toChatFrame(event, { agentId: dummyAgent.id, callPath: [dummyAgent.id] });
+                    if (frame !== null) frames.push(frame);
+                },
+            });
+
+            const start = frames.find((frame) => frame.type === "message-start" && frame.role === "user");
+            expect(start).toMatchObject({ text: "Is this plot right?", references: [run] });
+            expect((await readersOf())[0]).toMatchObject({ role: "user", references: [run] });
+        });
+
+        it("in the transcript of a message that carries nothing else", async () => {
+            const { send } = turnsOver(["Yes."], { held: [] });
+
+            await send("Is this plot right?", [view]);
+
+            const [message] = await readersOf();
+            expect(message?.parts).toEqual([{ type: "text", text: "Is this plot right?" }]);
+            expect(message).not.toHaveProperty("references");
+        });
+
+        it.each([
+            ["and a run", [view, run], { references: [run] }],
+            ["alone", [view], {}],
+        ])("in a stored display that already holds it %s", async (_name, references, shown) => {
+            const message = { id: "m-1", role: "user" as const, parts: [{ type: "text" as const, text: "Is this plot right?" }] };
+            const stored = { ...envelopeDisplayMessages([message]), messages: [{ ...message, metadata: { references } }] };
+            const parsed = await parseStoredDisplayEnvelope(stored, "stored-view");
+
+            expect(conversationUIToChatMessages(parsed.messages)).toEqual([{ ...message, ...shown }]);
+        });
     });
 
     it.each<[string, "user" | "assistant", string | number[] | undefined]>([

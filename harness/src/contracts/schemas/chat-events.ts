@@ -4,7 +4,7 @@
 
 import { z } from "zod";
 
-import { TurnReferencesSchema } from "../turn-references.js";
+import { AttachedReferencesSchema } from "../turn-references.js";
 import { TokenUsageRollupSchema } from "./usage.js";
 
 export const EventSourceSchema = z.object({
@@ -117,7 +117,7 @@ export const MessageStartEventSchema = z.discriminatedUnion("role", [
         author: z.string().optional(),
         kind: z.string().optional(),
         origin: z.enum(["user", "notification"]).optional(),
-        references: TurnReferencesSchema.optional(),
+        references: AttachedReferencesSchema.optional(),
         source: EventSourceSchema,
     }),
     z.object({
