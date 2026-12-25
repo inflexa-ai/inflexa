@@ -139,6 +139,14 @@ describe("a view", () => {
         expect(refused("p")).toContain("selection.rule.y: Invalid input: expected object");
     });
 
+    it("scenario: The plane of a volume", () => {
+        const volume = (members: object): object => ({ kind: "volume", source, ...members });
+
+        expect(ViewSchema.parse(volume({}))).toMatchObject({ kind: "volume", plane: "axial" });
+        for (const plane of ["axial", "coronal", "sagittal"]) expect(ViewSchema.parse(volume({ plane }))).toMatchObject({ plane });
+        expect(refusalOf(volume({ plane: "oblique" }))).toStartWith("plane: Invalid option");
+    });
+
     it("scenario: The table of the cells", () => {
         const state = { sort: [{ column: "n_genes", descending: true }], hidden: ["barcode"], search: "T cell" };
         const cells = { kind: "cells", source, form: "both", table: state } as const;
