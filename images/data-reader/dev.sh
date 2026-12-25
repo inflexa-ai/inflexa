@@ -4,7 +4,7 @@
 #   dev.sh lint               the format, the lint rules, and the types
 #   dev.sh format             write the format and the simple fixes of the lint rules
 #   dev.sh test [args]        the tests, with arguments for pytest
-#   dev.sh image              the image that runs: build it, and start it with no rights
+#   dev.sh image              the image that runs: build it, and start it with no rights, as a service and as a function of AWS Lambda
 #   dev.sh serve <folder>     the reader at 127.0.0.1:8080, and a host that signs grants for the folder at 127.0.0.1:8081
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -28,15 +28,28 @@ case "${1:-}" in
     ;;
   image)
     docker build --quiet --target runtime --tag data-reader . >/dev/null
-    reader="$(docker run --detach --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
-      --env GRANT_KEYS_URL=http://127.0.0.1:1/keys --publish 127.0.0.1::8080 data-reader)"
-    trap 'docker rm --force "$reader" >/dev/null' EXIT
-    # The service listens only after its first decoder ran in the lock. An empty request then gets the refusal of the contract.
-    if ! curl --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors --json '' \
-      "http://$(docker port "$reader" 8080)/read" | grep --fixed-strings '{"error": "bad_request"}'; then
-      docker logs "$reader"
-      exit 1
-    fi
+    docker build --quiet --target function --tag data-reader-function . >/dev/null
+    # <port> <path> <body> <expected answer> <arguments of docker run>. The service listens only after its first decoder ran in the lock.
+    # A request with no grant then gets the refusal of the contract.
+    refuses() (
+      reader="$(docker run --detach --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+        --env GRANT_KEYS_URL=http://127.0.0.1:1/keys --publish "127.0.0.1::$1" "${@:5}")"
+      trap 'docker rm --force "$reader" >/dev/null' EXIT
+      port="$(docker port "$reader" "$1")"
+      answer="$(curl --silent --show-error --max-time 10 --retry 20 --retry-delay 1 --retry-all-errors --json "$3" --write-out ' %{http_code}' \
+        "http://$port$2" | tr '\0' '|')" || true
+      echo "$answer"
+      # shellcheck disable=SC2053 # The expected answer is a pattern.
+      if [[ $answer != $4 ]]; then
+        docker logs "$reader"
+        exit 1
+      fi
+    )
+    refuses 8080 /read '' '{"error": "bad_request"} 400' data-reader
+    # The emulator gives the status and the headers of a stream as JSON, then 8 zero bytes, which are `|` here, and then the body.
+    refuses 9000 /2015-03-31/functions/function/invocations @tests/fixtures/function-call.json \
+      '{"statusCode":400,*}||||||||{"error": "bad_request"} 200' --env AWS_LWA_INVOKE_MODE=response_stream --entrypoint aws-lambda-rie \
+      data-reader-function --runtime-interface-emulator-address 0.0.0.0:9000 .venv/bin/python -m data_reader
     ;;
   serve)
     folder="$(cd "${2:?the folder with the files}" && pwd)"

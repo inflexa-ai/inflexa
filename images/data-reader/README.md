@@ -81,9 +81,22 @@ explanation:
 - `storage_ms` is the time in which the decoder waited for the storage. `decoder_ms` is
   the other time of the decoder.
 
+## Publish the image
+
+Start the workflow
+[`data-reader-publish.yml`](../../.github/workflows/data-reader-publish.yml) on `main` by
+hand. It runs the tests on amd64 and on arm64, and pushes the image of each one to
+`ghcr.io/inflexa-ai/data-reader`. Then it joins them under one tag, `<date>-<commit>`. The
+summary of the run gives each digest. To prove where a digest comes from:
+
+```sh
+gh attestation verify oci://ghcr.io/inflexa-ai/data-reader@<digest> --repo inflexa-ai/inflexa \
+  --signer-workflow inflexa-ai/inflexa/.github/workflows/data-reader-publish.yml --source-ref refs/heads/main
+```
+
 ## Before a deployment
 
-Nothing publishes or deploys this image. Do a check of these points first:
+Do a check of these points first:
 
 - The platform permits the lock. The service stops at its start if it does not.
 - `/tmp` is writable. The rest of the file system can be read-only.
@@ -93,6 +106,25 @@ Nothing publishes or deploys this image. Do a check of these points first:
 - A browser opens few connections to one address with HTTP/1.1, and a feature can have
   16 parts. Measure the parts through the real address.
 - A proxy before the reader permits a request of 1 MB and an answer of 5 MB.
+
+### A function of AWS Lambda
+
+The image holds the [AWS Lambda Web Adapter](https://github.com/aws/aws-lambda-web-adapter),
+thus the same image runs as a function with a function URL. Elsewhere, nothing starts the
+adapter.
+
+- Use the image of one architecture, `<date>-<commit>-arm64` for example. Lambda refuses the
+  tag that joins them. The registry must be a private ECR in the region of the function.
+- Set `AWS_LWA_INVOKE_MODE=response_stream`, and `RESPONSE_STREAM` in the function URL. An
+  answer that is not a stream has a limit of 6 MB in base64, and an answer of the reader can
+  be larger.
+- Set no CORS in the function URL. The reader gives these headers from `ORIGINS`, and a
+  browser refuses two of them.
+- A function gets one read at a time. Its memory must hold a read of R, see the table below.
+- Set a time limit of 60 seconds. A read can take 20 seconds, and the keys of the host and a
+  slow connection need the rest.
+- Do not set `HOST`. The adapter reads this variable too.
+- Give the function no right to the storage. The grant has all that a read needs.
 
 ### The memory
 
