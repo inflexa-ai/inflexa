@@ -1034,7 +1034,7 @@ When a user message carries non-empty `references`, the harness MUST emit a synt
 
 ### Requirement: Live stream and stored display carry structured user references
 
-When a user message carries non-empty `references`, its `message-start` event, live `ChatMessage`, and stored `ConversationDisplayMetadata` MUST carry the sanitized `references` array. Storage and replay MUST round-trip `references` losslessly without duplicating them into the message text parts.
+When a person attached `references` to a user message, its `message-start` event, live `ChatMessage`, and stored `ConversationDisplayMetadata` MUST carry the sanitized array of the attached references. The `view` of the app MUST NOT be in it. Storage and replay MUST round-trip `references` losslessly without duplicating them into the message text parts.
 
 #### Scenario: User message references round-trip through live frames and stored display
 
