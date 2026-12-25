@@ -495,6 +495,51 @@ describe("the view of the app", () => {
         }
     });
 
+    it("of any depth never fails the message", () => {
+        const run: TurnReference = { kind: "run", runId: "run-1" };
+        for (const wrap of [(inner: unknown) => [inner], (inner: unknown) => ({ a: inner })]) {
+            let deep: unknown = 1;
+            for (let level = 0; level < 500_000; level += 1) deep = wrap(deep);
+
+            expect(checked({ kind: "view", version: 1, screen, active: deep }).cut).toEqual(["the open tab: this server cannot read its view"]);
+            expect(sanitizeTurnReferences([{ kind: "view", version: 1, screen: deep }, run])._unsafeUnwrap()).toEqual([run]);
+        }
+    });
+
+    it("is read up to 65,536 characters of JSON, and not one more", () => {
+        const odd = 'a "name"\n\u0001 \u00e9 \ud83e\uddec \\ ';
+        const filters: ViewInput = table({ filters: [{ kind: "number", column: "padj", test: "lessThan", value: 1e-9 }] });
+        const ofLength = (length: number): object => {
+            const start = viewOf(filters, { cut: [odd, ""] });
+            return viewOf(filters, { cut: [odd, "x".repeat(length - JSON.stringify(start).length)] });
+        };
+
+        expect(JSON.stringify(ofLength(65_536))).toHaveLength(65_536);
+        expect(TurnReferencesSchema.parse([ofLength(65_536)])).toMatchObject([{ active: { tab: "tab-1" } }]);
+        expect(TurnReferencesSchema.parse([ofLength(65_537)])).toMatchObject([{ cut: ["the open tab: this server cannot read its view"] }]);
+    });
+
+    it("counts a member named __proto__ toward the limit", () => {
+        // A computed `__proto__` is an own key, the same as in the parsed body of a request.
+        const withName = (length: number): object => viewOf(table({}), { active: { tab: "tab-1", view: table({}), ["__proto__"]: "x".repeat(length) } });
+
+        expect(TurnReferencesSchema.parse([withName(10)])).toMatchObject([{ active: { tab: "tab-1" }, cut: [] }]);
+        expect(TurnReferencesSchema.parse([withName(65_536)])).toMatchObject([{ cut: ["the open tab: this server cannot read its view"] }]);
+    });
+
+    it("is not read past the limit", () => {
+        const wide: Record<string, unknown> = {};
+        for (let index = 0; index < 20_000; index += 1) wide[`key-${index}`] = index;
+        Object.defineProperty(wide, "last", {
+            enumerable: true,
+            get: () => {
+                throw new Error("the reader went past the limit");
+            },
+        });
+
+        expect(checked({ kind: "view", version: 1, screen, active: wide }).cut).toEqual(["the open tab: this server cannot read its view"]);
+    });
+
     it("with no screen is ignored, and only the first of two views counts", () => {
         const run: TurnReference = { kind: "run", runId: "run-1" };
 

@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 
+import { measureJson } from "./json-size.js";
 import { VIEW_VERSION, ViewSchema, type View, type ViewOf } from "./view.js";
 
 export const MAX_TURN_REFERENCES = 32;
@@ -206,7 +207,7 @@ export const withCuts = (view: ViewTurnReference, cuts: readonly string[]): View
 
 /** The part of a view reference that this build reads, or `undefined` when it reads none. */
 function readableView(entry: Record<string, unknown>): ViewTurnReference | undefined {
-    if (JSON.stringify(entry).length <= MAX_VIEW_READ_CHARS) {
+    if (measureJson(entry, MAX_VIEW_READ_CHARS, "exact").kind === "within") {
         const whole = ViewTurnReferenceSchema.safeParse(entry);
         if (whole.success) return whole.data;
     }
