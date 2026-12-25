@@ -7,7 +7,6 @@
 
 import { z } from "zod";
 
-import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { VIEW_VERSION, ViewSchema, type View, type ViewOf } from "./view.js";
 
 export const MAX_TURN_REFERENCES = 32;
@@ -249,20 +248,23 @@ export const TurnReferencesSchema = z.preprocess(
 /** The references of a frame or a transcript, with no view. See {@link attachedOf}. */
 export const AttachedReferencesSchema = TurnReferencesSchema.transform(attachedOf);
 
+const MembersSchema = z.looseObject({});
+const EmptySchema = z.strictObject({});
+
 /** The value with no member that is null or false, or that `isLeftOut` names. */
 function withoutMembers(value: unknown, isLeftOut: (member: unknown) => boolean): unknown {
     if (Array.isArray(value)) return value.map((item) => withoutMembers(item, isLeftOut));
-    const members = parseUnknownRecord(value);
-    if (members === undefined) return value;
+    const members = MembersSchema.safeParse(value);
+    if (!members.success) return value;
     return Object.fromEntries(
-        Object.entries(members).flatMap(([key, member]) => {
+        Object.entries(members.data).flatMap(([key, member]) => {
             const kept = withoutMembers(member, isLeftOut);
             return kept === undefined || kept === null || kept === false || isLeftOut(kept) ? [] : [[key, kept]];
         }),
     );
 }
 
-const isEmptyRecord = (member: unknown): boolean => Object.keys(parseUnknownRecord(member) ?? { member }).length === 0;
+const isEmptyRecord = (member: unknown): boolean => EmptySchema.safeParse(member).success;
 const isEmptyList = (member: unknown): boolean => Array.isArray(member) && member.length === 0;
 
 /**
