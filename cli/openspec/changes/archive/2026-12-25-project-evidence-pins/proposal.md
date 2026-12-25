@@ -24,4 +24,4 @@ None.
 
 - `src/server/routes/evidence_pins.ts` and `src/api/evidence_pins.ts` (new), `src/server/app.ts`, `src/types/evidence_pin.ts` (new), and `src/db/`.
 - `API_VERSION` stays, because the routes are new.
-- A CLI before migration 19 refuses the migrated database, as after each migration.
+- A CLI that knows only migration 18 refuses the migrated database. CLI 0.29.8 and earlier have no such check: they open a newer database with no message.

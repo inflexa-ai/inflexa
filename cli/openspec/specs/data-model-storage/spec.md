@@ -88,6 +88,7 @@ The migrations MUST leave exactly these explicitly-declared indexes:
 - `uq_projects_anchor` on `projects(anchor_id)` where `anchor_id IS NOT NULL`, which keeps one project for each folder
 - `idx_llm_usage_scope` on `llm_usage(scope_kind, scope_id)`
 - `idx_ps_flight_subs_flight` on `package_store_flight_subscriptions(flight_id)`, and the two unique partial indexes `uq_ps_flight_subs_analysis` on `(flight_id, analysis_id)` where `analysis_id IS NOT NULL` and `uq_ps_flight_subs_host` on `(flight_id)` where `analysis_id IS NULL`
+- `uq_evidence_pins_evidence`, the unique index on `evidence_pins(analysis_id, kind, evidence_id)`, which keeps one pin for each evidence of an analysis and serves the FK lookup
 - `uq_picker_pins_path`, the unique index on `picker_pins(path)`
 - `idx_recent_files_scope` on `recent_files(analysis_id, updated_at)`, which serves the newest-first read of one scope and the FK lookup
 - the two unique partial indexes that keep one row for each path of a scope: `uq_recent_files_analysis` on `recent_files(path, analysis_id)` where `analysis_id IS NOT NULL`, and `uq_recent_files_machine` on `recent_files(path)` where `analysis_id IS NULL`
@@ -412,3 +413,18 @@ The schema MUST hold `legacy_input_moves` (`analysis_id`, the primary key, that 
 - **GIVEN** a database of the version before, with a project and its items
 - **WHEN** the migration runs
 - **THEN** each item has `standing` 0, and the project has no download folder and no copy answer
+
+### Requirement: The evidence pins
+
+Migration 19 MUST add the table `evidence_pins`, with the columns in the house order: `id` (`TEXT NOT NULL PRIMARY KEY`), `created_at` (`INTEGER NOT NULL`, epoch milliseconds), `kind` (`TEXT NOT NULL`, `finding` or `file` by a `CHECK`), `evidence_id` (`TEXT NOT NULL`, not empty), and `analysis_id` (`TEXT NOT NULL`, referencing `analyses(id)` with `ON DELETE CASCADE`). A pin never changes, thus it has no `updated_at`. It MUST have no column of a project: its project is the one of its analysis.
+
+#### Scenario: The pins go with their analysis
+
+- **GIVEN** an analysis with two pins
+- **WHEN** its row is deleted
+- **THEN** `evidence_pins` holds no row of that analysis
+
+#### Scenario: A database at version 18
+
+- **WHEN** migration 19 runs on a database with projects and analyses
+- **THEN** `evidence_pins` is empty, and no row of another table changes
