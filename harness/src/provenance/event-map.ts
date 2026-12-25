@@ -1,0 +1,398 @@
+/** From a fact of the harness to its entry in the provenance log: the permanent name, the scope, and the delta of the document. */
+
+import {
+    applyProvEventDelta,
+    createProvDocumentModel,
+    type JsonObject,
+    type ProvActor,
+    type ProvCallRef,
+    type ProvDigest,
+    type ProvEvent,
+    type ProvModelId,
+    type ProvStepRef,
+} from "@inflexa-ai/prov-kernel";
+import { Result } from "neverthrow";
+
+import type { ExecuteAnalysisFinalStatus } from "../workflows/execute-analysis.js";
+import { runStepDir } from "../workspace/paths.js";
+import { PROJECT_ROOT } from "../workspace/read-access.js";
+import { callKeyOf, hashOf, idText, setOf } from "./event-id.js";
+import { type DownloadedFile, type FileRead, isUuid, type NamedFile, sourceOf, type WrittenFile } from "./file-name.js";
+import type { TemplateRender } from "./types.js";
+
+type InRun = { readonly analysisId: string; readonly runId: string };
+type InStep = InRun & { readonly stepId: string };
+
+/** The turn of a chat, of a report session, of a sub-agent, or of a run agent. */
+type InTurn = {
+    readonly analysisId: string;
+    /** The thread in the scope of the session. A sub-agent has the one of the chat that asked. */
+    readonly threadId: string;
+    /** The workflow of the loop. For a sub-agent, it is the own workflow of the sub-agent. */
+    readonly turnId: string;
+    /** The run of a run agent, during the run only, else `null`. The start of the turn decides it, thus a call that runs again has the same scope. */
+    readonly runId: string | null;
+    readonly stepId?: undefined;
+};
+
+/** What each tool call has. `model` is the id of the model that answered, and `atMs` the start of the call. */
+type Call = { readonly callId: string; readonly model: string; readonly atMs: number };
+type TurnCall = InTurn & Call & { readonly userId: string };
+type StepCall = InStep & Call;
+
+/** One fact of the harness. Each id of a person is opaque. Each model is an id with no vendor. */
+export type ProvFact =
+    | { readonly type: "analysis_created"; readonly analysisId: string; readonly userId: string; readonly atMs: number }
+    | ({ readonly type: "plan_approved"; readonly threadId: string; readonly planId: string; readonly userId: string; readonly atMs: number } & InRun)
+    | ({
+          readonly type: "run_started";
+          readonly userId: string;
+          readonly planSummary?: string;
+          /** The ids of the source folders that the run can see. `unknown` when the host did not answer. */
+          readonly indexRootIds: readonly string[] | "unknown";
+          readonly atMs: number;
+      } & InRun)
+    | ({
+          readonly type: "run_completed";
+          /** A run can have two ends: the one of its body, and the one of a writer outside it. */
+          readonly endedBy: "body" | "external";
+          readonly status: ExecuteAnalysisFinalStatus;
+          readonly durationMs?: number;
+          readonly atMs: number;
+      } & InRun)
+    | ({
+          readonly type: "step_completed";
+          readonly status: "completed" | "failed" | "canceled";
+          readonly models: readonly string[];
+          readonly durationMs?: number;
+          readonly atMs: number;
+      } & InStep)
+    /** `complete`, or the reason that the log does not hold each read of the step. */
+    | ({ readonly type: "step_reads"; readonly reads: string } & InStep)
+    | ({
+          readonly type: "command_executed";
+          readonly callId: string;
+          readonly model: string;
+          readonly command: string;
+          readonly args?: readonly string[];
+          /** `-1` when a signal ended the process, or when its machine died. */
+          readonly exitCode: number;
+          readonly durationMs?: number;
+          /** The path of the script in the form of the path of a {@link NamedFile}. */
+          readonly scriptPath?: string;
+          readonly outputs: readonly NamedFile[];
+          readonly inputs: readonly FileRead[];
+      } & InStep)
+    | ({
+          readonly type: "step_file_written";
+          readonly file: WrittenFile;
+          /** `command`: the entry of the command names the file as its output. `step`: nobody knows the command. */
+          readonly by: "command" | "step" | { readonly callId: string; readonly tool: string; readonly model: string; readonly template?: TemplateRender };
+      } & InStep)
+    | ({ readonly type: "step_file_read"; readonly file: FileRead } & InStep)
+    | ({ readonly type: "turn_file_written"; readonly tool: string; readonly file: WrittenFile; readonly template?: TemplateRender } & TurnCall)
+    | ({ readonly type: "turn_file_read"; readonly tool: string; readonly file: FileRead } & TurnCall)
+    | ({
+          readonly type: "script_run";
+          readonly script?: WrittenFile;
+          readonly reads: readonly FileRead[];
+          readonly writes: readonly WrittenFile[];
+          readonly tools: readonly string[];
+          readonly ok: boolean;
+      } & TurnCall)
+    | ({ readonly type: "files_downloaded"; readonly requestKey: string; readonly files: readonly DownloadedFile[] } & (TurnCall | StepCall))
+    | {
+          readonly type: "session_created";
+          readonly analysisId: string;
+          readonly threadId: string;
+          readonly kind: "conversation" | "report";
+          readonly parentThreadId?: string;
+          readonly userId: string;
+          /** Absent for a session that a person opened. */
+          readonly model?: string;
+          readonly atMs: number;
+      }
+    | ({ readonly type: "report_block"; readonly act: keyof typeof BLOCK_EVENTS; readonly blockId: string; readonly blockKind: string } & TurnCall)
+    | ({ readonly type: "report_title_set"; readonly title: string } & TurnCall)
+    | ({
+          readonly type: "report_derivation_run";
+          readonly outputPath: string;
+          readonly outputHash: string;
+          readonly scriptHash: string;
+          readonly sources: readonly { readonly path: string; readonly hash: string }[];
+      } & TurnCall)
+    | ({ readonly type: "report_previewed"; readonly documentHash: string } & TurnCall)
+    | ({ readonly type: "report_version_recorded"; readonly versionId: string; readonly replaced: boolean } & TurnCall)
+    /** A stop cut a call that can have written files, and nobody knows them. */
+    | ({ readonly type: "call_interrupted"; readonly callId: string } & InTurn)
+    /** The process of a turn was gone at the stop of the turn, thus its last facts can be absent. */
+    | ({ readonly type: "turn_interrupted" } & InTurn);
+
+const BLOCK_EVENTS = {
+    add: "report_block_added",
+    change: "report_block_changed",
+    remove: "report_block_removed",
+    move: "report_block_moved",
+} as const;
+
+/** Who acts, as the host names them. */
+export type ProvActors = {
+    /** The host program. */
+    program(): ProvActor;
+    /** The person who acted, by an opaque id, or `anonymous`. */
+    person(userId: string): ProvActor;
+    /** Who started a run: the person, or the program on a host whose runs name no person. */
+    starterOf(userId: string): ProvActor;
+    /** The vendor of a model. */
+    providerOf(modelId: string): string | undefined;
+};
+
+type EntryName = { readonly analysisId: string; readonly eventId: string; readonly scope: string };
+
+/** What the log gets for a fact. A gap says that the fact occurred, or can have occurred, and that its content is absent. */
+export type ProvEntry = EntryName &
+    (
+        | { readonly kind: "entry"; readonly delta: JsonObject }
+        | { readonly kind: "gap"; readonly reason: "interrupted" }
+        /** The id of the run is not a UUID. The kernel joins the ids of a run and a step, and only a fixed length keeps two steps apart. */
+        | { readonly kind: "gap"; readonly reason: "bad-id" }
+        /** `cause` is for the log of the host only, because it can hold a path. */
+        | { readonly kind: "gap"; readonly reason: "refused"; readonly cause: unknown }
+    );
+
+/**
+ * The entry of a fact. The same fact gives the same name on each host, and the delta has no value of a clock. `digest` is the
+ * one of the host, which names the records of the document.
+ */
+export function entryOf(fact: ProvFact, actors: ProvActors, digest?: ProvDigest): ProvEntry {
+    const { eventId, scope, event } = mappedOf(fact, actors);
+    const name: EntryName = { analysisId: fact.analysisId, eventId, scope };
+    if (event === "interrupted") return { ...name, kind: "gap", reason: event };
+    if ("runId" in fact && fact.runId !== null && !isUuid(fact.runId)) return { ...name, kind: "gap", reason: "bad-id" };
+
+    // The kernel reads the clock for each event, and it writes the time only for the facts that have one.
+    const atMs = "atMs" in fact ? fact.atMs : 0;
+    const model = createProvDocumentModel({ digest, mintActionId: () => hashOf(fact.analysisId, eventId), now: () => new Date(atMs) });
+    return Result.fromThrowable(event, (cause) => ({ cause }))()
+        .andThen((made) => applyProvEventDelta(model, made))
+        .match<ProvEntry>(
+            (delta) => ({ ...name, kind: "entry", delta }),
+            ({ cause }) => ({ ...name, kind: "gap", reason: "refused", cause }),
+        );
+}
+
+type Name = Pick<EntryName, "eventId" | "scope">;
+
+/** `event` is a function, thus a fact has its name also when the host cannot name its actor. */
+type Mapped = Name & { readonly event: "interrupted" | (() => ProvEvent) };
+
+function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
+    const { analysisId } = fact;
+    const modelOf = (modelId: string): ProvModelId => `${actors.providerOf(modelId) ?? "unknown"}/${modelId}`;
+    const byPerson = (userId: string): { analysisId: string; actor: ProvActor } => ({ analysisId, actor: actors.person(userId) });
+    const byStep = ({ runId, stepId }: InStep): { analysisId: string; actor: ProvActor; step: ProvStepRef } => ({
+        analysisId,
+        actor: actors.program(),
+        step: { runId, stepId },
+    });
+    // A run agent acts for its run during the run, and the run of a host with no account names no person.
+    const byCall = (call: TurnCall): { analysisId: string; actor: ProvActor; model: ProvModelId } => ({
+        analysisId,
+        actor: call.runId === null ? actors.person(call.userId) : actors.starterOf(call.userId),
+        model: modelOf(call.model),
+    });
+
+    switch (fact.type) {
+        case "analysis_created":
+            return { eventId: "created", scope: "analysis", event: () => ({ type: "analysis_created", ...byPerson(fact.userId) }) };
+        case "plan_approved": {
+            const { threadId, planId, runId, atMs } = fact;
+            const approval = { threadId, planId, runId, approvedAtMs: atMs };
+            return { ...ofRun(fact, "approved"), event: () => ({ type: "plan_approved", ...byPerson(fact.userId), approval }) };
+        }
+        case "run_started": {
+            const { runId, planSummary, indexRootIds, atMs } = fact;
+            const folders = indexRootIds === "unknown" ? indexRootIds : indexRootIds.map((id) => `${PROJECT_ROOT}/${id}` as const);
+            const run = { runId, planSummary, startedAtMs: atMs, folders };
+            return { ...ofRun(fact, "started"), event: () => ({ type: "run_started", analysisId, actor: actors.starterOf(fact.userId), run }) };
+        }
+        case "run_completed": {
+            const { runId, status, durationMs, atMs } = fact;
+            const outcome = { runId, status, completedAtMs: atMs, durationMs };
+            // The kernel writes no actor for the end of a run, because the start of the run names it. Thus the host is not asked.
+            return { ...ofRun(fact, `end:${fact.endedBy}`), event: () => ({ type: "run_completed", analysisId, actor: { kind: "anonymous" }, outcome }) };
+        }
+        case "step_completed": {
+            const { runId, stepId, status, durationMs, atMs } = fact;
+            const outcome = { runId, stepId, status, completedAtMs: atMs, durationMs };
+            return {
+                ...ofStep(fact, "end"),
+                event: () => ({ type: "step_completed", analysisId, actor: actors.program(), outcome, model: fact.models.map(modelOf) }),
+            };
+        }
+        case "step_reads":
+            return { ...ofStep(fact, "reads"), event: () => ({ type: "step_reads", ...byStep(fact), reads: fact.reads }) };
+        case "command_executed": {
+            const { command, args, exitCode, durationMs, scriptPath, outputs, inputs } = fact;
+            return {
+                ...ofStep(fact, `command:${hashOf(fact.callId)}`),
+                event: () => ({
+                    type: "command_executed",
+                    ...byStep(fact),
+                    model: modelOf(fact.model),
+                    command: {
+                        kind: "command",
+                        callKey: callKeyOf(fact),
+                        command,
+                        args: args && [...args],
+                        exitCode,
+                        durationMs,
+                        scriptPath,
+                        outputs: [...outputs],
+                        inputs: inputs.map((input) => ({ ...input, source: isOfStep(input, fact) ? "own" : sourceOf(input) })),
+                    },
+                }),
+            };
+        }
+        case "step_file_written": {
+            const { file, by } = fact;
+            const name = ofStep(fact, `file:${hashOf(file.path, file.hash)}`);
+            if (typeof by === "string") {
+                // The kernel reads the model of a call only.
+                const model = "unknown/unknown";
+                const written = { ...file, producer: "command" } as const;
+                return { ...name, event: () => ({ type: "file_written", ...byStep(fact), model, file: written, generation: by }) };
+            }
+            const { callId, tool, template } = by;
+            const call = { callKey: callKeyOf({ ...fact, callId }), invocationId: callId, tool, template };
+            const written = { ...file, producer: "file_tool" } as const;
+            return { ...name, event: () => ({ type: "file_written", ...byStep(fact), model: modelOf(by.model), file: written, generation: "call", call }) };
+        }
+        case "step_file_read": {
+            const { file } = fact;
+            const { analysisId: maker = null, version = null } = file.identity;
+            return {
+                ...ofStep(fact, `read:${hashOf(maker, file.path, version)}`),
+                event: () => ({ type: "input_used", ...byStep(fact), input: { ...file, source: sourceOf(file) } }),
+            };
+        }
+        case "turn_file_written": {
+            const { file, tool, template } = fact;
+            const call = { ...callRefOf(fact), tool, template };
+            const written = { ...file, producer: "file_tool" } as const;
+            return {
+                ...ofCall(fact, `file:${hashOf(file.path, file.hash)}`),
+                event: () => ({ type: "file_written", ...byCall(fact), file: written, generation: "call", call }),
+            };
+        }
+        case "turn_file_read": {
+            const { file, tool } = fact;
+            const call = { ...callRefOf(fact), tool };
+            return {
+                ...ofCall(fact, `read:${hashOf(file.identity.analysisId ?? null, file.path)}`),
+                event: () => ({ type: "file_read", ...byCall(fact), call, input: { ...file, source: sourceOf(file) } }),
+            };
+        }
+        case "script_run": {
+            const { script, writes, tools, ok } = fact;
+            const reads = fact.reads.map((read) => ({ ...read, source: sourceOf(read) }));
+            return {
+                ...ofCall(fact, `script:${hashOf(setOf(writes.map(({ path, hash }) => [path, hash])))}`),
+                event: () => ({ type: "script_run", ...byCall(fact), script: { ...callRefOf(fact), script, reads, writes, tools, ok } }),
+            };
+        }
+        case "files_downloaded": {
+            const { requestKey, files } = fact;
+            const name = ofCall(fact, `download:${hashOf(requestKey, setOf(files.map(({ path, identity }) => [path, identity.version ?? null])))}`);
+            const download = { ...callRefOf(fact), files };
+            if (fact.stepId === undefined) return { ...name, event: () => ({ type: "files_downloaded", ...byCall(fact), download }) };
+            return {
+                ...name,
+                event: () => {
+                    const { step, ...by } = byStep(fact);
+                    return { type: "files_downloaded", ...by, model: modelOf(fact.model), download: { ...download, step } };
+                },
+            };
+        }
+        case "session_created": {
+            const { threadId, kind, parentThreadId, model } = fact;
+            return {
+                eventId: `session:${idText(threadId)}/created`,
+                scope: scopeOfTurn({ threadId, runId: null }),
+                event: () => ({
+                    type: "session_created",
+                    ...byPerson(fact.userId),
+                    model: model === undefined ? undefined : modelOf(model),
+                    session: { threadId, kind, parentThreadId },
+                }),
+            };
+        }
+        case "report_block": {
+            const { act, threadId, blockId, blockKind } = fact;
+            return {
+                ...ofCall(fact, `${act}:${hashOf(blockId)}`),
+                event: () => ({ type: BLOCK_EVENTS[act], ...byCall(fact), block: { threadId, blockId, blockKind } }),
+            };
+        }
+        case "report_title_set": {
+            const { threadId, title } = fact;
+            return { ...ofCall(fact, "title"), event: () => ({ type: "report_title_set", ...byCall(fact), title: { threadId, title } }) };
+        }
+        case "report_derivation_run": {
+            const { threadId, outputPath, outputHash, scriptHash, sources } = fact;
+            const derivation = { threadId, outputPath, outputHash, scriptHash, sources };
+            return {
+                eventId: `session:${idText(threadId)}/table:${hashOf(outputPath)}`,
+                scope: scopeOfTurn({ threadId, runId: null }),
+                event: () => ({ type: "report_derivation_run", ...byPerson(fact.userId), model: modelOf(fact.model), derivation }),
+            };
+        }
+        case "report_previewed": {
+            const { threadId, documentHash } = fact;
+            return { ...ofCall(fact, "preview"), event: () => ({ type: "report_previewed", ...byCall(fact), preview: { threadId, documentHash } }) };
+        }
+        case "report_version_recorded": {
+            const { threadId, versionId, replaced } = fact;
+            const version = { threadId, versionId, replaced };
+            return { ...ofCall(fact, "version"), event: () => ({ type: "report_version_recorded", ...byCall(fact), version }) };
+        }
+        case "call_interrupted":
+            return { ...ofCall(fact, "interrupted"), event: "interrupted" };
+        case "turn_interrupted":
+            return { eventId: `turn:${hashOf(fact.turnId)}/interrupted`, scope: scopeOfTurn(fact), event: "interrupted" };
+        default: {
+            const exhaustive: never = fact;
+            return exhaustive;
+        }
+    }
+}
+
+function scopeOfRun(runId: string): string {
+    return `run:${idText(runId)}`;
+}
+
+function scopeOfTurn({ runId, threadId }: Pick<InTurn, "runId" | "threadId">): string {
+    return runId === null ? `chat:${idText(threadId)}` : scopeOfRun(runId);
+}
+
+function ofRun({ runId }: InRun, fact: string): Name {
+    const scope = scopeOfRun(runId);
+    return { eventId: `${scope}/${fact}`, scope };
+}
+
+function ofStep(step: InStep, fact: string): Name {
+    return ofRun(step, `step:${hashOf(step.stepId)}/${fact}`);
+}
+
+function ofCall(call: (InTurn | InStep) & Pick<Call, "callId">, fact: string): Name {
+    return { eventId: `call:${callKeyOf(call)}/${fact}`, scope: call.stepId === undefined ? scopeOfTurn(call) : scopeOfRun(call.runId) };
+}
+
+function callRefOf(call: TurnCall | StepCall): Omit<ProvCallRef, "tool" | "template"> {
+    const threadId = call.stepId === undefined ? call.threadId : undefined;
+    return { callKey: callKeyOf(call), startedAtMs: call.atMs, invocationId: call.callId, threadId };
+}
+
+function isOfStep({ path, identity }: NamedFile, { analysisId, runId, stepId }: InStep): boolean {
+    return identity.analysisId === analysisId && path.startsWith(`${runStepDir(runId, stepId)}/`);
+}
