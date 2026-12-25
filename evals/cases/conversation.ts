@@ -293,7 +293,6 @@ const OPEN_VOLCANO_REFERENCE = ViewTurnReferenceSchema.parse({
         tab: "tab-2",
         view: { kind: "table", ...OPEN_VOLCANO, chart: { type: "volcano", x: "log2FoldChange", y: "padj", label: "gene", thresholds: { significance: 0.05, effect: 1 } } },
     },
-    others: ["notes.md"],
     screen: { theme: "light", width: 880, height: 560 },
 });
 
