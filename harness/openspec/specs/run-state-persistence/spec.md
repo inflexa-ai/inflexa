@@ -164,7 +164,28 @@ helper.
 - **WHEN** `queryRun(pool, runId)` is called for a run with `parts IS NULL`
 - **THEN** the returned `parts` field is `null`
 
-### Requirement: The state module gives the run query helpers
+### Requirement: A migration ends the suspended runs
+
+A versioned migration MUST change each `cortex_runs` row with the status `suspended_insufficient_funds` to `failed`.
+The migration MUST keep the `error` and the `completed_at` of the row. The workflow of such a row ended `CANCELLED`,
+and no code can resume it.
+
+#### Scenario: An old suspended run reads as failed
+
+- **GIVEN** a run row with the status `suspended_insufficient_funds` and the error `payment_required`
+- **WHEN** the pending migrations run
+- **THEN** the row has the status `failed`, the error `payment_required`, and its `completed_at` unchanged
+
+### Requirement: The type of an output is a fact of its item
+
+The registration of a step SHALL write the type of the manifest entry into the item of each file. The type gives the `fileType` of the report-model snapshot and the order of the upstream artifacts in the briefing of a step.
+
+#### Scenario: A figure keeps its type
+- **GIVEN** a step that produces an artifact with the manifest type `figure`
+- **WHEN** the step registers it
+- **THEN** its item has the type `figure`
+
+### Requirement: The state module gives the helpers of the run ledger
 
 The state module MUST export these helpers. Each helper takes a `pg.Pool` or a
 `PoolClient` (`Querier`) first, and it gives `ResultAsync<…, DbError>`. Absence
@@ -172,7 +193,6 @@ rides the ok channel as `null` or `[]`:
 
 - `insertRun(pool, { runId, analysisId, threadId?, workflowName, planId?, mandateId? })`: inserts with `status='running'` and `started_at`. A collision with the active run of the plan, or with the run id, gives a `constraint_violation` that names the constraint. The input MUST NOT accept `workflowId`.
 - `updateRunStatus(pool, runId, status, error?)`: changes the status and the error of the row only when the status of the row is `running`. It sets `completed_at` for the terminal statuses `completed`/`partial`/`failed`/`canceled`. It returns whether a row changed. A row that is not `running` keeps its status, its `completed_at`, and its error.
-- `promoteFailedToPartial(pool, runId)`: atomically flips `status` from `'failed'` to `'partial'` and returns whether a row changed.
 - `queryRun(pool, runId, scope?)`: returns one `CortexRunRow` or null. With an analysis scope, a run of a different analysis gives null.
 - `queryActiveRun(pool, analysisId, planId)`: returns the single `running` row for `(analysisId, planId)` or null.
 - `queryRunsByAnalysis(pool, analysisId, { limit?, offset?, q? })`: returns runs for an analysis ordered by `started_at DESC`.
@@ -230,13 +250,6 @@ away with the resume-counter scaffolding.
 - **WHEN** `updateRunStatus` is called with a `runId` that has no row
 - **THEN** the call returns `false`
 
-#### Scenario: promoteFailedToPartial rescues a failed run
-
-- **GIVEN** a `cortex_runs` row with `status = 'failed'`
-- **WHEN** `promoteFailedToPartial(pool, runId)` is called
-- **THEN** the row's `status` becomes `'partial'` and the function returns `true`
-- **AND** a second call returns `false` (no longer `failed`)
-
 #### Scenario: A text finds the runs by the plan title or the run id
 
 - **GIVEN** analysis `a1` with run `r-old` of the plan titled "Gene index", run `r-mid` of the plan titled "Pathway enrichment", and run `r-dex9` with no plan
@@ -276,24 +289,3 @@ away with the resume-counter scaffolding.
 - **GIVEN** analysis `a1` with 4 runs
 - **WHEN** `countRunsByAnalysis(pool, "a1")` is called
 - **THEN** it gives 4
-
-### Requirement: A migration ends the suspended runs
-
-A versioned migration MUST change each `cortex_runs` row with the status `suspended_insufficient_funds` to `failed`.
-The migration MUST keep the `error` and the `completed_at` of the row. The workflow of such a row ended `CANCELLED`,
-and no code can resume it.
-
-#### Scenario: An old suspended run reads as failed
-
-- **GIVEN** a run row with the status `suspended_insufficient_funds` and the error `payment_required`
-- **WHEN** the pending migrations run
-- **THEN** the row has the status `failed`, the error `payment_required`, and its `completed_at` unchanged
-
-### Requirement: The type of an output is a fact of its item
-
-The registration of a step SHALL write the type of the manifest entry into the item of each file. The type gives the `fileType` of the report-model snapshot and the order of the upstream artifacts in the briefing of a step.
-
-#### Scenario: A figure keeps its type
-- **GIVEN** a step that produces an artifact with the manifest type `figure`
-- **WHEN** the step registers it
-- **THEN** its item has the type `figure`

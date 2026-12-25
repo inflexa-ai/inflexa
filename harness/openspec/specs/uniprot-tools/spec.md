@@ -116,9 +116,7 @@ Thus a caller tells one call from another by the query alone.
 
 ### Requirement: The search client obeys the absence policy of UniProt
 
-`searchProteins` MUST live in `harness/src/tools/lib/uniprot-client.ts`, beside
-`getUniProtRecord`. It MUST take its own field list, and it MUST NOT widen the
-`FIELDS` constant. Each field of the search schema MUST carry `.optional()`,
+`searchProteins` MUST live in `harness/src/tools/lib/uniprot-client.ts`. Each field of the search schema MUST carry `.optional()`,
 because UniProt omits the key of an absent value and never sends null. The
 schema MUST be exported, so that the golden-fixture table drives it.
 
