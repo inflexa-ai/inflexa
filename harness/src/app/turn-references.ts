@@ -71,7 +71,7 @@ function sanitizeQuoteText(quoted: string, index: number): Result<string, string
     const value = quoted.replaceAll("\r\n", "\n");
     if (hasLoneSurrogate(value)) return err(`reference [${index}].text contains an unpaired UTF-16 surrogate`);
     if (hasQuoteControlChar(value)) return err(`reference [${index}].text must not contain control characters other than line breaks and tabs`);
-    const text = redactSecrets(value.normalize("NFC"));
+    const text = redactSecrets(value).normalize("NFC");
     if (text.trim().length === 0) return err(`reference [${index}].text is empty after sanitization`);
     if (text.length > MAX_QUOTE_TEXT_CHARS) return err(`reference [${index}].text exceeds ${MAX_QUOTE_TEXT_CHARS} characters after sanitization`);
     return ok(text);
@@ -132,20 +132,16 @@ function validateIdentityField(value: string, fieldName: string): Result<string,
     return refuseCredential(value, fieldName);
 }
 
-/**
- * The value keeps its form, and a credential counts in the value and in its composed form. The schema of a quote admits
- * printable ASCII ids only, thus an id of a quote needs only this test.
- */
+/** The schema of a quote admits printable ASCII ids only, thus an id of a quote needs only this test. */
 function refuseCredential(value: string, fieldName: string): Result<string, string> {
-    const isClean = [value, value.normalize("NFC")].every((form) => redactSecrets(form) === form);
-    return isClean ? ok(value) : err(`reference ${fieldName} must not contain credentials or secret tokens`);
+    return redactSecrets(value) === value ? ok(value) : err(`reference ${fieldName} must not contain credentials or secret tokens`);
 }
 
 function sanitizeDisplayField(value: string, fieldName: string): Result<string, string> {
     if (hasLoneSurrogate(value)) {
         return err(`reference ${fieldName} contains an unpaired UTF-16 surrogate`);
     }
-    const collapsed = collapseSingleLine(redactSecrets(normalizeUnicode(value)));
+    const collapsed = collapseSingleLine(normalizeUnicode(redactSecrets(value)));
     if (collapsed.length === 0) {
         return err(`reference ${fieldName} is empty after sanitization`);
     }
