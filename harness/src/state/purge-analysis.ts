@@ -23,14 +23,13 @@
  * of a host, thus it does not enforce that.
  *
  * What it does not reach, so that absent coverage is never read as delivered:
- * scheduled operational workflows (they belong to no analysis and accumulate
- * independently of any purge), the shared regulatory corpus, `messages` rows whose
- * thread row is already gone (nothing attributes them to an analysis), the sandbox
- * machines and the rows of their leases (the purge can run with no sandbox backend,
- * thus it only marks each lease of the analysis `released`, and the sweep of the
- * sandbox reconciler then removes the machine and after it the row), the download ledger
- * (`cortex_downloads`: a row belongs to its index root, and it names the analysis
- * that made it), and workspace files on disk (the embedder owns their disposal).
+ * scheduled operational workflows (they belong to no analysis and accumulate independently
+ * of any purge), `messages` rows whose thread row is already gone (nothing attributes them
+ * to an analysis), the sandbox machines and the rows of their leases (the purge can run
+ * with no sandbox backend, thus it only marks each lease of the analysis `released`, and
+ * the sweep of the sandbox reconciler then removes the machine and after it the row), the
+ * download ledger (`cortex_downloads`: a row belongs to its index root, and it names the
+ * analysis that made it), and workspace files on disk (the embedder owns their disposal).
  */
 
 import { ResultAsync, errAsync, okAsync } from "neverthrow";
