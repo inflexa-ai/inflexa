@@ -8,33 +8,29 @@ import { tryMutation, tryQuery, type DbError, type TransactionQuerier } from "..
 import type { Querier } from "./db.js";
 
 /**
- * Upsert a cortex_analysis_state row.
+ * Make an active `cortex_analysis_state` row for `resourceId`, or set `updated_at` of the existing row.
  *
- * The seed endpoint is called repeatedly; this function handles both the
- * initial INSERT and subsequent UPDATEs by writing ALL mutable fields on
- * every call. Re-upserts replace `context` wholesale.
+ * The statement names no `context` column, thus a stored text stays.
  *
  * User identity is derived from the ambient credential's JWT `sub` claim
  * at request time — not persisted in this table.
  */
-export function upsertAnalysis(pool: Querier, resourceId: string, context: string | null): ResultAsync<void, DbError> {
+export function upsertAnalysis(pool: Querier, resourceId: string): ResultAsync<void, DbError> {
     const now = new Date().toISOString();
     return tryMutation("analyses.upsertAnalysis", async () => {
         await pool.query({
             text: `INSERT INTO cortex_analysis_state
-            (analysis_id, status, context, created_at, updated_at)
-            VALUES ($1, 'active', $2, $3, $4)
+            (analysis_id, status, created_at, updated_at)
+            VALUES ($1, 'active', $2, $3)
             ON CONFLICT (analysis_id) DO UPDATE SET
-              context = EXCLUDED.context,
               updated_at = EXCLUDED.updated_at`,
-            values: [resourceId, context ?? null, now, now],
+            values: [resourceId, now, now],
         });
     });
 }
 
 /**
- * Ensure a `cortex_analysis_state` row exists for `resourceId` without overwriting an existing row. Allows a caller that
- * has no context to persist plans and runs.
+ * Ensure a `cortex_analysis_state` row exists for `resourceId`. An existing row does not change.
  */
 export function ensureAnalysisState(pool: TransactionQuerier, resourceId: string): ResultAsync<void, DbError> {
     const now = new Date().toISOString();
@@ -49,14 +45,14 @@ export function ensureAnalysisState(pool: TransactionQuerier, resourceId: string
     });
 }
 
-export function loadAnalysisStatus(pool: Querier, resourceId: string): ResultAsync<{ status: string; context: string | null } | null, DbError> {
+export function loadAnalysisStatus(pool: Querier, resourceId: string): ResultAsync<{ status: string } | null, DbError> {
     return tryQuery("analyses.loadAnalysisStatus", async () => {
-        const result = await pool.query<{ status: string; context: string | null }>({
-            text: "SELECT status, context FROM cortex_analysis_state WHERE analysis_id = $1",
+        const result = await pool.query<{ status: string }>({
+            text: "SELECT status FROM cortex_analysis_state WHERE analysis_id = $1",
             values: [resourceId],
         });
         const row = result.rows[0];
         if (!row) return null;
-        return { status: row.status, context: row.context ?? null };
+        return { status: row.status };
     });
 }

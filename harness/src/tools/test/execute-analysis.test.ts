@@ -1292,8 +1292,8 @@ describe("the launch of a stored plan, over a real database", () => {
         const rig = await setupDbosForTests("launch_stored_plan");
         pool = rig.pool;
         drop = () => rig.drop();
-        (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
-        (await upsertAnalysis(pool, "analysis-other", null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "analysis-other"))._unsafeUnwrap();
         (await createThreadStore(pool).createThread({ threadId: "thread-1", analysisId: ANALYSIS_ID, userId: "user-1" }))._unsafeUnwrap();
     });
 

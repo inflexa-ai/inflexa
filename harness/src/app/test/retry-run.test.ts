@@ -50,8 +50,8 @@ let pool: Pool;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("retry_run"));
-    (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
-    (await upsertAnalysis(pool, OTHER_ANALYSIS_ID, null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap();
+    (await upsertAnalysis(pool, OTHER_ANALYSIS_ID))._unsafeUnwrap();
     (await createThreadStore(pool).createThread({ userId: OWNER.user, threadId: THREAD_ID, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
     (await upsertPlan(pool, { planId: PLAN_ID, analysisId: ANALYSIS_ID, plan }))._unsafeUnwrap();
     (

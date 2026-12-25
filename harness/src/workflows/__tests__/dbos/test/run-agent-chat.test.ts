@@ -67,7 +67,7 @@ async function runOf(ended: boolean): Promise<{ runId: string; analysisId: strin
     const runId = randomUUID();
     const analysisId = `a-${runId}`;
     const chat = `chat-${runId}`;
-    unwrapOrThrow(await upsertAnalysis(rig.pool, analysisId, null));
+    unwrapOrThrow(await upsertAnalysis(rig.pool, analysisId));
     await rig.pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ($1, $2, 'u-1')", [chat, analysisId]);
     unwrapOrThrow(await insertRun(rig.pool, { runId, analysisId, planId: null, workflowName: "executeAnalysis" }));
     unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));

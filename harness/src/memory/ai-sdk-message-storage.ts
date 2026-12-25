@@ -85,6 +85,7 @@ export const CONTEXT_INBOX_ITEM_ID_KEY = "inboxItemId";
 const CONTEXT_KINDS = [
     "turn-references",
     "open-view",
+    // No turn adds this kind. Stored threads hold records of it, and `contextRecordOf` must still read them.
     "analysis-context",
     "project-map",
     "agent-roster",

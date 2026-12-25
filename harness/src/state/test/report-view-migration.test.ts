@@ -22,7 +22,7 @@ let drop: () => Promise<void>;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("report-view-migration"));
-    (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, "a1"))._unsafeUnwrap();
 });
 
 afterEach(async () => {

@@ -70,7 +70,7 @@ describe("queryAnalysisTimeline", () => {
 
     beforeEach(async () => {
         ({ pool, drop } = await withSchema("timeline"));
-        for (const analysisId of [ANALYSIS, OTHER_ANALYSIS]) (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
+        for (const analysisId of [ANALYSIS, OTHER_ANALYSIS]) (await upsertAnalysis(pool, analysisId))._unsafeUnwrap();
     });
 
     afterEach(async () => {

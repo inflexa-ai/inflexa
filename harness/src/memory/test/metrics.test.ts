@@ -72,7 +72,7 @@ describe("memory OTel metrics", () => {
         const pool: Pool = schema.pool;
         try {
             const analysisId = "ana-metrics-1";
-            (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
+            (await upsertAnalysis(pool, analysisId))._unsafeUnwrap();
             const session = makeSession({ user: "u1", org: "org-m", scope: { kind: "analysis", analysisId, projectId: "p1", threadId: "chat-1" } });
             const model = scriptedModel([
                 reply([text(JSON.stringify({ findings: [{ k: 0, relation: "new", target: null }], open_questions: [], answered_questions: [] }))]),

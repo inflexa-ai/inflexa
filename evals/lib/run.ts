@@ -266,7 +266,6 @@ export async function turnInputOf(
             userId: "eval-user",
             userInput: evalCase.user ?? "",
             references: evalCase.references,
-            analysisContext: state.analysisContext ?? null,
             projectMapContext: state.projectMap ?? evalProjectMap(),
             rosterContext: rosterOf(state.runningRuns ?? []),
             memory: memoryPortOf(state.memoryCard ?? ""),

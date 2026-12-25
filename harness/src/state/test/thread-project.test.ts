@@ -18,7 +18,7 @@ let drop: () => Promise<void>;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("thread-project"));
-    (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, "a1"))._unsafeUnwrap();
     (await createThreadStore(pool).createThread({ threadId: "t1", analysisId: "a1", userId: "u1" }))._unsafeUnwrap();
 });
 
