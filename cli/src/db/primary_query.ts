@@ -1836,7 +1836,7 @@ export function getSourceState(sourceId: string): Result<{ state: SourceState; r
     });
 }
 
-/** The whole report of the last pass of a source, with its paths, as JSON text, or `null` with no report. Only the detail of one source reads it. */
+/** The whole report of the last pass of a source, with its paths, as JSON text, or `null` with no report. Only the answer of a refresh reads it. */
 export function getSourceReport(sourceId: string): Result<string | null, DbError> {
     return tryQuery("getSourceReport", (conn) => {
         const row = conn.query<{ report: string }, [string]>("SELECT report FROM source_reports WHERE source_id = ?").get(sourceId);
