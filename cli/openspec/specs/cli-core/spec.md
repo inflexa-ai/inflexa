@@ -264,7 +264,7 @@ The system SHALL register `inflexa prov verify-file <path>` under the existing `
 Every action command SHALL declare a command kind at its registration site, beside its agent policy. The kind states what the command needs from the local server:
 
 - `instance` — the command is a client of the local server. Before its action runs, it SHALL connect to the server, or start one in the background when none answers (the `local-server` capability owns that connection).
-- `machine` — the command prepares or controls the machine, its package store, or the server itself (`setup`, `up`, `down`, `upgrade`, `serve`, the `server` commands, the `store` commands other than `store link`, the `sandbox` commands, `sbom`, the `auth` login and logout). It SHALL run with no server check.
+- `machine` — the command prepares or controls the machine, its package store, or the server itself (`setup`, `up`, `down`, `upgrade`, the `server` commands, the `store` commands other than `store link`, the `sandbox` commands, `sbom`, the `auth` login and logout). It SHALL run with no server check.
 - `standalone` — a helper that reads a local file or prints a value (`prov verify-file`, `auth whoami`). It SHALL run with no server check.
 
 An `instance` command can name options that make it a `machine` command for one run. With any of those options set, the run SHALL skip the server check; without them, it SHALL connect as an `instance` command. The dev `run` command uses this form: `--plan` boots its own runtime, and each other use is a client.
@@ -295,7 +295,7 @@ The server check SHALL run inside the action, not in a `preAction` hook. The dry
 
 ### Requirement: A child that the CLI starts for itself reads no update
 
-The CLI MUST NOT start the update read in a process that the CLI started for itself. These children are the detached server, the `serve --detach` that a client starts for an `instance` command, the transfer children of the images and the catalog, the flush child of the store, and the walk child of a search. One predicate over the argument vector MUST name each of them, from the flags and the command words that the spawn sites use. A new hidden background child MUST join that predicate, not the start code. A command that the CLI starts in the terminal of the person, for example `inflexa up` from the TUI, is not such a child.
+The CLI MUST NOT start the update read in a process that the CLI started for itself. These children are the detached server, the `server start` that a client starts for an `instance` command, the transfer children of the images and the catalog, the flush child of the store, and the walk child of a search. One predicate over the argument vector MUST name each of them, from the flags and the command words that the spawn sites use. A new hidden background child MUST join that predicate, not the start code. A command that the CLI starts in the terminal of the person, for example `inflexa up` from the TUI, is not such a child.
 
 #### Scenario: The detached server reads no update
 
@@ -319,10 +319,29 @@ The CLI MUST NOT start the update read in a process that the CLI started for its
 
 #### Scenario: The server start of a client reads no update
 
-- **WHEN** an `instance` command starts the server with `serve --detach` and the client-start flag
+- **WHEN** an `instance` command starts the server with `server start` and the client-start flag
 - **THEN** that process starts no update read, and the person sees the notice of the command only
 
 #### Scenario: A command of a person reads the update
 
 - **WHEN** a person runs `inflexa ls`
 - **THEN** the update read starts as before
+
+### Requirement: The root help groups its commands
+
+The root `--help` MUST list the commands under group headings, for example Analyses, Agents, Provenance, Server and Setup. Each top-level command MUST belong to one group. The root help MUST NOT print the Paths and Environment tables. `inflexa help env` MUST print them.
+
+#### Scenario: The root help shows groups
+
+- **WHEN** the user runs `inflexa --help`
+- **THEN** the output lists the commands under group headings, and it holds no Paths table
+
+#### Scenario: The paths move to a help topic
+
+- **WHEN** the user runs `inflexa help env`
+- **THEN** the output holds the Paths and Environment tables
+
+#### Scenario: A new command needs a group
+
+- **WHEN** a test walks the top-level commands
+- **THEN** it fails for a command that belongs to no group

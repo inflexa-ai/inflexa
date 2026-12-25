@@ -1,8 +1,9 @@
-## Purpose
+# custom-agents Specification
 
+## Purpose
 Custom agents let a user add an agent of each role as Markdown files under `~/.config/inflexa/agents/`. The CLI reads each file, keeps a file that does not resolve as a draft, and converts agent files of other harnesses on import.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: A custom agent is one Markdown file
 
@@ -30,6 +31,8 @@ The CLI MUST keep a file as a draft when one of these conditions is true:
 - Its id is a built-in id or the id of another file.
 - Its `role` names no role of the harness.
 - It names an unknown connector, MCP server or skill.
+- It declares an MCP server inside the file, in place of the name of a server.
+- It names a tool under `tools`.
 
 A draft MUST NOT reach the harness. A draft MUST NOT stop the boot.
 
@@ -97,7 +100,7 @@ An imported agent MUST get the role that the user chooses with `--role`. With no
 
 ### Requirement: Clone copies an agent of each role
 
-`inflexa agent clone <id> <new-id>` MUST write `agents/<new-id>.md` with the role, the prompt body, the description and the resolved attachments of the agent `<id>`. The clone MUST have no link to its source: a change of the source never changes the clone. A clone of a built-in agent MUST record the id of its source in the frontmatter field `clonedFrom`, and the agent view MUST give it as `clonedFrom`. A clone of a custom agent and a file that no clone made MUST have no `clonedFrom`. A user can clone a built-in agent of each role and a custom agent.
+`inflexa agent clone <id> <new-id>` MUST write `agents/<new-id>.md` with the role, the prompt body, the description and the resolved attachments of the agent `<id>`. The clone MUST have no link to its source: a change of the source never changes the clone. A clone of a built-in agent MUST record the id of its source in the frontmatter field `clonedFrom`, and the agent view MUST give it as `clonedFrom`. A clone of a custom agent MUST have no `clonedFrom`. The agent view MUST give no `clonedFrom` for a value that names no built-in agent. A user can clone a built-in agent of each role and a custom agent.
 
 #### Scenario: A clone of the chat agent
 
@@ -127,7 +130,6 @@ The view of each agent MUST give `modelRole`: the model role whose model the age
 
 - `chat`, `planner`, `analogy` and `reporter` run on `conversation`.
 - `executor`, `run` and `profiler` run on `sandbox`.
-- No role runs on `utility`.
 
 #### Scenario: A custom reporter runs on the conversation model
 
@@ -178,7 +180,6 @@ The view of each agent MUST give `modelRole`: the model role whose model the age
 
 - **WHEN** the chat clones `inflexa` with `--use`, reads the prompt with `agent show`, writes it with one more rule to `prompts/sketch.md`, and runs `agent set inflexa-sketch --prompt-file prompts/sketch.md`
 - **THEN** each call runs with no approval prompt, and the next message uses the new prompt
-
 
 ### Requirement: Export copies the file of a custom agent
 
