@@ -227,6 +227,7 @@ export function deHandoff(stepId: string): UpstreamHandoff {
         summary: { markdown: DE_SUMMARY, path: `${dir}/summary.md` },
         workDir: `${dir}/work`,
         artifacts: [`${dir}/work/de_results.csv`],
+        notStored: [],
     };
 }
 
@@ -238,6 +239,7 @@ function qcHandoff(stepId: string): UpstreamHandoff {
         summary: { markdown: QC_SUMMARY, path: `${dir}/summary.md` },
         workDir: `${dir}/work`,
         artifacts: [`${dir}/work/qc_metrics.csv`],
+        notStored: [],
     };
 }
 
