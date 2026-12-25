@@ -123,6 +123,7 @@ describe("a newer CLI migrates the database under the server (scenario: A reques
         ["GET", "/api/v1/analyses"],
         ["GET", "/api/v1/analyses/a1"],
         ["GET", "/api/v1/attention"],
+        ["GET", "/api/v1/about-me"],
         ["GET", "/api/v1/paused-work"],
     ])("%s %s gives a 500 with the two versions", async (method, path) => {
         const response = await app.request(path, { method, headers: AUTH });
