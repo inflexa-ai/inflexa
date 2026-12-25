@@ -93,7 +93,7 @@ runner here.
 
 ```bash
 bun run build           # Build: emit dist/ from src/, the assets, and the script of the HTML file of a report
-bun test                # Database test files start a Postgres container that ryuk removes after the run (see Testing notes)
+bun test                # Database test files start a Postgres container that goes at the end of the run (see Testing notes)
 ```
 
 **Runtime**: Node.js. Bun is only for the tests (`bun test`).
@@ -820,8 +820,10 @@ the Bun that the root `.bun-version` names, the count for each test mode is:
 
 When `CORTEX_TEST_PG_URL` is set, each mode starts no container.
 
-Only the ryuk sidecar removes those containers. The fallback refuses to start a
-container until a reaper can remove it again
+A child process removes each container when the test process ends, also after a
+`--bail` or a kill (`__tests__/setup/test-container.ts`). The ryuk sidecar is the
+second way, because it stops without a removal when Docker answers too late. The
+fallback refuses to start a container until ryuk runs
 (`__tests__/setup/require-reaper.ts`). The reaper guard has no opt-out. The refusal
 names the routes below.
 
@@ -839,7 +841,6 @@ because `bun test` runs no lifecycle script. It is not in a `bunfig.toml`
 preload, because bun resolves bunfig from the cwd only. Thus a file that starts
 no container never meets the reaper guard, and each unit test is such a file.
 
-After a plain `bun test`, ryuk removes the container of the run and its volumes.
 `bun run test:full` has three properties that the fallback does not have:
 
 - It needs no ryuk, because its exit trap removes the container.

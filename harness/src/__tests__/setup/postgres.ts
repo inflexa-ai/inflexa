@@ -19,14 +19,15 @@ const POSTGRES_READY_LOG = /database system is ready to accept connections/;
  *
  *  2. Fallback: with no `CORTEX_TEST_PG_URL`, a testcontainers-managed
  *     container is launched on the first `getTestPool()` call. Cold start
- *     is ~3s; the `ryuk` sidecar reaps it on process exit. The container
+ *     is ~3s. A child process removes it when this process ends (see
+ *     `test-container.ts`). The `ryuk` sidecar is only the second way: when
+ *     Docker answers it too late, it stops without a removal. The container
  *     lives in this module's state, so the fallback starts one container for
  *     each Bun module registry that runs a database test file: one for a
  *     default `bun test`; one for each database test file under `--isolate`
  *     or `--parallel`; one for each worker that runs a database test file
  *     under `--parallel --no-isolate`. The fallback refuses to start anything
- *     unless a reaper is actually up to remove it again — see
- *     `require-reaper.ts`.
+ *     unless a reaper is actually up — see `require-reaper.ts`.
  *
  * Why the runner owns the container in `test:full`: its exit trap removes the
  * container, so it needs no ryuk. A real OS-process env var
@@ -41,21 +42,30 @@ const POSTGRES_READY_LOG = /database system is ready to accept connections/;
 
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
+import { GenericContainer, Wait } from "testcontainers";
 import { Pool, type PoolConfig } from "pg";
 import { initCortexState } from "../../state/init.js";
 import { assertDatabaseIsDedicated, databaseLabel } from "./require-dedicated-database.js";
 import { assertContainerWillBeReaped } from "./require-reaper.js";
+import { removeAtProcessEnd } from "./test-container.js";
 
 const PG_IMAGE = "pgvector/pgvector:pg18";
 const PG_USER = "cortex";
 const PG_PASSWORD = "cortex";
 const PG_DB = "cortex";
 
-let _startPromise: Promise<{ pool: Pool; container?: StartedTestContainer }> | undefined;
+let _startPromise: Promise<Pool> | undefined;
 let _extensionPromise: Promise<void> | undefined;
 
-async function startContainer(): Promise<{ pool: Pool; container?: StartedTestContainer }> {
+class PostgresContainer extends GenericContainer {
+    // Testcontainers calls this before the start, thus a container whose start fails goes too.
+    protected override containerCreated(containerId: string): Promise<void> {
+        removeAtProcessEnd(containerId);
+        return Promise.resolve();
+    }
+}
+
+async function startContainer(): Promise<Pool> {
     const override = process.env.CORTEX_TEST_PG_URL;
     if (override) {
         const pool = new Pool({ connectionString: override });
@@ -67,11 +77,11 @@ async function startContainer(): Promise<{ pool: Pool; container?: StartedTestCo
             });
             throw err;
         }
-        return { pool };
+        return pool;
     }
 
     // Only the fallback creates a container, so only the fallback has to prove
-    // one will be removed again. Throws with both safe routes named otherwise.
+    // that a reaper is up. Throws with both safe routes named otherwise.
     await assertContainerWillBeReaped();
 
     // The default port-probe wait strategy hangs under Bun when run against
@@ -79,7 +89,7 @@ async function startContainer(): Promise<{ pool: Pool; container?: StartedTestCo
     // the final server is up). Use the log-message strategy with count=2 —
     // the official postgres images print "ready to accept connections" once
     // for the bootstrap server and once for the final server.
-    const container = await new GenericContainer(PG_IMAGE)
+    const container = await new PostgresContainer(PG_IMAGE)
         .withEnvironment({
             POSTGRES_USER: PG_USER,
             POSTGRES_PASSWORD: PG_PASSWORD,
@@ -113,7 +123,7 @@ async function startContainer(): Promise<{ pool: Pool; container?: StartedTestCo
         }
     }
 
-    return { pool, container };
+    return pool;
 }
 
 /**
@@ -158,7 +168,7 @@ export async function getTestPool(): Promise<Pool> {
     // concurrent callers racing the cold start share one container instead
     // of each starting its own.
     _startPromise ??= startContainer();
-    const { pool } = await _startPromise;
+    const pool = await _startPromise;
     // Install pgvector in `public` once per test run, and refuse a database that holds it in another schema. This
     // runs before any test schema exists, because `withSchema` awaits this function before `CREATE SCHEMA`.
     _extensionPromise ??= ensureVectorInPublic(pool);
@@ -223,27 +233,4 @@ export async function withSchema(testName: string): Promise<{
  */
 export async function forgetMigrations(pool: Pool): Promise<void> {
     await pool.query("DROP TABLE cortex_migration, cortex_migration_lock");
-}
-
-/**
- * Best-effort global teardown for the shared container. Only matters when
- * the Bun test runner is configured to invoke this (it isn't by default —
- * containers are reaped by testcontainers' ryuk sidecar).
- */
-export async function stopTestContainer(): Promise<void> {
-    const started = _startPromise;
-    _startPromise = undefined;
-    _extensionPromise = undefined;
-    if (!started) return;
-    try {
-        const { pool, container } = await started;
-        await pool.end().catch(() => {
-            /* ignore */
-        });
-        await container?.stop().catch(() => {
-            /* ignore */
-        });
-    } catch {
-        /* container never started cleanly */
-    }
 }
