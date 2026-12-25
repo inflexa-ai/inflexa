@@ -13,7 +13,8 @@ const END_RETRY = { retriesAllowed: true, maxAttempts: 5, intervalSeconds: 1, ba
 
 /** Register the workflow. Call it before the launch of DBOS. */
 export function registerEndRetriedRun(endRetriedRun: EndRetriedRun): void {
-    DBOS.registerWorkflow((runId: string): Promise<void> => DBOS.runStep(() => endRetriedRun(runId), { name: "end-retried-run", ...END_RETRY }), {
-        name: RUN_END_WORKFLOW,
-    });
+    DBOS.registerWorkflow(
+        (runId: string, retryId: string): Promise<void> => DBOS.runStep(() => endRetriedRun(runId, retryId), { name: "end-retried-run", ...END_RETRY }),
+        { name: RUN_END_WORKFLOW },
+    );
 }

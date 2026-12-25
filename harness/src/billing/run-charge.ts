@@ -23,6 +23,6 @@ export type RunCharge = {
     /** Open the run's running charge at init. */
     open(args: { analysisId: string; runId: string; session: AgentSession }): ResultAsync<void, GateFailure>;
 
-    /** Close the run's running charge with the outcome of the run. */
+    /** Close the run's running charge with the outcome of the run. The host can get a second close of a run, and accepts it. */
     close(args: { analysisId: string; runId: string; outcome: RunChargeOutcome; session: AgentSession }): ResultAsync<void, NoticeFailure>;
 };

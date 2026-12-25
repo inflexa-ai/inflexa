@@ -111,7 +111,7 @@ describe("RunLauncher.launchWith", () => {
         // The workflow has one registration in the process of the tests, and `run-pause.test.ts` owns it. Thus this test reads only its row.
         // A paused run holds its place in the queue of the runs until its end, thus its end has its own queue.
         const end = await DBOS.getWorkflowStatus(runEndIdOf(endedId));
-        expect(end).toMatchObject({ workflowName: RUN_END_WORKFLOW, input: [endedId], queueName: "analysis-run-ends" });
+        expect(end).toMatchObject({ workflowName: RUN_END_WORKFLOW, input: [endedId, runId], queueName: "analysis-run-ends" });
         await DBOS.cancelWorkflow(runEndIdOf(endedId));
         expect((await waitForTerminal(runId))?.status).toBe("SUCCESS");
     });

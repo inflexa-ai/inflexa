@@ -83,7 +83,7 @@ export type RunAuthorizer = {
     /**
      * The work paused and waits for a person: stop the run credential until a
      * renewal. A notice — the work waits whatever the outcome. A wait that only
-     * a timer ends does not suspend, because no person resumes it.
+     * a timer ends does not suspend, because no person resumes it. A mandate that is revoked stays revoked.
      */
     suspend(runSession: RunSession, reason: string): ResultAsync<void, NoticeFailure>;
     /**

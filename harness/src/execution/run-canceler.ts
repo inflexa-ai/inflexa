@@ -42,7 +42,7 @@ import type { WorkflowStatus } from "@dbos-inc/dbos-sdk";
 import type { Pool } from "pg";
 import { z } from "zod";
 
-import type { AgentSession } from "../auth/types.js";
+import type { AgentSession, RunSession } from "../auth/types.js";
 import type { RunCharge, RunChargeOutcome } from "../billing/run-charge.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { deliverNotice } from "../lib/hooks.js";
@@ -53,11 +53,11 @@ import type { ProvenanceSeam, RunProvenanceEvent } from "../provenance/seam.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "../state/db.js";
 import { queryRun, updateRunStatus } from "../state/runs.js";
-import type { RunStatus, StepExecutionRow } from "../state/schema.js";
+import type { CortexRunRow, RunStatus, StepExecutionRow } from "../state/schema.js";
 import { cancelRunningStepExecutions, queryStepsByRun, sweepPendingStepExecutions } from "../state/step-executions.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
 import { abortPendingAsksOfRun } from "../tools/approval/queries.js";
-import { runAgentOfRun } from "../state/agent-instances.js";
+import { runAgentOfRun, type AgentInstance } from "../state/agent-instances.js";
 import { putRunItem } from "../inbox/run-items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import { tryMutation, type DbError } from "../lib/db-result.js";
@@ -65,6 +65,7 @@ import type { ResultAsync } from "neverthrow";
 import { createDbosWorkflowPurger, dbosClientFor } from "./dbos-workflow-purger.js";
 import type { RunAuthorizer } from "./run-authorizer.js";
 import { StoredRunSessionSchema } from "./run-input.js";
+import { runEndIdOf } from "./run-launcher.js";
 import { parseRecordedRunEnd, RUN_END_EVENT_KEY, type RecordedRunEnd } from "./run-end-record.js";
 
 /** How this module ends a run whose body can not end it. */
@@ -113,7 +114,8 @@ export type CancelRunResult = {
      * (the conditional write refuses to clobber it).
      */
     readonly finalStatus: RunStatus;
-    /** What actually converged. `charge` and `mandate` are vacuously true when
+    /** What actually converged. For the retry of a paused run, `charge` and `mandate` also speak of
+     * the run that it continued. They are vacuously true when
      * there is nothing for this cancel to converge — a refused terminal write
      * (the body owns them) and, for `mandate`, a row with no persisted mandate id — so
      * hosts alert on any false flag. */
@@ -147,7 +149,8 @@ export type RunCanceler = {
     /**
      * Cancel the run's workflows and converge its ledgers. Rejects when the
      * engine cancel itself fails (retry-safe: nothing converged) or the run is
-     * unknown; convergence-phase failures resolve with their flag false.
+     * unknown; convergence-phase failures resolve with their flag false. The cancel of the retry of a paused run also
+     * closes the charge and revokes the mandate of the run that it continued.
      */
     cancel(runId: string, session: AgentSession): Promise<CancelRunResult>;
 };
@@ -160,12 +163,12 @@ export type EndDeadRun = (runId: string) => Promise<boolean>;
 
 /**
  * End the work of a paused run whose row a retry set to `canceled` in the transaction of its launch: its workflows, its
- * leases, its steps, its charge, and its mandate. It acts under the session of the ended run. Only the workflow that the
- * launch of the retry enqueued calls it (`end-retried-run.ts`), thus it has one caller for each run. Rejects when the engine
- * cancel fails, thus the step that calls it tries again. After a crash it does each act again, as the recovery of the body
- * of a run does.
+ * leases, its steps, its charge, and its mandate. The pause suspended the mandate of the ended run, thus the end acts under
+ * the session of the retry. Only the workflow that the launch of the retry enqueued calls it (`end-retried-run.ts`), thus it
+ * has one caller for each run. Rejects when the engine cancel fails, thus the step that calls it tries again. After a crash
+ * it does each act again, as the recovery of the body of a run does.
  */
-export type EndRetriedRun = (runId: string) => Promise<void>;
+export type EndRetriedRun = (runId: string, retryId: string) => Promise<void>;
 
 const TERMINAL: ReadonlySet<RunStatus> = new Set(["completed", "partial", "failed", "canceled"]);
 
@@ -221,6 +224,42 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
         for (const threadId of woken.value) await items.wake(threadId).catch(() => undefined);
     };
 
+    /**
+     * Cancel each workflow of the run, and end its leases. It gives the steps that it cut, and the run agent. The child-cascading cancel walks the engine's own parent
+     * ledger, which has a row the moment a child starts: that covers a child whose mark-running step has not yet committed
+     * its child_workflow_id. The persisted ids are belt-and-braces over the lag of that ledger. The run agent owns the run:
+     * its turn that runs ends with the steps, and it takes no later wake of the run.
+     */
+    const cancelWorkOf = async (
+        runId: string,
+    ): Promise<{ readonly cutSteps: readonly StepExecutionRow[] | undefined; readonly runAgent: AgentInstance | null }> => {
+        const knownChildren = childIds(await incompleteSteps(runId));
+        const runAgent = unwrapOrThrow(await runAgentOfRun(pool, runId));
+        await cancelWorkflows([runId, ...knownChildren, ...(runAgent?.activeTurnId === undefined ? [] : [runAgent.activeTurnId])]);
+        // The steps the cancel cut: read after the cancel landed, so a child that
+        // wrote its terminal row in the meantime is not among them.
+        let cutSteps: StepExecutionRow[] | undefined;
+        try {
+            cutSteps = await incompleteSteps(runId);
+            const late = childIds(cutSteps).filter((id) => !knownChildren.includes(id));
+            if (late.length > 0) await cancelWorkflows(late);
+        } catch (err) {
+            logger.error("late-child cancel sweep failed", { runId, ...logger.errorFields(err) });
+        }
+        // Before the pauses clear: a lease that waits in a pause is ended through its pause row.
+        if (deps.releaseLeasesOf !== undefined) {
+            try {
+                await deps.releaseLeasesOf([...new Set([runId, ...knownChildren, ...childIds(cutSteps ?? [])])]);
+            } catch (err) {
+                logger.error("the sandbox leases of the run did not end; the next sweep ends each one", { runId, ...logger.errorFields(err) });
+            }
+        }
+        return { cutSteps, runAgent };
+    };
+
+    const closeCharge = ({ runId, analysisId }: Pick<CortexRunRow, "runId" | "analysisId">, end: ExternalEnd): Promise<boolean> =>
+        deliverNotice(logger.with({ runId }), "RunCharge.close", runCharge.close({ analysisId, runId, outcome: end.charge, session: end.session }));
+
     const endRun = async (runId: string, end: ExternalEnd): Promise<CancelRunResult> => {
         const { session } = end;
         const row = unwrapOrThrow(await queryRun(pool, runId));
@@ -238,36 +277,10 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
             };
         }
 
-        // The child-cascading cancel walks the engine's own parent ledger, which
-        // has a row the moment a child starts — that covers a child whose
-        // mark-running step has not yet committed its child_workflow_id. The
-        // persisted ids and the post-cancel re-query are belt-and-braces over
-        // both ledgers' lag.
-        const knownChildren = childIds(await incompleteSteps(runId));
-        // The run agent owns the run: its turn that runs ends with the steps, and it takes no later wake of the run.
-        const runAgent = unwrapOrThrow(await runAgentOfRun(pool, runId));
-        await cancelWorkflows([workflowId, ...knownChildren, ...(runAgent?.activeTurnId === undefined ? [] : [runAgent.activeTurnId])]);
+        const { cutSteps, runAgent } = await cancelWorkOf(runId);
         if (runAgent !== null) {
             const ended = await endRunAgent(pool, runAgent.threadId, end.status);
             if (ended.isErr()) logger.error("the run agent of the run did not end", { runId, op: ended.error.op });
-        }
-        // The steps the cancel cut: read after the cancel landed, so a child that
-        // wrote its terminal row in the meantime is not among them.
-        let cutSteps: StepExecutionRow[] | undefined;
-        try {
-            cutSteps = await incompleteSteps(runId);
-            const late = childIds(cutSteps).filter((id) => !knownChildren.includes(id));
-            if (late.length > 0) await cancelWorkflows(late);
-        } catch (err) {
-            logger.error("late-child cancel sweep failed", { runId, ...logger.errorFields(err) });
-        }
-        // Before the pauses clear: a lease that waits in a pause is ended through its pause row.
-        if (deps.releaseLeasesOf !== undefined) {
-            try {
-                await deps.releaseLeasesOf([...new Set([workflowId, ...knownChildren, ...childIds(cutSteps ?? [])])]);
-            } catch (err) {
-                logger.error("the sandbox leases of the run did not end; the next sweep ends each one", { runId, ...logger.errorFields(err) });
-            }
         }
         // The cancel ended each wait of a paused step, and no workflow of the run deletes its row again.
         const cleared = await clearPausesOfWork(pool, runId);
@@ -383,12 +396,7 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
         let charge = recorded !== null ? recorded.closed : writeOutcome === "refused";
         let mandate = recorded !== null ? recorded.revoked : writeOutcome === "refused" || (writeOutcome === "failed" && row.mandateId === null);
         if (transitioned && recorded === null) {
-            charge = await deliverNotice(
-                logger.with({ runId }),
-                "RunCharge.close",
-                runCharge.close({ analysisId: row.analysisId, runId, outcome: end.charge, session }),
-            );
-
+            charge = await closeCharge(row, end);
             mandate = row.mandateId === null || (await end.revoke(row.mandateId));
         }
 
@@ -410,44 +418,61 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
     };
     const isActive = (workflow: WorkflowStatus): boolean => ACTIVE_STATUSES.some((active) => active === workflow.status);
 
-    /** The session and the revoke of an end under the session of the run itself, which the input of its workflow holds. */
-    const underOwnSession = (runId: string, workflow: WorkflowStatus, reason: string): Pick<ExternalEnd, "session" | "revoke"> => {
-        const [{ runSession }] = RunInputSchema.parse(workflow.input);
-        return {
-            session: runSession,
-            revoke: (mandateId) => deliverNotice(logger.with({ runId, mandateId }), "RunAuthorizer.revoke", runAuthorizer.revoke(runSession, reason)),
-        };
+    const runSessionOf = (workflow: WorkflowStatus): RunSession => RunInputSchema.parse(workflow.input)[0].runSession;
+
+    /** The end of a run that a person stopped or continued with a retry, under a session of that person. */
+    const endByPerson = (runId: string, session: AgentSession): ExternalEnd => ({
+        status: "canceled",
+        reason: EXTERNAL_CANCEL_REASON,
+        notice: STOPPED_NOTICE,
+        charge: { kind: "canceled" },
+        session,
+        revoke: (mandateId) =>
+            deliverNotice(
+                logger.with({ runId, mandateId }),
+                "RunAuthorizer.revokeByMandateId",
+                runAuthorizer.revokeByMandateId({ mandateId, auth: session.auth }, EXTERNAL_CANCEL_REASON),
+            ),
+    });
+
+    /**
+     * Close the charge and revoke the mandate of the paused run that the retry `retryId` continued, and give whether the
+     * host did the two acts. The workflow of that end acts under the mandate of the retry, thus the cancel of the retry
+     * does these acts before it revokes that mandate. That workflow can also be complete with an act refused, thus its
+     * status does not matter. A host accepts each act again.
+     */
+    const endSourceOfRetry = async (retryId: string, session: AgentSession): Promise<{ readonly charge: boolean; readonly mandate: boolean }> => {
+        const nothingOpen = { charge: true, mandate: true };
+        if (session.scope.kind !== "analysis") return nothingOpen;
+        const { analysisId } = session.scope;
+        const retry = unwrapOrThrow(await queryRun(pool, retryId, { analysisId }));
+        if (retry === null || retry.retriedFromRunId === null) return nothingOpen;
+        const runId = retry.retriedFromRunId;
+        // Only the retry of a paused run starts this workflow. Another run ended by itself, and owns its acts.
+        if ((await (await dbosClientFor(pool, logger)).getWorkflow(runEndIdOf(runId))) === undefined) return nothingOpen;
+        const source = unwrapOrThrow(await queryRun(pool, runId, { analysisId }));
+        if (source === null) return nothingOpen;
+        await cancelWorkOf(runId);
+        const end = endByPerson(runId, session);
+        const charge = await closeCharge(source, end);
+        return { charge, mandate: source.mandateId === null || (await end.revoke(source.mandateId)) };
     };
 
-    const endRetriedRun: EndRetriedRun = async (runId) => {
-        const { converged } = await endRun(runId, {
-            status: "canceled",
-            reason: EXTERNAL_CANCEL_REASON,
-            notice: STOPPED_NOTICE,
-            charge: { kind: "canceled" },
-            ...underOwnSession(runId, await workflowOf(runId), EXTERNAL_CANCEL_REASON),
-            rowEnded: true,
-        });
+    const endRetriedRun: EndRetriedRun = async (runId, retryId) => {
+        // A host can take the run of an act from the frame of its session, and the frame names the retry.
+        const { identity, scope, provenance, auth } = runSessionOf(await workflowOf(retryId));
+        const { converged } = await endRun(runId, { ...endByPerson(runId, { identity, scope, provenance, auth }), rowEnded: true });
         // Another attempt would do the acts that passed again, and a failed notice changes no outcome. No person reads the
         // result of this end, thus the log is the only place that names what is left.
         if (!(converged.steps && converged.charge && converged.mandate)) logger.error("the end of a retried run left work open", { runId, ...converged });
     };
 
     return {
-        cancel(runId, session) {
-            return endRun(runId, {
-                status: "canceled",
-                reason: EXTERNAL_CANCEL_REASON,
-                notice: STOPPED_NOTICE,
-                charge: { kind: "canceled" },
-                session,
-                revoke: (mandateId) =>
-                    deliverNotice(
-                        logger.with({ runId, mandateId }),
-                        "RunAuthorizer.revokeByMandateId",
-                        runAuthorizer.revokeByMandateId({ mandateId, auth: session.auth }, EXTERNAL_CANCEL_REASON),
-                    ),
-            });
+        async cancel(runId, session) {
+            const source = await endSourceOfRetry(runId, session);
+            const canceled = await endRun(runId, endByPerson(runId, session));
+            const { steps, charge, mandate } = canceled.converged;
+            return { ...canceled, converged: { steps, charge: charge && source.charge, mandate: mandate && source.mandate } };
         },
         endRetriedRun,
         async endDeadRun(runId) {
@@ -455,12 +480,15 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
                 const workflow = await workflowOf(runId);
                 if (isActive(workflow)) return false;
                 logger.error("the workflow of a running run ended, thus the run ends", { runId, workflowStatus: workflow.status });
+                const session = runSessionOf(workflow);
                 const { finalStatus } = await endRun(runId, {
                     status: "failed",
                     reason: DEAD_RUN_REASON,
                     notice: DEAD_RUN_REASON,
                     charge: { kind: "error" },
-                    ...underOwnSession(runId, workflow, DEAD_RUN_REASON),
+                    session,
+                    revoke: (mandateId) =>
+                        deliverNotice(logger.with({ runId, mandateId }), "RunAuthorizer.revoke", runAuthorizer.revoke(session, DEAD_RUN_REASON)),
                 });
                 return finalStatus !== "running";
             } catch (err) {
