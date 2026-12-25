@@ -53,7 +53,7 @@ Each REPL turn MUST be one turn of the chat route of the local server, the same 
 
 The server runs each turn through ONE shared turn-engine module, which runs the chat turn of the harness:
 
-1. The harness opens the turn: the ownership gate, the title seed, the analysis-status load, and the message assembly.
+1. The harness opens the turn: the ownership gate, the title seed, and the message assembly.
 2. The harness runs the agent that it resolves for the thread's type. The run takes the provider of the booted runtime, a turn-scoped abort signal, and the frame sink of the turn.
 3. The harness stores the opening, each round when it completes, and the outcome in the pg thread store.
 
@@ -66,7 +66,7 @@ The agent session MUST carry the thread id in its scope, so a plan that runs fro
 #### Scenario: A turn round-trips the thread machinery
 
 - **WHEN** a user sends a second message in the same chat
-- **THEN** the assembled context contains the persisted prior turn (token-budgeted window), the working-memory render, and the analysis context
+- **THEN** the assembled context contains the persisted prior turn (token-budgeted window) and the memory records
 - **AND** the new turn is appended to the same thread
 
 #### Scenario: Chat-launched runs carry thread lineage
