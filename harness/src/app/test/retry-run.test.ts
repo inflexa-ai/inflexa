@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import type { Pool } from "pg";
 
+import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { noDeadRun, recordingRunLauncher, START_REFUSED } from "../../__tests__/setup/run-launcher.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
@@ -47,6 +48,16 @@ const plan = {
 
 let drop: () => Promise<void>;
 let pool: Pool;
+let rig: DbosTestRig;
+
+// The rig launches DBOS, which makes the `dbos` schema that the test of a pause reads.
+beforeAll(async () => {
+    rig = await setupDbosForTests("retry_run_rig");
+});
+
+afterAll(async () => {
+    await rig.drop();
+});
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("retry_run"));
@@ -672,10 +683,10 @@ describe("retryRun from the first unfinished step", () => {
         expect(input).toHaveProperty("reusedStepRunById", { "step-a": "run-chain-1", "step-b": "run-chain-2" });
     });
 
-    it("runs each step of a failed run again, also a step that completed", async () => {
-        await chainRun("run-failed-chain", "failed", { "step-a": "completed", "step-b": "failed", "step-c": "skipped" });
+    it("reuses the completed steps of a failed run", async () => {
+        await chainRun("run-failed-chain", "failed", { "step-a": "completed", "step-b": "canceled", "step-c": "skipped", synthesis: "skipped" });
         const { input } = await retryChain("run-failed-chain");
-        expect(input).toHaveProperty("reusedStepRunById", {});
+        expect(input).toHaveProperty("reusedStepRunById", { "step-a": "run-failed-chain" });
     });
 
     it("needs no executor for a reused step: an agent retired after the source run does not refuse the retry", async () => {
@@ -689,9 +700,11 @@ describe("retryRun from the first unfinished step", () => {
         expect(input).toHaveProperty("reusedStepRunById", { "step-a": "run-retired" });
     });
 
-    it("runs each step again when a partial run completed no step", async () => {
-        await chainRun("run-partial-none", "partial", { "step-a": "failed", "step-b": "skipped", "step-c": "skipped" });
-        const { input } = await retryChain("run-partial-none");
-        expect(input).toHaveProperty("reusedStepRunById", {});
-    });
+    for (const status of ["partial", "failed"] as const) {
+        it(`runs each step again when a ${status} run completed no step`, async () => {
+            await chainRun(`run-${status}-none`, status, { "step-a": "failed", "step-b": "skipped", "step-c": "skipped" });
+            const { input } = await retryChain(`run-${status}-none`);
+            expect(input).toHaveProperty("reusedStepRunById", {});
+        });
+    }
 });
