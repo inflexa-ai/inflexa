@@ -119,6 +119,8 @@ The chat agent `inflexa` MUST get the built-in skill `skill-creator` from the de
 - A `SKILL.md` for a name that no skill has MUST make a new custom skill.
 - A custom skill whose `SKILL.md` does not parse MUST still take a read and a write, so that a client can correct it.
 
+The read and the write MUST answer with `digest`, a digest of the bytes of the file. The write MUST carry `baseDigest`, with the rules of the file of a custom agent (`custom-agents`): a base that is not the file on the disk MUST get 409 `stale_revision`, and the server MUST write nothing. A write to a path that holds a link, a folder, or another special entry MUST get 400 `validation_error`.
+
 #### Scenario: The GUI adds a reference to a custom skill
 
 - **WHEN** a client writes `references/pcr.md` of `lab-protocols`
@@ -128,6 +130,18 @@ The chat agent `inflexa` MUST get the built-in skill `skill-creator` from the de
 
 - **WHEN** a client reads `../x.md` of `lab-protocols`
 - **THEN** the server answers `validation_error`
+
+#### Scenario: Two windows save one skill file
+
+- **GIVEN** two clients that read the `SKILL.md` of `lab-protocols`
+- **WHEN** each client writes its text with the digest that it read
+- **THEN** the first write changes the file, the second one gets 409 `stale_revision`, and the file holds the first text
+
+#### Scenario: The skill file is gone
+
+- **GIVEN** a client that read `references/pcr.md` of `lab-protocols`
+- **WHEN** the file is deleted, and then the client writes with the digest that it read
+- **THEN** the server answers 409 `stale_revision`, and the file stays deleted
 
 ### Requirement: The user deletes a custom skill
 

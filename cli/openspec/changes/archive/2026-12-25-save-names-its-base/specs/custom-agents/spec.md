@@ -35,12 +35,12 @@
 
 ### Requirement: A chat edits a custom agent with no file outside its workspace
 
-`inflexa agent show` MUST print the prompt body and, for a custom agent, the digest of its file. `inflexa agent set --prompt-file <path>` MUST read the prompt body from a file. With `--analysis`, a relative path MUST read inside the workspace of that analysis, and a linked file or a file larger than 256 KiB MUST be refused. `inflexa agent clone --use` MUST make the new agent the active agent of its role.
+`inflexa agent show` MUST print the prompt body and, for a custom agent, the digest of its file. `inflexa agent set --prompt-file <path>` MUST read the prompt body from a file. With `--analysis`, a relative path MUST read inside the workspace of that analysis, and a linked file or a file larger than 256 KiB MUST be refused. `inflexa agent clone --use` MUST make the new agent the active agent of its role. In a chat, a call of `agent set` with `--base-digest` MUST ask for approval.
 
 #### Scenario: The chat adds a rule to a copy of the chat agent
 
 - **WHEN** the chat clones `inflexa` with `--use`, reads the prompt and the digest with `agent show`, writes it with one more rule to `prompts/sketch.md`, and runs `agent set inflexa-sketch --prompt-file prompts/sketch.md --base-digest <digest>`
-- **THEN** each call runs with no approval prompt, and the next message uses the new prompt
+- **THEN** only the call of `agent set` asks for approval, and the next message uses the new prompt
 
 ### Requirement: A client reads and writes the whole file of a custom agent
 
