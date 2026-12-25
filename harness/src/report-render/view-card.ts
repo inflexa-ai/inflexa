@@ -6,7 +6,7 @@
 
 import type { PresentationFigure } from "../contracts/chat-parts.js";
 import { svgPng } from "../lib/svg-png.js";
-import { loadChartRuntime, onePathLayers, plottedPoints, renderChartSvg, thinPointLayers } from "./chart-export.js";
+import { loadChartRuntime, plottedPoints, renderChartSvg, thinPointLayers } from "./chart-export.js";
 import type { ChartRow } from "./chart.js";
 import { deriveView } from "./derive-view.js";
 import { CHART_GROUND, chartPageSize, SCATTER_CROWD_ROWS, type ChartExportSize } from "./design.js";
@@ -49,7 +49,7 @@ export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInp
 
     const echarts = await loadChartRuntime();
     const points = plottedPoints(option);
-    const drawn = points > SCATTER_CROWD_ROWS ? thinPointLayers(echarts, option, size).map(onePathLayers) : undefined;
+    const drawn = points > SCATTER_CROWD_ROWS ? thinPointLayers(echarts, option, size) : undefined;
     if (drawn?.isErr() === true) return { kind: "unreadable", detail: `the chart runtime refused the figure: ${drawn.error}` };
     const svg = renderChartSvg(echarts, drawn?.unwrapOr(option) ?? option, size);
     if (svg.isErr()) return { kind: "unreadable", detail: `the chart runtime refused the figure: ${svg.error}` };

@@ -178,21 +178,25 @@ export function thinPointLayers(echarts: ChartRuntime, option: EchartOption, siz
 }
 
 /**
- * The option with each point layer as one path. A path is one element for the runtime and for the reader of the SVG, and
+ * The option with each layer of `least` points or more as one path. A path is one element for the runtime and for the reader of the SVG, and
  * a circle for each point takes most of the memory of a large picture. A path has one color and one size of its points,
  * thus an option with a scale of colors or sizes stays as it is, and so does a layer where a point has its own look.
  */
-export function onePathLayers(option: EchartOption): EchartOption {
+export function onePathLayers(option: EchartOption, least = 1): EchartOption {
     if (!isUnknownArray(option.series) || option.visualMap !== undefined) return option;
     const series = option.series.map((entry) => {
         const points = pointSeriesOf(entry);
-        return points === undefined || points.data.some(hasOwnLook) ? entry : { ...points.fields, large: true, largeThreshold: 1 };
+        return points === undefined || points.data.length < least || points.data.some(hasOwnLook)
+            ? entry
+            : { ...points.fields, large: true, largeThreshold: 1 };
     });
     return { ...option, series };
 }
 
 /** True for a point with a member beside its place and its name, for example its own color or size. */
 function hasOwnLook(item: unknown): boolean {
+    // A plain pair needs no parse, and a layer can hold a million of them.
+    if (isUnknownArray(item)) return false;
     const fields = parseUnknownRecord(item);
     return fields !== undefined && Object.keys(fields).some((member) => member !== "value" && member !== "name");
 }
