@@ -3,13 +3,15 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { z } from "zod";
+
 import { db } from "../../../db/primary.ts";
 import { insertAnchor, setDownloadDir } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
-import { errorBody } from "../../../test_support/response_body.ts";
+import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import { DEFAULT_FS_ROUTE_OPTS, fsRoutes } from "../fs.ts";
 
@@ -184,11 +186,6 @@ describe("the folders and the links of the rule", () => {
         expect(await answers(join(study, "l41"))).toMatchObject({ preview: { status: 404 }, read: { status: 404 } });
     });
 
-    test("the folder list does not have the rule, because the file picker sends an analysis to it", async () => {
-        symlinkSync(outside, join(workspace, "away"));
-        expect((await app.request(`/list?path=${encodeURIComponent(join(workspace, "away"))}&analysisId=a1`)).status).toBe(200);
-    });
-
     test.skipIf(process.platform === "win32")("a FIFO answers 400, as with no analysis", async () => {
         expect(Bun.spawnSync(["mkfifo", join(workspace, "pipe")]).exitCode).toBe(0);
         const expected = { status: 400, error: "validation_error" };
@@ -295,5 +292,108 @@ describe("a read within a folder", () => {
         for (const folder of ["", "report"]) {
             expect({ folder, answers: await readWithin(folder, join(report, "images", "table.csv")) }).toEqual({ folder, answers: [invalid, invalid] });
         }
+    });
+});
+
+describe("the list of a folder of an analysis", () => {
+    const namesBody = z.object({ entries: z.array(z.object({ name: z.string() })) });
+
+    /** The names or the refusal of the list of `path`. */
+    async function listed(path: string, analysisId: string | null = "a1", routes = app): Promise<unknown> {
+        const response = await routes.request(`/list?path=${encodeURIComponent(path)}${analysisId === null ? "" : `&analysisId=${analysisId}`}`);
+        if (response.status === 200) return namesBody.parse(await jsonBody(response)).entries.map(({ name }) => name);
+        const { error, details } = await errorBody(response);
+        return { status: response.status, error, details };
+    }
+
+    const TABLE = ["table.csv"];
+
+    test("a link of an agent that leads outside the project is refused, and so is a folder below it (scenario: A list through a link of an agent)", async () => {
+        mkdirSync(join(outside, "sub"));
+        for (const folder of [join(workspace, "runs"), downloads]) {
+            symlinkSync(outside, join(folder, "away"));
+            expect({ folder, answer: await listed(join(folder, "away")) }).toEqual({ folder, answer: refusal });
+            expect({ folder, answer: await listed(join(folder, "away", "sub")) }).toEqual({ folder, answer: refusal });
+        }
+    });
+
+    test("each route that opens a path says why a link is refused, and how to reach the target", async () => {
+        symlinkSync(join(outside, "table.csv"), join(workspace, "away.csv"));
+        const want = async (url: string): Promise<void> => {
+            const response = await app.request(url);
+            expect(response.status).toBe(403);
+            const { error, message, details } = await errorBody(response);
+            expect({ error, details }).toEqual({ error: "forbidden", details: { code: "outside_project" } });
+            expect(message).toContain("a link that leads outside the project");
+            expect(message).toContain("open its folder directly");
+            expect(message).not.toContain(outside);
+        };
+        const file = `path=${encodeURIComponent(join(workspace, "away.csv"))}&analysisId=a1`;
+        await want(`/read?${file}`);
+        await want(`/preview?${file}`);
+    });
+
+    test("the refusal says why, and that the person can open the target folder directly", async () => {
+        symlinkSync(outside, join(workspace, "away"));
+        const response = await app.request(`/list?path=${encodeURIComponent(join(workspace, "away"))}&analysisId=a1`);
+        const { message } = await errorBody(response);
+        expect(message).toContain("a link that leads outside the project");
+        expect(message).toContain("open its folder directly");
+        expect(message).not.toContain(outside);
+        expect(await listed(outside)).toEqual(TABLE);
+    });
+
+    test("a link of the person to a folder outside the project opens, and so does a folder below it (scenario: A list through a link of the person)", async () => {
+        mkdirSync(join(outside, "sub"));
+        writeFileSync(join(outside, "sub", "part.csv"), CSV);
+        symlinkSync(outside, join(study, "big-data"));
+        expect(await listed(join(study, "big-data"))).toEqual(["sub", "table.csv"]);
+        expect(await listed(join(study, "big-data", "sub"))).toEqual(["part.csv"]);
+    });
+
+    test("a link that the person added to the Local files opens", async () => {
+        const disk = join(base, "disk");
+        mkdirSync(disk);
+        writeFileSync(join(disk, "table.csv"), CSV);
+        symlinkSync(disk, join(base, "disk-link"));
+        attachTestSource("a1", join(base, "disk-link"), true);
+        expect(await listed(join(base, "disk-link"))).toEqual(TABLE);
+    });
+
+    test("a link of an agent that stays inside the project opens", async () => {
+        symlinkSync(join(workspace, "runs"), join(workspace, "latest"));
+        symlinkSync(study, join(workspace, "inputs"));
+        expect(await listed(join(workspace, "latest"))).toEqual(TABLE);
+        expect(await listed(join(workspace, "inputs"))).toEqual(["downloads", "table.csv"]);
+    });
+
+    test("with no analysis, each link opens", async () => {
+        symlinkSync(outside, join(workspace, "away"));
+        expect(await listed(join(workspace, "away"), null)).toEqual(TABLE);
+    });
+
+    test("an absent folder answers 404, and a file answers 400 with the field, as with no analysis", async () => {
+        for (const analysisId of ["a1", null]) {
+            expect(await listed(join(workspace, "none"), analysisId)).toEqual({ status: 404, error: "not_found", details: undefined });
+            expect(await listed(join(study, "table.csv"), analysisId)).toEqual({
+                status: 400,
+                error: "validation_error",
+                details: { formErrors: [], fieldErrors: { path: ["The path is not a folder."] } },
+            });
+        }
+    });
+
+    test("a link that replaces the folder during the list gives no entry of its target (scenario: A link that comes during a list)", async () => {
+        const runs = join(workspace, "runs");
+        const swapping = fsRoutes(idleBoot(), {
+            ...DEFAULT_FS_ROUTE_OPTS,
+            acquireLock: () => ({ acquired: true }),
+            entryDetails: (...args) => {
+                rmSync(runs, { recursive: true });
+                symlinkSync(outside, runs);
+                return DEFAULT_FS_ROUTE_OPTS.entryDetails(...args);
+            },
+        });
+        expect(await listed(runs, "a1", swapping)).toMatchObject({ status: 403, error: "forbidden" });
     });
 });
