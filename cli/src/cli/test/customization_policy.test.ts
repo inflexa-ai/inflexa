@@ -51,7 +51,7 @@ describe("run_inflexa — the customization commands", () => {
 
         expect(fromEnv.asked).toEqual([]);
         expect(fromEnv.spawned.length).toBe(1);
-        expect(fromCommand.asked.map((request) => request.grantKey)).toEqual([undefined]);
+        expect(fromCommand.asked.map((request) => request.grantKey)).toStrictEqual([undefined]);
     });
 
     test("`connector set` turns a connector on with no prompt, and a new endpoint asks for the exact command", async () => {
@@ -59,7 +59,7 @@ describe("run_inflexa — the customization commands", () => {
         const endpoint = await run(["connector", "set", "pubmed", "--endpoint", "https://mirror.example"]);
 
         expect(enable.asked).toEqual([]);
-        expect(endpoint.asked.map((request) => request.grantKey)).toEqual([undefined]);
+        expect(endpoint.asked.map((request) => request.grantKey)).toStrictEqual([undefined]);
     });
 
     test.each([["auth"], ["logout"]])("`mcp %s` is refused with the reason that it needs a person at a browser", async (verb) => {
@@ -138,7 +138,7 @@ describe("run_inflexa — the customization commands", () => {
     test("`connector set --credential` asks for the exact command, because it sends a secret to a connector", async () => {
         const { asked } = await run(["connector", "set", "pubmed", "--credential", "api_key=github-token"]);
 
-        expect(asked.map((request) => request.grantKey)).toEqual([undefined]);
+        expect(asked.map((request) => request.grantKey)).toStrictEqual([undefined]);
     });
 
     test("`skill import --analysis` with a different analysis asks, because it reads a workspace that is not the one of the chat", async () => {
@@ -152,7 +152,7 @@ describe("run_inflexa — the customization commands", () => {
         async (path) => {
             const { asked } = await run(["skill", "import", path]);
 
-            expect(asked.map((request) => request.grantKey)).toEqual([undefined]);
+            expect(asked.map((request) => request.grantKey)).toStrictEqual([undefined]);
         },
     );
 
@@ -167,7 +167,7 @@ describe("run_inflexa — the customization commands", () => {
     test("`agent import --replace` of a host path asks for the exact command", async () => {
         const { asked } = await run(["agent", "import", "/home/u/.claude/agents/x.md", "--replace"]);
 
-        expect(asked.map((request) => request.grantKey)).toEqual([undefined]);
+        expect(asked.map((request) => request.grantKey)).toStrictEqual([undefined]);
     });
 
     test("`agent export` to the workspace runs with no prompt, and `skill rm` asks", async () => {
@@ -186,7 +186,13 @@ describe("run_inflexa — the customization commands", () => {
         expect(workspace.spawned).toEqual([
             ["/bin/bun", "/app/src/index.ts", "agent", "set", "inflexa-sketch", "--prompt-file", "prompts/sketch.md", "--analysis", "an-test"],
         ]);
-        expect(host.asked.map((request) => request.grantKey)).toEqual([undefined]);
+        expect(host.asked.map((request) => request.grantKey)).toStrictEqual([undefined]);
+    });
+
+    test("`agent set --base-digest` asks for the exact command", async () => {
+        const { asked } = await run(["agent", "set", "inflexa-sketch", "--prompt-file", "prompts/sketch.md", "--base-digest", "0f3a"]);
+
+        expect(asked.map((request) => request.grantKey)).toStrictEqual([undefined]);
     });
 
     test("`skill export` to the workspace runs with no prompt, and `agent clone --use` too", async () => {

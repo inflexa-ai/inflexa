@@ -123,6 +123,7 @@ function printAgent(agent: AgentDetail): void {
     console.log(`\n  ${agent.id}  (${agentKindLabel(agent)}, ${agent.role}, ${agent.enabled ? "on" : "off"}${active})`);
     if (agent.description.length > 0) console.log(`  ${agent.description}`);
     if (agent.path !== undefined) console.log(`  file: ${agent.path}`);
+    if (agent.digest !== undefined) console.log(`  digest: ${agent.digest} (for \`agent set --base-digest\`, when a change builds on this text)`);
     printAttachments("attachments:", agent.attachments);
     if (agent.change !== undefined) {
         printAttachments("added by you:", agent.change.add);
@@ -255,10 +256,13 @@ export async function agentImport(files: readonly string[], flags: ImportFlags &
     }
 }
 
-/** `inflexa agent set <id>`: change the description or the prompt body of a custom agent. */
+/**
+ * `inflexa agent set <id>`: change the description or the prompt body of a custom agent. With `baseDigest`, a
+ * change of an agent that is not the one of that digest is refused. Without it, the change goes over the agent as it is now.
+ */
 export async function agentSet(
     id: string,
-    flags: { description?: string; prompt?: string; promptFile?: string; analysis?: string },
+    flags: { description?: string; prompt?: string; promptFile?: string; analysis?: string; baseDigest?: string },
     opts: ClientOpts = DEFAULT_CLIENT_OPTS,
 ): Promise<void> {
     const promptGiven = flags.prompt !== undefined || flags.promptFile !== undefined;
@@ -272,9 +276,11 @@ export async function agentSet(
         body.promptPath = flags.analysis === undefined ? resolve(flags.promptFile) : flags.promptFile;
         if (flags.analysis !== undefined) body.analysis = flags.analysis;
     }
+    const baseDigest = flags.baseDigest ?? (await fetchAgent(id, opts)).match(identity, failOn).digest;
+    if (baseDigest !== undefined) body.baseDigest = baseDigest;
     const agent = (await patchAgent(id, body, opts)).match(identity, failOn);
     const changed = [flags.description === undefined ? "" : "description", promptGiven ? "prompt" : ""].filter((part) => part.length > 0).join(" and ");
-    console.log(`Changed the ${changed} of "${agent.id}".`);
+    console.log(`Changed the ${changed} of "${agent.id}".${agent.digest === undefined ? "" : ` The digest for the next change: ${agent.digest}`}`);
     printGaps(agent, "  ");
     if (agent.role === "chat") console.log("The chat agent gets the change from the next message of the user.");
 }

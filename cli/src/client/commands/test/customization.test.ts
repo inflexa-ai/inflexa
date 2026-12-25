@@ -5,7 +5,7 @@ import { errAsync, ok, okAsync } from "neverthrow";
 
 import { captureConsole } from "../../../test_support/console_capture.ts";
 import { fakeClient } from "../../../test_support/fake_client.ts";
-import { agentAttach, MCP_REPEAT_WARNING, mcpAdd, mcpAuth, type McpAuthOpts } from "../customization.ts";
+import { agentAttach, agentSet, agentShow, MCP_REPEAT_WARNING, mcpAdd, mcpAuth, type McpAuthOpts } from "../customization.ts";
 
 const LIMS = {
     type: "stdio",
@@ -55,6 +55,46 @@ describe("inflexa mcp add", () => {
             entry: { type: "http", url: "https://mcp.example", headers: { "X-Team": "a=b" }, auth: "oauth", scriptable: false, enabled: true },
         });
         expect(out.stdout).toContain("inflexa mcp auth remote");
+    });
+});
+
+describe("inflexa agent set", () => {
+    const LAB_PLANNER = {
+        id: "lab-planner",
+        kind: "custom",
+        draft: false,
+        role: "planner",
+        enabled: true,
+        active: false,
+        description: "Plans.",
+        path: "/agents/lab-planner.md",
+        attachments: { connectors: [], mcp: [], skills: [] },
+        gaps: [],
+        prompt: "You plan.",
+        digest: "0f3a",
+    };
+
+    test("scenario: the digest that `agent show` prints goes with the change, and the answer prints the next one", async () => {
+        const client = fakeClient((request) => ({ status: 200, body: request.method === "GET" ? LAB_PLANNER : { ...LAB_PLANNER, digest: "9b1c" } }));
+
+        const shown = await captureConsole(() => agentShow("lab-planner", {}, client.opts));
+        const out = await captureConsole(() => agentSet("lab-planner", { prompt: "You plan well.", baseDigest: "0f3a" }, client.opts));
+
+        expect(shown.stdout).toContain("digest: 0f3a");
+        expect(client.requests.map((request) => request.method)).toEqual(["GET", "PATCH"]);
+        expect(client.requests.at(-1)?.body).toEqual({ prompt: "You plan well.", baseDigest: "0f3a" });
+        expect(out.stdout).toContain("9b1c");
+    });
+
+    test("scenario: with no digest the command changes the agent as it is now", async () => {
+        const client = fakeClient(() => ({ status: 200, body: LAB_PLANNER }));
+
+        await captureConsole(() => agentSet("lab-planner", { description: "Plans the assays." }, client.opts));
+
+        expect(client.requests.map((request) => [request.method, request.body])).toEqual([
+            ["GET", undefined],
+            ["PATCH", { description: "Plans the assays.", baseDigest: "0f3a" }],
+        ]);
     });
 });
 
