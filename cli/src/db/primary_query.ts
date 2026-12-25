@@ -18,6 +18,7 @@ import type { Anchor } from "../types/anchor.ts";
 import type { Project, ProjectDownloads } from "../types/project.ts";
 import type { Analysis, AnalysisId } from "../types/analysis.ts";
 import type { PickerPin, RecentFile } from "../types/picker.ts";
+import type { EvidencePin, EvidencePinKind } from "../types/evidence_pin.ts";
 import {
     SOURCE_KIND_NAMES,
     SOURCE_KINDS,
@@ -1248,6 +1249,38 @@ export function listRecentFiles(opts: { analysisId: string | null; limit: number
             analysisId: r.analysis_id,
         }));
     });
+}
+
+// --- Data model: the pins of findings and files ---
+
+/** A row of the columnar `evidence_pins` table. */
+export type EvidencePinRow = {
+    id: string;
+    created_at: number;
+    kind: EvidencePinKind;
+    evidence_id: string;
+    analysis_id: string;
+};
+
+export function evidencePinFromRow(r: EvidencePinRow): EvidencePin {
+    return { id: r.id, createdAt: r.created_at, kind: r.kind, evidenceId: r.evidence_id, analysisId: r.analysis_id };
+}
+
+/** `CROSS JOIN` keeps the analyses of the project as the outer loop, thus the read never scans the pins of other projects. Exported for the plan test. */
+export const LIST_EVIDENCE_PINS_SQL = `SELECT p.id, p.created_at, p.kind, p.evidence_id, p.analysis_id
+ FROM analyses a CROSS JOIN evidence_pins p ON p.analysis_id = a.id
+ WHERE a.project_id = ?
+ ORDER BY p.created_at DESC, p.id DESC`;
+
+/**
+ * The pins of the analyses of a project, the newest first, with `id` to break a tie. It has no page: the insert holds a
+ * project to its limit, and only a move of an analysis takes a project past it.
+ */
+export function listEvidencePins(projectId: string): Result<EvidencePin[], DbError> {
+    return tryQuery("listEvidencePins", (conn) =>
+        // The statement selects each column of the row type by name, and the `CHECK` of `kind` holds its union.
+        conn.query<EvidencePinRow, [string]>(LIST_EVIDENCE_PINS_SQL).all(projectId).map(evidencePinFromRow),
+    );
 }
 
 // --- Data model: the Local files source of a project, and its items ---

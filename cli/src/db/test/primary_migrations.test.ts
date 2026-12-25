@@ -132,6 +132,7 @@ describe("runMigrations", () => {
             "idx_source_items_tombstones",
             "idx_source_items_walk",
             "idx_source_states_pending",
+            "uq_evidence_pins_evidence",
             "uq_picker_pins_path",
             "uq_projects_anchor",
             "uq_ps_flight_subs_analysis",
