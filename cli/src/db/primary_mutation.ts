@@ -2,12 +2,22 @@ import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { randomUUIDv7 } from "bun";
 import { err, ok, Result } from "neverthrow";
 import { tryMutation, withTransaction } from "./util.ts";
-import { folderAndAboveJson, ITEM_OVER_PATH_SQL, PROJECT_COLS, projectFromRow, type ProjectRow, underPathSql } from "./primary_query.ts";
+import {
+    evidencePinFromRow,
+    type EvidencePinRow,
+    folderAndAboveJson,
+    ITEM_OVER_PATH_SQL,
+    PROJECT_COLS,
+    projectFromRow,
+    type ProjectRow,
+    underPathSql,
+} from "./primary_query.ts";
 import type { TransferKind, TransferPhase } from "../types/store.ts";
 import type { DbError } from "./errors.ts";
 import type { Anchor, AnchorId } from "../types/anchor.ts";
 import type { Project, ProjectId } from "../types/project.ts";
 import type { PickerPin } from "../types/picker.ts";
+import type { EvidencePin, EvidencePinKind } from "../types/evidence_pin.ts";
 import type { Analysis } from "../types/analysis.ts";
 import type { ItemOutcome, ItemRef, SourceItem } from "../types/source.ts";
 import { asStr256, type Str256 } from "../lib/types.ts";
@@ -296,7 +306,7 @@ export function recordAnalysisActivity(id: string, atMs: number): Result<number,
     });
 }
 
-/** Deletes a single analysis by id. Its child rows (the run marks, the legacy mark, the recent files) cascade via their FKs. Returns rows deleted from analyses — `0` when no such row exists. */
+/** Deletes a single analysis by id. Its child rows (the run marks, the legacy mark, the recent files, the evidence pins) cascade via their FKs. Returns rows deleted from analyses — `0` when no such row exists. */
 export function deleteAnalysis(id: string): Result<number, DbError> {
     return tryMutation("deleteAnalysis", (conn) => {
         return countDeleted(conn, "DELETE FROM analyses WHERE id = ? RETURNING id", id);
@@ -1785,4 +1795,82 @@ export function recordRecentFile(input: { path: string; isDir: boolean; analysis
             ).run(input.analysisId, input.analysisId, input.cap);
         }),
     );
+}
+
+// --- Data model: the pins of findings and files ---
+
+/** A project that holds this many pins, or more, takes no new pin. */
+export const EVIDENCE_PIN_LIMIT = 200;
+
+/** What {@link addEvidencePin} did. Only `added` writes. */
+export type AddEvidencePinOutcome =
+    | { type: "added"; pin: EvidencePin }
+    | { type: "existing"; pin: EvidencePin }
+    /** The project has no analysis with that id, also when the project is gone. */
+    | { type: "analysis_not_in_project" }
+    | { type: "limit_reached" };
+
+/**
+ * One row for an analysis of the project, else none: the pin of the evidence, or NULL columns, and with no pin the
+ * count of the pins of the project. The count stops at the limit `?5`, thus a project that moves took past the limit
+ * costs no more. Exported for the plan test.
+ */
+export const PROBE_EVIDENCE_PIN_SQL = `SELECT p.id, p.created_at, p.kind, p.evidence_id, p.analysis_id,
+   iif(p.id IS NULL, (SELECT COUNT(*) FROM (
+     SELECT 1 FROM analyses o CROSS JOIN evidence_pins q ON q.analysis_id = o.id WHERE o.project_id = ?1 LIMIT ?5
+   )), NULL) AS project_pins
+ FROM analyses a LEFT JOIN evidence_pins p ON p.analysis_id = a.id AND p.kind = ?3 AND p.evidence_id = ?4
+ WHERE a.id = ?2 AND a.project_id = ?1`;
+
+type EvidencePinProbeRow = (EvidencePinRow & { project_pins: null }) | { id: null; project_pins: number };
+
+/**
+ * Pins a finding or a file of an analysis of a project. A pin that exists stays as it is, with its first time, also in a
+ * full project. It mints the id and the time of a new pin.
+ *
+ * The limit is over many rows, thus the count and the insert are in one `IMMEDIATE` transaction: it takes the write lock
+ * before the read, and no other process inserts a pin between the two.
+ */
+export function addEvidencePin(input: {
+    projectId: ProjectId;
+    analysisId: string;
+    kind: EvidencePinKind;
+    evidenceId: string;
+}): Result<AddEvidencePinOutcome, DbError> {
+    return withTransaction("addEvidencePin", () =>
+        tryMutation("addEvidencePin", (conn): AddEvidencePinOutcome => {
+            // The statement selects each column of the row type by name, and its `iif` gives a count exactly when the pin columns are NULL.
+            const found = conn
+                .query<EvidencePinProbeRow, [string, string, string, string, number]>(PROBE_EVIDENCE_PIN_SQL)
+                .get(input.projectId, input.analysisId, input.kind, input.evidenceId, EVIDENCE_PIN_LIMIT);
+            if (found === null) return { type: "analysis_not_in_project" };
+            if (found.id !== null) return { type: "existing", pin: evidencePinFromRow(found) };
+            if (found.project_pins >= EVIDENCE_PIN_LIMIT) return { type: "limit_reached" };
+
+            const pin: EvidencePin = {
+                id: randomUUIDv7(),
+                createdAt: Date.now(),
+                kind: input.kind,
+                evidenceId: input.evidenceId,
+                analysisId: input.analysisId,
+            };
+            conn.query("INSERT INTO evidence_pins (id, created_at, kind, evidence_id, analysis_id) VALUES (?, ?, ?, ?, ?)").run(
+                pin.id,
+                pin.createdAt,
+                pin.kind,
+                pin.evidenceId,
+                pin.analysisId,
+            );
+            return { type: "added", pin };
+        }),
+    );
+}
+
+/** `EXISTS` reads the one analysis of the pin by its key, not each analysis of the project. Exported for the plan test. */
+export const DELETE_EVIDENCE_PIN_SQL = `DELETE FROM evidence_pins
+ WHERE id = ?2 AND EXISTS (SELECT 1 FROM analyses a WHERE a.id = evidence_pins.analysis_id AND a.project_id = ?1)`;
+
+/** Deletes a pin only when its analysis is one of the project. Returns rows deleted — `0` when the project has no such pin. */
+export function deleteEvidencePin(projectId: ProjectId, pinId: string): Result<number, DbError> {
+    return tryMutation("deleteEvidencePin", (conn) => conn.query(DELETE_EVIDENCE_PIN_SQL).run(projectId, pinId).changes);
 }

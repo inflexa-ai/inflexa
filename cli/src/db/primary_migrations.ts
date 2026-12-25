@@ -747,6 +747,26 @@ export const migrations: Migration[] = [
             ALTER TABLE analyses ADD COLUMN name_pending INTEGER NOT NULL DEFAULT 0 CHECK (name_pending IN (0, 1));
         `,
     },
+    {
+        // The pins of the findings and the files of an analysis. A pin never changes, thus it has no `updated_at`.
+        //
+        // It has no `project_id`: the project comes through `analyses`, thus a move of an analysis writes no pin.
+        //
+        // `uq_evidence_pins_evidence` holds one pin for one evidence of an analysis. It leads with `analysis_id`, thus
+        // it is also the lookup index of the foreign key and of the reads of a project. The limit of the pins of a
+        // project is not in the schema: `addEvidencePin` is the one writer, and a trigger would hold the limit a second time.
+        version: 19,
+        up: `
+            CREATE TABLE evidence_pins (
+                id TEXT NOT NULL PRIMARY KEY,
+                created_at INTEGER NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('finding', 'file')),
+                evidence_id TEXT NOT NULL CHECK (evidence_id <> ''),
+                analysis_id TEXT NOT NULL REFERENCES analyses(id) ON DELETE CASCADE
+            );
+            CREATE UNIQUE INDEX uq_evidence_pins_evidence ON evidence_pins(analysis_id, kind, evidence_id);
+        `,
+    },
 ];
 
 /** The most skipped inputs that one log line of migration 14 names. The line also gives the count of each one. */
