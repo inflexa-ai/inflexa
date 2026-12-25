@@ -10,7 +10,6 @@ import {
     insertRun,
     queryActiveRun,
     queryActiveRunsByAnalysis,
-    queryNonTerminalRunsByAnalysis,
     queryRun,
     queryRunsByAnalysis,
     queryRunsByThread,
@@ -183,11 +182,6 @@ describe("the read of the link on each query that gives run rows", () => {
         expect(links((await queryRunsByAnalysis(pool, "a1"))._unsafeUnwrap())).toEqual({ "r-retry": "r-failed", "r-failed": null });
     });
 
-    it("gives the link from queryNonTerminalRunsByAnalysis", async () => {
-        const page = (await queryNonTerminalRunsByAnalysis(pool, "a1"))._unsafeUnwrap();
-        expect(links(page.runs)).toEqual({ "r-retry": "r-failed" });
-    });
-
     it("gives the link from queryRunsForInspection", async () => {
         const page = (await queryRunsForInspection(pool, "a1"))._unsafeUnwrap();
         expect(links(page.runs)).toEqual({ "r-retry": "r-failed", "r-failed": null });
@@ -224,7 +218,6 @@ describe("the newest retry that each read of a run row gives", () => {
             queryActiveRunsByAnalysis: (await queryActiveRunsByAnalysis(pool, "a1"))._unsafeUnwrap(),
             queryActiveRunsOfEachAnalysis: (await queryActiveRunsByAnalysis(pool, undefined))._unsafeUnwrap(),
             queryRunsByAnalysis: (await queryRunsByAnalysis(pool, "a1"))._unsafeUnwrap(),
-            queryNonTerminalRunsByAnalysis: (await queryNonTerminalRunsByAnalysis(pool, "a1"))._unsafeUnwrap().runs,
             queryRunsForInspection: (await queryRunsForInspection(pool, "a1"))._unsafeUnwrap().runs,
             queryRunsByThread: (await queryRunsByThread(pool, "a1", "t1"))._unsafeUnwrap(),
         };
@@ -239,7 +232,6 @@ describe("the newest retry that each read of a run row gives", () => {
             queryActiveRunsByAnalysis: retriedBy,
             queryActiveRunsOfEachAnalysis: retriedBy,
             queryRunsByAnalysis: retriedBy,
-            queryNonTerminalRunsByAnalysis: retriedBy,
             queryRunsForInspection: retriedBy,
             queryRunsByThread: retriedBy,
         };

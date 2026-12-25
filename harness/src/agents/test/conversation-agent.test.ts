@@ -12,7 +12,6 @@ import { createConversationAgent, CONVERSATION_AGENT_ID, type ConversationAgentD
 import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { conversationPrompt } from "../../prompts/conversation.js";
 import { runAgentPrompt } from "../../prompts/run-agent.js";
-import { createRegistry } from "../../tools/registry.js";
 import { defineTool, type Tool } from "../../tools/define-tool.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
@@ -272,21 +271,13 @@ describe("createConversationAgent", () => {
         expect(ids.indexOf("resolve_citation")).toBe(ids.indexOf("pubmed") + 1);
     });
 
-    test("tool ids are unique and definitions() emits valid AI SDK schemas", async () => {
-        const agent = await buildAgent();
-        // createRegistry throws on a duplicate id.
-        const registry = createRegistry(agent.tools);
-        const defs = registry.definitions();
-        expect(Object.keys(defs)).toHaveLength(agent.tools.length);
-        for (const [name, def] of Object.entries(defs)) {
-            expect(typeof name).toBe("string");
-            expect(name.length).toBeGreaterThan(0);
-            expect(typeof def.description).toBe("string");
-            const schema = def.inputSchema;
-            if (!("jsonSchema" in schema)) throw new Error("expected a json-schema definition");
-            const emitted = schema.jsonSchema;
-            if (!("type" in emitted)) throw new Error("expected a typed JSON schema");
-            expect(emitted.type).toBe("object");
+    test("tool ids are unique, and each tool has a description and an object schema", async () => {
+        const { tools } = await buildAgent();
+        expect(new Set(tools.map((tool) => tool.id)).size).toBe(tools.length);
+        for (const tool of tools) {
+            expect(tool.id).not.toBe("");
+            expect(tool.description).not.toBe("");
+            expect(tool.jsonSchema).toMatchObject({ type: "object" });
         }
     });
 

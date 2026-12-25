@@ -186,6 +186,23 @@ describe("runLoop", () => {
         }
     });
 
+    it("declares a tool to the model without its view and its describe hooks", async () => {
+        const described = defineTool({
+            id: "render",
+            description: "Renders a page.",
+            inputSchema: z.object({ path: z.string() }),
+            view: { input: ({ path }) => viewText(path) },
+            describeCall: ({ path }) => path,
+            describeResult: (_input, result) => result.page,
+            execute: () => Promise.resolve(ok({ page: "index.html" })),
+        });
+        const { provider, calls } = scriptedModel([reply([text("done")])]);
+
+        await runLoop(agentWith([described]), [user("go")], makeSession(), options(provider, recordingEmit().emit));
+
+        expect(calls[0]?.tools).toEqual([{ type: "function", name: "render", description: "Renders a page.", inputSchema: described.jsonSchema }]);
+    });
+
     it("refuses a hand-made quiet tool that is not inline", async () => {
         const { provider } = scriptedModel([reply([text("done")])]);
         const { emit } = recordingEmit();

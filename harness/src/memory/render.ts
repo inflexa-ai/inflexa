@@ -3,7 +3,7 @@
  * and frozen report-session seeds.
  */
 
-import { buildEvidenceView, goalChainOf, isDuplicateEntry, runIdOfEntry } from "./derive.js";
+import { goalChainOf, isDuplicateEntry, runIdOfEntry } from "./derive.js";
 import type { EvidenceView, MemoryContextRecord, MemoryEntryWithState, UserPreference } from "./port.js";
 
 /** Maximum character budget of one fresh `memory-card` context record. */
@@ -349,12 +349,4 @@ export function renderReportMemorySeedFromView(evidence: EvidenceView, rules: re
 
     if (blocks.length === 0) return "";
     return `${header}${blocks.join("\n\n")}\n`;
-}
-
-/**
- * Render a frozen Markdown snapshot of analysis memory for a report-session seed
- * (goal chain, active constraints/decisions, confirmed findings, and contested claims).
- */
-export function renderReportMemorySeed(entries: readonly MemoryEntryWithState[]): string {
-    return renderReportMemorySeedFromView(buildEvidenceView("", entries), entries);
 }

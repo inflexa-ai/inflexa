@@ -12,7 +12,6 @@ import { makeSession } from "../../providers/__fixtures__/session.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import { ChartBlockSchema, ClaimBlockSchema } from "../../contracts/report-blocks.js";
 import { reportSessionPrompt } from "../../prompts/report-session.js";
-import { createRegistry } from "../../tools/registry.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
 import type { ThreadStore } from "../../memory/thread-store.js";
 import type { ReportSessionStateStore } from "../../state/report-session-state.js";
@@ -199,10 +198,8 @@ describe("createReportSessionAgent", () => {
     });
 
     test("tool ids are unique", async () => {
-        const agent = await buildAgent();
-        // createRegistry throws on a duplicate id.
-        const registry = createRegistry(agent.tools);
-        expect(Object.keys(registry.definitions())).toHaveLength(agent.tools.length);
+        const { tools } = await buildAgent();
+        expect(new Set(tools.map((tool) => tool.id)).size).toBe(tools.length);
     });
 
     test("the system prompt composes SOUL with the identity and the conversational layers", async () => {

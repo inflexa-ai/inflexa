@@ -29,7 +29,6 @@ const DEFAULT_LIMITS: Record<string, number> = {
     kegg: 4,
     hgnc: 6,
     uniprot: 6,
-    iuphar: 4,
     monarch: 3,
     ema: 2,
     pubchem: 4,

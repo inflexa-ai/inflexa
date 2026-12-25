@@ -7,7 +7,7 @@ inspect, and read scientific articles via the NCBI E-utilities. Its `action` is
 `search`, `details`, or `fulltext`. The tool is a `defineTool` factory closure
 (`createPubMedTool`) over the shared pure-async PubMed client
 (`harness/src/tools/lib/pubmed-client.ts`); XML parsing lives in
-`harness/src/tools/lib/ncbi-utils.ts`. The `pubmed` connector builds the tool.
+`harness/src/literature/sources/pubmed.ts`. The `pubmed` connector builds the tool.
 
 There is no `config/env.ts` and no `NCBI_API_KEY` env read inside the harness.
 The optional NCBI key is the `ncbi` slot of the connector. The tool reads it at
