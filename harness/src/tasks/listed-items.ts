@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { err, ok, type Result } from "neverthrow";
 
 import { indexFilesOf } from "../input-scan/companions.js";
+import { folderShapeOf, type FolderShape } from "../input-scan/datasets.js";
 import { detectFormat, extensionChain } from "../input-scan/formats.js";
 import type { ListedInput, TreeListing } from "../input-scan/scan.js";
 import { basenameOf } from "../input-scan/tokens.js";
@@ -19,7 +20,6 @@ import {
     ITEM_PAGE_ROWS,
     readListedPage,
     upsertListedItems,
-    type DatasetKind,
     type ListedItem,
     type StoredListedItem,
     type WriteOwner,
@@ -40,11 +40,11 @@ export function bytesOf(files: readonly ListedInput[]): number {
     return files.reduce((sum, { file }) => sum + file.size, 0);
 }
 
-function datasetItem(path: string, dataset: DatasetKind, format: string | null, members: readonly ListedInput[]): ListedItem {
+function datasetItem(path: string, shape: FolderShape | { readonly dataset: "indexed" }, format: string | null, members: readonly ListedInput[]): ListedItem {
     const newest = members.reduce((latest, { file }) => Math.max(latest, Date.parse(file.modifiedAt)), 0);
     return {
+        ...shape,
         kind: "dataset",
-        dataset,
         members: members.length,
         path,
         sizeBytes: bytesOf(members),
@@ -71,12 +71,12 @@ function itemsOf(root: string, { files, datasets }: Pick<TreeListing, "files" | 
             path,
             own === undefined
                 ? { kind: "file", path, sizeBytes: size, format, columns: null, version, modifiedAt }
-                : datasetItem(path, "indexed", format, [input, ...own]),
+                : datasetItem(path, { dataset: "indexed" }, format, [input, ...own]),
         );
     }
-    for (const { kind, path: folder, members } of datasets) {
-        const path = belowRoot(root, folder);
-        items.set(path, datasetItem(path, kind, kind, members));
+    for (const dataset of datasets) {
+        const path = belowRoot(root, dataset.path);
+        items.set(path, datasetItem(path, folderShapeOf(dataset), dataset.kind, dataset.members));
     }
     return items;
 }

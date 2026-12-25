@@ -641,7 +641,9 @@ describe("queryDatasetTotalsByAnalyses", () => {
             template: null,
         } as const;
         const facts = { path, sizeBytes: 1, format: null, columns: null, origin };
-        return dataset === null ? { ...facts, kind: "file" } : { ...facts, kind: "dataset", dataset, members };
+        if (dataset === null) return { ...facts, kind: "file" };
+        const shape = dataset === "dicom" ? { dataset, anySliceName: false } : { dataset };
+        return { ...facts, ...shape, kind: "dataset", members };
     }
 
     async function stepItems(analysisId: string, items: readonly ItemOf<"step">[]): Promise<void> {
