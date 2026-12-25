@@ -116,6 +116,7 @@ export const UNSAFE_NOTE = "each part with a credential or a control character";
 export const UNSAFE_VIEW_NOTE = "the whole view: it holds a credential or a control character";
 const UNREAD_NOTE = "the open tab: this server cannot read its view";
 const COMPARE_NOTE = "the second side of the comparison";
+const SELECTION_NOTE = "the selection";
 const tabNote = (kind: View["kind"]): string => `the open tab, a view of the kind ${kind}`;
 
 const NOTES: ReadonlySet<string> = new Set([
@@ -124,6 +125,7 @@ const NOTES: ReadonlySet<string> = new Set([
     UNSAFE_VIEW_NOTE,
     UNREAD_NOTE,
     COMPARE_NOTE,
+    SELECTION_NOTE,
     ...ViewSchema.options.map(({ shape }) => tabNote(shape.kind.value)),
     "the chart: you drew it in an earlier message",
     "the names of the cells: the selection names their largest groups",
@@ -305,6 +307,7 @@ const CUT_STEPS: readonly ((view: ViewTurnReference) => Cut | undefined)[] = [
         view.active === undefined || view.active.compare === null
             ? undefined
             : { view: { ...view, active: { ...view.active, compare: null } }, what: COMPARE_NOTE },
+    withoutSelection,
     ({ active, ...rest }) => (active === undefined ? undefined : { view: rest, what: tabNote(active.view.kind) }),
 ];
 
@@ -321,6 +324,13 @@ function ofRows(
         const { shown, count, what } = emptied;
         return { view: { ...view, active: { ...view.active, view: shown } }, what: countNote(what, 0, count) };
     };
+}
+
+/** The selection goes as a whole, because its count belongs to each corner of a lasso. */
+function withoutSelection(view: ViewTurnReference): Cut | undefined {
+    const { active } = view;
+    if ((active?.view.kind !== "table" && active?.view.kind !== "cells") || active.view.selection === null) return undefined;
+    return { view: { ...view, active: { ...active, view: { ...active.view, selection: null } } }, what: SELECTION_NOTE };
 }
 
 function withoutNames<Shown extends { readonly selection: { readonly names: string[] } | null }>(shown: Shown): Shown {
