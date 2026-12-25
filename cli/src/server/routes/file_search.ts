@@ -29,7 +29,7 @@ export type FileSearchRuntime = PoolRuntime & { readonly embedding: Pick<Embeddi
 export type FileSearchRouteOpts = {
     readonly search: typeof searchReadableFiles;
     readonly readAccess: Pick<ReadAccess, "reader">;
-    /** The longest wait for the embedding of the text: `embed` takes no abort signal. */
+    /** The longest wait for the embedding of the text. */
     readonly embedDeadlineMs: number;
 };
 
@@ -76,13 +76,17 @@ export function fileSearchRoutes<R extends FileSearchRuntime>(
         let query: ReadableFileQuery = { text, cursor, limit };
         if (by === "meaning") {
             const { embedding } = c.get("runtime");
+            const cancel = new AbortController();
+            // The local provider starts its server before the request, and the signal does not end that start, thus the wait
+            // needs its own deadline.
             const embedded = await withinDeadline(
-                embedding.embed([text], session).match(
+                embedding.embed([text], session, cancel.signal).match(
                     ([vector]) => ({ vector, reason: "no vector" }),
                     (e) => ({ vector: undefined, reason: modelFailureClass(e) }),
                 ),
                 opts.embedDeadlineMs,
             );
+            if (embedded.kind === "timeout") cancel.abort();
             const { vector, reason } = embedded.kind === "settled" ? embedded.value : { vector: undefined, reason: "timeout" };
             if (vector === undefined || vector.length === 0) {
                 getLogger("server").warn({ reason, projectId }, "the text of a search has no embedding");
