@@ -68,6 +68,7 @@ export {
     queryFilesNotStored,
     queryStepsByRun,
     countStepsByRuns,
+    countStepsKeptByRetry,
 } from "./step-executions.js";
 export type { FileNotStored, InsertStepExecutionInput, RunStepCounts, SeedStepExecutionRow, UpdateStepExecutionInput } from "./step-executions.js";
 

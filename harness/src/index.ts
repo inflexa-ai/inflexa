@@ -929,7 +929,7 @@ export {
 } from "./state/runs.js";
 export type { InsertRunInput } from "./state/runs.js";
 // The step ledger reads of a run, and the step counts of each run of a list in one statement.
-export { queryStepsByRun, countStepsByRuns } from "./state/step-executions.js";
+export { queryStepsByRun, countStepsByRuns, countStepsKeptByRetry } from "./state/step-executions.js";
 export type { RunStepCounts } from "./state/step-executions.js";
 export type { CortexRunRow, StepExecutionRow, RunStatus, TerminalRunStatus } from "./state/schema.js";
 // The storage-layer error every `state/` Result fails with. Embedders that

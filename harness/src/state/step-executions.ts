@@ -9,8 +9,10 @@ import { z } from "zod";
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
 import { storedJson } from "../lib/stored-json.js";
+import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
-import { StepExecutionRowSchema, type StepExecutionRow } from "./schema.js";
+import { pausedRunSql } from "./paused-work.js";
+import { RETRYABLE_RUN_STATUSES, StepExecutionRowSchema, type StepExecutionRow } from "./schema.js";
 
 /**
  * The row-reading surface of this module: one query over the text or config form, whose rows the
@@ -368,6 +370,28 @@ export function countStepsByRuns(pool: Querier, analysisId: string, runIds: read
             values: [analysisId, [...runIds]],
         });
         return result.rows.map((r) => ({ runId: r.run_id, doneSteps: r.done, runningSteps: r.running, totalSteps: r.total }));
+    });
+}
+
+/**
+ * The count of the completed plan steps that a retry of each run keeps, by run id, in one statement. A run that a retry
+ * accepts has an entry, and the entry can be 0. An absent entry means that the run has no retry now: it has no plan, it
+ * is `completed` or `running` and not paused, or the analysis holds no such run. `retryRun` has the same rule. The
+ * reserved synthesis row is no step.
+ */
+export function countStepsKeptByRetry(pool: Querier, analysisId: string, runIds: readonly string[]): ResultAsync<Map<string, number>, DbError> {
+    return tryQuery("stepExecutions.countStepsKeptByRetry", async () => {
+        if (runIds.length === 0) return new Map<string, number>();
+        const result = await pool.query<{ run_id: string; kept: number }>({
+            text: `SELECT run_id,
+                 (SELECT count(*)::int FROM cortex_step_executions s
+                   WHERE s.run_id = cortex_runs.run_id AND s.status = 'completed' AND s.step_id <> 'synthesis') AS kept
+          FROM cortex_runs
+          WHERE run_id = ANY($1::text[]) AND analysis_id = $2 AND plan_id IS NOT NULL
+            AND (status = ANY($3::text[]) OR (${pausedRunSql("$4")}))`,
+            values: [[...runIds], analysisId, RETRYABLE_RUN_STATUSES, ACTIVE_STATUSES],
+        });
+        return new Map(result.rows.map((row) => [row.run_id, row.kept]));
     });
 }
 
