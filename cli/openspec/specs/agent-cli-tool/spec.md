@@ -364,18 +364,18 @@ This tool's standing invariant is that what the user approves is exactly what ex
 - **WHEN** the view reads each result
 - **THEN** the blocked call has the fields `status` and `message`, and the canceled call has the field `status` only
 
-### Requirement: The commands of the local server process are blocked or gated for the agent
+### Requirement: The commands that start or stop the local server are blocked for the agent
 
-The conversation of the agent runs inside the local server, thus a command that starts or stops that server acts on the process of the agent itself. `inflexa serve` and `inflexa server stop` MUST be registered `blocked`, and the tool MUST refuse each one outright: a blocked result to the model, WITHOUT prompting for approval and WITHOUT spawning. The reason of `server stop` MUST tell the model that the stop ends its own turn, and that the user runs it from their own shell. `inflexa server status` MUST be `auto`, with `json` as its one safe flag, because it reads the discovery file, probes the server, and writes nothing. `inflexa server logs` MUST be `approval`. `inflexa server walk` MUST be `blocked`. Its reason MUST tell the model that only the local server starts it, and that it streams a binary protocol on stdout. The introspection of each (`--help`) MUST remain allowed.
+The conversation of the agent runs inside the local server, thus a command that starts or stops that server acts on the process of the agent itself. `inflexa server start` and `inflexa server stop` MUST be registered `blocked`, and the tool MUST refuse each one outright: a blocked result to the model, WITHOUT prompting for approval and WITHOUT spawning. The reason of `server stop` MUST tell the model that the stop ends its own turn, and that the user runs it from their own shell. `inflexa server status` MUST be `auto`, with `json` as its one safe flag, because it reads the discovery file, probes the server, and writes nothing. `inflexa server logs` MUST be `approval`. `inflexa server walk` MUST be `blocked`. Its reason MUST tell the model that only the local server starts it, and that it streams a binary protocol on stdout. The introspection of each (`--help`) MUST remain allowed.
 
 #### Scenario: inflexa server stop is refused
 
 - **WHEN** the tool is invoked with `["server", "stop"]`
 - **THEN** it returns a blocked result to the model without prompting and without spawning
 
-#### Scenario: inflexa serve is refused
+#### Scenario: inflexa server start is refused
 
-- **WHEN** the tool is invoked with `["serve", "--detach"]`
+- **WHEN** the tool is invoked with `["server", "start"]`
 - **THEN** it returns a blocked result to the model without prompting and without spawning
 
 #### Scenario: The server status runs free
