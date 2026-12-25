@@ -20,7 +20,7 @@ const MAX_LINKS = 40;
 
 /** The disk reads of the walk. A test replaces one to swap a file for a link between two reads. */
 export type LinkReads = {
-    readonly lstat: (path: string) => Promise<{ isSymbolicLink(): boolean }>;
+    readonly lstat: (path: string) => Promise<{ isSymbolicLink(): boolean; isFile(): boolean }>;
     readonly readlink: (path: string) => Promise<string>;
     readonly realpath: (path: string) => Promise<string>;
 };
@@ -63,20 +63,24 @@ async function spellingOf(path: string, reads: LinkReads): Promise<string | null
  * because `realpath` does not tell where a link was. The result is the walked path and not its `realpath`: a script can
  * put a link into the path at each moment, and `realpath` would obey that link with no test of it.
  */
-async function followLinks(absPath: string, folders: AgentFolders, reads: LinkReads): Promise<{ path: string; throughAgentLink: boolean }> {
+async function followLinks(absPath: string, folders: AgentFolders, reads: LinkReads): Promise<{ path: string; isFile: boolean; throughAgentLink: boolean }> {
     let current = parse(absPath).root;
     const rest = absPath.slice(current.length).split(sep).reverse();
     let links = 0;
+    let isFile = false;
     let throughAgentLink = false;
     for (let name = rest.pop(); name !== undefined; name = rest.pop()) {
         if (name === "" || name === ".") continue;
         if (name === "..") {
             current = dirname(current);
+            isFile = false;
             continue;
         }
         const next = join(current, name);
-        if (!(await reads.lstat(next)).isSymbolicLink()) {
+        const facts = await reads.lstat(next);
+        if (!facts.isSymbolicLink()) {
             current = next;
+            isFile = facts.isFile();
             continue;
         }
         links += 1;
@@ -92,7 +96,7 @@ async function followLinks(absPath: string, folders: AgentFolders, reads: LinkRe
         if (isAbsolute(target)) current = resolve(parse(current).root, root);
         rest.push(...target.slice(root.length).split(sep).reverse());
     }
-    return { path: current, throughAgentLink };
+    return { path: current, isFile, throughAgentLink };
 }
 
 /** Where a path of an analysis leads: a path with no link, or outside the project through a link that an agent can write. */
@@ -116,12 +120,17 @@ export async function analysisPathOf(
     const folders = await agentFoldersOf(analysis.value);
     if (folders.isErr()) return err(folders.error);
     return ResultAsync.fromPromise(
-        followLinks(absPath, folders.value, reads).then(async (end) => ({ ...end, spelling: end.throughAgentLink ? await spellingOf(end.path, reads) : null })),
+        followLinks(absPath, folders.value, reads).then(async (end) => ({
+            ...end,
+            spelling: end.throughAgentLink ? await spellingOf(end.path, reads) : null,
+        })),
         (cause): FsError => ({ type: "io_failed", op: "analysisPathOf", cause }),
-    ).andThen(({ path, throughAgentLink, spelling }): Result<AnalysisPath, DbError> => {
+    ).andThen(({ path, throughAgentLink, spelling, isFile }): Result<AnalysisPath, DbError> => {
         if (!throughAgentLink) return ok({ type: "at", path });
         if (spelling === null) return ok({ type: "outside_project" });
         if (folders.value.paths.some((folder) => contains(folder, spelling))) return ok({ type: "at", path });
-        return sourcePlacesOf(projectId, [spelling]).map((places) => (places.has(spelling) ? { type: "at", path } : { type: "outside_project" }));
+        return sourcePlacesOf(projectId, [{ path: spelling, isFile }]).map((places) =>
+            places.has(spelling) ? { type: "at", path } : { type: "outside_project" },
+        );
     });
 }

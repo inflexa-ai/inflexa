@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
 import { createHash } from "node:crypto";
 
-import { chooseSourceEntry, entryKey, EntryKeys, folderMount, foldEntry, NAME_MAX_BYTES } from "../source_entry.ts";
+import { chooseSourceEntry, entryKey, EntryKeys, folderMount, foldEntry, isHiddenBelow, NAME_MAX_BYTES } from "../source_entry.ts";
 
 function keysOf(...entries: string[]): EntryKeys {
     const keys = new EntryKeys();
@@ -268,4 +268,17 @@ describe("the entry of a new item", () => {
         expect(entry).toBe(`${"\u00e9".repeat(121)}-${idHex12(item.id)}`);
         expect(Buffer.byteLength(entry)).toBe(NAME_MAX_BYTES);
     });
+});
+
+test.each([
+    ["", false, false],
+    ["raw/counts.csv", true, false],
+    ["raw.v1/counts.csv", true, false],
+    [".inflexa", false, true],
+    ["raw/.cache/counts.csv", true, true],
+    ["cells.zarr/obs/.zarray", true, false],
+    ["cells.zarr/.zattrs", false, true],
+    ["cells.zarr/.zattrs/counts.csv", true, true],
+])("isHiddenBelow(%p) of a file %p gives %p", (below, isFile, hidden) => {
+    expect(isHiddenBelow(below, isFile)).toBe(hidden);
 });
