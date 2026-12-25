@@ -11,11 +11,13 @@ import { withSchema } from "../../../__tests__/setup/postgres.js";
 import type { PresentationPart } from "../../../contracts/chat-parts.js";
 import { ChartBlockSchema } from "../../../contracts/report-blocks.js";
 import { PresentationPartSchema } from "../../../contracts/schemas/chat-parts.js";
+import { DRAW_SLICES, drawSliceOf } from "../../../contracts/cell-draw-order.js";
 import { viewText, ViewTurnReferenceSchema } from "../../../contracts/turn-references.js";
 import { parseJsonAs } from "../../../lib/parse-json.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { TOOL_OUTPUT_KEEP_MAX, TOOL_RESULT_CAP } from "../../../loop/tool-output.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
+import { decodeTable } from "../../../report-model/production-resolver.js";
 import { deriveChartOption, type ChartRow } from "../../../report-render/chart.js";
 import { createDrawView, type DrawView } from "../../../report-render/picture.js";
 import { createToolOutputStore } from "../../../state/tool-outputs.js";
@@ -383,6 +385,48 @@ describe("the rows and the facts of a view", () => {
 
         expect(figure?.type).toBe("volcano");
         expect(facts.rows).toEqual({ file: 11, shown: 7 });
+    });
+
+    describe("a map of a Parquet file from pandas", () => {
+        const FIXTURE = new URL("../__fixtures__/cells.parquet", import.meta.url);
+        const CATEGORIES = ["Mast", "B cell", "NK", "T cell"];
+
+        /** The groups of the layers of a map, where the group at the place `g` of `inFile` draws at `(g + slice) % G`. */
+        async function turnsOf(column: string, inFile: readonly string[], isShown: (group: string) => boolean = () => true): Promise<string[]> {
+            const decoded = await decodeTable("parquet", await readFile(FIXTURE), { columns: [column], cellBudget: 1_000, numericText: false });
+            if (decoded.kind !== "rows") throw new Error(`the fixture gave ${decoded.kind}`);
+            const cells = decoded.rows.map((row, index) => ({ group: String(row[column]), slice: drawSliceOf(index) }));
+            return Array.from({ length: DRAW_SLICES }, (_, slice) => {
+                const groups = new Set(cells.filter((cell) => cell.slice === slice && isShown(cell.group)).map(({ group }) => group));
+                const turn = (group: string): number => (inFile.indexOf(group) + slice) % inFile.length;
+                return [...groups].sort((one, other) => turn(one) - turn(other));
+            }).flat();
+        }
+
+        async function layersOf(group: string, more: Readonly<Record<string, unknown>> = {}): Promise<unknown[]> {
+            await copyFile(FIXTURE, join(root, "cells.parquet"));
+            const { figure } = await drawnCard(viewOf("cells.parquet", { type: "embedding", x: "umap_1", y: "umap_2", group }, more));
+            return seriesOf(figure?.option ?? {})
+                .map((series) => series.name)
+                .filter((name) => name !== "Category names");
+        }
+
+        it("draws its groups in the order of the categories, and a category with no cell counts", async () => {
+            expect(await layersOf("cell_type")).toEqual(await turnsOf("cell_type", CATEGORIES));
+        });
+
+        it("keeps the order of the categories under a filter", async () => {
+            const filters = [{ kind: "set", column: "cell_type", values: ["NK"], exclude: true }];
+
+            expect(await layersOf("cell_type", { filters })).toEqual(await turnsOf("cell_type", CATEGORIES, (group) => group !== "NK"));
+        });
+
+        it.each([
+            ["note", ["T cell", "NK", "B cell"]],
+            ["treated", ["false", "true"]],
+        ])("draws the groups of `%s`, a column with no categories, in the order of their first cells", async (column, first) => {
+            expect(await layersOf(column)).toEqual(await turnsOf(column, first));
+        });
     });
 
     it("scenario: A member that the picture leaves out", async () => {

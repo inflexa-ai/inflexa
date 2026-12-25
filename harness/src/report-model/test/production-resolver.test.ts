@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import type { ArtifactTableReference, ArtifactValueReference, Reference } from "../../contracts/report-reference.js";
 import { computeSha256File } from "../../lib/fs-helpers.js";
 import { createFixtureResolver } from "../fixture-resolver.js";
-import { coerceCell, createArtifactReadStore, createProductionResolver, decodeTable } from "../production-resolver.js";
+import { coerceCell, createArtifactReadStore, createProductionResolver, decodeTable, type TableDecodeOptions } from "../production-resolver.js";
 import type { ArtifactSnapshot, ReportSnapshot, ResolvedValue } from "../reference-resolver.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { readAccessOver } from "../../workspace/__fixtures__/read-access.js";
@@ -255,6 +255,22 @@ describe("production resolver, the cell budget", () => {
 
         expect(over).toEqual({ kind: "over_budget", cells: 9, budget: 8, columns: ["gene", "score", "rank"], totalRows: 3 });
         expect(page).toEqual({ kind: "rows", columns: ["gene", "rank"], rows: [{ gene: "EGFR", rank: 3 }], totalRows: 3, cut: false });
+    });
+
+    test("a parquet decode gives the stored texts of one column, inside the range and the budget of its rows", async () => {
+        // The file of pandas has two row groups of 200 rows, and `batch` changes its value between them.
+        const bytes = new Uint8Array(await readFile(new URL("../../tools/display/__fixtures__/cells.parquet", import.meta.url)));
+        const decoded = (column: string, more: Partial<TableDecodeOptions> = {}) =>
+            decodeTable("parquet", bytes, { columns: [column], cellBudget: 400, numericText: false, storedTextsOf: column, ...more });
+
+        expect(await decoded("cell_type")).toMatchObject({ storedTexts: ["Mast", "B cell", "NK", "T cell"] });
+        expect(await decoded("batch")).toMatchObject({ storedTexts: ["first", "second"] });
+        expect(await decoded("batch", { limit: 200 })).toMatchObject({ storedTexts: ["first"] });
+        expect(await decoded("batch", { offset: 200 })).toMatchObject({ storedTexts: ["second"] });
+        expect(await decoded("batch", { cellBudget: 200, cutAtBudget: true })).toMatchObject({ cut: true, storedTexts: ["first"] });
+        expect(await decoded("treated")).toMatchObject({ storedTexts: [] });
+        expect(await decoded("batch", { cellBudget: 10 })).toMatchObject({ kind: "over_budget" });
+        expect(await decoded("batch", { columns: ["umap_1"] })).toMatchObject({ kind: "missing_columns", missing: ["batch"] });
     });
 
     test.each(["gzip", "brotli", "zstd"])("a parquet file with %s pages gives its rows", async (codec) => {

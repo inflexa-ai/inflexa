@@ -198,6 +198,26 @@ describe("the typed columns", () => {
         expect(shownRows(viewWith([{ kind: "number", column: "id", test: "equals", value: 1 }]), typed)._unsafeUnwrapErr()).toContain('text such as "7"');
     });
 
+    it("keeps the categories of a text column in their order, without a category that means a missing cell", () => {
+        const categories = new Map([
+            ["arm", ["late", "NA", "early"]],
+            ["dose", ["2", "1"]],
+        ]);
+        const { columns } = viewTable(
+            ["arm", "dose"],
+            [
+                { arm: "early", dose: 1 },
+                { arm: "NA", dose: 2 },
+            ],
+            true,
+            categories,
+        );
+
+        expect(columns.get("arm")).toEqual({ name: "arm", kind: "text", values: ["early", undefined], categories: ["late", "early"] });
+        expect(columns.get("dose")).toEqual({ name: "dose", kind: "number", values: new Float64Array([1, 2]) });
+        expect(viewTable(["arm"], [{ arm: "early" }], true, new Map([["arm", ["NA"]]])).columns.get("arm")).not.toHaveProperty("categories");
+    });
+
     it("the rows of the builder leave a missing cell out, and keep a column with the name of the prototype", () => {
         const table = viewTable(["__proto__", "x"], [Object.fromEntries([["__proto__", "a"]]), { x: "2" }], false);
 

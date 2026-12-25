@@ -21,7 +21,8 @@
 import { err, ok, type Result } from "neverthrow";
 import { createHash } from "node:crypto";
 import { extname } from "node:path";
-import { parquetMetadataAsync, parquetReadObjects, parquetSchema, type AsyncBuffer } from "hyparquet";
+import { parquetMetadataAsync, parquetRead, parquetReadObjects, parquetSchema, type AsyncBuffer, type FileMetaData } from "hyparquet";
+import { DEFAULT_PARSERS } from "hyparquet/src/convert.js";
 import { z } from "zod";
 
 import type { ArtifactFileReference, ArtifactTableReference, ArtifactValueReference, Reference, UnresolvedReference } from "../contracts/report-reference.js";
@@ -253,7 +254,7 @@ export function numericCell(text: string): string | number {
  * What a decode keeps: the named columns, or each column; the rows from `offset`, up to `limit` rows; and at most
  * `cellBudget` cells, a cell being one value of one kept row and one kept column. `numericText` reads a plain decimal
  * text cell as a number ({@link numericCell}). `cutAtBudget` keeps the first rows of the range that fit the budget,
- * and no option refuses a read over the budget.
+ * and no option refuses a read over the budget. `storedTextsOf` asks for the texts of one kept column of a parquet file.
  */
 export type TableDecodeOptions = {
     readonly columns?: readonly string[];
@@ -262,15 +263,24 @@ export type TableDecodeOptions = {
     readonly cellBudget: number;
     readonly numericText: boolean;
     readonly cutAtBudget?: boolean;
+    readonly storedTextsOf?: string;
 };
 
 /**
  * The outcome of one decode. `totalRows` counts the rows of the whole table. A read over the budget keeps no row,
  * and it gives the cells that it would have given. `cut` says that the rows stop at the budget, before the end of
- * the range.
+ * the range. `storedTexts` holds each distinct text of the asked column in the order in which the file stores them. A
+ * column of categories stores all of them first, also one with no row, and another column gives the first appearance.
  */
 export type TableDecode =
-    | { readonly kind: "rows"; readonly columns: string[]; readonly rows: Row[]; readonly totalRows: number; readonly cut: boolean }
+    | {
+          readonly kind: "rows";
+          readonly columns: string[];
+          readonly rows: Row[];
+          readonly totalRows: number;
+          readonly cut: boolean;
+          readonly storedTexts?: readonly string[];
+      }
     | { readonly kind: "unparsable" }
     | { readonly kind: "missing_columns"; readonly missing: string[]; readonly columns: string[] }
     | { readonly kind: "over_budget"; readonly cells: number; readonly budget: number; readonly columns: string[]; readonly totalRows: number };
@@ -452,6 +462,9 @@ async function decodeParquet(bytes: Uint8Array, options: TableDecodeOptions, rea
         const totalRows = Number(metadata.num_rows);
         const columns = keptColumns(header, options);
         if ("missing" in columns) return { kind: "missing_columns", missing: columns.missing, columns: header };
+        const { storedTextsOf } = options;
+        // The budget counts the kept columns only.
+        if (storedTextsOf !== undefined && !columns.kept.includes(storedTextsOf)) return { kind: "missing_columns", missing: [storedTextsOf], columns: header };
         const range = rowRange(totalRows, options);
         const cells = (range.end - range.start) * columns.kept.length;
         const cut = cells > options.cellBudget && options.cutAtBudget === true;
@@ -469,10 +482,34 @@ async function decodeParquet(bytes: Uint8Array, options: TableDecodeOptions, rea
             compressors: PARQUET_COMPRESSORS,
         });
         const rows = records.map((record) => keepCells(record, columns.kept, options.numericText, readCell));
-        return { kind: "rows", columns: columns.kept, rows, totalRows, cut };
+        const storedTexts = storedTextsOf === undefined ? undefined : await textsInParquet(file, metadata, storedTextsOf, range.start, end);
+        return { kind: "rows", columns: columns.kept, rows, totalRows, cut, storedTexts };
     } catch {
         return { kind: "unparsable" };
     }
+}
+
+/** The texts of one column for `storedTextsOf`. The reader builds no row, and the parser sees each text as the file stores it. */
+async function textsInParquet(file: AsyncBuffer, metadata: FileMetaData, column: string, rowStart: number, rowEnd: number): Promise<string[]> {
+    const texts = new Set<string>();
+    await parquetRead({
+        file,
+        metadata,
+        columns: [column],
+        rowStart,
+        rowEnd,
+        compressors: PARQUET_COMPRESSORS,
+        // The reader takes these parsers in place of its own, thus the set is whole.
+        parsers: {
+            ...DEFAULT_PARSERS,
+            stringFromBytes: (stored: Uint8Array) => {
+                const text: unknown = DEFAULT_PARSERS.stringFromBytes(stored);
+                if (typeof text === "string") texts.add(text);
+                return text;
+            },
+        },
+    });
+    return [...texts];
 }
 
 /**

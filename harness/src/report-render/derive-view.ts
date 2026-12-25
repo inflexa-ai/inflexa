@@ -60,7 +60,7 @@ export function deriveView(view: ChartView, { table, trees, tests: testTable }: 
     const inputs = {
         marks,
         trees: { x: treeOf(trees.x), y: treeOf(trees.y) },
-        file: { places: shown.value, groups: () => groupsOf(view, table, allRows(table)).map(({ name }) => name) },
+        file: { places: shown.value, groups: () => fileGroups(view, table) },
     };
     const derived = deriveChart(blockOf(view), chartRows(table, shown.value), chartColumns(view.chart), inputs);
     if (derived.isErr()) return err(derived.error.detail);
@@ -165,6 +165,13 @@ function groupsOf({ chart }: ChartView, { columns }: ViewTable, shown: readonly 
         if (value !== undefined) counts.set(String(value), (counts.get(String(value)) ?? 0) + 1);
     }
     return [...counts].map(([name, rows]) => ({ name, rows }));
+}
+
+/** Each group of the file, also one with no row: the categories of the group column, then the first appearance. */
+function fileGroups(view: ChartView, table: ViewTable): string[] {
+    const column = "group" in view.chart && view.chart.group !== undefined ? table.columns.get(view.chart.group) : undefined;
+    const categories = column?.kind === "text" ? (column.categories ?? []) : [];
+    return [...new Set([...categories, ...groupsOf(view, table, allRows(table)).map(({ name }) => name)])];
 }
 
 /** The names that the option writes beside its points. A label of another thing, for example of a chromosome, is no cell of the label column. */
