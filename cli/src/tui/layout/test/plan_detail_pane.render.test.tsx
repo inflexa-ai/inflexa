@@ -96,6 +96,7 @@ function makeOpts(over: Partial<PlanDetailOpts> = {}): PlanDetailOpts {
                 version: 1,
                 path: "qc.R",
                 content: "pca <- prcomp(counts)",
+                digest: "0f3a",
             }),
         renderTemplate: () =>
             okAsync({

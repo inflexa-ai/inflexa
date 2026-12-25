@@ -1180,7 +1180,7 @@ export const mockPlanDetailOpts: PlanDetailOpts = {
             body: "# TEMPLATE.md",
             files: ["qc.R"],
         }),
-    loadTemplateFile: () => okAsync({ id: "qc-pca", version: 1, path: "qc.R", content: "pca <- prcomp(counts)" }),
+    loadTemplateFile: () => okAsync({ id: "qc-pca", version: 1, path: "qc.R", content: "pca <- prcomp(counts)", digest: "0f3a" }),
     renderTemplate: () =>
         okAsync({
             ok: true as const,

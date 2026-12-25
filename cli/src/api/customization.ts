@@ -63,6 +63,8 @@ export type AgentView = {
  */
 export type AgentDetail = AgentView & {
     prompt: string | null;
+    /** The digest of the bytes of the file of the agent, for the `baseDigest` of a change. Absent for a built-in agent, which has no file. */
+    digest?: string;
 };
 
 /** A role that one agent fills at a time, and the agent that fills it. */
@@ -153,6 +155,8 @@ export type PatchAgentRequest = {
     promptPath?: string;
     /** The analysis, by id or name, whose workspace holds a relative `promptPath`. */
     analysis?: string;
+    /** The digest of the agent that a `description` or a prompt builds on. Required with them, and 409 `stale_revision` when it is not the file on the disk. */
+    baseDigest?: string;
 };
 
 /** The body of a `POST /api/v1/catalog/agents/import` response. */
@@ -181,6 +185,8 @@ export type AgentFileView = {
     id: string;
     path: string;
     content: string;
+    /** The digest of the bytes of the file. A save of the file names it as its `baseDigest`. */
+    digest: string;
 };
 
 /**
@@ -189,6 +195,8 @@ export type AgentFileView = {
  */
 export type PutAgentFileRequest = {
     content: string;
+    /** The digest that the change builds on, `null` for a new file. 409 `stale_revision` when it is not the file on the disk. */
+    baseDigest: string | null;
 };
 
 /** The body of a `DELETE /api/v1/catalog/agents/:id` response. */
@@ -255,6 +263,8 @@ export type SkillFileView = {
     skill: string;
     path: string;
     content: string;
+    /** The digest of the bytes of the file. A save of the file names it as its `baseDigest`. */
+    digest: string;
 };
 
 /**
@@ -264,6 +274,8 @@ export type SkillFileView = {
 export type PutSkillFileRequest = {
     path: string;
     content: string;
+    /** The digest that the change builds on, `null` for a new file. 409 `stale_revision` when it is not the file on the disk. */
+    baseDigest: string | null;
 };
 
 /** The body of a `DELETE /api/v1/skills/:name/file?path=<path>` response. The `SKILL.md` of a skill cannot be deleted. */
@@ -597,11 +609,15 @@ export type TemplateFileView = {
     version: number;
     path: string;
     content: string;
+    /** The digest of the bytes of the file. A save of the file names it as its `baseDigest`. */
+    digest: string;
 };
 
 export type PutTemplateFileRequest = {
     path: string;
     content: string;
+    /** The digest that the change builds on, `null` for a new file. 409 `stale_revision` when it is not the file on the disk. */
+    baseDigest: string | null;
 };
 
 export type DeleteTemplateResponse = {
