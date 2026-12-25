@@ -237,9 +237,88 @@ describe("the volcano figure", () => {
         expect(guideLabel(derive())?.formatter).toBe("p 0.05");
     });
 
-    it("refuses a group channel, because the figure splits its rows by the cuts", () => {
-        const problem = deriveChartOption(block({ ...ENCODING, group: "gene_symbol" }), ROWS, undefined, {}, OPTS)._unsafeUnwrapErr();
-        expect(problem.detail).toBe('The volcano chart takes no "group" channel.');
+    it("scenario: A volcano with a group column", () => {
+        const rows = ROWS.map((row, index) => ({ ...row, process: index % 2 === 0 ? "Not significant" : "immune" }));
+        const option = derive(block({ ...ENCODING, group: "process" }), rows);
+
+        const [nulls, immune] = seriesOf(option);
+        expect([nulls?.name, immune?.name]).toEqual(["Not significant", "immune"]);
+        expect([styleOf(nulls ?? {}).color, styleOf(immune ?? {}).color]).toEqual([MUTED_CHART_COLOR, CHART_PALETTE[0]]);
+        expect(optionNumber(nulls?.symbolSize)).toBeLessThan(optionNumber(immune?.symbolSize));
+        expect(optionArray(optionAt(option, "legend"), "data").map(({ name }) => name)).toEqual(["Not significant", "immune"]);
+        expect(seriesOf(option).at(-1)?.data).toEqual(seriesOf(derive()).at(-1)?.data);
+    });
+
+    const gene = (process: string, p: number | string, more: ChartRow = {}): ChartRow => ({
+        gene_symbol: process,
+        log2FoldChange: 2,
+        padj: p,
+        process,
+        ...more,
+    });
+    const layersOf = (rows: readonly ChartRow[], column: string): unknown[] =>
+        seriesOf(derive(block({ x: "log2FoldChange", y: "padj", group: column }), rows)).map(({ name, symbol, itemStyle }) => [
+            name,
+            symbol === BELOW_RESOLUTION_SYMBOL,
+            parseUnknownRecord(itemStyle)?.color,
+        ]);
+
+    it("gives a layer to a group only when one of its rows draws", () => {
+        expect(layersOf([gene("Ghost", ""), gene("Real", 0.001)], "process")).toEqual([["Real", false, CHART_PALETTE[0]]]);
+        expect(layersOf([gene("Zero", 0)], "process")).toEqual([
+            ["Zero", false, CHART_PALETTE[0]],
+            ["Zero", true, CHART_PALETTE[0]],
+        ]);
+    });
+
+    it("reads a missing group as a table of a view reads it", () => {
+        expect(layersOf([gene("NA", 0.001), gene("Immune", 0.001), gene("", 0.001)], "process")).toEqual([
+            [undefined, false, MUTED_CHART_COLOR],
+            ["Immune", false, CHART_PALETTE[0]],
+        ]);
+        const rows = [gene("a", 0.001, { toString: "b" }), gene("c", 0.001)];
+        expect(layersOf(rows, "toString")).toEqual([
+            ["b", false, CHART_PALETTE[0]],
+            [undefined, false, MUTED_CHART_COLOR],
+        ]);
+    });
+
+    it("refuses more groups than its legend can name, also in a report", () => {
+        const rows = (count: number): ChartRow[] => Array.from({ length: count }, (_, index) => gene(`P${String(index)}`, 0.5));
+        const grouped = block({ x: "log2FoldChange", y: "padj", group: "process" });
+
+        expect(deriveChartOption(grouped, rows(500), undefined, {}, OPTS).isOk()).toBe(true);
+        expect(deriveChartOption(grouped, [...rows(500), gene("no p", "")], undefined, {}, OPTS).isOk()).toBe(true);
+        expect(deriveChartOption(grouped, rows(501), undefined, {}, OPTS)._unsafeUnwrapErr().detail).toBe(
+            'The group column "process" has 501 groups, and a volcano plot takes 500 at most.',
+        );
+    });
+
+    it("draws a color of its own for each point with a number, and gray for the others", () => {
+        const colored = block({ x: "log2FoldChange", y: "padj", color: "mean" });
+        const option = derive(colored, [
+            gene("a", 0.001, { mean: 5 }),
+            gene("b", 0.01, { mean: "" }),
+            gene("c", 0, { mean: 40 }),
+            gene("d", "", { mean: 900 }),
+        ]);
+
+        const [scaled, nulls, zeros] = seriesOf(option);
+        expect([scaled?.data, zeros?.data]).toEqual([[[2, 3, 5]], [[2, 3, 40]]]);
+        expect([nulls?.data, styleOf(nulls ?? {}).color]).toEqual([[[2, 2]], MUTED_CHART_COLOR]);
+        expect(optionArray(option, "visualMap")).toMatchObject([{ min: 5, max: 40, dimension: 2, seriesIndex: [0, 2] }]);
+        const onlyZero = derive(colored, [gene("a", 0.001, { mean: "" }), gene("c", 0, { mean: 40 })]);
+        expect(optionArray(onlyZero, "visualMap")).toMatchObject([{ min: 40, max: 40, seriesIndex: [0, 2] }]);
+    });
+
+    it("refuses a group beside a color, a transform of a color, and a column that no row holds", () => {
+        const refusal = (encoding: Encoding): string => deriveChartOption(block(encoding), ROWS, undefined, {}, OPTS)._unsafeUnwrapErr().detail;
+
+        expect(refusal({ ...ENCODING, group: "gene_symbol", color: "padj" })).toBe(
+            'A "color" channel beside a "group" channel is a fault, because one chart colors by one channel.',
+        );
+        expect(refusal({ ...ENCODING, color: { column: "padj", transform: "log10" } })).toContain("it takes no transform and no order");
+        expect(refusal({ ...ENCODING, group: "process" })).toBe('The column "process" is absent from every row.');
     });
 
     it("refuses a block with no p channel", () => {

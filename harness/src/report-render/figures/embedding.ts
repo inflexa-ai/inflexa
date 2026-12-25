@@ -30,6 +30,7 @@ import type { RenderProblem } from "../types.js";
 import {
     categoricalPalette,
     categoryName,
+    COLOR_BESIDE_GROUP,
     chartProblem,
     colorScale,
     firstAppearance,
@@ -156,7 +157,7 @@ function deriveEmbedding(block: ChartBlock, rows: readonly ChartRow[], context: 
         return err(chartProblem(block.id, 'The embedding colors its cells by a "group" channel or by a "color" channel. Name one of the two.'));
     }
     if (group !== undefined && color !== undefined) {
-        return err(chartProblem(block.id, 'A "color" channel beside a "group" channel is a fault, because one chart colors by one channel.'));
+        return err(chartProblem(block.id, COLOR_BESIDE_GROUP));
     }
     for (const [member, channel] of [
         ["x", x],

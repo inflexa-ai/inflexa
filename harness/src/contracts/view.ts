@@ -22,6 +22,8 @@ export const MAX_VIEW_NAMES = 50;
 export const MAX_FILTER_ITEMS = 100;
 export const MAX_VIEW_FILTERS = 32;
 export const MAX_LASSO_CORNERS = 64;
+/** The genes that the table of the cells shows as columns. */
+const MAX_TABLE_GENES = 50;
 
 const column = (text?: string): z.ZodString => (text === undefined ? z.string().min(1) : z.string().min(1).describe(text));
 const id = z.string().min(1);
@@ -126,13 +128,20 @@ export const VIEW_CHARTS = {
         color: column("A number.").optional(),
         label: column("The name of the dot.").optional(),
     }),
-    volcano: z.strictObject({
-        type: z.literal("volcano").describe("One row for each gene."),
-        x: column("The effect, for example the log2 fold change."),
-        y: column("The p value itself. The figure takes its -log10."),
-        label: column("The name of the gene. The eight most significant ones show.").optional(),
-        thresholds: z.strictObject({ significance, effect: z.number().positive() }).optional().describe("The cuts of the colors. The default is 0.05 and 1."),
-    }),
+    volcano: z
+        .strictObject({
+            type: z.literal("volcano").describe("One row for each gene."),
+            x: column("The effect, for example the log2 fold change."),
+            y: column("The p value itself. The figure takes its -log10."),
+            label: column("The name of the gene. The eight most significant ones show.").optional(),
+            group: column("The color of a category, in place of the colors of the change.").optional(),
+            color: column("A number that colors the points, in place of `group`.").optional(),
+            thresholds: z
+                .strictObject({ significance, effect: z.number().min(0) })
+                .optional()
+                .describe("The cuts of the lines, the names, and the colors of the change. The default is 0.05 and 1."),
+        })
+        .refine(oneColor, TWO_COLORS),
     ma: z.strictObject({
         type: z.literal("ma").describe("One row for each gene."),
         x: column("The mean, not its logarithm."),
@@ -294,9 +303,13 @@ const RANGE_ENDS = { message: "`from` is at most `to`.", path: ["from"] };
 const isRising = ({ from, to }: { readonly from: number; readonly to: number }): boolean => from <= to;
 const rangeMembers = { column: column(), from: z.number(), to: z.number() };
 const columnRange = z.strictObject(rangeMembers).refine(isRising, RANGE_ENDS);
-const rangeRule = z
-    .strictObject({ kind: z.literal("range").describe("The numbers from one end to the other, with both ends."), ...rangeMembers })
-    .refine(isRising, RANGE_ENDS);
+/** Absent and not null, thus a rule with no group keeps the members of a filter with no group. */
+const group = z
+    .strictObject({ column: column(), value: z.string().nullable().describe("Null is the rows with no value.") })
+    .optional()
+    .describe("Only the rows of one group of the chart, for example of one segment of a bar.");
+const partRange = { kind: z.literal("range").describe("The numbers from one end to the other, with both ends."), ...rangeMembers, group };
+const rangeRule = z.strictObject(partRange).refine(isRising, RANGE_ENDS);
 
 /** The rows whose numbers in two columns are in both ranges, with the ends in them. The numbers are the ones of the columns, also where the axis draws a logarithm. */
 const boxRule = z.strictObject({ kind: z.literal("box"), x: columnRange, y: columnRange });
@@ -368,16 +381,19 @@ const exclude = z.boolean().default(false);
 /** The conditions of one column. */
 const columnFilters = [
     z.strictObject({ kind: z.literal("number"), column: column(), test: z.enum(NUMBER_TESTS), value: z.number() }),
-    rangeRule,
+    z.strictObject({ ...partRange, exclude }).refine(isRising, RANGE_ENDS),
     z.strictObject({ kind: z.literal("text"), column: column(), test: z.enum(TEXT_TESTS), value: z.string() }),
     z.strictObject({ kind: z.literal("blank").describe("The rows with no value in the column."), column: column(), exclude }),
-    z.strictObject({ kind: z.literal("set"), column: column(), values: z.array(z.string()).min(1).max(MAX_FILTER_ITEMS), exclude }),
+    z.strictObject({ kind: z.literal("set"), column: column(), values: z.array(z.string()).min(1).max(MAX_FILTER_ITEMS), group, exclude }),
 ] as const;
+
+const rowList = { kind: z.literal("rows"), rows: z.array(ViewRowSchema).min(1).max(MAX_FILTER_ITEMS) };
+const rowsFilter = z.strictObject({ ...rowList, exclude });
 
 /** One condition of the shown rows. A row shows when it passes each filter. */
 export const ViewFilterSchema = z.discriminatedUnion("kind", [
     ...columnFilters,
-    z.strictObject({ kind: z.literal("rows"), rows: z.array(ViewRowSchema).min(1).max(MAX_FILTER_ITEMS), exclude }),
+    rowsFilter,
     z.strictObject({ kind: z.literal("region"), region: ViewRegionSchema, exclude }),
 ]);
 export type ViewFilter = z.infer<typeof ViewFilterSchema>;
@@ -388,6 +404,10 @@ export function isInRange(value: number, { from, to }: { readonly from: number; 
 }
 
 const rowRule = z.strictObject({ kind: z.literal("row"), ...ViewRowSchema.shape });
+const rowsRule = z.strictObject(rowList);
+
+/** The rows of one group of a chart. */
+export type ViewGroup = NonNullable<z.infer<typeof group>>;
 
 /** What the person selected. A rule names it, thus a selection of any size has one length. */
 export const ViewSelectionRuleSchema = z.discriminatedUnion("kind", [
@@ -395,9 +415,10 @@ export const ViewSelectionRuleSchema = z.discriminatedUnion("kind", [
     lassoRule,
     rangeRule,
     rowRule,
+    rowsRule,
     z.strictObject({ kind: z.literal("cell"), ...ViewRowSchema.shape, column: column() }),
     z.strictObject({ kind: z.literal("column"), column: column() }),
-    z.strictObject({ kind: z.literal("values"), column: column(), values: z.array(z.string()).min(1).max(MAX_VIEW_NAMES) }),
+    z.strictObject({ kind: z.literal("values"), column: column(), values: z.array(z.string()).min(1).max(MAX_VIEW_NAMES), group }),
 ]);
 export type ViewSelectionRule = z.infer<typeof ViewSelectionRuleSchema>;
 
@@ -419,12 +440,14 @@ const pointSize = orNull(z.number().positive().max(20));
 /** The groups that the legend hides. Null names the rows with no group, because a group can have an empty name. */
 const hiddenGroups = listOf(z.string().nullable(), MAX_FILTER_ITEMS);
 
+const textSize = orNull(z.enum(["small", "medium", "large"]));
+
 /** Each null is the value of the chart itself. */
 const look = z
     .strictObject({
         opacity,
         pointSize,
-        textSize: orNull(z.enum(["small", "medium", "large"])),
+        textSize,
         hideGrid: z.boolean().default(false),
         hideGuides: z.boolean().default(false).describe("The lines of the cut-offs."),
         samples: orNull(z.boolean()).describe("One point for each row over the bars of means or the boxes."),
@@ -459,9 +482,13 @@ const cellFilter = z.discriminatedUnion("kind", [
         exclude,
     }),
     ...columnFilters,
+    rowsFilter,
 ]);
 
-const CELL_COLUMN = "A column names a column of the cells, or the gene of that name when the cells have no such column.";
+const GENOME_TRACKS = ["genes", "coverage", "reads", "variants"] as const;
+
+const CELL_COLUMN =
+    "A column names a column of the cells, else the names of the cells, else the gene of that name. The names of the cells have the name of the index in the file, or `cell` when the index has no name.";
 
 export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
@@ -491,6 +518,8 @@ export const ViewSchema = z.discriminatedUnion("kind", [
                 z.strictObject({ kind: z.literal("line"), line: z.int().min(1) }),
             ]),
         ),
+        hideCode: z.boolean().default(false).describe("The code of a notebook."),
+        textSize,
     }),
     z.strictObject({ kind: z.literal("run"), runId: id, stepId: orNull(id) }),
     z.strictObject({ kind: z.literal("plan"), planId: id }),
@@ -519,9 +548,10 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         hideNames: z.boolean().default(false).describe("The names of the groups on the map."),
         filters: listOf(cellFilter, MAX_VIEW_FILTERS).describe(CELL_COLUMN),
         table: tableState.describe(CELL_COLUMN),
+        genes: listOf(z.string().min(1), MAX_TABLE_GENES).describe("The genes that the table shows as columns."),
         selection: orNull(
             z.strictObject({
-                rule: z.discriminatedUnion("kind", [...cellRegion.options, rowRule]).describe("A region of the shown map, or one row of the table."),
+                rule: z.discriminatedUnion("kind", [...cellRegion.options, rowRule, rowsRule]).describe("A region of the shown map, or rows of the table."),
                 ...selected,
             }),
         ),
@@ -546,9 +576,20 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         source,
         plane: z.enum(["axial", "coronal", "sagittal"]).default("axial"),
         place: orNull(z.tuple([z.number(), z.number(), z.number()])).describe("The point of the three planes, in mm."),
+        slice: orNull(z.int().min(0)).describe(
+            "From 0, as the slider counts: along the shown plane from the right, the back, or the feet of the patient, or in the order of the series for tilted and uneven slices. `place` wins over it. Null of both is the middle.",
+        ),
+        camera: orNull(z.strictObject({ center: pair, zoom: z.number().positive() })).describe(
+            "The middle in mm of the shown plane, and the pixels of the screen for each mm. Null shows the whole slice.",
+        ),
         window: orNull(pair),
     }),
-    z.strictObject({ kind: z.literal("genome"), source, locus: orNull(z.string().min(1)).describe("For example `chr17:7,661,779-7,687,550`.") }),
+    z.strictObject({
+        kind: z.literal("genome"),
+        source,
+        locus: orNull(z.string().min(1)).describe("For example `chr17:7,661,779-7,687,550`."),
+        hiddenTracks: listOf(z.enum(GENOME_TRACKS), GENOME_TRACKS.length),
+    }),
     z.strictObject({
         kind: z.literal("structure"),
         source,

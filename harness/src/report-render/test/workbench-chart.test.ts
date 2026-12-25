@@ -186,6 +186,7 @@ describe("the chart of a view for the workbench", () => {
         ["a scatter plot with a muted group first", { type: "scatter", x: "effect", y: "depth", group: "state" }],
         ["a scatter plot with a size for each point", { type: "scatter", x: "effect", y: "depth", group: "state", size: "depth" }],
         ["a volcano plot", VOLCANO],
+        ["a volcano plot with groups", { ...VOLCANO, group: "state" }],
         ["a PCA", { type: "pca", x: "depth", y: "effect", group: "state" }],
         ["a UMAP", { type: "embedding", x: "depth", y: "effect", group: "state" }],
     ] as const)("the groups of %s have the colors that the agent sees", (_name, chart) => {
@@ -203,7 +204,7 @@ describe("the chart of a view for the workbench", () => {
             const [, drawn] = [...ofAgent].find(([drawnName]) => drawnName.startsWith(name)) ?? [];
             expect(drawn).toBe(color);
         }
-        if (chart.type === "scatter" || chart.type === "embedding")
+        if (chart.type === "scatter" || chart.type === "embedding" || ("group" in chart && chart.type === "volcano"))
             expect(states.map((state) => colors.get(state))).toEqual([MUTED_CHART_COLOR, CHART_PALETTE[0], CHART_PALETTE[1]]);
     });
 
@@ -359,7 +360,12 @@ describe("the chart of a view for the workbench", () => {
     });
 
     it("scenario: The table is in a worker of the app", () => {
-        for (const chart of [VOLCANO, { type: "scatter", x: "effect", y: "p", group: "arm" } as const]) {
+        for (const chart of [
+            VOLCANO,
+            { ...VOLCANO, group: "arm" },
+            { ...VOLCANO, color: "depth" },
+            { type: "scatter", x: "effect", y: "p", group: "arm" },
+        ] as const) {
             const made = chartOf(viewOf(chart));
 
             expect(structuredClone(made)).toEqual(made);
@@ -367,12 +373,149 @@ describe("the chart of a view for the workbench", () => {
     });
 });
 
+describe("the colors of a volcano plot", () => {
+    const PROCESSES = ["Not significant", "Immune", "Cell cycle", "Immune", "", "Cell cycle"];
+    // The gene with the p value 0 has the largest mean of the genes with a p value.
+    const MEANS = [10, 20, 30, 900, "", 5_000];
+    const ROWS = GENES.map((row, index): ChartRow => ({ ...row, process: PROCESSES[index] ?? "", mean: MEANS[index] ?? "" }));
+    const TABLE = viewTable(["gene", "effect", "p", "arm", "depth", "process", "mean"], ROWS, true);
+    const BY_PROCESS = { ...VOLCANO, group: "process" } as const;
+    const BY_MEAN = { ...VOLCANO, color: "mean" } as const;
+    const made = (chart: TableInput["chart"], more?: Partial<TableInput>): WorkbenchChart =>
+        workbenchChart(viewOf(chart, more), { table: TABLE, trees: {} }, PAGE)._unsafeUnwrap();
+    const guidesOf = ({ option }: WorkbenchChart): unknown[] =>
+        seriesOf(option)
+            .filter(({ id }) => id === undefined)
+            .flatMap(({ markLine }) => optionList(parseUnknownRecord(markLine)?.data ?? []))
+            .map((line) => [parseUnknownRecord(line)?.xAxis, parseUnknownRecord(line)?.yAxis]);
+    const refusalOf = (chart: TableInput["chart"], rows: readonly ChartRow[]): string =>
+        workbenchChart(viewOf(chart), { table: tableOf(rows), trees: {} }, PAGE)._unsafeUnwrapErr();
+
+    it("scenario: Colors by a category", () => {
+        const [plain, chart] = [made(VOLCANO), made(BY_PROCESS)];
+
+        expect(pointsOf(chart).map(({ name, row }) => [name, row])).toEqual([
+            ["Not significant", 0],
+            ["Immune", 1],
+            ["Cell cycle", 2],
+            [undefined, 4],
+            ["Immune", 3],
+        ]);
+        expect([...chart.colors]).toEqual([
+            ["Not significant", MUTED_CHART_COLOR],
+            ["Immune", CHART_PALETTE[0]],
+            ["Cell cycle", CHART_PALETTE[1]],
+        ]);
+        expect(chart.facts.names).toEqual(plain.facts.names);
+        expect(chart.facts.names).toEqual(["ZERO", "TP53"]);
+        expect(guidesOf(chart)).toEqual(guidesOf(plain));
+        expect(chart.axes).toEqual(plain.axes);
+        expect(chart.thresholds).toEqual(plain.thresholds);
+    });
+
+    it("scenario: A gene with no group and a gene with no number", () => {
+        const byProcess = made(BY_PROCESS);
+        const place = byProcess.rows.findIndex((rows) => rows !== undefined && pointRows(rows).includes(4));
+
+        expect(optionAt(seriesOf(byProcess.option)[place] ?? {}, "itemStyle").color).toBe(MUTED_CHART_COLOR);
+        expect(byProcess.facts.groups).toEqual([
+            { name: "Immune", rows: 2 },
+            { name: "Cell cycle", rows: 2 },
+            { name: "Not significant", rows: 1 },
+        ]);
+        const byMean = made({ ...BY_MEAN, thresholds: { significance: 0.9, effect: 0.05 } });
+        const gray = seriesOf(byMean.option)[byMean.rows.findIndex((rows) => rows !== undefined && pointRows(rows).includes(4))];
+        expect(optionAt(gray ?? {}, "itemStyle").color).toBe(MUTED_CHART_COLOR);
+        expect(
+            pointsOf(byMean)
+                .map(({ row }) => row)
+                .sort(),
+        ).toEqual([0, 1, 2, 3, 4]);
+        expect(byMean.facts.names).toContain("FLAT");
+    });
+
+    it("scenario: Colors by a number", () => {
+        const { option, rows, colors, axes, facts } = made(BY_MEAN);
+
+        const zero = rows.findIndex((row) => row !== undefined && pointRows(row).includes(3));
+        const [map] = optionArray(option, "visualMap");
+        // The gene with the mean 5,000 has no p value, thus it is not in the plot.
+        expect(map).toMatchObject({ dimension: 2, min: 10, max: 900, seriesIndex: [0, zero] });
+        expect(seriesOf(option)[0]?.data).toContainEqual({ name: "TP53", value: [3, 3, 20] });
+        expect(seriesOf(option)[zero]?.data).toEqual([{ name: "ZERO", value: [2, axes.y.zeroAt, 900] }]);
+        expect(colors.size).toBe(0);
+        expect(facts.names).toEqual(["ZERO", "TP53"]);
+        registerChartParts(echarts);
+        const svg = renderChartSvg(echarts, option, chartPageSize(320))._unsafeUnwrap();
+        expect(svg).toContain("ZERO");
+    });
+
+    it("scenario: A hidden category", () => {
+        const chart = made(BY_PROCESS, { look: { hiddenGroups: ["Immune"] } });
+
+        expect(pointsOf(chart).map(({ row }) => row)).toEqual([0, 2, 4]);
+        expect(chart.colors.get("Cell cycle")).toBe(CHART_PALETTE[1]);
+        expect(guidesOf(chart)).toEqual(guidesOf(made(VOLCANO)));
+        expect(pointsOf(made(BY_PROCESS, { look: { hiddenGroups: [null] } })).map(({ row }) => row)).not.toContain(4);
+    });
+
+    it("two values with one name in the legend keep their own rows, and have one color", () => {
+        const arms = ["Group_A", "Group A", "Beta"];
+        const rows = GENES.map((row, index) => ({ ...row, arm: arms[index % 3] ?? "" }));
+
+        const chart = chartOf(viewOf({ type: "volcano", x: "effect", y: "p", group: "arm" }), rows);
+
+        expect(pointsOf(chart).map(({ name, row }) => [name, row])).toEqual([
+            ["Group_A", 0],
+            ["Group A", 1],
+            ["Group A", 4],
+            ["Beta", 2],
+            ["Group_A", 3],
+        ]);
+        expect([...chart.colors.values()]).toEqual([CHART_PALETTE[0], CHART_PALETTE[0], CHART_PALETTE[1]]);
+    });
+
+    it("scenario: A column with a value for each gene", () => {
+        const rowsOf = (count: number): ChartRow[] => Array.from({ length: count }, (_, index) => ({ gene: `G${String(index)}`, effect: index, p: 0.5 }));
+        const chart = { type: "volcano", x: "effect", y: "p", group: "gene" } as const;
+
+        expect(workbenchChart(viewOf(chart), { table: tableOf(rowsOf(500)), trees: {} }, PAGE).isOk()).toBe(true);
+        expect(refusalOf(chart, rowsOf(501))).toBe('The group column "gene" has 501 groups, and a volcano plot takes 500 at most.');
+    });
+
+    it.each(["scatter", "volcano"] as const)("scenario: A color column of texts, in a %s plot", (type) => {
+        const refusal = refusalOf({ type, x: "effect", y: "p", color: "gene" }, GENES);
+
+        expect(refusal).toContain('The color column "gene" holds no number');
+        // The one number is in a row that draws no point.
+        const rows = [
+            { gene: "A", effect: 2, p: 0.001, mean: "" },
+            { gene: "B", effect: "", p: "", mean: 5_000 },
+        ];
+        expect(refusalOf({ type, x: "effect", y: "p", color: "mean" }, rows)).toContain('The color column "mean" holds no number');
+    });
+
+    it("scenario: No cut-off of the effect", () => {
+        const rows = [...GENES, { gene: "SMALL", effect: 0.1, p: 0.001, arm: "A", depth: 7 }, { gene: "STILL", effect: 0, p: 0.001, arm: "A", depth: 8 }];
+
+        const chart = chartOf(viewOf({ ...VOLCANO, thresholds: { significance: 0.05, effect: 0 } }), rows);
+
+        const sideOf = new Map(pointsOf(chart).map(({ name, row }) => [row, name]));
+        expect([sideOf.get(6), sideOf.get(7), sideOf.get(2)]).toEqual(["Up", "Below a threshold", "Down"]);
+        expect(guidesOf(chart).filter((line) => isUnknownArray(line) && line[0] !== undefined)).toEqual([[0, undefined]]);
+        expect(chart.thresholds).toEqual({ significance: 0.05, effect: 0 });
+    });
+});
+
 describe("the null points of a dense plot", () => {
     it.each([
         ["an MA plot", { type: "ma", x: "depth", y: "effect", p: "p" }],
         ["a volcano plot", { type: "volcano", x: "effect", y: "p" }],
+        ["a volcano plot with groups", { type: "volcano", x: "effect", y: "p", group: "state" }],
+        ["a volcano plot with a scale", { type: "volcano", x: "effect", y: "p", color: "mean" }],
     ] as const)("draw under the other points of %s", (_name, chart) => {
-        const { option } = chartOf(viewOf(chart));
+        const rows = GENES.map((row, index) => ({ ...row, state: index % 2 === 0 ? "ns" : "Immune", mean: index % 2 === 0 ? "" : index }));
+        const { option } = chartOf(viewOf(chart), rows);
 
         const svg = renderChartSvg(echarts, option, chartPageSize(320))._unsafeUnwrap();
         const fills = svg.split("<path").flatMap((part) => {

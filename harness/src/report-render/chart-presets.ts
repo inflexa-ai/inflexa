@@ -94,10 +94,10 @@ const VOLCANO_NULL = "Below a threshold";
  * three-way classification.
  *
  * `x` and `y` are the two channels that the volcano demands, and the caller refuses an absent one. `encoding`
- * supplies the optional `label` channel. `thresholds` carries the pair that the author declared, and an absent
+ * supplies the optional `label` channel. The figure gives the points the colors of a `group` or a `color` itself. `thresholds` carries the pair that the author declared, and an absent
  * pair gives the two constants of this module.
  *
- * The two effect guides sit at each side of zero, and the p guide sits at the transformed significance. The
+ * The two effect guides sit at each side of zero, and they are one line at a cut of zero. The p guide sits at the transformed significance. The
  * expression of the guide is the expression of the `neg_log10` transform, thus the guide and the points
  * share one scale. The classification reads the same two numbers, thus the color split lands on the lines.
  * The label of the p guide prints the cut as each number of a figure prints.
@@ -111,7 +111,7 @@ export function expandVolcano(x: ChartChannel, y: ChartChannel, encoding: ChartE
             series: [
                 {
                     form: "scatter",
-                    encoding: { x, y: { column: pColumn, transform: "neg_log10" }, ...optionalChannels(encoding) },
+                    encoding: { x, y: { column: pColumn, transform: "neg_log10" }, label: encoding.label },
                 },
             ],
             annotations: [
@@ -121,8 +121,7 @@ export function expandVolcano(x: ChartChannel, y: ChartChannel, encoding: ChartE
                     value: -Math.log10(significance),
                     label: pGuideText(significance),
                 },
-                { kind: "reference-line", axis: "x", value: -effect },
-                { kind: "reference-line", axis: "x", value: effect },
+                ...[...new Set([0 - effect, effect])].map((value) => ({ kind: "reference-line" as const, axis: "x" as const, value })),
             ],
         },
         classification: volcanoClassification(significance, effect),
@@ -171,12 +170,4 @@ function volcanoClassification(significance: number, effect: number): PresetClas
  */
 export function volcanoAxisTitles(x: ChartChannel): PresetAxisTitles {
     return { x: channelTransform(x) === undefined ? LOG2_EFFECT_TITLE : undefined, y: NEG_LOG10_P_TITLE };
-}
-
-/** The two optional channels that the volcano carries through from the quick-path encoding. */
-function optionalChannels(encoding: ChartEncoding): { group?: ChartChannel; label?: string } {
-    return {
-        group: encoding.group,
-        label: encoding.label,
-    };
 }

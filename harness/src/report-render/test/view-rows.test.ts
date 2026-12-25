@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { ViewSchema, type ViewInput } from "../../contracts/view.js";
 import type { ChartRow } from "../chart.js";
-import { cellOf, chartRows, shownRows, viewTable, type ChartView } from "../view-rows.js";
+import { cellOf, chartRows, shownRows, viewColumns, viewTable, type ChartView } from "../view-rows.js";
 
 type TableInput = Extract<ViewInput, { kind: "table" }>;
 
@@ -65,6 +65,25 @@ describe("the filters of a view", () => {
         const box = { kind: "region", region: { kind: "box", x: ends, y: { column: "y", from: -3, to: 4 } } } as const;
         expect(namesOf(viewWith([box]))).toEqual(["b", "d"]);
         expect(namesOf(viewWith([{ ...box, exclude: true }]))).toEqual(["a", "c", "e"]);
+    });
+
+    it("scenario: Leave out one segment", () => {
+        const NK = { column: "group", value: "NK" };
+        const range = { kind: "range", column: "x", from: 2, to: 4, group: NK } as const;
+        const set = { kind: "set" as const, column: "note", values: ["First hit", "first again"], group: NK };
+
+        expect([namesOf(viewWith([range])), namesOf(viewWith([{ ...range, exclude: true }]))]).toEqual([["b"], ["a", "c", "d", "e"]]);
+        expect([namesOf(viewWith([set])), namesOf(viewWith([{ ...set, exclude: true }]))]).toEqual([["a"], ["b", "c", "d", "e"]]);
+        const blank = { ...range, group: { column: "group", value: null } };
+        expect([namesOf(viewWith([blank])), namesOf(viewWith([{ ...blank, exclude: true }]))]).toEqual([["d"], ["a", "b", "c", "e"]]);
+        // A column of numbers holds the group as a number, and the view writes it as a text.
+        const byNumber = { ...set, values: ["second"], group: { column: "x", value: "2" } };
+        expect(namesOf(viewWith([byNumber]))).toEqual(["b"]);
+        expect(viewColumns(viewWith([range]))).toContain("group");
+    });
+
+    it("a range can remove its rows, and it keeps a row with no number", () => {
+        expect(namesOf(viewWith([{ kind: "range", column: "y", from: 1, to: 4, exclude: true }]))).toEqual(["b", "c", "e"]);
     });
 
     it.each([
