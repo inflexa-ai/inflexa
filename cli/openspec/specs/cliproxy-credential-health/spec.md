@@ -45,7 +45,7 @@ The engine returns when the container starts, not when the proxy binds its port.
 
 A served 503 whose body carries the `auth_unavailable` cooldown marker of the proxy MUST count as a cooldown, not as a login that cannot be verified. The gate MUST report that the provider credential cools down after upstream errors and recovers on its own, and continue. A 503 with no known marker MUST go to the generic warn-and-continue path.
 
-The boot MUST NOT offer or drive a provider login, also when the terminal of `inflexa serve` is interactive. A prompt there would hold the boot until someone answers it, and a background server has no terminal. A definite rejection MUST fail the boot with the reason `sign_in_required` and an error that names `inflexa up` in a terminal. The server then answers in the `failed` phase with that remedy, and a client shows it. On a terminal, `inflexa up` MUST offer the re-login, restart the proxy after it, and probe again. Then it asks the server to boot again, per `local-server`.
+The boot MUST NOT offer or drive a provider login. The server runs in the background, thus a prompt would hold the boot until someone answers it. A definite rejection MUST fail the boot with the reason `sign_in_required` and an error that names `inflexa up` in a terminal. The server then answers in the `failed` phase with that remedy, and a client shows it. On a terminal, `inflexa up` MUST offer the re-login, restart the proxy after it, and probe again. Then it asks the server to boot again, per `local-server`.
 
 Each other failure of the probe MUST log a warning with the observed status and continue: a served status that is not 401, or a missing client key. The probe MUST never add a new way for the boot to fail, and the election MUST NOT add one either. Each notice and warning of the gate MUST go to the output of the process: the terminal, or the server log of a background server.
 
@@ -64,7 +64,7 @@ Each other failure of the probe MUST log a warning with the observed status and 
 #### Scenario: Dead credential fails the boot with the remedy
 
 - **GIVEN** a credential whose refresh has died (every provider call answers 401)
-- **WHEN** the server boots, in the foreground on a TTY or in the background
+- **WHEN** the server boots
 - **THEN** no login prompt appears, and the boot fails with the reason `sign_in_required` and an error that names `inflexa up`
 - **AND** the TUI offers the sign-in when it opens
 

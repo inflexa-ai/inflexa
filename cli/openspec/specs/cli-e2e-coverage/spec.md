@@ -66,4 +66,4 @@ action, with the instruction to start a server.
 
 #### Scenario: no server, no action
 - **WHEN** the test server is stopped and `inflexa project ls` runs as a subprocess
-- **THEN** it exits non-zero and stderr names `inflexa serve`
+- **THEN** it exits non-zero and stderr names `inflexa server start`

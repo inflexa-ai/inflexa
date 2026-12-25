@@ -2,7 +2,7 @@
 
 ### Requirement: Lock release on exit
 
-The system SHALL release each held analysis lock on process exit, the graceful stop of the local server included. The local server SHALL also release the lock of an analysis when it deletes that analysis, because no later request can name it. A client that quits SHALL release nothing, because it holds no analysis lock. Release SHALL be ownership-checked: the system SHALL only delete a lock file it still owns (recorded pid matches the current process), so it never deletes a lock another instance has reclaimed. A hard kill that bypasses all exit hooks MAY leave a stale lock file behind; such a file SHALL be reclaimable on the next acquire via the pid-liveness check.
+The system SHALL release each held analysis lock on process exit, the graceful stop of the local server included. The local server SHALL also release the lock of an analysis when it deletes that analysis, because no later request can name it. A client that quits SHALL release nothing, because it holds no analysis lock. Release SHALL be ownership-checked: the system SHALL only delete a lock file it still owns (recorded pid matches the current process), so it never deletes a lock another instance has reclaimed. A hard kill that bypasses all exit hooks MAY leave a stale lock file behind; such a file SHALL be reclaimable on the next acquire via the process-liveness check.
 
 #### Scenario: Graceful quit releases the held lock
 

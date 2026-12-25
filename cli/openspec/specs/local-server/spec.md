@@ -376,35 +376,11 @@ A server whose `apiVersion` differs from the API version of the client, and that
 - **WHEN** the server answers with an `apiVersion` that the client does not speak
 - **THEN** the command fails, names the two versions, the path and the install channel of each binary, and tells the person to run `inflexa server stop`
 
-### Requirement: inflexa serve runs in the foreground or in the background
-
-`inflexa serve` MUST run the server in the foreground of the terminal, and Ctrl+C MUST stop it. `inflexa serve --detach` MUST start the server as a detached child in a session of its own. The child MUST use the home folder as its working folder, and its stdout and stderr MUST go to the end of the server log. It MUST return when the server answers, or fail with the reason and the path of the log. When a server already answers, `--detach` MUST start no second server and say which server runs.
-
-A server whose output is not a terminal MUST write each step of its boot as plain lines: one line at the start of the step, and one line for its outcome. A spinner frame in the log would be one more line for each frame.
-
-The server log is `<default data root>/logs/server.log`, or `server.dev.log` for a dev build. A detached server MUST measure its log each minute. At 10 MiB, it MUST copy the log to one old file, `<log>.1`, and then truncate the log. A rename is not permitted, because the server keeps the descriptor that it got at its start. `--detach` MUST also do this step before it starts the child.
-
-#### Scenario: The background server outlives its terminal
-
-- **WHEN** the person runs `inflexa serve --detach` and then closes the terminal
-- **THEN** the server keeps running, and its output goes to the server log
-
-#### Scenario: A detach finds a running server
-
-- **GIVEN** a server that answers
-- **WHEN** the person runs `inflexa serve --detach`
-- **THEN** the command starts no server, and it prints the pid and the port of the running server
-
-#### Scenario: A detached boot writes plain lines
-
-- **WHEN** a detached server verifies the provider login during its boot
-- **THEN** the server log gets one line for the start of the check and one line for its outcome, and no spinner frame
-
 ### Requirement: The server process runs with a large file pool
 
 The server process MUST request a file pool of at least 64 threads, and at least 4 threads for each core, when the CLI sets the pool. The pool size comes from the variable `UV_THREADPOOL_SIZE` of the process, and the runtime clamps it to 2 to 1024. When the environment of the person already sets the variable, the server MUST keep that value and request nothing. Thus a hung mount that holds the 16 threads of one staging walk, or the reads of one folder list, leaves threads for each other file call of the server.
 
-`inflexa serve --detach` MUST give the value to its detached child in the environment of the child. The foreground `inflexa serve` on a POSIX platform MUST run itself again with the value, before its first asynchronous file call, when the variable is absent. On Windows the foreground server keeps the default pool, and the detached start gives the value.
+`inflexa server start` MUST give the value to its detached child in the environment of the child, on each platform.
 
 The walk child of a search MUST NOT get the large pool. Its environment MUST hold no `UV_THREADPOOL_SIZE`, also when the person set one, thus it runs with the default pool. A large pool makes a walk about two times slower.
 
@@ -416,14 +392,14 @@ The walk child of a search MUST NOT get the large pool. Its environment MUST hol
 
 #### Scenario: The detached child gets the pool
 
-- **WHEN** `inflexa serve --detach` starts its child
+- **WHEN** `inflexa server start` starts its child
 - **THEN** the environment of the child holds `UV_THREADPOOL_SIZE` with the value of the server
 
 #### Scenario: A value of the person stays
 
 - **GIVEN** an environment that sets `UV_THREADPOOL_SIZE=8`
 - **WHEN** the server starts
-- **THEN** the pool size stays 8, and the foreground server does not run itself again
+- **THEN** the pool size of the server stays 8
 
 #### Scenario: The walk child keeps the default pool
 
@@ -466,10 +442,11 @@ A ledger read that fails MUST give the state `unreadable`. A server with no runt
 - **WHEN** a detached server gets SIGTERM
 - **THEN** the server log gets one line with the pid, the time, and the stop signal as the reason
 
-### Requirement: The server commands inspect and stop the server
+### Requirement: The server commands start, inspect, and stop the server
 
-The `server` commands MUST be `machine` or `standalone` commands: none of them starts a server.
+The `server` commands MUST be `machine` or `standalone` commands.
 
+- `inflexa server start` MUST start the server in the background, as the requirement "inflexa server start runs the server in the background" says.
 - `inflexa server status` MUST show if a server runs. For a running server, it MUST show the pid, the port, the phase, the start time, the versions, the active work, and the log path. For the server and for the client, it MUST show the path and the install channel of the binary, when the discovery file holds them. `--json` MUST give the same data as one JSON document. It MUST write nothing: a stale discovery file stays for `server stop`.
 - `inflexa server stop` MUST send the stop request with the mode `now`, or `drain` with `--drain`. Then it MUST wait for the exit of the pid, up to 60 s for `now` and 120 s for `drain`. With no server, it MUST say so and succeed. A stale discovery file MUST be removed. A live pid that does not answer MUST fail with the pid to end.
 - `inflexa server logs` MUST print the path of the server log and its last lines, 50 by default or `--lines <n>`. `--follow` MUST then print each line that the server appends, also across a rotation, until Ctrl+C. Its cost MUST follow the count of lines, not the size of the file.
@@ -490,7 +467,7 @@ The `server` commands MUST be `machine` or `standalone` commands: none of them s
 #### Scenario: The walk command is hidden
 
 - **WHEN** the person runs `inflexa server --help`
-- **THEN** the help lists `status`, `stop`, and `logs`, and not `walk`
+- **THEN** the help lists `start`, `status`, `stop`, and `logs`, and not `walk`
 
 ### Requirement: An upgrade stops the old server
 
@@ -4772,3 +4749,35 @@ The server MUST NOT make sure that the finding or the file exists.
 
 - **WHEN** a client removes a pin of project Q under project P
 - **THEN** the server answers 204, and the pin of Q stays
+
+### Requirement: inflexa server start runs the server in the background
+
+`inflexa server start` MUST start the server as a detached child in a session of its own. The child MUST use the home folder as its working folder, and its stdout and stderr MUST go to the end of the server log. The command MUST return when the server answers, or fail with the reason and the path of the log. When a server already answers, it MUST start no second server and say which server runs. The CLI MUST have no command that runs the server in the foreground of a terminal.
+
+The server MUST write each step of its boot as plain lines: one line at the start of the step, and one line for its outcome. A spinner frame in the log would be one more line for each frame.
+
+#### Scenario: The background server outlives its terminal
+
+- **WHEN** the person runs `inflexa server start` and then closes the terminal
+- **THEN** the server keeps running, and its output goes to the server log
+
+#### Scenario: A start finds a running server
+
+- **GIVEN** a server that answers
+- **WHEN** the person runs `inflexa server start`
+- **THEN** the command starts no server, and it prints the pid and the port of the running server
+
+#### Scenario: The boot writes plain lines
+
+- **WHEN** the server verifies the provider login during its boot
+- **THEN** the server log gets one line for the start of the check and one line for its outcome, and no spinner frame
+
+### Requirement: The server log rotates at 10 MiB
+
+The server log is `<default data root>/logs/server.log`, or `server.dev.log` for a dev build. The server MUST measure its log each minute. At 10 MiB, it MUST copy the log to one old file, `<log>.1`, and then truncate the log. A rename is not permitted, because the server keeps the descriptor that it got at its start. `inflexa server start` MUST also do this step before it starts the child.
+
+#### Scenario: A large log rotates
+
+- **GIVEN** a server log of 10 MiB
+- **WHEN** the server measures its log
+- **THEN** `<log>.1` holds the old lines, and the log is empty
