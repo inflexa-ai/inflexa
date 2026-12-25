@@ -84,8 +84,8 @@ const runAuthorizer: RunAuthorizer = {
         ended(runFrame.runId, `revoke:${reason}`);
         return okAsync(undefined);
     },
-    revokeByMandateId: ({ mandateId }) => {
-        ended(mandateId.slice("mandate:".length), "revoke under the caller");
+    revokeByMandateId: ({ mandateId }, reason) => {
+        ended(mandateId.slice("mandate:".length), `revoke under the caller:${reason}`);
         return okAsync(undefined);
     },
     suspend: () => okAsync(undefined),
@@ -342,7 +342,7 @@ it(
 );
 
 it(
-    "ends a run whose workflow DBOS gave up at the next launch of its plan, under the session of the run",
+    "ends a run whose workflow DBOS gave up at the next launch of its plan, under the session of the launch",
     async () => {
         const planId = await newPlan();
         const { runId } = await launch(planId, givenUp);
@@ -353,7 +353,7 @@ it(
         expect(next.started).toBe(true);
         expect(next.runId).not.toBe(runId);
         expect(await rowOf(runId)).toMatchObject({ status: "failed", error: DEAD_RUN_REASON });
-        expect(ends.get(runId)).toEqual(["close:error:owner", `revoke:${DEAD_RUN_REASON}`]);
+        expect(ends.get(runId)).toEqual(["close:error:a-colleague", `revoke under the caller:${DEAD_RUN_REASON}`]);
         await DBOS.cancelWorkflow(next.runId);
     },
     TIMEOUT_MS,

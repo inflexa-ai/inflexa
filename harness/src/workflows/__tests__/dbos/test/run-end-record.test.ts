@@ -138,17 +138,17 @@ describe("the recorded run end across the engine", () => {
         await (await DBOS.startWorkflow(recordsRunEnd, { workflowID: runId })({ runSession })).getResult();
         const [closes, revokes]: [string[], string[]] = [[], []];
 
-        expect(await productionCanceler(closes, revokes).endDeadRun(runId)).toBe(true);
+        expect(await productionCanceler(closes, revokes).endDeadRun(runId, session)).toBe(true);
 
         expect((await queryRun(rig.pool, runId))._unsafeUnwrap()).toMatchObject({ status: "failed", error: "synthesis failed" });
         expect([closes, revokes]).toEqual([[], []]);
     });
 
-    it("a run with no workflow in the engine stays, because no session of the run is known", async () => {
+    it("a run with no workflow in the engine stays, because its end is not known", async () => {
         const runId = rig.nextWorkflowId("run-unknown-");
         (await insertRun(rig.pool, { runId, analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
 
-        expect(await productionCanceler([], []).endDeadRun(runId)).toBe(false);
+        expect(await productionCanceler([], []).endDeadRun(runId, session)).toBe(false);
 
         expect((await queryRun(rig.pool, runId))._unsafeUnwrap()?.status).toBe("running");
     });

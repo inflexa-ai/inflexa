@@ -891,7 +891,7 @@ async function launchStoredPlan(deps: LaunchPlanRunDeps, input: LaunchPlanRunInp
     if (active.value && active.value.runId !== retry?.endsRunId) {
         // An equal launch committed the run of this id after the read of the run above.
         if (active.value.runId === runId) return isRunOfLaunch(active.value, identity) ? ok({ runId, started: true }) : err({ type: "run_not_found", runId });
-        if (!(await deps.endDeadRun(active.value.runId))) {
+        if (!(await deps.endDeadRun(active.value.runId, session))) {
             if (retry === undefined) await subscribeLauncher(deps, session, active.value.runId);
             return ok({ runId: active.value.runId, started: false });
         }
