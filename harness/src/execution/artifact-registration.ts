@@ -31,6 +31,7 @@ import {
     type ArtifactRegistrationInput,
 } from "./artifact-registry.js";
 import { hashOf, sizeOf, stepEntries, type StepEntry } from "./step-datasets.js";
+import { folderShapeOf } from "../input-scan/datasets.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 
 export type { ArtifactRegistrationInput } from "./artifact-registry.js";
@@ -135,8 +136,8 @@ export async function registerStepArtifacts(
         if (entry.kind === "dataset") {
             const { dataset, members } = entry;
             return {
+                ...folderShapeOf({ kind: dataset, members }),
                 kind: "dataset",
-                dataset,
                 members: members.length,
                 path,
                 sizeBytes: sizeOf(members),

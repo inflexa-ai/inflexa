@@ -15,7 +15,7 @@
 import { okAsync, type ResultAsync } from "neverthrow";
 import type { QueryConfig } from "pg";
 
-import { isMemberOf, type FolderDatasetKind } from "../input-scan/datasets.js";
+import { isMemberOf, type FolderDatasetKind, type FolderShape } from "../input-scan/datasets.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { cleanFreeText } from "../lib/text.js";
 import type { Querier } from "./db.js";
@@ -30,10 +30,10 @@ export type WriteOwner = AnalysisOwner | { readonly kind: "index_root"; readonly
 
 export type DatasetKind = "zarr" | "10x" | "indexed" | "dicom";
 
-export type ItemShape = { readonly kind: "file" } | { readonly kind: "dataset"; readonly dataset: DatasetKind; readonly members: number };
+export type ItemShape = { readonly kind: "file" } | ({ readonly kind: "dataset"; readonly members: number } & (FolderShape | { readonly dataset: "indexed" }));
 
 /** The shape of the item of a step: a file, or a folder that is one dataset. The path of the folder is the path of the item. */
-export type StepItemShape = { readonly kind: "file" } | { readonly kind: "dataset"; readonly dataset: FolderDatasetKind; readonly members: number };
+export type StepItemShape = { readonly kind: "file" } | ({ readonly kind: "dataset"; readonly members: number } & FolderShape);
 
 /** `null` columns: nobody read the header. */
 export type ItemFacts = {
@@ -157,28 +157,47 @@ function factsRecord(item: ItemFacts): Record<string, unknown> {
     };
 }
 
-function shapeRecord(item: ItemShape): { readonly shape: "file" | DatasetKind; readonly members: number | null } {
-    return item.kind === "file" ? { shape: "file", members: null } : { shape: item.dataset, members: item.members };
+type ShapeRecord = { readonly shape: "file" | DatasetKind; readonly members: number | null; readonly any_slice_name: boolean };
+
+function shapeRecord(item: ItemShape): ShapeRecord {
+    if (item.kind === "file") return { shape: "file", members: null, any_slice_name: false };
+    return { shape: item.dataset, members: item.members, any_slice_name: item.dataset === "dicom" && item.anySliceName };
 }
 
-/** A check of the table gives `members` to each shape but a file. */
-type ShapeColumns = { shape: "file"; members: null } | { shape: DatasetKind; members: number };
+/** The checks of the table give `members` to each shape but a file, and permit `any_slice_name` only for `dicom`. */
+type ShapeColumns =
+    | { shape: "file"; members: null; any_slice_name: false }
+    | { shape: Exclude<DatasetKind, "dicom">; members: number; any_slice_name: false }
+    | { shape: "dicom"; members: number; any_slice_name: boolean };
 
 function shapeOf(row: ShapeColumns): ItemShape {
-    return row.shape === "file" ? { kind: "file" } : { kind: "dataset", dataset: row.shape, members: row.members };
+    if (row.shape === "file") return { kind: "file" };
+    if (row.shape === "dicom") return { kind: "dataset", dataset: row.shape, members: row.members, anySliceName: row.any_slice_name };
+    return { kind: "dataset", dataset: row.shape, members: row.members };
+}
+
+/**
+ * Whether the row of the nearest item names the asked file: the item is at the path, or the file is a member of the folder
+ * of the item.
+ */
+function namesFile(row: { path: string; item: string; shape: "file" | DatasetKind; any_slice_name: boolean }): boolean {
+    if (row.item === row.path) return true;
+    if (row.shape === "file" || row.shape === "indexed") return false;
+    const shape: FolderShape = row.shape === "dicom" ? { dataset: row.shape, anySliceName: row.any_slice_name } : { dataset: row.shape };
+    return isMemberOf(shape, row.path.slice(row.item.length + 1));
 }
 
 /** A written item gets a new time of change only with other content. The hash of the row can be null. */
 const CHANGED_AT_OF_HASH = "changed_at = CASE WHEN cortex_items.hash IS DISTINCT FROM EXCLUDED.hash THEN clock_timestamp() ELSE cortex_items.changed_at END";
 
 const UPSERT_STEP_ITEMS = `WITH ${RECORD_OF_ANALYSIS}
-    INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, size_bytes, format, columns, hash, run_id, step_id, step_title, role, artifact_type, template)
-    SELECT 'analysis', $1, r.path, 'step', r.shape, r.members, r.size_bytes, r.format, r.columns, r.hash, r.run_id, r.step_id, r.step_title, r.role, r.artifact_type, r.template
+    INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, any_slice_name, size_bytes, format, columns, hash, run_id, step_id, step_title, role, artifact_type, template)
+    SELECT 'analysis', $1, r.path, 'step', r.shape, r.members, r.any_slice_name, r.size_bytes, r.format, r.columns, r.hash, r.run_id, r.step_id, r.step_title, r.role, r.artifact_type, r.template
     FROM json_to_recordset($3::json)
-        AS r(${PAGE_FIELDS}, shape text, members int, hash text, run_id text, step_id text, step_title text, role text, artifact_type text, template jsonb)
+        AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, hash text, run_id text, step_id text, step_title text, role text, artifact_type text, template jsonb)
     ORDER BY r.path COLLATE "C"
     ON CONFLICT (owner_id, owner_kind, path) DO UPDATE SET
-        origin = 'step', shape = EXCLUDED.shape, members = EXCLUDED.members, version = NULL, modified_at = NULL, thread_id = NULL,
+        origin = 'step', shape = EXCLUDED.shape, members = EXCLUDED.members, any_slice_name = EXCLUDED.any_slice_name, version = NULL, modified_at = NULL, thread_id = NULL,
         stored_version = CASE WHEN cortex_items.hash = EXCLUDED.hash THEN cortex_items.stored_version END,
         stored_index_root_id = CASE WHEN cortex_items.hash = EXCLUDED.hash THEN cortex_items.stored_index_root_id END,
         size_bytes = EXCLUDED.size_bytes, format = EXCLUDED.format, columns = EXCLUDED.columns, hash = EXCLUDED.hash,
@@ -363,7 +382,7 @@ export function deleteSessionItems(q: Querier, analysisId: string, paths: readon
 export function readListedPage(q: Querier, owner: ItemOwner, after: string | null): ResultAsync<StoredListedItem[], DbError> {
     return tryQuery("items.readListedPage", async () => {
         const { rows } = await q.query<ShapeColumns & { path: string; version: string; size: string }>({
-            text: `SELECT path, version, size_bytes AS size, shape, members FROM cortex_items
+            text: `SELECT path, version, size_bytes AS size, shape, members, any_slice_name FROM cortex_items
                    WHERE owner_id = $1 AND owner_kind = $2 AND origin = 'listed' AND path > $3 ORDER BY path LIMIT $4`,
             // The check of the table refuses an empty path, and `''` sorts before each other text.
             values: [ownerIdOf(owner), owner.kind, after ?? "", ITEM_PAGE_ROWS],
@@ -376,14 +395,14 @@ function upsertListedText(owner: WriteOwner): string {
     const analysis = owner.kind === "analysis";
     const rows = analysis ? "$3" : "$2";
     return `${analysis ? `WITH ${RECORD_OF_ANALYSIS}` : ""}
-        INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, size_bytes, format, columns, version, modified_at)
-        SELECT '${owner.kind}', $1, r.path, 'listed', r.shape, r.members, r.size_bytes, r.format, r.columns, r.version, r.modified_at
-        FROM json_to_recordset(${rows}::json) AS r(${PAGE_FIELDS}, shape text, members int, version text, modified_at timestamptz)
+        INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, any_slice_name, size_bytes, format, columns, version, modified_at)
+        SELECT '${owner.kind}', $1, r.path, 'listed', r.shape, r.members, r.any_slice_name, r.size_bytes, r.format, r.columns, r.version, r.modified_at
+        FROM json_to_recordset(${rows}::json) AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, version text, modified_at timestamptz)
         ${analysis ? "" : `WHERE ${ROOT_HELD}`}
         ORDER BY r.path COLLATE "C"
         ON CONFLICT (owner_id, owner_kind, path) DO UPDATE SET
-            shape = EXCLUDED.shape, members = EXCLUDED.members, size_bytes = EXCLUDED.size_bytes, format = EXCLUDED.format,
-            columns = EXCLUDED.columns, version = EXCLUDED.version, modified_at = EXCLUDED.modified_at, changed_at = clock_timestamp()
+            shape = EXCLUDED.shape, members = EXCLUDED.members, any_slice_name = EXCLUDED.any_slice_name, size_bytes = EXCLUDED.size_bytes,
+            format = EXCLUDED.format, columns = EXCLUDED.columns, version = EXCLUDED.version, modified_at = EXCLUDED.modified_at, changed_at = clock_timestamp()
         WHERE cortex_items.origin = 'listed' AND cortex_items.version IS DISTINCT FROM EXCLUDED.version`;
 }
 
@@ -476,7 +495,7 @@ export function knownAnalyses(q: Querier, names: readonly string[]): ResultAsync
     ).map((pages) => new Set(pages.flat()));
 }
 
-/** A file of an index root that an item speaks for: the item at its path, or the dataset whose folder holds it. */
+/** A file of an index root that an item speaks for: the item at its path, or the dataset whose folder has it as a member. */
 export type ItemBefore = {
     readonly indexRootId: string;
     readonly path: string;
@@ -487,12 +506,13 @@ export type ItemBefore = {
     readonly sizeBytes: number;
 };
 
-type BeforeRow<Shape, Token> = { owner_id: string; path: string; item: string; shape: Shape; token: Token; size_bytes: string };
+type BeforeRow<Shape, Token> = { owner_id: string; path: string; item: string; shape: Shape; any_slice_name: boolean; token: Token; size_bytes: string };
 
 /**
  * The item of each file of an owner of one kind, when it changed before the start of the step, with `column` as its
- * token. An item of an analysis counts only when the harness wrote it. The start and the change are both times of the
- * database, thus one clock compares them. A step with no start gives no item.
+ * token. A file below a folder dataset gets the item of the folder only when it is a member of it. An item of an
+ * analysis counts only when the harness wrote it. The start and the change are both times of the database, thus one
+ * clock compares them. A step with no start gives no item.
  *
  * `Shape` and `Token` state what the checks of the table give the column of that kind of owner.
  */
@@ -506,11 +526,11 @@ function readBefore<Shape extends "file" | DatasetKind, Token extends string | n
 ): ResultAsync<BeforeRow<Shape, Token>[], DbError> {
     const written = ownerKind === "analysis" ? "AND c.origin <> 'listed'" : "";
     // The folders of a dataset are the prefixes of the path. The array of them is the key of the index scan.
-    const text = `SELECT k.owner_id, k.path, i.path AS item, i.shape, i.${column} AS token, i.size_bytes::text AS size_bytes
+    const text = `SELECT k.owner_id, k.path, i.path AS item, i.shape, i.any_slice_name, i.${column} AS token, i.size_bytes::text AS size_bytes
                   FROM unnest($1::text[], $2::text[]) AS k(owner_id, path)
                   CROSS JOIN LATERAL (SELECT string_to_array(k.path, '/') AS parts) AS s
                   CROSS JOIN LATERAL (
-                      SELECT c.path, c.shape, c.${column}, c.size_bytes, c.changed_at FROM cortex_items c
+                      SELECT c.path, c.shape, c.any_slice_name, c.${column}, c.size_bytes, c.changed_at FROM cortex_items c
                       WHERE c.owner_id = k.owner_id AND c.owner_kind = '${ownerKind}' ${written}
                         AND c.path = ANY(ARRAY(SELECT array_to_string(s.parts[1:n], '/') FROM generate_series(1, cardinality(s.parts)) AS n))
                         AND (c.path = k.path OR c.shape IN ('zarr', '10x', 'dicom'))
@@ -524,7 +544,7 @@ function readBefore<Shape extends "file" | DatasetKind, Token extends string | n
                 text,
                 values: [page.map((file) => file.ownerId), page.map((file) => file.path), step.runId, step.stepId],
             });
-            return rows;
+            return rows.filter(namesFile);
         }),
     ).map((pages) => pages.flat());
 }
@@ -548,7 +568,7 @@ export function readItemsBefore(
     );
 }
 
-/** A file of an analysis that a written item speaks for: its own item, or the folder dataset that holds it. */
+/** A file of an analysis that a written item speaks for: its own item, or the folder dataset that has it as a member. */
 export type WrittenItemBefore = {
     readonly analysisId: string;
     /** The asked path. */
@@ -921,8 +941,8 @@ export type ArtifactOrigin = {
 
 /**
  * The run and the step of each path of a list that has a file of the analysis. A path below a folder dataset of a step
- * gives those of the dataset, but in a `10x` or a `dicom` folder only for a member by its name. A path with none has no
- * entry, and the order of the entries is not defined. An empty list gives `[]` and sends no statement.
+ * gives those of the dataset only when it is a member of the dataset. A path with none has no entry, and the order of
+ * the entries is not defined. An empty list gives `[]` and sends no statement.
  */
 export function queryArtifactOrigins(pool: Querier, analysisId: string, paths: readonly string[]): ResultAsync<ArtifactOrigin[], DbError> {
     return eachPage([...new Set(paths)], (page) =>
@@ -931,15 +951,16 @@ export function queryArtifactOrigins(pool: Querier, analysisId: string, paths: r
                 path: string;
                 item: string;
                 shape: "file" | DatasetKind;
+                any_slice_name: boolean;
                 run_id: string | null;
                 step_id: string | null;
             }>({
                 // The folders of a dataset are the prefixes of the path. The array of them is the key of the index scan.
-                text: `SELECT k.path, i.path AS item, i.shape, i.run_id, i.step_id
+                text: `SELECT k.path, i.path AS item, i.shape, i.any_slice_name, i.run_id, i.step_id
                        FROM unnest($2::text[]) AS k(path)
                        CROSS JOIN LATERAL (SELECT string_to_array(k.path, '/') AS parts) AS s
                        CROSS JOIN LATERAL (
-                           SELECT path, shape, run_id, step_id FROM cortex_items
+                           SELECT path, shape, any_slice_name, run_id, step_id FROM cortex_items
                            WHERE ${ARTIFACTS}
                              AND path = ANY(ARRAY(SELECT array_to_string(s.parts[1:n], '/') FROM generate_series(1, cardinality(s.parts)) AS n))
                              AND (path = k.path OR (origin = 'step' AND shape IN ('zarr', '10x', 'dicom')))
@@ -947,9 +968,7 @@ export function queryArtifactOrigins(pool: Querier, analysisId: string, paths: r
                        ) AS i`,
                 values: [analysisId, page],
             });
-            return result.rows
-                .filter((r) => r.item === r.path || (r.shape !== "file" && r.shape !== "indexed" && isMemberOf(r.shape, r.path.slice(r.item.length + 1))))
-                .map((r) => ({ path: r.path, runId: r.run_id, stepId: r.step_id }));
+            return result.rows.filter(namesFile).map((r) => ({ path: r.path, runId: r.run_id, stepId: r.step_id }));
         }),
     ).map((pages) => pages.flat());
 }

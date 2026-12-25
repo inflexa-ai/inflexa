@@ -9,14 +9,16 @@
 import { err, ok, type Result } from "neverthrow";
 
 import { indexFilesOf } from "../input-scan/companions.js";
-import { foldersAbove, isMemberOf, type FolderDataset } from "../input-scan/datasets.js";
+import { foldersAbove, folderShapeOf, isMemberOf, type FolderDataset, type FolderShape } from "../input-scan/datasets.js";
 import { MAX_SCANNED_FILES, type ListedInput, type TreeListing, type UnlistedFile } from "../input-scan/scan.js";
 import type { DbError } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
-import { ITEM_PAGE_ROWS, readListedPage, type DatasetKind, type ItemOwner, type StoredListedItem } from "../state/items.js";
+import { ITEM_PAGE_ROWS, readListedPage, type ItemOwner, type StoredListedItem } from "../state/items.js";
+
+type DatasetShape = FolderShape | { readonly dataset: "indexed" };
 
 /** A stored dataset. Its path starts with the root of the listing. */
-type StoredDataset = { readonly path: string; readonly kind: DatasetKind; readonly members: number; readonly size: number; readonly version: string };
+type StoredDataset = DatasetShape & { readonly path: string; readonly members: number; readonly size: number; readonly version: string };
 
 /** The items that a listing does not prove gone. A data file with its index is here only when the listing does not name the two. */
 type StoredPart = { readonly files: readonly UnlistedFile[]; readonly datasets: readonly StoredDataset[] };
@@ -46,7 +48,7 @@ async function readStoredPart(pool: Querier, owner: ItemOwner, root: string, lis
             }
             const isWhole = named.has(path) && 1 + (indexes.get(path)?.length ?? 0) >= item.members;
             const isKept = item.dataset === "indexed" ? truncated && !isWhole : !named.has(path) && (truncated || isUnread(path));
-            if (isKept) datasets.push({ path, kind: item.dataset, members: item.members, size: item.sizeBytes, version: item.version });
+            if (isKept) datasets.push({ ...item, path, size: item.sizeBytes });
         }
         if (files.length + datasets.length > MAX_SCANNED_FILES) return ok("too_large");
         after = page.value.length < ITEM_PAGE_ROWS ? null : (page.value.at(-1)?.path ?? null);
@@ -55,34 +57,55 @@ async function readStoredPart(pool: Querier, owner: ItemOwner, root: string, lis
 }
 
 /** The nearest dataset folder above a path that holds the path as a member. */
-function datasetAbove(kinds: ReadonlyMap<string, DatasetKind>, path: string): string | undefined {
+function datasetAbove(shapes: ReadonlyMap<string, DatasetShape>, path: string): string | undefined {
     for (const folder of foldersAbove(path)) {
-        const kind = kinds.get(folder);
-        if (kind !== undefined && kind !== "indexed" && isMemberOf(kind, path.slice(folder.length + 1))) return folder;
+        const shape = shapes.get(folder);
+        if (shape !== undefined && shape.dataset !== "indexed" && isMemberOf(shape, path.slice(folder.length + 1))) return folder;
     }
     return undefined;
+}
+
+/** The nearest store above a dataset. Each other kind holds only files, also when the name of a folder is one of a member. */
+function storeAbove(shapes: ReadonlyMap<string, DatasetShape>, path: string): string | undefined {
+    return [...foldersAbove(path)].find((folder) => shapes.get(folder)?.dataset === "zarr");
+}
+
+function isSameShape(a: DatasetShape, b: DatasetShape): boolean {
+    return a.dataset === "dicom" && b.dataset === "dicom" ? a.anySliceName === b.anySliceName : a.dataset === b.dataset;
+}
+
+/**
+ * Whether a listing says what a folder is. One that stopped can miss the second `.dcm` file of a series, thus it does not
+ * prove that a stored series of `.dcm` slices has slices with other names.
+ */
+function isProof(before: DatasetShape | undefined, now: FolderShape, truncated: boolean): boolean {
+    return !(truncated && before?.dataset === "dicom" && !before.anySliceName && now.dataset === "dicom" && now.anySliceName);
 }
 
 /**
  * Join a listing with the stored items. A stored dataset proves its folder when the listing gives no proof, thus a
  * subfolder with metadata of its own stays a part of it. A listing that stopped before it named each member of a stored
- * dataset leaves the dataset as its item says.
+ * dataset leaves the dataset as its item says, unless it proves another shape.
  */
 function joinStored(listing: TreeListing, stored: StoredPart): TreeListing {
-    const proven = new Map(listing.datasets.map(({ path, kind }) => [path, kind]));
-    // After a cut, a stored dataset holds the stored ones in it. A whole listing deletes an item that this drops.
-    const all = new Map([...(listing.truncated ? stored.datasets : []).map(({ path, kind }) => [path, kind] as const), ...proven]);
-    const unproven = new Map(
-        stored.datasets.flatMap(({ path, kind }) => (proven.has(path) || datasetAbove(all, path) !== undefined ? [] : [[path, kind] as const])),
+    const before = new Map<string, DatasetShape>(stored.datasets.map((dataset) => [dataset.path, dataset]));
+    const proven = new Map(
+        listing.datasets.flatMap((dataset) => {
+            const shape = folderShapeOf(dataset);
+            return isProof(before.get(dataset.path), shape, listing.truncated) ? [[dataset.path, shape] as const] : [];
+        }),
     );
+    // After a cut, a stored dataset holds the stored ones in it. A whole listing deletes an item that this drops.
+    const all = new Map([...(listing.truncated ? before : []), ...proven]);
+    const unproven = new Map([...before].filter(([path]) => !proven.has(path) && storeAbove(all, path) === undefined));
     const outer: FolderDataset<ListedInput>[] = [];
     const inputs = [...listing.files];
     for (const dataset of listing.datasets) {
-        if (datasetAbove(unproven, dataset.path) === undefined) outer.push(dataset);
+        if (proven.has(dataset.path) && storeAbove(unproven, dataset.path) === undefined) outer.push(dataset);
         else for (const member of dataset.members) inputs.push(member);
     }
 
-    const pairs = [...unproven].flatMap(([path, kind]) => (kind === "indexed" ? [{ path }] : []));
+    const pairs = [...unproven].flatMap(([path, { dataset }]) => (dataset === "indexed" ? [{ path }] : []));
     const indexes = indexFilesOf<{ readonly path: string }>([...listing.files, ...stored.files, ...pairs]);
     const pairOf = new Map(pairs.flatMap((pair) => [pair, ...(indexes.get(pair.path) ?? [])].map(({ path }) => [path, pair.path] as const)));
 
@@ -90,25 +113,29 @@ function joinStored(listing: TreeListing, stored: StoredPart): TreeListing {
     const claimed = new Map([...unproven.keys()].map((path): [string, ListedInput[]] => [path, []]));
     for (const input of inputs) (claimed.get(datasetAbove(unproven, input.path) ?? pairOf.get(input.path) ?? "") ?? files).push(input);
 
-    const kinds = new Map([...outer.map(({ path, kind }) => [path, kind] as const), ...unproven]);
+    const shapes = new Map<string, DatasetShape>([...outer.map((dataset) => [dataset.path, folderShapeOf(dataset)] as const), ...unproven]);
     const listed: FolderDataset<ListedInput>[] = [
         ...outer,
-        ...[...unproven].flatMap(([path, kind]) => (kind === "indexed" ? [] : [{ kind, path, members: claimed.get(path) ?? [] }])),
+        ...[...unproven].flatMap(([path, { dataset }]) => (dataset === "indexed" ? [] : [{ kind: dataset, path, members: claimed.get(path) ?? [] }])),
     ];
     const counts = new Map(listed.map(({ path, members }) => [path, members.length]));
-    const cut = stored.datasets.filter(
-        ({ path, kind, members }) => listing.truncated && kinds.get(path) === kind && (kind === "indexed" || (counts.get(path) ?? 0) < members),
-    );
+    const cut = stored.datasets.filter((item) => {
+        const shape = shapes.get(item.path);
+        if (!listing.truncated || shape === undefined || !isSameShape(shape, item)) return false;
+        // With no proof, a file with no extension can be a slice by its name only, thus the count of the members says nothing.
+        const isByName = item.dataset === "dicom" && item.anySliceName && unproven.has(item.path);
+        return item.dataset === "indexed" || isByName || (counts.get(item.path) ?? 0) < item.members;
+    });
     const cutPaths = new Set(cut.map(({ path }) => path));
     return {
         ...listing,
         files,
         datasets: listed.filter(({ path, members }) => members.length > 0 && !cutPaths.has(path)),
         unlisted: [
-            ...stored.files.filter(({ path }) => !kinds.has(path) && !pairOf.has(path) && datasetAbove(kinds, path) === undefined),
+            ...stored.files.filter(({ path }) => !shapes.has(path) && !pairOf.has(path) && datasetAbove(shapes, path) === undefined),
             // The scan reads a data file with its index as a file.
-            ...cut.map(({ path, kind, members, size, version }): UnlistedFile =>
-                kind === "indexed" ? { path, size, version } : { path, size, version, dataset: { kind, members } },
+            ...cut.map(({ path, dataset, members, size, version }): UnlistedFile =>
+                dataset === "indexed" ? { path, size, version } : { path, size, version, dataset: { kind: dataset, members } },
             ),
         ],
     };

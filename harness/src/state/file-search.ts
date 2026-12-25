@@ -25,7 +25,7 @@ import { tryQuery, type DbError } from "../lib/db-result.js";
 import { presentAt, presentFirst } from "../lib/present.js";
 import { HARNESS_PRIVATE_DIR } from "../lib/private-dir.js";
 import type { Querier } from "./db.js";
-import type { ItemOwner, ItemShape } from "./items.js";
+import type { DatasetKind, ItemOwner } from "./items.js";
 import { findWord, sentenceAround, type SearchWord } from "./search-words.js";
 
 export const FILE_HIT_TYPES = ["output", "output-group", "summary", "synthesis", "project-file", "project-file-group", "dimension"] as const;
@@ -133,7 +133,7 @@ export type FileHit = {
     readonly format: string | null;
     readonly sizeBytes: number | null;
     readonly version: string | null;
-    readonly shape: ItemShape | null;
+    readonly shape: { readonly kind: "file" } | { readonly kind: "dataset"; readonly dataset: DatasetKind; readonly members: number } | null;
     readonly facts:
         | { readonly kind: "group"; readonly name: string; readonly pattern: string; readonly files: number }
         | { readonly kind: "dimension"; readonly name: string; readonly seenIn: readonly DataProfileVariationPlace[] }
@@ -486,7 +486,7 @@ function typeOf(row: HitRow): FileHitType {
     return row.role === "summary" ? "summary" : "output";
 }
 
-function shapeOf(row: HitRow): ItemShape | null {
+function shapeOf(row: HitRow): FileHit["shape"] {
     if (row.shape === null) return null;
     if (row.shape === "file" || row.members === null) return { kind: "file" };
     return { kind: "dataset", dataset: row.shape, members: row.members };
