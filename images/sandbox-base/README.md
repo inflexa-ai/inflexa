@@ -45,7 +45,9 @@ local builds.
 
 The thin image [`../sandbox`](../sandbox) builds from `server/`, `provenance/`,
 and the two scripts too. After a change of one of them, run
-`images/sandbox/check.py`.
+`images/sandbox/check.py`. Its Dockerfile also has a copy of the stage
+`server-builder` and of the `gcc` line of the hook, thus change the two
+Dockerfiles together.
 
 ## Exec protocol
 

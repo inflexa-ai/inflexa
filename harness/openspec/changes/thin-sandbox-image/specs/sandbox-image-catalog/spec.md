@@ -9,7 +9,7 @@ step. The image SHALL set `/workspace` as the working directory.
 
 #### Scenario: Started container runs sandbox-server
 
-- **GIVEN** a freshly started `sandbox-base` container with an exec token and no command override
+- **GIVEN** a freshly started `sandbox-base` container with an exec token, a record directory that it can write (`EXEC_RECORD_DIR`), and no command override
 - **WHEN** the container reaches running state
 - **THEN** sandbox-server is the running process listening on port 8765
 

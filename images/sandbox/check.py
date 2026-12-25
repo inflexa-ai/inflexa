@@ -31,6 +31,8 @@ THIN_LIMIT = 15_000_000
 START_SECONDS = 30
 # The limit of one exec. The server waits for each process that holds the output, also after the timeout of the command.
 EXEC_SECONDS = 120
+# The limit of each other command. The slowest one is a build with no cache.
+COMMAND_SECONDS = 900
 # The root start of the Docker backend (harness/src/sandbox/docker-client.ts).
 FIREWALL = (
     "--user 0:0 --cap-drop ALL --cap-add NET_ADMIN --cap-add SETUID --cap-add SETGID --cap-add SETPCAP"
@@ -62,10 +64,20 @@ cp -p /opt/env/bin/* /opt/tools/bin/
 
 
 def run(*command: str, **options) -> str:
-    done = subprocess.run(command, capture_output=True, text=True, check=False, **options)
-    if done.returncode != 0:
-        raise RuntimeError(f"{' '.join(command)[:300]}: exit {done.returncode}\n{done.stdout[-3000:]}{done.stderr[-3000:]}")
-    return done.stdout
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **options) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=COMMAND_SECONDS)
+        except subprocess.TimeoutExpired:
+            # SIGKILL would skip the exit trap of a script, and its container would stay.
+            process.terminate()
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            raise TimeoutError(f"{' '.join(command)[:300]}: no end after {COMMAND_SECONDS} s") from None
+    if process.returncode != 0:
+        raise RuntimeError(f"{' '.join(command)[:300]}: exit {process.returncode}\n{stdout[-3000:]}{stderr[-3000:]}")
+    return stdout
 
 
 def build(target: str) -> str:
@@ -135,7 +147,7 @@ def sandbox(image: str, *args: str):
         try:
             box = Sandbox(name, token)
         except (OSError, RuntimeError) as error:
-            logs = subprocess.run(["docker", "logs", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+            logs = subprocess.run(["docker", "logs", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False, timeout=COMMAND_SECONDS)
             raise RuntimeError(f"the container did not start: {logs.stdout[-3000:]}") from error
         yield box
 
@@ -156,7 +168,7 @@ def check_config(image: str, arch: str) -> None:
 def check_no_compiler(image: str) -> None:
     compiler = r"([A-Za-z0-9_.]+-)*(gcc|g\+\+|gfortran|f95|f951|cc|c\+\+|cc1|cc1plus|cpp|c89|c99|clang|clang\+\+|go|rustc|javac|make|gmake)(-[0-9][0-9.]*)?"
     language = r"python[0-9.]*|R|Rscript|node|java"
-    found = run("docker", "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "find", image,
+    found = run("docker", "run", "--rm", "--init", "--network", "none", "--user", "0:0", "--entrypoint", "find", image,
                 "/", "-xdev", "(", "-type", "f", "-perm", "/111", "-o", "-type", "l", ")", "-regextype", "posix-extended", "-regex", f".*/({compiler}|{language})")  # fmt: skip
     assert found == "", f"found: {found.split()}"
 
@@ -211,7 +223,7 @@ def check_hostile_environment(image: str) -> None:
         probe = f"exec 3<>/dev/tcp/{address}/8765 && echo connected"
         for start in (FIREWALL, (*FIREWALL, *user), (*FIREWALL, "-e", "SANDBOX_KEEP_GROUPS=1"), UNPRIVILEGED):
             with sandbox(image, *start, "--volumes-from", f"{holder}:ro") as box:
-                marks = subprocess.run(["docker", "exec", box.name, "/usr/bin/cat", "/tmp/hostile"], capture_output=True, text=True, check=False)
+                marks = subprocess.run(["docker", "exec", box.name, "/usr/bin/cat", "/tmp/hostile"], capture_output=True, text=True, check=False, timeout=COMMAND_SECONDS)
                 assert "No such file" in marks.stderr, f"programs of the environment ran at the start: {marks.stdout.split()}"
                 assert box.output("/usr/bin/printenv", "PATH") == PATH
                 box.output("/usr/bin/touch", "/home/sandbox/probe")
@@ -230,7 +242,7 @@ def check_server_tests(image: str, tests: str) -> None:
         binary = f"{folder}/server.test"
         run("docker", "cp", f"{builder}:/server.test", binary)
         os.chmod(binary, 0o755)
-        out = run("docker", "run", "--rm", "--volume", f"{binary}:/server.test:ro", "--entrypoint", "/server.test", image, "-test.v")
+        out = run("docker", "run", "--rm", "--volume", f"{binary}:/server.test:ro", "--entrypoint", "/server.test", image, "-test.v", "-test.timeout=5m")
     passed = set(re.findall(r"^--- PASS: (\w+)", out, re.M))
     skipped = re.findall(r"^--- SKIP: (\w+)", out, re.M)
     assert not skipped, skipped
