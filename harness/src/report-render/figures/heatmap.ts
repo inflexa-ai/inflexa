@@ -35,6 +35,7 @@ import {
     categoricalPalette,
     categoryAxisTitle,
     categoryName,
+    categoryTexts,
     chartProblem,
     colorScale,
     columnPresent,
@@ -213,13 +214,15 @@ function deriveHeatmap(block: ChartBlock, rows: readonly ChartRow[], context: Fi
         }
     }
 
+    const xTexts = categoryTexts(xCategories);
+    const yTexts = categoryTexts(yCategories);
     const hidden = xCategories.length > HEATMAP_LABEL_LIMIT;
     const xTitle = hidden
         ? `${categoryAxisTitle(context.labels, x.value) ?? categoryName(x.value)} (n = ${xCategories.length})`
         : categoryAxisTitle(context.labels, x.value);
     const xAxis: EchartOption = {
         type: "category",
-        data: xCategories.map(String),
+        data: xTexts,
         ...axisNameFields("x", xTitle),
         ...LINELESS_AXIS,
         axisLabel: hidden ? { show: false } : undefined,
@@ -229,7 +232,7 @@ function deriveHeatmap(block: ChartBlock, rows: readonly ChartRow[], context: Fi
         // The runtime draws the first category of a y axis at the origin. The inverted axis puts the first row
         // of the order at the top, thus the matrix reads down as the run ordered it.
         inverse: true,
-        data: yCategories.map(String),
+        data: yTexts,
         ...axisNameFields("y", categoryAxisTitle(context.labels, y.value)),
         ...LINELESS_AXIS,
         // A matrix of many rows holds more names than its height fits. The runtime then shows each name that
@@ -243,7 +246,7 @@ function deriveHeatmap(block: ChartBlock, rows: readonly ChartRow[], context: Fi
     const matrix: EchartOption = { type: "heatmap", itemStyle: { borderColor: "#ffffff", borderWidth: HEATMAP_CELL_GAP_PX }, data };
 
     const tracks = encoding.tracks ?? [];
-    const band = underBand(xCategories, hidden);
+    const band = underBand(xTexts, hidden);
     if (tracks.length === 0 && xTree === undefined && yTree === undefined) {
         const body = PLAIN_TOP_PX + yCategories.length * HEATMAP_ROW_PX + band;
         if (body <= CHART_BODY_PX) {
@@ -267,7 +270,7 @@ function deriveHeatmap(block: ChartBlock, rows: readonly ChartRow[], context: Fi
 
     const titles = strips.value.map((strip) => strip.title);
     let longest = 0;
-    for (const name of [...yCategories.map(String), ...titles]) longest = Math.max(longest, name.length);
+    for (const name of [...yTexts, ...titles]) longest = Math.max(longest, name.length);
     const labelMargin = Math.max(LABEL_MARGIN_MIN_PX, Math.round(longest * CHART_PAGE_TEXT_PX * LABEL_CHARACTER_SHARE) + LABEL_MARGIN_PAD_PX);
     // The tree of y sits at the left of the row names, and a y title sits between the tree and the names.
     const yTitled = yAxis.name !== undefined;
@@ -321,7 +324,7 @@ function deriveHeatmap(block: ChartBlock, rows: readonly ChartRow[], context: Fi
     const yAxes: EchartOption[] = [{ ...yAxis, ...leafLabels }];
     if (tracks.length > 0) {
         grid.push({ left, right: COLOR_SCALE_GRID_RIGHT, top: stripTop, height: tracks.length * HEATMAP_STRIP_PX });
-        xAxes.push({ type: "category", gridIndex: 1, data: xCategories.map(String), ...LINELESS_AXIS, axisLabel: { show: false } });
+        xAxes.push({ type: "category", gridIndex: 1, data: xTexts, ...LINELESS_AXIS, axisLabel: { show: false } });
         yAxes.push({ type: "category", gridIndex: 1, inverse: true, data: titles, ...LINELESS_AXIS, ...leafLabels });
     }
     const treeSeries: EchartOption[] = [];
@@ -407,13 +410,13 @@ function dendrogramSeries(gridIndex: number, tree: CheckedTree, axis: "x" | "y")
  * The band under the matrix of a taller body, in pixels: the axis title, and the x labels as the layout
  * discipline turns them. A hidden label takes no room.
  */
-function underBand(xCategories: ReadonlyArray<Cell | undefined>, hidden: boolean): number {
+function underBand(xTexts: readonly string[], hidden: boolean): number {
     if (hidden) return TITLE_BAND_PX;
-    if (xCategories.length <= TURN_45_COUNT) return TITLE_BAND_PX + LEVEL_LABEL_PX;
+    if (xTexts.length <= TURN_45_COUNT) return TITLE_BAND_PX + LEVEL_LABEL_PX;
     let longest = 0;
-    for (const category of xCategories) longest = Math.max(longest, String(category).length);
+    for (const text of xTexts) longest = Math.max(longest, text.length);
     const length = longest * CHART_PAGE_TEXT_PX * LABEL_CHARACTER_SHARE;
-    return TITLE_BAND_PX + Math.ceil(xCategories.length <= TURN_90_COUNT ? length * Math.SQRT1_2 : length);
+    return TITLE_BAND_PX + Math.ceil(xTexts.length <= TURN_90_COUNT ? length * Math.SQRT1_2 : length);
 }
 
 /** The band under the matrix as a share of the body, which stops at the largest body. */

@@ -48,6 +48,7 @@ import {
 } from "../contracts/report-blocks.js";
 import { declaredForColumn } from "../contracts/report-reference.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
+import { nullProtoRecord } from "../lib/null-proto.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { normalizeEchartSpec } from "../tools/display/normalize-echart-spec.js";
 import { type PresetAxisTitles, type PresetClassification } from "./chart-presets.js";
@@ -95,6 +96,7 @@ import {
     guideLine,
     guideMarkLine,
     isNullCategory,
+    nameEmptyCells,
     noNumberFault,
     orderCategories,
     orderQuickCategories,
@@ -201,6 +203,8 @@ type ResolvedChartBlock = {
     orientation: ChartOrientation;
     focus?: readonly string[];
     facet?: string;
+    /** The name of the rows with no category, by the column that lacks it. */
+    noGroup?: ReadonlyMap<string, string>;
 };
 
 /**
@@ -528,17 +532,14 @@ function deriveRaw(
     }
     const quick = resolveQuickPath(block.id, chartType, encoding, rows, columns, labels, orientation);
     if (quick.isErr()) return err(quick.error);
-    return deriveBase(
-        {
-            ...quick.value.block,
-            meanings,
-            focus: block.focus,
-            facet: stackedFacet === undefined ? undefined : channelColumn(stackedFacet),
-        },
-        quick.value.rows,
-        columns,
-        inputs.marks,
-    );
+    const resolved = {
+        ...quick.value.block,
+        meanings,
+        focus: block.focus,
+        facet: stackedFacet === undefined ? undefined : channelColumn(stackedFacet),
+    };
+    const named = nameEmptyCells(quick.value.rows, categoryColumns(resolved, quick.value.rows), columns);
+    return deriveBase({ ...resolved, noGroup: named.noGroup }, named.rows, columns, inputs.marks);
 }
 
 /** The members that the canonical figures add. A chart type with no figure module reads none of them. */
@@ -1025,7 +1026,7 @@ function deriveTransformedRows(rows: readonly ChartRow[], derived: ReadonlyArray
     const columns = derived.map((entry) => ({ name: entry.name, values: transformColumn(rows, entry.column, entry.transform) }));
     const out: ChartRow[] = [];
     for (const [index, row] of rows.entries()) {
-        const next: ChartRow = { ...row };
+        const next: ChartRow = Object.assign(nullProtoRecord<Cell>(), row);
         let complete = true;
         for (const column of columns) {
             const value = column.values[index] ?? null;
@@ -1404,9 +1405,9 @@ function derivePointForm(
     const focused = focusSet(block.id, block.focus, rows.length, group === undefined ? [] : firstAppearance(rows.map((row) => row[group])));
     if (focused.isErr()) return err(focused.error);
 
-    const xAxis = orderedAxis(block.id, rows, x, "x", axisTitles(block.labels, x), block.orders.x, namesCategories(block.meanings, x));
+    const xAxis = orderedAxis(block.id, rows, x, "x", axisTitles(block.labels, x), block.orders.x, namesCategories(block.meanings, x), block.noGroup?.get(x));
     if (xAxis.isErr()) return err(xAxis.error);
-    const yAxis = orderedAxis(block.id, rows, y, "y", axisTitles(block.labels, y), block.orders.y, namesCategories(block.meanings, y));
+    const yAxis = orderedAxis(block.id, rows, y, "y", axisTitles(block.labels, y), block.orders.y, namesCategories(block.meanings, y), block.noGroup?.get(y));
     if (yAxis.isErr()) return err(yAxis.error);
     // A line runs along its x axis. An ordered category axis sets that order, and every other axis reads the cells.
     const xPlaces = block.orders.x !== undefined ? categoryPlaces(xAxis.value) : undefined;
@@ -1485,8 +1486,8 @@ function deriveHistogram(
  * A five-number summary per category, plus a paired scatter series for the outliers.
  *
  * A slot of fewer than five values holds no box, thus it draws its median as a short line, and its points
- * show each value where the chart draws points. A grouped box draws its points on the hidden slot axis, each
- * point inside the slot of its group.
+ * show each value where the chart draws points. A grouped box draws its points and its outliers on the hidden slot
+ * axis, each one inside the slot of its group.
  */
 function deriveBox(
     block: ResolvedChartBlock,
@@ -1532,7 +1533,7 @@ function deriveBox(
             // The points of a category already draw each outlier.
             if (samples !== "none") continue;
             for (const place of summary.outliers) {
-                outliers.data.push([index, values[place] ?? Number.NaN]);
+                outliers.data.push([roundFraction(index + slot.center), values[place] ?? Number.NaN]);
                 outliers.rows.push(slotRows[place] ?? 0);
             }
         }
@@ -1564,6 +1565,7 @@ function deriveBox(
                 [SERIES_ROWS_MEMBER]: Uint32Array.from(outliers.rows),
                 ...groupMember(groupColumn, lane.name),
             };
+            if (grouped) outlierMarks.xAxisIndex = 1;
             if (lane.name !== undefined) outlierMarks.name = categoryName(lane.name);
             series.push(outlierMarks);
         }
@@ -1590,7 +1592,7 @@ function deriveBox(
     };
     if (points.data.length > 0) Object.assign(categoryAxis, JITTERED_AXIS);
     return ok({
-        xAxis: slotted.length > 0 ? [categoryAxis, slotAxis(categories.length)] : categoryAxis,
+        xAxis: series.some(({ xAxisIndex }) => xAxisIndex === 1) ? [categoryAxis, slotAxis(categories.length)] : categoryAxis,
         yAxis: { type: "value", ...yAxisName(axisTitle(block.labels, y)) },
         series,
     });
@@ -2014,7 +2016,7 @@ function axesOf(
     if (xResult.isErr()) return err(xResult.error);
     const yResult = requireColumn(block, rows, columns, "y");
     if (yResult.isErr()) return err(yResult.error);
-    const ordered = orderQuickCategories(block.id, rows, xResult.value, block.orders.x);
+    const ordered = orderQuickCategories(block.id, rows, xResult.value, block.orders.x, block.noGroup?.get(xResult.value));
     if (ordered.isErr()) return err(ordered.error);
     return ok({ x: xResult.value, y: yResult.value, categories: ordered.value });
 }
@@ -3751,6 +3753,31 @@ function transformedName(transform: ChartTransform, column: string): string {
 }
 
 /**
+ * The columns whose cells name a category that the chart draws as a text: on an axis, a part, a slice, or an indicator. The
+ * group column of a chart that places its groups side by side is none, because its series state an empty cell as null.
+ */
+function categoryColumns({ chartType, encoding: { x, y, group }, facet, meanings }: ResolvedChartBlock, rows: readonly ChartRow[]): (string | undefined)[] {
+    switch (chartType) {
+        case "bar":
+        case "box":
+        case "violin":
+            return [x];
+        case "stacked-bar":
+        case "normalized-bar":
+            return [x, group, facet];
+        case "radar":
+            return [x, group];
+        case "pie":
+            return [group];
+        case "line":
+        case "scatter":
+            return [x, y].filter((column) => column !== undefined && isCategoryColumn(rows, column, namesCategories(meanings, column)));
+        case "histogram":
+            return [];
+    }
+}
+
+/**
  * One cell as a category axis reads it. The chart runtime reads a number on a category axis as the place of a
  * category and never as its name, thus a number gives its text and the point draws at its own category.
  */
@@ -3787,6 +3814,7 @@ function orderedAxis(
     titles: AxisTitles,
     order: ChannelOrder | undefined,
     categorical: boolean,
+    noGroup: string | undefined,
 ): Result<EchartOption, RenderProblem> {
     const inferred = inferAxis(rows, column, axis, titles, categorical);
     if (order === undefined) {
@@ -3798,7 +3826,10 @@ function orderedAxis(
     const sorted = orderCategories(
         blockId,
         rows.length,
-        (index) => String(rows[index]?.[column]),
+        (index) => {
+            const category = rows[index]?.[column];
+            return category === undefined || category === noGroup ? undefined : String(category);
+        },
         isUnknownArray(inferred.data) ? inferred.data : [],
         order,
         (index) => rows[index]?.[order.by],
@@ -3973,18 +4004,23 @@ function axisTitles(labels: ColumnLabels, column: string): AxisTitles {
     return { value: axisTitle(labels, column), category: categoryAxisTitle(labels, column) };
 }
 
+/** Whether a column draws a category axis: `categorical` marks it as a name, or one of its cells is a text that is no number. */
+function isCategoryColumn(rows: readonly ChartRow[], column: string, categorical: boolean): boolean {
+    return categorical || rows.some((row) => isNonNumericString(row[column]));
+}
+
 /**
- * The axis for a line or a scatter column. A column that `categorical` marks as a name, and a column with any
- * non-numeric string cell, is a category axis with its distinct values as strings. Any other column is a value
- * axis with `scale: true`.
+ * The axis for a line or a scatter column. A category axis holds the distinct values as strings, and no category for an
+ * empty cell, because a composition draws no such row. Any other column is a value axis with `scale: true`.
  *
  * The `axis` argument names the channel that the column feeds, and the helper of the figure rules places the
  * name. The column decides the axis type, and the type decides the title: a value axis always names its
  * quantity, and a category axis names a declared title alone.
  */
 function inferAxis(rows: readonly ChartRow[], column: string, axis: "x" | "y", titles: AxisTitles, categorical: boolean): EchartOption {
-    if (categorical || rows.some((row) => isNonNumericString(row[column]))) {
-        return { type: "category", data: firstAppearance(rows.map((row) => row[column])).map(String), ...axisNameFields(axis, titles.category) };
+    if (isCategoryColumn(rows, column, categorical)) {
+        const categories = firstAppearance(rows.map((row) => row[column])).filter((category) => category !== undefined);
+        return { type: "category", data: categories.map(String), ...axisNameFields(axis, titles.category) };
     }
     return { type: "value", scale: true, ...axisNameFields(axis, titles.value) };
 }
