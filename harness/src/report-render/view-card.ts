@@ -14,8 +14,16 @@ import { imageDataUrl } from "./figure-image.js";
 import type { ViewFacts } from "./view-facts.js";
 import { viewTable, type ChartView, type ViewTable } from "./view-rows.js";
 
-/** The rows of one file that a view reads. `hasTypes` says that the format of the file tells a number from a text. */
-export type ViewFileRows = { readonly columns: string[]; readonly rows: ChartRow[]; readonly hasTypes: boolean };
+/**
+ * The rows of one file that a view reads. `hasTypes` says that the format of the file tells a number from a text.
+ * `categories` holds the ones of a column, by its name.
+ */
+export type ViewFileRows = {
+    readonly columns: string[];
+    readonly rows: ChartRow[];
+    readonly hasTypes: boolean;
+    readonly categories?: ReadonlyMap<string, readonly string[]>;
+};
 
 export type ViewCardInput = {
     readonly title: string | undefined;
@@ -75,8 +83,8 @@ export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInp
     return { kind: "card", card, png: picture.png, facts };
 }
 
-function tableOf({ columns, rows, hasTypes }: ViewFileRows): ViewTable {
-    return viewTable(columns, rows, hasTypes);
+function tableOf({ columns, rows, hasTypes, categories }: ViewFileRows): ViewTable {
+    return viewTable(columns, rows, hasTypes, categories);
 }
 
 const GROUND = `<rect width="100%" height="100%" fill="${CHART_GROUND}"/>`;

@@ -224,6 +224,28 @@ describe("the chart of a view for the workbench", () => {
         expect(late.slice(0, 4)).toEqual(["s0", "s1", "s2", "s3"]);
     });
 
+    it("scenario: A value outside the categories", () => {
+        const rows = Array.from({ length: 2_000 }, (_, index) => ({ depth: index, effect: index, state: `s${String(index % 3)}` }));
+        const view = viewOf({ type: "embedding", x: "depth", y: "effect", group: "state" });
+        const mapOf = (states: readonly string[]): EchartOption => {
+            const table = viewTable(["depth", "effect", "state"], rows, true, new Map([["state", states]]));
+            return workbenchChart(view, { table, trees: {} }, PAGE)._unsafeUnwrap().option;
+        };
+        const firstLayers = (option: EchartOption): unknown[] =>
+            seriesOf(option)
+                .map(({ name }) => name)
+                .slice(0, 12);
+
+        const plain = mapOf([]);
+        const ordered = mapOf(["s2", "empty", "s0"]);
+
+        expect(firstLayers(plain)).toEqual(["s0", "s1", "s2", "s2", "s0", "s1", "s1", "s2", "s0", "s0", "s1", "s2"]);
+        // The groups of the file are s2, empty, s0, s1, and each slice moves them by one place. The fourth slice is the first
+        // one whose order shows that the empty category has a place.
+        expect(firstLayers(ordered)).toEqual(["s2", "s0", "s1", "s1", "s2", "s0", "s0", "s1", "s2", "s0", "s1", "s2"]);
+        expect([...drawnColors(ordered)].sort()).toEqual([...drawnColors(plain)].sort());
+    });
+
     it.each([
         [1_999, false],
         [2_000, true],

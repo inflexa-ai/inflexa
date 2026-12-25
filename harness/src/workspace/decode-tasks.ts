@@ -175,21 +175,28 @@ function gzipStart(start: Uint8Array, cap: number): Uint8Array | undefined {
 async function viewFileRows({ files, view, budget }: ViewCardTask): Promise<ViewFiles<ViewFileRows> | FileRefusal | OverBudget> {
     let bytes = 0;
     let cells = 0;
-    const rowsOf = async (file: ViewFile, columns: readonly string[] | undefined): Promise<ViewFileRows | FileRefusal | OverBudget> => {
+    const rowsOf = async (file: ViewFile, columns: readonly string[] | undefined, grouped?: string): Promise<ViewFileRows | FileRefusal | OverBudget> => {
         const { path, archive, format } = file;
         const refused = (refusal: TableRefusal): FileRefusal => ({ kind: "file", path, refusal });
         const named = namedBytes(file.bytes, path, archive && { ...archive, entryCap: Math.min(archive.entryCap, budget.bytes - bytes) });
         if ("kind" in named) return named.refusal.kind === "too_large" && bytes > 0 ? { kind: "over_bytes" } : refused(named);
         bytes += named.byteLength;
         if (bytes > budget.bytes) return { kind: "over_bytes" };
-        const decoded = await decodeTable(format, named, { columns, cellBudget: budget.cells - cells, numericText: false }, readTypedCell);
+        const decoded = await decodeTable(
+            format,
+            named,
+            { columns, cellBudget: budget.cells - cells, numericText: false, storedTextsOf: grouped },
+            readTypedCell,
+        );
         if (decoded.kind === "over_budget" && cells > 0) return { kind: "over_cells", cells: cells + decoded.cells };
         if (decoded.kind !== "rows") return refused(decoded);
         cells += decoded.rows.length * decoded.columns.length;
-        return { columns: decoded.columns, rows: decoded.rows, hasTypes: format === "parquet" || format === "json" };
+        const categories = grouped === undefined || decoded.storedTexts === undefined ? undefined : new Map([[grouped, decoded.storedTexts]]);
+        return { columns: decoded.columns, rows: decoded.rows, hasTypes: format === "parquet" || format === "json", categories };
     };
 
-    const table = await rowsOf(files.table, viewColumns(view));
+    // Only a map of cells draws its groups in the order of the file.
+    const table = await rowsOf(files.table, viewColumns(view), view.chart.type === "embedding" ? view.chart.group : undefined);
     if ("kind" in table) return table;
     const trees: { x?: ViewFileRows; y?: ViewFileRows } = {};
     for (const axis of ["x", "y"] as const) {
