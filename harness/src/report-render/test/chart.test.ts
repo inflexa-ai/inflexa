@@ -1300,15 +1300,6 @@ describe("the volcano classification", () => {
         expect(asArr(asObj(asObj(series[1]).markLine).data).length).toBe(3);
     });
 
-    it("refuses a group channel, because the figure splits its rows by the cuts", () => {
-        const grouped: ChartRow[] = [
-            { gene: "A", lfc: 2.9, p: 0.001, arm: "tumor" },
-            { gene: "B", lfc: -2.4, p: 0.002, arm: "normal" },
-        ];
-        const problem = deriveChartOption(chartBlock("volcano", { x: "lfc", y: "p", group: "arm" }), grouped)._unsafeUnwrapErr();
-        expect(problem.detail).toBe('The volcano chart takes no "group" channel.');
-    });
-
     it("refuses a thresholds member beside a chart type that reads none", () => {
         const block: ChartBlock = { ...chartBlock("bar", { x: "gene", y: "lfc" }, { id: "t1" }), thresholds: { significance: 0.05, effect: 1 } };
         const problem = deriveChartOption(block, rows)._unsafeUnwrapErr();

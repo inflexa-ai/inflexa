@@ -122,6 +122,32 @@ export function categoryName(value: unknown): string {
 }
 
 /**
+ * The category values that carry no finding.
+ *
+ * A preset draws the significance split itself, and an agent derives the same split into a column of its
+ * own. Such a column writes the null group with one of these three forms.
+ */
+const NULL_CATEGORY_TOKENS: ReadonlySet<string> = new Set(["ns", "n.s.", "not significant"]);
+
+/**
+ * True when one category value states no finding.
+ *
+ * The test reads the prettified form of the value and it folds the case, thus `NS` and `not_significant`
+ * both match. `toLowerCase` reads no locale, thus one value gives one answer on every host.
+ */
+export function isNullCategory(value: Cell | undefined): boolean {
+    return value !== undefined && NULL_CATEGORY_TOKENS.has(categoryName(value).trim().toLowerCase());
+}
+
+/** The refusal of a color column that gives no plotted point a color. */
+export function noNumberFault(blockId: string, column: string): RenderProblem {
+    return chartProblem(blockId, `The color column "${column}" holds no number. Give a column of categories as the "group" channel.`);
+}
+
+/** The refusal of a color beside a group. One chart colors by one channel. */
+export const COLOR_BESIDE_GROUP = 'A "color" channel beside a "group" channel is a fault, because one chart colors by one channel.';
+
+/**
  * The lane of each span in turn, for at most `count` spans: the lowest lane whose last span ends under the start
  * of the next span, else a new lane under the others.
  *

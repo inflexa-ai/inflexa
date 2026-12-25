@@ -7,7 +7,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import { readTableCell } from "../contracts/table-cell.js";
-import { isInRange, lassoTest, type ViewChart, type ViewFilter, type ViewOf, type ViewRegion, type ViewRow } from "../contracts/view.js";
+import { isInRange, lassoTest, type ViewChart, type ViewFilter, type ViewGroup, type ViewOf, type ViewRegion, type ViewRow } from "../contracts/view.js";
 import type { ChartRow } from "./chart.js";
 
 /**
@@ -113,11 +113,12 @@ export function viewColumns({ chart, filters }: ChartView): string[] {
 export function filterColumns(filter: ViewFilter): string[] {
     switch (filter.kind) {
         case "number":
-        case "range":
         case "text":
         case "blank":
-        case "set":
             return [filter.column];
+        case "range":
+        case "set":
+            return filter.group === undefined ? [filter.column] : [filter.column, filter.group.column];
         case "rows":
             return [];
         case "region":
@@ -149,17 +150,18 @@ function testOf(filter: ViewFilter, view: ChartView, table: ViewTable): Result<P
         case "number":
             return numbersOf(table, filter.column).map(({ values }) => numberTest(filter, values));
         case "range":
-            return numbersOf(table, filter.column).map(
-                ({ values }) =>
-                    (index) =>
-                        isInRange(at(values, index), filter),
+            return numbersOf(table, filter.column).map(({ values }) =>
+                unless(
+                    filter.exclude,
+                    inGroup(filter.group, table, (index) => isInRange(at(values, index), filter)),
+                ),
             );
         case "text":
             return textsIn(table, filter.column).map(({ values }) => textTest(filter, values));
         case "blank":
             return columnIn(table, filter.column).map((column) => unless(filter.exclude, (index) => cellOf(column, index) === undefined));
         case "set":
-            return columnIn(table, filter.column).map((column) => unless(filter.exclude, setTest(column, filter.values)));
+            return columnIn(table, filter.column).map((column) => unless(filter.exclude, inGroup(filter.group, table, setTest(column, filter.values))));
         case "rows":
             return rowsTest(filter.rows, view, table).map((passes) => unless(filter.exclude, passes));
         case "region":
@@ -172,6 +174,14 @@ function testOf(filter: ViewFilter, view: ChartView, table: ViewTable): Result<P
 }
 
 const unless = (exclude: boolean, matches: Passes): Passes => (exclude ? (index) => !matches(index) : matches);
+
+/** The matches that are also in one group of the chart. */
+function inGroup(group: ViewGroup | undefined, table: ViewTable, matches: Passes): Passes {
+    if (group === undefined) return matches;
+    const column = readColumn(table, group.column);
+    const isIn: Passes = group.value === null ? (index) => cellOf(column, index) === undefined : setTest(column, [group.value]);
+    return (index) => isIn(index) && matches(index);
+}
 
 /** The number at a place, and `NaN` for a missing cell, which fails each comparison but `!==`. */
 const at = (values: Float64Array, index: number): number => values[index] ?? Number.NaN;

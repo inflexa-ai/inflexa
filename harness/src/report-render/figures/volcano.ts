@@ -5,6 +5,8 @@
  * - The null points draw under the signal points, in gray and smaller. The down side takes the blue of the
  *   palette and the up side takes its vermilion.
  * - The legend names each side with the count of its points.
+ * - A `group` or a `color` column gives the colors in place of the sides. A row with no value there draws as a null
+ *   point. The guides and the names stay the ones of the sides.
  * - The eight most significant signal points that carry a name show it. The derivation places each name clear of
  *   the other names and of the points, with a leader line to its point. The names place again for the plot and
  *   the text size of each export, and a name that finds no place clear of the earlier names does not print
@@ -15,18 +17,41 @@
  *   effect. It counts on that side, and it takes a name before each finite p.
  *
  * The classification and the guides read one pair of cuts, the declared thresholds or the preset defaults.
- * Thus the color split lands on the drawn lines. The points come from the composition machinery.
+ * Thus the color split lands on the drawn lines. The points come from the composition machinery, and the figure draws
+ * the rows with a stored p of 0 itself.
  */
 
 import { err, ok, type Result } from "neverthrow";
 
 import { channelColumn, type ChartBlock } from "../../contracts/report-blocks.js";
+import { declaredForColumn } from "../../contracts/report-reference.js";
+import { readTableCell } from "../../contracts/table-cell.js";
 import { expandVolcano, VOLCANO_EFFECT_THRESHOLD, volcanoAxisTitles, type PresetClassification } from "../chart-presets.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
-import type { ChartRow, EchartOption } from "../chart.js";
-import { CHART_PALETTE, MUTED_CHART_COLOR } from "../design.js";
+import type { Cell, ChartRow, EchartOption } from "../chart.js";
+import { CHART_PALETTE, COLOR_SCALE_BAND_PCT, MUTED_CHART_COLOR } from "../design.js";
 import type { RenderProblem } from "../types.js";
-import { FIGURE_RANK_MEMBER, pValueFault, SERIES_ROWS_MEMBER, transformColumn, withFigureGroups, type ChartGroup, type PointRank } from "./common.js";
+import {
+    categoricalPalette,
+    categoryName,
+    chartProblem,
+    COLOR_BESIDE_GROUP,
+    colorScale,
+    continuousScale,
+    FIGURE_RANK_MEMBER,
+    isNullCategory,
+    noNumberFault,
+    plainColumn,
+    pValueFault,
+    SERIES_GROUP_MEMBER,
+    SERIES_ROWS_MEMBER,
+    toNumber,
+    transformColumn,
+    valueAxisTitle,
+    withFigureGroups,
+    type ChartGroup,
+    type PointRank,
+} from "./common.js";
 import {
     axisOf,
     BELOW_RESOLUTION_SYMBOL,
@@ -65,32 +90,83 @@ export const VOLCANO_NAME_SIDES = ["right", "left", "top"] as const;
 const SIDE_COLORS = [CHART_PALETTE[0], CHART_PALETTE[1]] as const;
 
 /** The members of a volcano block that the figure reads. */
-const READS: ReadonlySet<FigureMember> = new Set(["x", "y", "label"]);
+const READS: ReadonlySet<FigureMember> = new Set(["x", "y", "label", "group", "color"]);
 
-/**
- * The volcano classification with the count of each category in its name.
- *
- * The counts read the plotted pair of each row through the preset rule, which is the rule that splits the
- * series. Thus each name counts the points of its own series.
- */
-function countedClassification(
-    base: PresetClassification,
-    xs: readonly (number | null)[],
-    ys: readonly (number | null)[],
-): PresetClassification & { readonly groups: readonly ChartGroup[] } {
-    const counts = new Map<string, number>(base.categories.map((category) => [category.name, 0]));
-    for (let index = 0; index < xs.length; index += 1) {
-        const category = base.categoryOf(xs[index] ?? null, ys[index] ?? null, index);
-        if (category !== undefined) counts.set(category, (counts.get(category) ?? 0) + 1);
+/** One layer of points. A layer with no color of its own takes the color of each point from the scale. */
+type Layer = { readonly name?: string; readonly color?: string; readonly isNull: boolean; readonly group?: string | null };
+
+/** What gives the points their colors. The composition draws one series for each layer, in this order. */
+type Paint = {
+    readonly layers: readonly Layer[];
+    /** The place of the layer of a row, from its plotted pair. */
+    readonly layerOf: (x: number | null, y: number | null, index: number) => number | undefined;
+    /** The groups that no column of the table holds. */
+    readonly groups?: readonly ChartGroup[];
+};
+
+/** The three sides of the change, each with the count of its points in its name. */
+function sidesPaint(base: PresetClassification, xs: readonly (number | null)[], ys: readonly (number | null)[]): Paint {
+    const placeOf = new Map(base.categories.map(({ name }, place) => [name, place]));
+    const layerOf: Paint["layerOf"] = (x, y, index) => placeOf.get(base.categoryOf(x, y, index) ?? "");
+    const counts = base.categories.map(() => 0);
+    for (const [index, x] of xs.entries()) {
+        const place = layerOf(x, ys[index] ?? null, index);
+        if (place !== undefined) counts[place] = (counts[place] ?? 0) + 1;
     }
-    const names = new Map(base.categories.map((category) => [category.name, `${category.name} (${countText(counts.get(category.name) ?? 0)})`]));
+    const groups = base.categories.map(({ name }, place) => ({ name, rows: counts[place] ?? 0 }));
     return {
-        groups: [...counts].map(([name, rows]) => ({ name, rows })),
-        categories: base.categories.map((category) => ({ ...category, name: names.get(category.name) ?? category.name })),
-        categoryOf: (x, y, index) => {
-            const category = base.categoryOf(x, y, index);
-            return category === undefined ? undefined : names.get(category);
-        },
+        groups,
+        layers: groups.map(({ name, rows }, place) => ({
+            name: `${name} (${countText(rows)})`,
+            color: SIDE_COLORS[place] ?? MUTED_CHART_COLOR,
+            isNull: SIDE_COLORS[place] === undefined,
+        })),
+        layerOf,
+    };
+}
+
+/** The most groups of a volcano plot. Each one is a layer, and a column can hold a value for each row. */
+const MAX_GROUPS = 500;
+
+/** The values of a column in the plotted rows, in the order of their first row. Two values with one name in the legend have one color. */
+function groupPaint(cells: readonly (Cell | undefined)[], plotted: readonly number[]): Paint {
+    const values = [...new Set(plotted.map((index) => cells[index]))];
+    const names = [...new Set(values.flatMap((cell) => (cell === undefined || isNullCategory(cell) ? [] : [categoryName(cell)])))];
+    const palette = categoricalPalette(names.length);
+    const colors = new Map(names.map((name, place) => [name, palette[place % palette.length]]));
+    const layers = values.map((cell): Layer => {
+        const name = cell === undefined ? undefined : categoryName(cell);
+        const color = name === undefined ? undefined : colors.get(name);
+        return { name, color: color ?? MUTED_CHART_COLOR, isNull: color === undefined, group: cell === undefined ? null : String(cell) };
+    });
+    const placeOf = new Map(values.map((cell, place) => [cell, place]));
+    return { layers, layerOf: (x, y, index) => (x === null || y === null ? undefined : placeOf.get(cells[index])) };
+}
+
+/** The cell of each row, and `undefined` for a missing one, as a table of a view reads it. */
+function cellsOf(rows: readonly ChartRow[], column: string): (Cell | undefined)[] {
+    return rows.map((row) => {
+        const cell = Object.hasOwn(row, column) ? row[column] : undefined;
+        return typeof cell === "string" && readTableCell(cell).kind === "missing" ? undefined : cell;
+    });
+}
+
+/** The points on the scale, then the points with no number. */
+function scalePaint(numbers: readonly (number | null)[], name: string): Paint {
+    return {
+        layers: [
+            { name, isNull: false },
+            { name, isNull: true, color: MUTED_CHART_COLOR },
+        ],
+        layerOf: (x, y, index) => (x === null || y === null ? undefined : numbers[index] === null ? 1 : 0),
+    };
+}
+
+/** The split of the composition by the layers. A name in the legend is not the key of a layer, because two values can have one name. */
+function splitOf({ layers, layerOf }: Paint): PresetClassification {
+    return {
+        categories: layers.map(({ isNull }, place) => ({ name: String(place), muted: isNull })),
+        categoryOf: (x, y, index) => layerOf(x, y, index)?.toString(),
     };
 }
 
@@ -139,8 +215,29 @@ function deriveVolcano(block: ChartBlock, rows: readonly ChartRow[], context: Fi
     // A stored zero draws at the top of the plotted range, thus the counts and the names read it there. The
     // composition reads the transformed column, which drops it, and the figure draws it in a series of its own.
     const ys = finite.map((value, index) => (zeros.has(index) ? zeroY : value));
-    const counted = countedClassification(base, xs, ys);
-    const composed = context.compose(expansion.composition, { preset: volcanoAxisTitles(x.value), classification: counted });
+    const source = { blockId: context.blockId, rows, columns: context.columns };
+    const group = plainColumn("volcano", encoding, "group", source);
+    if (group.isErr()) return err(group.error);
+    const color = plainColumn("volcano", encoding, "color", source);
+    if (color.isErr()) return err(color.error);
+    if (group.value !== undefined && color.value !== undefined) return err(chartProblem(context.blockId, COLOR_BESIDE_GROUP));
+    const plotted = [...xs.keys()].filter((index) => xs[index] !== null && ys[index] !== null);
+    const colorColumn = color.value;
+    const numbers = colorColumn === undefined ? undefined : cellsOf(rows, colorColumn).map(toNumber);
+    if (colorColumn !== undefined && plotted.length > 0 && plotted.every((index) => numbers?.[index] === null))
+        return err(noNumberFault(context.blockId, colorColumn));
+    const titles = volcanoAxisTitles(x.value);
+    let paint = sidesPaint(base, xs, ys);
+    if (numbers !== undefined) paint = scalePaint(numbers, valueAxisTitle(context.labels, pColumn, titles.y));
+    if (group.value !== undefined) {
+        paint = groupPaint(cellsOf(rows, group.value), plotted);
+        const count = paint.layers.length;
+        if (count > MAX_GROUPS) {
+            const detail = `The group column "${group.value}" has ${String(count)} groups, and a volcano plot takes ${String(MAX_GROUPS)} at most.`;
+            return err(chartProblem(context.blockId, detail));
+        }
+    }
+    const composed = context.compose(expansion.composition, { preset: titles, classification: splitOf(paint) });
     if (composed.isErr()) return err(composed.error);
 
     const reach = largest(xs.flatMap((value, index) => (value !== null && ys[index] !== null ? [Math.abs(value)] : [])));
@@ -169,58 +266,73 @@ function deriveVolcano(block: ChartBlock, rows: readonly ChartRow[], context: Fi
             ),
         ),
     );
-    const legend = parseUnknownRecord(option.legend) ?? {};
-    const drawn = {
-        ...option,
-        ...text.member,
-        // The legend names the three sides alone, and never the series of the point names.
-        legend: { ...legend, data: seriesOf(option).map((series) => series.name) },
-        xAxis: { ...axisOf(option, "xAxis"), ...symmetricRange(end) },
-        yAxis: { ...axisOf(option, "yAxis"), min: plot.y.min, max: plot.y.max },
-        series: [
-            ...seriesOf(option).map((series, place) => ({ ...series, ...sideLayer(place, DENSE_SIGNAL_SYMBOL_PX, DENSE_NULL_SYMBOL_PX) })),
-            ...zeroSeries(counted, zeroRows, xs, zeroY, labelColumn === undefined ? undefined : (index) => String(rows[index]?.[labelColumn])),
-            ...text.page,
-        ],
+    const nameOf = labelColumn === undefined ? undefined : (index: number) => rows[index]?.[labelColumn];
+    const itemOf = (index: number): unknown => {
+        const number = numbers?.[index] ?? null;
+        const value = [xs[index] ?? 0, ys[index] ?? 0, ...(number === null ? [] : [number])];
+        const name = nameOf?.(index);
+        return name === undefined ? value : { name: String(name), value };
     };
-    const rank: PointRank = { rows: Uint32Array.from(ranked), count: VOLCANO_LABEL_COUNT };
-    return ok({ ...withFigureGroups(drawn, counted.groups), [FIGURE_RANK_MEMBER]: labelColumn === undefined ? undefined : rank });
-}
-
-/** The style of the points of one side, by the place of the side: the two signal sides, then the null side. */
-function sideLayer(place: number, signalPx: number, nullPx: number): EchartOption {
-    const signal = SIDE_COLORS[place];
-    if (signal !== undefined) return pointLayer(signal, signalPx, DENSE_SIGNAL_OPACITY);
-    return pointLayer(MUTED_CHART_COLOR, nullPx, DENSE_NULL_OPACITY, DENSE_NULL_Z);
-}
-
-/**
- * The series of the stored zeros: one series for each side that holds one, under the name and in the style of
- * that side, with the upward triangle at the drawn height. The series follow the points of the composition.
- */
-function zeroSeries(
-    classification: PresetClassification,
-    zeroRows: readonly number[],
-    xs: readonly (number | null)[],
-    zeroY: number,
-    nameOf: ((index: number) => string) | undefined,
-): EchartOption[] {
-    return classification.categories.flatMap((category, place) => {
-        const members = zeroRows.filter((index) => classification.categoryOf(xs[index] ?? null, zeroY, index) === category.name);
-        const data = members.map((index) => (nameOf === undefined ? [xs[index] ?? 0, zeroY] : { name: nameOf(index), value: [xs[index] ?? 0, zeroY] }));
-        if (data.length === 0) return [];
+    const composedSeries = seriesOf(option);
+    const composedLayers = paint.layers.map((layer, place): EchartOption => ({
+        ...composedSeries[place],
+        ...layerFields(layer, DENSE_SIGNAL_SYMBOL_PX, DENSE_NULL_SYMBOL_PX),
+    }));
+    if (numbers !== undefined) {
+        // The large path of the runtime draws one fill, and a scale gives each point its own.
+        const scaled = rowsByLayer(paint, xs, finite)[0] ?? [];
+        composedLayers[0] = { ...composedLayers[0], large: false, data: scaled.map(itemOf) };
+    }
+    const zeroMembers = rowsByLayer(paint, xs, ys, zeroRows);
+    const zeroLayers = paint.layers.flatMap((layer, place): EchartOption[] => {
+        const members = zeroMembers[place] ?? [];
+        if (members.length === 0) return [];
         return [
             {
                 type: "scatter",
-                name: category.name,
                 symbol: BELOW_RESOLUTION_SYMBOL,
-                ...sideLayer(place, BELOW_RESOLUTION_SYMBOL_PX, BELOW_RESOLUTION_SYMBOL_PX),
+                ...layerFields(layer, BELOW_RESOLUTION_SYMBOL_PX, BELOW_RESOLUTION_SYMBOL_PX),
                 tooltip: BELOW_RESOLUTION_TOOLTIP,
-                data,
+                data: members.map(itemOf),
                 [SERIES_ROWS_MEMBER]: Uint32Array.from(members),
             },
         ];
     });
+    const composedNames = [...new Set(paint.layers.flatMap(({ name }) => name ?? []))];
+    const drawn: EchartOption = {
+        ...option,
+        ...text.member,
+        // The legend names the layers alone, and never the series of the point names.
+        legend: numbers === undefined ? { ...parseUnknownRecord(option.legend), data: composedNames } : { show: false },
+        xAxis: { ...axisOf(option, "xAxis"), ...symmetricRange(end) },
+        yAxis: { ...axisOf(option, "yAxis"), min: plot.y.min, max: plot.y.max },
+        series: [...composedLayers, ...zeroLayers, ...text.page],
+    };
+    if (numbers !== undefined && colorColumn !== undefined) {
+        const scale = continuousScale(plotted.flatMap((index) => numbers[index] ?? []));
+        const map = colorScale(scale, valueAxisTitle(context.labels, colorColumn), colorColumn, declaredForColumn(context.meanings, colorColumn));
+        const seriesIndex = zeroMembers[0]?.length ? [0, composedLayers.length] : [0];
+        drawn.grid = { right: `${String(COLOR_SCALE_BAND_PCT)}%` };
+        drawn.visualMap = [{ type: "continuous", seriesIndex, dimension: 2, ...map }];
+    }
+    const withGroups = paint.groups === undefined ? drawn : withFigureGroups(drawn, paint.groups);
+    const rank: PointRank = { rows: Uint32Array.from(ranked), count: VOLCANO_LABEL_COUNT };
+    return ok({ ...withGroups, [FIGURE_RANK_MEMBER]: labelColumn === undefined ? undefined : rank });
+}
+
+/** The rows of `among` with a plotted pair, for each layer. */
+function rowsByLayer(paint: Paint, xs: readonly (number | null)[], ys: readonly (number | null)[], among: Iterable<number> = xs.keys()): number[][] {
+    const members: number[][] = paint.layers.map(() => []);
+    for (const index of among) {
+        const place = paint.layerOf(xs[index] ?? null, ys[index] ?? null, index);
+        if (place !== undefined) members[place]?.push(index);
+    }
+    return members;
+}
+
+function layerFields({ name, color, isNull, group }: Layer, signalPx: number, nullPx: number): EchartOption {
+    const look = isNull ? pointLayer(color, nullPx, DENSE_NULL_OPACITY, DENSE_NULL_Z) : pointLayer(color, signalPx, DENSE_SIGNAL_OPACITY);
+    return { name, ...look, [SERIES_GROUP_MEMBER]: group };
 }
 
 /** The volcano figure module. */
