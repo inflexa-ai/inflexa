@@ -44,10 +44,8 @@ export const DENSE_NULL_SYMBOL_PX = 3;
 export const DENSE_SIGNAL_OPACITY = 0.85;
 export const DENSE_NULL_OPACITY = 0.45;
 
-/**
- * The drawing order of a null layer. The runtime draws a scatter at the order 2, thus a null layer at 1 draws
- * under the signal points whatever its place in the series list.
- */
+/** The drawing order of a signal layer and of a null layer, thus a null layer draws under the others whatever its place in the series list. */
+const DENSE_SIGNAL_Z = 2;
 export const DENSE_NULL_Z = 1;
 
 /**
@@ -262,8 +260,11 @@ export function axisOf(option: EchartOption, key: "xAxis" | "yAxis"): EchartOpti
     return parseUnknownRecord(option[key]) ?? {};
 }
 
-/** The fields of one layer of points: the fill, the opacity, the symbol size, and the drawing order. */
-export function pointLayer(color: string, size: number, opacity: number, z?: number): EchartOption {
+/**
+ * The fields of one layer of points: the fill, the opacity, the symbol size, and the drawing order. The order always has
+ * a value, because the runtime reads an `undefined` one as 0 and not as its default.
+ */
+export function pointLayer(color: string | undefined, size: number, opacity: number, z = DENSE_SIGNAL_Z): EchartOption {
     return { itemStyle: { color, opacity }, symbolSize: size, z };
 }
 
