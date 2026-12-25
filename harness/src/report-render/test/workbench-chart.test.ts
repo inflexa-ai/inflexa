@@ -111,6 +111,20 @@ describe("the chart of a view for the workbench", () => {
         ]);
     });
 
+    it("a lasso around the drawn place of a p value of 0 keeps its row", () => {
+        const { zeroAt = Number.NaN } = chartOf(viewOf(VOLCANO)).axes.y;
+        const corners = [
+            [1.5, zeroAt - 0.1],
+            [2.5, zeroAt - 0.1],
+            [2.5, zeroAt + 0.1],
+            [1.5, zeroAt + 0.1],
+        ].map(([x = 0, height = 0]): [number, number] => [x, 10 ** -height]);
+        const y = { column: "p", log: true, zero: 10 ** -zeroAt };
+        const region = { kind: "lasso", x: { column: "effect" }, y, corners } as const;
+
+        expect(pointsOf(chartOf(viewOf(VOLCANO, { filters: [{ kind: "region", region }] }))).map(({ row }) => row)).toEqual([3]);
+    });
+
     it.each([
         ["a scatter plot", { type: "scatter", x: "effect", y: "p" }],
         ["a scatter plot with groups", { type: "scatter", x: "effect", y: "p", group: "arm" }],
