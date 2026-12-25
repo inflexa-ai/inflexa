@@ -129,6 +129,41 @@ describe("walkToRecords and decodeRecords", () => {
         );
     });
 
+    test("gives a Zarr store as one folder, and enters it only as the scope (scenario: A Zarr store in the scope)", async () => {
+        touch(
+            "v2.zarr/.zgroup",
+            "v2.zarr/obs/n_counts/.zarray",
+            "v2.zarr/obs/n_counts/0",
+            "v2.zarr/obs/.zgroup",
+            "v3.zarr/zarr.json",
+            "v3.zarr/X/zarr.json",
+            "v3.zarr/X/c/0",
+            "raw/counts.csv",
+        );
+        for (const hidden of [false, true]) {
+            const { index, events } = decode(root, await walkBytes(root, { ...OPTS, hidden }));
+            expect(events).toEqual(["scope read", "end"]);
+            expect(rows(index).sort()).toEqual([
+                `${join(root, "raw")} folder false 1`,
+                `${join(root, "raw", "counts.csv")} file false 2`,
+                `${join(root, "v2.zarr")} folder false 1`,
+                `${join(root, "v3.zarr")} folder false 1`,
+            ]);
+        }
+        const v3 = decode(join(root, "v3.zarr"), await walkBytes(join(root, "v3.zarr")));
+        expect(rows(v3.index)).toContain(`${join(root, "v3.zarr", "X", "c", "0")} file false 3`);
+        const v2 = decode(join(root, "v2.zarr"), await walkBytes(join(root, "v2.zarr")));
+        expect(rows(v2.index)).toContain(`${join(root, "v2.zarr", "obs", "n_counts", "0")} file false 3`);
+    });
+
+    test("a folder or a link with the name of a store file makes no store", async () => {
+        touch("a/zarr.json/x.csv", "b/x.csv");
+        symlinkSync("gone", join(root, "b", ".zgroup"));
+        const { index } = decode(root, await walkBytes(root));
+        expect(rows(index)).toContain(`${join(root, "a", "zarr.json", "x.csv")} file false 3`);
+        expect(rows(index)).toContain(`${join(root, "b", "x.csv")} file false 2`);
+    });
+
     test("the scope read record lands in its own write, before the walk ends", async () => {
         touch("a/1.csv");
         const chunks = await walkBytes(root);

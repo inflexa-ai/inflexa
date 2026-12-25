@@ -44,8 +44,11 @@ export const ENTRY_KIND = { file: 0, folder: 1, symlink: 2 } as const;
 /** One value of {@link ENTRY_KIND}. */
 export type EntryKindCode = (typeof ENTRY_KIND)[keyof typeof ENTRY_KIND];
 
+/** Each Zarr store holds one of these files at its root, by its version and by its kind (a group or an array). */
+const ZARR_STORE_FILES: ReadonlySet<string> = new Set(["zarr.json", ".zgroup", ".zarray"]);
+
 /** The facts of a folder entry that the walk reads, from one `readdir` with the file types. */
-export type SearchDirent = Pick<Dirent, "name" | "isDirectory" | "isSymbolicLink">;
+export type SearchDirent = Pick<Dirent, "name" | "isDirectory" | "isFile" | "isSymbolicLink">;
 
 /** Reads the entries of one folder. A test replaces it to count the reads or to hold one. A failure must reject, never throw. */
 export type ReadEntries = (path: string) => Promise<readonly SearchDirent[]>;
@@ -151,7 +154,8 @@ class RecordEncoder {
 /**
  * Walk `scope` and hand its records to `write`. The walk keeps `width` reads in flight from a LIFO stack of folders, thus
  * it goes deep first and the stack stays small. It takes no `stat`, does not enter a symbolic link (the dirent type of a
- * link is not a folder), skips a folder that it cannot read, and drops a hidden entry unless `opts.hidden`. A failed read
+ * link is not a folder), skips a folder that it cannot read, drops a hidden entry unless `opts.hidden`, and gives a Zarr
+ * store as one folder with no entries, unless the scope itself is a store. A failed read
  * of the scope itself is a scope error record. `signal` stops the walk with no further record, as a kill of the child does.
  */
 export function walkToRecords(scope: string, opts: WalkOpts, read: ReadEntries, write: WriteRecords, signal?: AbortSignal): ResultAsync<void, WalkWriteError> {
@@ -168,6 +172,7 @@ export function walkToRecords(scope: string, opts: WalkOpts, read: ReadEntries, 
     let writeFailure: WalkWriteError | null = null;
     let scopeFailed = false;
     let finished = false;
+    let scopeIsStore = false;
 
     function send(bytes: Uint8Array): void {
         if (writeFailure !== null) return;
@@ -192,6 +197,9 @@ export function walkToRecords(scope: string, opts: WalkOpts, read: ReadEntries, 
     }
 
     function emit(folder: number, path: string, depth: number, dirents: readonly SearchDirent[]): void {
+        const isStore = dirents.some((dirent) => ZARR_STORE_FILES.has(dirent.name) && dirent.isFile());
+        if (folder === 0) scopeIsStore = isStore;
+        else if (isStore && !scopeIsStore) return;
         const childDepth = depth + 1;
         // The loop can flush many buffers past MAX_PENDING_WRITES, because the guard runs only between reads. The bound:
         // the records of one folder are smaller than the dirent list that `readdir` already holds, thus the memory of the
