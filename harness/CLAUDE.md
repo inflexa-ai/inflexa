@@ -522,8 +522,9 @@ is an embedder concern.
   a quote of a report. The model gets them as structured context, never as text
   that the person typed. The app also adds one `view`: what the person has open
   (`src/contracts/view.ts`). No person attached it, thus it never refuses a
-  message. A reader ignores a kind that it does not know. These files hold the
-  contract and its use:
+  message. Only the agent gets it: no frame and no transcript holds it. A reader
+  ignores a kind that it does not know. These files hold the contract and its
+  use:
   - `src/contracts/turn-references.ts` holds the wire contract: the Zod schemas
     and their bounds. It imports only `zod`, thus a browser can use it. To add a
     kind of reference, add its schema to the union here.

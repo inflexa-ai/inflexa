@@ -141,4 +141,5 @@ export type {
     StepTurnReference,
     FindingTurnReference,
     TurnReference,
+    AttachedReference,
 } from "./turn-references.js";

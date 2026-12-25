@@ -23,7 +23,7 @@ import { z } from "zod";
 
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import type { ChatErrorEvent, ChatFrame, EventSource, FinishEvent } from "../contracts/chat-events.js";
-import type { TurnReference } from "../contracts/turn-references.js";
+import { attachedOf, type TurnReference } from "../contracts/turn-references.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { createConversationDisplayRecorder } from "../memory/conversation-display-recorder.js";
@@ -984,7 +984,8 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
 
     const userText = userTextOf(opening.userMessage);
     const author = input.author === undefined ? {} : { author: input.author };
-    const references = input.references !== undefined && input.references.length > 0 ? { references: [...input.references] } : {};
+    const attached = attachedOf(input.references ?? []);
+    const references = attached.length > 0 ? { references: attached } : {};
     const recorder = createConversationDisplayRecorder({
         userText,
         ...author,

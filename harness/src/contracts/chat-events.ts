@@ -12,7 +12,7 @@
  */
 
 import type { ChatPart } from "./chat-parts.js";
-import type { TurnReference } from "./turn-references.js";
+import type { AttachedReference } from "./turn-references.js";
 import type { TokenUsageRollup } from "./usage.js";
 
 /**
@@ -224,7 +224,7 @@ export type MessageStartEvent =
           /** The origin of the turn, on the first frame of the turn only. */
           origin?: TurnOriginOfFrame;
           /** Typed references attached to this user message apart from its prose text. */
-          references?: TurnReference[];
+          references?: AttachedReference[];
           source: EventSource;
       }
     | {

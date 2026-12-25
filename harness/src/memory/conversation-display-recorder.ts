@@ -5,7 +5,7 @@ import type { ChatFrame, ChatPartFrame, EventSource } from "../contracts/chat-ev
 import { applyChatFrame, checkChatPart, isRootFrame, toChatFrame } from "../contracts/chat-frame.js";
 import type { CompactionPart } from "../contracts/chat-parts.js";
 import type { ChatMessage, MessagePart } from "../contracts/message.js";
-import type { TurnReference } from "../contracts/turn-references.js";
+import type { AttachedReference } from "../contracts/turn-references.js";
 import { PART_REGISTRY, type ChatPartType } from "../contracts/part-registry.js";
 import { createSubAgentActivityTracker } from "../contracts/subagent-activity.js";
 import type { EmitEvent, EmitFn } from "../loop/types.js";
@@ -63,7 +63,7 @@ export type ConversationDisplayRecorderOptions = {
     /** Who sent the user message. The `message-start` of the user message carries it when present. */
     readonly author?: string;
     /** Typed references attached to the opening user message. */
-    readonly references?: readonly TurnReference[];
+    readonly references?: readonly AttachedReference[];
     /** The root agent of the turn. Its call path is `[agentId]`, and an event with a longer path is from a sub-agent. */
     readonly agentId: string;
     readonly sink: EmitFn;
