@@ -86,7 +86,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           required=("test (harness)" "lint (harness)")
-          deadline=$(( $(date +%s) + 1800 ))
+          # "test (harness)" takes about 35 minutes, thus a shorter wait fails a good release.
+          deadline=$(( $(date +%s) + 3600 ))
           while :; do
             # The check-runs API defaults to filter=latest: one run per check
             # name, re-runs replace their predecessor. A single page holds all
