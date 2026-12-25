@@ -26,6 +26,7 @@ import { declaredForColumn, type ArtifactTableReference, type ColumnMeaning } fr
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { nullProtoRecord } from "../../lib/null-proto.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
+import { CHANGE_COLORS, changeOf } from "../change-column.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import {
     CHART_BODY_MAX_PX,
@@ -137,8 +138,14 @@ const NULL_CATEGORY_TOKENS: ReadonlySet<string> = new Set(["ns", "n.s.", "not si
  * The test reads the prettified form of the value and it folds the case, thus `NS` and `not_significant`
  * both match. `toLowerCase` reads no locale, thus one value gives one answer on every host.
  */
-export function isNullCategory(value: Cell | undefined): boolean {
+function isNullCategory(value: Cell | undefined): boolean {
     return value !== undefined && NULL_CATEGORY_TOKENS.has(categoryName(value).trim().toLowerCase());
+}
+
+/** The color that a group states, or `undefined` for a group that takes the next color of the palette. */
+export function groupColor(name: Cell | undefined, isChange: boolean): string | undefined {
+    if (isChange) return CHANGE_COLORS[changeOf(name) ?? "none"];
+    return isNullCategory(name) ? MUTED_CHART_COLOR : undefined;
 }
 
 /** The refusal of a color column that gives no plotted point a color. */

@@ -60,7 +60,7 @@ export function deriveView(view: ChartView, { table, trees, tests: testTable }: 
     const inputs = {
         marks,
         trees: { x: treeOf(trees.x), y: treeOf(trees.y) },
-        file: { places: shown.value, groups: () => fileGroups(view, table) },
+        file: { places: shown.value, groups: (column: string) => fileGroups(table, column) },
     };
     const derived = deriveChart(blockOf(view), chartRows(table, shown.value), chartColumns(view.chart), inputs);
     if (derived.isErr()) return err(derived.error.detail);
@@ -167,11 +167,16 @@ function groupsOf({ chart }: ChartView, { columns }: ViewTable, shown: readonly 
     return [...counts].map(([name, rows]) => ({ name, rows }));
 }
 
-/** Each group of the file, also one with no row: the categories of the group column, then the first appearance. */
-function fileGroups(view: ChartView, table: ViewTable): string[] {
-    const column = "group" in view.chart && view.chart.group !== undefined ? table.columns.get(view.chart.group) : undefined;
-    const categories = column?.kind === "text" ? (column.categories ?? []) : [];
-    return [...new Set([...categories, ...groupsOf(view, table, allRows(table)).map(({ name }) => name)])];
+/** Each value of a column of the file, also one with no row: the categories of the column, then the first appearance. */
+function fileGroups({ columns, rowCount }: ViewTable, name: string): string[] | undefined {
+    const column = columns.get(name);
+    if (column === undefined) return undefined;
+    const values = new Set<string>(column.kind === "text" ? column.categories : undefined);
+    for (let index = 0; index < rowCount; index += 1) {
+        const value = cellOf(column, index);
+        if (value !== undefined) values.add(String(value));
+    }
+    return [...values];
 }
 
 /** The names that the option writes beside its points. A label of another thing, for example of a chromosome, is no cell of the label column. */
