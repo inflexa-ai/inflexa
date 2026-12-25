@@ -69,6 +69,7 @@ import { resolveProjectViewPort } from "../project/project.ts";
 import { readPoolInventorySections } from "../libs/packages.ts";
 import { classifyPoolMiss } from "../libs/store_flight.ts";
 import { resolveEmbedder, type EmbeddingResolveError } from "../embedding/resolve.ts";
+import { measureWidth } from "../embedding/width.ts";
 import { ensurePostgresReady } from "../infra/postgres.ts";
 import type { PostgresConnection, PostgresError } from "../infra/postgres_types.ts";
 import { checkModelAccess, modelMatchesProvider, readApiKey, resolveModelId, type ChatSetupError, type ModelAccess } from "../proxy/models.ts";
@@ -378,18 +379,19 @@ async function probeEmbeddingProvider(provider: EmbeddingProvider): Promise<Resu
         provenance: { agentId: "embedding-boot-probe", callPath: ["embedding-boot-probe"] },
         auth: makeLocalAuth(),
     };
-    const checked: Promise<Result<void, EmbeddingProbeError>> = provider.embed(["ping"], probeSession).match(
-        (vectors): Result<void, EmbeddingProbeError> => {
-            const actual = vectors[0]?.length ?? 0;
-            return actual === provider.dimensions ? ok(undefined) : err({ kind: "dimension_mismatch", expected: provider.dimensions, actual });
-        },
-        (e): Result<void, EmbeddingProbeError> => err({ kind: "embed_failed", detail: e.message }),
+    const cancel = new AbortController();
+    const checked = measureWidth(provider, probeSession, cancel.signal).then((width) =>
+        width.match(
+            (actual): Result<void, EmbeddingProbeError> =>
+                actual === provider.dimensions ? ok(undefined) : err({ kind: "dimension_mismatch", expected: provider.dimensions, actual }),
+            (e): Result<void, EmbeddingProbeError> => err({ kind: "embed_failed", detail: e.message }),
+        ),
     );
-    // `EmbeddingProvider.embed` takes no AbortSignal, so a hung call can only be
-    // raced, not cancelled — the loser is abandoned, which is fine at boot: on
-    // timeout we fail the boot, and on success the process runs long past it.
+    // The local provider starts its server before the request, and the signal does not end that start, thus the wait
+    // needs its own deadline.
     const outcome = await withinDeadline(checked, PROBE_TIMEOUT_MS);
     if (outcome.kind === "timeout") {
+        cancel.abort();
         return err({
             kind: "embed_failed",
             detail: `no embedding after ${PROBE_TIMEOUT_MS / 1000}s`,

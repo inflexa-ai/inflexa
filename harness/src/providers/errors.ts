@@ -69,6 +69,8 @@ export const DEFAULT_SUSPEND_ON: SuspendOn = { 402: "payment_required" };
  * `refusedByHost` marks a request that the request headers hook refused, also for
  * an outage of the host. The request never reached the model, and the message
  * holds the reason of the host.
+ *
+ * `vectorWidth` marks an embedding whose vectors have another width than the provider declares, and gives that width.
  */
 export type ProviderError =
     | { readonly type: "auth"; readonly retryable: false; readonly message: string; readonly cause?: unknown }
@@ -87,6 +89,7 @@ export type ProviderError =
           readonly refusedByHost?: true;
           /** The code of the outage of the host that refused the request headers. Absent for a failure of the model provider. */
           readonly hostOutage?: string;
+          readonly vectorWidth?: number;
           readonly cause?: unknown;
       };
 

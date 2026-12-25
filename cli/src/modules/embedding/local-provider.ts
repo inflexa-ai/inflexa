@@ -1099,7 +1099,7 @@ export function createLocalEmbeddingProvider(deps: LocalEmbeddingProviderDeps): 
     // One width for both the sidecar request param AND the advertised provider.dimensions the harness
     // sizes the index to — defaulting to the built-in bge-small width when the config records none.
     const dimensions = deps.dimensions ?? LOCAL_EMBEDDING_DIMENSIONS;
-    function embed(texts: readonly string[], session: ResolvableSession): ResultAsync<number[][], ProviderError> {
+    function embed(texts: readonly string[], session: ResolvableSession, signal?: AbortSignal): ResultAsync<number[][], ProviderError> {
         // Empty input is a no-op: don't spawn the sidecar just to return nothing.
         // Matches the harness `createEmbeddingProvider` shortcut.
         if (texts.length === 0) return okAsync([]);
@@ -1111,7 +1111,8 @@ export function createLocalEmbeddingProvider(deps: LocalEmbeddingProviderDeps): 
                     // it runs AFTER readiness against the ready handle; the fitted texts
                     // then embed. Fitting always yields a fitting string (never fails), so it
                     // enters the Result chain through fromSafePromise.
-                    (sidecar) => ResultAsync.fromSafePromise(fitInputs(sidecar.handle, texts)).andThen((fitted) => sidecar.provider.embed(fitted, session)),
+                    (sidecar) =>
+                        ResultAsync.fromSafePromise(fitInputs(sidecar.handle, texts)).andThen((fitted) => sidecar.provider.embed(fitted, session, signal)),
                     (e) => errAsync<number[][], ProviderError>(e),
                 ),
             ),

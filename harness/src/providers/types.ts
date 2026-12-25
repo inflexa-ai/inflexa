@@ -197,7 +197,8 @@ export type EmbeddingProvider = {
      * similarities of two models are not on one scale. Absent: nobody measured the model.
      */
     readonly minSimilarity?: number;
-    embed(texts: readonly string[], session: ResolvableSession): ResultAsync<number[][], ProviderError>;
+    /** One vector for each text, in the order of the texts. An abort of `signal` ends the request, and the result is an error. */
+    embed(texts: readonly string[], session: ResolvableSession, signal?: AbortSignal): ResultAsync<number[][], ProviderError>;
 };
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;

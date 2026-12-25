@@ -9,6 +9,7 @@
 
 import OpenAI from "openai";
 import { ResultAsync, err, ok, okAsync, type Result } from "neverthrow";
+import { z } from "zod";
 
 import { scopeWorkloadId, type ResolvableSession } from "../auth/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -35,6 +36,8 @@ export const TEXT_EMBEDDING_3_SMALL_MIN_SIMILARITY = 0.3;
  * retried.
  */
 const EMBEDDING_MAX_RETRIES = 2;
+/** The most bytes of one answer: about 1,000 vectors of 1536 numbers. A caller sends far fewer texts in one call. */
+const MAX_ANSWER_BYTES = 32 * 1024 * 1024;
 
 export type EmbeddingProviderDeps = {
     /** Gateway base URL — all embedding traffic is routed through it. */
@@ -67,12 +70,65 @@ export type EmbeddingProviderDeps = {
     readonly fetch?: FetchLike;
 };
 
+/** An answer that the provider refuses before the client reads it. Its text is fixed, thus nothing of the answer picks its class. */
+class RefusedAnswer extends Error {}
+
+/**
+ * `send` with no redirect, thus the texts and the token go to the configured endpoint only, and with a limit on the answer.
+ * It reads the whole answer itself: the client hides a failure of the body of an error status behind that status, and the
+ * envelope would then retry it.
+ */
+function boundedFetch(send: FetchLike): FetchLike {
+    return async (input, init) => {
+        const response = await send(input, { ...init, redirect: "manual" });
+        const { status, statusText, body } = response;
+        if (status >= 300 && status < 400) {
+            void body?.cancel().catch(() => undefined);
+            throw new RefusedAnswer(`the endpoint answered with a redirect (HTTP ${status})`);
+        }
+        if (body === null) return response;
+        const chunks: Uint8Array[] = [];
+        let bytes = 0;
+        for await (const chunk of body) {
+            bytes += chunk.byteLength;
+            if (bytes > MAX_ANSWER_BYTES) throw new RefusedAnswer(`the answer is larger than ${MAX_ANSWER_BYTES} bytes`);
+            chunks.push(chunk);
+        }
+        // `fetch` decoded the body, thus these two headers describe bytes that are gone.
+        const headers = new Headers(response.headers);
+        headers.delete("content-encoding");
+        headers.delete("content-length");
+        return new Response(Buffer.concat(chunks), { status, statusText, headers });
+    };
+}
+
+const AnswerSchema = z.object({ data: z.array(z.object({ index: z.number(), embedding: z.array(z.number()) })) });
+
+/** The vectors of an answer in the order of the texts: one of `dimensions` numbers for each of the `count` texts. */
+function vectorsOf(answer: unknown, count: number, dimensions: number): Result<number[][], ProviderError> {
+    const refusal = (message: string): Extract<ProviderError, { type: "provider" }> => ({ type: "provider", retryable: false, message });
+    const parsed = AnswerSchema.safeParse(answer);
+    if (!parsed.success) return err(refusal("the embedding endpoint gave an answer that is not a list of vectors"));
+    const { data } = parsed.data;
+    const incomplete = refusal(`the embedding endpoint did not give one vector for each of ${count} texts`);
+    if (data.length !== count) return err(incomplete);
+    // The API does not guarantee the order of the answer.
+    const byIndex = new Map(data.map(({ index, embedding }) => [index, embedding]));
+    const vectors = Array.from({ length: count }, (_, index) => byIndex.get(index)).filter((vector) => vector !== undefined);
+    if (vectors.length !== count) return err(incomplete);
+    const widths = new Set(vectors.map((vector) => vector.length));
+    if (widths.size > 1) return err(refusal("the embedding endpoint gave vectors of different widths"));
+    const [width = dimensions] = widths;
+    if (width === dimensions) return ok(vectors);
+    return err({ ...refusal(`the embedding model gives vectors of ${width} numbers, and the provider declares ${dimensions}`), vectorWidth: width });
+}
+
 export function createEmbeddingProvider(deps: EmbeddingProviderDeps): EmbeddingProvider {
     const client = new OpenAI({
         baseURL: deps.baseURL,
         apiKey: deps.token,
         maxRetries: 0,
-        fetch: deps.fetch,
+        fetch: boundedFetch(deps.fetch ?? fetch),
     });
     const model = deps.model ?? DEFAULT_EMBEDDING_MODEL;
     const dimensions = deps.dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS;
@@ -80,25 +136,32 @@ export function createEmbeddingProvider(deps: EmbeddingProviderDeps): EmbeddingP
     const suspendOn = deps.suspendOn ?? DEFAULT_SUSPEND_ON;
     const logger = deps.logger ?? createNoopLogger();
 
-    function embed(texts: readonly string[], session: ResolvableSession): ResultAsync<number[][], ProviderError> {
+    function embed(texts: readonly string[], session: ResolvableSession, signal?: AbortSignal): ResultAsync<number[][], ProviderError> {
         if (texts.length === 0) return okAsync([]);
 
         const { scope } = session;
         const workload = `${scope.kind}:${scope.kind === "project" ? scope.projectId : scopeWorkloadId(scope)}`;
         const run = async (): Promise<Result<number[][], ProviderError>> => {
             const hookCall: HookCall = { unsettled: false };
-            const retry = createRetry(undefined, logger, EMBEDDING_MAX_RETRIES, suspendOn, hookCall);
+            const retry = createRetry(signal, logger, EMBEDDING_MAX_RETRIES, suspendOn, hookCall);
             try {
+                signal?.throwIfAborted();
                 const response = await retry(async () => {
                     const headers = await headersForAttempt(deps.resolveRequestHeaders, session, hookCall);
-                    return await client.embeddings.create({ model, input: [...texts], encoding_format: "float" }, { headers });
+                    try {
+                        return await client.embeddings.create({ model, input: [...texts], encoding_format: "float" }, { headers, signal });
+                    } catch (e) {
+                        // The client reports each error of `fetch` as a lost connection, which the envelope retries.
+                        throw e instanceof OpenAI.APIConnectionError && e.cause instanceof RefusedAnswer ? e.cause : e;
+                    }
                 });
-                // The API does not guarantee response order; re-key by `index`.
-                const rows = [...response.data].sort((a, b) => a.index - b.index).map((d) => d.embedding);
-                return ok(rows);
+                return vectorsOf(response, texts.length, dimensions);
             } catch (e) {
                 // A rejection of the hook is a defect of the host, and it passes through with no change.
                 if (hookCall.unsettled) throw e;
+                // The reason of an abort can be a timeout, which reads as an outage. The caller stopped this call, thus no retry helps.
+                if (signal?.aborted === true)
+                    return err({ type: "provider", retryable: false, message: `the caller stopped the embedding for ${workload}`, cause: e });
                 return err(failureOf(e, workload, suspendOn));
             }
         };
