@@ -214,13 +214,14 @@ print(json.dumps({"execId": exec_id, "command": cmd, "timeoutSeconds": 20}))
             echo "GET /exec/$exec_id returned HTTP $poll_code" >&2
             return 1
         fi
-        local status
-        status=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$out_json" 2>/dev/null || true)
-        if [[ "$status" == "completed" ]]; then
+        # The server sets the status before it stores the result, thus only the result ends the poll.
+        local exit_code
+        exit_code=$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("result") or {}).get("exitCode", ""))' "$out_json")
+        if [[ "$exit_code" == "0" ]]; then
             return 0
         fi
-        if [[ "$status" != "running" ]]; then
-            echo "exec $exec_id ended with status=$status" >&2
+        if [[ -n "$exit_code" ]]; then
+            echo "exec $exec_id ended with exitCode=$exit_code" >&2
             return 1
         fi
         sleep 0.2
