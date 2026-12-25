@@ -114,6 +114,7 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
                                         transaction,
                                         { ...enqueueOptions({ name: RUN_END_WORKFLOW }, end), queueName: RUN_END_QUEUE, workflowIDReusePolicy: "reject" },
                                         opts.endsRunId,
+                                        opts.workflowId,
                                     );
                                 }
                                 await prepared.value.enqueueInTransaction(
