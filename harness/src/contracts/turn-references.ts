@@ -126,6 +126,7 @@ const NOTES: ReadonlySet<string> = new Set([
     COMPARE_NOTE,
     ...ViewSchema.options.map(({ shape }) => tabNote(shape.kind.value)),
     "the chart: you drew it in an earlier message",
+    "the names of the cells: the selection names their largest groups",
 ]);
 
 const COUNTED_NOTES = ["the hidden columns", "the names of the selection", "the names of the columns for a person"] as const;

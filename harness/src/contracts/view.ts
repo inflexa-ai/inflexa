@@ -300,11 +300,53 @@ const rangeRule = z
 /** The rows whose numbers in two columns are in both ranges, with the ends in them. The numbers are the ones of the columns, also where the axis draws a logarithm. */
 const boxRule = z.strictObject({ kind: z.literal("box"), x: columnRange, y: columnRange });
 
-/** The rows inside a line around them. A corner holds the numbers of the two columns, and the line between two corners is straight on the drawn axes. */
-const lassoRule = z.strictObject({ kind: z.literal("lasso"), x: column(), y: column(), corners: lassoCorners });
+/** An axis on which a person drew a lasso, because the rows inside it must stay the same when the chart takes other axes. */
+const lassoAxis = z.strictObject({
+    column: column(),
+    log: z.boolean().default(false).describe("Whether the axis draws the logarithm, as a volcano plot does for the p value."),
+    zero: orNull(z.number().positive()).describe("The value at whose place a logarithm draws a 0. Null is no place."),
+});
+
+/** The rows inside a line around them. A corner holds the numbers of the two columns, and the line between two corners is straight on the axes of the rule. */
+const lassoRule = z.strictObject({ kind: z.literal("lasso"), x: lassoAxis, y: lassoAxis, corners: lassoCorners });
 
 export const ViewRegionSchema = z.discriminatedUnion("kind", [boxRule, lassoRule]);
 export type ViewRegion = z.infer<typeof ViewRegionSchema>;
+export type LassoRule = Extract<ViewRegion, { kind: "lasso" }>;
+
+/** The test of a point, in the numbers of the two columns. A missing value is `NaN`, and it is in no lasso. */
+export function lassoTest(rule: LassoRule): (x: number, y: number) => boolean {
+    const xOf = placeOn(rule.x);
+    const yOf = placeOn(rule.y);
+    const corners = rule.corners.map(([x, y]) => [cornerOn(rule.x, x), cornerOn(rule.y, y)] as const);
+    return (x, y) => isInside(xOf(x), yOf(y), corners);
+}
+
+function placeOn({ log, zero }: LassoRule["x"]): (value: number) => number {
+    if (!log) return (value) => value;
+    const zeroPlace = zero === null ? Number.NaN : Math.log10(zero);
+    return (value) => (value === 0 ? zeroPlace : Math.log10(value));
+}
+
+/** An app computes a corner from its place on the screen, and a place past the smallest number gives a 0. No row is past that number. */
+function cornerOn({ log }: LassoRule["x"], value: number): number {
+    return log ? Math.log10(Math.max(value, Number.MIN_VALUE)) : value;
+}
+
+/** Whether a point is inside a closed line: a ray from it crosses the line an odd number of times. A point with a `NaN` is outside. */
+function isInside(x: number, y: number, corners: readonly (readonly [number, number])[]): boolean {
+    let inside = false;
+    let last = corners.at(-1);
+    for (const corner of corners) {
+        if (last !== undefined) {
+            const [x1, y1] = last;
+            const [x2, y2] = corner;
+            if (y1 > y !== y2 > y && x < (x2 - x1) * ((y - y1) / (y2 - y1)) + x1) inside = !inside;
+        }
+        last = corner;
+    }
+    return inside;
+}
 
 /** The conditions of a number, and of a text. A condition of a text ignores the case. */
 export const NUMBER_TESTS = [

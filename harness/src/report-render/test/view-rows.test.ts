@@ -131,7 +131,7 @@ describe("the filters of a view", () => {
         );
     });
 
-    it("scenario: A lasso on a volcano plot", () => {
+    it("scenario: A lasso on a volcano plot, and the axes change after it", () => {
         const rows = [
             { name: "in", x: "2", y: "0.001" },
             { name: "out", x: "0.1", y: "0.001" },
@@ -142,44 +142,17 @@ describe("the filters of a view", () => {
             [4, 1],
             [4, 1e-10],
         ];
-        const lasso = { kind: "region", region: { kind: "lasso", x: "x", y: "y", corners } } as const;
-        const shownIn = (chart: TableInput["chart"]) => shownRows(viewWith([lasso], { chart }), table)._unsafeUnwrap();
+        const shownIn = (log: boolean, more: Partial<TableInput>) =>
+            shownRows(
+                viewWith([{ kind: "region", region: { kind: "lasso", x: { column: "x" }, y: { column: "y", log }, corners } }], more),
+                table,
+            )._unsafeUnwrap();
 
-        expect(shownIn({ type: "volcano", x: "x", y: "y", label: "name" })).toEqual([0]);
-        expect(shownIn(SCATTER)).toEqual([]);
-        expect(shownRows(viewWith([lasso], { axes: { y: { log: true } } }), table)._unsafeUnwrap()).toEqual([0]);
-    });
-});
-
-describe("a lasso on a logarithm", () => {
-    const table = viewTable(["name", "x", "y"], [{ name: "in", x: "10", y: "0.1" }], false);
-    // On straight axes, the line from the first corner to the last one passes on the other side of the row.
-    const shownIn = (corners: [number, number][], chart: TableInput["chart"], axes?: TableInput["axes"]) =>
-        shownRows(viewWith([{ kind: "region", region: { kind: "lasso", x: "x", y: "y", corners } }], { chart, axes }), table)._unsafeUnwrap();
-    const acrossX: [number, number][] = [
-        [1, 0],
-        [1_000, 0],
-        [1_000, 1],
-    ];
-    const acrossY: [number, number][] = [
-        [0, 1],
-        [40, 1],
-        [40, 1e-10],
-    ];
-
-    it.each([
-        ["an MA plot", { type: "ma", x: "x", y: "y" }],
-        ["a log x axis", SCATTER],
-    ] as const)("follows the x axis of %s", (_name, chart) => {
-        const axes = chart.type === "scatter" ? { x: { log: true } } : undefined;
-
-        expect(shownIn(acrossX, chart, axes)).toEqual([0]);
-        expect(shownIn(acrossX, SCATTER)).toEqual([]);
-    });
-
-    it("follows the y axis of a Manhattan plot", () => {
-        expect(shownIn(acrossY, { type: "manhattan", x: "x", y: "y", group: "name" })).toEqual([0]);
-        expect(shownIn(acrossY, SCATTER)).toEqual([]);
+        const volcano = { type: "volcano", x: "x", y: "y", label: "name" } as const;
+        for (const more of [{ chart: volcano }, { chart: SCATTER }, { axes: { y: { log: true } } }]) {
+            expect(shownIn(true, more)).toEqual([0]);
+            expect(shownIn(false, more)).toEqual([]);
+        }
     });
 });
 

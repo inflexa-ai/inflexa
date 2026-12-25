@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { parseJsonAs } from "../../lib/parse-json.js";
-import { MAX_LASSO_CORNERS, ViewSchema, type View, type ViewInput } from "../view.js";
+import { lassoTest, MAX_LASSO_CORNERS, ViewSchema, type View, type ViewInput } from "../view.js";
 
 const source = { path: "/a1/runs/r1/T1S1/output/de.csv" };
 const table = (members: object): object => ({ kind: "table", source, ...members });
@@ -10,6 +10,13 @@ const volcano: ViewInput = {
     source,
     chart: { type: "volcano", x: "lfc", y: "padj", label: "gene", thresholds: { significance: 0.05, effect: 1 } },
 };
+
+const SQUARE: [number, number][] = [
+    [0, 0],
+    [4, 0],
+    [4, 4],
+    [0, 4],
+];
 
 function refusalOf(view: object): string {
     const parsed = ViewSchema.safeParse(view);
@@ -107,11 +114,29 @@ describe("a view", () => {
 
     it("keeps a lasso in its bound", () => {
         const lasso = (corners: number): object =>
-            table({ selection: { rule: { kind: "lasso", x: "a", y: "b", corners: Array.from({ length: corners }, (_, at) => [at, at * at]) } } });
+            table({
+                selection: {
+                    rule: { kind: "lasso", x: { column: "a" }, y: { column: "b" }, corners: Array.from({ length: corners }, (_, at) => [at, at * at]) },
+                },
+            });
 
         expect(refusalOf(lasso(MAX_LASSO_CORNERS))).toBe("accepted");
         expect(refusalOf(lasso(MAX_LASSO_CORNERS + 1))).toContain("selection.rule.corners");
         expect(refusalOf(lasso(2))).toContain("selection.rule.corners");
+    });
+
+    it("scenario: A lasso with only the columns", () => {
+        const view = ViewSchema.parse(table({ selection: { rule: { kind: "lasso", x: { column: "a" }, y: { column: "b" }, corners: SQUARE } } }));
+
+        expect(view).toMatchObject({ selection: { rule: { x: { column: "a", log: false, zero: null }, y: { column: "b", log: false, zero: null } } } });
+    });
+
+    it("scenario: A place of 0 that a logarithm does not have", () => {
+        const refused = (y: unknown): string => refusalOf(table({ selection: { rule: { kind: "lasso", x: { column: "a" }, y, corners: SQUARE } } }));
+
+        expect(refused({ column: "p", log: true, zero: 1e-12 })).toBe("accepted");
+        expect(refused({ column: "p", log: true, zero: 0 })).toContain("selection.rule.y.zero: Too small");
+        expect(refused("p")).toContain("selection.rule.y: Invalid input: expected object");
     });
 
     it("scenario: The table of the cells", () => {
@@ -189,5 +214,85 @@ describe("a view", () => {
     it("takes no limits of an axis in the wrong order", () => {
         expect(refusalOf(table({ axes: { x: { min: 2, max: 1 } } }))).toContain("`min` is less than `max`.");
         expect(refusalOf(table({ axes: { x: { min: 2 } } }))).toBe("accepted");
+    });
+});
+
+describe("the test of a lasso", () => {
+    type Axis = { readonly log?: boolean; readonly zero?: number };
+
+    function lassoOf(corners: [number, number][], x: Axis, y: Axis): (x: number, y: number) => boolean {
+        const rule = { kind: "lasso", x: { column: "x", ...x }, y: { column: "y", ...y }, corners } as const;
+        const view = ViewSchema.parse({ kind: "table", source, selection: { rule } } satisfies ViewInput);
+        if (view.kind !== "table" || view.selection?.rule.kind !== "lasso") throw new Error("the test needs a lasso");
+        return lassoTest(view.selection.rule);
+    }
+
+    it("on linear axes holds the points between its lines, and none at a missing value", () => {
+        // A square with a notch from the top.
+        const holds = lassoOf([...SQUARE.slice(0, 3), [2, 1], [0, 4]], {}, {});
+
+        expect([holds(0.5, 1), holds(2, 0.5), holds(2, 3), holds(5, 1), holds(-1, 1)]).toEqual([true, true, false, false, false]);
+        expect([holds(Number.NaN, 1), holds(1, Number.NaN)]).toEqual([false, false]);
+    });
+
+    it("holds the points between lines of very large numbers", () => {
+        const corners: [number, number][] = [
+            [0, -1e200],
+            [1e200, 1e200],
+            [-1e200, 1e200],
+        ];
+        const holds = lassoOf(corners, {}, {});
+
+        expect([holds(0, 0), holds(9e199, 0), holds(-9e199, 0)]).toEqual([true, false, false]);
+    });
+
+    it("has straight lines on the axis that it names", () => {
+        // On the logarithm, the line from the first corner to the last one passes the point (10, 0.1) on its other side.
+        const acrossX: [number, number][] = [
+            [1, 0],
+            [1_000, 0],
+            [1_000, 1],
+        ];
+        const acrossY = acrossX.map(([a, b]): [number, number] => [b, a]);
+
+        expect([lassoOf(acrossX, { log: true }, {})(10, 0.1), lassoOf(acrossX, {}, {})(10, 0.1)]).toEqual([true, false]);
+        expect([lassoOf(acrossY, {}, { log: true })(0.1, 10), lassoOf(acrossY, {}, {})(0.1, 10)]).toEqual([true, false]);
+    });
+
+    it("scenario: A p value of 0", () => {
+        const corners: [number, number][] = [
+            [0, 1e-10],
+            [4, 1e-10],
+            [4, 1e-14],
+            [0, 1e-14],
+        ];
+
+        expect(lassoOf(corners, {}, { log: true, zero: 1e-12 })(1, 0)).toBe(true);
+        expect(lassoOf(corners, {}, { log: true, zero: 1e-20 })(1, 0)).toBe(false);
+        expect(lassoOf(corners, {}, { log: true })(1, 0)).toBe(false);
+        expect(lassoOf(corners, {}, { log: true, zero: 1e-12 })(1, -1)).toBe(false);
+        // A linear axis has a place for 0.
+        expect(lassoOf([...SQUARE.slice(2), [0, -4], [4, -4]], {}, { log: false, zero: 100 })(1, 0)).toBe(true);
+
+        const acrossX = lassoOf(
+            corners.map(([a, b]) => [b, a]),
+            { log: true, zero: 1e-12 },
+            {},
+        );
+        expect([acrossX(0, 1), acrossX(-1, 1), acrossX(1e-20, 1)]).toEqual([true, false, false]);
+    });
+
+    it.each([0, -5])("scenario: A corner past the end of a logarithm, at %d", (end) => {
+        const corners: [number, number][] = [
+            [0, 1e-10],
+            [4, 1e-10],
+            [4, end],
+            [0, end],
+        ];
+        const holds = lassoOf(corners, {}, { log: true });
+
+        expect([holds(1, 1e-300), holds(1, 1e-11), holds(1, 1e-9), holds(1, 0)]).toEqual([true, true, false, false]);
+        expect([holds(-1, 1e-300), holds(5, 1e-300)]).toEqual([false, false]);
+        expect(lassoOf(corners, {}, { log: true, zero: 1e-12 })(1, 0)).toBe(true);
     });
 });
