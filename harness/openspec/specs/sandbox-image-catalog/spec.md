@@ -10,8 +10,8 @@ from the shared library store bind-mounted read-only at `/mnt/libs`. Keeping the
 image package-free is what lets one image serve every analysis domain and keeps
 the build cache stable across package-set changes.
 
-The image runs sandbox-server as its entrypoint (`CMD ["sandbox-server"]`,
-`EXPOSE 8765`), so a started container is immediately the HTTP counterpart to the
+The entrypoint of the image prepares the sandbox and then runs sandbox-server
+(`EXPOSE 8765`), so a started container is immediately the HTTP counterpart to the
 harness `SandboxClient` — there is no separate launch command. The harness does
 not read a `SANDBOX_IMAGE` env var; the image reference is supplied as the
 `config.image` default at composition and may be overridden per step by
