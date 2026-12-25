@@ -16,7 +16,7 @@ The contract MUST give one schema for a view, a union by the kind: `table`, `fil
 
 ### Requirement: A short view is a complete view
 
-A view of a file MUST name its path as an agent names it, and its version, or null when the host has none. Each member with a default MUST have the default null, false, or empty, thus a text can leave it out. The kind of a filter of a region of cells is the one exception, and its default is `region`.
+A view of a file MUST name its path as an agent names it, and its version, or null when the host has none. Each member with a default MUST have the default null, false, or empty, thus a text can leave it out. There are two exceptions: the kind of a filter of a region of cells, with the default `region`, and the plane of a volume, with the default `axial`.
 
 #### Scenario: The shortest view of a table
 
@@ -339,3 +339,12 @@ Above the limit of a view, the check MUST remove the selection of the open tab a
 - **GIVEN** a view with a lasso of 64 corners, and a filter whose 100 values fill most of the limit
 - **WHEN** the host checks it
 - **THEN** the file, the chart, and the filter stay, the selection is gone, and `cut` says `the selection`
+
+### Requirement: The view of a volume names its plane
+
+The view of a volume MUST hold the shown plane: `axial`, `coronal`, or `sagittal`. An absent plane MUST be `axial` after the parse, thus an earlier view of a volume stays correct.
+
+#### Scenario: The plane of a volume
+
+- **WHEN** a view of a volume names no plane
+- **THEN** the parse gives `axial`, and it refuses a plane that is not in the list
