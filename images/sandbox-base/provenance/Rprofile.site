@@ -28,14 +28,30 @@ local({
   dedup_cap <- 32768L
   prov_debug <- Sys.getenv("PROVENANCE_DEBUG") == "1"
 
+  # A tracer runs before the call that it names, thus each report first asks the
+  # kernel if the call can succeed. file.access() takes the mode bits of access(2).
+  can_succeed <- function(path, op) {
+    if (op != "delete") return(TRUE)
+    # Sys.readlink() gives NA for an absent path and "" for a path that is no link.
+    is_link <- isTRUE(Sys.readlink(path) != "")
+    (is_link || (file.exists(path) && !dir.exists(path))) &&
+      file.access(dirname(path), 3L) == 0L
+  }
+
   send_prov <- function(path, op = "read") {
-    abs_path <- normalizePath(path, mustWork = FALSE)
+    # normalizePath() gives the target of a link, but a delete removes the link.
+    abs_path <- if (op == "delete") {
+      file.path(normalizePath(dirname(path), mustWork = FALSE), basename(path))
+    } else {
+      normalizePath(path, mustWork = FALSE)
+    }
     if (!any(startsWith(abs_path, prefixes))) return(invisible(NULL))
     key <- paste0(abs_path, "|", op)
-    if (length(ls(seen)) < dedup_cap) {
-      if (exists(key, envir = seen)) return(invisible(NULL))
-      assign(key, TRUE, envir = seen)
+    # A refused path stays out of `seen`, because a later call on it can succeed.
+    if (exists(key, envir = seen) || !can_succeed(abs_path, op)) {
+      return(invisible(NULL))
     }
+    if (length(ls(seen)) < dedup_cap) assign(key, TRUE, envir = seen)
 
     # Manual JSON — no jsonlite dependency.
     escaped <- gsub("\\\\", "\\\\\\\\", abs_path)
