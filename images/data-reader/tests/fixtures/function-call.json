@@ -1,0 +1,30 @@
+{
+  "version": "2.0",
+  "routeKey": "$default",
+  "rawPath": "/read",
+  "rawQueryString": "",
+  "headers": {
+    "content-type": "application/json",
+    "host": "reader.example"
+  },
+  "requestContext": {
+    "accountId": "anonymous",
+    "apiId": "reader",
+    "domainName": "reader.example",
+    "domainPrefix": "reader",
+    "http": {
+      "method": "POST",
+      "path": "/read",
+      "protocol": "HTTP/1.1",
+      "sourceIp": "192.0.2.1",
+      "userAgent": "test"
+    },
+    "requestId": "test",
+    "routeKey": "$default",
+    "stage": "$default",
+    "time": "01/Jan/2026:00:00:00 +0000",
+    "timeEpoch": 1767225600000
+  },
+  "body": "{}",
+  "isBase64Encoded": false
+}

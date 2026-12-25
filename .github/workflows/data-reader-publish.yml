@@ -1,0 +1,122 @@
+name: "Publish: data reader image"
+
+# Publishes images/data-reader to GHCR: one image for each architecture, and one
+# multi-arch tag above them. A person starts it by hand. The CLI pins the digest of
+# the multi-arch tag, thus a publish changes nothing for a user before the pin moves.
+#
+# A first publish makes a private package. A maintainer then sets it to public in the
+# package settings of the organization, because the CLI pulls with no login.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: data-reader-publish
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/data-reader
+
+jobs:
+  build:
+    # workflow_dispatch can start from any branch, and only main has the reviewed code.
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.push.outputs.version }}
+      amd64: ${{ steps.push.outputs.amd64 }}
+      arm64: ${{ steps.push.outputs.arm64 }}
+    env:
+      # An attestation of buildx turns the tag of one architecture into an index, and AWS Lambda refuses an index.
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      # The lock of a decoder depends on the architecture, thus each one runs all tests.
+      - name: Test
+        run: images/data-reader/dev.sh test
+
+      - name: Build and start the image
+        run: images/data-reader/dev.sh image
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the image that ran
+        id: push
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          version="$(TZ=UTC git show --no-patch --date=format-local:%Y%m%d --format=%cd)-${GITHUB_SHA::7}"
+          docker tag data-reader "$IMAGE:$version-$ARCH"
+          docker push "$IMAGE:$version-$ARCH"
+          # From the push itself, because a tag can move.
+          digest="$(docker image inspect data-reader --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep "^$IMAGE@" | cut -d @ -f 2)"
+          docker buildx imagetools inspect --raw "$IMAGE@$digest" | jq --exit-status 'has("config")'
+          {
+            echo "version=$version"
+            echo "digest=$digest"
+            echo "$ARCH=$digest"
+          } >> "$GITHUB_OUTPUT"
+          echo "$ARCH: \`$IMAGE:$version-$ARCH@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  manifest:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Join the architectures under one tag
+        id: join
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          AMD64: ${{ needs.build.outputs.amd64 }}
+          ARM64: ${{ needs.build.outputs.arm64 }}
+        run: |
+          docker buildx imagetools create --metadata-file joined.json --tag "$IMAGE:$VERSION" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
+          digest="$(jq --exit-status --raw-output '."containerimage.descriptor".digest' joined.json)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "all: \`$IMAGE:$VERSION@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.join.outputs.digest }}
+          push-to-registry: true
