@@ -10,10 +10,13 @@ import { readTableCell } from "../contracts/table-cell.js";
 import { isInRange, type ViewChart, type ViewFilter, type ViewOf, type ViewRegion, type ViewRow } from "../contracts/view.js";
 import type { ChartRow } from "./chart.js";
 
-/** One column of a table. A missing cell is `NaN` in a column of numbers, and `undefined` in a column of text. */
+/**
+ * One column of a table. A missing cell is `NaN` in a column of numbers, and `undefined` in a column of text. `categories`
+ * holds each category of the file in its order, also one with no row. It is absent for a column with no categories.
+ */
 export type ViewColumn =
     | { readonly name: string; readonly kind: "number"; readonly values: Float64Array }
-    | { readonly name: string; readonly kind: "text"; readonly values: readonly (string | undefined)[] };
+    | { readonly name: string; readonly kind: "text"; readonly values: readonly (string | undefined)[]; readonly categories?: readonly string[] };
 
 export type ViewTable = { readonly rowCount: number; readonly columns: ReadonlyMap<string, ViewColumn> };
 
@@ -22,11 +25,22 @@ export type ChartView = ViewOf<"table"> & { readonly chart: ViewChart };
 
 /**
  * The typed columns of decoded rows. `hasTypes` says that the format of the file has types, as Parquet and JSON have: a
- * text there is text, also when it looks like a number.
+ * text there is text, also when it looks like a number. `categories` holds the ones of a column, by its name.
  */
-export function viewTable(names: readonly string[], rows: readonly ChartRow[], hasTypes: boolean): ViewTable {
-    return { rowCount: rows.length, columns: new Map(names.map((name) => [name, columnOf(name, rows, hasTypes)])) };
+export function viewTable(
+    names: readonly string[],
+    rows: readonly ChartRow[],
+    hasTypes: boolean,
+    categories: ReadonlyMap<string, readonly string[]> = new Map(),
+): ViewTable {
+    const withCategories = (column: ViewColumn): ViewColumn => {
+        const stored = (categories.get(column.name) ?? []).filter((text) => !isMissing(text));
+        return column.kind === "text" && stored.length > 0 ? { ...column, categories: stored } : column;
+    };
+    return { rowCount: rows.length, columns: new Map(names.map((name) => [name, withCategories(columnOf(name, rows, hasTypes))])) };
 }
+
+const isMissing = (text: string): boolean => readTableCell(text).kind === "missing";
 
 function columnOf(name: string, rows: readonly ChartRow[], hasTypes: boolean): ViewColumn {
     const cellAt = (index: number): string | number | undefined => {
@@ -48,7 +62,7 @@ function columnOf(name: string, rows: readonly ChartRow[], hasTypes: boolean): V
 function textsOf(count: number, cellAt: (index: number) => string | number | undefined): (string | undefined)[] {
     return Array.from({ length: count }, (_, index) => {
         const cell = cellAt(index);
-        return cell === undefined || (typeof cell === "string" && readTableCell(cell).kind === "missing") ? undefined : String(cell);
+        return cell === undefined || (typeof cell === "string" && isMissing(cell)) ? undefined : String(cell);
     });
 }
 
