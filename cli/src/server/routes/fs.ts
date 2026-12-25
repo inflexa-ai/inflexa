@@ -457,8 +457,12 @@ async function locatePath(c: Context<ServerEnv>, path: string, field = "path"): 
     return ok(located.value);
 }
 
+/** A view of an analysis shows this text to the person. It does not name the target, because the target is what the route refuses to give. */
+const OUTSIDE_PROJECT_MESSAGE =
+    "The path goes through a link that leads outside the project, and a script can make such a link. To see the target, open its folder directly.";
+
 /**
- * The open of a preview or of a read of `path`. With an `analysisId`, a link that an agent can write must not lead outside
+ * The open of `path` for a preview, a read, or a list. With an `analysisId`, a link that an agent can write must not lead outside
  * the project. With `within`, the path must be in that folder as text, and it must lead to that folder or below it. With one
  * of the two, the open refuses a link that comes into the path after this test. The caller owns the handle. The error channel holds the response to send.
  */
@@ -485,7 +489,7 @@ export async function openTarget(
     }
     if (found.value === null) return err(apiError(c, "not_found", `No analysis has the id ${analysisId}.`));
     if (found.value.type === "outside_project") {
-        return err(apiError(c, "forbidden", "The path goes through a link that leads outside the project.", { code: "outside_project" }));
+        return err(apiError(c, "forbidden", OUTSIDE_PROJECT_MESSAGE, { code: "outside_project" }));
     }
     if (root !== null && !contains(root.canonical, found.value.path)) return err(apiError(c, "forbidden", FORBIDDEN_MESSAGE));
     return openPathWithNoLink(c, found.value.path, notAFile, root?.canonical);
@@ -603,9 +607,50 @@ function keepFirstNames(names: FolderEntry[], entry: FolderEntry): void {
     if (names.length > FOLDER_PREVIEW_NAMES) names.pop();
 }
 
+/** The refusal when `realPath` is no longer the folder that a handle opened, or `null` when it is. The handle must still be open, thus no new folder has its inode. */
+async function replacedFolder(c: Context<ServerEnv>, realPath: string, opened: BigIntStats): Promise<Response | null> {
+    const after = await ResultAsync.fromPromise(lstat(realPath, { bigint: true }), (cause) => cause);
+    if (after.isErr()) return unreadable(c, after.error);
+    return after.value.isDirectory() && after.value.dev === opened.dev && after.value.ino === opened.ino ? null : folderChanged(c);
+}
+
+/**
+ * The response of `respond` for the real path of the folder `path`, a list of an analysis. With an `analysisId`, a
+ * link that an agent can write must not lead outside the project ({@link openTarget}), and the response goes out only when the
+ * real path is still the opened folder after the read.
+ */
+async function withFolder(c: Context<ServerEnv>, opts: FsRouteOpts, path: string, respond: (canonical: string) => Promise<Response>): Promise<Response> {
+    const analysisId = filterValue(c.req.query("analysisId"));
+    if (analysisId === undefined) {
+        const canonical = await ResultAsync.fromPromise(realpath(path), (cause) => readError(path, cause));
+        return canonical.isErr() ? readErrorResponse(c, canonical.error) : respond(canonical.value);
+    }
+    const notAFolder = (): Response => readErrorResponse(c, { type: "not_folder", path, cause: null });
+    const opened = await openTarget(c, opts, path, { analysisId, within: undefined }, notAFolder);
+    if (opened.isErr()) return opened.error;
+    const { handle, realPath } = opened.value;
+    try {
+        const stats = await ResultAsync.fromPromise(handle.stat({ bigint: true }), (cause) => cause);
+        if (stats.isErr()) return unreadable(c, stats.error);
+        if (!stats.value.isDirectory()) return notAFolder();
+        // The checked path keeps the letter case of the request. The spelling of the disk is the real path of the folder.
+        const canonical = await ResultAsync.fromPromise(realpath(realPath), (cause) => readError(path, cause));
+        if (canonical.isErr()) return readErrorResponse(c, canonical.error);
+        // A link that comes into the path between the open and here makes `realpath` resolve to a different folder. The
+        // test before `respond` refuses it, thus no read runs on the other folder, and the test after it refuses a folder
+        // that moved during the read.
+        const before = await replacedFolder(c, canonical.value, stats.value);
+        if (before !== null) return before;
+        const response = await respond(canonical.value);
+        const after = await replacedFolder(c, canonical.value, stats.value);
+        return after ?? response;
+    } finally {
+        await closeHandle(handle);
+    }
+}
 /**
  * The folder member from one streamed read of the real path. The read is by path, because Node has no folder read through an open
- * handle. The `lstat` after the read makes sure that the path is still the folder that the handle opened.
+ * handle, thus {@link replacedFolder} tests the path after the read.
  */
 async function previewFolder(c: Context<ServerEnv>, realPath: string, opened: BigIntStats): Promise<Response> {
     const counts = new Map<FileKind | "folder", number>();
@@ -618,9 +663,8 @@ async function previewFolder(c: Context<ServerEnv>, realPath: string, opened: Bi
     // The handle opened a folder, thus a path that is not a folder now is a different entry.
     if (scanned.isErr()) return scanned.error.type === "not_folder" ? folderChanged(c) : readErrorResponse(c, scanned.error);
 
-    const after = await ResultAsync.fromPromise(lstat(realPath, { bigint: true }), (cause) => cause);
-    if (after.isErr()) return unreadable(c, after.error);
-    if (!after.value.isDirectory() || after.value.dev !== opened.dev || after.value.ino !== opened.ino) return folderChanged(c);
+    const replaced = await replacedFolder(c, realPath, opened);
+    if (replaced !== null) return replaced;
 
     const kinds: FolderPreview["kinds"] = [];
     for (const kind of ["folder", ...FILE_KINDS] as const) {
@@ -969,7 +1013,7 @@ async function drivePlaces(opts: FsRouteOpts): Promise<PlaceItem[]> {
  * The file system routes under `/api/v1/fs`: the home folder, the entries of one folder, a name search under one folder, the
  * bytes of one file, the preview of one file or folder, and the pins (`/pins`), the recent files (`/recents`), and the
  * places (`/places`) of the picker, and the new folder of the picker (`POST /folders`).
- * They read each path of the machine with no root limit, except that a preview or a read of an analysis follows no link
+ * They read each path of the machine with no root limit, except that a preview, a read, or a list of an analysis follows no link
  * of an agent out of the project, and that a read with `within` stays in the folder that the client names. The only writes are the rows of the pins and of the recent
  * files, and one new empty folder: it cannot change or remove data. The list, the recent-file read, and the places read use the harness runtime for the `origin` of their entries, and
  * the places read also for the runs, only when the boot is ready. Before that each `origin` is `null`, the places give no
@@ -998,28 +1042,29 @@ export function fsRoutes(boot: ServerBoot<PoolRuntime>, opts: FsRouteOpts = DEFA
         if (hidden.isErr()) return hidden.error;
         // A read on a slow mount can run for longer than 10 s.
         holdConnection(c);
-        // With a prefix, the read keeps the hidden names, because only a prefix that starts with a dot can select one.
-        const namePrefix = filterValue(c.req.query("namePrefix"))?.toLowerCase();
-        const showHidden = hidden.value;
-        const folder = await readFolder(path.value, showHidden || namePrefix !== undefined);
-        if (folder.isErr()) return readErrorResponse(c, folder.error);
+        return withFolder(c, opts, path.value, async (canonical) => {
+            // With a prefix, the read keeps the hidden names, because only a prefix that starts with a dot can select one.
+            const namePrefix = filterValue(c.req.query("namePrefix"))?.toLowerCase();
+            const folder = await readFolder(canonical, hidden.value || namePrefix !== undefined);
+            if (folder.isErr()) return readErrorResponse(c, folder.error);
 
-        const { path: canonical, entries: read } = folder.value;
-        const entries = namePrefix === undefined ? read : read.filter((entry) => entry.name.toLowerCase().startsWith(namePrefix));
-        const page = parsePage(c.req.query("page"), c.req.query("perPage"));
-        const pageEntries = entries.slice(page.page * page.perPage, (page.page + 1) * page.perPage);
+            const { path: resolved, entries: read } = folder.value;
+            const entries = namePrefix === undefined ? read : read.filter((entry) => entry.name.toLowerCase().startsWith(namePrefix));
+            const page = parsePage(c.req.query("page"), c.req.query("perPage"));
+            const pageEntries = entries.slice(page.page * page.perPage, (page.page + 1) * page.perPage);
 
-        const [items, readable] = await Promise.all([
-            enrichEntries(c, boot, opts, identity, pageEntries, showHidden),
-            statResultAsync(canonical, "fsRoutes:folderStat").match(
-                (stats) => (identity ? isReadableBy(stats, identity) : null),
-                () => null,
-            ),
-        ]);
-        if (items.isErr()) return items.error;
-        const facts: FolderFacts = { path: canonical, readable };
-        const body: FolderList = { ...listEnvelope("entries", items.value, entries.length, page), folder: facts };
-        return c.json(body);
+            const [items, readable] = await Promise.all([
+                enrichEntries(c, boot, opts, identity, pageEntries, hidden.value),
+                statResultAsync(resolved, "fsRoutes:folderStat").match(
+                    (stats) => (identity ? isReadableBy(stats, identity) : null),
+                    () => null,
+                ),
+            ]);
+            if (items.isErr()) return items.error;
+            const facts: FolderFacts = { path: resolved, readable };
+            const body: FolderList = { ...listEnvelope("entries", items.value, entries.length, page), folder: facts };
+            return c.json(body);
+        });
     });
 
     // The walk takes no signal of the request: a picker aborts its request at each keystroke, and the next keystroke reads
