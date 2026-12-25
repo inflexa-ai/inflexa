@@ -27,8 +27,8 @@
  *  - Subsequent `withDbos` calls: reuse the same DBOS engine, return a
  *    fresh per-test schema + a unique-ID minter.
  *
- *  - A process-exit hook calls `DBOS.shutdown()` so testcontainers' ryuk
- *    sidecar doesn't tear the DB out from under a still-running engine.
+ *  - A process-exit hook calls `DBOS.shutdown()` so the removal of the
+ *    container doesn't tear the DB out from under a still-running engine.
  *
  * The rig deliberately does NOT call `DBOS.shutdown` between tests —
  * doing so would deregister every workflow the harness wired up at
