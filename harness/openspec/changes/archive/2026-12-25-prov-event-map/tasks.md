@@ -16,5 +16,5 @@
 ## 3. The package
 
 - [x] 3.1 The peer dependency on `@inflexa-ai/prov-kernel`, and the text of the lint rule on `tsprov`
-- [ ] 3.2 After the release of the kernel: the lockfile
+- [x] 3.2 After the release of the kernel: the lockfile
 - [x] 3.3 Format, typecheck, lint, the duplicate check, the build, and the tests of `src/provenance`
