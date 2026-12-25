@@ -28,6 +28,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { APICallError } from "@ai-sdk/provider";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
+import { z } from "zod";
 
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
 import { createCapturingLogger } from "../../../../__tests__/setup/logger.js";
@@ -37,7 +38,7 @@ import { createLocalRunAuthorizer } from "../../../../auth/local-run-authorizer.
 import { createWork } from "../../../../app/work.js";
 import { retryRun, type RetryRunInput } from "../../../../app/retry-run.js";
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
-import type { RunSession } from "../../../../auth/types.js";
+import type { AuthContext, RunSession } from "../../../../auth/types.js";
 import type { RunChargeOutcome } from "../../../../billing/run-charge.js";
 import { createInMemoryCatalog, testCatalogServices, testRunSetup, TEST_RUN_MODELS } from "../../../../catalog/memory.js";
 import { CredentialRefused, HostOutage } from "../../../../catalog/sign-in.js";
@@ -130,6 +131,8 @@ type RunCase = {
     readonly instances?: AgentInstances;
     /** The mandate of the run, for a host that refuses each catalog of the run while it is suspended, and counts the refusals. Absent: the host refuses none. */
     readonly mandate?: { suspended: boolean; refusals: number };
+    /** The host that signs each act with the mandate of its session. Absent: the host accepts each act. */
+    readonly host?: SigningHost;
     /** Which body gets a refusal of its project view while the mandate is suspended. Absent: none. */
     readonly refusedView?: "run" | "step";
     /** The service of the host that does not answer while `down`, and the reads that failed. Absent: each one answers. */
@@ -153,6 +156,66 @@ type RunCase = {
     /** The charge closes and the revokes, in order. */
     readonly ends: string[];
 };
+
+/** The credential of a session of {@link SigningHost}: a run has a mandate, and a person has none. */
+const HostAuthSchema = z.object({ mandateId: z.string().optional() });
+
+/** A host that accepts an act only when its session can sign it: a person always can, and a run while its mandate is `usable`. */
+type SigningHost = {
+    readonly mandates: Map<string, "usable" | "suspended" | "ended">;
+    /** The ids of the runs whose charge is open. */
+    readonly openCharges: Set<string>;
+    readonly runAuthorizer: RunAuthorizer;
+    readonly runCharge: ExecuteAnalysisDeps["runCharge"];
+};
+
+const hostAuth = (mandateId: string): AuthContext => Object.assign(makeLocalAuth(), { mandateId });
+
+const mandateIdOf = (runId: string): string => `mandate-${runId}`;
+
+function signingHost(): SigningHost {
+    const mandates: SigningHost["mandates"] = new Map();
+    const openCharges = new Set<string>();
+    const REFUSED = { reason: "the session signs nothing", suspend: false } as const;
+    const signs = (auth: AuthContext): boolean => {
+        const { mandateId } = HostAuthSchema.parse(auth);
+        return mandateId === undefined || mandates.get(mandateId) === "usable";
+    };
+    const set = (mandateId: string, state: "usable" | "suspended" | "ended") => {
+        mandates.set(mandateId, state);
+        return okAsync(undefined);
+    };
+    return {
+        mandates,
+        openCharges,
+        runAuthorizer: {
+            authorize: ({ scope, provenance, frame }) => {
+                const mandateId = mandateIdOf(frame.runId);
+                mandates.set(mandateId, "usable");
+                return okAsync({
+                    mandateId,
+                    runSession: { identity: { user: "u-2", org: "org-1" }, scope, provenance, runFrame: frame, auth: hostAuth(mandateId) },
+                });
+            },
+            revoke: ({ auth, runFrame }) => (signs(auth) ? set(mandateIdOf(runFrame.runId), "ended") : errAsync(REFUSED)),
+            revokeByMandateId: ({ mandateId, auth }) => (signs(auth) ? set(mandateId, "ended") : errAsync(REFUSED)),
+            suspend: ({ runFrame }) =>
+                mandates.get(mandateIdOf(runFrame.runId)) === "ended" ? okAsync(undefined) : set(mandateIdOf(runFrame.runId), "suspended"),
+            renew: ({ runFrame }) => (mandates.get(mandateIdOf(runFrame.runId)) === "ended" ? errAsync(REFUSED) : set(mandateIdOf(runFrame.runId), "usable")),
+        },
+        runCharge: {
+            open: ({ runId }) => {
+                openCharges.add(runId);
+                return okAsync(undefined);
+            },
+            close: ({ runId, session }) => {
+                if (!signs(session.auth)) return errAsync(REFUSED);
+                openCharges.delete(runId);
+                return okAsync(undefined);
+            },
+        },
+    };
+}
 
 const cases = new Map<string, RunCase>();
 let rig: DbosTestRig;
@@ -196,7 +259,7 @@ function stepDeps(current: RunCase, stepId: string): SandboxStepDeps {
     const leases = fakeLeases(leaseOverClient(current.sandboxClient, SANDBOX_REF));
     return {
         pool: rig.pool,
-        runAuthorizer: mandateAuthorizer(current),
+        runAuthorizer: current.host?.runAuthorizer ?? mandateAuthorizer(current),
         provider: script.provider,
         embedding: { dimensions: 3, embed: (texts: readonly string[]) => okAsync(texts.map(() => [0, 0, 0])) },
         leases: {
@@ -277,7 +340,7 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         memory: createPostgresMemory({ pool: rig.pool }),
         synthesisModel: "test-model",
         runCharge: current.runCharge,
-        runAuthorizer: {
+        runAuthorizer: current.host?.runAuthorizer ?? {
             authorize() {
                 throw new Error("runAuthorizer.authorize not exercised");
             },
@@ -306,7 +369,7 @@ function cancelerOf(current: RunCase, over: Partial<RunCancelerDeps> = {}): Retu
             unwrapOrThrow(await purger.cancel([...ids]));
         },
         runCharge: current.runCharge,
-        runAuthorizer: {
+        runAuthorizer: current.host?.runAuthorizer ?? {
             ...createLocalRunAuthorizer(),
             revoke: ({ identity }, reason) => end(`${reason}:${identity.user}`),
             revokeByMandateId: (_mandate, reason) => end(reason),
@@ -374,7 +437,7 @@ const parent = DBOS.registerWorkflow(
     { name: "run-pause-execute-analysis" },
 );
 
-registerEndRetriedRun((runId) => cancelerOf(caseOf(runId)).endRetriedRun(runId));
+registerEndRetriedRun((runId, retryId) => cancelerOf(caseOf(runId)).endRetriedRun(runId, retryId));
 
 beforeAll(async () => {
     rig = await setupDbosForTests("run_pause");
@@ -420,6 +483,7 @@ async function prepareRun(
             | "runCharge"
             | "instances"
             | "mandate"
+            | "host"
             | "refusedView"
             | "outage"
             | "dependsOn"
@@ -468,6 +532,7 @@ async function prepareRun(
         },
         instances: values.instances,
         mandate: values.mandate,
+        host: values.host,
         refusedView: values.refusedView,
         outage: values.outage,
         dependsOn: values.dependsOn,
@@ -1227,13 +1292,15 @@ describe("the retry of a paused run", () => {
             readonly beforeEngineCancel?: RunCase["beforeEngineCancel"];
             /** Runs before each close of the charge. */
             readonly beforeClose?: () => Promise<void>;
+            readonly host?: SigningHost;
         } = {},
     ) {
         const ends: string[] = [];
         const { runId, planId, current } = await prepareRun(prefix, {
             ends,
             beforeEngineCancel: more.beforeEngineCancel,
-            runCharge: {
+            host: more.host,
+            runCharge: more.host?.runCharge ?? {
                 open: () => okAsync(undefined),
                 close: ({ outcome }) =>
                     ResultAsync.fromSafePromise(more.beforeClose?.() ?? Promise.resolve()).map(() => {
@@ -1248,8 +1315,11 @@ describe("the retry of a paused run", () => {
         const threadId = `t-${runId}`;
         (await createThreadStore(rig.pool).createThread({ userId: "u-1", threadId, analysisId }))._unsafeUnwrap();
         unwrapOrThrow(await withTransaction(rig.pool, "test.subscribe", (client) => subscribeThread(client, { runId, threadId, mode: "wake" })));
-        await rig.pool.query("UPDATE cortex_runs SET mandate_id = 'mandate-1', user_id = 'u-1' WHERE run_id = $1", [runId]);
-        const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId, planId, runSession: runSessionOf(analysisId, runId) });
+        const mandateId = mandateIdOf(runId);
+        await rig.pool.query("UPDATE cortex_runs SET mandate_id = $2, user_id = 'u-1' WHERE run_id = $1", [runId, mandateId]);
+        more.host?.mandates.set(mandateId, "usable");
+        const runSession = { ...runSessionOf(analysisId, runId), auth: more.host === undefined ? makeLocalAuth() : hostAuth(mandateId) };
+        const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId, planId, runSession });
         const pause = await waitForPause(current, runId);
         await waitForStep(runId, "S1", "completed");
         return { runId, planId, current, handle, pause, threadId };
@@ -1273,12 +1343,12 @@ describe("the retry of a paused run", () => {
         } = {},
     ) {
         const attemptId = crypto.randomUUID();
-        const local = createLocalRunAuthorizer();
+        const local = source.current.host?.runAuthorizer ?? createLocalRunAuthorizer();
         const { analysisId, stepIds } = source.current;
         const next: RunCase = {
             ...source.current,
             scripts: new Map(stepIds.map((stepId) => [stepId, scriptedModel(completesStep())])),
-            runCharge: { open: () => okAsync(undefined), close: () => okAsync(undefined) },
+            runCharge: source.current.host?.runCharge ?? { open: () => okAsync(undefined), close: () => okAsync(undefined) },
             holds: over.holds,
             beforeEngineCancel: undefined,
             childStarts: [],
@@ -1315,6 +1385,8 @@ describe("the retry of a paused run", () => {
         return { attemptId, next, revoked, run };
     }
 
+    const stopSession = ({ analysisId }: RunCase) => ({ ...sessionOf(analysisId), provenance: { agentId: "stop", callPath: ["stop"] } });
+
     const statusOf = async (runId: string): Promise<string | undefined> => (await queryRun(rig.pool, runId))._unsafeUnwrap()?.status;
 
     /** The run still waits for its own person, and that person completes it. */
@@ -1350,10 +1422,102 @@ describe("the retry of a paused run", () => {
         expect((await DBOS.getWorkflowStatus(source.pause.workflowId))?.status).toBe("CANCELLED");
         const steps = (await queryStepsByRun(rig.pool, source.runId))._unsafeUnwrap();
         expect(Object.fromEntries(steps.map((step) => [step.stepId, step.status]))).toEqual({ S1: "completed", S2: "canceled", S3: "skipped" });
-        expect(source.current.ends).toEqual(["close:canceled", "revoke:external_cancel:u-1"]);
+        expect(source.current.ends).toEqual(["close:canceled", "revoke:external_cancel"]);
         expect(await surface.list(source.current.analysisId)).toEqual([]);
         const items = await rig.pool.query("SELECT kind FROM cortex_inbox_items WHERE thread_id = $1", [source.threadId]);
         expect(items.rows).toEqual([{ kind: "run.failed" }]);
+    }, 60_000);
+
+    it("closes the charge and ends the mandate of the first run, whose own mandate is suspended", async () => {
+        const host = signingHost();
+        const source = await pausedRun("retry-paused-host", { host });
+        const mandateId = mandateIdOf(source.runId);
+        await waitFor("the suspension of the mandate", () => Promise.resolve(host.mandates.get(mandateId) === "suspended" || undefined));
+        expect([...host.openCharges]).toEqual([source.runId]);
+        const { attemptId, run } = retryOf(source);
+
+        expect((await run()).isOk()).toBe(true);
+        expect((await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(attemptId).getResult()).status).toBe("completed");
+
+        expect([...host.openCharges]).toEqual([]);
+        expect(host.mandates.get(mandateId)).toBe("ended");
+    }, 60_000);
+
+    it("closes the charge and ends the mandate of the first run when a person stops the new run during that end", async () => {
+        const host = signingHost();
+        const entered = Promise.withResolvers<null>();
+        const held = Promise.withResolvers<null>();
+        const source = await pausedRun("retry-paused-host-stop", {
+            host,
+            beforeEngineCancel: async () => {
+                entered.resolve(null);
+                await held.promise;
+            },
+        });
+        const { attemptId, next, run } = retryOf(source);
+        expect((await run()).isOk()).toBe(true);
+        await entered.promise;
+
+        await cancelerOf(next).cancel(attemptId, stopSession(source.current));
+        held.resolve(null);
+        await DBOS.retrieveWorkflow(runEndIdOf(source.runId)).getResult();
+
+        expect([...host.openCharges]).toEqual([]);
+        expect([source.runId, attemptId].map((runId) => host.mandates.get(mandateIdOf(runId)))).toEqual(["ended", "ended"]);
+    }, 60_000);
+
+    it("closes the charge and ends the mandate of the first run when that end completes during the stop of the new run", async () => {
+        const host = signingHost();
+        const entered = Promise.withResolvers<null>();
+        const held = Promise.withResolvers<null>();
+        const source = await pausedRun("retry-paused-host-stop-late", {
+            host,
+            beforeEngineCancel: async () => {
+                entered.resolve(null);
+                await held.promise;
+            },
+        });
+        const { attemptId, next, run } = retryOf(source);
+        expect((await run()).isOk()).toBe(true);
+        await entered.promise;
+
+        const endOfFirst = async (): Promise<void> => {
+            held.resolve(null);
+            await DBOS.retrieveWorkflow(runEndIdOf(source.runId)).getResult();
+        };
+        const runAuthorizer: RunAuthorizer = {
+            ...host.runAuthorizer,
+            revokeByMandateId: (ref, reason) =>
+                host.runAuthorizer
+                    .revokeByMandateId(ref, reason)
+                    .andThen(() => ResultAsync.fromSafePromise(ref.mandateId === mandateIdOf(attemptId) ? endOfFirst() : Promise.resolve())),
+        };
+        await cancelerOf(next, { runAuthorizer }).cancel(attemptId, stopSession(source.current));
+
+        expect([...host.openCharges]).toEqual([]);
+        expect(host.mandates.get(mandateIdOf(source.runId))).toBe("ended");
+    }, 60_000);
+
+    it("ends the mandate that a resume renewed when a retry wins", async () => {
+        const host = signingHost();
+        const held = Promise.withResolvers<null>();
+        const source = await pausedRun("resume-loses", { host, beforeEngineCancel: async () => void (await held.promise) });
+        const { attemptId, run } = retryOf(source);
+        const runAuthorizer: RunAuthorizer = {
+            ...host.runAuthorizer,
+            renew: (runSession, auth) =>
+                host.runAuthorizer
+                    .renew(runSession, auth)
+                    .andThen(() => ResultAsync.fromSafePromise(run()))
+                    .map((retried) => expect(retried.isOk()).toBe(true)),
+        };
+
+        const surface = createWork({ pool: rig.pool, ...WORK_DEPS, runAuthorizer });
+        expect(await surface.resume(sessionOf(source.current.analysisId), source.runId)).toEqual({ kind: "not_found" });
+
+        expect(host.mandates.get(mandateIdOf(source.runId))).toBe("ended");
+        held.resolve(null);
+        expect((await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(attemptId).getResult()).status).toBe("completed");
     }, 60_000);
 
     it("leaves it paused when the host refuses the second person", async () => {
@@ -1436,8 +1600,6 @@ describe("the retry of a paused run", () => {
         expect(next.childStarts).toEqual(["S2"]);
     }, 60_000);
 
-    const stopSession = ({ analysisId }: RunCase) => ({ ...sessionOf(analysisId), provenance: { agentId: "stop", callPath: ["stop"] } });
-
     it("ends the work of the first run when a person stops the new run before its first step", async () => {
         const source = await pausedRun("retry-paused-stop-new");
         const held = Promise.withResolvers<null>();
@@ -1451,12 +1613,12 @@ describe("the retry of a paused run", () => {
         await expect(DBOS.retrieveWorkflow(attemptId).getResult()).rejects.toThrow("cancel");
         await DBOS.retrieveWorkflow(runEndIdOf(source.runId)).getResult();
         await expect(source.handle.getResult()).rejects.toThrow("has been cancelled");
-        expect(source.current.ends).toEqual(["close:canceled", "revoke:external_cancel:u-1"]);
+        expect(source.current.ends).toEqual(["close:canceled", "revoke:external_cancel"]);
         expect(next.childStarts).toEqual([]);
     }, 60_000);
 
-    /** The revokes of the first run, whichever canceler did them. */
-    const revokesOf = (...cases: readonly RunCase[]): string[] => cases.flatMap(({ ends }) => ends.filter((end) => end === "revoke:external_cancel:u-1"));
+    /** The revokes that the canceler of the run did. */
+    const revokesOf = ({ ends }: RunCase): string[] => ends.filter((end) => end === "revoke:external_cancel");
 
     it("ends the work of the first run one time when a person stops the new run at the same moment", async () => {
         const entered = Promise.withResolvers<null>();
@@ -1475,7 +1637,7 @@ describe("the retry of a paused run", () => {
         held.resolve(null);
         await DBOS.retrieveWorkflow(runEndIdOf(source.runId)).getResult();
 
-        expect(revokesOf(source.current, next)).toHaveLength(1);
+        expect(revokesOf(source.current)).toHaveLength(1);
         expect(source.current.ends.filter((end) => end === "close:canceled")).toHaveLength(1);
     }, 60_000);
 
@@ -1511,7 +1673,7 @@ describe("the retry of a paused run", () => {
             await DBOS.resumeWorkflow(runEndIdOf(source.runId));
             await DBOS.retrieveWorkflow(runEndIdOf(source.runId)).getResult();
 
-            expect(revokesOf(source.current, next)).toHaveLength(1);
+            expect(revokesOf(source.current)).toHaveLength(1);
             expect(source.current.ends.filter((end) => end === "close:canceled")).toHaveLength(1);
             await expect(source.handle.getResult()).rejects.toThrow("has been cancelled");
         }, 60_000);
@@ -1531,22 +1693,52 @@ describe("the retry of a paused run", () => {
 
         expect(await DBOS.getWorkflowStatus(runEndIdOf(source.runId))).toBeNull();
         expect((await DBOS.getWorkflowStatus(source.runId))?.status).toBe("PENDING");
-        expect(revokesOf(source.current, next)).toEqual([]);
+        expect([...revokesOf(source.current), ...revokesOf(next)]).toEqual([]);
         expect(await statusOf(source.runId)).toBe("failed");
         await DBOS.cancelWorkflow(source.runId, { cancelChildren: true });
     }, 60_000);
 
-    it("ends no work of a run whose row did not end, and names in the log what a host refused to end", async () => {
+    it("ends no work of a run whose row did not end", async () => {
         const source = await pausedRun("retry-end-only");
-        await expect(cancelerOf(source.current).endRetriedRun(source.runId)).rejects.toThrow("did not end");
+        await expect(cancelerOf(source.current).endRetriedRun(source.runId, source.runId)).rejects.toThrow("did not end");
         expect(await statusOf(source.runId)).toBe("running");
         expect(source.current.ends).toEqual([]);
         expect((await DBOS.getWorkflowStatus(source.runId))?.status).toBe("PENDING");
+        await DBOS.cancelWorkflow(source.runId, { cancelChildren: true });
+    }, 60_000);
 
-        (await updateRunStatus(rig.pool, source.runId, "canceled"))._unsafeUnwrap();
+    it("closes the charge that the host refused to the end of the first run when a person stops the new run, and tells of a refusal", async () => {
+        const host = signingHost();
+        const source = await pausedRun("retry-end-refused-stop", { host });
+        const body = Promise.withResolvers<null>();
+        const { attemptId, next, run } = retryOf(source, { holds: { body: body.promise } });
+        expect((await run()).isOk()).toBe(true);
+        await DBOS.retrieveWorkflow(runEndIdOf(source.runId)).getResult();
+        // The state after an end whose close the host refused.
+        host.openCharges.add(source.runId);
+        const runCharge: SigningHost["runCharge"] = {
+            ...host.runCharge,
+            close: (args) => (args.runId === source.runId ? errAsync({ reason: "the host refuses" }) : host.runCharge.close(args)),
+        };
+
+        const refused = await cancelerOf(next, { runCharge }).cancel(attemptId, stopSession(source.current));
+        expect(refused.converged).toMatchObject({ charge: false, mandate: true });
+        expect([...host.openCharges]).toEqual([source.runId]);
+
+        await cancelerOf(next).cancel(attemptId, stopSession(source.current));
+        expect([...host.openCharges]).toEqual([]);
+        body.resolve(null);
+    }, 60_000);
+
+    it("names in the log what a host refused to end", async () => {
+        const source = await pausedRun("retry-end-refused");
+        const { attemptId, run } = retryOf(source);
+        expect((await run()).isOk()).toBe(true);
+        await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(attemptId).getResult();
+
         const logger = createCapturingLogger();
-        const runAuthorizer = { ...createLocalRunAuthorizer(), revoke: () => errAsync({ reason: "the host refuses" }) };
-        await cancelerOf(source.current, { logger, runAuthorizer }).endRetriedRun(source.runId);
+        const runAuthorizer = { ...createLocalRunAuthorizer(), revokeByMandateId: () => errAsync({ reason: "the host refuses" }) };
+        await cancelerOf(source.current, { logger, runAuthorizer }).endRetriedRun(source.runId, attemptId);
 
         expect(logger.records.find((record) => record.msg.endsWith("the end of a retried run left work open"))).toMatchObject({
             level: "error",
@@ -1596,8 +1788,13 @@ describe("the retry of a paused run", () => {
     it("refuses a resume when a step of another person pauses during the renewal, and sends nothing", async () => {
         const source = await pausedRun("resume-other-person");
         const { analysisId } = source.current;
+        const suspended: string[] = [];
         const renewing: RunAuthorizer = {
             ...createLocalRunAuthorizer(),
+            suspend: ({ runFrame }) => {
+                suspended.push(runFrame.runId);
+                return okAsync(undefined);
+            },
             renew: () =>
                 ResultAsync.fromSafePromise(rig.pool.query("UPDATE cortex_paused_work SET user_id = 'u-3' WHERE work_id = $1", [source.runId])).map(
                     () => undefined,
@@ -1606,6 +1803,7 @@ describe("the retry of a paused run", () => {
 
         const surface = createWork({ pool: rig.pool, ...WORK_DEPS, runAuthorizer: renewing });
         expect(await surface.resume(sessionOf(analysisId), source.runId)).toMatchObject({ kind: "refused", cause: "other_person", userId: "u-3" });
+        expect(suspended).toEqual([source.runId]);
 
         const sent = await rig.pool.query("SELECT 1 FROM dbos.notifications WHERE destination_uuid = $1", [source.pause.workflowId]);
         expect(sent.rows).toEqual([]);

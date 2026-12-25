@@ -14,10 +14,10 @@ import type { Pool, PoolClient } from "pg";
 import type { AnalysisWorkKind, PauseCause, PauseWaiter } from "../contracts/chat-parts.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import { dbosClientFor } from "../execution/dbos-workflow-purger.js";
-import type { RunCanceler } from "../execution/run-canceler.js";
+import { EXTERNAL_CANCEL_REASON, type RunCanceler } from "../execution/run-canceler.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { tryMutation, withTransaction } from "../lib/db-result.js";
-import { passGate } from "../lib/hooks.js";
+import { deliverNotice, passGate } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { turnCredentials } from "../loop/turn-credentials.js";
@@ -27,7 +27,7 @@ import { queryThreadsWaitingForPerson } from "../inbox/claim.js";
 import { queryTurns } from "../state/active-turns.js";
 import { queryWorkByAnalyses, type WorkByAnalysesInput } from "../state/active-work.js";
 import { clearPauses, queryPauses, queryPausesOfWork, type PauseRecord } from "../state/paused-work.js";
-import { lockRun, queryActiveRunsByAnalysis } from "../state/runs.js";
+import { lockRun, queryActiveRunsByAnalysis, queryRun } from "../state/runs.js";
 import { HOLD_MESSAGE, RESUME_MESSAGE } from "../workflows/pause.js";
 import { attentionOfAnalysis, type Attention } from "./attention.js";
 import type { ChatTurnSession } from "./chat-turn.js";
@@ -116,7 +116,8 @@ export type WorkSurface = {
      * Resume the work: each of its waiting workflows sends its request again. A wait in `retrying` ends at once, thus
      * the same call is "retry now". For a turn, the credential of the session goes to the turn first. For a
      * run, the host renews the run credential under the session first. Only the person who started the work resumes it.
-     * A refusal sends nothing. Work of a different analysis than the session gives `not_found`.
+     * A refusal sends nothing. A run that a stop or a retry ends during the renewal gives `not_found`, and its credential
+     * ends again. Work of a different analysis than the session gives `not_found`.
      */
     resume(session: ChatTurnSession, workId: string): Promise<WorkResume>;
     /**
@@ -301,6 +302,19 @@ export function createWork(deps: WorkDeps): WorkSurface {
         return entries.sort(compareListed).map((entry) => entry.item);
     }
 
+    /** Revoke the mandate of a canceled run, because the renewal of this resume can come after the revoke of the cancel. */
+    async function revokeRenewed(runId: string, session: ChatTurnSession): Promise<void> {
+        const { analysisId } = analysisScopeOf(session.scope);
+        const mandateId = unwrapOrThrow(await queryRun(deps.pool, runId, { analysisId }))?.mandateId ?? null; // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+        if (mandateId === null) return;
+        const revoked = await deliverNotice(
+            logger.with({ runId, mandateId }),
+            "RunAuthorizer.revokeByMandateId",
+            deps.runAuthorizer.revokeByMandateId({ mandateId, auth: session.auth }, EXTERNAL_CANCEL_REASON),
+        );
+        if (!revoked) logger.error("the renewed authorization of a canceled run is still usable", { runId, mandateId });
+    }
+
     return {
         list,
         listByAnalyses,
@@ -367,8 +381,10 @@ export function createWork(deps: WorkDeps): WorkSurface {
                 const dbos = await dbosClientFor(deps.pool, logger);
                 // The retry of a paused run ends the row under the same lock, and it reads these messages. Thus one of the two
                 // wins. A step can pause during the renewal, thus the read under the lock gives the waits.
-                const sent = await withTransaction<number | WorkResume>(deps.pool, "work.resumeRun", (client) =>
+                const sent = await withTransaction<number | "canceled" | WorkResume>(deps.pool, "work.resumeRun", (client) =>
                     lockRun(client, { runId: workId, analysisId }).andThen((status) => {
+                        // The body of a run that ends in another status still works under the credential, and revokes it itself.
+                        if (status === "canceled") return okAsync(status);
                         if (status !== null && status !== "running") return okAsync(0);
                         return queryPausesOfWork(client, { analysisId }, workId).andThen((waiting) => {
                             const refusedNow = refusalOf(waiting);
@@ -385,7 +401,21 @@ export function createWork(deps: WorkDeps): WorkSurface {
                     }),
                 );
                 const outcome = unwrapOrThrow(sent);
-                if (typeof outcome !== "number") return outcome;
+                if (outcome === "canceled") {
+                    if (runSession !== undefined) await revokeRenewed(workId, session);
+                    return { kind: "not_found" };
+                }
+                if (typeof outcome !== "number") {
+                    if (runSession !== undefined) {
+                        const suspended = await deliverNotice(
+                            logger.with({ workId }),
+                            "RunAuthorizer.suspend",
+                            deps.runAuthorizer.suspend(runSession, "resume-refused"),
+                        );
+                        if (!suspended) logger.error("the renewed authorization of a paused run is still usable", { workId });
+                    }
+                    return outcome;
+                }
                 if (outcome === 0) return { kind: "not_found" };
                 workflows = outcome;
             } else {
