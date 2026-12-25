@@ -34,6 +34,7 @@ import { ensureLlamaServer, materializedLlamaServer } from "./llama_runtime.ts";
 import { createLocalEmbeddingProvider, LOCAL_EMBEDDING_DIMENSIONS, stopLocalSidecar } from "./local-provider.ts";
 import { MODEL_SHA256, MODEL_URL } from "./model_pin.ts";
 import { DEFAULT_API_BASE_URL, DEFAULT_API_EMBEDDING_DIMENSIONS, DEFAULT_API_EMBEDDING_MODEL } from "./resolve.ts";
+import { measureWidth } from "./width.ts";
 import { messageOf } from "../../lib/cause.ts";
 
 /** The part of a clack spinner that the embedding steps use. */
@@ -291,8 +292,8 @@ export async function verifyModel(modelPath: string, expectedDim?: number): Prom
 
     const provider = createLocalEmbeddingProvider({ modelPath });
     const probeSession = buildProbeSession();
-    const outcome = await provider.embed(["inflexa embedding verification probe"], probeSession).match(
-        (vectors): { readonly ok: true; readonly dim: number } => ({ ok: true, dim: vectors[0]?.length ?? 0 }),
+    const outcome = (await measureWidth(provider, probeSession)).match(
+        (dim): { readonly ok: true; readonly dim: number } => ({ ok: true, dim }),
         (e): { readonly ok: false; readonly message: string } => ({ ok: false, message: e.message }),
     );
     // Tear the probe server down at once; don't hold ~86 MB RSS for the rest of setup.
@@ -622,8 +623,8 @@ async function probeApiEmbedding(candidate: { baseURL: string; apiKey: string; m
         model: candidate.model,
     });
     const probeSession = buildProbeSession();
-    const outcome = await provider.embed(["inflexa embedding verification probe"], probeSession).match(
-        (vectors): { readonly ok: true; readonly dim: number } => ({ ok: true, dim: vectors[0]?.length ?? 0 }),
+    const outcome = (await measureWidth(provider, probeSession)).match(
+        (dim): { readonly ok: true; readonly dim: number } => ({ ok: true, dim }),
         (e): { readonly ok: false; readonly message: string } => ({ ok: false, message: e.message }),
     );
 

@@ -196,6 +196,25 @@ describe("workspace_search over the view of the session", () => {
         expect(asks).toEqual([{ analysisIds: ["B"] }]);
     });
 
+    it("a stopped call ends the embedding and reads no file", async () => {
+        await output("B", "P", DE);
+        const controller = new AbortController();
+        const given: (AbortSignal | undefined)[] = [];
+        const provider: EmbeddingProvider = {
+            ...embedding,
+            embed: (_texts, _session, signal) => {
+                given.push(signal);
+                controller.abort();
+                return errAsync({ type: "provider", retryable: false, message: "stopped" });
+            },
+        };
+        const asks: ProjectViewAsk[] = [];
+        const call = toolFor({}, asks, undefined, provider).execute({ query: "drug", limit: 8 }, { ...contextOf(), signal: controller.signal });
+        await expect(call).rejects.toHaveProperty("name", "AbortError");
+        expect(given).toEqual([controller.signal]);
+        expect(asks).toEqual([]);
+    });
+
     it.each([1, 30])("shows only the id of another analysis with %p hits, and the model reads the name", async (count) => {
         const description = "Treated against control. ".repeat(16);
         for (let i = 0; i < count; i += 1) await output("B", "P", `runs/r1/de/output/de-${String(i)}.csv`, { note: { description, kind: "result-table" } });
