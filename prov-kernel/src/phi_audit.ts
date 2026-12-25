@@ -110,7 +110,9 @@ type ProvSectionMap = z.infer<typeof provSectionSchema>;
 
 // --- Detection rules ---
 
-const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+// Each rule reads a text one time, because a document can hold a text of any length. Thus an email starts only at the first
+// character of its word, no two groups in a row take the same spaces, and the search for the first digit of an id has a limit.
+const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 
 /**
  * Matches sanitized email QNames minted from raw emails via `qnameSafe`, for example
@@ -121,15 +123,15 @@ const SANITIZED_EMAIL_QNAME_RE =
     /^[A-Za-z0-9][A-Za-z0-9._-]*_[A-Za-z0-9-]+_(?:com|org|edu|gov|net|io|ai|co|uk|de|fr|ca|au|ch|nl|se|jp|med|health|hospital|clinic)$/i;
 
 const MRN_RE =
-    /\b(?:mrn|medical[\s_-]*record(?:[\s_-]*(?:no|num|number|id))?|patient[\s_-]*(?:id|no|num|number)|pt[\s_-]*id|pat[\s_-]*id|uhid|ehr[\s_-]*id|emr[\s_-]*id)\s*[:=#_-]?\s*(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{3,}/i;
+    /\b(?:mrn|medical[\s_-]*record(?:[\s_-]*(?:no|num|number|id))?|patient[\s_-]*(?:id|no|num|number)|pt[\s_-]*id|pat[\s_-]*id|uhid|ehr[\s_-]*id|emr[\s_-]*id)\s*(?:[:=#_-]\s*)?(?=[A-Z0-9-]{0,64}\d)[A-Z0-9][A-Z0-9-]{3,}/i;
 
 const SSN_DASHED_RE = /(?<![0-9-])\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b(?![0-9-])/;
-const SSN_LABELED_RE = /\bssn\s*[:=#_-]?\s*\d{3}-?\d{2}-?\d{4}\b/i;
+const SSN_LABELED_RE = /\bssn\s*(?:[:=#_-]\s*)?\d{3}-?\d{2}-?\d{4}\b/i;
 
 const DOB_RE =
-    /\b(?:dob|date[\s_-]*of[\s_-]*birth|birth[\s_-]*date|birthdate|bday)\s*[:=#_-]?\s*(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{8})\b/i;
+    /\b(?:dob|date[\s_-]*of[\s_-]*birth|birth[\s_-]*date|birthdate|bday)\s*(?:[:=#_-]\s*)?(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{8})\b/i;
 
-const PHONE_LABELED_RE = /\b(?:phone|tel|telephone|mobile|cell|fax)\s*[:=#_-]?\s*(?:\+?\d[\d\s().-]{7,}\d)\b/i;
+const PHONE_LABELED_RE = /\b(?:phone|tel|telephone|mobile|cell|fax)\s*(?:[:=#_-]\s*)?(?:\+?\d[\d\s().-]{7,}\d)\b/i;
 const PHONE_US_PAREN_RE = /\(\d{3}\)\s*\d{3}-\d{4}/;
 
 const PATIENT_NAME_MARKER_RE = /\b(?:patient[\s_-]*name|pt[\s_-]*name|full[\s_-]*name)\s*[:=#_-]\s*[A-Za-z][A-Za-z^,._ -]{1,}/i;
