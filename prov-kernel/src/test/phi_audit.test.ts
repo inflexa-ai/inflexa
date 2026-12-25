@@ -304,6 +304,18 @@ describe("auditProvPhi", () => {
         for (const name of ["digest", "version", "hash", "commit", "documentHash", "folder", "templateSettings"]) expect(seen).toContain(`inflexa:${name}`);
     });
 
+    // The time limit of a test does not stop a synchronous expression, thus the test measures. A linear rule needs some
+    // milliseconds, and a quadratic one more than 100 s for the first text.
+    test.each([
+        ["one word, for example base64", "A".repeat(2 ** 20)],
+        ...["mrn", "ssn", "dob", "phone"].map((label) => [`spaces after ${label}`, `${label}${" ".repeat(2 ** 17)}x`] as const),
+        ["a label again and again", "mrn-".repeat(2 ** 16)],
+    ])("the audit reads a long text in a time that grows with its length: %s", (_name, text) => {
+        const started = performance.now();
+        expect(rulesOf(withAttribute("inflexa:command", text))).toEqual([]);
+        expect(performance.now() - started).toBeLessThan(2000);
+    });
+
     test("a folder is a path for the allowlist, and the words that a run gives in its place are not", () => {
         const rules = (folder: string): string[] =>
             auditProvPhi(withAttribute("inflexa:folder", folder), { allowedPathPrefixes: ["/project"] })
