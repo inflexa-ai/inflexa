@@ -243,10 +243,39 @@ The dedicated-database guard runs before this install (see "The test override re
 - **WHEN** a database test file asks for the test pool
 - **THEN** the setup continues, and the test pool resolves the type `vector`
 
+### Requirement: A run removes the container that its fallback starts
+
+The end of the test process MUST remove the container that its container fallback
+started, and the anonymous volume, with no help from ryuk or from a hook in the
+process. The removal MUST be armed before the container starts, MUST use the
+Docker of testcontainers, and MUST have no time limit. An error of Docker MUST go
+to the output of the run.
+
+#### Scenario: The run ends
+
+- **WHEN** `bun test` runs a database test file with `CORTEX_TEST_PG_URL` unset, and it passes
+- **THEN** the container and its anonymous volume are gone, also when ryuk removes nothing
+
+#### Scenario: A failure stops the run
+
+- **WHEN** a test fails under `bun test --bail`
+- **THEN** the container and its anonymous volume are gone
+
+#### Scenario: The process gets a kill
+
+- **WHEN** the test process gets SIGKILL
+- **THEN** the container and its anonymous volume are gone
+
+#### Scenario: The run goes on
+
+- **WHEN** one test file ended, and a later file of the same process runs
+- **THEN** the container still runs
+
 ### Requirement: The container fallback starts a container only when ryuk runs
 
-The container fallback MUST refuse to start a container when nothing will remove
-it again. The guard is `assertContainerWillBeReaped`
+The container fallback MUST refuse to start a container when ryuk does not run.
+Ryuk is the second way to remove the container, for a run whose own removal
+fails. The guard is `assertContainerWillBeReaped`
 (`src/__tests__/setup/require-reaper.ts`), and `startContainer` MUST call it
 before it makes a container.
 
@@ -301,7 +330,7 @@ The refusal MUST NOT name a route that starts a container without a reaper.
 #### Scenario: A plain run on a rootful podman machine removes its containers
 
 - **WHEN** `bun test` runs a database test file on a rootful podman machine, and `CORTEX_TEST_PG_URL` and the testcontainers variables are unset
-- **THEN** ryuk starts, and after the process exits ryuk removes the container, its anonymous volume, and itself
+- **THEN** ryuk starts, and after the process exits the container, its anonymous volume, and ryuk are gone
 
 #### Scenario: A unit test never meets the guard
 
