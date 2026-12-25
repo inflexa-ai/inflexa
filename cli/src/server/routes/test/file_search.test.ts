@@ -106,9 +106,9 @@ function appOf(
     const embedded: SearchApp["embedded"] = [];
     const embedding: FileSearchRuntime["embedding"] = {
         minSimilarity,
-        embed: (texts, session) => {
+        embed: (texts, session, signal) => {
             embedded.push({ texts, scope: session.scope });
-            return embed(texts, session);
+            return embed(texts, session, signal);
         },
     };
     const runtime: FileSearchRuntime = Object.assign(readRuntime(fakePool(() => [])), { embedding });
@@ -318,6 +318,21 @@ describe("the errors of the search of a project", () => {
             expect(asked).toEqual([]);
             expect(pageBody.parse(await jsonBody(await get("q=de&by=words"))).hits).toHaveLength(1);
         }
+    });
+
+    test("the end of the wait ends the request of the embedding, and an answer in time does not (scenario: The embedding is too slow)", async () => {
+        const signals: (AbortSignal | undefined)[] = [];
+        const never: Embed = (_texts, _session, signal) => {
+            signals.push(signal);
+            return new ResultAsync(new Promise(() => {}));
+        };
+        const inTime: Embed = (_texts, _session, signal) => {
+            signals.push(signal);
+            return okAsync([VECTOR]);
+        };
+        expect((await appOf({}, { embed: never }).get("q=de&by=meaning")).status).toBe(503);
+        expect((await appOf({}, { embed: inTime }).get("q=de&by=meaning")).status).toBe(200);
+        expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
     });
 
     test("the log names the class of a failed embedding, and no text of the provider", async () => {
