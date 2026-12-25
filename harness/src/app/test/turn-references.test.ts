@@ -296,6 +296,30 @@ describe("the view of the app", () => {
         expect(fitView(view)).toEqual(view);
     });
 
+    it("scenario: A long lasso beside long filters", () => {
+        const values = Array.from({ length: 100 }, (_, at) => `pathway-${String(at)}-`.padEnd(60, "p"));
+        const filters = [{ kind: "set", column: "pathway", values }] as const;
+        const corners = Array.from({ length: 64 }, (_, at): [number, number] => [Math.cos(at / 10), 10 ** (Math.sin(at / 10) - 10)]);
+        const rule = { kind: "lasso", x: { column: "lfc" }, y: { column: "padj", log: true }, corners } as const;
+        const selection = { rule, count: 412, names: ["TP53"] };
+        const views = [
+            viewOf(table({ filters: [...filters], selection })),
+            viewOf({
+                kind: "cells",
+                source: { path: "/a1/data/inputs/f1/pbmc.h5ad" },
+                filters: [...filters],
+                selection: { ...selection, rule: { kind: "lasso", corners } },
+            }),
+        ];
+
+        for (const view of views.map((sent) => checked(sent))) {
+            expect(view.cut).toEqual(["the selection", "the names of the selection: 0 of 412"]);
+            expect(view.active?.view).toMatchObject({ filters, selection: null });
+            expect(viewText(view).length).toBeLessThanOrEqual(MAX_VIEW_TEXT_CHARS);
+            expect(checked(view)).toEqual(view);
+        }
+    });
+
     it("scenario: A dataset with many hidden columns", () => {
         const filters = [{ kind: "number", column: "n_genes", test: "greaterThan", value: 200 }] as const;
         const hidden = Array.from({ length: 400 }, (_, at) => `score-${String(at)}-`.padEnd(40, "s"));
