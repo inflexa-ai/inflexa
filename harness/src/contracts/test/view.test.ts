@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { parseJsonAs } from "../../lib/parse-json.js";
-import { lassoTest, MAX_LASSO_CORNERS, ViewSchema, type View, type ViewInput } from "../view.js";
+import { lassoTest, MAX_FILTER_ITEMS, MAX_LASSO_CORNERS, ViewSchema, type View, type ViewInput } from "../view.js";
 
 const source = { path: "/a1/runs/r1/T1S1/output/de.csv" };
 const table = (members: object): object => ({ kind: "table", source, ...members });
@@ -59,7 +59,11 @@ describe("a view", () => {
     });
 
     it("holds one color column of a point chart, and both ends of an interval", () => {
-        expect(refusalOf(table({ chart: { type: "scatter", x: "a", y: "b", group: "c", color: "d" } }))).toContain("one column");
+        for (const type of ["scatter", "embedding", "volcano"]) {
+            expect(refusalOf(table({ chart: { type, x: "a", y: "b", group: "c", color: "d" } }))).toContain("one column");
+            expect(refusalOf(table({ chart: { type, x: "a", y: "b", group: "c" } }))).toBe("accepted");
+            expect(refusalOf(table({ chart: { type, x: "a", y: "b", color: "d" } }))).toBe("accepted");
+        }
         expect(refusalOf(table({ chart: { type: "bar", x: "a", y: "b", low: "c" } }))).toContain("Give `low` and `high` together.");
     });
 
@@ -69,6 +73,51 @@ describe("a view", () => {
         const view = ViewSchema.parse(table({ filters: [rule], selection: { rule, count: 12 } }));
 
         expect(view).toMatchObject({ filters: [rule], selection: { rule, count: 12 } });
+    });
+
+    const twoRows = [
+        { row: 0, name: "ISG15" },
+        { row: 4, name: "IFIT1" },
+    ];
+    const rowsOf = (count: number): object[] => Array.from({ length: count }, (_, row) => ({ row, name: `G${String(row)}` }));
+
+    it.each(["table", "cells"])("scenario: Rows that a person selects one after the other, in a view of the kind %s", (kind) => {
+        const selected = (rows: object[]): object => ({ kind, source, selection: { rule: { kind: "rows", rows } } });
+
+        expect(ViewSchema.parse(selected(twoRows))).toMatchObject({ selection: { rule: { kind: "rows", rows: twoRows }, count: null, names: [] } });
+        expect(refusalOf(selected(rowsOf(MAX_FILTER_ITEMS)))).toBe("accepted");
+        expect(refusalOf(selected(rowsOf(MAX_FILTER_ITEMS + 1)))).toStartWith("selection.rule.rows: Too big");
+        expect(refusalOf(selected([]))).toStartWith("selection.rule.rows: Too small");
+    });
+
+    it("scenario: One segment of a bar", () => {
+        const range = { kind: "range", column: "depth", from: 2, to: 5 };
+        const selected = (rule: object): object => table({ selection: { rule } });
+
+        for (const rule of [{ kind: "values", column: "day", values: ["3"] }, range]) {
+            for (const value of ["treated", null]) {
+                const part = { ...rule, group: { column: "arm", value } };
+                expect(ViewSchema.parse(selected(part))).toMatchObject({ selection: { rule: part } });
+            }
+            expect(refusalOf(selected({ ...rule, group: { column: "arm" } }))).toStartWith("selection.rule.group.value: ");
+            expect(refusalOf(selected({ ...rule, group: null }))).toStartWith("selection.rule.group: ");
+            const parsed = ViewSchema.parse(selected(rule));
+            if (parsed.kind !== "table") throw new Error("the test needs a table");
+            expect(Object.keys(parsed.selection?.rule ?? {}).sort()).toEqual(Object.keys(rule).sort());
+        }
+    });
+
+    it.each(["table", "cells"])("a filter of a range and of a set names one group, in a view of the kind %s", (kind) => {
+        const group = { column: "arm", value: null };
+        const filters = [
+            { kind: "range", column: "depth", from: 2, to: 5, group, exclude: true },
+            { kind: "set", column: "day", values: ["3"], group: { column: "arm", value: "treated" }, exclude: true },
+        ];
+
+        expect(ViewSchema.parse({ kind, source, filters })).toMatchObject({ filters });
+        for (const filter of filters) expect(refusalOf({ kind, source, filters: [{ ...filter, group: null }] })).toStartWith("filters.0.group: ");
+        const earlier = ViewSchema.parse({ kind, source, filters: [{ kind: "range", column: "depth", from: 2, to: 5 }] });
+        expect("filters" in earlier && earlier.filters).toEqual([{ kind: "range", column: "depth", from: 2, to: 5, exclude: false }]);
     });
 
     it("scenario: A range with its ends exchanged", () => {
@@ -147,6 +196,56 @@ describe("a view", () => {
         expect(refusalOf(volume({ plane: "oblique" }))).toStartWith("plane: Invalid option");
     });
 
+    it("scenario: A zoom into a slice", () => {
+        const volume = (members: object): object => ({ kind: "volume", source, ...members });
+        const members = { plane: "coronal", camera: { center: [-12.5, 40], zoom: 3.2 }, slice: 12 };
+
+        expect(ViewSchema.parse(volume(members))).toMatchObject(members);
+        expect(refusalOf(volume({ slice: 0 }))).toBe("accepted");
+        expect(refusalOf(volume({ slice: -1 }))).toStartWith("slice: Too small");
+        expect(refusalOf(volume({ slice: 1.5 }))).toStartWith("slice: Invalid input");
+        expect(refusalOf(volume({ camera: { center: [0, 0], zoom: 0 } }))).toStartWith("camera.zoom: Too small");
+    });
+
+    it("scenario: An earlier view of a volume", () => {
+        expect(ViewSchema.parse({ kind: "volume", source, place: [1, 2, 3] })).toMatchObject({ place: [1, 2, 3], camera: null, slice: null });
+    });
+
+    it("scenario: A notebook with no code", () => {
+        const settings = { hideCode: true, textSize: "large" };
+
+        expect(ViewSchema.parse({ kind: "file", source, ...settings })).toMatchObject(settings);
+        expect(ViewSchema.parse({ kind: "file", source })).toMatchObject({ hideCode: false, textSize: null, place: null });
+        expect(refusalOf({ kind: "file", source, textSize: "huge" })).toStartWith("textSize: Invalid option");
+    });
+
+    it("scenario: Two hidden tracks", () => {
+        const genome = (hiddenTracks: string[]): object => ({ kind: "genome", source, hiddenTracks });
+
+        expect(ViewSchema.parse(genome(["reads", "variants"]))).toMatchObject({ hiddenTracks: ["reads", "variants"] });
+        expect(refusalOf(genome(["genes", "coverage", "reads", "variants"]))).toBe("accepted");
+        expect(refusalOf(genome(["genes", "coverage", "reads", "variants", "reads"]))).toStartWith("hiddenTracks: Too big");
+        expect(refusalOf(genome(["peaks"]))).toStartWith("hiddenTracks.0: Invalid option");
+        expect(ViewSchema.parse({ kind: "genome", source })).toMatchObject({ hiddenTracks: [] });
+    });
+
+    it("scenario: Two genes in the table", () => {
+        const cells = (genes: string[]): object => ({ kind: "cells", source, genes });
+
+        expect(ViewSchema.parse(cells(["ISG15", "CXCL10"]))).toMatchObject({ genes: ["ISG15", "CXCL10"] });
+        expect(ViewSchema.parse({ kind: "cells", source })).toMatchObject({ genes: [] });
+        const many = (count: number): string[] => Array.from({ length: count }, (_, index) => `G${String(index)}`);
+        expect(refusalOf(cells(many(50)))).toBe("accepted");
+        expect(refusalOf(cells(many(51)))).toStartWith("genes: Too big");
+    });
+
+    it("scenario: No cut-off of the effect, in the contract", () => {
+        const withEffect = (effect: number): object => table({ chart: { type: "volcano", x: "a", y: "p", thresholds: { significance: 0.05, effect } } });
+
+        expect(refusalOf(withEffect(0))).toBe("accepted");
+        expect(refusalOf(withEffect(-1))).toStartWith("chart.thresholds.effect: Too small");
+    });
+
     it("scenario: The table of the cells", () => {
         const state = { sort: [{ column: "n_genes", descending: true }], hidden: ["barcode"], search: "T cell" };
         const cells = { kind: "cells", source, form: "both", table: state } as const;
@@ -204,9 +303,15 @@ describe("a view", () => {
     });
 
     it("scenario: A list of rows", () => {
-        const refused = (filter: object): string => refusalOf({ kind: "cells", source, filters: [filter] });
+        const filter = { kind: "rows", rows: twoRows, exclude: true };
 
-        expect(refused({ kind: "rows", rows: [{ row: 1, name: "AAAC" }] })).toContain("filters.0.kind: Invalid discriminator value");
+        for (const kind of ["table", "cells"]) expect(ViewSchema.parse({ kind, source, filters: [filter] })).toMatchObject({ filters: [filter] });
+        expect(ViewSchema.parse({ kind: "cells", source, filters: [{ kind: "rows", rows: twoRows }] })).toMatchObject({ filters: [{ exclude: false }] });
+        expect(refusalOf({ kind: "cells", source, filters: [{ kind: "rows", rows: rowsOf(MAX_FILTER_ITEMS + 1) }] })).toContain("Too big");
+    });
+
+    it("refuses a region of two columns as a filter of cells", () => {
+        const refused = (filter: object): string => refusalOf({ kind: "cells", source, filters: [filter] });
         const corners = [
             [0, 0],
             [1, 0],
