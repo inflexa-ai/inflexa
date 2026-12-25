@@ -189,7 +189,7 @@ function suspendedSql({ workId, activeStatuses, exceptWorkflowId }: { workId: st
  * The condition on a row of `cortex_runs` that makes it a paused run: it is `running`, and its credential is suspended.
  * A run whose workflows wait only in `retrying` is not paused, because time ends the wait.
  */
-function pausedRunSql(activeStatuses: string): string {
+export function pausedRunSql(activeStatuses: string): string {
     return `cortex_runs.status = 'running' AND ${suspendedSql({ workId: "cortex_runs.run_id", activeStatuses })}`;
 }
 

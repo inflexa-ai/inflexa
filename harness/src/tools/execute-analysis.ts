@@ -50,6 +50,7 @@ import {
     type CortexRunRow,
     type RunStatus,
 } from "../state/index.js";
+import { RETRYABLE_RUN_STATUSES } from "../state/schema.js";
 import type { ExecuteAnalysisInput, ExecuteAnalysisResult } from "../workflows/execute-analysis.js";
 import { validateAdHocPackages, type DroppedPackage, type ResolvePackages } from "./ad-hoc-packages.js";
 import { adHocPlanId, adHocRunId, callRunId, durableCallKey } from "./analysis-invocation.js";
@@ -824,7 +825,7 @@ function refuseStaleView(view: StaleView): Result<PlanLaunch, LaunchPlanRunRefus
 
 /** A retry accepts a run that ended with no full result: failed, partial, or canceled. */
 export function isRetryableRunStatus(status: RunStatus): boolean {
-    return status === "failed" || status === "partial" || status === "canceled";
+    return RETRYABLE_RUN_STATUSES.includes(status);
 }
 
 /**

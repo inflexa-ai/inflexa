@@ -49,7 +49,7 @@ import type { RunAuthorizer } from "../../../../execution/run-authorizer.js";
 import { createRunCanceler, type RunCancelerDeps } from "../../../../execution/run-canceler.js";
 import { createDbosRunLauncher } from "../../../../execution/dbos-run-launcher.js";
 import { createDbosWorkflowPurger } from "../../../../execution/dbos-workflow-purger.js";
-import { RUN_AGENT_OUTCOME_TOPIC } from "../../../../agents/run-agent-turn.js";
+import { cancelStepsOf, RUN_AGENT_OUTCOME_TOPIC } from "../../../../agents/run-agent-turn.js";
 import { defaultKindRegistry, renderItems } from "../../../../inbox/kinds.js";
 import { takeItems } from "../../../../inbox/items.js";
 import { withTransaction } from "../../../../lib/db-result.js";
@@ -68,6 +68,7 @@ import { fakeLeases, leaseOverClient } from "../../../../sandbox/__fixtures__/le
 import type { SandboxRef } from "../../../../sandbox/types.js";
 import type { AnalysisStep } from "../../../../schemas/workflow-state.js";
 import {
+    countStepsKeptByRetry,
     insertRun,
     queryFilesNotStored,
     queryRun,
@@ -1399,6 +1400,7 @@ describe("the retry of a paused run", () => {
         const source = await pausedRun("retry-paused", { scripts: { S3: completesStep() }, dependsOn: { S3: ["S2"] } });
         const { attemptId, next, run } = retryOf(source);
 
+        expect(await keptStepsOf(source.runId, source.current)).toBe(1);
         expect((await run())._unsafeUnwrap()).toEqual({ runId: attemptId, retriedFromRunId: source.runId, planId: source.planId });
         const surface = createWork({ pool: rig.pool, ...WORK_DEPS });
         expect(await surface.resume(sessionOf(source.current.analysisId), source.runId)).toEqual({ kind: "not_found" });
@@ -1747,6 +1749,69 @@ describe("the retry of a paused run", () => {
         expect(host.openCharges.has(source.runId)).toBe(false);
         expect(host.mandates.get(mandateIdOf(source.runId))).toBe("ended");
         await DBOS.retrieveWorkflow(attemptId).getResult();
+    }, 60_000);
+
+    /** The failure of the run agent of `runId`: its outcome is marked before the end of the steps, and it reaches the body of the run. */
+    async function failRunAgent(runId: string): Promise<void> {
+        await rig.pool.query("UPDATE cortex_analysis_threads SET run_outcome = 'failed' WHERE thread_id = $1", [runAgentThreadIdOf(runId)]);
+        await DBOS.send(runId, { status: "failed", reason: "the model is gone", findings: [], text: "" }, RUN_AGENT_OUTCOME_TOPIC, `failed:${runId}`);
+    }
+
+    /** The count of the steps that a retry keeps, as a host reads it. */
+    async function keptStepsOf(runId: string, { analysisId }: RunCase): Promise<number | undefined> {
+        return (await countStepsKeptByRetry(rig.pool, analysisId, [runId]))._unsafeUnwrap().get(runId);
+    }
+
+    /** The retry of a failed run whose step `S1` completed runs `S2` only, and reads `S1` from the first run. */
+    async function expectOnlyS2Runs({ attemptId, next, run }: ReturnType<typeof retryOf>, sourceRunId: string): Promise<void> {
+        expect(await keptStepsOf(sourceRunId, next)).toBe(1);
+        expect((await run())._unsafeUnwrap()).toMatchObject({ runId: attemptId, retriedFromRunId: sourceRunId });
+        const result = await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(attemptId).getResult();
+        expect(result.status).toBe("completed");
+        expect([...result.completedSteps].sort()).toEqual(["S1", "S2"]);
+        expect(next.childStarts).toEqual(["S2"]);
+        const steps = (await queryStepsByRun(rig.pool, attemptId))._unsafeUnwrap();
+        expect(Object.fromEntries(steps.map((step) => [step.stepId, step.reusedFromRunId]))).toEqual({ S1: sourceRunId, S2: null });
+    }
+
+    it("keeps the completed step of a run that failed because its run agent failed", async () => {
+        const source = await pausedRun("retry-failed-agent");
+        await failRunAgent(source.runId);
+        await cancelStepsOf(source.runId);
+        await expect(source.handle.getResult()).rejects.toThrow("The run agent failed");
+        expect(await statusOf(source.runId)).toBe("failed");
+
+        await expectOnlyS2Runs(retryOf(source), source.runId);
+    }, 60_000);
+
+    it("keeps the completed step of a run that a launch ended because DBOS gave it up", async () => {
+        const source = await pausedRun("retry-failed-dead");
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'MAX_RECOVERY_ATTEMPTS_EXCEEDED' WHERE workflow_uuid = $1", [source.runId]);
+        expect(await cancelerOf(source.current).endDeadRun(source.runId, stopSession(source.current))).toBe(true);
+        expect(await statusOf(source.runId)).toBe("failed");
+
+        await expectOnlyS2Runs(retryOf(source), source.runId);
+    }, 60_000);
+
+    it("starts no step again when each step of the failed run completed, and wakes the run agent with the finished steps", async () => {
+        const gate = Promise.withResolvers<null>();
+        const { runId, planId, current } = await prepareRun("retry-failed-all", {
+            scripts: { S1: completesStep(), S2: completesStep() },
+            holds: { S2: gate.promise },
+        });
+        const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+        await failRunAgent(runId);
+        gate.resolve(null);
+        await expect(handle.getResult()).rejects.toThrow("The run agent failed");
+        expect(await statusOf(runId)).toBe("failed");
+
+        const { attemptId, next, run } = retryOf({ runId, current });
+        expect(await keptStepsOf(runId, current)).toBe(2);
+        expect((await run()).isOk()).toBe(true);
+        expect((await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(attemptId).getResult()).status).toBe("completed");
+        expect(next.childStarts).toEqual([]);
+        const { rows } = await rig.pool.query("SELECT payload FROM cortex_inbox_items WHERE item_id = $1", [`run.steps.ended:${attemptId}`]);
+        expect(rows).toMatchObject([{ payload: { completed: ["S1", "S2"], failed: [] } }]);
     }, 60_000);
 
     it("ends no dead run of a different analysis than the session", async () => {

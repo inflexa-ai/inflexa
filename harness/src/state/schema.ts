@@ -60,6 +60,9 @@ export type RunStatus = z.infer<typeof RunStatus>;
 /** A status that a run keeps once it ended: every status but `running`. */
 export type TerminalRunStatus = Exclude<RunStatus, "running">;
 
+/** The statuses of an ended run that a retry accepts. A retry also accepts a paused run, whose status is `running`. */
+export const RETRYABLE_RUN_STATUSES: readonly RunStatus[] = ["failed", "partial", "canceled"];
+
 export const StepExecutionStatus = z.enum(["pending", "running", "completed", "failed", "skipped", "canceled", "blocked"]);
 export type StepExecutionStatus = z.infer<typeof StepExecutionStatus>;
 

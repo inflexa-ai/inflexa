@@ -129,8 +129,7 @@ async function retryAttempt(deps: RetryRunDeps, input: RetryRunInput, attemptId:
         return err({ type: "run_has_no_plan", runId });
     }
 
-    // A failed run reuses nothing, thus its retry runs the whole plan.
-    const reused = sourceRun.status === "failed" ? ok({}) : await completedStepsOf(deps.pool, runId);
+    const reused = await completedStepsOf(deps.pool, runId);
     if (reused.isErr()) return storeFailed(reused.error);
     const thread = await resolveRetryThread(deps, input, sourceRun.threadId);
     if (thread.isErr()) return err(thread.error);
@@ -191,8 +190,8 @@ async function retry(deps: RetryRunDeps, input: RetryRunInput): Promise<Result<R
 }
 
 /**
- * Retry the run `runId` under `analysisId` with the same plan and the caller's authorization. A partial, canceled, or
- * paused run continues from its steps that did not complete, and the retry of a paused run ends that run.
+ * Retry the run `runId` under `analysisId` with the same plan and the caller's authorization. The new run keeps the
+ * completed steps of that run and runs the others, and the retry of a paused run ends that run.
  */
 export function retryRun(deps: RetryRunDeps, input: RetryRunInput): ResultAsync<RunRetry, RetryRunRefusal> {
     return new ResultAsync(retry(deps, input));
