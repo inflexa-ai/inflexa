@@ -24,6 +24,7 @@ import { err, ok, type Result } from "neverthrow";
 import { channelColumn, channelOrder, channelTransform, type ChannelOrder, type ChartEncoding, type ChartTransform } from "../../contracts/report-blocks.js";
 import { declaredForColumn, type ArtifactTableReference, type ColumnMeaning } from "../../contracts/report-reference.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
+import { nullProtoRecord } from "../../lib/null-proto.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import {
@@ -40,6 +41,7 @@ import {
     GUIDE_LINE_COLOR,
     GUIDE_LINE_WIDTH_PX,
     MUTED_CHART_COLOR,
+    NO_GROUP_NAME,
     SEQUENTIAL_RAMP,
     SIZE_CHANNEL_RANGE_PX,
 } from "../design.js";
@@ -182,6 +184,47 @@ export function firstAppearance<T>(values: readonly T[]): T[] {
     return order;
 }
 
+/** A name for the rows with no category that no category of the list has, thus the two never share one place on an axis. */
+function noGroupName(categories: readonly (Cell | undefined)[]): string {
+    // A legend shows the text of `categoryName`, and it joins two series with one text.
+    const taken = new Set(categories.flatMap((category) => [String(category), categoryName(category)]));
+    let name = NO_GROUP_NAME;
+    while (taken.has(name)) name += " (empty)";
+    return name;
+}
+
+/**
+ * The rows with a name in each empty cell of some category columns, and the name of each column that got one. The chart
+ * runtime writes an empty cell as `undefined`. A column that the table lacks gets none, thus the chart still refuses it.
+ */
+export function nameEmptyCells(
+    rows: readonly ChartRow[],
+    categoryColumns: readonly (string | undefined)[],
+    columns: readonly string[] | undefined,
+): { readonly rows: readonly ChartRow[]; readonly noGroup: ReadonlyMap<string, string> } {
+    const isEmpty = (row: ChartRow, column: string): boolean => !Object.hasOwn(row, column) || row[column] === undefined;
+    const noGroup = new Map<string, string>();
+    for (const column of categoryColumns) {
+        if (column === undefined || !columnPresent(column, rows, columns) || !rows.some((row) => isEmpty(row, column))) continue;
+        noGroup.set(column, noGroupName(rows.map((row) => (isEmpty(row, column) ? undefined : row[column]))));
+    }
+    if (noGroup.size === 0) return { rows, noGroup };
+    const named = rows.map((row) => {
+        const empty = [...noGroup].filter(([column]) => isEmpty(row, column));
+        if (empty.length === 0) return row;
+        const next: ChartRow = Object.assign(nullProtoRecord<Cell>(), row);
+        for (const [column, name] of empty) next[column] = name;
+        return next;
+    });
+    return { rows: named, noGroup };
+}
+
+/** The text of each category of an axis. */
+export function categoryTexts(categories: readonly (Cell | undefined)[]): string[] {
+    const noGroup = noGroupName(categories);
+    return categories.map((category) => String(category ?? noGroup));
+}
+
 /** True when the column exists in the declared header, or in one row at least. */
 export function columnPresent(column: string, rows: readonly Record<string, Cell>[], columns: readonly string[] | undefined): boolean {
     if (columns !== undefined && columns.includes(column)) return true;
@@ -274,18 +317,23 @@ export function orderCategories<T>(
 
 /**
  * Sort the categories of one quick-path channel that reads a plain column, by the order of that channel.
- * The row of each category reads the category column and the order column of the same row.
+ * The row of each category reads the category column and the order column of the same row. `noGroup` is the name of the
+ * rows with no category, and no order cell places them.
  */
 export function orderQuickCategories(
     blockId: string,
     rows: readonly ChartRow[],
     column: string,
     order: ChannelOrder | undefined,
+    noGroup?: string,
 ): Result<Array<Cell | undefined>, RenderProblem> {
     return orderCategories(
         blockId,
         rows.length,
-        (index) => rows[index]?.[column],
+        (index) => {
+            const category = rows[index]?.[column];
+            return category === noGroup ? undefined : category;
+        },
         firstAppearance(rows.map((row) => row[column])),
         order,
         (index) => (order === undefined ? undefined : rows[index]?.[order.by]),

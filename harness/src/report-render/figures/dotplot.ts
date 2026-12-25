@@ -161,7 +161,8 @@ function deriveDotplot(block: ChartBlock, rows: readonly ChartRow[], context: Fi
         return err(chartProblem(block.id, 'The "y" channel of the dotplot names categories, thus it takes no transform.'));
     }
     const yColumn = channelColumn(y);
-    const categories = orderQuickCategories(block.id, rows, yColumn, channelOrder(y));
+    // The composition draws no dot for a row with no term.
+    const categories = orderQuickCategories(block.id, rows, yColumn, channelOrder(y)).map((terms) => terms.filter((term) => term !== undefined));
     if (categories.isErr()) return err(categories.error);
 
     const composition: ChartComposition = {

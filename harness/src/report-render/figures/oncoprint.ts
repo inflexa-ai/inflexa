@@ -42,6 +42,7 @@ import {
     chartProblem,
     columnPresent,
     firstAppearance,
+    nameEmptyCells,
     legendLineCount,
     legendLinePx,
     orderQuickCategories,
@@ -123,17 +124,18 @@ type CategoryChannel = {
     readonly channel: ChartChannel;
 };
 
-function deriveOncoprint(block: ChartBlock, rows: readonly ChartRow[], context: FigureContext): Result<EchartOption, RenderProblem> {
-    const sample = categoryChannel(block, rows, context, "x");
+function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context: FigureContext): Result<EchartOption, RenderProblem> {
+    const sample = categoryChannel(block, table, context, "x");
     if (sample.isErr()) return err(sample.error);
-    const gene = categoryChannel(block, rows, context, "y");
+    const gene = categoryChannel(block, table, context, "y");
     if (gene.isErr()) return err(gene.error);
-    const klass = categoryChannel(block, rows, context, "value");
+    const klass = categoryChannel(block, table, context, "value");
     if (klass.isErr()) return err(klass.error);
 
-    const samples = orderQuickCategories(context.blockId, rows, sample.value.column, channelOrder(sample.value.channel));
+    const { rows, noGroup } = nameEmptyCells(table, [sample.value.column, gene.value.column], context.columns);
+    const samples = orderQuickCategories(context.blockId, rows, sample.value.column, channelOrder(sample.value.channel), noGroup.get(sample.value.column));
     if (samples.isErr()) return err(samples.error);
-    const genes = orderQuickCategories(context.blockId, rows, gene.value.column, channelOrder(gene.value.channel));
+    const genes = orderQuickCategories(context.blockId, rows, gene.value.column, channelOrder(gene.value.channel), noGroup.get(gene.value.column));
     if (genes.isErr()) return err(genes.error);
     const cellCount = genes.value.length * samples.value.length;
     if (cellCount > CHART_SLOT_LIMIT) {

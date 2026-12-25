@@ -8,6 +8,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import { readTableCell } from "../contracts/table-cell.js";
 import { isInRange, lassoTest, type ViewChart, type ViewFilter, type ViewGroup, type ViewOf, type ViewRegion, type ViewRow } from "../contracts/view.js";
+import { nullProtoRecord } from "../lib/null-proto.js";
 import type { ChartRow } from "./chart.js";
 
 /**
@@ -69,11 +70,11 @@ function textsOf(count: number, cellAt: (index: number) => string | number | und
 /** The rows as the chart builder reads them. A missing cell leaves its row. */
 export function chartRows({ columns }: ViewTable, indexes: readonly number[]): ChartRow[] {
     return indexes.map((index) => {
-        const row: ChartRow = {};
+        // A column can have the name of a member of each object, for example `constructor`.
+        const row: ChartRow = nullProtoRecord();
         for (const column of columns.values()) {
             const value = cellOf(column, index);
-            // A definition, because an assignment to a column named `__proto__` sets the prototype.
-            if (value !== undefined) Object.defineProperty(row, column.name, { value, enumerable: true, writable: true, configurable: true });
+            if (value !== undefined) row[column.name] = value;
         }
         return row;
     });
