@@ -13,7 +13,7 @@ from data_reader.limits import FEATURE_NAMES
 from data_reader.matrix import Matrix, part_of, parts_of
 from data_reader.report import Report
 from data_reader.request import Read, Region
-from data_reader.table import ColumnKind, Groups, Names
+from data_reader.table import ColumnKind, Groups, Names, grouped
 from data_reader.wire import binary, number
 
 _AXES = {"umap": "UMAP", "tsne": "t-SNE", "pca": "PC"}
@@ -25,6 +25,13 @@ class Column(NamedTuple):
     load: Callable[[], Groups | Array]
 
 
+class Index(NamedTuple):
+    """The column with the name of each cell."""
+
+    name: str
+    load: Callable[[], list[str]]
+
+
 @dataclass
 class Part:
     """Cells that have one order: an annotated matrix, or one of the modalities or maps of a file whose cells differ."""
@@ -34,6 +41,7 @@ class Part:
     # The coordinates of the cells in the first two columns. A name of a request finds only these maps, and never a path of the file.
     maps: dict[str, Callable[[], Array]] = field(default_factory=dict)
     columns: dict[str, Column] = field(default_factory=dict)
+    index: Index | None = None
     features: Callable[[], Names] = lambda: Names([], [])
     feature_count: int = 0
     matrix: Matrix | None = None
@@ -55,6 +63,8 @@ class Cells:
         self._report = report
         report.format, self._count, self._parts = study
         report.cells = self._count
+        # The cells of a modality are not the cells of the file.
+        self._index = next((part.index for part in self._parts if part.index and not part.prefix), None)
         report.layout = next((part.matrix.layout for part in self._parts if part.matrix), "none")
 
     def answer(self, read: Read) -> bytes:
@@ -97,6 +107,8 @@ class Cells:
         return {
             "features": sum(part.feature_count for part in self._parts),
             "featureParts": self._feature_parts(rows),
+            # `_column` finds a column first, thus the name of the index then does not give the names of the cells.
+            "index": self._index.name if self._index and self._index.name not in columns else None,
             "maps": [{"name": part.prefix + name, "axes": _axes(name)} for part in self._parts for name in part.maps],
             "columns": [{"name": name, "kind": kind} for name, kind in columns.items()],
         }
@@ -117,6 +129,10 @@ class Cells:
             if isinstance(values, Groups):
                 return Groups(_take(values.codes, part.rows(rows), missing=-1), values.names)
             return _take(values, part.rows(rows))
+        if self._index and name == self._index.name:
+            names = self._index.load()
+            # Nearly each cell has its own name, thus the names of the other cells can be too large for the answer.
+            return grouped([names[row] for row in rows.tolist()])
         raise ReadError("not_found", "name")
 
     def _feature_parts(self, rows: Array) -> int:

@@ -45,6 +45,7 @@ type Cells = {
   shown: number    // min(matching, limit)
   features: number
   featureParts: number // 0: a gene of this file is too large to read
+  index: string | null // the column with the name of each cell. It is not in `columns`
   maps: { name: string; axes: { x: string; y: string } }[]
   columns: { name: string; kind: 'groups' | 'values' }[]
 }
@@ -81,6 +82,8 @@ type Summary = {
 ```
 
 A read that the viewer of the file does not have gives 404. The `path` of a summary is only text, and no read takes it.
+
+A read of the `index` gives a column of groups. Its `names` are the names of the shown cells only, and two cells can have the same one. Nearly each cell has its own name, thus the names of many cells are larger than an answer of 5 MB, and the read gives `too-large`. For names with 18 characters, this occurs at about 190,000 cells. Then ask for fewer cells. `index` is `null` when the file has no such names.
 
 `map`, `column`, `feature`, and `tiles` are `application/octet-stream`: the length of the header (`uint32`), the header (UTF-8 JSON), zeros up to a multiple of 8 bytes, and then each array at the next multiple of 8 bytes.
 
