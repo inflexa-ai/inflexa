@@ -8,6 +8,15 @@ export const RECORD_KEY_MAX_BYTES = 1024;
 /** The most bytes of one segment of a name that a file system keeps: 255 on APFS, NTFS, ext4, and the others. */
 export const NAME_MAX_BYTES = 255;
 
+/** The metadata files of a Zarr store of version 2. No reader can open the store without them. */
+const ZARR_METADATA: ReadonlySet<string> = new Set([".zgroup", ".zarray", ".zattrs", ".zmetadata"]);
+
+/** Whether the source leaves out the entry at `below` a folder item, with `/` as the separator, because a segment of it is hidden. */
+export function isHiddenBelow(below: string, isFile: boolean): boolean {
+    const segments = below.split("/");
+    return segments.some((segment, at) => segment.startsWith(".") && !(isFile && at === segments.length - 1 && ZARR_METADATA.has(segment)));
+}
+
 /**
  * The fold of an entry for the compare of the clash rule: the NFC form, then the upper case, then the lower case.
  * APFS and NTFS compare names with no regard to case, and APFS also with no regard to the Unicode normalization, thus

@@ -63,7 +63,7 @@ import { ABSENT_CODES, contains, locateWorkspaceReadRoot } from "../../modules/a
 import { defaultOutputSubdir } from "../../modules/analysis/output.ts";
 import { extensionOf, fileKindOf, languageOf } from "../../modules/fs/file_kind.ts";
 import { analysisPathOf } from "../../modules/project/analysis_links.ts";
-import { sourcePlacesOf, type SourcePlace } from "../../modules/project/project.ts";
+import { sourcePlacesOf, type HostEntry, type SourcePlace } from "../../modules/project/project.ts";
 import {
     createSearchIndexCache,
     DEFAULT_SEARCH_LIMITS,
@@ -231,9 +231,11 @@ type ListContext = {
     readonly places: ReadonlyMap<string, SourcePlace>;
 };
 
-/** The places of `paths` in the Local files of the project of an analysis. An analysis that is gone has none. */
-function sourcePlacesOfAnalysis(analysisId: string, paths: readonly string[]): Result<Map<string, SourcePlace>, LocalDbError> {
-    return getAnalysis(analysisId).andThen((analysis) => (analysis === null ? ok(new Map<string, SourcePlace>()) : sourcePlacesOf(analysis.projectId, paths)));
+/** The places of `entries` in the Local files of the project of an analysis. An analysis that is gone has none. */
+function sourcePlacesOfAnalysis(analysisId: string, entries: readonly HostEntry[]): Result<Map<string, SourcePlace>, LocalDbError> {
+    return getAnalysis(analysisId).andThen((analysis) =>
+        analysis === null ? ok(new Map<string, SourcePlace>()) : sourcePlacesOf(analysis.projectId, entries),
+    );
 }
 
 async function entryView(entry: FolderEntry, list: ListContext, opts: FsRouteOpts): Promise<Omit<FolderEntryView, keyof LedgerFacts>> {
@@ -369,7 +371,7 @@ async function enrichEntries(
     if (analysisId !== undefined) {
         const held = sourcePlacesOfAnalysis(
             analysisId,
-            entries.map((entry) => entry.path),
+            entries.map(({ path, kind }) => ({ path, isFile: kind === "file" })),
         );
         if (held.isErr()) return err(internalError(c, held.error, "read the items of the project"));
         places = held.value;
@@ -878,7 +880,7 @@ async function analysisPlaces(
             ? ok(new Map<string, SourcePlace>())
             : sourcePlacesOf(
                   analysis.value.projectId,
-                  refs.map((item) => item.path),
+                  refs.map(({ path, isDir }) => ({ path, isFile: !isDir })),
               );
     if (held.isErr()) return err(internalError(c, held.error, "read the items of the project"));
     const places = held.value;

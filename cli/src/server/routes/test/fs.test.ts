@@ -619,6 +619,30 @@ describe("GET /api/v1/fs/list isSource and origin", () => {
         expect(inside.entries.map((e) => [e.name, e.isSource])).toEqual([["counts.csv", true]]);
     });
 
+    test("marks no result of an analysis whose workspace is in its folder source (scenario: A workspace inside a folder item)", async () => {
+        seedOutput();
+        writeFileSync(join(home, "counts.csv"), "x");
+        declareSource(home, true);
+
+        const parent = await listAs(readyBoot, home, "&analysisId=a1");
+        expect(parent.entries.map((e) => [e.name, e.isSource])).toEqual([["counts.csv", true]]);
+        const inside = await listAs(readyBoot, workspace, "&analysisId=a1");
+        expect(inside.entries.map((e) => [e.name, e.isSource])).toEqual([["runs", false]]);
+    });
+
+    test("marks the metadata file of a Zarr store of a folder source, and no other hidden entry", async () => {
+        mkdirSync(join(outside, "cells.zarr", ".cache"), { recursive: true });
+        mkdirSync(join(outside, "cells.zarr", ".zgroup"));
+        writeFileSync(join(outside, "cells.zarr", ".zattrs"), "{}");
+        declareSource(outside, true);
+        const body = await listAs(readyBoot, join(outside, "cells.zarr"), "&analysisId=a1&hidden=true");
+        expect(body.entries.map((e) => [e.name, e.isSource]).sort()).toEqual([
+            [".cache", false],
+            [".zattrs", true],
+            [".zgroup", false],
+        ]);
+    });
+
     test("marks an entry that is a file source", async () => {
         writeFileSync(join(outside, "counts.csv"), "x");
         writeFileSync(join(outside, "other.csv"), "x");
@@ -1287,6 +1311,14 @@ describe("GET /api/v1/fs/search", () => {
         expect(shown.hits.map((hit) => `${hit.subpath}/${hit.entry.name}`)).toEqual(["figures/volcano.png"]);
         const withHidden = await searchBody(app, root, "&q=volcano&hidden=true");
         expect(withHidden.hits.map((hit) => `${hit.subpath}/${hit.entry.name}`).sort()).toEqual([".cache/volcano.png", "figures/volcano.png"]);
+    });
+
+    test("gives a Zarr store as one hit, and nothing inside it (scenario: A Zarr store in the scope)", async () => {
+        mkdirSync(join(root, "cells.zarr", "obs", "n_counts"), { recursive: true });
+        for (const file of [".zgroup", "obs/.zgroup", "obs/n_counts/.zarray"]) writeFileSync(join(root, "cells.zarr", file), "{}");
+        const app = searchRoutes(idleBoot());
+        expect(await searchBody(app, root, "&q=counts")).toEqual({ hits: [], truncated: false });
+        expect((await searchBody(app, root, "&q=cells")).hits.map((hit) => hit.entry.name)).toEqual(["cells.zarr"]);
     });
 
     test("gives the best `limit` hits in the order of the score", async () => {

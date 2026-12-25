@@ -43,7 +43,7 @@ import {
 } from "../../db/primary_query.ts";
 import { errnoCode } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
-import { foldEntry } from "../../lib/source_entry.ts";
+import { foldEntry, isHiddenBelow } from "../../lib/source_entry.ts";
 import { ITEM_STATES, SOURCE_RULES, type SourceRule } from "../../types/source.ts";
 import { COPY_ON_LINK_ERRORS, copyFromDescriptor, hashDescriptor, type LinkCall } from "./link.ts";
 import { breaksPathRule, checkSourcePath, type ProtectedFolders } from "./rules.ts";
@@ -118,9 +118,6 @@ const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 /** The reasons of a file that the walk left out by a rule of the walk. The other reasons are files that the pass could not stage. */
 const SKIP_REASONS: ReadonlySet<PassReason> = new Set(["dot", "link", "noise", "quarantined", "protected", "special", "name", "case_clash", "uncopied"]);
-
-/** The metadata files of a Zarr store of version 2. No reader can open the store without them, thus the rule for hidden entries does not leave them out. */
-const ZARR_METADATA: ReadonlySet<string> = new Set([".zgroup", ".zarray", ".zattrs", ".zmetadata"]);
 
 /** Platforms where `openBelow` has no `O_NOFOLLOW` and would follow an internal junction or symlink without an `lstat` check first. */
 const NO_O_NOFOLLOW = CONFINEMENT_RULE === "win32" || CONFINEMENT_RULE === "realpath";
@@ -367,8 +364,7 @@ async function childOf(ctx: WalkContext, rel: string, name: Buffer, listedAt: st
     const childRel = below(text);
     const record = recordRel(ctx, childRel);
     const skip = (reason: PassReason, path: string): Skip => ({ kind: "skip", key: name, name: text, reason, path });
-    const hidden = text.startsWith(".");
-    if (hidden && !ZARR_METADATA.has(text)) return skip("dot", record);
+    if (isHiddenBelow(text, true)) return skip("dot", record);
     if (breaksPathRule(record)) return skip("path_rule", record);
     if (NO_O_NOFOLLOW) {
         // Node has no `O_NOFOLLOW` on win32, thus `openBelow` follows an internal junction or symlink without this check.
@@ -392,7 +388,7 @@ async function childOf(ctx: WalkContext, rel: string, name: Buffer, listedAt: st
         case "ok": {
             const facts = opened.value.value;
             if (facts === null) {
-                if (hidden) return skip("dot", record);
+                if (isHiddenBelow(text, false)) return skip("dot", record);
                 if (isIgnoredWalkDir(text, process.platform)) return skip("noise", record);
                 return { key: Buffer.concat([name, SLASH]), name: text, kind: "folder", rel: childRel };
             }
@@ -1551,8 +1547,7 @@ export function arrivedDirOf(sourcesDir: string, sourceId: string): string {
 /** Why the walk leaves the file at `rel`, `below` the folder of its item, out of the project, or `null`. */
 function leftOutReason(rel: string, below: string): string | null {
     const segments = below.split("/");
-    const isHidden = (segment: string, at: number): boolean => segment.startsWith(".") && !(at === segments.length - 1 && ZARR_METADATA.has(segment));
-    if (segments.some(isHidden)) return "a hidden file or folder is not a file of the project";
+    if (isHiddenBelow(below, true)) return "a hidden file or folder is not a file of the project";
     const noise = segments.slice(0, -1).find((segment) => isIgnoredWalkDir(segment, process.platform));
     if (noise !== undefined) return `a folder with the name "${noise}" is not read as data of the project`;
     if (breaksPathRule(rel)) return "the path is too long, or a character of it is not permitted";

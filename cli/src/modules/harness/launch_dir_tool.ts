@@ -107,7 +107,7 @@ export function createLaunchDirTool(walk: WalkOpts = DEFAULT_WALK_OPTS): Tool<Re
             const listed = walked.files.filter((file) => quarantineReason(file.rel) === undefined);
             const marked = sourcePlacesOf(
                 found.value.projectId,
-                listed.map((file) => join(folder, file.rel)),
+                listed.map((file) => ({ path: join(folder, file.rel), isFile: true })),
                 // A read failure only costs the item marks, never the listing.
             ).unwrapOr(new Map<string, SourcePlace>());
             const entries: LaunchDirEntry[] = listed.map((file) => ({ path: file.rel, size: file.size, source: marked.has(join(folder, file.rel)) }));
