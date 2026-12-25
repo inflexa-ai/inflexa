@@ -86,11 +86,10 @@ describe("turnInputOf", () => {
         ]);
     });
 
-    test("an empty state gives no roster, and the analysis context comes first", async () => {
-        const input = await turnInputOf(evalCase({ user: "Hi", state: { analysisContext: "A treatment study." } }), []);
+    test("an empty state gives no roster", async () => {
+        const input = await turnInputOf(evalCase({ user: "Hi" }), []);
         expect(input.map((message) => message.content)).toEqual([
             "Hi",
-            "[Analysis Context]\nA treatment study.",
             "[Project Map]\nProject files, read-only, under /project. Each file, also a downloaded one, is below the folder of its source:\n- /project/src-cohort \"Cohort data\"",
             "[Analysis memory]\nNo adopted goal yet.",
         ]);

@@ -1,6 +1,6 @@
 /**
  * Chat-turn message assembly: the view of the latest compaction marker, the user message, and then the
- * context records. Non-memory kinds (`analysis-context`, `project-map`, `agent-roster`) append only when
+ * context records. Non-memory kinds (`project-map`, `agent-roster`) append only when
  * absent from the view or when their hash changes. Memory records come from `MemoryPort.readTurn`:
  * a `memory-card` when the view holds no card (first turn or after compaction) and a `memory-delta`
  * only when unseen external entries or bounded recall exist.
@@ -40,7 +40,7 @@ export type AssembleMessagesArgs = {
     readonly threadId: string;
     /** The type of the thread. A `report` thread gets no memory context record, and its view keeps the seed. */
     readonly threadType: ThreadType;
-    /** The analysis scope — keys analysis memory and (separately) the context. */
+    /** The analysis scope — keys analysis memory. */
     readonly analysisId: string;
     /** The person of the turn — keys user-in-organization preferences together with `orgId`. */
     readonly userId: string;
@@ -52,8 +52,6 @@ export type AssembleMessagesArgs = {
     readonly userInput: string;
     /** Sanitized typed references attached to this turn's user message. */
     readonly references?: readonly TurnReference[];
-    /** `cortex_analysis_state.context`, already read by the route. `null` when absent. */
-    readonly analysisContext: string | null;
     /** The project map of the session. Absent: the turn keeps the last map that it stored. */
     readonly projectMapContext?: string;
     /** The roster of the agent instances and the run agents of the thread. Absent: the roster is empty. */
@@ -279,7 +277,7 @@ export function memoryViewStateOf(
     return { hasCard, cursor, seenEntryIds: [...seen] };
 }
 
-/** The context records of one turn, in the order analysis context, project map, agent roster, memory records. */
+/** The context records of one turn, in the order project map, agent roster, memory records. */
 export async function contextRecordsFor(
     args: Pick<
         AssembleMessagesArgs,
@@ -291,7 +289,6 @@ export async function contextRecordsFor(
         | "session"
         | "userInput"
         | "references"
-        | "analysisContext"
         | "projectMapContext"
         | "rosterContext"
         | "memory"
@@ -299,9 +296,6 @@ export async function contextRecordsFor(
     history: readonly ModelMessage[],
 ): Promise<ModelMessage[]> {
     const texts: [ContextKind, string][] = [];
-    if (args.analysisContext && args.analysisContext.trim().length > 0) {
-        texts.push(["analysis-context", `[Analysis Context]\n${args.analysisContext}`]);
-    }
     if (args.projectMapContext !== undefined) texts.push(["project-map", args.projectMapContext]);
     if (args.rosterContext !== undefined) texts.push(["agent-roster", args.rosterContext]);
 

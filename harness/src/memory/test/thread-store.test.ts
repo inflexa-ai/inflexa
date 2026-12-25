@@ -786,7 +786,7 @@ describe("listThreads gives the page state of each report", () => {
     }
 
     beforeEach(async () => {
-        (await upsertAnalysis(pool, ANALYSIS_A, null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, ANALYSIS_A))._unsafeUnwrap();
     });
 
     it("a report with no page, a report with a draft, a draft with a rendered page, a pinned report with no draft, a recorded report, and a conversation", async () => {

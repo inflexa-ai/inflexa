@@ -54,7 +54,7 @@ async function seedWorkflows(pool: Pool): Promise<void> {
 
 /** The rows of the work of an earlier release: a turn, a run with its steps, a profile, and a pause with no project. */
 async function seedWork(pool: Pool): Promise<void> {
-    (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, "a1"))._unsafeUnwrap();
     await pool.query("UPDATE cortex_analysis_state SET data_profile_status = 'running', seed_input_count = 2 WHERE analysis_id = 'a1'");
     (await createThreadStore(pool).createThread({ threadId: "t1", analysisId: "a1", userId: "u1" }))._unsafeUnwrap();
     await pool.query("UPDATE cortex_analysis_threads SET active_turn_id = 'turn-old', active_turn_user_id = 'u1', active_turn_claimed_at = now()");
@@ -134,7 +134,7 @@ async function expectWorkEnded(pool: Pool): Promise<void> {
 }
 
 async function seedCoalesceConflicts(pool: Pool): Promise<void> {
-    (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, "a1"))._unsafeUnwrap();
     (await createThreadStore(pool).createThread({ threadId: "t1", analysisId: "a1", userId: "u1" }))._unsafeUnwrap();
     (await createThreadStore(pool).createThread({ threadId: "t2", analysisId: "a1", userId: "u1" }))._unsafeUnwrap();
 
@@ -475,7 +475,7 @@ describe("the end of the workflows of the earlier release", () => {
                 [pool, "a"],
                 [second, "b"],
             ] as const) {
-                (await upsertAnalysis(schemaPool, `an-${tag}`, null))._unsafeUnwrap();
+                (await upsertAnalysis(schemaPool, `an-${tag}`))._unsafeUnwrap();
                 await schemaPool.query(
                     `INSERT INTO cortex_runs (run_id, analysis_id, workflow_name, status, started_at)
                      VALUES ($1, $2, 'executeTargetAssessment', 'running', '2026-12-01T00:00:00.000Z')`,
@@ -511,7 +511,7 @@ describe("the end of the workflows of the earlier release", () => {
         const second = new Pool({ ...pool.options, password: pool.options.password, options: "-c search_path=second,public" });
         try {
             await migrateTo(second, SCHEMA_OF_THE_PROFILE);
-            (await upsertAnalysis(second, "an-b", null))._unsafeUnwrap();
+            (await upsertAnalysis(second, "an-b"))._unsafeUnwrap();
             await second.query(
                 `INSERT INTO cortex_runs (run_id, analysis_id, workflow_name, status, started_at)
                  VALUES ('run-b', 'an-b', 'executeAnalysis', 'running', '2026-12-01T00:00:00.000Z')`,

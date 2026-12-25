@@ -96,7 +96,7 @@ function contentText(m: ModelMessage): string {
 }
 
 describe("assembleMessages", () => {
-    test("gives the view as the history, the user input, and then the analysis context, the agent roster, and the memory card", async () => {
+    test("gives the view as the history, the user input, and then the agent roster and the memory card", async () => {
         const window: ModelMessage[] = [
             { role: "user", content: "earlier question" },
             { role: "assistant", content: "earlier answer" },
@@ -107,7 +107,6 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userId: "user-1",
             userInput: "what is BRCA1?",
-            analysisContext: "RNA-seq of tumor vs normal.",
             rosterContext: ROSTER,
             history: stubHistory(window),
             memory: stubMemory(),
@@ -115,7 +114,7 @@ describe("assembleMessages", () => {
 
         expect(history).toEqual(window);
         expect(userMessage.content).toBe("what is BRCA1?");
-        expect(contextRecords.map(contentText)).toEqual(["[Analysis Context]\nRNA-seq of tumor vs normal.", ROSTER, CARD_TEXT]);
+        expect(contextRecords.map(contentText)).toEqual([ROSTER, CARD_TEXT]);
     });
 
     test("the assembled sequence is a valid Anthropic message sequence", async () => {
@@ -125,7 +124,6 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userId: "user-1",
             userInput: "hello",
-            analysisContext: null,
             rosterContext: ROSTER,
             history: stubHistory([]),
             memory: stubMemory(),
@@ -145,7 +143,6 @@ describe("assembleMessages", () => {
             analysisId: "a",
             userId: "user-1",
             userInput: "my key is AKIAIOSFODNN7EXAMPLE keep it safe",
-            analysisContext: null,
             rosterContext: ROSTER,
             history: stubHistory([]),
             memory: stubMemory({ onReadTurn: (input) => seenInputs.push(input) }),
@@ -166,7 +163,6 @@ describe("assembleMessages", () => {
             analysisId: "a",
             userId: "user-1",
             userInput: `align this sequence ${fortyMer} please`,
-            analysisContext: null,
             rosterContext: ROSTER,
             history: stubHistory([]),
             memory: stubMemory(),
@@ -174,22 +170,19 @@ describe("assembleMessages", () => {
         expect(userMessage.content).toContain(fortyMer);
     });
 
-    test("a report thread gets no memory record and keeps the other two", async () => {
+    test("a report thread gets the roster and no memory record", async () => {
         const { contextRecords } = await assembleMessages({
             threadId: "thread-report",
             threadType: "report",
             analysisId: "analysis-1",
             userId: "user-1",
             userInput: "draft the summary",
-            analysisContext: "RNA-seq of tumor vs normal.",
             rosterContext: ROSTER,
             history: stubHistory([]),
             memory: stubMemory(),
         });
 
-        expect(contextRecords.length).toBe(2);
-        expect(contentText(presentFirst(contextRecords))).toContain("[Analysis Context]");
-        expect(contentText(presentAt(contextRecords, 1))).toBe(ROSTER);
+        expect(contextRecords.map(contentText)).toEqual([ROSTER]);
     });
 
     test("a report thread loads a view that keeps the seed", async () => {
@@ -199,7 +192,6 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userId: "user-1",
             userInput: "draft the summary",
-            analysisContext: null,
             rosterContext: ROSTER,
             history: seedKeepingHistory(),
             memory: stubMemory(),
@@ -215,7 +207,6 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userId: "user-1",
             userInput: "draft the summary",
-            analysisContext: null,
             rosterContext: ROSTER,
             history: seedKeepingHistory(),
             memory: stubMemory(),
@@ -231,33 +222,29 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userId: "user-1",
             userInput: "draft the summary",
-            analysisContext: "RNA-seq of tumor vs normal.",
             rosterContext: ROSTER,
             history: stubHistory([]),
             memory: stubMemory(),
         });
 
-        expect(contextRecords.length).toBe(3);
-        expect(contextRecords.map(contentText)).toContain(CARD_TEXT);
+        expect(contextRecords.map(contentText)).toEqual([ROSTER, CARD_TEXT]);
         expect(contextRecordOf(presentLast(contextRecords))?.kind).toBe("memory-card");
     });
 
-    test("sanitization is not applied to history or analysis context", async () => {
+    test("sanitization is not applied to the history", async () => {
         const secret = "AKIAIOSFODNN7EXAMPLE";
         const window: ModelMessage[] = [{ role: "user", content: `prior turn mentioned ${secret}` }];
-        const { history, contextRecords } = await assembleMessages({
+        const { history } = await assembleMessages({
             threadId: "t",
             threadType: "conversation",
             analysisId: "a",
             userId: "user-1",
             userInput: "continue",
-            analysisContext: `context references ${secret}`,
             rosterContext: ROSTER,
             history: stubHistory(window),
             memory: stubMemory(),
         });
         expect(contentText(presentFirst(history))).toContain(secret);
-        expect(contentText(presentFirst(contextRecords))).toContain(secret);
     });
 
     /** {@link stubHistory} typed over the AI SDK shape, for a window that carries tool parts. */
@@ -290,7 +277,6 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userId: "user-1",
             userInput: "what happened?",
-            analysisContext: null,
             rosterContext: ROSTER,
             history: { ...stubHistory([]), loadRecent: () => okAsync(danglingWindow()) },
             memory: stubMemory(),
@@ -342,7 +328,6 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userId: "user-1",
             userInput: "continue",
-            analysisContext: null,
             rosterContext: ROSTER,
             history: modelHistory(window),
             memory: stubMemory(),
@@ -363,7 +348,6 @@ describe("assembleMessages — context records", () => {
             userId: "user-1",
             orgId: "org-1",
             userInput: "next question",
-            analysisContext: "RNA-seq of tumor vs normal.",
             rosterContext: ROSTER,
             history: { ...stubHistory([]), loadRecent: () => okAsync([...window]) },
             memory: stubMemory(),
@@ -382,7 +366,7 @@ describe("assembleMessages — context records", () => {
     test("gives each kind after the user message, in order, when the window holds no record", async () => {
         const { history, contextRecords } = await assembleMessages(argsOver([]));
 
-        expect(kindsOf(contextRecords)).toEqual(["analysis-context", "agent-roster", "memory-card"]);
+        expect(kindsOf(contextRecords)).toEqual(["agent-roster", "memory-card"]);
         expect(history).toEqual([]);
         expect(contextRecords.every((record) => isSyntheticUserMessage(record))).toBe(true);
     });
@@ -433,13 +417,7 @@ describe("assembleMessages — context records", () => {
     test("gives no memory record on a report thread", async () => {
         const { contextRecords } = await assembleMessages(argsOver([], { threadType: "report" }));
 
-        expect(kindsOf(contextRecords)).toEqual(["analysis-context", "agent-roster"]);
-    });
-
-    test("gives no analysis-context record for a null context", async () => {
-        const { contextRecords } = await assembleMessages(argsOver([], { analysisContext: null }));
-
-        expect(kindsOf(contextRecords)).toEqual(["agent-roster", "memory-card"]);
+        expect(kindsOf(contextRecords)).toEqual(["agent-roster"]);
     });
 
     test("strips stored preferences from replayed memory-card when orgId changes or becomes undefined", async () => {

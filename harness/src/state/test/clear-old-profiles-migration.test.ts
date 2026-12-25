@@ -356,7 +356,7 @@ describe("the migration that clears the stored data profiles (scenario: a profil
         await migrateTo(pool, MIGRATION);
 
         expect(await workflowStatuses(pool)).toEqual(before);
-        (await upsertAnalysis(pool, "an-completed", null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "an-completed"))._unsafeUnwrap();
         expect(await writeOutputGroup(pool)).toBe(1);
     });
 });

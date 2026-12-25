@@ -20,7 +20,7 @@ const hosts: HostProcess[] = [];
 beforeEach(async () => {
     db = await newDatabase();
     await initCortexState(db.pool);
-    (await upsertAnalysis(db.pool, ANALYSIS_ID, null))._unsafeUnwrap();
+    (await upsertAnalysis(db.pool, ANALYSIS_ID))._unsafeUnwrap();
     const step = {
         id: "step-a",
         name: "A",

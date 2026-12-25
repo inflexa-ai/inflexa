@@ -23,7 +23,7 @@ let drop: () => Promise<void>;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("memory-tools"));
-    (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap();
     (await createThreadStore(pool).createThread({ threadId: THREAD_ID, analysisId: ANALYSIS_ID, title: "Chat", userId: USER_ID }))._unsafeUnwrap();
 });
 

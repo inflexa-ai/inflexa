@@ -95,7 +95,6 @@ export type RunningRun = {
 
 /** The state that a chat turn reads into the context records after the user message. Absent fields are empty. */
 export type TurnState = {
-    readonly analysisContext?: string;
     /** The Project Map record. Absent: the map of the eval project (`lib/project.ts`). */
     readonly projectMap?: string;
     readonly runningRuns?: readonly RunningRun[];

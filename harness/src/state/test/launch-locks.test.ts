@@ -112,7 +112,7 @@ beforeAll(async () => {
     pool = ctx.pool;
     drop = ctx.drop;
     threads = createThreadStore(pool);
-    (await upsertAnalysis(pool, "analysis-1", null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, "analysis-1"))._unsafeUnwrap();
     (await upsertPlan(pool, { ...PLAN, plan: {} }))._unsafeUnwrap();
     (await threads.createThread({ ...OWN }))._unsafeUnwrap();
 });
@@ -218,7 +218,7 @@ describe("the first plan of an analysis", () => {
 
 describe("subscribeThread", () => {
     it("subscribes only a thread and a run of one analysis that have their rows", async () => {
-        await awaitOk(upsertAnalysis(pool, "analysis-other", null));
+        await awaitOk(upsertAnalysis(pool, "analysis-other"));
         await awaitOk(threads.createThread({ threadId: "thread-other", analysisId: "analysis-other", userId: "user-1" }));
         await awaitOk(insertRun(pool, { ...PLAN, runId: "run-own", workflowName: "executeAnalysis" }));
         const cases = [
@@ -308,7 +308,7 @@ describe("lockForLaunch and the purge of the analysis", () => {
         const planId = `pln-000001${String(seeded).padStart(2, "0")}`;
         const thread = { threadId: `purged-thread-${seeded}`, userId: "user-1" };
         const sourceRunId = `purged-run-${seeded}`;
-        await awaitOk(upsertAnalysis(pool, analysisId, null));
+        await awaitOk(upsertAnalysis(pool, analysisId));
         await awaitOk(upsertPlan(pool, { analysisId, planId, plan: {} }));
         await awaitOk(threads.createThread({ ...thread, analysisId }));
         await awaitOk(insertRun(pool, { analysisId, planId, runId: sourceRunId, workflowName: "executeAnalysis" }));

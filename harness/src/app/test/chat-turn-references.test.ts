@@ -42,7 +42,7 @@ let drop: () => Promise<void>;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("chat_turn_refs"));
-    (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap();
 });
 
 afterEach(async () => {

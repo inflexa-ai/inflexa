@@ -222,7 +222,7 @@ describe("the person of each work, and the active work of a list of analyses", (
         });
 
         it("names the person of a running run from its row, and gives null for a row with no person", async () => {
-            (await upsertAnalysis(rig.pool, "a-user-run", null))._unsafeUnwrap();
+            (await upsertAnalysis(rig.pool, "a-user-run"))._unsafeUnwrap();
             const named = await runningRun("a-user-run", "u1", "2026-10-02T10:00:00.000Z");
             const old = await runningRun("a-user-run", null, "2026-10-01T10:00:00.000Z");
 
@@ -270,7 +270,7 @@ describe("the person of each work, and the active work of a list of analyses", (
         });
 
         it("gives no work of an analysis outside the list", async () => {
-            (await upsertAnalysis(rig.pool, "a-out-3", null))._unsafeUnwrap();
+            (await upsertAnalysis(rig.pool, "a-out-3"))._unsafeUnwrap();
             await runningRun("a-out-3", "u1");
 
             expect(await work.listByAnalyses({ analysisIds: ["a-out-1"], userId: "u1", limit: 10 })).toEqual([]);
@@ -366,7 +366,7 @@ describe("the person of each work, and the active work of a list of analyses", (
             const ids = Array.from({ length: 20 }, (_, index) => `a-many-${index}`);
             const runIds: string[] = [];
             for (const id of ids) {
-                (await upsertAnalysis(rig.pool, id, null))._unsafeUnwrap();
+                (await upsertAnalysis(rig.pool, id))._unsafeUnwrap();
                 runIds.push(await runningRun(id, "u1"));
                 const threadId = `thread-${id}`;
                 (await createThreadStore(rig.pool).createThread({ userId: "u-1", threadId, analysisId: id }))._unsafeUnwrap();

@@ -96,7 +96,7 @@ let rig: DbosTestRig;
 beforeAll(async () => {
     rig = await setupDbosForTests("execute_analysis_rerun");
     if (!DBOS.isInitialized()) await DBOS.launch();
-    (await upsertAnalysis(rig.pool, ANALYSIS_ID, null))._unsafeUnwrap();
+    (await upsertAnalysis(rig.pool, ANALYSIS_ID))._unsafeUnwrap();
     const plan = {
         analytical_narrative: "rerun plan",
         created_at: "2026-01-01T00:00:00Z",

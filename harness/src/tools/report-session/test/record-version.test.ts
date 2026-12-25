@@ -197,7 +197,7 @@ describe("createRecordVersionTool", () => {
         drop = ctx.drop;
         store = createReportVersionStore({ pool });
         threads = createThreadStore(pool);
-        (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap();
         suiteRoot = await makeRoot("record-suite-");
     });
 

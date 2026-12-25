@@ -224,7 +224,7 @@ const booted = (
 )._unsafeUnwrap();
 
 if (parsedArgs.mode === "launch") {
-    (await upsertAnalysis(booted.pool, parsedArgs.analysisId, null))._unsafeUnwrap();
+    (await upsertAnalysis(booted.pool, parsedArgs.analysisId))._unsafeUnwrap();
     (await upsertPlan(booted.pool, { planId: "pln-00000001", analysisId: parsedArgs.analysisId, plan }))._unsafeUnwrap();
     const session = replaySession(parsedArgs.analysisId, PROJECT_ID);
     const triggered = (await booted.launchPlanRun({ session, planId: "pln-00000001", runId: parsedArgs.runId }))._unsafeUnwrap();

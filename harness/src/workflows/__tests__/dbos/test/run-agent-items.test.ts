@@ -228,7 +228,7 @@ async function run(
     const runId = rig.nextWorkflowId(`${prefix}-`);
     const analysisId = `a-${runId}`;
     const planId = `plan-${runId}`;
-    (await upsertAnalysis(rig.pool, analysisId, null))._unsafeUnwrap();
+    (await upsertAnalysis(rig.pool, analysisId))._unsafeUnwrap();
     await rig.pool.query(`INSERT INTO cortex_plans (plan_id, analysis_id, plan, parent_plan_id, created_at) VALUES ($1, $2, $3::jsonb, NULL, $4)`, [
         planId,
         analysisId,
@@ -310,7 +310,7 @@ const REPORTED: RunAgentOutcome = {
 describe("the items of the run agent of a retry", () => {
     it("names each reused step with the path of its summary in the end of the steps, and dispatches only the other steps", async () => {
         // The ledger row of a reused step references its source run.
-        (await upsertAnalysis(rig.pool, "a-run-source", null))._unsafeUnwrap();
+        (await upsertAnalysis(rig.pool, "a-run-source"))._unsafeUnwrap();
         (await insertRun(rig.pool, { runId: "run-source", analysisId: "a-run-source", planId: null, workflowName: "executeAnalysis" }))._unsafeUnwrap();
         const done = await run("retry", { s1: "complete", s2: "complete" }, {}, { outcome: REPORTED, synthesisEnabled: true }, [], {
             dependsOn: { s2: ["s1"] },

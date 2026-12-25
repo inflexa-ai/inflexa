@@ -63,7 +63,7 @@ const sessionOf = (threadId: string, analysisId?: string) => sessionContext(thre
 beforeAll(async () => {
     ({ pool, drop } = await withSchema("report_reads"));
     root = await mkdtemp(join(tmpdir(), "report-reads-"));
-    (await upsertAnalysis(pool, SESSION_ANALYSIS_ID, null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, SESSION_ANALYSIS_ID))._unsafeUnwrap();
     runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
     reads = createReportReads({
         state: runtime.state,

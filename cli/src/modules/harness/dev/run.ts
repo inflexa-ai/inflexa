@@ -175,9 +175,8 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
     );
     s.stop(`Runtime ready — model ${runtime.sandbox.model}`);
 
-    // Seed the harness ledger row that the plan and the run reference. Context stays
-    // null: the cli has no goal text at run time (the plan carries the intent).
-    (await upsertAnalysis(runtime.pool, analysis.id, null)).match(
+    // Seed the harness ledger row that the plan and the run reference.
+    (await upsertAnalysis(runtime.pool, analysis.id)).match(
         () => {},
         (e) => fail("Failed to seed the harness analysis state", e),
     );

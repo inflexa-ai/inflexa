@@ -23,7 +23,14 @@ import type { LlmUsageRecord, UsageRecorder } from "../../billing/usage-recorder
 import type { CompactionRules, ObserverModel } from "../../loop/compaction.js";
 import { runLoop } from "../../loop/run-loop.js";
 import type { AgentDefinition, EmitFn } from "../../loop/types.js";
-import { compactionMarkerOf, contextRecordOf, isInterruptedMessage, turnStartOf, withRequestInputTokens } from "../../memory/ai-sdk-message-storage.js";
+import {
+    compactionMarkerOf,
+    contextRecordMessage,
+    contextRecordOf,
+    isInterruptedMessage,
+    turnStartOf,
+    withRequestInputTokens,
+} from "../../memory/ai-sdk-message-storage.js";
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
@@ -173,6 +180,34 @@ describe("prepareChatTurn", () => {
         expect(records).not.toContain("[Run Activity]");
         expect(records).toContain("[Analysis memory]");
         expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["project-map", "memory-card"]);
+    });
+
+    it("loads a stored thread with an analysis-context record, and adds no record of that kind", async () => {
+        await pool.query(
+            `INSERT INTO cortex_analysis_state (analysis_id, status, context, created_at, updated_at)
+             VALUES ($1, 'active', 'Compare tumor and normal.', $2, $2)`,
+            [ANALYSIS_A, "2026-01-01T00:00:00.000Z"],
+        );
+        const stored = contextRecordMessage("analysis-context", "[Analysis Context]\nFind the markers.");
+        (
+            await createThreadHistory(pool).appendTurn("t-context", {
+                modelMessages: [{ role: "user", content: "earlier question" }, stored, { role: "assistant", content: "earlier answer" }],
+                displayMessages: [],
+            })
+        )._unsafeUnwrap();
+
+        const result = await prepareChatTurn(
+            { pool, resolveProjectView: NO_VIEW },
+            { analysisId: ANALYSIS_A, threadId: "t-context", userInput: "and now?" },
+            PERSON,
+        );
+
+        if (result.kind !== "ok") throw new Error(`expected ok, got ${result.kind}`);
+        const record = presentAt(result.history, 1);
+        expect(contentText(record.content)).toBe("[Analysis Context]\nFind the markers.");
+        expect(contextRecordOf(record)).toEqual(contextRecordOf(stored));
+        expect(contextRecordOf(record)?.kind).toBe("analysis-context");
+        expect(result.contextRecords.map((message) => contextRecordOf(message)?.kind)).toEqual(["project-map", "memory-card"]);
     });
 
     it("leaves an existing non-empty title unchanged", async () => {
