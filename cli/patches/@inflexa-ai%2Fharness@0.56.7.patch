@@ -1,0 +1,505 @@
+diff --git a/dist/lib/fs-helpers.d.ts b/dist/lib/fs-helpers.d.ts
+index 397dccf56e469156a40c75d63b7f235631702154..a8660db7514f653a4c5f7a6fbdd2e4ded67cd04d 100644
+--- a/dist/lib/fs-helpers.d.ts
++++ b/dist/lib/fs-helpers.d.ts
+@@ -1,6 +1,8 @@
+ /**
+  * Shared filesystem helpers — deduplicated SHA-256 hashing and file existence checks.
+  */
++import { type Stats } from "node:fs";
++import { type FileHandle } from "node:fs/promises";
+ /**
+  * Compute SHA-256 hash of in-memory content.
+  * Returns `sha256:<hex>` format.
+@@ -11,6 +13,8 @@ export declare function computeSha256(content: Buffer | Uint8Array): string;
+  * Returns `sha256:<hex>` format.
+  */
+ export declare function computeSha256File(filePath: string): Promise<string>;
++/** {@link computeSha256File} over an open file, thus the hash and the caller see the same bytes. The caller closes it. */
++export declare function computeSha256Handle(handle: FileHandle): Promise<string>;
+ /**
+  * True when `hash` is a well-formed `algorithm:hex` content hash. The storage backend
+  * (`ValidateContentHash`) rejects any file row without one — and rolls back the
+@@ -71,4 +75,24 @@ export type WithinRootVerdict = "in" | "escaped" | "absent";
+  * blocks the symlink escape without breaking hard-linked staged inputs.
+  */
+ export declare function classifyWithinRoot(confinementRoot: string, absPath: string): Promise<WithinRootVerdict>;
++/** The outcome of {@link readWithinRoot}. `unreadable` covers an absent path, a path that is no regular file, and a fault. */
++export type WithinRootRead<T> = {
++    readonly kind: "ok";
++    readonly value: T;
++} | {
++    readonly kind: "escaped";
++} | {
++    readonly kind: "unreadable";
++    readonly cause: unknown;
++};
++/**
++ * Open a regular file that MUST sit inside `confinementRoot`, and give the open file to `use`. It never rejects: only
++ * `ok` carries bytes, and each other verdict and each fault is a refusal.
++ *
++ * A link that stays in the tree is followed, and a link that leaves it is `escaped`. The check of the real path alone
++ * leaves a gap before the open, in which a leaf or a parent can become a link. Thus the open refuses a swapped leaf,
++ * and a swapped parent is refused by `O_NOFOLLOW_ANY` on macOS and by the real path of the open descriptor on Linux.
++ * Another platform has no such proof, thus there only the check before the open refuses a parent.
++ */
++export declare function readWithinRoot<T>(confinementRoot: string, absPath: string, use: (handle: FileHandle, stats: Stats) => Promise<T>): Promise<WithinRootRead<T>>;
+ export declare function writeFileWithinRoot(workspaceRoot: string, absPath: string, data: string | Uint8Array): Promise<void>;
+diff --git a/dist/lib/fs-helpers.js b/dist/lib/fs-helpers.js
+index 48b4f09edafd6456a95d1655499fdb4724c0f48b..83a7bc8e8a16aea7552e7809a4be6390050a5425 100644
+--- a/dist/lib/fs-helpers.js
++++ b/dist/lib/fs-helpers.js
+@@ -3,7 +3,7 @@
+  */
+ import { createHash } from "node:crypto";
+ import { constants as fsConstants, createReadStream } from "node:fs";
+-import { access, mkdir, open, realpath } from "node:fs/promises";
++import { access, mkdir, open, readlink, realpath } from "node:fs/promises";
+ import { dirname, resolve, sep } from "node:path";
+ import { isAllHex } from "./text.js";
+ import { errorOf } from "./thrown.js";
+@@ -27,6 +27,19 @@ export async function computeSha256File(filePath) {
+         stream.on("error", reject);
+     });
+ }
++/** {@link computeSha256File} over an open file, thus the hash and the caller see the same bytes. The caller closes it. */
++export async function computeSha256Handle(handle) {
++    const hash = createHash("sha256");
++    const chunk = Buffer.alloc(1024 * 1024);
++    let position = 0;
++    for (;;) {
++        const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
++        if (bytesRead === 0)
++            return `sha256:${hash.digest("hex")}`;
++        hash.update(chunk.subarray(0, bytesRead));
++        position += bytesRead;
++    }
++}
+ /**
+  * True when `hash` is a well-formed `algorithm:hex` content hash. The storage backend
+  * (`ValidateContentHash`) rejects any file row without one — and rolls back the
+@@ -97,6 +110,46 @@ export async function classifyWithinRoot(confinementRoot, absPath) {
+         return "escaped";
+     return "in";
+ }
++/** Darwin's `O_NOFOLLOW_ANY`, which Node does not name. It refuses a symlink at each place of the path. */
++const O_NOFOLLOW_ANY = 0x20000000;
++/**
++ * The open of a real path refuses a symlink, thus only a link that was swapped in after the `realpath` fails here.
++ * `O_NONBLOCK`, because a named pipe in the tree must not block the open. A platform that lacks a flag reads it as 0.
++ */
++const READ_REAL_PATH = fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | (process.platform === "darwin" ? O_NOFOLLOW_ANY : fsConstants.O_NOFOLLOW);
++/**
++ * Open a regular file that MUST sit inside `confinementRoot`, and give the open file to `use`. It never rejects: only
++ * `ok` carries bytes, and each other verdict and each fault is a refusal.
++ *
++ * A link that stays in the tree is followed, and a link that leaves it is `escaped`. The check of the real path alone
++ * leaves a gap before the open, in which a leaf or a parent can become a link. Thus the open refuses a swapped leaf,
++ * and a swapped parent is refused by `O_NOFOLLOW_ANY` on macOS and by the real path of the open descriptor on Linux.
++ * Another platform has no such proof, thus there only the check before the open refuses a parent.
++ */
++export async function readWithinRoot(confinementRoot, absPath, use) {
++    try {
++        const realRoot = await realpath(confinementRoot);
++        const isInside = (real) => real.startsWith(realRoot + sep);
++        const real = await realpath(absPath);
++        if (!isInside(real))
++            return { kind: "escaped" };
++        const handle = await open(real, READ_REAL_PATH);
++        try {
++            if (process.platform === "linux" && !isInside(await readlink(`/proc/self/fd/${handle.fd}`)))
++                return { kind: "escaped" };
++            const stats = await handle.stat();
++            if (!stats.isFile())
++                return { kind: "unreadable", cause: new Error(`not a regular file: ${absPath}`) };
++            return { kind: "ok", value: await use(handle, stats) };
++        }
++        finally {
++            await handle.close();
++        }
++    }
++    catch (cause) {
++        return { kind: "unreadable", cause };
++    }
++}
+ export async function writeFileWithinRoot(workspaceRoot, absPath, data) {
+     // Cheap lexical gate first, before any disk touch — rejects a `../` target
+     // without paying for the mkdir/realpath below. Both sides stay un-canonicalized
+diff --git a/dist/report-model/production-resolver.d.ts b/dist/report-model/production-resolver.d.ts
+index f96e608ec3da12dbe2190e808fc5f2c57c8ebdc0..dc930db3998ca2c1e545d301fb437fa9e361632a 100644
+--- a/dist/report-model/production-resolver.d.ts
++++ b/dist/report-model/production-resolver.d.ts
+@@ -3,7 +3,7 @@
+  * gives the value that the belief points at.
+  *
+  * The realization holds three layers. Layer one is identity: membership through `snapshotEntry`, and a
+- * streamed hash compare with `computeSha256File`. A hash mismatch fails before any parse. Layer two is
++ * streamed hash compare with `computeSha256Handle`. A hash mismatch fails before any parse. Layer two is
+  * the host fast path: an in-process parse of a CSV, a TSV, a JSON, or a parquet file at or under the cap.
+  * Layer three is the fall-through: an over-cap file or a host parse fault fails as `extraction-unavailable`.
+  * On any doubt the read falls through, thus the host parser never gives a partial or guessed answer. An
+diff --git a/dist/report-model/production-resolver.js b/dist/report-model/production-resolver.js
+index 3e5a9754e5982fc32782c59e7c77e1203e6ab768..c5b1de9d544ceea7be295538cbe756604c7788c3 100644
+--- a/dist/report-model/production-resolver.js
++++ b/dist/report-model/production-resolver.js
+@@ -3,7 +3,7 @@
+  * gives the value that the belief points at.
+  *
+  * The realization holds three layers. Layer one is identity: membership through `snapshotEntry`, and a
+- * streamed hash compare with `computeSha256File`. A hash mismatch fails before any parse. Layer two is
++ * streamed hash compare with `computeSha256Handle`. A hash mismatch fails before any parse. Layer two is
+  * the host fast path: an in-process parse of a CSV, a TSV, a JSON, or a parquet file at or under the cap.
+  * Layer three is the fall-through: an over-cap file or a host parse fault fails as `extraction-unavailable`.
+  * On any doubt the read falls through, thus the host parser never gives a partial or guessed answer. An
+@@ -18,13 +18,12 @@
+  * the executable specification of the value tier. The two realizations are substitutable behind the seam.
+  */
+ import { err, ok } from "neverthrow";
+-import { readFile, stat } from "node:fs/promises";
+ import { extname } from "node:path";
+ import { parquetMetadataAsync, parquetReadObjects, parquetSchema } from "hyparquet";
+ import { z } from "zod";
+ import { allWithConcurrency } from "../lib/async-utils.js";
+ import { transferable, withDecodeSlot } from "../lib/host-workers.js";
+-import { computeSha256File } from "../lib/fs-helpers.js";
++import { computeSha256, computeSha256Handle, readWithinRoot } from "../lib/fs-helpers.js";
+ import { parseJsonAs } from "../lib/parse-json.js";
+ import { resolveWorkspacePath } from "../workspace/paths.js";
+ import { checkValueAssertion } from "./assert-rules.js";
+@@ -438,11 +437,23 @@ export async function decodeTable(format, bytes, options) {
+         return decodeJsonTable(text, options);
+     return decodeDelimited(text, format === "tsv" ? "\t" : ",", options);
+ }
++/** The first bytes of an open file, at most `length`. */
++async function readUpTo(handle, length) {
++    const bytes = Buffer.alloc(length);
++    let filled = 0;
++    while (filled < length) {
++        const { bytesRead } = await handle.read(bytes, filled, length - filled, filled);
++        if (bytesRead === 0)
++            break;
++        filled += bytesRead;
++    }
++    return bytes.subarray(0, filled);
++}
+ /**
+  * Read the cells of one artifact through the host fast path. An over-cap file and a parse fault each give
+  * back a fall-through. An extension that names no tabular format stops here.
+  */
+-async function hostReadCells(cap, path, identity) {
++async function hostReadCells(workspaceRoot, cap, path, identity) {
+     const format = detectFormat(path);
+     if (format === undefined) {
+         return { kind: "unsupported-format", detail: `the file at ${path} has no supported tabular format, thus no reader is decided for it` };
+@@ -452,14 +463,12 @@ async function hostReadCells(cap, path, identity) {
+     }
+     // The decode slot is held from before the read, thus a read that waits for a slot holds no bytes.
+     const held = await withDecodeSlot(undefined, async (run) => {
+-        let bytes;
+-        try {
+-            bytes = await readFile(identity.absolute);
+-        }
+-        catch {
++        // The file can change after its hash. Thus the read stops one byte past the hashed size, and its bytes hash again.
++        const read = await readWithinRoot(workspaceRoot, identity.absolute, (handle) => readUpTo(handle, identity.size + 1));
++        if (read.kind !== "ok" || computeSha256(read.value) !== identity.onDiskHash) {
+             return undefined;
+         }
+-        const buffer = transferable(bytes);
++        const buffer = transferable(read.value);
+         return run({ kind: "table", bytes: buffer, path, format, options: { cellBudget: HOST_CELL_BUDGET, numericText: false } }, { transfer: [buffer] });
+     });
+     // With no signal, the wait for the slot ends only with the slot.
+@@ -506,7 +515,7 @@ const PARSE_FAULT_DETAIL = {
+  * path against the workspace root, the same containment as the preview tool. The hash streams at every
+  * size, thus a huge file never loads into memory here.
+  *
+- * The stat runs before the cache read, thus a deleted file is unreadable even when the cache holds its
++ * The open runs before the cache read, thus a deleted file is unreadable even when the cache holds its
+  * bytes. A cached hash serves only bytes whose stat signature did not move. `fileType` states a role, and
+  * the snapshot of this pass gives it, thus the cache never carries a role from an earlier snapshot.
+  */
+@@ -519,31 +528,25 @@ async function computeIdentity(workspaceRoot, analysisId, path, snapshot, readCa
+     if (resolved.kind !== "ok") {
+         return { kind: "unreadable", detail: `the artifact path ${path} escapes the workspace root` };
+     }
+-    let size;
+-    let signature;
+-    try {
+-        const stats = await stat(resolved.absolute);
+-        size = stats.size;
++    const read = await readWithinRoot(workspaceRoot, resolved.absolute, async (handle, stats) => {
+         // The size, the modification time, and the inode together move when the bytes move. A rewrite in
+         // place moves the time, and a replace by rename moves the inode.
+-        signature = `${stats.size}:${stats.mtimeMs}:${stats.ino}`;
+-    }
+-    catch {
+-        return { kind: "unreadable", detail: `the artifact at ${path} is not readable on disk` };
+-    }
+-    const shared = readCache?.get(resolved.absolute);
+-    if (shared !== undefined && shared.signature === signature) {
+-        return { kind: "ready", onDiskHash: shared.hash, fileType: entry.fileType, absolute: resolved.absolute, size, signature };
+-    }
+-    let onDiskHash;
+-    try {
+-        onDiskHash = await computeSha256File(resolved.absolute);
++        const signature = `${stats.size}:${stats.mtimeMs}:${stats.ino}`;
++        const shared = readCache?.get(resolved.absolute);
++        if (shared !== undefined && shared.signature === signature) {
++            return { onDiskHash: shared.hash, size: stats.size, signature };
++        }
++        const onDiskHash = await computeSha256Handle(handle);
++        readCache?.set(resolved.absolute, { signature, hash: onDiskHash });
++        return { onDiskHash, size: stats.size, signature };
++    });
++    if (read.kind === "escaped") {
++        return { kind: "unreadable", detail: `the artifact at ${path} resolves outside the workspace root` };
+     }
+-    catch {
++    if (read.kind === "unreadable") {
+         return { kind: "unreadable", detail: `the artifact at ${path} is not readable on disk` };
+     }
+-    readCache?.set(resolved.absolute, { signature, hash: onDiskHash });
+-    return { kind: "ready", onDiskHash, fileType: entry.fileType, absolute: resolved.absolute, size, signature };
++    return { kind: "ready", fileType: entry.fileType, absolute: resolved.absolute, ...read.value };
+ }
+ /**
+  * Give back the rows that an earlier pass read for these exact bytes, or `undefined` when nothing shared
+@@ -618,7 +621,7 @@ export function createProductionResolver(deps) {
+             cellsCache.set(path, held);
+             return held;
+         }
+-        const read = await hostReadCells(cap, path, identity);
++        const read = await hostReadCells(workspaceRoot, cap, path, identity);
+         if (read.kind === "rows") {
+             const parsed = { kind: "rows", rows: read.rows };
+             shareRows(readCache, identity, read.rows);
+@@ -759,7 +762,7 @@ export function createProductionResolver(deps) {
+                 pending.push(target);
+             }
+         }
+-        const reads = await allWithConcurrency(pending.map((target) => async () => ({ target, read: await hostReadCells(cap, target.path, target.identity) })), PREPARE_CONCURRENCY);
++        const reads = await allWithConcurrency(pending.map((target) => async () => ({ target, read: await hostReadCells(workspaceRoot, cap, target.path, target.identity) })), PREPARE_CONCURRENCY);
+         for (const { target, read } of reads) {
+             if (read.kind === "rows") {
+                 cellsCache.set(target.path, { kind: "rows", rows: read.rows });
+diff --git a/dist/tools/report-session/list-artifacts.d.ts b/dist/tools/report-session/list-artifacts.d.ts
+index 4c1c88ea6873491688eb36535f249812a1df4294..91acfae50189315279ecf024feb664e6b56a2316 100644
+--- a/dist/tools/report-session/list-artifacts.d.ts
++++ b/dist/tools/report-session/list-artifacts.d.ts
+@@ -15,8 +15,9 @@
+  * a cap and it carries the total count and a truncation marker.
+  *
+  * The columns come from a bounded header read of a listed entry. The path of a snapshot entry is
+- * untrusted, thus the read contains it with the one workspace-path resolver first. The extension gates
+- * the read, because a file type states a role and not a data format.
++ * untrusted, thus the read contains it with the one workspace-path resolver first, and `readWithinRoot`
++ * refuses a link that leaves the tree. The extension gates the read, because a file type states a role and
++ * not a data format.
+  *
+  * An absent file, an unreadable file, and an unresolvable workspace root each give no columns and no
+  * error. Absence is a normal condition here: the listing is orientation, and the hash is the evidence.
+@@ -92,14 +93,6 @@ export type ListPinnedArtifactsToolDeps = {
+     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+     readonly logger?: Logger;
+ };
+-/**
+- * The header columns of a file on disk, or `undefined` when the file gives none.
+- *
+- * `path` decides whether the file carries a header at all, and `absolute` is where the bytes sit. The
+- * derivation tool reads the columns of its own output the same way, thus the two surfaces describe a table
+- * with one rule.
+- */
+-export declare function readHeaderColumns(path: string, absolute: string): Promise<string[] | undefined>;
+ /**
+  * Make the pinned-artifact listing tool over the session-state gateway.
+  *
+diff --git a/dist/tools/report-session/list-artifacts.js b/dist/tools/report-session/list-artifacts.js
+index 5dcbc175249dbd53b994d492841a451d16ccd6e1..dedeb158ab9d76ee9364237a2dcde777ab40b0cc 100644
+--- a/dist/tools/report-session/list-artifacts.js
++++ b/dist/tools/report-session/list-artifacts.js
+@@ -15,20 +15,20 @@
+  * a cap and it carries the total count and a truncation marker.
+  *
+  * The columns come from a bounded header read of a listed entry. The path of a snapshot entry is
+- * untrusted, thus the read contains it with the one workspace-path resolver first. The extension gates
+- * the read, because a file type states a role and not a data format.
++ * untrusted, thus the read contains it with the one workspace-path resolver first, and `readWithinRoot`
++ * refuses a link that leaves the tree. The extension gates the read, because a file type states a role and
++ * not a data format.
+  *
+  * An absent file, an unreadable file, and an unresolvable workspace root each give no columns and no
+  * error. Absence is a normal condition here: the listing is orientation, and the hash is the evidence.
+  */
+ import { ok } from "neverthrow";
+-import { open } from "node:fs/promises";
+ import { extname } from "node:path";
+ import { z } from "zod";
+ import { resolveWorkspacePath } from "../../workspace/paths.js";
+ import { createNoopLogger } from "../../lib/console-logger.js";
+ import { splitLines } from "../../lib/text.js";
+-import { tryFs } from "../../lib/fs-result.js";
++import { readWithinRoot } from "../../lib/fs-helpers.js";
+ import { defaultErrorFields } from "../../lib/logger.js";
+ import { citationRecordOf, fileTypeHoldsNoCell, snapshotEntry } from "../../report-model/reference-resolver.js";
+ import { defineTool } from "../define-tool.js";
+@@ -70,24 +70,19 @@ function delimiterOf(path) {
+ /**
+  * Read the first line of a file under the cap, or give `undefined` when the bytes do not come back.
+  *
+- * The read takes a bounded byte window, thus a file of any size costs the cap. An absent file and a
+- * genuine read fault both give `undefined`, because the listing reports no error for a header.
++ * The read takes a bounded byte window, thus a file of any size costs the cap. An absent file, a path that
++ * leaves the tree, and a read fault each give `undefined`, because the listing reports no error for a header.
+  */
+-async function readHeaderLine(absolute) {
+-    const head = await tryFs("listPinnedArtifacts.readHeader", async () => {
+-        const handle = await open(absolute, "r");
+-        try {
+-            const buffer = Buffer.alloc(HEADER_CAP_BYTES);
+-            const { bytesRead } = await handle.read(buffer, 0, HEADER_CAP_BYTES, 0);
+-            return { text: buffer.subarray(0, bytesRead).toString("utf8"), filled: bytesRead === HEADER_CAP_BYTES };
+-        }
+-        finally {
+-            await handle.close();
+-        }
+-    }, { path: absolute, onAbsent: () => undefined }).unwrapOr(undefined);
+-    if (head === undefined) {
++async function readHeaderLine(root, absolute) {
++    const read = await readWithinRoot(root, absolute, async (handle) => {
++        const buffer = Buffer.alloc(HEADER_CAP_BYTES);
++        const { bytesRead } = await handle.read(buffer, 0, HEADER_CAP_BYTES, 0);
++        return { text: buffer.subarray(0, bytesRead).toString("utf8"), filled: bytesRead === HEADER_CAP_BYTES };
++    });
++    if (read.kind !== "ok") {
+         return undefined;
+     }
++    const head = read.value;
+     const [line = ""] = splitLines(head.text).slice(0, 1);
+     if (line.length === 0) {
+         return undefined;
+@@ -113,16 +108,14 @@ function columnsOf(read, delimiter) {
+ /**
+  * The header columns of a file on disk, or `undefined` when the file gives none.
+  *
+- * `path` decides whether the file carries a header at all, and `absolute` is where the bytes sit. The
+- * derivation tool reads the columns of its own output the same way, thus the two surfaces describe a table
+- * with one rule.
++ * `path` decides whether the file carries a header at all, and `absolute` is where the bytes sit, below `root`.
+  */
+-export async function readHeaderColumns(path, absolute) {
++async function readHeaderColumns(root, path, absolute) {
+     const delimiter = delimiterOf(path);
+     if (delimiter === undefined) {
+         return undefined;
+     }
+-    const read = await readHeaderLine(absolute);
++    const read = await readHeaderLine(root, absolute);
+     return read === undefined ? undefined : columnsOf(read, delimiter);
+ }
+ /**
+@@ -192,7 +185,7 @@ export function createListPinnedArtifactsTool(deps) {
+                     return { artifact };
+                 }
+                 const resolved = resolveWorkspacePath({ workspaceRoot: root, analysisId, path });
+-                const columns = resolved.kind === "ok" ? await readHeaderColumns(path, resolved.absolute) : undefined;
++                const columns = resolved.kind === "ok" ? await readHeaderColumns(root, path, resolved.absolute) : undefined;
+                 return columns === undefined ? { artifact } : { artifact: { ...artifact, columnCount: columns.length }, columns };
+             };
+             if (input.path !== undefined) {
+diff --git a/dist/tools/report-session/preview-report.js b/dist/tools/report-session/preview-report.js
+index f1e1e41fe321301d9bd4219f77cd313372c08039..54ebed0af61096cb34c65387777b36cac9d6faf5 100644
+--- a/dist/tools/report-session/preview-report.js
++++ b/dist/tools/report-session/preview-report.js
+@@ -38,13 +38,16 @@
+  * control-flow exception propagate.
+  */
+ import { err, ok } from "neverthrow";
+-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
++import { createWriteStream } from "node:fs";
++import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+ import { extname, join } from "node:path";
+ import { relative as relativePosix } from "node:path/posix";
++import { pipeline } from "node:stream/promises";
+ import { z } from "zod";
+ import { reportSessionDir, resolveWorkspacePath } from "../../workspace/paths.js";
+ import { buildReportSessionUrl } from "../../contracts/content-url.js";
+ import { createNoopLogger } from "../../lib/console-logger.js";
++import { readWithinRoot } from "../../lib/fs-helpers.js";
+ import { describeFsError, tryFsWrite } from "../../lib/fs-result.js";
+ import { defaultErrorFields } from "../../lib/logger.js";
+ import { referencedPaths, walkBlocks } from "../../report-model/block-walk.js";
+@@ -178,6 +181,12 @@ async function resolveDocument(document, resolver, snapshot) {
+     }
+     return { resolutions: collectResolutions(document.sections, resolvedByBlock, resolvedBySlot), unresolved: [] };
+ }
++/** The use of an open that only asks for the containment verdict. */
++const noRead = () => Promise.resolve();
++/** Copy an open file to `target`, in chunks, because a pinned file can have any size. */
++async function copyTo(handle, target) {
++    await pipeline(handle.createReadStream({ start: 0, autoClose: false }), createWriteStream(target));
++}
+ /**
+  * Resolve the page root, stage each bound image and each manifest entry, and write the page.
+  *
+@@ -187,8 +196,8 @@ async function resolveDocument(document, resolver, snapshot) {
+  * cancellation propagates.
+  *
+  * A bound figure names a snapshot path, which is untrusted. A registered `../../` path escapes the root,
+- * thus the containment test runs before any copy and reuses the one workspace-path resolver. A source
+- * outside the root refuses and names the block, and no copy runs.
++ * thus the containment test runs before any copy: the one workspace-path resolver, and then the links of the
++ * path. A source outside the root refuses and names the block, and no copy runs.
+  *
+  * The page references the chart runtime and the fonts under `assets/deps/`, and each report-side file at
+  * the root of `assets/`. Each manifest entry names its own subpath, thus the copy loop reads the manifest
+@@ -225,10 +234,10 @@ async function renderToWorkspace(args) {
+             continue;
+         }
+         const resolved = resolveWorkspacePath({ workspaceRoot: root, analysisId: args.analysisId, path: file.path });
+-        if (resolved.kind !== "ok") {
++        if (resolved.kind !== "ok" || (await readWithinRoot(root, resolved.absolute, noRead)).kind === "escaped") {
+             return err({ kind: "figure-out-of-scope", blockId: resolution.blockId, path: file.path });
+         }
+-        reportFiles.set(name, resolved.absolute);
++        reportFiles.set(name, { source: resolved.absolute, blockId: resolution.blockId, path: file.path });
+     }
+     // Each table sidecar: the pinned bytes themselves, under the name that the download link of the card
+     // spells. The path of a snapshot entry is untrusted, thus the containment test runs here too.
+@@ -237,10 +246,10 @@ async function renderToWorkspace(args) {
+             continue;
+         }
+         const resolved = resolveWorkspacePath({ workspaceRoot: root, analysisId: args.analysisId, path: sidecar.path });
+-        if (resolved.kind !== "ok") {
++        if (resolved.kind !== "ok" || (await readWithinRoot(root, resolved.absolute, noRead)).kind === "escaped") {
+             return err({ kind: "figure-out-of-scope", blockId: sidecar.blockId, path: sidecar.path });
+         }
+-        reportFiles.set(sidecar.name, resolved.absolute);
++        reportFiles.set(sidecar.name, { source: resolved.absolute, blockId: sidecar.blockId, path: sidecar.path });
+     }
+     // Each manifest entry, mapped from its staged subpath to the file that the asset lookup gives. A
+     // specifier that does not resolve is a fault of the installation, thus it rides the `fs` kind.
+@@ -262,11 +271,21 @@ async function renderToWorkspace(args) {
+     if (madeAssets.isErr()) {
+         return err({ kind: "fs", error: madeAssets.error });
+     }
+-    for (const [name, source] of reportFiles) {
+-        const copied = await tryFsWrite("preview.copyFile", () => copyFile(source, join(assetsDir, name)), { path: source });
++    for (const [name, { source, blockId, path }] of reportFiles) {
++        const target = join(assetsDir, name);
++        const copied = await tryFsWrite("preview.copyFile", async () => {
++            const read = await readWithinRoot(root, source, (handle) => copyTo(handle, target));
++            if (read.kind === "unreadable")
++                throw read.cause;
++            return read.kind;
++        }, { path: source });
+         if (copied.isErr()) {
+             return err({ kind: "fs", error: copied.error });
+         }
++        // The source can become a link after the check above.
++        if (copied.value === "escaped") {
++            return err({ kind: "figure-out-of-scope", blockId, path });
++        }
+     }
+     for (const [name, source] of depsFiles) {
+         const stagedDep = await tryFsWrite("preview.stageAsset", async () => writeFile(join(assetsDir, name), stagedAssetBytes(name, await readFile(source))), {

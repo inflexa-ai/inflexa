@@ -766,6 +766,14 @@ for (const target of targets) {
         process.exit(1);
     }
 
+    // Bun installs the public harness with no error when its version leaves the key of `patchedDependencies`. Thus the
+    // binary itself must hold the text that only the patch brings.
+    const binary = Buffer.from(await Bun.file(`dist/${name}${target.os === "windows" ? ".exe" : ""}`).arrayBuffer());
+    if (!binary.includes("resolves outside the workspace root")) {
+        console.error(`error: dist/${name} does not hold the patch of the harness (cli/patches)`);
+        process.exit(1);
+    }
+
     // Smoke test: catches binaries that compile but cannot even start
     // (missing embedded assets, autoload regressions, plugin
     // misconfiguration). Only the host's binary can run here.
