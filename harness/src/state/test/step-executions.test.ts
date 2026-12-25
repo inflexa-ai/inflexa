@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
+import { newDatabase } from "../../__tests__/setup/own-database.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { initCortexState } from "../init.js";
 import { insertRun } from "../runs.js";
@@ -18,6 +19,7 @@ import {
 import type { LoopStep, LoopToolCall } from "../../loop/run-loop.js";
 import { blockerOf, createStepReportTool } from "../../tools/sandbox/report-blocker.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
+import { migrateTo } from "./migration-replay.js";
 
 async function seedRunning(pool: Pool, runId: string, stepId: string): Promise<void> {
     (
@@ -479,7 +481,7 @@ describe("step-executions: usage", () => {
 });
 
 describe("step-executions: files that are not stored", () => {
-    const MIGRATION = "20261224200000_keep_the_files_that_are_not_stored";
+    const BEFORE_THE_FILES = "20261224190000_mark_an_ad_hoc_plan";
     const COUNTS = { path: "output/counts.csv", error: "The storage is full." };
     const PLOT = { path: "figures/a-plot.png", error: "The upload was refused." };
 
@@ -502,8 +504,8 @@ describe("step-executions: files that are not stored", () => {
     }
 
     // A JSONB `null` and an SQL NULL both read as `null` in JavaScript, thus the database tells them apart.
-    async function isSqlNull(runId: string, stepId: string): Promise<boolean | undefined> {
-        const { rows } = await pool.query<{ absent: boolean }>(
+    async function isSqlNull(runId: string, stepId: string, from: Pool = pool): Promise<boolean | undefined> {
+        const { rows } = await from.query<{ absent: boolean }>(
             "SELECT files_not_stored IS NULL AS absent FROM cortex_step_executions WHERE run_id = $1 AND step_id = $2",
             [runId, stepId],
         );
@@ -602,17 +604,22 @@ describe("step-executions: files that are not stored", () => {
     });
 
     it("keeps a row from before the migration, with no files", async () => {
-        await pool.query("ALTER TABLE cortex_step_executions DROP COLUMN files_not_stored");
-        const forgotten = await pool.query("DELETE FROM cortex_migration WHERE name = $1", [MIGRATION]);
-        expect(forgotten.rowCount).toBe(1);
-        expect((await queryFilesNotStored(pool, "analysis-1", []))._unsafeUnwrap()).toEqual([]);
-        (await seedStepExecutions(pool, [{ runId: "run-1", stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst" }]))._unsafeUnwrap();
+        const earlier = await newDatabase();
+        try {
+            await migrateTo(earlier.pool, BEFORE_THE_FILES);
+            await earlier.pool.query(
+                `INSERT INTO cortex_step_executions (run_id, step_id, analysis_id, wave, agent_id, status)
+                 VALUES ('run-1', 's1', 'analysis-1', 0, 'analyst', 'pending')`,
+            );
 
-        await initCortexState(pool);
+            await initCortexState(earlier.pool);
 
-        expect((await readStep(pool, "run-1", "s1"))?.status).toBe("pending");
-        expect(await isSqlNull("run-1", "s1")).toBe(true);
-        const read = (await queryFilesNotStored(pool, "analysis-1", [{ runId: "run-1", stepId: "s1" }]))._unsafeUnwrap();
-        expect(read).toEqual([]);
+            expect((await readStep(earlier.pool, "run-1", "s1"))?.status).toBe("pending");
+            expect(await isSqlNull("run-1", "s1", earlier.pool)).toBe(true);
+            const read = (await queryFilesNotStored(earlier.pool, "analysis-1", [{ runId: "run-1", stepId: "s1" }]))._unsafeUnwrap();
+            expect(read).toEqual([]);
+        } finally {
+            await earlier.drop();
+        }
     });
 });
