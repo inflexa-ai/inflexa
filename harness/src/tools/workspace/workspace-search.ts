@@ -179,7 +179,8 @@ export function createWorkspaceSearchTool(
         },
         describeCall: ({ query, type }) => (type === undefined ? query : `${query} (${type})`),
         execute: async ({ query, type, limit }, ctx) => {
-            const embedded = await embedding.embed([query], ctx.session);
+            const embedded = await embedding.embed([query], ctx.session, ctx.signal);
+            ctx.signal.throwIfAborted();
             const vector = embedded.isOk() ? (embedded.value[0] ?? []) : [];
             const hasMeaning = vector.length > 0;
             if (!hasMeaning) logger.warn("the query has no embedding", { reason: embedded.isErr() ? embedded.error.message : "no vector" });
