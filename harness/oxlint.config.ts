@@ -76,13 +76,12 @@ const config = typescript({
     //   one"), and a structural lookalike must not pass, so the check must see
     //   the class.
     instanceofErrorAllowIn: ["src/lib/result.ts", "src/lib/logger.ts", "src/lib/thrown.ts"],
-    // The harness emits plain provenance events, and the host builds the PROV
-    // document. An API import would make the harness a provenance reader, which
-    // the prov-harness-bridge contract of the cli forbids.
+    // The kernel owns each PROV statement. The harness gives it an event and gets
+    // the statements back, thus an import of tsprov would be a second writer.
     restrictedImports: [
         {
             group: ["@inflexa-ai/tsprov", "@inflexa-ai/tsprov/*"],
-            message: "The harness emits plain provenance events and never reads or writes PROV — the host owns tsprov.",
+            message: "Give an event to `applyProvEventDelta` of @inflexa-ai/prov-kernel. The kernel owns each PROV statement, and the harness never uses tsprov.",
         },
     ],
     overrides: [
