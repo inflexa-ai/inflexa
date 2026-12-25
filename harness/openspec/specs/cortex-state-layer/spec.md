@@ -20,12 +20,15 @@ and `file_id` from upload sync.
 
 ## Requirements
 
-### Requirement: cortex_analysis_state holds the status and the context of an analysis
+### Requirement: cortex_analysis_state holds the status of an analysis
 
 The `cortex_analysis_state` table SHALL store per-analysis singleton state with
 the columns: `analysis_id` (TEXT, PRIMARY KEY), `status` (TEXT, NOT NULL),
 `context` (TEXT, nullable), `created_at` (TEXT, NOT NULL), `updated_at` (TEXT,
 NOT NULL).
+
+The `context` column holds the texts that earlier releases stored. The harness
+SHALL NOT read it and SHALL NOT write it, thus each stored text stays.
 
 The `status` column SHALL NOT take the value `'suspended_insufficient_funds'`. A
 versioned migration SHALL change each such row to `'active'`. The paused work of
@@ -45,14 +48,16 @@ resolved by the embedder at charge time, never persisted in the state layer
 
 #### Scenario: Analysis upserted without user_id column
 
-- **WHEN** an analysis is created via `upsertAnalysis(pool, resourceId, context)`
-- **THEN** a row is inserted with `status` `'active'` and `context` from the argument
+- **WHEN** an analysis is created via `upsertAnalysis(pool, resourceId)`
+- **THEN** a row is inserted with `status` `'active'` and no `context`
 - **AND** no `user_id` column exists on the table
 
 #### Scenario: Re-upsert replaces mutable fields
 
-- **WHEN** `upsertAnalysis` is called again for an existing analysis
-- **THEN** `context` and `updated_at` SHALL be replaced
+- **GIVEN** an analysis row with a text in `context`
+- **WHEN** `upsertAnalysis` is called for that analysis
+- **THEN** `updated_at` SHALL be replaced, and `context` SHALL keep its text
+- **AND** `loadAnalysisStatus` SHALL give the status and no `context`
 
 #### Scenario: Legacy billing_context column is dropped on startup
 

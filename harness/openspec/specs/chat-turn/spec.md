@@ -62,22 +62,23 @@ The row of the user message carries the author of the turn and the display proje
 
 The preparation MUST put the per-turn context after the user message of the turn, as `user` messages. Each message is a context record of one kind:
 
-- `analysis-context`: the analysis context of the host, when it is not null and not empty.
 - `project-map`: the project map of the session, when present.
 - `agent-roster`: the roster of the agent instances of the thread, when the thread has an instance (see the agent-instances capability).
 - `memory-card` or `memory-delta`: the records returned by `MemoryPort.readTurn` for a `conversation` thread. A `report` thread gets no memory context record.
 
-The order of the records MUST be: analysis context, project map, agent roster, memory records. The text of a record MUST start with the tag of its kind in square brackets, on its own line.
+The order of the records MUST be: project map, agent roster, memory records. The text of a record MUST start with the tag of its kind in square brackets, on its own line.
 
 A record MUST NOT be a `system` message. The agent writes memory from data that it read, and the harness does not trust that data. Also, Claude Sonnet 5 refuses a `system` message inside the conversation.
 
-For `analysis-context`, `project-map`, and `agent-roster`, the preparation MUST add a record only when the history window holds no record of that kind, or when the hash of the new text differs from the latest record of that kind in the window. For memory records, the preparation MUST pass `fresh: true` when the history window holds no `memory-card` record (first turn or after compaction) and `fresh: false` with the latest stored memory cursor otherwise; when `readTurn` returns no records, the turn MUST add no memory record, keeping the prefix append-only and byte-identical to earlier rows.
+For `project-map` and `agent-roster`, the preparation MUST add a record only when the history window holds no record of that kind, or when the hash of the new text differs from the latest record of that kind in the window. For memory records, the preparation MUST pass `fresh: true` when the history window holds no `memory-card` record (first turn or after compaction) and `fresh: false` with the latest stored memory cursor otherwise; when `readTurn` returns no records, the turn MUST add no memory record, keeping the prefix append-only and byte-identical to earlier rows.
 
 A record carries its kind, its hash, and (for memory records) its memory cursor in the harness namespace, and it is a synthetic message (see the ai-sdk-message-storage capability). Thus it opens no turn, and the display skips it.
 
+A stored thread can hold a record of the kind `analysis-context`. The harness MUST read it as a context record, and it MUST NOT add a record of that kind.
+
 #### Scenario: A first turn gets each record after the user message
 
-- **GIVEN** a `conversation` thread with no stored record, and a host with no analysis context
+- **GIVEN** a `conversation` thread with no stored record
 - **WHEN** a turn is prepared
 - **THEN** the messages end with the user message, then any project-map and roster records, then one `memory-card` record carrying the memory cursor
 
@@ -109,6 +110,13 @@ A record carries its kind, its hash, and (for memory records) its memory cursor 
 - **GIVEN** a thread whose window holds a fresh `memory-card` for an empty analysis memory
 - **WHEN** the first turn is prepared
 - **THEN** the `memory-card` record states that no goal is adopted yet, and subsequent turns with no unseen entries append nothing
+
+#### Scenario: A stored thread with an analysis-context record loads
+
+- **GIVEN** a thread whose stored turn holds an `analysis-context` record, and an analysis row with a text in its `context` column
+- **WHEN** the next turn is prepared
+- **THEN** the history holds the stored record unchanged, as a context record of the kind `analysis-context`
+- **AND** the new records of the turn hold no `analysis-context` record
 
 ### Requirement: The turn stores each round when it completes
 
