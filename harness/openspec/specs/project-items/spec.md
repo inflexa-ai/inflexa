@@ -130,7 +130,7 @@ A new version of an item SHALL replace its facts, and SHALL keep its note and th
 
 ### Requirement: A dataset of a drive is one item
 
-The harness SHALL record a Zarr store, a 10x folder, a data file with its index, and a DICOM series of an index root as one item with the count of its members, and SHALL record no item for a member. It SHALL prove each one from its names and from bounded reads of metadata, never from a folder name alone. The metadata of a Zarr store SHALL name `zarr_format` 2 or 3 at its top level, as a whole value. A candidate with no proof SHALL stay files. The version of a dataset SHALL change when a member comes, goes, or changes.
+The harness SHALL record a Zarr store, a 10x folder, a data file with its index, and a DICOM series of an index root as one item with the count of its members, and SHALL record no item for a member. It SHALL prove each one from its names and from bounded reads of metadata, never from a folder name alone. The metadata of a Zarr store SHALL name `zarr_format` 2 or 3 at its top level, as a whole value. In a folder with two or more `.dcm` files, these SHALL be the slices of a series, and no other file. In each other folder, the slices SHALL be the `.dcm` files, the `.ima` files, and the files whose names have no extension, but not `DICOMDIR` and `README`. The harness SHALL read at most four slices of a folder, and it SHALL read the folders with the other names of slices after each other candidate. When the slices do not read, a dataset below the folder and a file beside the slices SHALL keep their items. A lookup of a file by its path SHALL take the item of the file before the item of its folder. A candidate with no proof SHALL stay files. The version of a dataset SHALL change when a member comes, goes, or changes.
 
 #### Scenario: A Zarr store with no suffix
 - **GIVEN** a folder `cells` with a `zarr.json` of `zarr_format` 3 and 500 chunk files
@@ -156,6 +156,32 @@ The harness SHALL record a Zarr store, a 10x folder, a data file with its index,
 #### Scenario: A changed chunk changes the dataset
 - **WHEN** one chunk of a store gets a new version, and a trigger runs
 - **THEN** the item of the store has another version
+
+#### Scenario: Slices with no extension
+- **GIVEN** a folder with `I10` and `I20` of one series, and a `README`
+- **THEN** the folder is one item of the kind `dicom` with 2 members, and `README` has its own item
+
+#### Scenario: Files with no extension that are no slices
+- **GIVEN** a folder with the text files `chr1` and `chr2`
+- **THEN** each file has its own item
+
+#### Scenario: One slice beside other data
+- **GIVEN** a folder with the slice `I1` and two CSV files
+- **THEN** each file has its own item
+
+#### Scenario: Slices of the two kinds of names
+- **GIVEN** a folder with `1.dcm` and `2.dcm` of one series, and `I10`
+- **THEN** the item of the folder has 2 members, and `I10` has its own item
+
+#### Scenario: The slices of a folder do not read
+- **GIVEN** an item `ct` of the kind `dicom`, with the Zarr store `ct/seg2` below it and the file `ct/I10` beside its `.dcm` slices
+- **WHEN** a listing cannot read the slices
+- **THEN** the items `ct`, `ct/seg2`, and `ct/I10` stay
+
+#### Scenario: A listing stops inside a series
+- **GIVEN** an item `ct` of the kind `dicom` with the slices `ct/1.dcm` and `ct/2.dcm`, and `ct/I10` with its own item
+- **WHEN** a listing stops after `ct/1.dcm`, or after `ct/I10`
+- **THEN** the items `ct` and `ct/I10` stay
 
 ### Requirement: The removal of a drive deletes its items
 
