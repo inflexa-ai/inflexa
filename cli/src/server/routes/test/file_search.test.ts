@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FileSearchFailure, ReadableFileHit, ReadableFilePage, ReadableFileQuery } from "@inflexa-ai/harness";
+import type { EmbeddingProvider, FileSearchFailure, ReadableFileHit, ReadableFilePage, ReadableFileQuery } from "@inflexa-ai/harness";
 import { Hono } from "hono";
-import { errAsync, okAsync } from "neverthrow";
+import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { findProjectByRef, getProjectSource } from "../../../db/primary_query.ts";
@@ -12,12 +12,12 @@ import { insertAnchor, removeItem } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
+import { captureLog } from "../../../test_support/log_capture.ts";
 import { attachTestSource, freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
 import { fakePool, readRuntime } from "../../../test_support/fake_pool.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
-import type { PoolRuntime } from "../../http.ts";
-import { DEFAULT_FILE_SEARCH_ROUTE_OPTS, fileSearchRoutes, type FileSearchRouteOpts } from "../file_search.ts";
+import { DEFAULT_FILE_SEARCH_ROUTE_OPTS, fileSearchRoutes, type FileSearchRouteOpts, type FileSearchRuntime } from "../file_search.ts";
 
 const pageBody = z.object({
     hits: z.array(z.looseObject({ entry: z.string(), path: z.string().nullable() })),
@@ -26,7 +26,6 @@ const pageBody = z.object({
     nextCursor: z.string().nullable(),
 });
 
-const RUNTIME: PoolRuntime = readRuntime(fakePool(() => []));
 const OUTPUT = "runs/r1/de/output/de.csv";
 const WHY = { word: "de", place: "name", text: "de.csv", start: 0, length: 2 } as const;
 
@@ -93,21 +92,41 @@ function localFile(entry: string, over: Partial<Hit> = {}): ReadableFileHit {
 
 type Asked = { scope: unknown; query: ReadableFileQuery };
 
-/** The route over a search that gives `answer`, and what the route asked it. */
-function appOf(answer: Partial<ReadableFilePage> | FileSearchFailure = {}): { get: (query: string, projectId?: string) => Promise<Response>; asked: Asked[] } {
+type Embed = EmbeddingProvider["embed"];
+const VECTOR = [0.1, 0.2];
+
+type SearchApp = { get: (query: string, projectId?: string) => Promise<Response>; asked: Asked[]; embedded: { texts: readonly string[]; scope: unknown }[] };
+
+/** The route over a search that gives `answer` and an embedder, and what the route asked each of them. */
+function appOf(
+    answer: Partial<ReadableFilePage> | FileSearchFailure = {},
+    { embed = () => okAsync([VECTOR]), minSimilarity }: { embed?: Embed; minSimilarity?: number } = {},
+): SearchApp {
     const asked: Asked[] = [];
+    const embedded: SearchApp["embedded"] = [];
+    const embedding: FileSearchRuntime["embedding"] = {
+        minSimilarity,
+        embed: (texts, session) => {
+            embedded.push({ texts, scope: session.scope });
+            return embed(texts, session);
+        },
+    };
+    const runtime: FileSearchRuntime = Object.assign(readRuntime(fakePool(() => [])), { embedding });
     const search: FileSearchRouteOpts["search"] = (_deps, session, query) => {
         asked.push({ scope: session.scope, query });
         return "type" in answer ? errAsync(answer) : okAsync({ hits: [], unread: [], namesOnly: [], nextCursor: null, ...answer });
     };
-    const routes = fileSearchRoutes({ ...idleBoot<PoolRuntime>(), runtime: () => RUNTIME }, { ...DEFAULT_FILE_SEARCH_ROUTE_OPTS, search });
+    const routes = fileSearchRoutes(
+        { ...idleBoot<FileSearchRuntime>(), runtime: () => runtime },
+        { ...DEFAULT_FILE_SEARCH_ROUTE_OPTS, search, embedDeadlineMs: 20 },
+    );
     const app = new Hono().route("/projects/:projectId/files", routes);
-    return { get: async (query, projectId = "p1") => app.request(`/projects/${projectId}/files/search?${query}`), asked };
+    return { get: async (query, projectId = "p1") => app.request(`/projects/${projectId}/files/search?${query}`), asked, embedded };
 }
 
 describe("GET /projects/:projectId/files/search", () => {
     test("a search by words reads the project and gives the full hit (scenarios: A search by words, An output)", async () => {
-        const { get, asked } = appOf({ hits: [hitOf()], nextCursor: "next" });
+        const { get, asked, embedded } = appOf({ hits: [hitOf()], nextCursor: "next" });
         const response = await get("q=%20de%20&by=words");
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({
@@ -136,6 +155,30 @@ describe("GET /projects/:projectId/files/search", () => {
             nextCursor: "next",
         });
         expect(asked).toEqual([{ scope: { kind: "project", projectId: "p1" }, query: { text: "de", cursor: undefined, limit: 50 } }]);
+        expect(embedded).toEqual([]);
+    });
+
+    test("a search by meaning gives only the hits that no word found (scenario: A search by meaning)", async () => {
+        const near = Array.from({ length: 3 }, (_, i) => hitOf({ entry: `near-${i}.csv`, why: [], score: 0.8 }));
+        const { get, asked, embedded } = appOf({ hits: [hitOf(), ...near] }, { minSimilarity: 0.62 });
+        const body = pageBody.parse(await jsonBody(await get("q=%20drug%20effect%20&by=meaning&limit=2")));
+        expect(body.hits.map(({ entry }) => entry)).toEqual(["near-0.csv", "near-1.csv"]);
+        expect(body.nextCursor).toBeNull();
+        const scope = { kind: "project", projectId: "p1" };
+        expect(embedded).toEqual([{ texts: ["drug effect"], scope }]);
+        // The harness gives half of its limit to the matches by words.
+        expect(asked).toEqual([{ scope, query: { text: "drug effect", vector: VECTOR, minSimilarity: 0.62, limit: 4 } }]);
+    });
+
+    test("the search gets the lowest similarity of the embedder, also 0, null for none, and two times the limit", async () => {
+        for (const [minSimilarity, expected] of [
+            [undefined, null],
+            [0, 0],
+        ] as const) {
+            const { get, asked } = appOf({}, { minSimilarity });
+            await get("q=de&by=meaning");
+            expect(asked.map(({ query }) => [query.minSimilarity, query.limit])).toEqual([[expected, 100]]);
+        }
     });
 
     test("the name of a project searches the project with that name", async () => {
@@ -220,13 +263,14 @@ describe("GET /projects/:projectId/files/search", () => {
 
 describe("the errors of the search of a project", () => {
     test("a text, a `by`, or a cursor that is not correct answers 400 and names the field (scenario: A text that is not correct)", async () => {
-        const { get, asked } = appOf();
+        const { get, asked, embedded } = appOf();
         const cases = [
             ["by=words", "q"],
             ["q=%20&by=words", "q"],
             [`q=${"a".repeat(501)}&by=words`, "q"],
             ["q=de", "by"],
             ["q=de&by=date", "by"],
+            ["q=de&by=meaning&cursor=c1", "cursor"],
         ] as const;
         for (const [query, field] of cases) {
             const response = await get(query);
@@ -236,21 +280,54 @@ describe("the errors of the search of a project", () => {
                 body: { error: "validation_error", details: { fieldErrors: { [field]: [expect.any(String)] } } },
             });
         }
-        expect(asked).toEqual([]);
+        expect([asked, embedded]).toEqual([[], []]);
         expect((await get(`q=${"a".repeat(500)}&by=words`)).status).toBe(200);
     });
 
-    test("more than 16 words and a bad cursor of the harness answer 400", async () => {
-        const words = await appOf({ type: "too_many_words", limit: 16 }).get("q=de&by=words");
-        expect({ status: words.status, body: await errorBody(words) }).toMatchObject({
-            status: 400,
-            body: { details: { fieldErrors: { q: ["must have at most 16 words"] } } },
-        });
+    test("more than 16 words answer 400 before an embedding and a search, and a bad cursor of the harness answers 400", async () => {
+        const many = Array.from({ length: 17 }, (_, i) => `w${i}`).join("+");
+        for (const by of ["words", "meaning"]) {
+            const { get, asked, embedded } = appOf({}, { embed: () => errAsync({ type: "auth", retryable: false, message: "down" }) });
+            const response = await get(`q=${many}&by=${by}`);
+            expect({ by, status: response.status, body: await errorBody(response) }).toMatchObject({
+                by,
+                status: 400,
+                body: { error: "validation_error", details: { fieldErrors: { q: ["must have at most 16 words"] } } },
+            });
+            expect([asked, embedded]).toEqual([[], []]);
+        }
         const cursor = await appOf({ type: "invalid_cursor" }).get("q=de&by=words&cursor=x");
         expect({ status: cursor.status, body: await errorBody(cursor) }).toMatchObject({
             status: 400,
             body: { details: { fieldErrors: { cursor: ["is not valid"] } } },
         });
+    });
+
+    test("a text with no embedding answers 503 and searches nothing, and the words still work (scenario: The embedding fails)", async () => {
+        const failures: [string, Embed][] = [
+            ["error", () => errAsync({ type: "auth", retryable: false, message: "secret", cause: null })],
+            ["no vector", () => okAsync([])],
+            ["empty vector", () => okAsync([[]])],
+            ["no answer", () => new ResultAsync(new Promise(() => {}))],
+        ];
+        for (const [name, embed] of failures) {
+            const { get, asked } = appOf({ hits: [hitOf()] }, { embed });
+            const response = await get("q=de&by=meaning");
+            const body = await errorBody(response);
+            expect([name, response.status, body.error, JSON.stringify(body).includes("secret")]).toEqual([name, 503, "embedding_unavailable", false]);
+            expect(asked).toEqual([]);
+            expect(pageBody.parse(await jsonBody(await get("q=de&by=words"))).hits).toHaveLength(1);
+        }
+    });
+
+    test("the log names the class of a failed embedding, and no text of the provider", async () => {
+        const log = captureLog();
+        const failed: Embed = () => errAsync({ type: "auth", retryable: false, message: "raw text", cause: new Error("raw cause") });
+        await appOf({}, { embed: failed }).get("q=de&by=meaning");
+        await log.stop();
+        const line = log.lines.find((text) => text.includes("has no embedding")) ?? "";
+        expect(line).toContain('"reason":"the model endpoint refused the credential"');
+        expect(line).not.toContain("raw");
     });
 
     test("an unknown project answers 404 (scenario: An unknown project)", async () => {
@@ -270,7 +347,7 @@ describe("the errors of the search of a project", () => {
 
     test("a runtime that is not ready answers 503", async () => {
         const response = await new Hono()
-            .route("/projects/:projectId/files", fileSearchRoutes(idleBoot<PoolRuntime>()))
+            .route("/projects/:projectId/files", fileSearchRoutes(idleBoot<FileSearchRuntime>()))
             .request("/projects/p1/files/search?q=de&by=words");
         expect({ status: response.status, error: (await errorBody(response)).error }).toEqual({ status: 503, error: "unavailable" });
     });

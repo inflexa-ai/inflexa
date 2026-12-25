@@ -21,6 +21,7 @@ export type ApiErrorCode =
     | "range_not_satisfiable"
     | "reader_unavailable"
     | "reader_starting"
+    | "embedding_unavailable"
     | "internal_error"
     | "unavailable"
     | "draining";
@@ -43,6 +44,7 @@ export const API_ERROR_STATUS = {
     range_not_satisfiable: 416,
     reader_unavailable: 404,
     reader_starting: 503,
+    embedding_unavailable: 503,
     internal_error: 500,
     unavailable: 503,
     draining: 503,
