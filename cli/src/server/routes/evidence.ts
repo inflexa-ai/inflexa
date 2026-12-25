@@ -11,7 +11,7 @@ const DEFAULT_TIMELINE_LIMIT = 50;
 const MAX_TIMELINE_LIMIT = 100;
 
 /** The one user of the local server, the identity of each chat turn and each run. */
-const VIEWER = { userId: "local", orgId: "local" };
+export const VIEWER = { userId: "local", orgId: "local" };
 
 const sinceQuery = z.iso.datetime({ offset: true }).optional();
 const kindsQuery = z.array(z.enum(TIMELINE_KINDS));

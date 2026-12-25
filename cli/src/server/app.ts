@@ -18,6 +18,7 @@ import { apiError, listenerPort, type ServerEnv } from "./http.ts";
 import type { ServerLifecycle } from "./lifecycle.ts";
 import type { SetupService } from "./setup.ts";
 import { analysisGuard } from "./analysis_guard.ts";
+import { aboutMeRoutes } from "./routes/about_me.ts";
 import { analysisCollectionRoutes, analysisRoutes, DEFAULT_ANALYSIS_LIST_OPTS, DEFAULT_ANALYSIS_ROUTE_OPTS } from "./routes/analyses.ts";
 import { anchorRoutes, DEFAULT_ANCHOR_ROUTE_OPTS } from "./routes/anchors.ts";
 import { artifactRoutes } from "./routes/artifacts.ts";
@@ -128,6 +129,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1", customizationRoutes(createCustomizationService(defaultCustomizationOpts(mcpFailures))));
     app.route("/api/v1/anchors", anchorRoutes(deps.boot, DEFAULT_ANCHOR_ROUTE_OPTS));
     app.route("/api/v1/analyses", analysisCollectionRoutes(deps.boot, DEFAULT_ANALYSIS_LIST_OPTS));
+    app.route("/api/v1/about-me", aboutMeRoutes(deps.boot));
     app.route("/api/v1/attention", attentionRoutes(deps.boot, DEFAULT_ATTENTION_ROUTE_OPTS));
     app.route("/api/v1/paused-work", pausedWorkCollectionRoutes(deps.boot));
     // The guard of each `{A}` route: 404 for an unknown analysis, then its instance lock. Each route under
