@@ -59,6 +59,27 @@ def _check_and_send(path: str, op: str) -> None:
     _send(abspath, op)
 
 
+def _path_from_dir_fd(path: str, dir_fd: int) -> str | None:
+    """Resolve a relative path against the directory used by the operation."""
+    if os.path.isabs(path) or dir_fd == -1:
+        return path
+    try:
+        if sys.platform == "darwin":
+            import fcntl
+
+            result = fcntl.fcntl(dir_fd, fcntl.F_GETPATH, bytes(1024))
+            directory = os.fsdecode(result.split(b"\0", 1)[0])
+        elif sys.platform.startswith("linux"):
+            directory = os.readlink(f"/proc/self/fd/{dir_fd}")
+        else:
+            return None
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not os.path.isabs(directory):
+        return None
+    return os.path.join(directory, path)
+
+
 def _audit_hook(event: str, args: tuple) -> None:
     if event == "open":
         if not args or not isinstance(args[0], str):
@@ -81,7 +102,10 @@ def _audit_hook(event: str, args: tuple) -> None:
 
     elif event in ("os.remove", "os.unlink"):
         if args and isinstance(args[0], str):
-            _check_and_send(args[0], "delete")
+            dir_fd = args[1] if len(args) > 1 and isinstance(args[1], int) else -1
+            path = _path_from_dir_fd(args[0], dir_fd)
+            if path is not None:
+                _check_and_send(path, "delete")
 
 
 if PROV_SOCKET:

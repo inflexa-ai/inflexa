@@ -196,3 +196,6 @@ jobs:
 
       - name: Run the SBOM writer tests
         run: python3 -m unittest discover -s images/sbom -v
+
+      - name: Run the Python provenance tests
+        run: python3 -m unittest discover -s images/sandbox-base/provenance -p 'test_*.py' -v
