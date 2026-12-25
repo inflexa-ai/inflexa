@@ -29,10 +29,10 @@ _DEDUP_CAP = 32768
 _debug = os.environ.get("PROVENANCE_DEBUG") == "1"
 
 
-def _send(path: str, op: str) -> None:
-    """Send a provenance datagram. Failures are silently ignored."""
+def _send(path: str, op: str) -> bool:
+    """Send a provenance datagram. A failure never reaches the workload."""
     if not PROV_SOCKET:
-        return
+        return False
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         s.sendto(
@@ -43,9 +43,11 @@ def _send(path: str, op: str) -> None:
             PROV_SOCKET,
         )
         s.close()
+        return True
     except Exception as e:
         if _debug:
             print(f"[provtrack-py] send failed: {e}", file=sys.stderr)
+        return False
 
 
 # CPython raises an audit event before the call that it names, thus each report
@@ -82,9 +84,8 @@ def _check_and_send(path: str, op: str, can_succeed: Callable[[str], bool]) -> N
     # A refused path stays out of _seen, because a later call on it can succeed.
     if key in _seen or not can_succeed(abspath):
         return
-    if len(_seen) < _DEDUP_CAP:
+    if _send(abspath, op) and len(_seen) < _DEDUP_CAP:
         _seen.add(key)
-    _send(abspath, op)
 
 
 def _audit_hook(event: str, args: tuple) -> None:

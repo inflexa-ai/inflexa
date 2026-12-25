@@ -369,3 +369,35 @@ func TestHooks_ARelativeOsOpenIsStillReported(t *testing.T) {
 	assertLayer(t, "reads", frame.reads, "in.csv", "preload")
 	assertLayer(t, "reads", frame.reads, "d1/z.csv", "preload")
 }
+
+// inotify has no watch on a folder that the command itself makes, thus the
+// native hook alone sees these reads. One cat opens the files faster than the
+// server takes the reports from the socket.
+func TestHooks_ABurstOfReadsLosesNoReport(t *testing.T) {
+	frame := newHookTree(t).run(t, "sh", "-c", "mkdir new; i=0; while [ $i -lt 1000 ]; do echo x > new/$i.csv; i=$((i+1)); done; "+
+		"cat new/*.csv > /dev/null")
+	lost := 0
+	for i := range 1000 {
+		if !slices.Contains(frame.reads["new/"+strconv.Itoa(i)+".csv"], "preload") {
+			lost++
+		}
+	}
+	if lost != 0 {
+		t.Errorf("the native hook lost %d of 1000 reads", lost)
+	}
+}
+
+func TestHooks_AFopenForReadAndWriteIsAWrite(t *testing.T) {
+	for _, mode := range []string{"r+", "rb+", "r+b"} {
+		frame := newHookTree(t).run(t, python("import ctypes\nc = ctypes.CDLL(None)\nc.fopen.restype = ctypes.c_void_p\n"+
+			"assert c.fopen(b'in.csv', b'"+mode+"')")...)
+		assertLayer(t, "writes", frame.writes, "in.csv", "preload")
+	}
+}
+
+func TestHooks_AReportThatDidNotGoOutIsSentAgain(t *testing.T) {
+	frame := newHookTree(t).run(t, python("import os\ns = os.environ['PROVENANCE_SOCKET']\nos.rename(s, s + '.away')\n"+
+		"open('in.csv').close()\nos.rename(s + '.away', s)\nopen('in.csv').close()")...)
+	assertLayer(t, "reads", frame.reads, "in.csv", "python")
+	assertLayer(t, "reads", frame.reads, "in.csv", "preload")
+}
