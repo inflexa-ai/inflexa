@@ -931,6 +931,8 @@ describe("the ledger of the index root profiles", () => {
                 `INSERT INTO dbos.workflow_status (workflow_uuid, status, name)
                  SELECT 'plan-wf-' || n, 'PENDING', 'index-root-profile' FROM generate_series(0, 99) AS n`,
             );
+            // An automatic vacuum after the deletes of earlier tests leaves statistics of a few rows, and the planner then reads the whole index.
+            await pool.query("ANALYZE dbos.workflow_status");
             const client = await pool.connect();
             try {
                 const sent: unknown[] = [];
