@@ -67,7 +67,8 @@ The core union MUST carry nine session and report members: `session_created`,
 `report_block_moved`, `report_title_set`, `report_derivation_run`,
 `report_previewed`, and `report_version_recorded`. Each member maps onto one
 typed action activity in the lifecycle shape, with the act data as
-attributes. Each member names the model that drove the act. The mapping
+attributes. Each member names the model that drove the act, and a
+`session_created` that a person opened names none. The mapping
 records the model agent, its delegation to the responsible agent, and its
 association with the activity. The four block members MUST carry `blockKind`,
 stamped as `inflexa:blockKind` on the action activity.
@@ -113,6 +114,12 @@ vocabulary, and the golden fixture MUST cover the nine members.
 - **THEN** the report entity exists with no parent attribute, and the act
   holds a `used` edge to it
 
+#### Scenario: A person opens a session
+
+- **WHEN** `applyProvEvent` maps a `session_created` with no model
+- **THEN** the action has one association, with the agent of the person, and the
+  document has no model agent
+
 ### Requirement: The file-written event names its generation authority
 
 The `file_written` event MUST carry the file ref, the model id, and one
@@ -129,14 +136,14 @@ The `step` arm draws the generation edge to the step activity. The `call`
 arm appends a deterministic call activity, `inflexa:call-{callDigest}`, and
 draws the generation edge to it. Every arm uses the shared
 `gen-{fileDigest}` id, thus one file entity keeps exactly one generation
-record.
+record. A file with an identity and an act with a key are the exceptions: refer to "The generation of a file names its activity".
 
 The call digest mixes the invocation id with a scope disambiguator, because
 an invocation id is unique per agent loop only. With a step ref, the scope
 is `{runId}|{stepId}`. Without a step ref, the scope is the thread id, or
 the empty string. The call activity keeps the type `inflexa:FileToolWrite`.
 It carries `inflexa:tool`, `inflexa:invocationId`, and the optional
-`inflexa:threadId`. It carries no formal time. The `call` arm associates the
+`inflexa:threadId`. It carries a start time only when the call has one. The `call` arm associates the
 call activity with the actor agent and with the model agent. Only the `call`
 arm uses the model id of the event. With a step ref, the call activity is
 `wasInformedBy` the step activity.
@@ -283,9 +290,12 @@ string, unify it under `PROV_UNIFY_OPTIONS`, and return a
 `file_tool`/`action`, and `agent` nodes with the kinds
 `system`/`user`/`model`) and edges for exactly the seven relation kinds
 `used`, `generated`, `informed`, `derived`, `attributed`, `associated`, and
-`invalidated`. An activity typed `inflexa:FileToolWrite` classifies as a
+`invalidated`. A file node SHALL carry `identity`, with
+the analysis, the run, and the version of its record, when the name of the file comes
+from an identity, and no other node SHALL carry it. An activity typed `inflexa:FileToolWrite` classifies as a
 `file_tool` activity, for a call activity and for a legacy shape alike. A
-`call-` prefixed QName with no type also classifies as `file_tool`. The
+`call-` prefixed QName with another type, for example `inflexa:FileToolRead`, or
+with no type also classifies as `file_tool`. The
 activity node surfaces `invocationId` when the activity carries one. An edge
 SHALL point in the PROV assertion orientation (formal
 argument 0 to formal argument 1) and SHALL carry a deterministic id: the
@@ -310,8 +320,10 @@ unbounded reachability closure of the roots as a reached sub-model: every
 edge kind traverses by default, `edgeKinds` narrows the set, direction is
 `forward`, `backward`, or `both`, and `both` SHALL be the union of the
 backward and forward closures from the same roots — not undirected
-connectivity. `findFileEntity(model, key)` SHALL return the file entity for a
-`(path, hash)` key.
+connectivity. `findFileEntity(model, key)` SHALL return the file entity of a key.
+For a key with an identity it SHALL compare the path, the analysis, and the version, and
+it SHALL give only a file with an identity. For each other key it SHALL compare the path
+and the hash.
 
 #### Scenario: The golden document derives into the shared model
 
@@ -383,6 +395,25 @@ connectivity. `findFileEntity(model, key)` SHALL return the file entity for a
 - **THEN** the report node carries the kind `report`, the version node
   carries the kind `report_version`, and `findFileEntity` returns neither
 
+#### Scenario: A path held two files
+
+- **GIVEN** a document with two files of one path, one with the version `sha256:01`
+  and one with no version
+- **WHEN** `findFileEntity` gets the path with the identity that has no version
+- **THEN** it gives the second file, and the hash of the second file finds it also
+
+#### Scenario: A file that its hash names
+
+- **GIVEN** a document with a file that has a path, a hash, and an analysis, and no identity
+- **WHEN** `findFileEntity` gets an identity with this path and this analysis
+- **THEN** it gives no file
+
+#### Scenario: Two calls wrote one file
+
+- **GIVEN** a file with two generations, each by a call with its own key
+- **WHEN** `computeLineage` walks backward from the file
+- **THEN** the walk reaches the two calls
+
 ### Requirement: The kernel loads in browser and server runtimes
 
 Every module in the package SHALL resolve with no `node:`-prefixed import,
@@ -450,8 +481,8 @@ The time comes from the payload, because a host can deliver the approval after t
 The core union MUST carry a `script_run` member with the model id and a
 script run ref. `applyProvEvent` MUST append one activity,
 `inflexa:script-{scriptDigest}`, with the digest of
-`{threadId}|{invocationId}`. The activity MUST carry the type
-`inflexa:ScriptRun` and no formal time. It MUST be associated with the actor
+`{threadId}|{invocationId}`, or of the key of the call. The activity MUST carry the type
+`inflexa:ScriptRun`, and a start time only when the ref has one. It MUST be associated with the actor
 agent and with the model agent.
 
 #### Scenario: A re-emission merges
@@ -464,7 +495,7 @@ agent and with the model agent.
 The script run activity MUST have a `used` edge to the saved script and to each
 file that the script read. Each file that the script wrote MUST get its entity,
 with the producer `script`, and its generation edge to the activity under the
-shared `gen-{fileDigest}` id. The lineage read model MUST classify the activity
+shared `gen-{fileDigest}` id, or under the id that names the activity. The lineage read model MUST classify the activity
 as a `script` activity.
 
 #### Scenario: A derived file chains to the table that its script read
@@ -477,16 +508,26 @@ as a `script` activity.
 
 ### Requirement: A download is core format
 
-The core union MUST carry a `files_downloaded` member with the model id and a download ref: the invocation id, the optional thread id, and each file with its path, hash, size, and source. `applyProvEvent` MUST append one activity, `inflexa:download-{downloadDigest}`, with the digest of `{threadId}|{invocationId}`, the type `inflexa:Download`, and no formal time. It MUST be associated with the actor agent and with the model agent. The core union MUST NOT carry `repository_cloned`.
+The core union MUST carry a `files_downloaded` member with the model id and a download ref: the invocation id, the optional thread id, the optional step that asked, and each file with its key, size, and source. `applyProvEvent` MUST append one activity, `inflexa:download-{downloadDigest}`, with the digest of `{threadId}|{invocationId}` or of the key of the call, the type `inflexa:Download`, and a start time only when the ref has one. With a step and no key, the digest MUST be of `{runId}|{stepId}|{invocationId}`. With a step, the activity MUST be `wasInformedBy` the step activity, with the id `inflexa:informed-download-{downloadDigest}`. It MUST be associated with the actor agent and with the model agent. The core union MUST NOT carry `repository_cloned`.
 
 #### Scenario: A re-emission merges
 
 - **WHEN** `applyProvEvent` maps the same `files_downloaded` two times
 - **THEN** the unified document equals the document of one mapping
 
+#### Scenario: The agent of a step asks for a file
+
+- **WHEN** `applyProvEvent` maps a `files_downloaded` with a step
+- **THEN** the download activity is informed by the activity of the step
+
+#### Scenario: Two steps with one call id
+
+- **WHEN** a `files_downloaded` of each of two steps has the same call id and no key
+- **THEN** the document has two download activities
+
 ### Requirement: A downloaded file chains to its source
 
-The source of a file MUST be a URL, a URL of a GEO accession, a URL of a curated dataset with its version, or a repository with its host and commit. A repository MUST map to the entity `inflexa:commit-{commitDigest}`, and each other source to an entity `inflexa:source-{sourceDigest}` with the type `inflexa:DownloadSource`. Each source entity MUST carry a `prov:label` that names the source. The activity MUST have no edge to a source, because one download can have many sources. Each file MUST get its entity with the producer `download`, its generation edge to the activity under the shared `gen-{fileDigest}` id, and a derivation from its source with the id `inflexa:deriv-source-{fileDigest}-{digest(sourceKey)}`. The `sourceKey` MUST be the QName of the source, and for a repository that QName, `|`, and the path of the file in the repository. Thus two sources of one file give two derivations, and one source gives one. Two different sources MUST NOT give one entity. The digest of a source joins its fields with `|`, thus the kernel MUST refuse the event when a field before the last one is empty or holds a `|`. The derivation of a file of a repository MUST carry the path of the file in the repository. The kernel MUST record no time of a download: the ledger of the host holds it. A lineage walk MUST also go over the derivation of a file from its source, and over no other derivation.
+The source of a file MUST be a URL, a URL of a GEO accession, a URL of a curated dataset with its version, or a repository with its host and commit. A repository MUST map to the entity `inflexa:commit-{commitDigest}`, and each other source to an entity `inflexa:source-{sourceDigest}` with the type `inflexa:DownloadSource`. Each source entity MUST carry a `prov:label` that names the source. The activity MUST have no edge to a source, because one download can have many sources. Each file MUST get its entity with the producer `download`, its generation edge to the activity under the shared `gen-{fileDigest}` id or under the id that names the activity, and a derivation from its source with the id `inflexa:deriv-source-{fileDigest}-{digest(sourceKey)}`. The `sourceKey` MUST be the QName of the source, and for a repository that QName, `|`, and the path of the file in the repository. Thus two sources of one file give two derivations, and one source gives one. Two different sources MUST NOT give one entity. The digest of a source joins its fields with `|`, thus the kernel MUST refuse the event when a field before the last one is empty or holds a `|`. The derivation of a file of a repository MUST carry the path of the file in the repository. The kernel MUST NOT read a clock for a download. A lineage walk MUST also go over the derivation of a file from its source, and over no other derivation.
 
 #### Scenario: Two files of one Series
 
@@ -628,8 +669,8 @@ person. The host MUST give an id that is not personal data.
 
 The QName of the agent SHALL be `inflexa:agent-user-{id}` for an id that has only
 characters of `[A-Za-z0-9_-]`. For each other id it SHALL be
-`inflexa:agent-user-{safe}.{digest(id)}`, where `safe` is the id with `_` in place of
-each other character. Two ids SHALL NOT give one agent. The PHI audit SHALL examine
+`inflexa:agent-user-{safe}.{digest(id)}`, where `safe` is the id with one `_` in place of
+each other UTF-16 code unit. Two ids SHALL NOT give one agent. The PHI audit SHALL examine
 the name of the agent, and also the name without the dot and the digest.
 
 #### Scenario: The agent of a person
@@ -677,7 +718,8 @@ the name of the agent, and also the name without the dot and the digest.
 ### Requirement: The core union has no event for an input
 
 The core union SHALL NOT have `input_added` or `input_removed`. The read of a file
-is an `input_used` event, and no list of inputs exists.
+is an `input_used` event in a step and a `file_read` event outside a step, and no list
+of inputs exists.
 
 #### Scenario: An event of an earlier kernel
 
@@ -737,3 +779,319 @@ and each element alone. A rule SHALL give one finding when one of them matches.
 - **GIVEN** a command with the argument `Mrs O'Hara`
 - **WHEN** the audit runs with the forbidden pattern `O'Hara`
 - **THEN** it gives one `forbidden_pattern` finding on `inflexa:args`
+
+### Requirement: A file can have an identity
+
+A key of a file SHALL have a hash, an identity, or both. An identity SHALL have the
+optional members `analysisId`, `runId`, and `version`. With an identity, the digest of
+the name SHALL be over the RFC 8785 text of the list `[analysisId, path, version]`,
+with `null` for an absent member, and the name SHALL be `inflexa:file-id-{digest}`. The
+hash and the run SHALL NOT be in the name. Two keys with a different analysis, path, or
+version SHALL NOT have one name, and no key with an identity SHALL have the name of a key
+with no identity. The entity SHALL carry the members as `inflexa:analysisId`,
+`inflexa:runId`, and `inflexa:version`. With no identity, the name SHALL be
+`inflexa:file-{digest}` over `{path}|{hash}`. `applyProvEventDelta` SHALL refuse a key with no hash and no
+identity.
+
+#### Scenario: A reader that does not know the hash
+
+- **GIVEN** a `file_written` of an output with its hash and the identity of its run
+- **WHEN** a later step reads the path with the same identity and no hash
+- **THEN** the document has one entity of the file, with the hash
+
+#### Scenario: Two reads that nobody can identify
+
+- **WHEN** two steps read one path, each with a version `unknown:{run}/{step}`
+- **THEN** the document has two entities
+
+#### Scenario: A hash that looks like an identity
+
+- **GIVEN** a file with an identity, and a file with a path and a hash whose join is the
+  RFC 8785 text of that identity
+- **WHEN** `applyProvEvent` maps a read of each one
+- **THEN** the document has two entities
+
+#### Scenario: An event with no identity
+
+- **WHEN** `applyProvEvent` maps an event of the golden history
+- **THEN** its statements are byte-identical to the ones of the kernel before the identity
+
+### Requirement: A read says what the reader received
+
+The `used` relation of a read of a file with an identity SHALL carry `inflexa:digest`,
+with the value `none` when the event gives no digest. It SHALL carry the version of the
+read as `inflexa:version`, and the version of the identity when the event gives none. It
+SHALL carry the ranges as `inflexa:ranges`, and the reason as `inflexa:unidentified`,
+when the event gives them. The text of the ranges SHALL be `{unit}={first}-{last},...`,
+with the unit `bytes` or `pages`.
+
+The id of the relation SHALL end with `{fileDigest}-{readDigest}`. The `readDigest` SHALL
+be the digest of the RFC 8785 text of the list `[version, ranges, digest, unidentified]`,
+with `null` for an absent member. No fact of a read SHALL be in the name of the file or
+on its entity.
+
+A command and a script SHALL declare the entity of each file with an identity that they
+read or wrote. A command that ran a script with an identity which it also wrote SHALL
+have a `used` edge to the output only when no input has the path of the script and the
+analysis of the output.
+
+`applyProvEventDelta` SHALL refuse facts of a read on a file with no identity, and an
+`analysisId` beside an identity. A read of a file with no identity SHALL give the
+statements of the kernel before this requirement.
+
+#### Scenario: Two parts of a file
+
+- **WHEN** a step reads the bytes 0 to 9 and 20 to 29 with a digest
+- **THEN** the relation has `inflexa:ranges` `bytes=0-9,20-29` and the digest
+
+#### Scenario: Two reads of one file by one activity
+
+- **WHEN** a script reads the bytes 0 to 9 of a file with one digest, and then the bytes
+  20 to 29 with another digest
+- **THEN** the document has two `used` relations, and each one has its range and its digest
+
+#### Scenario: Nobody computed a digest
+
+- **WHEN** a step reads a file with an identity, and the event gives no digest
+- **THEN** the relation has `inflexa:digest` `none`
+
+#### Scenario: Only a command names a file
+
+- **GIVEN** a `command_executed` that read a project file with an identity
+- **WHEN** a fold gets the entry of this event only
+- **THEN** the document has the entity of the file with its path and its version
+
+#### Scenario: A command that writes its script again
+
+- **GIVEN** a `command_executed` whose script is an input with the version `sha256:01` and
+  an output, each with an identity
+- **WHEN** `applyProvEvent` maps it
+- **THEN** the command has one `used` edge, to the file with the version `sha256:01`
+
+#### Scenario: An input of another analysis has the path of the script
+
+- **GIVEN** a `command_executed` that wrote its script, and an input of another analysis
+  with the same path
+- **WHEN** `applyProvEvent` maps it
+- **THEN** the command has a `used` edge to the two files
+
+### Requirement: An act can have a key
+
+A call ref, a script run ref, a download ref, and a command ref SHALL take an optional
+`callKey`. With a key, the digest of the activity SHALL be over the key only, and
+`commandQName` SHALL give the same name for the key. The host MUST give the SHA-256 of the
+turn or the step and the call id, in lowercase hex. With no key, each identifier of a
+command, a call, and a script SHALL be as before.
+
+#### Scenario: One call id in two turns
+
+- **WHEN** two events have one thread and one call id, and two keys
+- **THEN** the document has two activities
+
+#### Scenario: Two commands with no output
+
+- **WHEN** one step runs `ls` and `pwd`, each with its own key and no output
+- **THEN** the document has two command activities, and each one has its own text
+
+### Requirement: The generation of a file names its activity
+
+The generation of a file with an identity, and of a file by an act with a key, SHALL have
+the id `inflexa:gen-{fileDigest}-{digest(activity)}`, with the QName of the activity. With
+no identity and no key, the id SHALL be `inflexa:gen-{fileDigest}`.
+
+#### Scenario: Two calls write the same bytes to one path
+
+- **WHEN** a fold gets a `file_written` of each of two calls with a key
+- **THEN** the file has two generations, and the fold reports no amended attribute
+
+#### Scenario: One call writes a script and runs it
+
+- **WHEN** a `file_written` of a call and a `command_executed` have one key and one file
+- **THEN** the file has two generations, one by the call and one by the command
+
+#### Scenario: Two downloads of one file with no key
+
+- **WHEN** a `files_downloaded` of each of two steps has one file with one identity, and no
+  key
+- **THEN** the file has two generations, one by each download
+
+### Requirement: The kernel refuses a wrong form
+
+`applyProvEventDelta` SHALL give `prov_apply_failed` for an event with one of these texts
+in another form:
+
+- a `callKey`: 64 lowercase hex characters
+- the version of a file: `sha256:` and 64 lowercase hex characters, or `version:` and a text
+  that is not empty, or `unknown:` and characters of `[A-Za-z0-9._/-]`
+- the digest of a read: `{scheme}:{hex}` with 64 to 128 lowercase hex characters, or `none`
+- the ranges of a read: whole numbers from 0 for `bytes` and from 1 for `pages`, and no
+  span with a last unit before its first unit
+- the reason of a read that nobody can identify, and the word of `step_reads`: at most 64
+  lowercase letters, hyphens, and underscores, with a letter at each end
+- a folder of a run: `/project/{sourceId}`, with an id that has only characters of
+  `[A-Za-z0-9._-]` and that is not `.` or `..`
+
+It SHALL also give `prov_apply_failed` for an event with a text that is not well-formed
+Unicode. The error SHALL NOT hold the text.
+
+#### Scenario: The texts of a host
+
+- **WHEN** an event has a disk version of four numbers, an entity tag with its quotes, a
+  BLAKE3 digest, the word `too_long`, or a folder with a UUID
+- **THEN** `applyProvEventDelta` gives a delta
+
+#### Scenario: Two paths that are not well-formed
+
+- **GIVEN** a read of a file with a hash and no identity, and a path with a lone surrogate
+- **WHEN** `applyProvEventDelta` maps it
+- **THEN** it gives `prov_apply_failed`, because the digest reads the surrogate as U+FFFD
+
+#### Scenario: The message of an error in the place of a word
+
+- **WHEN** `applyProvEventDelta` maps a `step_reads` with the word
+  `ENOENT: /home/jane/ward.csv`
+- **THEN** it gives `prov_apply_failed`, and the error does not have this text
+
+### Requirement: An act has the start time that its event gives
+
+A call ref, a script run ref, and a download ref SHALL take an optional `startedAtMs`.
+The activity SHALL start at this time, and it SHALL have no end time. With no
+`startedAtMs` it SHALL have no formal time. A command SHALL have none.
+
+#### Scenario: The time of a call
+
+- **WHEN** `applyProvEvent` maps a `file_written` of a call with `startedAtMs`
+- **THEN** the call activity has this time as its start, and no end
+
+### Requirement: A read outside a step is core format
+
+The core union SHALL carry `file_read` with a call ref, an input, and the model id. The
+mapping SHALL append the call activity with the type `inflexa:FileToolRead`, its
+associations, the entity of the file, and `used(call, file)` with the prefix
+`inflexa:used-call-{callDigest}` and the end that the key of the file gives. When the
+input names the source of a download, it SHALL append the source and the derivation, as `input_used` does.
+
+#### Scenario: An agent of a chat reads a project file
+
+- **WHEN** `applyProvEvent` maps a `file_read`
+- **THEN** the call activity uses the file, and it is associated with the person and
+  with the model
+- **AND** the file has no generation
+
+### Requirement: A step says whether its reads are complete
+
+The core union SHALL carry `step_reads` with a step ref and a word. The mapping SHALL
+put the word on the activity of the step as `inflexa:reads`: `complete`, or the reason
+why the reads are not complete.
+
+#### Scenario: The end of the step comes later
+
+- **WHEN** a fold gets a `step_reads` and a `step_completed` of one step
+- **THEN** the step has one activity with the word, the status, and the end time
+
+### Requirement: A run names the folders that it can see
+
+`run_started` SHALL take optional `folders`: a list of the paths `/project/{sourceId}`,
+or `unknown`. The run activity SHALL carry each path as a value of `inflexa:folder`. An
+empty list SHALL give the value `none`. With no `folders`, the activity SHALL have no
+such attribute. The event SHALL NOT have the name of a folder.
+
+#### Scenario: A run with no folder
+
+- **WHEN** `applyProvEvent` maps a `run_started` with an empty list
+- **THEN** the run activity has `inflexa:folder` `none`
+
+### Requirement: A step names each model that worked
+
+`step_completed` SHALL take one model id or a list of model ids. The mapping SHALL
+associate the step with the agent of each one. An empty list SHALL give no model agent.
+
+#### Scenario: A fallback after the first reply
+
+- **WHEN** `applyProvEvent` maps a `step_completed` with two models
+- **THEN** the step is associated with two model agents and with the actor
+
+#### Scenario: A cancel before the first reply
+
+- **WHEN** `applyProvEvent` maps a `step_completed` with an empty list
+- **THEN** the document has no model agent
+
+### Requirement: The JSON text of a template hides nothing from the PHI audit
+
+`auditProvPhi` SHALL run each rule and each pattern of the caller on these forms of
+`inflexa:templateSettings` and `inflexa:templateOverrides`: the text, each string alone,
+and each string and each number behind its label and a `=`. The label SHALL be the key,
+and for a member `{ name, value }` or `{ slot, reason }` the name or the slot. A
+rule SHALL give one finding for each attribute value when one of them matches. A text that is
+not JSON SHALL have one form. The depth of the text SHALL NOT make the audit fail, and
+the audit SHALL examine each member of the text one time.
+
+#### Scenario: A label that is a key
+
+- **GIVEN** a call activity with the settings `{"mrn": "12345"}`
+- **WHEN** the audit runs
+- **THEN** it gives one `mrn_identifier` finding on `inflexa:templateSettings`
+
+#### Scenario: A label that is the name of a setting
+
+- **GIVEN** a call activity with the settings `[{"name": "mrn", "value": "12345", "source": "plan"}]`
+- **WHEN** the audit runs
+- **THEN** it gives one `mrn_identifier` finding on `inflexa:templateSettings`
+
+#### Scenario: A text of any depth
+
+- **GIVEN** settings with 100,000 arrays around the text `mrn 12345`
+- **WHEN** the audit runs
+- **THEN** it gives one `mrn_identifier` finding
+
+### Requirement: A hash attribute hides no text from the PHI audit
+
+For `inflexa:hash`, `inflexa:outputHash`, `inflexa:scriptHash`, `inflexa:documentHash`,
+`inflexa:commit`, `inflexa:digest`, and `inflexa:version`, `auditProvPhi` SHALL take away
+the 40 to 128 lowercase hex characters at the end of a value, and SHALL run each rule on
+the rest. The rest is no text when it is empty or `sha256:`. These values are no text also:
+
+- the version of a file on a disk: `version:` and four numbers with a colon between them,
+  the last one with 19 digits
+- ranges with their form, up to 1 MiB
+- the words `none` and `unknown` of `inflexa:folder`
+
+`inflexa:folder` SHALL be a path for the allowlist of the caller. The audit
+gives no finding for the name of a record that is not the agent of a person, for a pointer
+of a relation to an entity, an activity, or an agent, for `prov:type`, or for a time.
+
+#### Scenario: Free text in an event
+
+- **WHEN** a host puts a personal identifier into a text of an event, and
+  `applyProvEventDelta` gives a delta that holds the text in an attribute
+- **THEN** the audit of the delta gives a finding
+
+#### Scenario: A personal identifier before a hash
+
+- **WHEN** the audit reads an `inflexa:digest` with the scheme `phone-5551234567` and 64 hex
+  characters
+- **THEN** it gives one `phone_identifier` finding
+
+#### Scenario: A hash only
+
+- **GIVEN** a pattern of the caller `[0-9]{6}`
+- **WHEN** the audit reads an `inflexa:hash` with 64 digits
+- **THEN** it gives no finding
+
+#### Scenario: A folder of the host
+
+- **GIVEN** the allowlist `/project`
+- **WHEN** the audit reads `inflexa:folder` `/home/jane/ward`
+- **THEN** it gives one `path_not_allowlisted` finding
+
+### Requirement: The time of each rule of the PHI audit is linear
+
+The time of each built-in rule of `auditProvPhi` SHALL grow with the length of a text, and not with
+its square. The rule for a record number SHALL find a number with its first digit in the
+first 65 characters.
+
+#### Scenario: A long text with no space
+
+- **GIVEN** a command with a text of 1 MiB and no space
+- **WHEN** the audit runs
+- **THEN** it completes in less than 2 seconds
