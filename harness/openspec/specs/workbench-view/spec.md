@@ -43,7 +43,7 @@ The view of a table MUST hold the form, the chart, the limits of the axes, the f
 
 ### Requirement: A filter and a selection are rules
 
-A filter MUST be a test of a number, a range, a test of a text, a blank, a set of values, a list of rows, or a region of two columns. A selection MUST be a rule: a box, a lasso of at most 64 corners, a range of one column, a row, a cell, a column, or values of a column. A range MUST have the same members in a filter and in a selection, and both ends MUST be in it. A selection MUST hold at most 50 names, and a count that is null until the app counted the rows.
+A filter MUST be a test of a number, a range, a test of a text, a blank, a set of values, a list of rows, or a region of two columns. A selection MUST be a rule: a box, a lasso of at most 64 corners, a range of one column, a row, a list of 1 to 100 rows, a cell, a column, or values of a column. Both ends of a range MUST be in it. A range and a set of values can also name one group of the chart: its column, and its value, or null for the rows with no group. Then only the rows of this group match. A rule or a filter that names no group MUST have no such member after the parse. A filter of a range MUST accept each member of the rule of a range, and each filter with `exclude` MUST remove exactly the rows that match. A selection MUST hold at most 50 names, and a count that is null until the app counted the rows.
 
 #### Scenario: A lasso around many points
 
@@ -61,6 +61,22 @@ A filter MUST be a test of a number, a range, a test of a text, a blank, a set o
 
 - **WHEN** a selection has a range from 5 to 2
 - **THEN** the parse fails and names the end
+
+#### Scenario: Rows that a person selects one after the other
+
+- **WHEN** a person selects the rows 0 and 4 of a table
+- **THEN** the selection holds the place and the name of each row, and a list of 101 rows is refused
+
+#### Scenario: One segment of a bar
+
+- **WHEN** a person selects the segment `treated` of the bar `day 3`
+- **THEN** the selection holds the value of the bar, and the column and the value of the group
+
+#### Scenario: Leave out one segment
+
+- **GIVEN** a table with two arms on each day
+- **WHEN** a person leaves out the arm `treated` of the range of days 3 to 5
+- **THEN** one filter removes these rows, and it keeps the other arm of these days and the other days of this arm
 
 ### Requirement: A message carries the view of the app
 
@@ -169,7 +185,7 @@ The decision MUST hold for an older message, a retry, a message that comes durin
 
 ### Requirement: The view of cells holds a table beside the map
 
-The view of cells MUST hold the form and the state of the table: the sort, the hidden columns, and the search. They MUST have the names, the values, and the defaults of the view of a table. A column of the table MUST be a column of the cells with that name, or the gene with that name when the cells have no such column.
+The view of cells MUST hold the form and the state of the table: the sort, the hidden columns, and the search. They MUST have the names, the values, and the defaults of the view of a table. A column MUST be a column of the cells with that name, else the names of the cells, else the gene with that name. The names of the cells MUST have the name of the index in the file, or `cell` when the index has no name. Thus no column can name an index with no name when the cells have a column `cell`. The view MUST name the genes that the table shows as columns, at most 50, and none by default.
 
 #### Scenario: The table of the cells
 
@@ -181,9 +197,14 @@ The view of cells MUST hold the form and the state of the table: the sort, the h
 - **WHEN** a reader parses a view of cells with no form and no table
 - **THEN** the form is null, and the sort, the hidden columns, and the search are empty
 
-### Requirement: A filter of cells is a region of a map or a test of a column
+#### Scenario: Two genes in the table
 
-A filter of cells MUST be a region of a named map, a test of a number, a range, a test of a text, a blank, or a set of values. A filter with no kind MUST be a region, and the parse MUST give its kind. A test MUST name a column in the same way as the table, thus it can name a gene. A list of rows and a region of two columns MUST be refused.
+- **WHEN** a view of cells names the genes `ISG15` and `CXCL10` for its table
+- **THEN** the parse keeps their order, and it refuses a list of 51 genes
+
+### Requirement: A filter of cells is a region of a map, a test of a column, or a list of rows
+
+A filter of cells MUST be a region of a named map, a test of a number, a range, a test of a text, a blank, a set of values, or a list of rows. A filter with no kind MUST be a region, and the parse MUST give its kind. A test MUST name a column in the same way as the table, thus it can name a gene. A list of rows MUST have the members of the filter of a table. A region of two columns MUST be refused.
 
 #### Scenario: A region and a column
 
@@ -193,17 +214,22 @@ A filter of cells MUST be a region of a named map, a test of a number, a range, 
 
 #### Scenario: A list of rows
 
-- **WHEN** a view of cells has a filter of the kind `rows`
-- **THEN** the parse fails and names the kind
+- **WHEN** a person leaves out two selected rows of the table of the cells
+- **THEN** the view holds one filter with the place and the name of each row, and the agent reads that the filter removes them
 
-### Requirement: A selection of cells is a region or one row
+### Requirement: A selection of cells is a region or rows
 
-The rule of a selection of cells MUST be a box, a lasso, or one row of the table by its place in the file and its name. A rule of a cell, of a column, or of values MUST be refused.
+The rule of a selection of cells MUST be a box, a lasso, one row of the table, or a list of 1 to 100 rows. A row has its place in the file and its name. A rule of a cell, of a column, or of values MUST be refused.
 
 #### Scenario: One cell in the table
 
 - **WHEN** a person selects one row of the table of the cells
 - **THEN** the selection holds the place and the name of the row, and the parse keeps it
+
+#### Scenario: More cells in the table
+
+- **WHEN** a person selects two rows of the table of the cells
+- **THEN** the selection holds the place and the name of each row
 
 ### Requirement: The limit keeps the open map of cells
 
@@ -348,3 +374,35 @@ The view of a volume MUST hold the shown plane: `axial`, `coronal`, or `sagittal
 
 - **WHEN** a view of a volume names no plane
 - **THEN** the parse gives `axial`, and it refuses a plane that is not in the list
+
+### Requirement: The view of a volume keeps the part that a person looks at
+
+The view of a volume MUST hold a camera or null: the middle in mm of the shown plane, and a zoom over 0 in pixels of the screen for each mm. Null MUST be the whole slice. It MUST hold the count of the slice from 0, or null: along the shown plane from the right, the back, or the feet of the patient, or in the order of the series for tilted and uneven slices. A point in mm MUST win over the slice. With neither of them, the view shows the middle slice.
+
+#### Scenario: A zoom into a slice
+
+- **WHEN** a view of a volume holds a camera and the slice 12
+- **THEN** the parse keeps the two, and it refuses a zoom of 0 and a slice under 0
+
+#### Scenario: An earlier view of a volume
+
+- **WHEN** a view of a volume holds neither of them
+- **THEN** the camera and the slice are null
+
+### Requirement: The view of a file keeps its settings
+
+The view of a file MUST hold whether its code is hidden, false by default, and the size of its text: small, medium, large, or null for the size of the app.
+
+#### Scenario: A notebook with no code
+
+- **WHEN** a person hides the code of a notebook and sets a large text
+- **THEN** the view holds the two, and a view with neither of them shows the code and has a null size
+
+### Requirement: The view of a genome keeps its hidden tracks
+
+The view of a genome MUST hold the kinds of tracks that a person hid: genes, coverage, reads, and variants. The list MUST be empty by default, and another kind MUST be refused.
+
+#### Scenario: Two hidden tracks
+
+- **WHEN** a person hides the reads and the variants
+- **THEN** the view holds the two kinds
