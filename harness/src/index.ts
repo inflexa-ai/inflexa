@@ -32,10 +32,8 @@ export type { ReportAsset, ResolveReportAsset } from "./report-render/assets.js"
 // resolves a turn's agent by thread type and matches the typed refusal for a
 // type whose agent is not registered yet.
 export type { ThreadAgentResolver, UnregisteredThreadType } from "./runtime/assemble.js";
-// The report-session spawn makes a `report` child thread, and its listing gives
-// the report sessions of one analysis. An embedder reaches the listing for its
-// navigation surface, thus these names belong on the front door.
-export { createReportSessionSpawn } from "./app/spawn-report-session.js";
+// The types of the report sessions: the spawn makes a `report` child thread, and
+// the listing gives the report sessions of one analysis to a navigation surface.
 export type {
     ReportSessionSpawn,
     ReportSessionSpawnDeps,
@@ -93,7 +91,7 @@ export type {
     VersionRef,
 } from "./catalog/types.js";
 export { ownerOf, ownersOf, singleCatalog } from "./catalog/owner.js";
-export { AccessRefused, CredentialRefused, HostOutage, SignInRequired } from "./catalog/sign-in.js";
+export { CredentialRefused, HostOutage, SignInRequired } from "./catalog/sign-in.js";
 export type { AgentBuild, SignInNeed } from "./catalog/sign-in.js";
 // The shared import pipeline. `@inflexa-ai/harness/contracts/customization-import` gives the same module to a browser.
 export {
@@ -106,45 +104,16 @@ export {
 } from "./contracts/customization-import.js";
 export type { ImportDraft, ImportFiles, ImportGap, ImportInput, ImportItemKind, ImportRefusal, ItemMetadata } from "./contracts/customization-import.js";
 export { knownReferencesOf } from "./catalog/known-references.js";
-export {
-    agentIdOf,
-    checkAgentFile,
-    convertForeignAgent,
-    mcpServerNamesOf,
-    mcpServerOfToolName,
-    parseAgentFrontmatter,
-    renderAgentFile,
-    splitFrontmatter,
-    toolNamesOf,
-} from "./catalog/agent-files.js";
+export { agentIdOf, checkAgentFile, convertForeignAgent, renderAgentFile, splitFrontmatter } from "./catalog/agent-files.js";
 export type { AgentFile, AgentFileGap, ImportedAgent, ImportError, KnownReferences, ParsedAgentFile } from "./catalog/agent-files.js";
-export { BUILTIN_AGENTS, BUILTIN_AGENT_IDS, DEFAULT_EXECUTOR_ID } from "./catalog/builtins.js";
+export { BUILTIN_AGENTS } from "./catalog/builtins.js";
 export type { BuiltinAgent } from "./catalog/builtins.js";
-export {
-    AGENT_ROLES,
-    SINGLE_AGENT_ROLES,
-    resolveCatalog,
-    executorsOf,
-    agentOfRole,
-    agentIdentityOf,
-    canAnswerApproval,
-    promptHash,
-} from "./catalog/resolve.js";
+export { AGENT_ROLES, SINGLE_AGENT_ROLES, resolveCatalog, executorsOf, agentIdentityOf, canAnswerApproval, promptHash } from "./catalog/resolve.js";
 export type { CatalogGap, CatalogGapReason, ResolvedAgent, ResolvedCatalog } from "./catalog/resolve.js";
 export { createInMemoryCatalog, createInMemorySkillStore } from "./catalog/memory.js";
 export type { InMemoryCatalogContent, InMemorySkill } from "./catalog/memory.js";
 export { createDirectorySkillStore, parseSkillFrontmatter, scanSkillRoots } from "./catalog/skill-files.js";
-export {
-    CUSTOM_TEMPLATE_PREFIX,
-    EMPTY_TEMPLATE_CATALOG,
-    METHOD_ID_RE,
-    TEMPLATE_ID_RE,
-    formatCustomTemplateRef,
-    isCustomTemplateRef,
-    parseCustomTemplateRef,
-    templateNotSharedMessage,
-    templateSourceOf,
-} from "./catalog/templates.js";
+export { TEMPLATE_ID_RE, formatCustomTemplateRef, parseCustomTemplateRef, templateNotSharedMessage, templateSourceOf } from "./catalog/templates.js";
 export type {
     CustomTemplateSummary,
     CustomTemplateVersion,
@@ -153,13 +122,7 @@ export type {
     TemplateNotShared,
     TemplateSourceKind,
 } from "./catalog/templates.js";
-export {
-    SUPPORTED_SLOT_TYPES,
-    buildCustomTemplateVersion,
-    extractTemplateMarkers,
-    inferLanguageFromFilename,
-    parseTemplateMarkdown,
-} from "./catalog/template-files.js";
+export { buildCustomTemplateVersion, parseTemplateMarkdown } from "./catalog/template-files.js";
 export type { BuildCustomTemplateInput, BuildCustomTemplateResult, ParsedTemplateMarkdown, SupportedSlotType, TemplateGap } from "./catalog/template-files.js";
 export { createInMemoryTemplateCatalog } from "./catalog/memory.js";
 export type { InMemoryTemplateCatalog } from "./catalog/memory.js";
@@ -167,11 +130,9 @@ export type { ScannedSkill, SkillFrontmatterProblem, SkillRootProblem } from "./
 export { CONNECTOR_IDS, describeConnectors } from "./connectors/registry.js";
 export { CONNECTOR_METADATA } from "./contracts/connectors.js";
 // The download port: a host gives the folder and makes the complete files project files.
-export { DOWNLOAD_TOOL_ID } from "./tools/downloads/download.js";
 export { KNOWN_DOWNLOAD_HOSTS } from "./downloads/known-hosts.js";
 export type { CompletedFile, CompletedPlace, DownloadFolder, ProjectDownloadOptions, ProjectDownloads } from "./downloads/port.js";
 export type { DownloadSource } from "./downloads/source.js";
-export { RunSetupSnapshotSchema, StepSetupSnapshotSchema } from "./catalog/snapshot.js";
 export type { AgentSetup, RunModels, RunSetupSnapshot, StepSetupSnapshot } from "./catalog/snapshot.js";
 export type { ConnectorCategory, ConnectorLinks, ConnectorMetadata, CredentialSlot } from "./contracts/connectors.js";
 
@@ -243,7 +204,7 @@ export { createRunCanceler, UnknownRunError } from "./execution/run-canceler.js"
 export type { RunCanceler, RunCancelerDeps, CancelRunResult } from "./execution/run-canceler.js";
 
 // Tool primitive.
-export { defineTool, isToolError } from "./tools/define-tool.js";
+export { defineTool } from "./tools/define-tool.js";
 // The parts of a host tool that changes stored content: an ask that shows the exact change, and the read of an item
 // that the agent wrote into the workspace.
 export { contentAsk, fileListOf, unifiedDiff } from "./tools/lib/content-ask.js";
@@ -251,17 +212,7 @@ export { readWorkspaceItem } from "./tools/lib/workspace-item.js";
 // The knowledge plane: an embedder binds a client at its composition root
 // (or none), and it can hand `knowledge_recommend` to the conversation agent
 // through `hostTools`.
-export {
-    createHttpKnowledgeClient,
-    createKnowledgeRecommendTool,
-    createKnowledgeCheckTool,
-    createKnowledgeTools,
-    createTemplateRouter,
-    knowledgeToolDefinitionHash,
-    renderAllSlots,
-    renderCustomTemplate,
-    renderTemplateFiles,
-} from "./tools/knowledge/index.js";
+export { createHttpKnowledgeClient, createKnowledgeRecommendTool, renderCustomTemplate, renderTemplateFiles } from "./tools/knowledge/index.js";
 export type {
     KnowledgeClient,
     KnowledgeSituation,
@@ -297,30 +248,6 @@ export type { CitationResolverConfig, CitationResolverDependencies, CitationReso
 // the conversation agent constructs them itself.
 export { createSearxngEngine } from "./tools/research/searxng-engine.js";
 export type { WebSearchEngine } from "./tools/research/web-search.js";
-export {
-    CitationKindSchema,
-    CitationInputSchema,
-    CitationSourceSchema,
-    CitationSourceStatusSchema,
-    CitationResolutionResultSchema,
-    CitationVerdictSchema,
-    CitationCoverageSchema,
-    ComparisonStatusSchema,
-    CitationFieldSchema,
-    UnsupportedWorkKindSchema,
-    CitationIdentifiersSchema,
-    NormalizedCitationMetadataSchema,
-    NormalizedCitationSchema,
-    CitationRecordSchema,
-    IdentifierEvidenceSchema,
-    CitationSourceOutcomeSchema,
-    CitationFieldComparisonSchema,
-    CitationConflictSchema,
-    CitationCandidateClusterSchema,
-    CitationClusterRelationSchema,
-    CitationSourceOperationSchema,
-    CitationSourcePlanItemSchema,
-} from "./citations/types.js";
 export type {
     CitationKind,
     CitationInput,
@@ -431,7 +358,6 @@ export type { SuspendOn } from "./providers/errors.js";
 // The durable work of an analysis. A host lists the active work, stops it, and
 // resumes or holds paused work with `CoreRuntime.work`, and it reads the
 // `data-pause` part of each waiting workflow in the stream of the work.
-export { DEFAULT_PAUSE_RETRY_DELAYS_MS } from "./workflows/pause.js";
 export type { PausedWorkflow, Work, WorkByAnalysesInput, WorkHold, WorkResume, WorkStop, WorkSurface } from "./app/work.js";
 // Conversation turn + thread memory. A host opens a chat turn with the `open`
 // of `CoreRuntime.chatTurns`, which starts the workflow of the turn, and reads
@@ -440,8 +366,8 @@ export type { PausedWorkflow, Work, WorkByAnalysesInput, WorkHold, WorkResume, W
 // record of a host. `createThreadStore` owns thread metadata (create/list/title).
 export { prepareChatTurn } from "./app/chat-turn.js";
 export type { ChatTurnRefusal, ChatTurnSession, PrepareChatTurnDeps, PrepareChatTurnParams, PrepareChatTurnResult } from "./app/chat-turn.js";
-export type { ChatTurnEnd, ChatTurns, ChatTurnStart, MessageWithdraw, OnTurnStarted, OpenChatTurnRequest, TurnInterrupt } from "./app/chat-turn-workflow.js";
 export { TURN_START_REFUSED } from "./app/chat-turn-workflow.js";
+export type { ChatTurnEnd, ChatTurns, ChatTurnStart, MessageWithdraw, OnTurnStarted, OpenChatTurnRequest, TurnInterrupt } from "./app/chat-turn-workflow.js";
 export type { BackgroundItem, BackgroundItemAction } from "./background/descriptor.js";
 export { decodeThreadCursor, encodeThreadCursor } from "./app/thread-stream.js";
 export type { ItemDelivery, ReadThreadOptions, ThreadCursor, ThreadEvent, TurnOutcome } from "./app/thread-stream.js";
@@ -489,7 +415,6 @@ export type {
 // as a complete append (model message plus its display projection), which is what a host should
 // reach for: a record appended without one would be stored but never replayed.
 export { syntheticUserMessage, syntheticRecordMessage, isSyntheticUserMessage, isSyntheticRecordMessage } from "./memory/ai-sdk-message-storage.js";
-export { createConversationDisplayRecorder } from "./memory/conversation-display-recorder.js";
 export type { ConversationDisplayRecorder, ConversationDisplayRecorderOptions } from "./memory/conversation-display-recorder.js";
 export { envelopeDisplayMessages, parseStoredDisplayEnvelope } from "./memory/conversation-display-storage.js";
 export type { ConversationDisplayMetadata, ConversationUIData, ConversationUIMessage, StoredDisplayEnvelope } from "./memory/conversation-display-storage.js";
@@ -504,7 +429,6 @@ export { storedMessagesToChat } from "./memory/conversation-display-replay.js";
 
 // Memory module port and shipped Postgres realization.
 export { analysisNameOfGoal } from "./memory/derive.js";
-export { MEMORY_CONFIDENCES, MEMORY_DERIVED_STATES, MEMORY_ENTRY_TYPES, MEMORY_FINDING_VERDICTS, MEMORY_LINK_RELATIONS } from "./memory/port.js";
 export type {
     AboutMeView,
     AnalysisEntriesBatchDraft,
@@ -719,9 +643,8 @@ export type { Pool } from "pg";
 // The profile of an index root (contract H2). An embedder reaches it through `CoreRuntime.triggerIndexRootProfile`
 // and `CoreRuntime.removeIndexRootProfiles`. A removal takes at most
 // `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids, thus an embedder with more index roots to remove sends them in chunks of that size.
-export { DEFAULT_PROFILE_CONCURRENCY, INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS } from "./tasks/index-root-profile.js";
-// The free facts of an index root: `CoreRuntime.refreshIndexRootFacts` after each stage, and the test for a trigger.
-export { indexRootNeedsProfile } from "./tasks/index-root-facts.js";
+export { INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS } from "./tasks/index-root-profile.js";
+// The free facts of an index root: `CoreRuntime.refreshIndexRootFacts` after each stage.
 export type { IndexRootFacts, IndexRootFactsParams, IndexRootFactsRefusal } from "./tasks/index-root-facts.js";
 export type {
     IndexRootProfileRemovalRefusal,
@@ -919,7 +842,7 @@ export { IMAGE_PACKAGES_FILE } from "./sandbox/image-packages.js";
 // The pool-scope inventory seam: an embedder that binds `readPoolInventory`
 // builds these sections, and `list_available_packages` renders them.
 export type { EnvironmentStorePaths, PoolInventoryPackage, PoolInventoryRead, PoolInventorySection } from "./config/environment-stores.js";
-export { MachineBudgetSchema, ResourceLimitsSchema, ResourcePolicySchema, ResourceSpecSchema, parseResourcePolicy } from "./config/resource-limits.js";
+export { ResourceLimitsSchema, ResourcePolicySchema, parseResourcePolicy } from "./config/resource-limits.js";
 export type { MachineBudget, ResourceLimits, ResourcePolicy, ResourceSpec } from "./config/resource-limits.js";
 export { createWorkspaceFilesystem } from "./workspace/filesystem.js";
 export type { WorkspaceFilesystem } from "./workspace/filesystem.js";
@@ -959,9 +882,8 @@ export { pipeFoldedRunEvents } from "./execution/run-event-parts.js";
 // outside a run builds it with the same functions.
 export { buildProfilerAgent, buildStepAgent, createSandboxAgent } from "./agents/sandbox/index.js";
 export type { SandboxAgentDeps, SandboxAgentSpec, SandboxStepCoords } from "./agents/sandbox/index.js";
-export { catalogOf, requiredRoleSetup, roleSetupOf } from "./catalog/equip.js";
+export { catalogOf, requiredRoleSetup, mcpFailureNotice } from "./catalog/equip.js";
 export type { AgentEquipment, CatalogServices, McpAgentTools, McpServerFailure, McpToolSource, OwnedCatalog, RoleSetup } from "./catalog/equip.js";
-export { mcpFailureNotice } from "./catalog/equip.js";
 // The OAuth sign-in of an MCP server. The host stores the tokens and opens the browser; the harness runs the protocol.
 export { revokeMcpSignIn, signInToMcpServer } from "./mcp/oauth.js";
 export type {
