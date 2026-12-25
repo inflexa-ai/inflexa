@@ -2,7 +2,8 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import { defaultProvDigest } from "./document.js";
+import { defaultProvDigest, FORMS } from "./document.js";
+import { jsonObject } from "./predicates.js";
 import { shellElements } from "./shell_text.js";
 
 /**
@@ -109,7 +110,9 @@ type ProvSectionMap = z.infer<typeof provSectionSchema>;
 
 // --- Detection rules ---
 
-const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+// Each rule reads a text one time, because a document can hold a text of any length. Thus an email starts only at the first
+// character of its word, no two groups in a row take the same spaces, and the search for the first digit of an id has a limit.
+const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 
 /**
  * Matches sanitized email QNames minted from raw emails via `qnameSafe`, for example
@@ -120,15 +123,15 @@ const SANITIZED_EMAIL_QNAME_RE =
     /^[A-Za-z0-9][A-Za-z0-9._-]*_[A-Za-z0-9-]+_(?:com|org|edu|gov|net|io|ai|co|uk|de|fr|ca|au|ch|nl|se|jp|med|health|hospital|clinic)$/i;
 
 const MRN_RE =
-    /\b(?:mrn|medical[\s_-]*record(?:[\s_-]*(?:no|num|number|id))?|patient[\s_-]*(?:id|no|num|number)|pt[\s_-]*id|pat[\s_-]*id|uhid|ehr[\s_-]*id|emr[\s_-]*id)\s*[:=#_-]?\s*(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{3,}/i;
+    /\b(?:mrn|medical[\s_-]*record(?:[\s_-]*(?:no|num|number|id))?|patient[\s_-]*(?:id|no|num|number)|pt[\s_-]*id|pat[\s_-]*id|uhid|ehr[\s_-]*id|emr[\s_-]*id)\s*(?:[:=#_-]\s*)?(?=[A-Z0-9-]{0,64}\d)[A-Z0-9][A-Z0-9-]{3,}/i;
 
 const SSN_DASHED_RE = /(?<![0-9-])\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b(?![0-9-])/;
-const SSN_LABELED_RE = /\bssn\s*[:=#_-]?\s*\d{3}-?\d{2}-?\d{4}\b/i;
+const SSN_LABELED_RE = /\bssn\s*(?:[:=#_-]\s*)?\d{3}-?\d{2}-?\d{4}\b/i;
 
 const DOB_RE =
-    /\b(?:dob|date[\s_-]*of[\s_-]*birth|birth[\s_-]*date|birthdate|bday)\s*[:=#_-]?\s*(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{8})\b/i;
+    /\b(?:dob|date[\s_-]*of[\s_-]*birth|birth[\s_-]*date|birthdate|bday)\s*(?:[:=#_-]\s*)?(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{8})\b/i;
 
-const PHONE_LABELED_RE = /\b(?:phone|tel|telephone|mobile|cell|fax)\s*[:=#_-]?\s*(?:\+?\d[\d\s().-]{7,}\d)\b/i;
+const PHONE_LABELED_RE = /\b(?:phone|tel|telephone|mobile|cell|fax)\s*(?:[:=#_-]\s*)?(?:\+?\d[\d\s().-]{7,}\d)\b/i;
 const PHONE_US_PAREN_RE = /\(\d{3}\)\s*\d{3}-\d{4}/;
 
 const PATIENT_NAME_MARKER_RE = /\b(?:patient[\s_-]*name|pt[\s_-]*name|full[\s_-]*name)\s*[:=#_-]\s*[A-Za-z][A-Za-z^,._ -]{1,}/i;
@@ -161,24 +164,33 @@ const RELATION_POINTER_ATTRS = new Set([
     "prov:generalEntity",
 ]);
 
-/** Formal metadata attributes whose fixed syntax (timestamps, digests, types) carries no free-text PHI. */
-const SKIPPED_TEXT_ATTRS = new Set([
-    "prov:type",
-    "prov:startTime",
-    "prov:endTime",
-    "prov:time",
+/** Formal metadata attributes whose fixed syntax (timestamps, types) carries no free-text PHI. */
+const SKIPPED_TEXT_ATTRS = new Set(["prov:type", "prov:startTime", "prov:endTime", "prov:time"]);
+
+/** Attributes whose values hold filesystem or artifact paths subject to the optional path allowlist. */
+const PATH_ATTRS = new Set(["inflexa:path", "inflexa:unresolvedScript", "inflexa:outputPath", "inflexa:pagePath", "inflexa:folder"]);
+
+/** The attributes whose value is a hash, or a version that a host gives. */
+const HASH_ATTRS = new Set([
     "inflexa:hash",
     "inflexa:outputHash",
     "inflexa:scriptHash",
     "inflexa:documentHash",
     "inflexa:commit",
+    "inflexa:digest",
+    "inflexa:version",
 ]);
-
-/** Attributes whose values hold filesystem or artifact paths subject to the optional path allowlist. */
-const PATH_ATTRS = new Set(["inflexa:path", "inflexa:unresolvedScript", "inflexa:outputPath", "inflexa:pagePath"]);
+const LAST_HASH = /(?<![0-9a-f])[0-9a-f]{40,128}$/;
+/** The version of a file on a disk: the inode, the size, and two times in nanoseconds. A pattern of a caller for digits matches each one. */
+const DISK_VERSION = /^version:[0-9]+:[0-9]+:[0-9]+:[0-9]{19}$/;
+/** No log entry has a longer text, and in Node an expression with a group fails on a text of some MiB. */
+const MAX_RANGES = 2 ** 20;
 
 /** The arguments of a command as shell text. Its quotes and its other elements must not hide a value from a rule. */
 const ARGS_ATTR = "inflexa:args";
+
+/** The attributes that hold JSON text. Its quotes and its keys must not hide a value from a rule. */
+const JSON_ATTRS = new Set(["inflexa:templateSettings", "inflexa:templateOverrides"]);
 
 /** Report derivation source attribute holding `"<path>|<hash>"` strings. */
 const SOURCE_PATH_ATTR = "inflexa:source";
@@ -322,6 +334,59 @@ function argumentForms(text: string): string[] {
     return [...new Set([text, elements.join(" "), ...elements])];
 }
 
+/**
+ * The part of a value that can hold free text, or `null` when it has none. A document can come from another writer, and the host
+ * gives the text before a hash. Thus the name of a hash attribute alone never hides a value.
+ */
+function freeText(attrName: string, text: string): string | null {
+    if (attrName === "inflexa:folder" && (text === "none" || text === "unknown")) return null;
+    if (attrName === "inflexa:ranges" && text.length <= MAX_RANGES && FORMS["the ranges of a read"].test(text)) return null;
+    if (!HASH_ATTRS.has(attrName)) return text;
+    const rest = text.replace(LAST_HASH, "");
+    return rest === "" || rest === "sha256:" || DISK_VERSION.test(text) ? null : rest;
+}
+
+/**
+ * The different forms of a JSON text that a rule reads: the text, each string, and each string or number behind its label. The
+ * label is the key, and for a `{ name, value }` or a `{ slot, reason }` it is the name or the slot. The walk has no recursion,
+ * because a document can hold a text of any depth.
+ */
+function jsonForms(text: string): string[] {
+    const forms = new Set([text]);
+    const left: { label: string; value: unknown }[] = [];
+    try {
+        left.push({ label: "", value: JSON.parse(text) });
+    } catch {
+        return [text];
+    }
+    for (let item = left.pop(); item !== undefined; item = left.pop()) {
+        const { label, value } = item;
+        if (Array.isArray(value)) {
+            for (const member of value) left.push({ label, value: member });
+            continue;
+        }
+        if (typeof value === "string") forms.add(value);
+        if (typeof value === "string" || typeof value === "number") {
+            forms.add(`${label}=${String(value)}`);
+            continue;
+        }
+        const members = jsonObject.safeParse(value).data;
+        if (members === undefined) continue;
+        const names: Record<string, unknown> = { value: members.name, reason: members.slot };
+        for (const [key, member] of Object.entries(members)) {
+            const name = Object.hasOwn(names, key) ? names[key] : undefined;
+            left.push({ label: typeof name === "string" ? name : key, value: member });
+        }
+    }
+    return [...forms];
+}
+
+/** The forms of the value of an attribute. */
+function formsOf(attribute: string, text: string): string[] {
+    if (attribute === ARGS_ATTR) return argumentForms(text);
+    return JSON_ATTRS.has(attribute) ? jsonForms(text) : [text];
+}
+
 /** The different forms of the name of a person that a rule reads: the name, and the name without the digest of its id. */
 function personForms(name: string): string[] {
     return [...new Set([name, name.replace(/\.[0-9a-z]+$/, "")])];
@@ -447,9 +512,10 @@ export function auditProvPhi(provJson: string, options: PhiAuditOptions = {}): R
                 }
 
                 const strings = extractStrings(attrValue);
-                for (const { text, index } of strings) {
-                    const forms = attrName === ARGS_ATTR ? argumentForms(text) : [text];
-                    checkTextValue(forms, section, recordId, attrName, index, customPatterns, findings);
+                for (const { text: value, index } of strings) {
+                    const text = freeText(attrName, value);
+                    if (text === null) continue;
+                    checkTextValue(formsOf(attrName, text), section, recordId, attrName, index, customPatterns, findings);
 
                     if (PATH_ATTRS.has(attrName)) {
                         inspectedPaths += 1;

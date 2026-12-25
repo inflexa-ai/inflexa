@@ -1,6 +1,7 @@
 import type { ProvDocument } from "@inflexa-ai/tsprov";
 import { err, ok, type Result } from "neverthrow";
 
+import { canonicalText } from "./canonical.js";
 import { PROV_UNIFY_OPTIONS, type ProvDocumentModel, type ProvDocumentModelInternal } from "./document.js";
 import { type JsonObject, jsonObject } from "./predicates.js";
 import type {
@@ -43,7 +44,16 @@ export type ProvEvent =
           analysisId: string;
           actor: ProvActor;
           outcome: ProvStepOutcome;
-          model: ProvModelId;
+          /** The model that worked, or each of them. Empty for a step that ended before the first reply of a model. */
+          model: ProvModelId | readonly ProvModelId[];
+      }
+    | {
+          type: "step_reads";
+          analysisId: string;
+          actor: ProvActor;
+          step: ProvStepRef;
+          /** `complete` when the log holds each read of the step, else the reason: a word of lowercase letters, hyphens, and underscores. */
+          reads: string;
       }
     | {
           type: "command_executed";
@@ -67,9 +77,12 @@ export type ProvEvent =
           step?: ProvStepRef;
       }
     | { type: "input_used"; analysisId: string; actor: ProvActor; step: ProvStepRef; input: ProvUsedInputRef }
+    /** A file that an agent read with a file tool outside a step. */
+    | { type: "file_read"; analysisId: string; actor: ProvActor; model: ProvModelId; call: ProvCallRef; input: ProvUsedInputRef }
     | { type: "script_run"; analysisId: string; actor: ProvActor; model: ProvModelId; script: ProvScriptRunRef }
     | { type: "files_downloaded"; analysisId: string; actor: ProvActor; model: ProvModelId; download: ProvDownloadRef }
-    | { type: "session_created"; analysisId: string; actor: ProvActor; model: ProvModelId; session: ProvSessionRef }
+    /** `model` is absent for a session that a person opened. */
+    | { type: "session_created"; analysisId: string; actor: ProvActor; model?: ProvModelId; session: ProvSessionRef }
     | { type: "report_block_added"; analysisId: string; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
     | { type: "report_block_changed"; analysisId: string; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
     | { type: "report_block_removed"; analysisId: string; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
@@ -114,7 +127,10 @@ export function applyProvEvent(model: ProvDocumentModel, doc: ProvDocument, even
             m.appendPlanApproved(doc, event.analysisId, event.actor, event.approval);
             return;
         case "step_completed":
-            m.appendStepCompleted(doc, event.analysisId, event.actor, event.outcome, event.model);
+            m.appendStepCompleted(doc, event.analysisId, event.actor, event.outcome, typeof event.model === "string" ? [event.model] : event.model);
+            return;
+        case "step_reads":
+            m.appendStepReads(doc, event.analysisId, event.actor, event.step, event.reads);
             return;
         case "command_executed":
             m.appendCommandExecuted(doc, event.analysisId, event.actor, event.step, event.command, event.model);
@@ -133,6 +149,9 @@ export function applyProvEvent(model: ProvDocumentModel, doc: ProvDocument, even
             return;
         case "input_used":
             m.appendInputUsed(doc, event.analysisId, event.actor, event.step, event.input);
+            return;
+        case "file_read":
+            m.appendFileRead(doc, event.analysisId, event.actor, event.call, event.input, event.model);
             return;
         case "script_run":
             m.appendScriptRun(doc, event.analysisId, event.actor, event.script, event.model);
@@ -188,6 +207,8 @@ export function applyProvEventDelta(
     names: Pick<ProvSubject, "name" | "slug"> = {},
 ): Result<JsonObject, ProvEventError> {
     try {
+        // A name holds the digest of a text, and the digest reads each lone surrogate as U+FFFD. Thus two paths can have one name.
+        if (canonicalText(event) === null) throw new Error("the event has no canonical text");
         const doc = model.freshDocument({ ...names, analysisId: event.analysisId });
         // The builder gives a version its generation when the document does not hold the version. This document is new, and
         // `replaced` says that an earlier entry holds the version.
