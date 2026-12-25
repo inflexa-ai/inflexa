@@ -1,4 +1,5 @@
-# The data reader. `runtime` is the image that runs. `check` adds the tools and the tests, and nothing ships it.
+# The data reader. `runtime` is the image that runs. `check` adds the tools and the tests, `function` adds the emulator of AWS Lambda, and
+# nothing ships these two.
 
 FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7 AS base
 RUN apt-get update \
@@ -23,6 +24,11 @@ FROM base AS runtime
 COPY --from=packages /app/.venv ./.venv
 COPY data_reader ./data_reader
 RUN .venv/bin/python -m compileall -q data_reader
+# AWS Lambda starts each file of this folder, and this one gives the calls of a function to the port. Nothing else reads the folder.
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1dfea3f6a9a1e9c65fdac80aa4919b6085e746615530f43f57d2f1 /lambda-adapter /opt/extensions/lambda-adapter
 USER 65532:65532
 EXPOSE 8080
 CMD [".venv/bin/python", "-m", "data_reader"]
+
+FROM runtime AS function
+COPY --from=public.ecr.aws/lambda/provided:al2023@sha256:a1413faebf7e769ee4f70e8dbb1ba45a2902add1362b230086bb3b1a6d2821fb /usr/local/bin/aws-lambda-rie /usr/local/bin/aws-lambda-rie
