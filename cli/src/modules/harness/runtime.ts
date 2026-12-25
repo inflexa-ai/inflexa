@@ -191,6 +191,8 @@ export type HarnessRuntime = {
     readonly retryRun: CoreRuntime["retryRun"];
     /** The views of the memory: the evidence of an analysis and its digest. */
     readonly memory: Pick<CoreRuntime["memory"], "readView">;
+    /** The embedder that the notes of the files got their vectors from, for the text of a search. */
+    readonly embedding: EmbeddingProvider;
     /**
      * The chat turns of the runtime, as `assembleCoreRuntime` registered them: `open` starts the workflow
      * of a turn, `read` gives its frames, `stop` ends it, `answer` answers one of its asks, and `outcome`
@@ -1564,6 +1566,7 @@ async function bootHarnessRuntimeOnce(
             approvePlan: core.approvePlan,
             retryRun: core.retryRun,
             memory: core.memory,
+            embedding,
             chatTurns: core.chatTurns,
             work: core.work,
             runs: core.runs,
