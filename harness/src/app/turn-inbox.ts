@@ -14,6 +14,7 @@ import type { LanguageModelMiddleware, ModelMessage } from "ai";
 
 import type { EventSource } from "../contracts/chat-events.js";
 import { toChatFrame } from "../contracts/chat-frame.js";
+import { attachedOf } from "../contracts/turn-references.js";
 import type { PromoteHub } from "../background/promote.js";
 import type { InboxHub, InterruptHub } from "../inbox/hub.js";
 import { takeItems, type InboxItem, type TakeKey } from "../inbox/items.js";
@@ -75,7 +76,7 @@ export function createTurnInbox(deps: TurnInboxDeps): TurnInbox {
                 text: rendered.text,
                 synthetic: rendered.synthetic,
                 author: item === undefined ? undefined : authorOf(item),
-                references,
+                references: attachedOf(references ?? []),
             });
             return [message, ...referenceRecords(references ?? [], rendered.itemId)];
         });

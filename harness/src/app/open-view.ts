@@ -8,14 +8,15 @@
 
 import type { LanguageModelMiddleware, ModelMessage } from "ai";
 
-import type { TurnReference } from "../contracts/turn-references.js";
+import { attachedOf, type TurnReference } from "../contracts/turn-references.js";
 import { contextRecordMessage, contextRecordOf } from "../memory/ai-sdk-message-storage.js";
 import type { DecisionSession, ReadAccess } from "../workspace/read-access.js";
-import { formatOpenView, formatTurnReferences, pathsOfView, splitReferences, WITHHELD_VIEW } from "./turn-references.js";
+import { formatOpenView, formatTurnReferences, pathsOfView, WITHHELD_VIEW } from "./turn-references.js";
 
 /** The records that come after a user message: what the person attached, and what the app showed. */
 export function referenceRecords(references: readonly TurnReference[], inboxItemId?: string): ModelMessage[] {
-    const { attached, view } = splitReferences(references);
+    const attached = attachedOf(references);
+    const view = references.find((reference) => reference.kind === "view");
     const item = inboxItemId === undefined ? {} : { inboxItemId };
     return [
         ...(attached.length === 0 ? [] : [contextRecordMessage("turn-references", formatTurnReferences(attached), item)]),

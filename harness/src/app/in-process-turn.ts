@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import type { ChatFrame } from "../contracts/chat-events.js";
 import type { TurnFrame } from "../loop/chat-stream.js";
 import { toChatFrame } from "../contracts/chat-frame.js";
+import { attachedOf } from "../contracts/turn-references.js";
 import { chatTurnEndOf, endFrameOf, type ChatTurnEnd, type ChatTurns } from "./chat-turn-workflow.js";
 
 import type { LoopOptions } from "../loop/run-loop.js";
@@ -78,7 +79,7 @@ export async function openInProcessTurn(
         agent: agent.value,
         run: (run) => {
             const author = run.author === undefined ? {} : { author: run.author };
-            const references = ready.references === undefined ? {} : { references: ready.references };
+            const references = ready.references === undefined ? {} : { references: attachedOf(ready.references) };
             const recorder = createConversationDisplayRecorder({
                 userText: userTextOf(ready.userMessage),
                 ...author,

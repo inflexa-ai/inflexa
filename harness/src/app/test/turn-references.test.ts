@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import {
+    attachedOf,
     fitView,
     MAX_QUOTE_TEXT_CHARS,
     MAX_REFERENCE_TEXT_CHARS,
@@ -20,7 +21,6 @@ import {
     formatTurnReferences,
     parseStoredTurnReferences,
     sanitizeTurnReferences,
-    splitReferences,
     TURN_REFERENCES_HEADER,
 } from "../turn-references.js";
 
@@ -201,7 +201,7 @@ describe("formatTurnReferences", () => {
             { kind: "step", runId: "run-123", stepId: "T1S1", label: "DE step" },
             { kind: "finding", findingId: "mem-42", runId: "run-123", label: "TP53 hit" },
         ];
-        const formatted = formatTurnReferences(splitReferences(refs).attached);
+        const formatted = formatTurnReferences(attachedOf(refs));
         expect(formatted.startsWith(`${TURN_REFERENCES_HEADER}\n`)).toBe(true);
         for (const ref of refs) {
             expect(formatted).toContain(JSON.stringify(ref));
@@ -257,7 +257,7 @@ describe("the view of the app", () => {
     }
 
     it("comes back with each default, and nothing is cut", () => {
-        const given = viewOf(table({ selection: { rule: { kind: "row", row: 4, name: "ISG15" }, count: 1, names: ["ISG15"] } }), { others: ["qc.csv"] });
+        const given = viewOf(table({ selection: { rule: { kind: "row", row: 4, name: "ISG15" }, count: 1, names: ["ISG15"] } }));
 
         expect(checked(given)).toEqual(ViewTurnReferenceSchema.parse(given));
     });
@@ -288,10 +288,10 @@ describe("the view of the app", () => {
 
     it("is cut to its limit, with a note of what is gone, and the chart stays", () => {
         const names = Array.from({ length: 50 }, (_, at) => `gene-${String(at)}-${"n".repeat(300)}`);
-        const view = checked(viewOf(table({ selection: { rule: { kind: "column", column: "gene" }, count: 412, names } }), { others: ["qc.csv"] }));
+        const view = checked(viewOf(table({ selection: { rule: { kind: "column", column: "gene" }, count: 412, names } })));
 
         expect(viewText(view).length).toBeLessThanOrEqual(MAX_VIEW_TEXT_CHARS);
-        expect(view.cut).toEqual(["the names of the selection: 0 of 412", "the names of the other tabs: 0 of 1"]);
+        expect(view.cut).toEqual(["the names of the selection: 0 of 412"]);
         expect(view.active?.view).toMatchObject({ chart, selection: { count: 412, names: [] } });
         expect(fitView(view)).toEqual(view);
     });
@@ -393,14 +393,12 @@ describe("the view of the app", () => {
                     ],
                     selection: { rule: { kind: "column", column: "gene" }, count: 2, names: ["ISG15", secret] },
                 }),
-                { others: ["good.csv", secret] },
             ),
         );
 
         expect(JSON.stringify(view)).not.toContain("sk-ant");
         expect(view.cut).toEqual(["each part with a credential or a control character"]);
         expect(view.active?.view).toMatchObject({ chart, filters: [{ kind: "range" }], selection: { names: ["ISG15"] } });
-        expect(view.others).toEqual(["good.csv"]);
     });
 
     it.each([
@@ -411,25 +409,59 @@ describe("the view of the app", () => {
     ] as const)("of a %s chart with a credential in `%s` loses no more than the chart", (type, unsafe, clean, left) => {
         const filters = [{ kind: "blank", column: "arm", exclude: true }] as const;
         const limits = { type, x: "months", y: "survival", [unsafe]: secret, [clean]: "limit" } as const;
-        const view = checked(viewOf(table({ filters: [...filters], chart: limits }), { others: ["good.csv"] }));
+        const view = checked(viewOf(table({ filters: [...filters], chart: limits })));
 
         expect(view.active?.view).toMatchObject({ kind: "table", chart: left, filters });
         expect(JSON.stringify(view)).not.toContain('limit"');
-        expect(view.others).toEqual(["good.csv"]);
         expect(view.cut).toEqual(["each part with a credential or a control character"]);
     });
 
+    it("keeps the notes of the closed list, and no other text beside the view", () => {
+        const notes = ["the chart: you drew it in an earlier message", "the names of the selection: 50 of 412", "the open tab, a view of the kind table"];
+        const free = ["lost-cohort.csv", "the names of the selection: TP53", "the names of the selection: 50 of 412 of lost-cohort.csv"];
+
+        expect(checked(viewOf(table(), { cut: notes })).cut).toEqual(notes);
+        expect(checked(viewOf(table(), { cut: [...notes, ...free] })).cut).toEqual([...notes, "earlier notes on what is cut"]);
+        expect(parseStoredTurnReferences([viewOf(table(), { cut: [...notes, ...free] })])).toMatchObject([
+            { active: { tab: "tab-1" }, cut: [...notes, "earlier notes on what is cut"] },
+        ]);
+    });
+
+    it.each([
+        "the names of the selection: -1 of 412",
+        "the names of the selection: 050 of 412",
+        "the names of the selection: 50",
+        "the names of the selection: 50 of 412 of 7",
+        `the names of the selection: 1 of ${"9".repeat(500)}`,
+        "the second side of the comparison: 1 of 2",
+    ])("keeps a count only as two whole numbers after a note that counts: %s", (note) => {
+        expect(checked(viewOf(table(), { cut: [note] })).cut).toEqual(["earlier notes on what is cut"]);
+    });
+
+    it("holds each note one time", () => {
+        const unsafe = "each part with a credential or a control character";
+
+        expect(checked(viewOf(table({ table: { search: secret } }), { cut: [unsafe, unsafe] })).cut).toEqual([unsafe]);
+    });
+
     it("tells of a removed credential also beside long notes of the app", () => {
-        const view = checked(viewOf(table(), { others: [secret], cut: Array.from({ length: 32 }, () => "n".repeat(300)) }));
+        const view = checked(viewOf(table({ table: { search: secret } }), { cut: Array.from({ length: 32 }, () => "n".repeat(300)) }));
 
         expect(view.cut).toEqual(["each part with a credential or a control character", "earlier notes on what is cut"]);
     });
 
     it("tells of a removed credential also when the note itself passes the limit", () => {
-        const planOf = (length: number) => viewOf({ kind: "plan", planId: "p".repeat(length) }, { others: [secret], cut: ["n".repeat(970)] });
-        const room = MAX_VIEW_TEXT_CHARS - viewText(ViewTurnReferenceSchema.parse({ ...planOf(1), others: [] })).length;
+        const cut = Array.from({ length: 24 }, (_, at) => `the names of the selection: ${String(at + 10)} of 412`);
+        const planOf = (length: number, compare: object | null) => ({
+            kind: "view",
+            version: 1,
+            active: { tab: "tab-1", view: { kind: "plan", planId: "p".repeat(length) }, compare },
+            screen,
+            cut,
+        });
+        const room = MAX_VIEW_TEXT_CHARS - viewText(ViewTurnReferenceSchema.parse(planOf(1, null))).length;
 
-        const view = checked(planOf(room - 20));
+        const view = checked(planOf(room - 20, { view: { kind: "file", source: { path: `/a1/${secret}.txt` } } }));
 
         expect(view.active?.view.kind).toBe("plan");
         expect(view.cut).toEqual(["each part with a credential or a control character", "earlier notes on what is cut"]);
@@ -437,15 +469,16 @@ describe("the view of the app", () => {
     });
 
     it("loses a text that the database refuses", () => {
-        const view = checked(viewOf(table(), { others: ["bad-\ud800.csv", "nul-\u0000.csv", "good.csv"] }));
+        const names = ["bad-\ud800", "nul-\u0000", "ISG15"];
+        const view = checked(viewOf(table({ selection: { rule: { kind: "column", column: "gene" }, count: 3, names } })));
 
-        expect(view.others).toEqual(["good.csv"]);
+        expect(view.active?.view).toMatchObject({ selection: { names: ["ISG15"] } });
     });
 
-    it("whose path holds a credential loses the open tab, and keeps the names of the others", () => {
-        const view = checked(viewOf({ kind: "file", source: { path: `/a1/${secret}.txt` } }, { others: ["good.csv", secret] }));
+    it("whose path holds a credential loses the open tab", () => {
+        const view = checked(viewOf({ kind: "file", source: { path: `/a1/${secret}.txt` } }));
 
-        expect(view).toMatchObject({ screen, others: ["good.csv"] });
+        expect(view).toMatchObject({ screen });
         expect(view.active).toBeUndefined();
         expect(view.cut).toHaveLength(1);
     });
@@ -453,8 +486,10 @@ describe("the view of the app", () => {
     it("of a newer app says that the server cannot read it", () => {
         const newer = checked({ ...viewOf(table()), version: 2 });
         const strange = checked(viewOf(table(), { active: { tab: "tab-1", view: { kind: "hologram" } } }));
+        const wider = checked(viewOf(table(), { others: ["qc.csv"] }));
 
-        for (const view of [newer, strange]) {
+        for (const view of [newer, strange, wider]) {
+            expect(JSON.stringify(view)).not.toContain("qc.csv");
             expect(view.active).toBeUndefined();
             expect(view.cut).toEqual(["the open tab: this server cannot read its view"]);
         }

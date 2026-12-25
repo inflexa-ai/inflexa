@@ -6,7 +6,7 @@ import { modelMessageSchema, type AssistantModelMessage, type ModelMessage, type
 import { isJSONValue, type JSONValue, type LanguageModelV4Prompt } from "@ai-sdk/provider";
 import type { ProviderOptions } from "@ai-sdk/provider-utils";
 import { z } from "zod";
-import { TurnReferencesSchema, type TurnReference } from "../contracts/turn-references.js";
+import { AttachedReferencesSchema, type AttachedReference } from "../contracts/turn-references.js";
 
 export const SUPPORTED_AI_SDK_MAJOR = 7;
 
@@ -309,7 +309,7 @@ export function inboxItemMessage(item: {
     readonly text: string;
     readonly synthetic: boolean;
     readonly author?: string;
-    readonly references?: readonly TurnReference[];
+    readonly references?: readonly AttachedReference[];
 }): ModelMessage {
     const marker: Record<string, JSONValue> = { kind: item.marker.kind, id: item.marker.id, title: item.marker.title };
     if (item.marker.detail !== undefined) marker.detail = item.marker.detail;
@@ -333,10 +333,10 @@ export function messageAuthorOf(message: ModelMessage): string | undefined {
 }
 
 /** Typed references attached to a user message taken from the inbox, or `undefined` when absent. */
-export function messageReferencesOf(message: ModelMessage): TurnReference[] | undefined {
+export function messageReferencesOf(message: ModelMessage): AttachedReference[] | undefined {
     const raw = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[MESSAGE_REFERENCES_KEY];
     if (raw === undefined) return undefined;
-    const parsed = TurnReferencesSchema.safeParse(raw);
+    const parsed = AttachedReferencesSchema.safeParse(raw);
     return parsed.success && parsed.data.length > 0 ? parsed.data : undefined;
 }
 

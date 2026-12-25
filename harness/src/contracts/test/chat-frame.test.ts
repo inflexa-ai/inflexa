@@ -51,6 +51,16 @@ describe("toChatFrame", () => {
         expect(Object.keys(ChatEventSchema.parse(unnamed))).not.toContain("author");
     });
 
+    test("reads a user message-start with the attached references, and never with a view", () => {
+        const run = { kind: "run", runId: "r1" } as const;
+        const view = { kind: "view", version: 1, screen: { theme: "light", width: 900, height: 600 } };
+        const start = { type: "message-start", source: topLevel, messageId: "m-1", role: "user", text: "Hi." } as const;
+
+        expect(ChatEventSchema.parse({ ...start, references: [view, run] })).toEqual({ ...start, references: [run] });
+        const alone = ChatEventSchema.parse({ ...start, references: [view] });
+        expect(applyChatFrame([], alone, "a-1").messages).toEqual([{ id: "m-1", role: "user", parts: [{ type: "text", text: "Hi." }] }]);
+    });
+
     test("gives the frame of an iteration of a sub-agent, with its source only", () => {
         const ev: EmitEvent = { type: "iteration", source: nested, index: 2, final: false };
         expect(toChatFrame(ev, fallback)).toEqual({ type: "iteration", source: nested });

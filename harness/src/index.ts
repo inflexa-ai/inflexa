@@ -678,6 +678,7 @@ export type {
     FindingTurnReference,
     QuoteTurnReference,
     TurnReference,
+    AttachedReference,
 } from "./contracts/turn-references.js";
 export { ReportBriefSchema, formatReportBriefSeed, parseReportBriefSeed } from "./contracts/report-brief.js";
 export type { ReportBrief } from "./contracts/report-brief.js";
