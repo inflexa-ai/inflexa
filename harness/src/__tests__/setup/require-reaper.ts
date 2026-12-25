@@ -6,16 +6,17 @@
  * module registry, so the fallback starts one container for each registry that
  * runs a database test file: one for a default `bun test`; one for each
  * database test file under `--isolate` or `--parallel`; one for each worker
- * that runs a database test file under `--parallel --no-isolate`. Removing
- * them is left entirely to the `ryuk` sidecar. On a rootful podman machine
- * ryuk starts only when it runs privileged, because SELinux in the VM blocks
- * the runtime socket for an unprivileged ryuk; the guard sets that default.
- * Where ryuk cannot start, the container of a bare `bun test` would stay with
- * nothing to remove it.
+ * that runs a database test file under `--parallel --no-isolate`. The child
+ * process of `test-container.ts` removes each one when the test process ends,
+ * and the `ryuk` sidecar is the second way, for a removal that fails. On a
+ * rootful podman machine ryuk starts only when it runs privileged, because
+ * SELinux in the VM blocks the runtime socket for an unprivileged ryuk; the
+ * guard sets that default.
+ * Where ryuk cannot start, one failed removal would leave the container of a
+ * bare `bun test` with nothing to remove it.
  *
- * So the fallback asks, BEFORE it starts anything, whether a reaper will
- * actually remove what it is about to start. `getReaper()` is testcontainers'
- * own bootstrap — the very call `GenericContainer.start()` makes — so asking it
+ * So the fallback asks, BEFORE it starts anything, whether a reaper is
+ * actually up. `getReaper()` is testcontainers' own bootstrap — the very call `GenericContainer.start()` makes — so asking it
  * here is an exact answer rather than a guess about the runtime, and it costs
  * nothing: the reaper it starts is the one the container start would have
  * started, memoized. If it cannot come up, no container is created.
@@ -69,11 +70,11 @@ Unset ${RYUK_DISABLED_ENV} if it is set. If ryuk cannot start, check these:
  * matters.
  */
 export function refusalMessage(reason: string): string {
-    return `Refusing to start a Postgres testcontainer: ${reason}, so nothing would remove it.
+    return `Refusing to start a Postgres testcontainer: ${reason}, so one failed removal would leave it.
 
 This fallback starts one container for a default run, one for each database test file under
 --isolate or --parallel, and one for each worker that runs a database test file under
---parallel --no-isolate. Without a reaper, each of those outlives the run.
+--parallel --no-isolate. Without a reaper, each of those whose own removal fails outlives the run.
 
 ${ROUTES}`;
 }
@@ -87,14 +88,15 @@ export function defaultRyukPrivileged(env: NodeJS.ProcessEnv): void {
 }
 
 /**
- * Throw unless the container this fallback is about to start will be removed
- * again. Called by `startContainer()` only when `CORTEX_TEST_PG_URL` is unset,
- * i.e. only when a container is actually about to be created.
+ * Throw unless a reaper is up, the second way to remove the container that this
+ * fallback is about to start. Called by `startContainer()` only when
+ * `CORTEX_TEST_PG_URL` is unset, i.e. only when a container is actually about to
+ * be created.
  */
 export async function assertContainerWillBeReaped(): Promise<void> {
     // Checked here as well as inside getReaper: with ryuk disabled getReaper
     // hands back a no-op reaper rather than throwing, so the container would
-    // start and never be removed — the exact leak this guard exists to stop.
+    // start with no second way to remove it.
     if (process.env[RYUK_DISABLED_ENV] === "true") {
         throw new Error(refusalMessage(`${RYUK_DISABLED_ENV}=true disables the ryuk reaper`));
     }
@@ -119,7 +121,7 @@ export async function assertContainerWillBeReaped(): Promise<void> {
     // empty containerId is its DisabledReaper, and that is returned only under
     // `RYUK_DISABLED_ENV === "true"`, which the check above already refuses. Kept
     // as a backstop, so that a future upstream reaper that comes up with no
-    // container behind it cannot reopen the leak silently.
+    // container behind it cannot get past this guard silently.
     if (!reaper.containerId) {
         throw new Error(refusalMessage("the ryuk reaper is not running"));
     }
