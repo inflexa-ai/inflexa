@@ -28,8 +28,9 @@ import { declaredForColumn } from "../../contracts/report-reference.js";
 import { readTableCell } from "../../contracts/table-cell.js";
 import { expandVolcano, VOLCANO_EFFECT_THRESHOLD, volcanoAxisTitles, type PresetClassification } from "../chart-presets.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
+import { CHANGE_COLORS, inChangeOrder, isChangeColumn } from "../change-column.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
-import { CHART_PALETTE, COLOR_SCALE_BAND_PCT, MUTED_CHART_COLOR } from "../design.js";
+import { COLOR_SCALE_BAND_PCT, MUTED_CHART_COLOR } from "../design.js";
 import type { RenderProblem } from "../types.js";
 import {
     categoricalPalette,
@@ -39,7 +40,7 @@ import {
     colorScale,
     continuousScale,
     FIGURE_RANK_MEMBER,
-    isNullCategory,
+    groupColor,
     noNumberFault,
     plainColumn,
     pValueFault,
@@ -87,7 +88,7 @@ export const VOLCANO_LABEL_COUNT = 8;
 export const VOLCANO_NAME_SIDES = ["right", "left", "top"] as const;
 
 /** The color of the down side and of the up side. The null side takes the muted color. */
-const SIDE_COLORS = [CHART_PALETTE[0], CHART_PALETTE[1]] as const;
+const SIDE_COLORS = [CHANGE_COLORS.down, CHANGE_COLORS.up] as const;
 
 /** The members of a volcano block that the figure reads. */
 const READS: ReadonlySet<FigureMember> = new Set(["x", "y", "label", "group", "color"]);
@@ -128,16 +129,20 @@ function sidesPaint(base: PresetClassification, xs: readonly (number | null)[], 
 /** The most groups of a volcano plot. Each one is a layer, and a column can hold a value for each row. */
 const MAX_GROUPS = 500;
 
-/** The values of a column in the plotted rows, in the order of their first row. Two values with one name in the legend have one color. */
-function groupPaint(cells: readonly (Cell | undefined)[], plotted: readonly number[]): Paint {
-    const values = [...new Set(plotted.map((index) => cells[index]))];
-    const names = [...new Set(values.flatMap((cell) => (cell === undefined || isNullCategory(cell) ? [] : [categoryName(cell)])))];
+/**
+ * The values of a column in the plotted rows, in the order of their first row, or in the order of the change. Two values with
+ * one name in the legend have one color.
+ */
+function groupPaint(cells: readonly (Cell | undefined)[], plotted: readonly number[], isChange: boolean): Paint {
+    const inRows = [...new Set(plotted.map((index) => cells[index]))];
+    const values = isChange ? inChangeOrder(inRows, (cell) => cell) : inRows;
+    const names = [...new Set(values.flatMap((cell) => (cell === undefined || groupColor(cell, isChange) !== undefined ? [] : [categoryName(cell)])))];
     const palette = categoricalPalette(names.length);
     const colors = new Map(names.map((name, place) => [name, palette[place % palette.length]]));
     const layers = values.map((cell): Layer => {
         const name = cell === undefined ? undefined : categoryName(cell);
-        const color = name === undefined ? undefined : colors.get(name);
-        return { name, color: color ?? MUTED_CHART_COLOR, isNull: color === undefined, group: cell === undefined ? null : String(cell) };
+        const color = groupColor(cell, isChange) ?? (name === undefined ? undefined : colors.get(name)) ?? MUTED_CHART_COLOR;
+        return { name, color, isNull: color === MUTED_CHART_COLOR, group: cell === undefined ? null : String(cell) };
     });
     const placeOf = new Map(values.map((cell, place) => [cell, place]));
     return { layers, layerOf: (x, y, index) => (x === null || y === null ? undefined : placeOf.get(cells[index])) };
@@ -230,7 +235,8 @@ function deriveVolcano(block: ChartBlock, rows: readonly ChartRow[], context: Fi
     let paint = sidesPaint(base, xs, ys);
     if (numbers !== undefined) paint = scalePaint(numbers, valueAxisTitle(context.labels, pColumn, titles.y));
     if (group.value !== undefined) {
-        paint = groupPaint(cellsOf(rows, group.value), plotted);
+        const cells = cellsOf(rows, group.value);
+        paint = groupPaint(cells, plotted, isChangeColumn(context.file?.groups(group.value) ?? cells));
         const count = paint.layers.length;
         if (count > MAX_GROUPS) {
             const detail = `The group column "${group.value}" has ${String(count)} groups, and a volcano plot takes ${String(MAX_GROUPS)} at most.`;

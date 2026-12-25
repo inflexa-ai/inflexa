@@ -26,6 +26,7 @@ const BROWSER_MODULES = [
     "contracts/table-cell",
     "contracts/turn-references",
     "contracts/view",
+    "report-render/change-column",
     "report-render/chart",
     "report-render/chart-draw",
     "report-render/chart-export",

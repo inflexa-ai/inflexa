@@ -18,6 +18,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import { channelColumn, channelOrder, channelTransform, type ChartBlock, type ChartChannel } from "../../contracts/report-blocks.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
+import { inChangeOrder, isChangeColumn } from "../change-column.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import { CHART_INK, CHART_PALETTE } from "../design.js";
 import type { RenderProblem } from "../types.js";
@@ -27,6 +28,7 @@ import {
     chartProblem,
     columnPresent,
     firstAppearance,
+    groupColor,
     POINT_LEGEND_ICON,
     SERIES_ROWS_MEMBER,
     toNumber,
@@ -215,7 +217,9 @@ function deriveShapeDraw(block: ChartBlock, rows: readonly ChartRow[], context: 
         });
     }
 
-    const groupNames = firstAppearance(points.flatMap((point) => (point.group === undefined ? [] : [point.group])));
+    const namesInRows = firstAppearance(points.flatMap((point) => (point.group === undefined ? [] : [point.group])));
+    const isChange = groups !== undefined && isChangeColumn(context.file?.groups(groups.name) ?? groups.values);
+    const groupNames = isChange ? inChangeOrder(namesInRows, (name) => name) : namesInRows;
     const shapeNames = firstAppearance(points.flatMap((point) => (point.shape === undefined ? [] : [point.shape])));
     if (shapeNames.length > SHAPE_SYMBOLS.length) {
         return err(
@@ -235,7 +239,7 @@ function deriveShapeDraw(block: ChartBlock, rows: readonly ChartRow[], context: 
         points.map((point) => point.y),
         { pad: PCA_PAD, round: true },
     );
-    const palette = categoricalPalette(groupNames.length);
+    const palette = isChange ? groupNames.map((name) => groupColor(name, isChange)) : categoricalPalette(groupNames.length);
     const yTitle = valueAxisTitle(context.labels, y.value.name);
     const named = labelColumn !== undefined;
     const labeled = named && draw.labelRows > 0 && points.length <= draw.labelRows;

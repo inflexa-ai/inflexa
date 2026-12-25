@@ -24,7 +24,7 @@ import { channelColumn, channelOrder, channelTransform, type ChartBlock, type Ch
 import { declaredForColumn, type ColumnMeaning } from "../../contracts/report-reference.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
-import type { Cell, ChartFile, ChartRow, EchartOption } from "../chart.js";
+import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import { CHART_INK, CHART_PAGE_TEXT_PX, DIVERGING_RAMP, SEQUENTIAL_RAMP } from "../design.js";
 import type { RenderProblem } from "../types.js";
 import {
@@ -231,8 +231,8 @@ function deriveEmbedding(block: ChartBlock, rows: readonly ChartRow[], context: 
 
     const names = group === undefined ? [] : firstAppearance(cells.flatMap((cell) => (cell.group === undefined ? [] : [cell.group])));
     const palette = categoricalPalette(names.length);
-    const isMixed = groups !== undefined && layers.length * DRAW_SLICES <= MAX_MIXED_LAYERS;
-    const series = isMixed ? slicedLayers(layers, palette, groups, context.file) : layers;
+    const isMixed = group !== undefined && groups !== undefined && layers.length * DRAW_SLICES <= MAX_MIXED_LAYERS;
+    const series = isMixed ? slicedLayers(layers, palette, groups, context.file?.places, context.file?.groups(channelName(group))) : layers;
 
     const ranges = equalRanges(
         cells.map((cell) => cell.x),
@@ -340,10 +340,11 @@ function slicedLayers(
     layers: readonly EchartOption[],
     palette: readonly string[],
     groups: readonly (Cell | null)[],
-    file: ChartFile | undefined,
+    places: readonly number[] | undefined,
+    groupsOfFile: readonly string[] | undefined,
 ): EchartOption[] {
     // Two groups can have one name in the legend, thus the value of the column tells them apart.
-    const inOrder = file?.groups() ?? groups.flatMap((cell) => (cell === null ? [] : [String(cell)]));
+    const inOrder = groupsOfFile ?? groups.flatMap((cell) => (cell === null ? [] : [String(cell)]));
     const turns = new Map(firstAppearance(inOrder).map((name, place) => [name, place]));
     const colors = new Map<unknown, unknown>();
     let next = 0;
@@ -359,7 +360,7 @@ function slicedLayers(
         if (place === undefined) throw new Error("the file of an embedding does not hold each of its groups");
         const items = Array.from({ length: DRAW_SLICES }, (): { readonly point: unknown; readonly row: number }[] => []);
         for (const [item, row] of rows.entries()) {
-            const inFile = file === undefined ? row : file.places[row];
+            const inFile = places === undefined ? row : places[row];
             if (inFile === undefined) throw new Error(`the row ${String(row)} of an embedding has no place in the file`);
             items[drawSliceOf(inFile)]?.push({ point: data[item], row });
         }
