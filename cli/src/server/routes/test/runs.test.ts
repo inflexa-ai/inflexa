@@ -67,6 +67,7 @@ const runListBody = z.looseObject({
             doneSteps: maybe,
             runningSteps: maybe,
             totalSteps: maybe,
+            retryKeepsSteps: maybe,
             ask: maybe,
         }),
     ),
@@ -79,6 +80,7 @@ const runDetailBody = z.looseObject({
     doneSteps: maybe,
     runningSteps: maybe,
     totalSteps: maybe,
+    retryKeepsSteps: maybe,
 });
 const planViewBody = z.looseObject({
     plan: z.looseObject({ parentPlanId: maybe }).nullable(),
@@ -127,6 +129,7 @@ const UNEXPECTED: RunRoutesOpts<Runtime> = {
     getRun: failing("getRun"),
     countArtifacts: failing("countArtifacts"),
     countSteps: failing("countSteps"),
+    countKeptSteps: failing("countKeptSteps"),
     readSynthesis: failing("readSynthesis"),
     readMethods: failing("readMethods"),
     listSteps: failing("listSteps"),
@@ -157,6 +160,7 @@ function appWith(opts: Partial<RunRoutesOpts<Runtime>>, boot: ServerBoot<Runtime
             ...UNEXPECTED,
             countArtifacts: () => okAsync([]),
             countSteps: () => okAsync([]),
+            countKeptSteps: () => okAsync(new Map()),
             personMessagesOf: () => Promise.resolve([]),
             ...opts,
         }),
@@ -443,6 +447,61 @@ describe("GET {A}/runs", () => {
         expect(response.status).toBe(200);
         expect(list.runs).toHaveLength(1);
         for (const field of ["doneSteps", "runningSteps", "totalSteps"]) expect(list.runs[0]).not.toHaveProperty(field);
+    });
+
+    test("each run tells how many steps its retry keeps from one grouped read, and null when no retry accepts it", async () => {
+        const analysisId = seedAnalysis();
+        const reads: string[][] = [];
+        const rows = ["r1", "r2", "r3"].map((runId) => runRow({ runId, analysisId }));
+        const app = appWith({
+            listRuns: () => okAsync({ rows, total: 3 }),
+            countKeptSteps: (_pool, id, runIds) => {
+                reads.push([id, ...runIds]);
+                return okAsync(
+                    new Map([
+                        ["r1", 2],
+                        ["r2", 0],
+                    ]),
+                );
+            },
+        });
+        const list = runListBody.parse(await jsonBody(app.request(`/api/v1/analyses/${analysisId}/runs`)));
+
+        expect(list.runs.map((run) => [run.runId, run.retryKeepsSteps])).toEqual([
+            ["r1", 2],
+            ["r2", 0],
+            ["r3", null],
+        ]);
+        expect(reads).toEqual([[analysisId, "r1", "r2", "r3"]]);
+    });
+
+    test("the run tells how many steps its retry keeps", async () => {
+        const analysisId = seedAnalysis();
+        const app = appWith({
+            getRun: () => okAsync(runRow({ runId: "r1", analysisId })),
+            listSteps: () => okAsync([]),
+            countKeptSteps: (_pool, id, runIds) => okAsync(new Map(id === analysisId && runIds.join() === "r1" ? [["r1", 2]] : [])),
+        });
+        const detail = runDetailBody.parse(await jsonBody(app.request(`/api/v1/analyses/${analysisId}/run/r1`)));
+
+        expect(detail.retryKeepsSteps).toBe(2);
+    });
+
+    test("a failed read of the kept steps costs the field, never the response", async () => {
+        const analysisId = seedAnalysis();
+        const row = runRow({ runId: "r1", analysisId });
+        const app = appWith({
+            listRuns: () => okAsync({ rows: [row], total: 1 }),
+            getRun: () => okAsync(row),
+            listSteps: () => okAsync([]),
+            countKeptSteps: () => errAsync({ type: "query_failed", op: "test", cause: "down" }),
+        });
+        const list = await app.request(`/api/v1/analyses/${analysisId}/runs`);
+        const detail = await app.request(`/api/v1/analyses/${analysisId}/run/r1`);
+
+        expect([list.status, detail.status]).toEqual([200, 200]);
+        expect(runListBody.parse(await jsonBody(list)).runs[0]).not.toHaveProperty("retryKeepsSteps");
+        expect(runDetailBody.parse(await jsonBody(detail))).not.toHaveProperty("retryKeepsSteps");
     });
 
     test("a plan that cannot be read costs its title, never the row", async () => {

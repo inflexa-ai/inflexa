@@ -8,6 +8,7 @@ import { z } from "zod";
 import {
     countArtifactsByRuns,
     countStepsByRuns,
+    countStepsKeptByRetry,
     countRunsByAnalysis,
     createRunEventStream,
     FARM_LOCK_FILE,
@@ -156,6 +157,8 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly countArtifacts: (pool: Querier, analysisId: string, runIds: readonly string[]) => ResultAsync<RunArtifactCount[], DbError>;
     /** The step counts of each run of the list, in one read. A run with no step has no entry. */
     readonly countSteps: (pool: Querier, analysisId: string, runIds: readonly string[]) => ResultAsync<RunStepCounts[], DbError>;
+    /** The count of the plan steps that a retry of each run of the list keeps, in one read. A run that no retry accepts has no entry. */
+    readonly countKeptSteps: (pool: Querier, analysisId: string, runIds: readonly string[]) => ResultAsync<ReadonlyMap<string, number>, DbError>;
     /** The flat synthesis part of the record, or `null` when the record cannot be read. The route asks only for a run whose outcome is `produced`. */
     readonly readSynthesis: (analysisId: string, runId: string) => Promise<RunSynthesisPart | null>;
     readonly listSteps: (pool: Querier, runId: string) => ResultAsync<StepExecutionRow[], DbError>;
@@ -200,7 +203,10 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
  * The pool reads that the helpers of the routes call. They do not depend on the runtime handle, thus a helper takes
  * this part and each {@link RunRoutesOpts} satisfies it.
  */
-type RunReads = Pick<RunRoutesOpts<PoolRuntime>, "listRuns" | "listThreadRuns" | "listActiveRuns" | "getRun" | "countArtifacts" | "countSteps" | "loadPlan">;
+type RunReads = Pick<
+    RunRoutesOpts<PoolRuntime>,
+    "listRuns" | "listThreadRuns" | "listActiveRuns" | "getRun" | "countArtifacts" | "countSteps" | "countKeptSteps" | "loadPlan"
+>;
 
 /**
  * The production {@link RunRoutesOpts}. The approval and the cancel name the one member of the runtime that
@@ -217,6 +223,7 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     getRun: queryRun,
     countArtifacts: countArtifactsByRuns,
     countSteps: countStepsByRuns,
+    countKeptSteps: countStepsKeptByRetry,
     readSynthesis: readSynthesisOf,
     readMethods: readRunMethods,
     listSteps: queryStepsByRun,
@@ -323,13 +330,23 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         if (personMessages.isErr()) return internalError(c, personMessages.error, "read the messages of persons to the run");
         const stepNames = planStepNames(planDoc);
 
-        const artifactCounts = await readArtifactCounts(pool, analysisId, [runId], opts);
+        const [artifactCounts, keptSteps] = await Promise.all([
+            readArtifactCounts(pool, analysisId, [runId], opts),
+            readKeptSteps(pool, analysisId, [runId], opts),
+        ]);
         const stepUsage = listRunUsageByStep(analysisId, runId).unwrapOr([]);
         const usageByStep = new Map(stepUsage.flatMap((group) => (group.stepId === null ? [] : [[group.stepId, group.totals] as const])));
         const runUsage = getRunUsageTotals(analysisId, runId).unwrapOr(null);
 
         const detail: RunDetail = {
-            ...toRunSummary(run, planTitleOf(planDoc), runUsage, artifactCountOf(artifactCounts, runId), countStepRows(steps.value)),
+            ...toRunSummary(
+                run,
+                planTitleOf(planDoc),
+                runUsage,
+                artifactCountOf(artifactCounts, runId),
+                countStepRows(steps.value),
+                keptStepsOf(keptSteps, runId),
+            ),
             steps: steps.value.map((step) => toStepSummary(step, stepNames.get(step.stepId), usageByStep.get(step.stepId))),
             plan: planOf(run.planId, planDoc),
             // SQLite groups the NULL step ids as one group: the calls of the run outside each step.
@@ -798,9 +815,10 @@ async function summarizeRuns(pool: Querier, analysisId: string, rows: readonly C
             .map((group) => [group.runId, group.totals] as const),
     );
     const runIds = rows.map((row) => row.runId);
-    const [artifactCounts, stepCounts] = await Promise.all([
+    const [artifactCounts, stepCounts, keptSteps] = await Promise.all([
         readArtifactCounts(pool, analysisId, runIds, opts),
         readStepCounts(pool, analysisId, runIds, opts),
+        readKeptSteps(pool, analysisId, runIds, opts),
     ]);
     return rows.map((row) =>
         toRunSummary(
@@ -809,6 +827,7 @@ async function summarizeRuns(pool: Querier, analysisId: string, rows: readonly C
             usageByRun.get(row.runId) ?? null,
             artifactCountOf(artifactCounts, row.runId),
             stepCountsOf(stepCounts, row.runId),
+            keptStepsOf(keptSteps, row.runId),
         ),
     );
 }
@@ -867,12 +886,29 @@ function stepCountsOf(counts: ReadonlyMap<string, StepCounts> | null, runId: str
     return counts === null ? null : (counts.get(runId) ?? NO_STEPS);
 }
 
+/** The kept steps of each run of the list that a retry accepts, from one read. A failed read gives `null` and a log line. */
+async function readKeptSteps(pool: Querier, analysisId: string, runIds: readonly string[], opts: RunReads): Promise<ReadonlyMap<string, number> | null> {
+    return opts.countKeptSteps(pool, analysisId, runIds).match(
+        (counts) => counts,
+        (error) => {
+            getLogger("server").warn({ err: error, analysisId }, "could not count the steps that a retry of the runs keeps");
+            return null;
+        },
+    );
+}
+
+/** The kept steps of one run, `null` when no retry accepts it, and `undefined` when the read failed. */
+function keptStepsOf(counts: ReadonlyMap<string, number> | null, runId: string): number | null | undefined {
+    return counts === null ? undefined : (counts.get(runId) ?? null);
+}
+
 function toRunSummary(
     row: CortexRunRow,
     planTitle: string | null,
     usage: UsageTotals | null,
     artifactCount: number | null,
     stepCounts: StepCounts | null,
+    retryKeepsSteps: number | null | undefined,
 ): RunSummary {
     return {
         runId: row.runId,
@@ -890,6 +926,7 @@ function toRunSummary(
         usage: usage === null || usage.calls === 0 ? undefined : usage,
         artifactCount: artifactCount ?? undefined,
         ...stepCounts,
+        retryKeepsSteps,
     };
 }
 

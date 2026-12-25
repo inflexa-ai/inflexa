@@ -177,6 +177,7 @@ function appOver(
                 getRun: () => okAsync(null),
                 countArtifacts: () => errAsync({ type: "query_failed", op: "test", cause: "unused" }),
                 countSteps: () => errAsync({ type: "query_failed", op: "test", cause: "unused" }),
+                countKeptSteps: () => errAsync({ type: "query_failed", op: "test", cause: "unused" }),
                 readSynthesis: () => Promise.resolve(null),
                 readMethods: () => Promise.resolve(ok([])),
                 listSteps: () => errAsync({ type: "query_failed", op: "test", cause: "unused" }),
