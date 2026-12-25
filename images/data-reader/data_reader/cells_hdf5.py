@@ -9,7 +9,7 @@ import h5py
 import numpy as np
 
 from data_reader import table
-from data_reader.cells import Column, Part, Study
+from data_reader.cells import Column, Index, Part, Study
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Array, Field, Hdf5, is_vector, vector, within
 from data_reader.matrix import Dense, Matrix, SparseByCell, SparseByFeature
@@ -112,6 +112,7 @@ def _anndata(hdf5: Hdf5, file: h5py.Group) -> Part:
         count=shape[0],
         maps=_maps_of(hdf5, file, shape[0]),
         columns=_columns(hdf5, cells, shape[0], cells.names),
+        index=_index_of(hdf5, cells, cells.index, shape[0]),
         features=lambda: _feature_names(hdf5, features, shape[1], features.index, table.SYMBOLS, table.IDS),
         feature_count=shape[1],
         matrix=matrix,
@@ -128,18 +129,25 @@ def _mudata(hdf5: Hdf5, file: h5py.File) -> Study:
         # A row of the modality for each cell of the file, from 1. 0 is a cell that the modality does not have.
         part.where = within(hdf5.load(vector(file["obsmap"][name], count)), 0, part.count) - 1
         parts.append(part)
-    whole = Part(count=count, columns=_columns(hdf5, cells, count, cells.names), maps=_maps_of(hdf5, file, count))
+    whole = Part(
+        count=count,
+        columns=_columns(hdf5, cells, count, cells.names),
+        index=_index_of(hdf5, cells, cells.index, count),
+        maps=_maps_of(hdf5, file, count),
+    )
     return Study("h5mu", count, [*parts, whole])
 
 
 def _loom(hdf5: Hdf5, file: h5py.File) -> Part:
     features, cells = file["matrix"].shape
-    names = file["row_attrs"]
+    about, names = file["col_attrs"], file["row_attrs"]
     index = next((name for name in ("Accession", "var_names", "Gene") if name in names), None)
+    indices = ("CellID", "obs_names")
     return Part(
         count=cells,
-        maps=_maps(hdf5, file["col_attrs"], cells),
-        columns=_columns(hdf5, file["col_attrs"], cells, (name for name in file["col_attrs"] if name not in ("CellID", "obs_names"))),
+        maps=_maps(hdf5, about, cells),
+        columns=_columns(hdf5, about, cells, (name for name in about if name not in indices)),
+        index=next((found for name in indices if (found := _index_of(hdf5, about, name, cells))), None),
         features=lambda: _feature_names(hdf5, names, features, index, ("Gene", *table.SYMBOLS), table.IDS) if index else Names([], []),
         feature_count=features,
         matrix=Dense(hdf5, file["matrix"], 1),
@@ -150,6 +158,7 @@ def _tenx(hdf5: Hdf5, group: h5py.Group) -> Part:
     features, cells = (int(size) for size in within(hdf5.load(vector(group["shape"], 2)), 0, 1 << 62))
     return Part(
         count=cells,
+        index=_index_of(hdf5, group, "barcodes", cells),
         features=lambda: _feature_names(hdf5, group["features"], features, "id", ("name",), ()),
         feature_count=features,
         matrix=SparseByCell(hdf5, group, cells, features),
@@ -174,6 +183,7 @@ def _seurat(hdf5: Hdf5, file: h5py.File) -> Part:
         count=cells,
         maps=_seurat_maps(hdf5, file["reductions"], cells) if _is_group(file, "reductions") else {},
         columns={name: _seurat_column(hdf5, about[name], cells) for name in _in_order(about, "colnames") if name != index},
+        index=_index_of(hdf5, file, "cell.names", cells),
         features=lambda: table.names(table.text(hdf5, assay["features"]), None, []),
         feature_count=features,
         matrix=matrix,
@@ -258,6 +268,13 @@ def _columns(hdf5: Hdf5, group: h5py.Group | _Table, count: int, names: Iterable
         return Column(lambda: table.kind(group[name], count), lambda: table.column(hdf5, group[name]))
 
     return {name: column(name) for name in names}
+
+
+def _index_of(hdf5: Hdf5, group: h5py.Group | _Table, name: str, count: int) -> Index | None:
+    # HDF5 takes a name as a path, and the file can give any text as the name. Thus the name must be one of the list.
+    if name not in list(group.nodes if isinstance(group, _Table) else group) or table.kind(group[name], count) != "groups":
+        return None
+    return Index(name, lambda: table.text(hdf5, group[name]))
 
 
 def _maps_of(hdf5: Hdf5, file: h5py.Group, count: int) -> dict[str, Callable[[], Array]]:

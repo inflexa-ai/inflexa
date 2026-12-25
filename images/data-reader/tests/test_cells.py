@@ -5,6 +5,7 @@ from typing import Any
 
 import anndata as ad
 import h5py
+import mudata as md
 import numpy as np
 import pytest
 import scipy.sparse as sp
@@ -25,6 +26,8 @@ H5AD = [
     *RECORDS,
 ]
 STUDY = [*H5AD, "study.loom", "tenx.h5"]
+# The column with the names of the cells in the files that have another one than AnnData.
+INDEX = {**dict.fromkeys(RECORDS, "index"), "study.loom": "CellID", "tenx.h5": "barcodes"}
 
 
 @pytest.mark.parametrize("name", H5AD)
@@ -39,6 +42,7 @@ def test_facts_name_the_maps_the_columns_and_the_counts(reader: Reader, host: Ho
         "shown": CELLS,
         "features": GENES,
         "featureParts": 1,
+        "index": INDEX.get(name, "_index"),
         "maps": [{"name": "X_pca", "axes": {"x": "PC 1", "y": "PC 2"}}, {"name": "X_umap", "axes": {"x": "UMAP 1", "y": "UMAP 2"}}],
     }
     assert columns == [
@@ -84,6 +88,60 @@ def groups(reader: Reader, grant: str, column: str) -> list[str | None]:
     codes = answer.arrays["codes"]
     assert codes.dtype == "i1" and codes.min() >= -1
     return [None if code == -1 else names[code] for code in codes]
+
+
+def cell_names(reader: Reader, grant: str, **asked: Any) -> list[str | None]:
+    """The name of each shown cell, from the column that the facts name."""
+    facts = reader.read(grant, "facts", **asked).json
+    assert facts["index"] not in [column["name"] for column in facts["columns"]]
+    answer = reader.read(grant, "column", column=facts["index"], **asked)
+    names, codes = answer.json["names"], answer.arrays["codes"]
+    assert (answer.json["shown"], len(codes)) == (facts["shown"], facts["shown"])
+    assert set(codes) - {-1} == set(range(len(names)))
+    return [None if code == -1 else names[code] for code in codes]
+
+
+@pytest.mark.parametrize("name", [*STUDY, "two.h5mu"])
+def test_the_names_of_the_cells(reader: Reader, host: Host, files: Path, name: str) -> None:
+    expected = md.read_h5mu(files / name).obs_names if name == "two.h5mu" else [f"cell{i}" for i in range(CELLS)]
+    assert cell_names(reader, host.grant(name)) == list(expected)
+
+
+def test_only_the_shown_cells_have_a_name_in_the_answer(reader: Reader, host: Host, files: Path) -> None:
+    grant, x = host.grant("by_cell.h5ad"), ad.read_h5ad(files / "by_cell.h5ad").obsm["X_umap"][:, 0]
+    assert cell_names(reader, grant, limit=7) == [f"cell{i * CELLS // 7}" for i in range(7)]
+    region = {"map": "X_umap", "x": [1, 100], "y": [-100, 100]}
+    assert cell_names(reader, grant, region=region) == [f"cell{i}" for i in np.flatnonzero(x >= 1)]
+
+
+def test_two_cells_with_one_name_and_a_cell_with_none(reader: Reader, host: Host, files: Path) -> None:
+    (files / "twins.h5").write_bytes((files / "tenx.h5").read_bytes())
+    with h5py.File(files / "twins.h5", "r+") as file:
+        file["matrix/barcodes"][:3] = [b"twin", b"", b"twin"]
+    assert cell_names(reader, host.grant("twins.h5"))[:4] == ["twin", None, "twin", "cell3"]
+
+
+def test_a_file_with_no_names_of_cells(reader: Reader, host: Host, files: Path) -> None:
+    for name, names in (("absent.h5", None), ("short.h5", np.array(["cell0"], "S"))):
+        (files / name).write_bytes((files / "tenx.h5").read_bytes())
+        with h5py.File(files / name, "r+") as file:
+            del file["matrix/barcodes"]
+            if names is not None:
+                file["matrix/barcodes"] = names
+        grant = host.grant(name)
+        assert reader.read(grant, "facts").json["index"] is None
+        assert reader.read(grant, "column", column="barcodes").refusal == (404, "not_found")
+
+
+def test_names_that_do_not_fit_into_an_answer(reader: Reader, host: Host, files: Path) -> None:
+    count = 250_000
+    with h5py.File(files / "many.h5ad", "w") as file:
+        for table, size in (("obs", count), ("var", 1)):
+            file.create_group(table).attrs["_index"] = "names"
+            file[table]["names"] = np.char.add(np.arange(size).astype("S6"), b"-AAACCTGAGAA")
+    grant = host.grant("many.h5ad")
+    assert reader.read(grant, "column", column="names").refusal == (422, "too-large")
+    assert cell_names(reader, grant, limit=1000)[1] == "250-AAACCTGAGAA"
 
 
 def test_columns_with_a_mask(reader: Reader, host: Host) -> None:
@@ -249,7 +307,6 @@ def test_a_symbol_that_two_features_have_shows_their_ids(reader: Reader, host: H
         {"kind": "column", "column": "nothing"},
         {"kind": "column", "column": "cell_type/codes"},
         {"kind": "column", "column": "/obs/quality"},
-        {"kind": "column", "column": "_index"},
         {"kind": "feature", "feature": "nothing", "part": 0},
     ],
 )
