@@ -120,7 +120,7 @@ export const DEFAULT_SOURCE_ROUTE_OPTS: SourceRouteOpts<PoolRuntime> = {
 
 /**
  * The routes under `/api/v1/projects/:projectId/sources` (project-sources, "The routes and the commands of the Local
- * files"): the list, the view of one source, the items, the add of items, the refresh, the remove of an item, and the
+ * files"): the list, the items, the add of items, the refresh, the remove of an item, and the
  * link probe. The add and the probe apply the source rules first. An add, a remove, and a refresh queue a pass of the
  * source. The remove holds the lock of the project and waits for no live work of it, because a sandbox of that work
  * mounts the root of the source.
@@ -174,12 +174,6 @@ export function sourceRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: S
         // The pass waits in the queue of the source for the runtime, thus an add before the boot stages later.
         void opts.work.pass(sourceId, "add");
         return c.json({ sourceId, items: added.value.items, copyWarning: warning?.text } satisfies AddItemsResponse, 201);
-    });
-
-    routes.get("/:sourceId", async (c) => {
-        const source = sourceOfRoute(c);
-        if (source.isErr()) return source.error;
-        return sourceDetail(c, source.value, boot.runtime(), opts);
     });
 
     routes.get("/:sourceId/items", async (c) => {
@@ -286,7 +280,7 @@ async function projectCopyWarning(projectId: string, refs: readonly ItemRef[], p
 }
 
 /** The view of the source with the whole report of its last pass. */
-async function sourceDetail<R extends PoolRuntime>(c: Context, source: StoredSource, runtime: R | null, opts: SourceRouteOpts<R>): Promise<Response> {
+async function sourceDetail<R extends PoolRuntime>(c: Context, source: StoredSource, runtime: R, opts: SourceRouteOpts<R>): Promise<Response> {
     const report = getSourceReport(source.source.id);
     if (report.isErr()) return internalError(c, report.error, "read the report of the source");
     const [view] = await sourceViews([source], runtime, opts);

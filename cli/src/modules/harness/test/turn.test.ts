@@ -1,19 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { okAsync } from "neverthrow";
-import {
-    fixedTurnAgent,
-    syntheticUserMessage,
-    type ChatTurnEnd,
-    type ChatTurns,
-    type ChatTurnSession,
-    type ChatTurnStart,
-    type ModelMessage,
-    type OpenChatTurnRequest,
-    type ThreadHistory,
-} from "@inflexa-ai/harness";
+import { fixedTurnAgent, type ChatTurnEnd, type ChatTurns, type ChatTurnSession, type ChatTurnStart, type OpenChatTurnRequest } from "@inflexa-ai/harness";
 
-import { fakeTransactionalPool } from "../../../test_support/fake_pool.ts";
-import { buildChatSession, healTailOrphan, runChatTurn, turnSpend, type ChatTurnSeams, type RunChatTurnArgs, type TurnOutcome } from "../turn.ts";
+import { buildChatSession, runChatTurn, turnSpend, type ChatTurnSeams, type RunChatTurnArgs, type TurnOutcome } from "../turn.ts";
 import { present } from "../../../lib/present.ts";
 
 // The engine is exercised offline: the chat turns of the harness are one injected fake, thus no Postgres, no
@@ -23,13 +11,8 @@ const ANALYSIS_ID = "an-1";
 const THREAD_ID = "t-1";
 const TURN_ID = "turn-1";
 const USER_INPUT = "hello";
-const userMessage: ModelMessage = { role: "user", content: USER_INPUT };
-const assistantMessage: ModelMessage = { role: "assistant", content: "the answer" };
 const conversationAgent = fixedTurnAgent({ id: "conv", systemPrompt: "", model: "m", tools: [], maxIterations: 1 });
 const session = buildChatSession(ANALYSIS_ID, THREAD_ID);
-
-// The heal tests never read the pool, thus a pool that holds no row stands in for it.
-const pool = fakeTransactionalPool(() => []);
 
 /**
  * A whole-turn rollup as a provider reports one. It carries the cache and reasoning breakdowns beside
@@ -382,100 +365,5 @@ describe("the author of a chat turn", () => {
         await runWith(chatTurns, { readAuthor: () => (signedIn ? AUTHOR : null) });
 
         expect(present(chatTurns.opens[0]).request.author).toBe(AUTHOR);
-    });
-});
-
-// --- healTailOrphan ---------------------------------------------------------
-
-/**
- * A `ThreadHistory` staged at one tail shape: `loadAll` returns the staged turns, so the heal's single
- * read sees a real thread without a Postgres. Every `retractLastTurn` is counted, which is the whole
- * point — the guard's job is to not call it.
- */
-function stagedHistory(turns: ModelMessage[][]): { history: ThreadHistory; retracts: () => number } {
-    let retracts = 0;
-    const history: ThreadHistory = {
-        appendTurn: () => okAsync(undefined),
-        writeTurn: () => okAsync({ kind: "written", startSeq: 0 }),
-        loadRecent: () => okAsync(turns.flat()),
-        loadAll: () =>
-            okAsync(
-                turns.map((turn) =>
-                    turn.map((message, seq) => ({ seq, envelope: { kind: "ai-sdk-model-message" as const, aiSdkMajor: 7 as const, message }, message })),
-                ),
-            ),
-        loadPage: () => okAsync({ turns: [], before: null }),
-        loadMessage: () => okAsync(null),
-        retractLastTurn: () => {
-            retracts++;
-            return okAsync({ kind: "retracted", messages: turns[turns.length - 1]?.length ?? 0 });
-        },
-        latestSeq: () => okAsync(null),
-        latestTurnAt: () => okAsync(null),
-        countUserTurnsAfter: () => okAsync(0),
-    };
-    return { history, retracts: () => retracts };
-}
-
-describe("healTailOrphan", () => {
-    test("removes the tail when it is still the lone user turn a failed retract left", async () => {
-        const { history, retracts } = stagedHistory([[userMessage, assistantMessage], [userMessage]]);
-
-        const outcome = (await healTailOrphan(pool, THREAD_ID, { history: () => history }))._unsafeUnwrap();
-
-        expect(outcome).toEqual({ kind: "retracted", messages: 1 });
-        expect(retracts()).toBe(1);
-    });
-
-    test("removes a tail of a user message and its two context records", async () => {
-        const records = [
-            syntheticUserMessage(
-                "[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n- planner-1: idle, 1 report(s)",
-            ),
-            syntheticUserMessage("[Working Memory]\nThe working memory is empty."),
-        ];
-        const { history, retracts } = stagedHistory([
-            [userMessage, assistantMessage],
-            [userMessage, ...records],
-        ]);
-
-        const outcome = (await healTailOrphan(pool, THREAD_ID, { history: () => history }))._unsafeUnwrap();
-
-        expect(outcome).toEqual({ kind: "retracted", messages: 3 });
-        expect(retracts()).toBe(1);
-    });
-
-    test("declines when the tail is an answered turn — the retract it is healing already landed", async () => {
-        // The failure that scheduled a heal cannot distinguish a rolled-back retract from one whose commit
-        // landed but lost its acknowledgement. In the second case the orphan is already gone and the tail is
-        // real history; a blind retry would delete it. This is the assertion that stops that.
-        const { history, retracts } = stagedHistory([
-            [userMessage, assistantMessage],
-            [userMessage, assistantMessage],
-        ]);
-
-        const outcome = (await healTailOrphan(pool, THREAD_ID, { history: () => history }))._unsafeUnwrap();
-
-        expect(outcome).toEqual({ kind: "not-orphaned" });
-        expect(retracts()).toBe(0);
-    });
-
-    test("declines a multi-row tail turn that merely opens on a user message", async () => {
-        // A turn carrying tool traffic but no final assistant text is still an answered turn, not an orphan.
-        const toolResult: ModelMessage = {
-            role: "tool",
-            content: [{ type: "tool-result", toolCallId: "t1", toolName: "search", output: { type: "text", value: "{}" } }],
-        };
-        const { history, retracts } = stagedHistory([[userMessage, assistantMessage, toolResult]]);
-
-        expect((await healTailOrphan(pool, THREAD_ID, { history: () => history }))._unsafeUnwrap()).toEqual({ kind: "not-orphaned" });
-        expect(retracts()).toBe(0);
-    });
-
-    test("reports empty-thread without a second read when the thread holds nothing", async () => {
-        const { history, retracts } = stagedHistory([]);
-
-        expect((await healTailOrphan(pool, THREAD_ID, { history: () => history }))._unsafeUnwrap()).toEqual({ kind: "empty-thread" });
-        expect(retracts()).toBe(0);
     });
 });

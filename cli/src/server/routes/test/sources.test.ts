@@ -391,27 +391,6 @@ describe("POST /api/v1/projects/:projectId/sources", () => {
     });
 });
 
-describe("GET /api/v1/projects/:projectId/sources/:sourceId", () => {
-    test("gives the source with the whole report of its last pass, or `null` before the first pass", async () => {
-        const p = project();
-        const { sourceId } = addRaw(p.id, "/data/trial/a");
-        const before = detailBody.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}`)));
-        expect(before.lastPass).toBeNull();
-
-        writeSourceState(sourceId, { stagedBytes: 3, reportJson: JSON.stringify(reportOf()), items: [] })._unsafeUnwrap();
-        const after = detailBody.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}`)));
-
-        expect(after.lastPass).toEqual(reportOf());
-    });
-
-    test("404 `not_found` for a source of another project", async () => {
-        const other = project("cohort");
-        const { sourceId } = addRaw(other.id, "/data/trial/a");
-
-        expect((await appWith().request(`/api/v1/projects/${project("trial").id}/sources/${sourceId}`)).status).toBe(404);
-    });
-});
-
 describe("POST /api/v1/projects/:projectId/sources/:sourceId/refresh", () => {
     test("waits for the pass of the source, then gives the source with the report of that pass", async () => {
         const p = project();
@@ -423,6 +402,25 @@ describe("POST /api/v1/projects/:projectId/sources/:sourceId/refresh", () => {
         expect(response.status).toBe(200);
         expect(queued.passes).toEqual([[sourceId, "refresh"]]);
         expect(detailBody.parse(await jsonBody(response)).lastPass).toEqual(reportOf());
+    });
+
+    test("gives `null` for the report of a source whose pass gave none", async () => {
+        const p = project();
+        const { sourceId } = addRaw(p.id, "/data/trial/a");
+
+        const response = await appWith(IDLE, readyBoot).request(`/api/v1/projects/${p.id}/sources/${sourceId}/refresh`, { method: "POST" });
+
+        expect(detailBody.parse(await jsonBody(response)).lastPass).toBeNull();
+    });
+
+    test("404 `not_found` for a source of another project, and no pass runs", async () => {
+        const { sourceId } = addRaw(project("cohort").id, "/data/trial/a");
+
+        const response = await appWith(IDLE, readyBoot).request(`/api/v1/projects/${project("trial").id}/sources/${sourceId}/refresh`, { method: "POST" });
+
+        expect(response.status).toBe(404);
+        expect(await errorBody(response)).toMatchObject({ error: "not_found" });
+        expect(queued.passes).toEqual([]);
     });
 
     test("scenario: a refresh with no sandbox image answers 409 `conflict` with the line of the gate", async () => {

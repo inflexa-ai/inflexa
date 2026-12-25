@@ -34,7 +34,6 @@ import {
     type CredentialVerdictView,
     type InterruptTurnResponse,
     type MessageList,
-    type RetractResponse,
     type SendMessageResponse,
     type ThreadList,
     type ThreadAttention,
@@ -56,15 +55,7 @@ import { locateExistingOutputDir } from "../../modules/analysis/output.ts";
 import type { ModelAuthConfig } from "../../lib/config.ts";
 import { resolveModelConnection } from "../../modules/harness/config.ts";
 import { provenanceSeam } from "../../modules/harness/prov_bridge.ts";
-import {
-    buildChatSession,
-    healTailOrphan,
-    retractTailTurn,
-    runChatTurn,
-    turnSpend,
-    type RunChatTurnArgs,
-    type TurnOutcome,
-} from "../../modules/harness/turn.ts";
+import { buildChatSession, runChatTurn, turnSpend, type RunChatTurnArgs, type TurnOutcome } from "../../modules/harness/turn.ts";
 import { readCredentialVerdict, type CredentialStateError, type CredentialVerdict } from "../../modules/infra/credential_state.ts";
 import { MODEL_API_KEY_VAR, providerKindForSlug } from "../../modules/infra/setup.ts";
 import { startPendingFlushChild } from "../../modules/libs/store.ts";
@@ -110,7 +101,7 @@ export type WorkspaceRootLookup = { readonly kind: "root"; readonly root: string
  */
 export type ConversationRuntime<P = ReadPool> = {
     readonly pool: P;
-    /** For each read. The resolve of the conversation thread and the retraction of a turn write, thus they take `pool`. */
+    /** For each read. The resolve of the conversation thread writes, thus it takes `pool`. */
     readonly reads: P;
     readonly chatTurns: ChatTurns;
     readonly askGateway: AskGateway;
@@ -123,8 +114,6 @@ export type ConversationRouteOpts<P = ReadPool> = {
     readonly threads: (pool: P) => ThreadStore;
     /** One page of the turns of a thread, newest page first, for the transcript. Real: `createThreadHistory(pool).loadPage`. */
     readonly loadPage: (pool: P, threadId: string, options: LoadPageOptions) => ResultAsync<TurnPage, DbError>;
-    /** Remove the tail turn. With `ifOrphan`, only a tail turn with no assistant row. Real: `retractTailTurn`, `healTailOrphan`. */
-    readonly retract: (pool: P, threadId: string, ifOrphan: boolean) => ResultAsync<RetractResponse, DbError>;
     /**
      * The turn that holds the thread of the analysis, or `null` when no turn holds it. The open of a turn claims its
      * thread, and the end of the turn releases it. Thus the holder is a turn of the thread that runs or waits in a
@@ -155,7 +144,6 @@ type TurnOpts = Pick<ConversationRouteOpts, "runTurn" | "messageSent" | "connect
 export const DEFAULT_CONVERSATION_ROUTE_OPTS: ConversationRouteOpts = {
     threads: createThreadStore,
     loadPage: (pool, threadId, options) => createThreadHistory(pool).loadPage(threadId, options),
-    retract: (pool, threadId, ifOrphan) => (ifOrphan ? healTailOrphan(pool, threadId) : retractTailTurn(pool, threadId)),
     activeTurnId,
     liveTurns: listLiveTurns,
     runTurn: (args) => runChatTurn(args),
@@ -194,9 +182,6 @@ const transcriptQuery = z.object({
         .refine((value) => Number.isSafeInteger(Number(value)), "must be a safe integer")
         .optional(),
 });
-
-/** The body of `POST {T}/retract`. */
-const retractBody = z.object({ ifOrphan: z.boolean().optional() });
 
 /** The body of `POST {A}/asks/:askId/answer`: an `AskReply`. The feedback limit is the Cortex limit. */
 const askReplyBody = z.discriminatedUnion("kind", [
@@ -363,22 +348,6 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
                 });
             },
             (e) => internalError(c, e, "read the transcript"),
-        );
-    });
-
-    routes.post("/:analysisId/threads/:threadId/retract", runtime, async (c) => {
-        const { analysisId, threadId } = c.req.param();
-        const body = await readBody(c, retractBody);
-        if (body.isErr()) return body.error;
-        const { pool, reads } = c.get("runtime");
-        const retracted = await liveThreadOf(opts.threads(reads), analysisId, threadId).andThen((thread) =>
-            thread === null
-                ? ResultAsync.fromSafePromise<RetractResponse | null, DbError>(Promise.resolve(null))
-                : opts.retract(pool, threadId, body.value.ifOrphan === true),
-        );
-        return retracted.match(
-            (outcome) => (outcome === null ? threadNotFound(c) : c.json<RetractResponse>(outcome)),
-            (e) => internalError(c, e, "retract the tail turn"),
         );
     });
 

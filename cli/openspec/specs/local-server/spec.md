@@ -4241,7 +4241,7 @@ The routes MUST be under `/api/v1`, in these groups:
 - the setup of the model connection (`/api/v1/setup/connection`): the write of a direct connection, the models of a direct connection that is not saved, the provider sign-in, and the delivery of a pasted callback
 - the desktop of the machine (`/api/v1/sandbox` and `/api/v1/open-directory`): the sandbox readiness of the machine, and the folder open
 - the projects (with the project of a folder), the anchors (repair, relocate, prune), and the analyses (resolve, list, make)
-- the sources of a project (`/api/v1/projects/:projectId/sources`): the list, a page of the items of a source, the add of items, the remove of an item, the view and the refresh of one source, and the link probe
+- the sources of a project (`/api/v1/projects/:projectId/sources`): the list, a page of the items of a source, the add of items, the remove of an item, the refresh of one source, and the link probe
 - the attention read (`/api/v1/attention`): the work that waits for the person, over each analysis
 - the paused work (`/api/v1/paused-work`): the paused work of each analysis
 - one analysis `{A}` (`/api/v1/analyses/:analysisId`): the analysis itself and its output folder
@@ -4565,7 +4565,7 @@ The server MUST give each Postgres read of a route a time limit of 30 s. A read 
 
 #### Scenario: A write has no limit
 
-- **WHEN** a client retracts a turn, or deletes an analysis
+- **WHEN** a client deletes an analysis
 - **THEN** the write uses the handle with no time limit
 
 ### Requirement: A run gives the messages of persons to it
