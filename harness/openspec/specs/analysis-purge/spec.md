@@ -175,7 +175,6 @@ coverage for a delivered coverage. It MUST NOT touch these items:
   independently of each purge.
 - the `messages` rows whose thread row is gone already. They carry no analysis
   attribution, and by construction nothing can reach them.
-- the shared regulatory corpus.
 - the workspace files on disk, with the exec records of the sandboxes. The
   embedder owns their disposal.
 - the sandbox machines. The purge can run in a process with no sandbox
