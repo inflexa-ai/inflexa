@@ -364,6 +364,146 @@ describe("a dataset of a drive", () => {
         expect(await pathsOf("never-proven")).toEqual(["cells/c/0", "cells/zarr.json"]);
     });
 
+    it("keeps the store in a DICOM folder, and the file beside its slices, when the slices do not read", async () => {
+        const slice = `${"\0".repeat(128)}DICM\x20\0\x0e\0UI\x04\x001.23`;
+        const tree = { "ct/1.dcm": slice, "ct/2.dcm": slice, "ct/I10": "x", "ct/seg2/zarr.json": '{"zarr_format":3}', "ct/seg2/c/0": "x" };
+        await sync("series", tree);
+        const before = await itemsOf("series");
+        expect(before.map((row) => [row.path, row.shape, row.members])).toEqual([
+            ["ct", "dicom", 2],
+            ["ct/I10", "file", null],
+            ["ct/seg2", "zarr", 2],
+        ]);
+        const { host } = memoryHost(tree);
+        const failed = { kind: "failed", error: { type: "read_failed", op: "hostFiles.read", cause: new Error("the host is down") } } as const;
+        const slicesDown: HostFiles = {
+            ...host,
+            read: (session, root, ranges) =>
+                host
+                    .read(session, root, ranges)
+                    .map((outcomes) => outcomes.map((outcome, i) => (ranges[i]?.file.path.endsWith(".dcm") === true ? failed : outcome))),
+        };
+
+        (await syncOver("series", slicesDown).result)._unsafeUnwrap();
+
+        expect(await itemsOf("series")).toEqual(before);
+    });
+
+    it.each<[name: string, reached: string[]]>([
+        ["one slice", ["1.dcm"]],
+        ["its slices", ["1.dcm", "2.dcm"]],
+        ["one slice and the files beside it", ["1.dcm", "I10", "reads"]],
+    ])("keeps the items of the files beside its .dcm slices when a listing stops after %s", async (name, reached) => {
+        const slice = `${"\0".repeat(128)}DICM\x20\0\x0e\0UI\x04\x001.23`;
+        const id = `beside-${name.replaceAll(" ", "-")}`;
+        const tree: Tree = { "ct/1.dcm": slice, "ct/2.dcm": slice, "ct/I10": "x", "ct/reads": "xx", "ct/reads.bai": "x" };
+        await sync(id, tree);
+        const before = await itemsOf(id);
+        expect(before.map((row) => [row.path, row.shape, row.members])).toEqual([
+            ["ct", "dicom", 2],
+            ["ct/I10", "file", null],
+            ["ct/reads", "indexed", 2],
+        ]);
+
+        const named = Object.fromEntries(Object.entries(tree).filter(([path]) => reached.includes(path.slice("ct/".length))));
+        const { described } = (await syncOver(id, endlessHost(named, "store")).result)._unsafeUnwrap();
+
+        expect((await itemsOf(id)).filter((row) => row.path !== "store")).toEqual(before);
+        const covered = [...described.files, ...described.datasets, ...described.unlisted].map(({ path }) => path.slice(`/project/${id}/`.length));
+        expect(covered.filter((path) => path !== "store").sort()).toEqual(["ct", "ct/I10", "ct/reads"]);
+    });
+
+    it.each([
+        ["of text", "x"],
+        ["of the same series", `${"\0".repeat(128)}DICM\x20\0\x0e\0UI\x04\x001.23`],
+    ])("gives a new file %s beside its .dcm slices an item of its own when a listing stops after one slice", async (name, content) => {
+        const slice = `${"\0".repeat(128)}DICM\x20\0\x0e\0UI\x04\x001.23`;
+        const id = `new-beside-${name.replaceAll(" ", "-")}`;
+        await sync(id, { "ct/1.dcm": slice, "ct/2.dcm": slice });
+        const [series] = await itemsOf(id);
+
+        (await syncOver(id, endlessHost({ "ct/1.dcm": slice, "ct/I10": content }, "store")).result)._unsafeUnwrap();
+
+        const [after, beside] = await itemsOf(id);
+        expect(after).toEqual(series);
+        expect([beside?.path, beside?.shape, beside?.members]).toEqual(["ct/I10", "file", null]);
+    });
+
+    it("keeps a series with no extension in its names, and the store below it, when a listing stops in it or cannot read it", async () => {
+        const slice = `${"\0".repeat(128)}DICM\x20\0\x0e\0UI\x04\x001.23`;
+        const tree: Tree = { "ct/I10": slice, "ct/I20": slice, "ct/I30": slice, "ct/README": "x", "ct/seg/c/0": "x", "ct/seg/zarr.json": '{"zarr_format":3}' };
+        await sync("philips", tree);
+        const before = await itemsOf("philips");
+        expect(before.map((row) => [row.path, row.shape, row.members])).toEqual([
+            ["ct", "dicom", 3],
+            ["ct/README", "file", null],
+            ["ct/seg", "zarr", 2],
+        ]);
+        const { host } = memoryHost(tree);
+        const failed = { kind: "failed", error: { type: "read_failed", op: "hostFiles.read", cause: new Error("the host is down") } } as const;
+        const slicesDown: HostFiles = {
+            ...host,
+            read: (session, root, ranges) =>
+                host
+                    .read(session, root, ranges)
+                    .map((outcomes) => outcomes.map((outcome, i) => (ranges[i]?.file.path.includes("/I") === true ? failed : outcome))),
+        };
+
+        (await syncOver("philips", slicesDown).result)._unsafeUnwrap();
+        expect(await itemsOf("philips")).toEqual(before);
+
+        const { described } = (await syncOver("philips", endlessHost({ "ct/I10": slice }, "store")).result)._unsafeUnwrap();
+        expect((await itemsOf("philips")).filter((row) => row.path !== "store")).toEqual(before);
+        expect(described.unlisted.map(({ path }) => path).sort()).toEqual(["ct", "ct/README", "ct/seg"].map((path) => `/project/philips/${path}`));
+    });
+
+    it("holds only the .dcm files when a cut listing of a series with other names shows two of them", async () => {
+        const slice = `${"\0".repeat(128)}DICM\x20\0\x0e\0UI\x04\x001.23`;
+        await sync("renamed", { "ct/I10": slice, "ct/I20": slice, "ct/I30": slice });
+
+        const reached = { "ct/1.dcm": slice, "ct/2.dcm": slice, "ct/I10": slice };
+        const { described } = (await syncOver("renamed", endlessHost(reached, "store")).result)._unsafeUnwrap();
+
+        const rows = (await itemsOf("renamed")).filter((row) => row.path !== "store");
+        expect(rows.map((row) => [row.path, row.shape, row.members])).toEqual([
+            ["ct", "dicom", 2],
+            ["ct/I10", "file", null],
+        ]);
+        expect((await pool.query("SELECT any_slice_name FROM cortex_items WHERE owner_id = 'renamed' AND path = 'ct'")).rows).toEqual([
+            { any_slice_name: false },
+        ]);
+        expect(described.unlisted.filter(({ path }) => path.startsWith("/project/renamed/ct"))).toEqual([]);
+    });
+
+    it("keeps a series with other names when a cut listing shows a file that is no slice in place of a slice", async () => {
+        const slice = `${"\0".repeat(128)}DICM\x20\0\x0e\0UI\x04\x001.23`;
+        const seriesOf = async (): Promise<Row | undefined> => (await itemsOf("notes")).find((row) => row.path === "ct");
+        await sync("notes", { "ct/I10": slice, "ct/NOTES": "x" });
+        (await syncOver("notes", endlessHost({ "ct/I10": slice, "ct/I20": slice }, "store")).result)._unsafeUnwrap();
+        const before = await seriesOf();
+        expect([before?.shape, before?.members]).toEqual(["dicom", 2]);
+
+        (await syncOver("notes", endlessHost({ "ct/I10": slice, "ct/NOTES": "x" }, "store")).result)._unsafeUnwrap();
+
+        expect(await seriesOf()).toEqual(before);
+    });
+
+    it("follows the names of the slices when the second .dcm file comes, and when it goes", async () => {
+        const slice = `${"\0".repeat(128)}DICM\x20\0\x0e\0UI\x04\x001.23`;
+        const mixed: Tree = { "ct/1.dcm": slice, "ct/I10": slice };
+        const shapes = async (): Promise<unknown[]> => (await itemsOf("names")).map((row) => [row.path, row.shape, row.members]);
+
+        await sync("names", mixed);
+        expect(await shapes()).toEqual([["ct", "dicom", 2]]);
+        await sync("names", { ...mixed, "ct/2.dcm": slice });
+        expect(await shapes()).toEqual([
+            ["ct", "dicom", 2],
+            ["ct/I10", "file", null],
+        ]);
+        await sync("names", mixed);
+        expect(await shapes()).toEqual([["ct", "dicom", 2]]);
+    });
+
     it("keeps its item when a cut listing names fewer members, and a file next to the members of a 10x folder keeps its own item", async () => {
         const tenx = { "cells/matrix.mtx": "%%MatrixMarket matrix", "cells/barcodes.tsv": "x", "cells/genes.tsv": "x", "cells/readme.md": "x" };
         await sync("part", tenx);

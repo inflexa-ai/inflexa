@@ -12,7 +12,7 @@ import { describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Pool } from "pg";
 import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
@@ -29,7 +29,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { searchedText } from "../../__tests__/setup/search-query.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { searchFiles } from "../../state/file-search.js";
-import { queryStepSummaryPaths, queryStepTemplateArtifacts } from "../../state/items.js";
+import { queryArtifactOrigins, queryStepSummaryPaths, queryStepTemplateArtifacts } from "../../state/items.js";
 
 const RID = "an-1";
 const RUN = "run-1";
@@ -248,6 +248,38 @@ describe("registerStepArtifacts — the items", () => {
                 { path: `runs/${RUN}/${STEP}/work/output/cells.zarr`, size: 210, format: "zarr", artifact_id: null },
                 { path: `runs/${RUN}/${STEP}/work/output/de.csv`, size: 10, format: "csv", artifact_id: "id:work/output/de.csv" },
             ]);
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+            await drop();
+        }
+    });
+
+    it("gives the origin of a file beside a series only by the names of the slices that the step wrote", async () => {
+        const { pool, drop } = await withSchema("artifact-registration-series");
+        const dir = await mkdtemp(join(tmpdir(), "artifact-registration-"));
+        try {
+            const out = "work/output";
+            const paths = ["dcm/1.dcm", "dcm/2.dcm", "philips/I10", "philips/I20"].map((path) => `${out}/${path}`);
+            for (const path of paths) {
+                await mkdir(join(dir, dirname(path)), { recursive: true });
+                await writeFile(join(dir, path), `${"\0".repeat(128)}DICM\x20\0\x0e\0UI\x04\x001.23`);
+            }
+            const artifacts = paths.map((path): ArtifactManifestEntry => ({ stepId: STEP, runId: RUN, path, size: 10, type: "output", hash: HASH }));
+            (
+                await registerStepArtifacts(
+                    pool,
+                    registryReturning(accepted),
+                    { resourceId: RID, runId: RUN, stepId: STEP, artifacts, collector: new ProvenanceCollector({ stepId: STEP, runId: RUN }) },
+                    { title: "Images", dir },
+                    session,
+                )
+            )._unsafeUnwrap();
+
+            const root = `runs/${RUN}/${STEP}/${out}`;
+            const asked = ["dcm/1.dcm", "dcm/I30", "philips/I30", "philips/README"].map((path) => `${root}/${path}`);
+            const origins = (await queryArtifactOrigins(pool, RID, asked))._unsafeUnwrap();
+
+            expect(origins.map(({ path }) => path).sort()).toEqual([`${root}/dcm/1.dcm`, `${root}/philips/I30`]);
         } finally {
             await rm(dir, { recursive: true, force: true });
             await drop();

@@ -84,12 +84,10 @@ const file = (path: string, version: string, sizeBytes: number): ListedItem => (
     modifiedAt: "2026-01-01T00:00:00.000Z",
 });
 
-const dataset = (kind: "zarr" | "10x" | "indexed" | "dicom", path: string, version: string, sizeBytes: number, members: number): ListedItem => ({
-    ...file(path, version, sizeBytes),
-    kind: "dataset",
-    dataset: kind,
-    members,
-});
+function dataset(kind: "zarr" | "10x" | "indexed" | "dicom", path: string, version: string, sizeBytes: number, members: number): ListedItem {
+    const shape = kind === "dicom" ? { dataset: kind, anySliceName: false } : { dataset: kind };
+    return { ...file(path, version, sizeBytes), ...shape, kind: "dataset", members };
+}
 
 async function listed(indexRootId: string, items: readonly ListedItem[]): Promise<void> {
     (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
@@ -279,6 +277,22 @@ describe("the reconcile of a project read", () => {
             "/project/s1/tenx/genes.tsv version:digest-10x",
             "/project/s1/ct/1.dcm version:digest-ct",
             "/project/s1/ct/2.DCM version:digest-ct",
+        ]);
+        expect(dropped).toEqual(others.map((path) => `project-version ${path}`));
+    });
+
+    it("drops the read of a new file beside the slices of a series, by the names that its item says", async () => {
+        const scan = dataset("dicom", "scan", "digest-scan", 80, 2);
+        await listed("s1", [scan, { ...scan, path: "philips", version: "digest-philips", kind: "dataset", dataset: "dicom", members: 2, anySliceName: true }]);
+        await startStep("beside");
+        const members = ["scan/1.dcm", "philips/I10"].map((path) => `/project/s1/${path}`);
+        const others = ["scan/I10", "scan/a.IMA", "philips/README", "philips/notes.txt"].map((path) => `/project/s1/${path}`);
+
+        const { inputs, dropped } = await reconcileReads([...members, ...others], { stepId: "beside" });
+
+        expect(inputs.map(({ path, hash }) => `${path} ${hash}`)).toEqual([
+            "/project/s1/scan/1.dcm version:digest-scan",
+            "/project/s1/philips/I10 version:digest-philips",
         ]);
         expect(dropped).toEqual(others.map((path) => `project-version ${path}`));
     });

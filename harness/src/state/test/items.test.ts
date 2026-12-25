@@ -9,6 +9,7 @@ import type { Pool } from "pg";
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import type { FolderShape } from "../../input-scan/datasets.js";
 import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../db.js";
 import { setItemGroups, upsertNotes } from "../file-notes.js";
@@ -81,8 +82,9 @@ function stepItem(path: string, over: Partial<ItemFacts> = {}, origin: Partial<I
     };
 }
 
-function stepDataset(path: string, dataset: "zarr" | "10x" | "dicom", members = 3): ItemOf<"step"> {
-    return { ...stepItem(path), kind: "dataset", dataset, members };
+function stepDataset(path: string, dataset: "zarr" | "10x" | "dicom", members = 3, anySliceName = false): ItemOf<"step"> {
+    const shape: FolderShape = dataset === "dicom" ? { dataset, anySliceName } : { dataset };
+    return { ...stepItem(path), ...shape, kind: "dataset", members };
 }
 
 function sessionItem(path: string, origin: ItemOf<"thread">["origin"] = { by: "thread", threadId: "t1", hash: "sha256:s" }): ItemOf<"thread"> {
@@ -92,6 +94,11 @@ function sessionItem(path: string, origin: ItemOf<"thread">["origin"] = { by: "t
 function listed(path: string, version = "v1", over: Partial<{ sizeBytes: number; columns: string[] | null }> = {}): ListedItem {
     return { path, sizeBytes: 10, format: "csv", columns: null, version, modifiedAt: "2026-12-01T00:00:00.000Z", kind: "file", ...over };
 }
+
+const listedDataset = (path: string, dataset: "zarr" | "10x" | "dicom" | "indexed", members = 3, anySliceName = false): ListedItem => {
+    const shape = dataset === "dicom" ? { dataset, anySliceName } : { dataset };
+    return { ...listed(path), ...shape, kind: "dataset", members };
+};
 
 type ItemRow = {
     path: string;
@@ -636,9 +643,13 @@ describe("the datasets of the steps", () => {
                 `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, hash, thread_id)
                  VALUES ('analysis', 'a1', 'notes.md', 'thread', 'file', 3, 'sha256:s', 't1')`,
             );
-            expect((await upsertStepItems(own.pool, owner, [stepDataset(path, "zarr")]))._unsafeUnwrapErr()).toMatchObject({
-                cause: { constraint: "cortex_items_kind_check" },
-            });
+            await expect(
+                own.pool.query(
+                    `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, size_bytes, hash, run_id, step_id, step_title, role, artifact_type)
+                     VALUES ('analysis', 'a1', $1, 'step', 'zarr', 3, 10, 'sha256:h', 'r1', 's1', 'DE', 'output', 'output')`,
+                    [path],
+                ),
+            ).rejects.toMatchObject({ constraint: "cortex_items_kind_check" });
 
             await initCortexState(own.pool);
 
@@ -651,13 +662,6 @@ describe("the datasets of the steps", () => {
         } finally {
             await own.drop();
         }
-    });
-
-    const listedDataset = (path: string, dataset: "zarr" | "10x" | "dicom" | "indexed", members = 3): ListedItem => ({
-        ...listed(path),
-        kind: "dataset",
-        dataset,
-        members,
     });
 
     it("gives the folder datasets of a list of paths of an owner, and whether another item is below each folder", async () => {
@@ -721,6 +725,7 @@ describe("the datasets of the steps", () => {
             `${tenx}/matrix.mtx.gz`,
             `${tenx}/README.md`,
             `${dicom}/1.dcm`,
+            `${dicom}/I10`,
             `${dicom}/sub/1.dcm`,
             "data/inputs/raw.zarr/c/0",
         ];
@@ -737,6 +742,47 @@ describe("the datasets of the steps", () => {
 
         (await upsertStepItems(pool, owner, [stepItem(`${tenx}/README.md`, {}, { runId: "r9", stepId: "s9" })]))._unsafeUnwrap();
         expect(await origins()).toEqual([...members.slice(0, 2), { path: `${tenx}/README.md`, runId: "r9", stepId: "s9" }, ...members.slice(2)]);
+
+        (await upsertStepItems(pool, owner, [stepDataset(dicom, "dicom", 3, true)]))._unsafeUnwrap();
+        expect(await origins()).toEqual([
+            ...members.slice(0, 2),
+            { path: `${tenx}/README.md`, runId: "r9", stepId: "s9" },
+            ...members.slice(2),
+            { path: `${dicom}/I10`, runId: "r3", stepId: "s3" },
+        ]);
+    });
+
+    it("refuses `any_slice_name` on a shape that is not `dicom`", async () => {
+        const owner = analysis("slice-name-check");
+        (await upsertStepItems(pool, owner, [stepItem("runs/r1/s1/output/a.csv"), stepDataset("runs/r1/s1/output/cells", "zarr")]))._unsafeUnwrap();
+
+        for (const path of ["runs/r1/s1/output/a.csv", "runs/r1/s1/output/cells"]) {
+            await expect(
+                pool.query("UPDATE cortex_items SET any_slice_name = true WHERE owner_id = $1 AND path = $2", [owner.analysisId, path]),
+            ).rejects.toMatchObject({ constraint: "cortex_items_any_slice_name_check" });
+        }
+    });
+
+    it("keeps the names of the slices of a series through each write of a listed item and of a step item", async () => {
+        const owner = analysis("slice-names");
+        const listedPath = "data/inputs/series";
+        const stepPath = "runs/r1/s1/output/series";
+        const stored = async (): Promise<unknown> =>
+            (await pool.query("SELECT any_slice_name FROM cortex_items WHERE owner_id = $1 AND path = $2", [owner.analysisId, stepPath])).rows;
+
+        for (const [version, anySliceName] of [
+            ["v1", true],
+            ["v2", false],
+            ["v3", true],
+        ] as const) {
+            (await upsertListedItems(pool, owner, [{ ...listedDataset(listedPath, "dicom", 3, anySliceName), version }]))._unsafeUnwrap();
+            (await upsertStepItems(pool, owner, [stepDataset(stepPath, "dicom", 3, anySliceName)]))._unsafeUnwrap();
+
+            expect((await readListedPage(pool, owner, null))._unsafeUnwrap()).toEqual([
+                { path: listedPath, version, sizeBytes: 10, kind: "dataset", dataset: "dicom", members: 3, anySliceName },
+            ]);
+            expect(await stored()).toEqual([{ any_slice_name: anySliceName }]);
+        }
     });
 });
 
@@ -1339,6 +1385,25 @@ describe("the listed items", () => {
         expect((await readItemsBefore(pool, keys, { runId: "before-run", stepId: "s1" }))._unsafeUnwrap()).toEqual([]);
     });
 
+    it("gives no item of a series to a file below its folder that is no member", async () => {
+        const drive = { kind: "index_root", indexRootId: "before-series" } as const;
+        (await ensureIndexRootRow(pool, drive.indexRootId))._unsafeUnwrap();
+        (await upsertListedItems(pool, drive, [listedDataset("dcm", "dicom"), listedDataset("any", "dicom", 3, true)]))._unsafeUnwrap();
+        await startStep("before-series", "s1");
+        const keys = ["dcm", "any"]
+            .flatMap((folder) => ["1.dcm", "2.ima", "I10", "notes.txt", "sub/1.dcm"].map((name) => `${folder}/${name}`))
+            .map((path) => ({ indexRootId: drive.indexRootId, path }));
+
+        const found = (await readItemsBefore(pool, keys, { runId: "before-series", stepId: "s1" }))._unsafeUnwrap();
+
+        expect(found.map((row) => [row.path, row.item]).sort()).toEqual([
+            ["any/1.dcm", "any"],
+            ["any/2.ima", "any"],
+            ["any/I10", "any"],
+            ["dcm/1.dcm", "dcm"],
+        ]);
+    });
+
     it("reads versions before a step across drives in pages, and ignores duplicate keys", async () => {
         const drives = ["before-page-a", "before-page-b"];
         const items = Array.from({ length: 600 }, (_, i) => listed(`raw/f${i}.csv`, `v${i}`, { sizeBytes: i }));
@@ -1446,6 +1511,22 @@ describe("the written items from before the start of a step", () => {
             { analysisId, path: `${out}/cells.zarr/c/0/0`, item: `${out}/cells.zarr`, shape: "zarr", hash: "sha256:h", sizeBytes: 10 },
             { analysisId, path: `${out}/de.csv`, item: `${out}/de.csv`, shape: "file", hash: "sha256:de", sizeBytes: 21 },
             { analysisId, path: "runs/r1/synthesis.json", item: "runs/r1/synthesis.json", shape: "file", hash: null, sizeBytes: 5 },
+        ]);
+    });
+
+    it("gives no item of a series to a file below its folder that is no member", async () => {
+        const series = analysis("written-before-series");
+        (await upsertStepItems(pool, series, [stepDataset(`${out}/dcm`, "dicom"), stepDataset(`${out}/any`, "dicom", 3, true)]))._unsafeUnwrap();
+        await startStep("written-series", "s1");
+        const paths = ["dcm", "any"].flatMap((folder) => ["1.dcm", "2.ima", "I10", "notes.txt", "sub/1.dcm"].map((name) => `${out}/${folder}/${name}`));
+
+        const found = (await readWrittenItemsBefore(pool, ask(series.analysisId, paths), { runId: "written-series", stepId: "s1" }))._unsafeUnwrap();
+
+        expect(found.map((row) => [row.path, row.item]).sort()).toEqual([
+            [`${out}/any/1.dcm`, `${out}/any`],
+            [`${out}/any/2.ima`, `${out}/any`],
+            [`${out}/any/I10`, `${out}/any`],
+            [`${out}/dcm/1.dcm`, `${out}/dcm`],
         ]);
     });
 

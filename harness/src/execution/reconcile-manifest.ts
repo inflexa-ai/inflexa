@@ -32,10 +32,9 @@ import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { ProvenanceCollector } from "../provenance/collector.js";
 import { projectFileHash, type InputRef } from "../provenance/types.js";
 import { indexedPathsOf } from "../input-scan/companions.js";
-import { isMemberOf } from "../input-scan/datasets.js";
 import type { Querier } from "../state/db.js";
 import { readDownloadSources, type ProjectFile } from "../state/downloads.js";
-import { readItemsBefore, readWrittenItemsBefore, type ItemBefore } from "../state/items.js";
+import { readItemsBefore, readWrittenItemsBefore } from "../state/items.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ProjectView } from "../workspace/project-view.js";
 import { openOtherAnalysisFile } from "../workspace/disk-roots.js";
@@ -388,11 +387,6 @@ function projectReadsInView(reads: readonly BeyondRead[], view: ProjectView, col
     });
 }
 
-/** Whether the version of an item is one of its file: another file below the folder of a dataset is no member of it. */
-function namesFile({ path, item, shape }: Pick<ItemBefore, "path" | "item" | "shape">): boolean {
-    return path === item || (shape !== "file" && shape !== "indexed" && isMemberOf(shape, path.slice(item.length + 1)));
-}
-
 /**
  * Name each read of a project file by a version, and read no byte of the file. An item names the version from before the
  * start of the step, on the clock of the database, and the host names the version now. A version never comes back, thus
@@ -436,10 +430,9 @@ async function attestProjectReads(
     const itemOf = new Map(items.map((item) => [keyOf(item), item]));
     const downloadOf = new Map(downloads.map((download) => [keyOf(download), download]));
     const known = entries.map(({ read, file, indexed }) => {
-        const own = itemOf.get(keyOf(file));
         // An index has no item of its own when its data file is there: the two are one dataset.
         const ofIndex = indexed.map((path) => itemOf.get(keyOf(path))).find((item) => item?.shape === "indexed");
-        return { read, file, item: own !== undefined && namesFile(own) ? own : ofIndex, download: downloadOf.get(keyOf(file)) };
+        return { read, file, item: itemOf.get(keyOf(file)) ?? ofIndex, download: downloadOf.get(keyOf(file)) };
     });
 
     const asked = known.filter(({ item, download }) => item?.shape === "file" || download !== undefined);
@@ -621,7 +614,7 @@ async function attestStoredReads(
         const { read, file } = entry;
         const item = itemOf.get(file.target.canonical);
         const isItem = item !== undefined && item.item === item.path && item.sizeBytes === file.size;
-        const isMember = item !== undefined && item.item !== item.path && namesFile(item);
+        const isMember = item !== undefined && item.item !== item.path;
         // A read tool of the step gives the hash of the bytes that it read.
         const hash = isOwn(read) && hasValidContentHash(read.ref.hash) ? read.ref.hash : isItem ? item.hash : null;
         if (hash !== null && hasValidContentHash(hash)) attest(read.ref, hash, file.size);
