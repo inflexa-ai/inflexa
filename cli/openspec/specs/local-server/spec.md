@@ -1303,7 +1303,7 @@ Each entry MUST give these fields:
 - `readable` and `writable`: the verdict of the mode bits and the owner ids for the server user
 - `hidden`: true when the name starts with `.`
 - `itemCount`: for a folder and for a link whose `targetKind` is `folder`, the count of the names in that folder. The count obeys the `hidden` value of the request. Thus it is equal to the `total` of a list of that folder with the same value. It is `null` for each other entry, and for a folder that the server cannot read.
-- `isSource`: true when the entry is an item of the Local files source of the project of the analysis of `analysisId`, or is inside a folder item. The server compares the path of the entry with the stored path of each item, with the separator of its form. A file item marks only its own path. A folder item marks its own path and each path inside it, with a boundary-safe test: `/a/bc` is not inside `/a/b`.
+- `isSource`: true when the entry is an item of the Local files source of the project of the analysis of `analysisId`, or is inside a folder item. The server compares the path of the entry with the stored path of each item, with the separator of its form. A file item marks only its own path. A folder item marks its own path and each path inside it, with a boundary-safe test: `/a/bc` is not inside `/a/b`. A path inside a folder item with a segment below the item that starts with a dot is not in the source, and it is not marked, because the pass of the source leaves it out. The metadata files of a Zarr store of version 2, which the pass keeps, are marked, and a folder or a link with such a name is not. Thus the workspace of an analysis whose folder is also a folder item is not marked.
 - `origin`: `{runId, stepId}` of the step that wrote the file, from the artifact ledger of the analysis of `analysisId`. It is `null` when the ledger has no row for the path, or when its row has no run or no step. It is also `null` for a path outside the workspace folder of the analysis.
 - `dataset`: `{kind, files, sizeBytes, otherFiles}` of a folder that the harness knows as one dataset, from its items: the items of the source that holds the folder, or those of the analysis of `analysisId` for a folder of its workspace. `kind` is `zarr`, `10x`, or `dicom`. `files` is the count of the files of the dataset, and `otherFiles` is true when the folder holds a file that is not one of them. It is `null` for each other entry, and without `analysisId`.
 
@@ -1407,6 +1407,13 @@ The server MUST run each read of the list off the event loop. A folder on a hung
 - **WHEN** a client lists `/data` with `analysisId=a1`
 - **THEN** the entry `study` has `isSource` true, and the entry `study-old` has `isSource` false
 - **AND** a list of `/data/study` with `analysisId=a1` gives `isSource` true for each entry
+
+#### Scenario: A workspace inside a folder item
+
+- **GIVEN** analysis `a1` with the workspace `/data/study/.inflexa/analyses/study`, whose project has the folder item `/data/study`
+- **WHEN** a client lists the workspace with `analysisId=a1`
+- **THEN** each entry has `isSource` false
+- **AND** a list of `/data/study` with `analysisId=a1` gives `isSource` true for `counts.csv`
 
 #### Scenario: The step that wrote a file
 
@@ -2155,7 +2162,7 @@ The server MUST run each disk operation of the route off the event loop. A file 
 
 ### Requirement: A preview, a read, and a list of an analysis keep the links of an agent inside the project
 
-An agent can write into the workspace of its analysis and into the download folder of the project. `GET /api/v1/fs/preview`, `GET /api/v1/fs/read`, and `GET /api/v1/fs/list` with an `analysisId` MUST follow the path link by link. A link that one of these folders holds MUST end in the workspace, in the download folder, or in the Local files of the project. Otherwise the server MUST answer 403 `forbidden` with `details.code` `outside_project`, and the response holds no byte and no entry of the target. The message MUST give the reason, and it MUST say that the person can open the folder of the target directly.
+An agent can write into the workspace of its analysis and into the download folder of the project. `GET /api/v1/fs/preview`, `GET /api/v1/fs/read`, and `GET /api/v1/fs/list` with an `analysisId` MUST follow the path link by link. A link that one of these folders holds MUST end in the workspace, in the download folder, or in the Local files of the project. A place that `isSource` does not mark is not in the Local files. Otherwise the server MUST answer 403 `forbidden` with `details.code` `outside_project`, and the response holds no byte and no entry of the target. The message MUST give the reason, and it MUST say that the person can open the folder of the target directly.
 
 The folder that holds the link decides, not the start of the path. Thus a link of the person into the workspace does not open a link of the workspace that leads outside. The download folder counts as a folder of the agent, also when it is inside a folder of the Local files.
 
@@ -2224,6 +2231,12 @@ The server MUST open the path that it checked. A link that comes into this path 
 - **WHEN** the server ends the list in the folder
 - **THEN** the server answers 403 `forbidden`, and the response holds no entry of the target
 
+#### Scenario: A link of the workspace to a hidden folder of a source
+
+- **GIVEN** a link in the workspace to a file in the folder `.inflexa` of a folder item, outside the workspace
+- **WHEN** a client reads the link with `analysisId`
+- **THEN** the server answers 403 `forbidden` with `details.code` `outside_project`
+
 ### Requirement: The preview route refuses a bad request with a named error
 
 The preview route MUST give these errors:
@@ -2264,6 +2277,8 @@ The match MUST use the subsequence contract of the fuzzy scorer against the name
 The query value `limit` MUST bound the count of the hits, with the default 50 and the maximum 200. A value that is not a positive integer gives the default. The server MUST keep only the best `limit` hits during the score. It MUST NOT sort each match.
 
 The query value `hidden` MUST take the values of `fs/list`. Without `hidden=true`, the walk MUST skip each hidden entry and MUST NOT enter a hidden folder. With `hidden=true`, the walk MUST index each hidden entry and enter each hidden folder.
+
+A Zarr store below the scope MUST be one entry, as in the list: its name can match, and the walk MUST NOT index an entry inside it, also with `hidden=true`. A folder is a Zarr store when it holds a file, and not a folder or a link, with the name `zarr.json`, `.zgroup`, or `.zarray`. When the scope itself is a store, or a group of one, the walk MUST index each entry below it.
 
 The server MUST read the facts, the item count, the source mark, and the origin only for the hits of the response. It MUST send at most one read of the artifact ledger for each response, with the rules of the list.
 
@@ -2307,6 +2322,12 @@ The server MUST read the facts, the item count, the source mark, and the origin 
 - **GIVEN** a scope with 1000 entries, of which 3 match the query
 - **WHEN** a client searches the scope
 - **THEN** the server reads the facts of the 3 hits, and of no other entry
+
+#### Scenario: A Zarr store in the scope
+
+- **GIVEN** the store `/data/cells.zarr` with the array `obs/n_counts`
+- **WHEN** a client sends `GET /api/v1/fs/search?path=/data&q=counts`, and then the same with `q=cells`
+- **THEN** the first response has no hit inside the store, and the second one has the hit `cells.zarr`
 
 ### Requirement: A search walks a scope one time and keeps a name index
 
