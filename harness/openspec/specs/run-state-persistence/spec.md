@@ -11,8 +11,7 @@ spec). A bulk `UPDATE … SET status='failed' WHERE status='running'` on startup
 would race that recovery and wrongly fail healthy runs owned by sibling replicas,
 so `initCortexState` runs DDL only and leaves run-status transitions to the
 workflow bodies. Second, **a run is not all-or-nothing**: the status enum carries
-`partial` alongside the terminal trio, and `promoteFailedToPartial` lets a
-recovery path rescue a run that produced real artifacts before it died.
+`partial` alongside the terminal trio.
 
 The row is a ledger, not the source of truth for rich data — summaries, findings,
 and streamed parts live in files, the vector index, and the DBOS-backed stream.

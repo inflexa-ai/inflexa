@@ -7,7 +7,7 @@
 import { z } from "zod";
 
 import { apiFetchValidated, describeApiError } from "./api-utils.js";
-import { ncbiUrl } from "./ncbi-utils.js";
+import { ncbiUrl } from "../../literature/sources/pubmed.js";
 
 export type ClinicalSignificance = "pathogenic" | "likely-pathogenic" | "benign" | "likely-benign" | "uncertain";
 

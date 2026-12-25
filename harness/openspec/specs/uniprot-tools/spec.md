@@ -6,10 +6,8 @@ Defines the harness tool `search_protein`, which wraps the UniProtKB search
 endpoint (`https://rest.uniprot.org/uniprotkb/search`). UniProtKB is the curated
 protein knowledgebase of EMBL-EBI, SIB, and PIR. It is keyless and public.
 
-`harness/src/tools/lib/uniprot-client.ts` held `getUniProtRecord` before this
-tool, but only the target-assessment workflow imported it. Thus no agent could
-look up a protein. `search_gene` accepts a UniProt accession, but it answers
-with Ensembl gene records only. This tool answers with the protein itself: the
+`search_gene` accepts a UniProt accession, but it answers with Ensembl gene
+records only. This tool answers with the protein itself: the
 name, the gene names, the sequence length, the curated function, and the
 subcellular locations.
 
@@ -20,13 +18,9 @@ status-code branch. An unexpected failure throws out of `execute` — a 5xx, a
 timeout, retry exhaustion, or a schema mismatch. The agent loop then wraps it
 as a `tool_result { is_error: true }`.
 
-Three decisions bind the tool. First, the search takes its own field list.
-`FIELDS` feeds `getUniProtRecord`, thus a widening of it would change what
-that function reads.
-
-Second, the two identifier spaces overlap, thus the query searches both. A
-gene symbol such as `P2RY12` or `B3GAT1` matches the accession form exactly. A
-lookup in the accession space alone reports that protein as absent. Thus an
+Two decisions bind the tool. First, the two identifier spaces overlap, thus
+the query searches both. A gene symbol such as `P2RY12` or `B3GAT1` matches the
+accession form exactly. A lookup in the accession space alone reports that protein as absent. Thus an
 accession-shaped input searches both spaces.
 
 The shape still decides one thing. UniProt validates the value of an
@@ -43,7 +37,7 @@ with no name and no function, and the mapper has no field for the deletion
 reason. `B3GAT1` names one such accession. Thus the filter removes that hollow
 row from the answer.
 
-Third, the answer is bounded and it says so. UniProt reports its match count in
+Second, the answer is bounded and it says so. UniProt reports its match count in
 the `x-total-results` header, and `apiFetch` exposes no header. Thus the client
 asks for one row beyond the limit and reports `hasMore`. That separates a
 trimmed answer from a complete one, which is what the bio barrel requires.

@@ -12,7 +12,6 @@ import {
     queryActiveRun,
     queryActiveRunsByAnalysis,
     queryNewestPlanRun,
-    queryNonTerminalRunsByAnalysis,
     queryRun,
     queryRunIdsByPlan,
     queryRunsByAnalysis,
@@ -93,7 +92,6 @@ describe("runs: the person of a run", () => {
         expect((await queryRun(pool, "run-u1"))._unsafeUnwrap()?.userId).toBe("u1");
         expect((await queryRunsByAnalysis(pool, "analysis-person"))._unsafeUnwrap().map((row) => row.userId)).toEqual(["u1"]);
         expect((await queryActiveRunsByAnalysis(pool, "analysis-person"))._unsafeUnwrap().map((row) => row.userId)).toEqual(["u1"]);
-        expect((await queryNonTerminalRunsByAnalysis(pool, "analysis-person"))._unsafeUnwrap().runs.map((row) => row.userId)).toEqual(["u1"]);
         expect((await queryRunsForInspection(pool, "analysis-person"))._unsafeUnwrap().runs.map((row) => row.userId)).toEqual(["u1"]);
     });
 
@@ -143,12 +141,12 @@ describe("runs: the time of the approval", () => {
     });
 });
 
-describe("runs: conversation and inspection projections", () => {
+describe("runs: inspection projection", () => {
     let pool: Pool;
     let drop: () => Promise<void>;
 
     beforeAll(async () => {
-        const ctx = await withSchema("runs_conversation_inspection");
+        const ctx = await withSchema("runs_inspection");
         pool = ctx.pool;
         drop = ctx.drop;
     });
@@ -183,24 +181,6 @@ describe("runs: conversation and inspection projections", () => {
         const second = (await queryRunsForInspection(pool, analysisId, { limit: 3, offset: 3 }))._unsafeUnwrap();
         expect(second.total).toBe(4);
         expect(second.runs.map((run) => run.runId)).toEqual(["run-failed"]);
-    });
-
-    it("bounds non-terminal detail while reporting the true analysis-wide total", async () => {
-        const analysisId = "analysis-activity";
-        for (let index = 0; index < 22; index += 1) {
-            const runId = `run-activity-${String(index).padStart(2, "0")}`;
-            (await insertRun(pool, { runId, analysisId, threadId: index === 0 ? "other-thread" : null, workflowName: "executeAnalysis" }))._unsafeUnwrap();
-        }
-        (await insertRun(pool, { runId: "run-activity-failed", analysisId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
-        (await updateRunStatus(pool, "run-activity-failed", "failed"))._unsafeUnwrap();
-        (await insertRun(pool, { runId: "run-terminal", analysisId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
-        (await updateRunStatus(pool, "run-terminal", "completed"))._unsafeUnwrap();
-
-        const activity = (await queryNonTerminalRunsByAnalysis(pool, analysisId, 20))._unsafeUnwrap();
-        expect(activity.total).toBe(22);
-        expect(activity.runs).toHaveLength(20);
-        expect(activity.runs.every((run) => run.status === "running")).toBe(true);
-        expect(activity.runs.some((run) => run.runId === "run-terminal" || run.runId === "run-activity-failed")).toBe(false);
     });
 });
 
