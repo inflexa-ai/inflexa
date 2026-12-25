@@ -746,10 +746,20 @@ export function buildProgram(): Command {
             .option("--description <text>", "The new description; the planner reads it to give steps to an executor")
             .option("--prompt <text>", "The new prompt body")
             .option("--prompt-file <path>", "A file that holds the new prompt body")
+            .option(
+                "--base-digest <digest>",
+                "Refuse the change if the agent is not the one with this digest. Give the digest that `agent show` printed when the change builds on text that you read there",
+            )
             .option("--analysis <id|name>", "Read a relative --prompt-file path inside the workspace of this analysis"),
         "instance",
-        { kind: "auto", safeFlags: ["description", "prompt", "promptFile"], exactGrant: true, workspacePaths: true, workspacePathFlags: ["promptFile"] },
-        async (id: string, options: { description?: string; prompt?: string; promptFile?: string; analysis?: string }) => {
+        {
+            kind: "auto",
+            safeFlags: ["description", "prompt", "promptFile"],
+            exactGrant: true,
+            workspacePaths: true,
+            workspacePathFlags: ["promptFile"],
+        },
+        async (id: string, options: { description?: string; prompt?: string; promptFile?: string; analysis?: string; baseDigest?: string }) => {
             const { agentSet } = await import("../client/commands/customization.ts");
             await agentSet(id, options);
         },

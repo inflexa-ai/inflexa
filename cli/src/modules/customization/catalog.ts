@@ -5,7 +5,6 @@ import {
     createDirectorySkillStore,
     type AgentCatalog,
     type AgentEntry,
-    type AgentFile,
     type KnownReferences,
     type BuiltinAgentId,
     type ConnectorSettings,
@@ -17,7 +16,7 @@ import {
 } from "@inflexa-ai/harness";
 
 import { mcpServerEntrySchema, readConfig, type Config, type McpServerEntry } from "../../lib/config.ts";
-import { readAgentFiles } from "./agent_files.ts";
+import { readAgentFiles, type StoredAgentFile } from "./agent_files.ts";
 import { resolveCredentialReferences, type CredentialReader } from "./credentials.ts";
 import { createDirectoryTemplateCatalog } from "./template_files.ts";
 
@@ -44,7 +43,7 @@ export type McpServerRecord = { readonly name: string; readonly entry: McpServer
 /** The catalog of the CLI: the agent files, the skill directories, and the config, read again at each use. */
 export type FileCatalog = AgentCatalog & {
     /** Each agent file, the drafts included, for the listing of the agents. */
-    readonly agentFiles: () => Promise<readonly AgentFile[]>;
+    readonly agentFiles: () => Promise<readonly StoredAgentFile[]>;
     /** Each MCP server entry of the config, the invalid ones included. */
     readonly mcpRecords: () => readonly McpServerRecord[];
 };
@@ -123,7 +122,7 @@ export function createFileCatalog(opts: FileCatalogOpts): FileCatalog {
         skills: new Set((await skills.list()).map((skill) => skill.name)),
     });
 
-    const agentFiles = async (): Promise<readonly AgentFile[]> => {
+    const agentFiles = async (): Promise<readonly StoredAgentFile[]> => {
         const config = currentConfig();
         return readAgentFiles(opts.agentsDir, await knownReferences(config));
     };

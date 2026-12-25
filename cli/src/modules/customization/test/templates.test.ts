@@ -95,7 +95,8 @@ describe("custom templates — catalog, service, and freeze-at-pin", () => {
 
         // Pin v2, then writeTemplateFile copies v2 -> v3.
         await catalog.pin("my-de", 2);
-        const wrote = await awaitOk(service.writeTemplateFile("my-de", "helpers.R", "helper_fn <- function(x) x + 1\n"));
+        const helpersDigest = (await awaitOk(service.readTemplateFile("my-de", "helpers.R"))).digest;
+        const wrote = await awaitOk(service.writeTemplateFile("my-de", "helpers.R", "helper_fn <- function(x) x + 1\n", helpersDigest));
         expect(wrote.version).toBe(3);
         expect(readFileSync(join(fixture.templatesDir, "my-de", "2", "helpers.R"), "utf8")).toBe("helper_fn <- function(x) x\n");
         expect(readFileSync(join(fixture.templatesDir, "my-de", "3", "helpers.R"), "utf8")).toBe("helper_fn <- function(x) x + 1\n");
@@ -138,10 +139,11 @@ describe("custom templates — catalog, service, and freeze-at-pin", () => {
         expect(renderRes.status).toBe(200);
         expect(await renderRes.json()).toMatchObject({ ok: true, ref: "custom/http-de@1" });
 
+        const helpersDigest = (await awaitOk(service.readTemplateFile("http-de", "helpers.R"))).digest;
         const putRes = await app.request("/templates/http-de/file", {
             method: "PUT",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ path: "helpers.R", content: "helper_fn <- function(x) x * 2\n" }),
+            body: JSON.stringify({ path: "helpers.R", content: "helper_fn <- function(x) x * 2\n", baseDigest: helpersDigest }),
         });
         expect(putRes.status).toBe(200);
         expect(await putRes.json()).toMatchObject({ id: "http-de", version: 1, path: "helpers.R" });
@@ -157,11 +159,12 @@ describe("custom templates — catalog, service, and freeze-at-pin", () => {
         await awaitOk(service.importTemplate(writeSampleTemplateDir(join(fixture.root, "staging"), "limit-de")));
         // JSON writes each control character as six bytes, thus the body is above the default body limit.
         const content = "\u0001".repeat(MAX_TEMPLATE_FILE_BYTES);
+        const helpersDigest = (await awaitOk(service.readTemplateFile("limit-de", "helpers.R"))).digest;
 
         const response = await app.request("/templates/limit-de/file", {
             method: "PUT",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ path: "helpers.R", content }),
+            body: JSON.stringify({ path: "helpers.R", content, baseDigest: helpersDigest }),
         });
 
         expect(response.status).toBe(200);

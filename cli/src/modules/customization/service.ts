@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { opendir, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
     AGENT_ROLES,
@@ -31,7 +31,6 @@ import {
     SINGLE_AGENT_ROLES,
     splitFrontmatter,
     TEMPLATE_ID_RE,
-    type AgentFile,
     type AgentFileGap,
     type AgentRole,
     type BuiltinAgent,
@@ -101,12 +100,14 @@ import {
     type McpServerEntry,
 } from "../../lib/config.ts";
 import { env } from "../../lib/env.ts";
-import { errnoCode, mkdirResult, readFileResult, renameResult, rmResult, writeFileResult } from "../../lib/fs.ts";
+import { errnoCode, isAbsence, mkdirResult, readFileResult, renameResult, rmResult, writeFileResult, type FsError } from "../../lib/fs.ts";
+import { sha256Of } from "../../lib/hash.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
 import { getLogger } from "../../lib/log.ts";
 import { runAfter } from "../../lib/timer.ts";
 import { workspaceRootForAnalysisId } from "../analysis/output.ts";
 import { modelRoleOf, resolveHarnessConfig } from "../harness/config.ts";
+import type { StoredAgentFile } from "./agent_files.ts";
 import { cloneDefinition } from "./agent_import.ts";
 import { createFileCatalog, isValidMcpServerName, mcpRecordsOf, type FileCatalog } from "./catalog.ts";
 import { createCredentialReader, createCredentialStore, type CredentialReader } from "./credentials.ts";
@@ -151,6 +152,7 @@ export type CustomizationError =
     | { readonly type: "draft_unreadable"; readonly id: string; readonly path: string }
     | { readonly type: "unknown_reference"; readonly kind: AttachmentKind; readonly name: string }
     | { readonly type: "approval_needs_a_person"; readonly id: string; readonly name: string }
+    | { readonly type: "stale_base"; readonly path: string }
     | { readonly type: "import_failed"; readonly path: string; readonly detail: string }
     | { readonly type: "skill_dir_missing"; readonly path: string }
     | { readonly type: "invalid_skill"; readonly path: string; readonly detail: string }
@@ -228,6 +230,8 @@ export function customizationErrorMessage(e: CustomizationError): string {
             return `No ${referenceNoun(e.kind)} "${e.name}".`;
         case "approval_needs_a_person":
             return `The MCP server "${e.name}" asks approval for each call, and no person answers the agent "${e.id}": it runs in a run or inside a tool. Only the chat agent and the reporter can attach it. Set \`approval\` of the server to \`never\` in the config to attach it here.`;
+        case "stale_base":
+            return `${e.path} is not the file that this change builds on: it changed, or another change made or deleted it. Nothing is written. Read it again, then save.`;
         case "import_failed":
             return `The import of ${e.path} failed: ${e.detail}`;
         case "skill_dir_missing":
@@ -408,8 +412,12 @@ export type CustomizationService = {
     readonly exportAgent: (id: string, path: string, options?: ExportOptions) => ResultAsync<{ readonly path: string }, CustomizationError>;
     /** The text of the file of a custom agent or a draft, as it is on disk. */
     readonly readAgentFile: (id: string) => ResultAsync<AgentFileView, CustomizationError>;
-    /** Write the whole file of a custom agent, or make the file for a new id. A file that does not resolve stays a draft. */
-    readonly writeAgentFile: (id: string, content: string) => ResultAsync<AgentDetail, CustomizationError>;
+    /**
+     * Write the whole file of a custom agent, or make the file for a new id. A file that does not resolve stays a draft.
+     * `baseDigest` is the digest of the file that the change builds on, `null` for a new file. A base that is not the
+     * file on the disk is refused with `stale_base`, here and in each other write of one file.
+     */
+    readonly writeAgentFile: (id: string, content: string, baseDigest: string | null) => ResultAsync<AgentDetail, CustomizationError>;
     /**
      * Change an agent: each part of `patch` passes its checks before the first write, thus a refused part changes nothing.
      * The writes apply in the order `enabled`, `edit`, `attach`, `detach`.
@@ -425,7 +433,7 @@ export type CustomizationService = {
     readonly importSkill: (dir: string, options?: ImportOptions) => ResultAsync<ImportSkillResponse, CustomizationError>;
     readonly readSkillFile: (name: string, path: string) => ResultAsync<SkillFileView, CustomizationError>;
     /** Write one file of a custom skill. A `SKILL.md` for a name that no skill has makes a new custom skill. */
-    readonly writeSkillFile: (name: string, path: string, content: string) => ResultAsync<SkillFileView, CustomizationError>;
+    readonly writeSkillFile: (name: string, path: string, content: string, baseDigest: string | null) => ResultAsync<SkillFileView, CustomizationError>;
     readonly removeSkillFile: (name: string, path: string) => ResultAsync<void, CustomizationError>;
     readonly removeSkill: (name: string) => ResultAsync<void, CustomizationError>;
     readonly listTemplates: () => ResultAsync<TemplateList, CustomizationError>;
@@ -437,7 +445,7 @@ export type CustomizationService = {
         options?: ExportOptions & { readonly version?: number },
     ) => ResultAsync<{ readonly path: string; readonly version: number }, CustomizationError>;
     readonly readTemplateFile: (id: string, path: string, version?: number) => ResultAsync<TemplateFileView, CustomizationError>;
-    readonly writeTemplateFile: (id: string, path: string, content: string) => ResultAsync<TemplateFileView, CustomizationError>;
+    readonly writeTemplateFile: (id: string, path: string, content: string, baseDigest: string | null) => ResultAsync<TemplateFileView, CustomizationError>;
     readonly removeTemplateFile: (id: string, path: string) => ResultAsync<{ readonly deleted: true; readonly version: number }, CustomizationError>;
     readonly removeTemplate: (
         id: string,
@@ -775,6 +783,8 @@ async function firstLinkedEntry(directory: string): Promise<LinkedEntry | undefi
 
 /** A change to a custom agent. Each field that is absent stays as the file has it. */
 export type AgentEdit = {
+    /** The digest of the agent file that the change builds on. */
+    readonly baseDigest: string;
     readonly description?: string;
     readonly prompt?: string;
     /** A file that holds the new prompt body. With `analysis`, a relative path reads inside its workspace. */
@@ -894,6 +904,20 @@ function realPathThroughNearest(path: string): string {
     return join(realPathOf(existing), relative(existing, path));
 }
 
+/** The entry at `path`, not followed through a link. `undefined` when it does not read. `lstatSync` throws on each failure. */
+function entryStats(path: string): Stats | undefined {
+    return Result.fromThrowable(
+        () => lstatSync(path),
+        () => undefined,
+    )().unwrapOr(undefined);
+}
+
+/** The full path of `path` inside a template version. A path that leaves the folder, also through a link, gives `undefined`. */
+function templateFilePath(directory: string, path: string): string | undefined {
+    const full = insideTemplateDir(directory, path);
+    return full !== undefined && isInside(join(realPathThroughNearest(dirname(full)), basename(full)), realPathThroughNearest(directory)) ? full : undefined;
+}
+
 /** Whether `path` is a link. `lstatSync` throws on each failure. */
 function isLink(path: string): boolean {
     return Result.fromThrowable(
@@ -955,7 +979,12 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             readConfig: () => config,
         });
 
-    type AgentState = { readonly config: Config; readonly files: readonly AgentFile[]; readonly resolved: ResolvedCatalog; readonly catalog: FileCatalog };
+    type AgentState = {
+        readonly config: Config;
+        readonly files: readonly StoredAgentFile[];
+        readonly resolved: ResolvedCatalog;
+        readonly catalog: FileCatalog;
+    };
 
     const loadAgents = (): ResultAsync<AgentState, CustomizationError> => {
         const config = opts.readConfig();
@@ -1011,7 +1040,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
         };
     };
 
-    const customDetail = (file: AgentFile, state: AgentState): AgentDetail => {
+    const customDetail = (file: StoredAgentFile, state: AgentState): AgentDetail => {
         const enabled = state.config.agents?.[file.id]?.enabled ?? true;
         const definition = file.definition;
         const base = {
@@ -1028,6 +1057,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             modelRole: modelRoleOf(definition?.role ?? "executor"),
             clonedFrom: clonedFromOf(file.path),
             prompt: definition?.prompt ?? null,
+            digest: file.digest,
         };
         if (file.status === "draft") {
             return { ...base, draft: true, attachments: attachmentsView(definition), gaps: file.gaps.map(fileGapView) };
@@ -1122,11 +1152,46 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
     };
 
     /** Refuse a new agent id that is not a clean id, that a built-in agent has, or that a file of the directory gives. */
-    const checkNewAgentId = (id: string, files: readonly AgentFile[]): Result<string, CustomizationError> => {
+    const checkNewAgentId = (id: string, files: readonly StoredAgentFile[]): Result<string, CustomizationError> => {
         if (id.length === 0 || agentIdOf(id) !== id) return err({ type: "invalid_agent_id", id });
         if (BUILTIN_AGENTS.some((agent) => agent.id === id) || files.some((file) => file.id.toLowerCase() === id)) return err({ type: "agent_exists", id });
         return ok(join(opts.agentsDir, `${id}.md`));
     };
+
+    const readBytes = (path: string, op: string): Result<Buffer, FsError> =>
+        Result.fromThrowable(
+            () => readFileSync(path),
+            (cause): FsError => ({ type: "io_failed", op, cause }),
+        )();
+
+    /**
+     * The bytes that a change builds on, `null` for a new file. A base that is not the file on the disk is refused. The
+     * caller merges into these bytes, and it writes in the same synchronous step, thus no other request of the server
+     * changes the file between the compare and the write.
+     */
+    const readBase = (path: string, baseDigest: string | null): Result<Buffer | null, CustomizationError> =>
+        readBytes(path, "read the file before the write")
+            .orElse((e): Result<null, FsError> => (isAbsence(e.cause) ? ok(null) : err(e)))
+            .andThen((bytes): Result<Buffer | null, CustomizationError> =>
+                (bytes === null ? null : sha256Of(bytes)) === baseDigest ? ok(bytes) : err({ type: "stale_base", path }),
+            );
+
+    /**
+     * {@link readBase} for a file of a skill or a template folder. An entry that is not a regular file gives `refusal`,
+     * because a write through a link changes another file. No read gives a file above `limit`, thus no digest names it.
+     */
+    const checkPackageBase = (path: string, baseDigest: string | null, limit: number, refusal: CustomizationError): Result<void, CustomizationError> => {
+        const stats = entryStats(path);
+        if (stats !== undefined && !stats.isFile()) return err(refusal);
+        if (stats !== undefined && stats.size > limit) return err({ type: "stale_base", path });
+        return readBase(path, baseDigest).map(() => undefined);
+    };
+
+    /** Write a file after its base passed. The exclusive flag refuses a new file that appeared since the compare. */
+    const writeOnBase = (path: string, content: string, baseDigest: string | null, op: string): Result<void, CustomizationError> =>
+        writeFileResult(path, content, op, { flag: baseDigest === null ? "wx" : "w" }).mapErr((e): CustomizationError =>
+            errnoCode(e.cause) === "EEXIST" ? { type: "stale_base", path } : e,
+        );
 
     /** Write a new agent file. The exclusive flag refuses a file that appeared since the check of its id. */
     const writeNewAgentFile = (id: string, path: string, text: string): Result<void, CustomizationError> =>
@@ -1152,7 +1217,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
     };
 
     /** Rewrite one list of the frontmatter of an agent file, and keep each other field and the prompt as they are. */
-    const rewriteFileList = (file: AgentFile, kind: AttachmentKind, name: string, attach: boolean): Result<void, CustomizationError> =>
+    const rewriteFileList = (file: StoredAgentFile, kind: AttachmentKind, name: string, attach: boolean): Result<void, CustomizationError> =>
         readFileResult(file.path, "read the agent file").andThen((text): Result<void, CustomizationError> => {
             const split = splitFrontmatter(text);
             const frontmatter = split === null ? undefined : parseYamlRecord(split.yaml);
@@ -1183,8 +1248,8 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
         if (BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent", id });
         const file = state.files.find((candidate) => candidate.id === id);
         if (file === undefined) return err({ type: "unknown_agent", id });
-        return readFileResult(file.path, "read the agent file").andThen((text): Result<AgentWrite, CustomizationError> => {
-            const split = splitFrontmatter(text);
+        return readBase(file.path, edit.baseDigest).andThen((bytes): Result<AgentWrite, CustomizationError> => {
+            const split = bytes === null ? null : splitFrontmatter(bytes.toString("utf8"));
             if (split === null) return err({ type: "draft_unreadable", id, path: file.path });
             let yaml = split.yaml;
             if (edit.description !== undefined) {
@@ -1269,8 +1334,8 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
     };
 
     /** The file of a custom agent or a draft. A built-in agent has no file. */
-    const customFileOf = (id: string): ResultAsync<AgentFile, CustomizationError> =>
-        loadAgents().andThen((state): Result<AgentFile, CustomizationError> => {
+    const customFileOf = (id: string): ResultAsync<StoredAgentFile, CustomizationError> =>
+        loadAgents().andThen((state): Result<StoredAgentFile, CustomizationError> => {
             if (BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent_file", id });
             const file = state.files.find((candidate) => candidate.id === id);
             return file === undefined ? err({ type: "unknown_agent", id }) : ok(file);
@@ -1307,19 +1372,13 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             () => false,
         )().unwrapOr(false);
 
-    const readSkillText = (name: string, path: string, full: string): Result<string, CustomizationError> => {
-        const stats = Result.fromThrowable(
-            () => lstatSync(full),
-            () => undefined,
-        )().unwrapOr(undefined);
+    const readSkillText = (name: string, path: string, full: string): Result<{ readonly content: string; readonly digest: string }, CustomizationError> => {
+        const stats = entryStats(full);
         if (stats === undefined || !stats.isFile()) return err({ type: "unknown_skill_file", name, path });
         if (stats.size > SKILL_FILE_LIMIT) return err({ type: "skill_file_too_large", name, path, limit: SKILL_FILE_LIMIT });
-        return Result.fromThrowable(
-            () => readFileSync(full),
-            (cause): CustomizationError => ({ type: "io_failed", op: "read the skill file", cause }),
-        )().andThen((bytes): Result<string, CustomizationError> => {
-            const text = textOf(bytes);
-            return text === undefined ? err({ type: "not_text_file", name, path }) : ok(text);
+        return readBytes(full, "read the skill file").andThen((bytes): Result<{ readonly content: string; readonly digest: string }, CustomizationError> => {
+            const content = textOf(bytes);
+            return content === undefined ? err({ type: "not_text_file", name, path }) : ok({ content, digest: sha256Of(bytes) });
         });
     };
 
@@ -1508,7 +1567,10 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
 
     const service: CustomizationService = {
         listAgents: () =>
-            loadAgents().map((state): AgentList => ({ agents: agentDetails(state).map(({ prompt: _prompt, ...view }) => view), roles: roleViews(state) })),
+            loadAgents().map((state): AgentList => ({
+                agents: agentDetails(state).map(({ prompt: _prompt, digest: _digest, ...view }) => view),
+                roles: roleViews(state),
+            })),
 
         patchAgent: (id, { enabled, edit, attach, detach }) =>
             (edit === undefined ? okAsync(undefined) : promptOf(edit))
@@ -1636,17 +1698,27 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
 
         readAgentFile: (id) =>
             customFileOf(id).andThen((file) =>
-                readFileResult(file.path, "read the agent file").map((content): AgentFileView => ({ id, path: file.path, content })),
+                readBytes(file.path, "read the agent file").map((bytes): AgentFileView => ({
+                    id,
+                    path: file.path,
+                    content: bytes.toString("utf8"),
+                    digest: sha256Of(bytes),
+                })),
             ),
 
-        writeAgentFile: (id, content) => {
+        writeAgentFile: (id, content, baseDigest) => {
             if (Buffer.byteLength(content, "utf8") > PROMPT_FILE_LIMIT) return errAsync({ type: "agent_file_too_large", id, limit: PROMPT_FILE_LIMIT });
             return loadAgents()
                 .andThen((state): Result<void, CustomizationError> => {
                     if (BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent_file", id });
                     const file = state.files.find((candidate) => candidate.id === id);
-                    if (file !== undefined) return writeFileResult(file.path, content, "write the agent file");
-                    return checkNewAgentId(id, state.files).andThen((target) => writeNewAgentFile(id, target, content));
+                    if (file !== undefined)
+                        return readBase(file.path, baseDigest).andThen(() => writeOnBase(file.path, content, baseDigest, "write the agent file"));
+                    return checkNewAgentId(id, state.files).andThen((target) =>
+                        readBase(target, baseDigest)
+                            .andThen(() => mkdirResult(opts.agentsDir, "make the agents directory"))
+                            .andThen(() => writeOnBase(target, content, baseDigest, "write the agent file")),
+                    );
                 })
                 .andThen(() => findDetail(id));
         },
@@ -1793,10 +1865,10 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
                 if (place === undefined) return err({ type: "unknown_skill", name });
                 return skillFilePath(place, name, path)
                     .andThen((full) => readSkillText(name, path, full))
-                    .map((content) => ({ skill: name, path, content }));
+                    .map((read) => ({ skill: name, path, ...read }));
             }),
 
-        writeSkillFile: (name, path, content) =>
+        writeSkillFile: (name, path, content, baseDigest) =>
             skillPlaceOf(name).andThen((found): Result<SkillFileView, CustomizationError> => {
                 const isSkillMd = path === SKILL_MD;
                 if (found?.kind === "builtin") return err({ type: "builtin_skill", name });
@@ -1810,9 +1882,11 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
                 const place: SkillPlace = found ?? { directory: join(opts.userSkillsDir, name), kind: "custom" };
                 return skillFilePath(place, name, path)
                     .andThen((full) =>
-                        mkdirResult(dirname(full), "make the folder of the skill file").andThen(() => writeFileResult(full, content, "write the skill file")),
+                        checkPackageBase(full, baseDigest, SKILL_FILE_LIMIT, { type: "invalid_skill_path", name, path })
+                            .andThen(() => mkdirResult(dirname(full), "make the folder of the skill file"))
+                            .andThen(() => writeOnBase(full, content, baseDigest, "write the skill file")),
                     )
-                    .map(() => ({ skill: name, path, content }));
+                    .map(() => ({ skill: name, path, content, digest: sha256Of(content) }));
             }),
 
         removeSkillFile: (name, path) =>
@@ -2138,15 +2212,17 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             const found = findTemplateGroup(templatesDir, id, version);
             if (found.isErr()) return errAsync(found.error);
             const entry = found.value.entry;
-            const full = insideTemplateDir(entry.directory, path);
+            const full = templateFilePath(entry.directory, path);
             if (full === undefined) return errAsync({ type: "invalid_template_path", id, path });
-            if (!existsSync(full)) return errAsync({ type: "unknown_template_file", id, path });
-            const read = readFileResult(full, `read ${path}`);
+            const stats = entryStats(full);
+            if (stats === undefined || !stats.isFile()) return errAsync({ type: "unknown_template_file", id, path });
+            if (stats.size > MAX_TEMPLATE_FILE_BYTES) return errAsync({ type: "template_file_too_large", id, path, limit: MAX_TEMPLATE_FILE_BYTES });
+            const read = readBytes(full, `read ${path}`);
             if (read.isErr()) return errAsync(read.error);
-            return okAsync({ id, version: entry.version, path, content: read.value });
+            return okAsync({ id, version: entry.version, path, content: read.value.toString("utf8"), digest: sha256Of(read.value) });
         },
 
-        writeTemplateFile: (id, path, content) => {
+        writeTemplateFile: (id, path, content, baseDigest) => {
             if (!TEMPLATE_ID_RE.test(id)) return errAsync({ type: "invalid_template_id", id });
             if (Buffer.byteLength(content, "utf8") > MAX_TEMPLATE_FILE_BYTES) {
                 return errAsync({ type: "template_file_too_large", id, path, limit: MAX_TEMPLATE_FILE_BYTES });
@@ -2155,26 +2231,33 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             const existingGroup = readTemplateGroups(templatesDir).find((g) => g.id === id);
             let targetVersion = 1;
             let targetDir = join(templatesDir, id, "1");
+            if (existingGroup === undefined && path !== "TEMPLATE.md") return errAsync({ type: "unknown_template", id });
 
-            if (existingGroup === undefined) {
-                if (path !== "TEMPLATE.md") return errAsync({ type: "unknown_template", id });
-            } else if (existingGroup.latest.pinned) {
+            const current = templateFilePath(existingGroup?.latest.directory ?? targetDir, path);
+            if (current === undefined) return errAsync({ type: "invalid_template_path", id, path });
+            const base = checkPackageBase(current, baseDigest, MAX_TEMPLATE_FILE_BYTES, { type: "invalid_template_path", id, path });
+            if (base.isErr()) return errAsync(base.error);
+
+            if (existingGroup?.latest.pinned === true) {
                 targetVersion = existingGroup.latest.version + 1;
                 targetDir = join(templatesDir, id, String(targetVersion));
                 const collected = collectTemplateDirFiles(existingGroup.latest.directory);
                 if (collected.isErr()) return errAsync(mapTemplateReadError(collected.error, existingGroup.latest.directory));
+                // The copy comes from a second read, thus its text must be the base too.
+                const copied = collected.value[relative(existingGroup.latest.directory, current).split(sep).join("/")];
+                if ((copied === undefined ? null : sha256Of(copied)) !== baseDigest) return errAsync({ type: "stale_base", path: current });
                 const cloned = writeTemplateFiles(targetDir, collected.value);
                 if (cloned.isErr()) return errAsync(cloned.error);
-            } else {
+            } else if (existingGroup !== undefined) {
                 targetVersion = existingGroup.latest.version;
                 targetDir = existingGroup.latest.directory;
             }
 
             const dest = insideTemplateDir(targetDir, path);
             if (dest === undefined) return errAsync({ type: "invalid_template_path", id, path });
-            const wrote = mkdirResult(dirname(dest), "make template file directory").andThen(() => writeFileResult(dest, content, `write ${path}`));
+            const wrote = mkdirResult(dirname(dest), "make template file directory").andThen(() => writeOnBase(dest, content, baseDigest, `write ${path}`));
             if (wrote.isErr()) return errAsync(wrote.error);
-            return okAsync({ id, version: targetVersion, path, content });
+            return okAsync({ id, version: targetVersion, path, content, digest: sha256Of(content) });
         },
 
         removeTemplateFile: (id, path) => {

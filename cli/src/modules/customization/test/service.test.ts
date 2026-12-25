@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import type { McpAuthorization, McpEntryView } from "../../../api/customization.ts";
 import { messageOf } from "../../../lib/cause.ts";
 import { clearEnvVars } from "../../../test_support/env_vars.ts";
+import { sha256Of } from "../../../lib/hash.ts";
 import { customizationFixture, writeAgentFile, writeSkill, type CustomizationFixture } from "../../../test_support/customization.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { createMcpOAuthProvider } from "../mcp_tokens.ts";
@@ -28,6 +29,9 @@ function frontmatterOf(path: string): unknown {
     const split = splitFrontmatter(readFileSync(path, "utf8"));
     return split === null ? null : Bun.YAML.parse(split.yaml);
 }
+
+/** The digest of the file of a custom agent as it is now: the base of a change with no other writer. */
+const digestOfAgent = (id: string): string => sha256Of(readFileSync(join(fixture.agentsDir, `${id}.md`)));
 
 describe("listAgents and showAgent", () => {
     test("each built-in agent, each custom agent, and each draft with its gaps", async () => {
@@ -620,18 +624,27 @@ describe("roles", () => {
     test("the prompt of a custom agent is rewritten in its file, and the frontmatter stays", async () => {
         await awaitOk(service.cloneAgent("planner", "lab-planner"));
 
-        const agent = await awaitOk(service.patchAgent("lab-planner", { edit: { prompt: "You plan the assays of the lab." } }));
+        const agent = await awaitOk(
+            service.patchAgent("lab-planner", { edit: { baseDigest: digestOfAgent("lab-planner"), prompt: "You plan the assays of the lab." } }),
+        );
 
         expect(agent.prompt).toBe("You plan the assays of the lab.");
         expect(readFileSync(join(fixture.agentsDir, "lab-planner.md"), "utf8")).toContain("role: planner");
-        expect((await service.patchAgent("planner", { edit: { prompt: "x" } }))._unsafeUnwrapErr()).toEqual({ type: "builtin_agent", id: "planner" });
+        expect((await service.patchAgent("planner", { edit: { baseDigest: "", prompt: "x" } }))._unsafeUnwrapErr()).toEqual({
+            type: "builtin_agent",
+            id: "planner",
+        });
     });
 
     test("the description of a custom agent changes in its frontmatter, and the prompt and the attachments stay", async () => {
         await awaitOk(service.cloneAgent("analyst", "lipid-analyst"));
         const before = await awaitOk(service.showAgent("lipid-analyst"));
 
-        const agent = await awaitOk(service.patchAgent("lipid-analyst", { edit: { description: "Lipidomics: lipid identification and quantification." } }));
+        const agent = await awaitOk(
+            service.patchAgent("lipid-analyst", {
+                edit: { baseDigest: before.digest ?? "", description: "Lipidomics: lipid identification and quantification." },
+            }),
+        );
 
         expect(agent).toMatchObject({
             description: "Lipidomics: lipid identification and quantification.",
@@ -780,22 +793,29 @@ describe("agent files", () => {
     test("a write replaces the whole file, a new id makes a file, and a file that does not resolve stays a draft", async () => {
         writeAgentFile(fixture, "lipid-analyst", "---\nname: lipid-analyst\ndescription: Lipids.\n---\nThe prompt.\n");
 
-        const changed = await awaitOk(service.writeAgentFile("lipid-analyst", "---\nname: lipid-analyst\ndescription: Fats.\n---\nA new prompt.\n"));
-        const created = await awaitOk(service.writeAgentFile("plate-runner", "---\nname: plate-runner\ndescription: Plates.\n---\nRun.\n"));
-        const draft = await awaitOk(service.writeAgentFile("broken", "no frontmatter"));
+        const changed = await awaitOk(
+            service.writeAgentFile("lipid-analyst", "---\nname: lipid-analyst\ndescription: Fats.\n---\nA new prompt.\n", digestOfAgent("lipid-analyst")),
+        );
+        const created = await awaitOk(service.writeAgentFile("plate-runner", "---\nname: plate-runner\ndescription: Plates.\n---\nRun.\n", null));
+        const draft = await awaitOk(service.writeAgentFile("broken", "no frontmatter", null));
 
         expect(changed).toMatchObject({ description: "Fats.", prompt: "A new prompt.", draft: false });
         expect(created).toMatchObject({ id: "plate-runner", kind: "custom", draft: false });
         expect(draft).toMatchObject({ id: "broken", draft: true, gaps: [{ reason: "no_frontmatter" }] });
-        expect(await awaitOk(service.readAgentFile("broken"))).toEqual({ id: "broken", path: join(fixture.agentsDir, "broken.md"), content: "no frontmatter" });
+        expect(await awaitOk(service.readAgentFile("broken"))).toEqual({
+            id: "broken",
+            path: join(fixture.agentsDir, "broken.md"),
+            content: "no frontmatter",
+            digest: sha256Of("no frontmatter"),
+        });
         expect(created.modifiedAt).toBeString();
     });
 
     test("a built-in agent has no file, an unclean new id is refused, and a file past the limit is refused", async () => {
         expect((await service.readAgentFile("analyst"))._unsafeUnwrapErr()).toEqual({ type: "builtin_agent_file", id: "analyst" });
-        expect((await service.writeAgentFile("analyst", "x"))._unsafeUnwrapErr()).toEqual({ type: "builtin_agent_file", id: "analyst" });
-        expect((await service.writeAgentFile("Bad Id", "x"))._unsafeUnwrapErr()).toEqual({ type: "invalid_agent_id", id: "Bad Id" });
-        expect((await service.writeAgentFile("big", "x".repeat(PROMPT_FILE_LIMIT + 1)))._unsafeUnwrapErr()).toEqual({
+        expect((await service.writeAgentFile("analyst", "x", null))._unsafeUnwrapErr()).toEqual({ type: "builtin_agent_file", id: "analyst" });
+        expect((await service.writeAgentFile("Bad Id", "x", null))._unsafeUnwrapErr()).toEqual({ type: "invalid_agent_id", id: "Bad Id" });
+        expect((await service.writeAgentFile("big", "x".repeat(PROMPT_FILE_LIMIT + 1), null))._unsafeUnwrapErr()).toEqual({
             type: "agent_file_too_large",
             id: "big",
             limit: PROMPT_FILE_LIMIT,
@@ -807,28 +827,30 @@ describe("skill files", () => {
     test("a write changes a file of a custom skill, adds a nested file, and a read gives each file back", async () => {
         writeSkill(fixture.userSkillsDir, "lab-protocols");
 
-        await awaitOk(service.writeSkillFile("lab-protocols", "references/pcr.md", "Run the PCR."));
+        await awaitOk(service.writeSkillFile("lab-protocols", "references/pcr.md", "Run the PCR.", null));
         const read = await awaitOk(service.readSkillFile("lab-protocols", "references/pcr.md"));
         const detail = await awaitOk(service.showSkill("lab-protocols"));
 
-        expect(read).toEqual({ skill: "lab-protocols", path: "references/pcr.md", content: "Run the PCR." });
+        expect(read).toEqual({ skill: "lab-protocols", path: "references/pcr.md", content: "Run the PCR.", digest: sha256Of("Run the PCR.") });
         expect(detail.files).toEqual(["references/pcr.md"]);
         expect(detail.modifiedAt).toBeString();
     });
 
     test("a SKILL.md for a new name makes a custom skill, and a SKILL.md with a different name or bad frontmatter is refused", async () => {
         const created = await awaitOk(
-            service.writeSkillFile("plate-reader", "SKILL.md", "---\nname: plate-reader\ndescription: Read before you read a plate.\n---\n\nBody.\n"),
+            service.writeSkillFile("plate-reader", "SKILL.md", "---\nname: plate-reader\ndescription: Read before you read a plate.\n---\n\nBody.\n", null),
         );
 
         expect(created.skill).toBe("plate-reader");
         expect((await awaitOk(service.listSkills())).skills.find((skill) => skill.name === "plate-reader")?.kind).toBe("custom");
-        expect((await service.writeSkillFile("plate-reader", "SKILL.md", "---\nname: other\ndescription: Read.\n---\n"))._unsafeUnwrapErr()).toMatchObject({
+        expect(
+            (await service.writeSkillFile("plate-reader", "SKILL.md", "---\nname: other\ndescription: Read.\n---\n", null))._unsafeUnwrapErr(),
+        ).toMatchObject({
             type: "invalid_skill",
             path: "plate-reader/SKILL.md",
         });
-        expect((await service.writeSkillFile("plate-reader", "SKILL.md", "no frontmatter"))._unsafeUnwrapErr()).toMatchObject({ type: "invalid_skill" });
-        expect((await service.writeSkillFile("nope", "notes.md", "x"))._unsafeUnwrapErr()).toEqual({ type: "unknown_skill", name: "nope" });
+        expect((await service.writeSkillFile("plate-reader", "SKILL.md", "no frontmatter", null))._unsafeUnwrapErr()).toMatchObject({ type: "invalid_skill" });
+        expect((await service.writeSkillFile("nope", "notes.md", "x", null))._unsafeUnwrapErr()).toEqual({ type: "unknown_skill", name: "nope" });
     });
 
     test("a custom skill whose SKILL.md does not parse can still be read and corrected", async () => {
@@ -837,13 +859,20 @@ describe("skill files", () => {
         writeFileSync(join(dir, "SKILL.md"), "no frontmatter");
 
         expect(await awaitOk(service.readSkillFile("lab-protocols", "SKILL.md"))).toMatchObject({ content: "no frontmatter" });
-        await awaitOk(service.writeSkillFile("lab-protocols", "SKILL.md", "---\nname: lab-protocols\ndescription: Read before you run a protocol.\n---\n"));
+        await awaitOk(
+            service.writeSkillFile(
+                "lab-protocols",
+                "SKILL.md",
+                "---\nname: lab-protocols\ndescription: Read before you run a protocol.\n---\n",
+                sha256Of("no frontmatter"),
+            ),
+        );
         expect((await awaitOk(service.listSkills())).skills.some((skill) => skill.name === "lab-protocols")).toBe(true);
     });
 
     test("a built-in skill reads, and refuses each write and each deletion", async () => {
         expect(await awaitOk(service.readSkillFile("single-cell", "SKILL.md"))).toMatchObject({ skill: "single-cell", path: "SKILL.md" });
-        expect((await service.writeSkillFile("single-cell", "notes.md", "x"))._unsafeUnwrapErr()).toEqual({ type: "builtin_skill", name: "single-cell" });
+        expect((await service.writeSkillFile("single-cell", "notes.md", "x", null))._unsafeUnwrapErr()).toEqual({ type: "builtin_skill", name: "single-cell" });
         expect((await service.removeSkillFile("single-cell", "notes.md"))._unsafeUnwrapErr()).toEqual({ type: "builtin_skill", name: "single-cell" });
         expect((await service.removeSkill("single-cell"))._unsafeUnwrapErr()).toEqual({ type: "builtin_skill", name: "single-cell" });
     });
@@ -852,7 +881,7 @@ describe("skill files", () => {
         writeSkill(fixture.userSkillsDir, "lab-protocols");
 
         expect((await service.readSkillFile("lab-protocols", path))._unsafeUnwrapErr()).toEqual({ type: "invalid_skill_path", name: "lab-protocols", path });
-        expect((await service.writeSkillFile("lab-protocols", path, "x"))._unsafeUnwrapErr()).toEqual({
+        expect((await service.writeSkillFile("lab-protocols", path, "x", null))._unsafeUnwrapErr()).toEqual({
             type: "invalid_skill_path",
             name: "lab-protocols",
             path,
@@ -868,7 +897,7 @@ describe("skill files", () => {
         writeFileSync(join(dir, "image.bin"), new Uint8Array([0x89, 0x50, 0x00, 0xff]));
 
         expect((await service.readSkillFile("lab-protocols", "linked/secret.md"))._unsafeUnwrapErr()).toMatchObject({ type: "invalid_skill_path" });
-        expect((await service.writeSkillFile("lab-protocols", "linked/new.md", "x"))._unsafeUnwrapErr()).toMatchObject({ type: "invalid_skill_path" });
+        expect((await service.writeSkillFile("lab-protocols", "linked/new.md", "x", null))._unsafeUnwrapErr()).toMatchObject({ type: "invalid_skill_path" });
         expect((await service.readSkillFile("lab-protocols", "image.bin"))._unsafeUnwrapErr()).toEqual({
             type: "not_text_file",
             name: "lab-protocols",
@@ -883,7 +912,7 @@ describe("skill files", () => {
 
     test("a deletion removes a file, keeps the SKILL.md, and removes a whole custom skill", async () => {
         writeSkill(fixture.userSkillsDir, "lab-protocols");
-        await awaitOk(service.writeSkillFile("lab-protocols", "notes.md", "Notes."));
+        await awaitOk(service.writeSkillFile("lab-protocols", "notes.md", "Notes.", null));
 
         await awaitOk(service.removeSkillFile("lab-protocols", "notes.md"));
 
@@ -916,16 +945,32 @@ describe("edits through the workspace", () => {
         writeFileSync(join(workspace, "prompts", "huge.md"), "x".repeat(PROMPT_FILE_LIMIT + 1));
         await awaitOk(service.cloneAgent("inflexa", "inflexa-sketch"));
 
-        const agent = await awaitOk(service.patchAgent("inflexa-sketch", { edit: { promptPath: "prompts/sketch.md", analysis: "lab" } }));
+        const agent = await awaitOk(
+            service.patchAgent("inflexa-sketch", { edit: { baseDigest: digestOfAgent("inflexa-sketch"), promptPath: "prompts/sketch.md", analysis: "lab" } }),
+        );
 
         expect(agent.prompt).toBe("You draw the approach first.");
-        expect((await service.patchAgent("inflexa-sketch", { edit: { promptPath: "prompts/linked.md", analysis: "lab" } }))._unsafeUnwrapErr()).toMatchObject({
+        expect(
+            (
+                await service.patchAgent("inflexa-sketch", {
+                    edit: { baseDigest: digestOfAgent("inflexa-sketch"), promptPath: "prompts/linked.md", analysis: "lab" },
+                })
+            )._unsafeUnwrapErr(),
+        ).toMatchObject({
             type: "linked_entry",
         });
-        expect((await service.patchAgent("inflexa-sketch", { edit: { promptPath: "prompts/huge.md", analysis: "lab" } }))._unsafeUnwrapErr()).toMatchObject({
+        expect(
+            (
+                await service.patchAgent("inflexa-sketch", {
+                    edit: { baseDigest: digestOfAgent("inflexa-sketch"), promptPath: "prompts/huge.md", analysis: "lab" },
+                })
+            )._unsafeUnwrapErr(),
+        ).toMatchObject({
             type: "prompt_file_too_large",
         });
-        expect((await service.patchAgent("inflexa", { edit: { promptPath: "prompts/sketch.md", analysis: "lab" } }))._unsafeUnwrapErr()).toEqual({
+        expect(
+            (await service.patchAgent("inflexa", { edit: { baseDigest: "", promptPath: "prompts/sketch.md", analysis: "lab" } }))._unsafeUnwrapErr(),
+        ).toEqual({
             type: "builtin_agent",
             id: "inflexa",
         });

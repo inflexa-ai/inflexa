@@ -66,6 +66,7 @@ const patchAgentBody = z.object({
     prompt: z.string().optional(),
     promptPath: z.string().min(1).optional(),
     analysis: z.string().min(1).optional(),
+    baseDigest: z.string().optional(),
 });
 
 const cloneAgentBody = z.object({ newId: z.string(), description: z.string().trim().min(1).optional() });
@@ -77,9 +78,13 @@ const importAgentBody = z.object({ path: z.string().min(1), role: z.string().opt
  * (`\u0000`), thus a file at the limit of the store reaches the store, which gives its own size error.
  */
 const FILE_BODY_MAX_BYTES = 6 * Math.max(PROMPT_FILE_LIMIT, SKILL_FILE_LIMIT, MAX_TEMPLATE_FILE_BYTES) + MAX_BODY_BYTES;
-const putAgentFileBody = z.object({ content: z.string() });
-const putSkillFileBody = z.object({ path: z.string().min(1), content: z.string() });
-const putTemplateFileBody = z.object({ path: z.string().min(1), content: z.string() });
+/** The digest that a save builds on, `null` for a new file. A client that leaves it out gets a refusal, not an overwrite. */
+const baseDigest = z.string().nullable();
+const putAgentFileBody = z.object({ content: z.string(), baseDigest });
+/** The path of a file inside a package. The check of its folders walks each segment, thus the length has a limit. */
+const packagePath = z.string().min(1).max(1024);
+const putSkillFileBody = z.object({ path: packagePath, content: z.string(), baseDigest });
+const putTemplateFileBody = z.object({ path: packagePath, content: z.string(), baseDigest });
 const exportTemplateBody = z.object({
     path: z.string().min(1),
     version: z.number().int().positive().optional(),
@@ -141,6 +146,8 @@ function codeOf(e: CustomizationError): ApiErrorCode | null {
         case "path_exists":
         case "mcp_server_exists":
             return "conflict";
+        case "stale_base":
+            return "stale_revision";
         case "cannot_disable":
         case "builtin_agent":
         case "builtin_agent_file":
@@ -279,7 +286,7 @@ export function customizationRoutes(service: CustomizationService): Hono<ServerE
     routes.put("/catalog/agents/:id/file", async (c) => {
         const body = await readBody(c, putAgentFileBody, { maxBytes: FILE_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
-        return (await service.writeAgentFile(c.req.param("id"), body.value.content)).match(
+        return (await service.writeAgentFile(c.req.param("id"), body.value.content, body.value.baseDigest)).match(
             (agent) => c.json(agent satisfies AgentDetail),
             (e) => customizationError(c, e),
         );
@@ -291,7 +298,7 @@ export function customizationRoutes(service: CustomizationService): Hono<ServerE
         const id = c.req.param("id");
         const body = await readBody(c, patchAgentBody, { maxBytes: FILE_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
-        const { enabled, attach, detach, description, prompt, promptPath, analysis } = body.value;
+        const { enabled, attach, detach, description, prompt, promptPath, analysis, baseDigest: base } = body.value;
         if (prompt !== undefined && promptPath !== undefined) return apiError(c, "validation_error", "Give a prompt or a prompt file, not both.");
         const edits = description !== undefined || prompt !== undefined || promptPath !== undefined;
         if (edits) {
@@ -304,7 +311,13 @@ export function customizationRoutes(service: CustomizationService): Hono<ServerE
                     `The built-in agent "${id}" is read-only. \`inflexa agent clone ${id} <new-id>\` makes a copy that you can edit.`,
                 );
         }
-        const edit = edits ? { description, prompt, promptPath, analysis } : undefined;
+        if (edits && base === undefined)
+            return apiError(
+                c,
+                "validation_error",
+                "A new description or prompt must name the file that it builds on: `baseDigest` is the `digest` of the agent.",
+            );
+        const edit = edits && base !== undefined ? { baseDigest: base, description, prompt, promptPath, analysis } : undefined;
         return (await service.patchAgent(id, { enabled, edit, attach, detach })).match(
             (agent) => c.json(agent satisfies AgentDetail),
             (e) => customizationError(c, e),
@@ -370,7 +383,7 @@ export function customizationRoutes(service: CustomizationService): Hono<ServerE
     routes.put("/skills/:name/file", async (c) => {
         const body = await readBody(c, putSkillFileBody, { maxBytes: FILE_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
-        return (await service.writeSkillFile(c.req.param("name"), body.value.path, body.value.content)).match(
+        return (await service.writeSkillFile(c.req.param("name"), body.value.path, body.value.content, body.value.baseDigest)).match(
             (file) => c.json(file satisfies SkillFileView),
             (e) => customizationError(c, e),
         );
@@ -475,7 +488,7 @@ export function customizationRoutes(service: CustomizationService): Hono<ServerE
     routes.put("/templates/:id/file", async (c) => {
         const body = await readBody(c, putTemplateFileBody, { maxBytes: FILE_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
-        return (await service.writeTemplateFile(c.req.param("id"), body.value.path, body.value.content)).match(
+        return (await service.writeTemplateFile(c.req.param("id"), body.value.path, body.value.content, body.value.baseDigest)).match(
             (file) => c.json(file satisfies TemplateFileView),
             (e) => customizationError(c, e),
         );
