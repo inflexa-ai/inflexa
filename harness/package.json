@@ -97,7 +97,6 @@
         "linkedom": "^0.18.14",
         "marked": "^18.1.2",
         "mime": "^4.1.0",
-        "nanoid": "^5.1.16",
         "neverthrow": "^8.2.0",
         "openai": "^7.4.0",
         "p-queue": "^9.3.3",

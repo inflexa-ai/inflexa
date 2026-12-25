@@ -33,10 +33,6 @@ export type AppendAnalysisEntriesResult =
     | { readonly kind: "invalid_quote_turn"; readonly target: string }
     | { readonly kind: "unknown_run"; readonly runId: string };
 
-export type AppendUserPreferenceResult =
-    | { readonly kind: "ok"; readonly id: string; readonly replayed: boolean; readonly deduplicated: boolean }
-    | { readonly kind: "unknown_target"; readonly target: string };
-
 export type AppendUserPreferencesResult =
     | { readonly kind: "ok"; readonly ids: readonly string[]; readonly replayed: boolean }
     | { readonly kind: "unknown_target"; readonly target: string };
@@ -443,18 +439,14 @@ type PreferenceItem = {
     readonly drops?: string;
 };
 
-type PreferenceScope = {
+type PreferenceBatch = {
     readonly orgId: string;
     readonly userId: string;
     readonly callKey?: string;
+    readonly items: readonly PreferenceItem[];
 };
 
-type PreferenceBatch = PreferenceScope & { readonly items: readonly PreferenceItem[] };
-type PreferenceBatchResult =
-    | { readonly kind: "ok"; readonly ids: readonly string[]; readonly replayed: boolean; readonly inserted: number }
-    | { readonly kind: "unknown_target"; readonly target: string };
-
-function insertUserPreferences(client: TransactionQuerier, op: string, args: PreferenceBatch): ResultAsync<PreferenceBatchResult, DbError> {
+function insertUserPreferences(client: TransactionQuerier, op: string, args: PreferenceBatch): ResultAsync<AppendUserPreferencesResult, DbError> {
     const data = args.items.map(({ id, text, source, author, supersedes, drops }, position) => ({
         id,
         text,
@@ -468,7 +460,7 @@ function insertUserPreferences(client: TransactionQuerier, op: string, args: Pre
     }));
     // Explicit edits always append. Deduplication must see which preferences an earlier item deactivated.
     return tryMutation(`${op}.insert`, async () => {
-        const { rows } = await client.query<{ target: string | null; ids: string[]; inserted: number }>(
+        const { rows } = await client.query<{ target: string | null; ids: string[] }>(
             `${SCOPED_PREFERENCES}, items AS (
                  SELECT r.*, lower(btrim(r.text)) AS normalized_text, (r.supersedes_id IS NOT NULL OR r.drops_id IS NOT NULL) AS changes_state
                  FROM jsonb_to_recordset($3::jsonb) AS r(
@@ -517,38 +509,24 @@ function insertUserPreferences(client: TransactionQuerier, op: string, args: Pre
                  INSERT INTO cortex_memory_writes (call_key, org_id, user_id, entry_ids)
                  SELECT $4, $1, $2, ids FROM outcome WHERE $4::text IS NOT NULL AND NOT EXISTS (SELECT FROM missing)
              )
-             SELECT (SELECT id FROM missing) AS target, ids, (SELECT count(*)::int FROM inserted) AS inserted FROM outcome`,
+             SELECT (SELECT id FROM missing) AS target, ids FROM outcome`,
             [args.orgId, args.userId, JSON.stringify(data), args.callKey ?? null],
         );
-        const { target, ids, inserted } = presentFirst(rows, "the preference write result");
+        const { target, ids } = presentFirst(rows, "the preference write result");
         if (target !== null) return { kind: "unknown_target", target };
-        return { kind: "ok", ids, replayed: false, inserted };
+        return { kind: "ok", ids, replayed: false };
     });
 }
 
-function writeUserPreferences(pool: Connectable, op: string, args: PreferenceBatch): ResultAsync<PreferenceBatchResult, DbError> {
+export function appendUserPreferences(pool: Querier & Connectable, args: PreferenceBatch): ResultAsync<AppendUserPreferencesResult, DbError> {
+    const op = "memory.appendUserPreferences";
     return withTransaction(pool, op, (client) =>
-        lockAndReadWrite(client, op, { orgId: args.orgId, userId: args.userId }, args.callKey).andThen<PreferenceBatchResult, DbError>((replay) =>
-            replay === null ? insertUserPreferences(client, op, args) : okAsync({ kind: "ok", ids: replay, replayed: true, inserted: 0 }),
+        lockAndReadWrite(client, op, { orgId: args.orgId, userId: args.userId }, args.callKey).andThen<AppendUserPreferencesResult, DbError>((replay) =>
+            replay === null ? insertUserPreferences(client, op, args) : okAsync({ kind: "ok", ids: replay, replayed: true }),
         ),
     );
 }
 
-export function appendUserPreferences(pool: Querier & Connectable, args: PreferenceBatch): ResultAsync<AppendUserPreferencesResult, DbError> {
-    return writeUserPreferences(pool, "memory.appendUserPreferences", args).map((outcome) =>
-        outcome.kind === "unknown_target" ? outcome : { kind: "ok", ids: outcome.ids, replayed: outcome.replayed },
-    );
-}
-
-export function appendUserPreference(pool: Querier & Connectable, args: PreferenceScope & PreferenceItem): ResultAsync<AppendUserPreferenceResult, DbError> {
-    const op = "memory.appendUserPreference";
-    return writeUserPreferences(pool, op, { ...args, items: [args] }).andThen<AppendUserPreferenceResult, DbError>((outcome) => {
-        if (outcome.kind === "unknown_target") return okAsync(outcome);
-        const id = outcome.ids[0];
-        if (id === undefined) return errAsync({ type: "mutation_failed", op, cause: new Error("Preference write has no recorded id") });
-        return okAsync({ kind: "ok", id, replayed: outcome.replayed, deduplicated: !outcome.replayed && outcome.inserted === 0 });
-    });
-}
 type PreferenceRow = AuthorRow & {
     readonly id: string;
     readonly seq: string;

@@ -40,34 +40,3 @@ export const ORGAN_SYSTEMS = [
 
 export const OrganSystemSchema = z.enum(ORGAN_SYSTEMS);
 export type OrganSystem = (typeof ORGAN_SYSTEMS)[number];
-
-/**
- * Reader-facing prose for each canonical token.
- *
- * Narrative surfaces (agent voice, rendered dossiers) read these; structured
- * fields always carry the token. Keeping the prose a projection of the token
- * — rather than its own list — is what stops the two drifting into the
- * separate vocabularies this module replaces.
- */
-export const ORGAN_SYSTEM_LABELS: Record<OrganSystem, string> = {
-    cardiac: "cardiac",
-    vascular: "vascular",
-    hepatic: "hepatobiliary",
-    renal: "renal",
-    cns: "central nervous system",
-    pns: "peripheral nervous system",
-    gi: "gastrointestinal",
-    pancreas: "pancreatic",
-    endocrine_thyroid: "endocrine (thyroid)",
-    metabolic: "metabolic",
-    hematologic: "haematologic",
-    immune: "immunologic",
-    respiratory: "respiratory",
-    reproductive: "reproductive",
-    musculoskeletal: "musculoskeletal",
-    dermatologic: "dermatologic",
-    ocular: "ocular",
-    oncology: "oncology",
-};
-
-export const organSystemLabel = (organ: OrganSystem): string => ORGAN_SYSTEM_LABELS[organ];

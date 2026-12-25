@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { boundArticleDetails, boundFullText } from "../pubmed-client.js";
-import type { ArticleDetail, FullTextResult } from "../ncbi-utils.js";
+import type { ArticleDetail, FullTextResult } from "../../../literature/sources/pubmed.js";
 
 /**
  * The two bounding functions behind the `pubmed` tool. They are unit-tested

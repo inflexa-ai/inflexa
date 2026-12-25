@@ -4,8 +4,8 @@ import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { AgentSession } from "../../auth/types.js";
 import type { RunSynthesis } from "../../schemas/run-synthesis.js";
 import { reply, scriptedModel, text } from "../../testing.js";
-import { deriveEntries } from "../derive.js";
-import { renderReportMemorySeed } from "../render.js";
+import { buildEvidenceView, deriveEntries } from "../derive.js";
+import { renderReportMemorySeedFromView } from "../render.js";
 import { foldRunSynthesis } from "../fold.js";
 import type { MemoryEntry } from "../port.js";
 
@@ -280,7 +280,7 @@ describe("foldRunSynthesis", () => {
         ]);
         const derivedNotSupported = derived.find((e) => e.id === "F_NS");
         expect(derivedNotSupported?.confirmed).toBe(false);
-        const seed = renderReportMemorySeed(derived);
+        const seed = renderReportMemorySeedFromView(buildEvidenceView("", derived), derived);
         expect(seed).not.toContain("KRAS mutation does not predict response");
     });
 });

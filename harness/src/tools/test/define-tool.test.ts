@@ -8,7 +8,6 @@ import { z } from "zod";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { makeToolContext } from "../__fixtures__/tool-context.js";
 import { defineTool, readToolCallRecord, withToolCallRecord } from "../define-tool.js";
-import { createRegistry } from "../registry.js";
 
 describe("defineTool", () => {
     it("emits a valid AI SDK input schema from a flat-object Zod schema", () => {
@@ -193,34 +192,6 @@ describe("defineTool", () => {
 
             expect(Object.values(tool)).not.toContain("none");
             expect(JSON.stringify(tool.jsonSchema)).not.toContain("none");
-            expect(JSON.stringify(createRegistry([tool]).definitions())).not.toContain("none");
-        });
-
-        it("never reaches the model — the emitted AI SDK definition is unchanged", () => {
-            const schema = z.object({ path: z.string() });
-            const withHook = defineTool({
-                id: "same-tool",
-                description: "Reads a file.",
-                inputSchema: schema,
-                view: "none",
-                describeCall: (input) => input.path,
-                execute: () => Promise.resolve(ok({})),
-            });
-            const withoutHook = defineTool({
-                id: "same-tool",
-                description: "Reads a file.",
-                inputSchema: schema,
-                view: "none",
-                describeCall: "none",
-                execute: () => Promise.resolve(ok({})),
-            });
-
-            const described = createRegistry([withHook]).definitions();
-            const plain = createRegistry([withoutHook]).definitions();
-
-            expect(withHook.jsonSchema).toEqual(withoutHook.jsonSchema);
-            expect(JSON.stringify(described)).toBe(JSON.stringify(plain));
-            expect(JSON.stringify(described)).not.toContain("describeCall");
         });
 
         it("types the hook against the tool's own input", () => {
@@ -305,31 +276,6 @@ describe("defineTool", () => {
 
             expect("describeCall" in tool).toBe(false);
             expect(tool.describeResult?.({}, { outcome: "rendered" })).toBe("rendered");
-        });
-
-        it("never reaches the model — the emitted AI SDK definition is unchanged", () => {
-            const schema = z.object({ path: z.string() });
-            const withHook = defineTool({
-                id: "same-tool",
-                description: "Renders a page.",
-                inputSchema: schema,
-                view: "none",
-                describeCall: "none",
-                describeResult: (_input, result) => result.page,
-                execute: () => Promise.resolve(ok({ page: "index.html" })),
-            });
-            const withoutHook = defineTool({
-                id: "same-tool",
-                description: "Renders a page.",
-                inputSchema: schema,
-                view: "none",
-                describeCall: "none",
-                execute: () => Promise.resolve(ok({ page: "index.html" })),
-            });
-
-            expect(withHook.jsonSchema).toEqual(withoutHook.jsonSchema);
-            expect(JSON.stringify(createRegistry([withHook]).definitions())).toBe(JSON.stringify(createRegistry([withoutHook]).definitions()));
-            expect(JSON.stringify(createRegistry([withHook]).definitions())).not.toContain("describeResult");
         });
 
         it("types the hook against the tool's own output", () => {

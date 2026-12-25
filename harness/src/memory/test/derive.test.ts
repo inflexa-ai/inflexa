@@ -16,7 +16,7 @@ import {
     REPORT_MEMORY_SEED_MAX_CHARS,
     renderMemoryCard,
     renderMemoryDelta,
-    renderReportMemorySeed,
+    renderReportMemorySeedFromView,
     stripPreferencesFromCard,
 } from "../render.js";
 
@@ -520,13 +520,13 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
         ]);
     });
 
-    it("renderReportMemorySeed includes goal chain, constraints/decisions, and confirmed findings and bounds oversized seeds", () => {
+    it("renderReportMemorySeedFromView includes goal chain, constraints/decisions, and confirmed findings and bounds oversized seeds", () => {
         const entries = deriveEntries([
             entry({ id: "G1", seq: 1, type: "goal", text: "Root goal", confidence: "high", links: [{ relation: "quote_turn", target: "c:0" }] }),
             entry({ id: "C1", seq: 2, type: "constraint", text: "Use FDR < 0.05", confidence: "high", author: { kind: "person", id: "u1" } }),
             entry({ id: "F1", seq: 3, type: "finding", text: "STAT1 elevated", confidence: "high", links: [{ relation: "from_run", target: "run-1" }] }),
         ]);
-        const seed = renderReportMemorySeed(entries);
+        const seed = renderReportMemorySeedFromView(buildEvidenceView("", entries), entries);
         expect(seed).toContain("Root goal");
         expect(seed).toContain("Use FDR < 0.05");
         expect(seed).toContain("STAT1 elevated");
@@ -545,7 +545,7 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
                 }),
             ),
         ]);
-        const boundedSeed = renderReportMemorySeed(largeEntries);
+        const boundedSeed = renderReportMemorySeedFromView(buildEvidenceView("", largeEntries), largeEntries);
         expect(boundedSeed.length).toBeLessThanOrEqual(REPORT_MEMORY_SEED_MAX_CHARS);
         expect(boundedSeed).toContain("Preserve primary goal");
         expect(boundedSeed).toContain("Preserve binding constraint");

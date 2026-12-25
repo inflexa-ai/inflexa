@@ -219,17 +219,6 @@ export function updateRunStatus(
     });
 }
 
-export function promoteFailedToPartial(pool: Querier, runId: string): ResultAsync<boolean, DbError> {
-    return tryMutation("runs.promoteFailedToPartial", async () => {
-        const result = await pool.query({
-            text: `UPDATE cortex_runs SET status = 'partial'
-             WHERE run_id = $1 AND status = 'failed'`,
-            values: [runId],
-        });
-        return (result.rowCount ?? 0) > 0;
-    });
-}
-
 /** One run by id. With a `scope`, a run of a different analysis reads as `null`, the same as an absent run. */
 export function queryRun(pool: RunRowQuerier, runId: string, scope?: { readonly analysisId: string }): ResultAsync<CortexRunRow | null, DbError> {
     return tryQuery("runs.queryRun", async () => {
@@ -324,37 +313,6 @@ export function queryNewestPlanRun(
         });
         const row = result.rows[0];
         return row ? { runId: row.run_id, startedAt: row.started_at } : null;
-    });
-}
-
-/**
- * Read the analysis's non-terminal run activity without coupling it to a
- * conversation thread. The total is counted before the detail limit so a
- * bounded prompt projection can disclose omitted rows.
- */
-export function queryNonTerminalRunsByAnalysis(pool: Querier, analysisId: string, limit = 20): ResultAsync<RunPage, DbError> {
-    return tryQuery("runs.queryNonTerminalRunsByAnalysis", async () => {
-        const countResult = await pool.query({
-            text: `SELECT COUNT(*)::int AS total
-            FROM cortex_runs
-            WHERE analysis_id = $1
-              AND status = 'running'`,
-            values: [analysisId],
-        });
-        const rowsResult = await pool.query({
-            text: `SELECT ${RUN_COLUMNS}
-            FROM cortex_runs
-            WHERE analysis_id = $1
-              AND status = 'running'
-            ORDER BY started_at DESC,
-                     run_id DESC
-            LIMIT $2`,
-            values: [analysisId, limit],
-        });
-        return {
-            runs: rowsResult.rows.map(mapRunRow),
-            total: Number(countResult.rows[0]?.total ?? 0),
-        };
     });
 }
 
