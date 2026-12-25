@@ -153,7 +153,7 @@ reports on existing analysis artifacts only.
 ### Requirement: XML parsing for PubMed and PMC responses
 
 The system SHALL parse PubMed `esummary`/`efetch` XML and PMC full-text XML in
-`harness/src/tools/lib/ncbi-utils.ts`, handling the PubMed DTD structures
+`harness/src/literature/sources/pubmed.ts`, handling the PubMed DTD structures
 (MedlineCitation, Article, Abstract, MeshHeadingList) and the PMC DTD structures
 (body, sec, p).
 
