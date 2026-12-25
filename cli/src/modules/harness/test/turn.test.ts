@@ -232,7 +232,7 @@ describe("runChatTurn gives each refusal of the open", () => {
     });
 
     test("a reference that the harness refuses is invalid_references with its reason", async () => {
-        const start = { kind: "invalid_references", reason: "reference [0].path must be NFC-normalized" } as const;
+        const start = { kind: "invalid_references", reason: "reference [0].path must not be empty or have leading/trailing whitespace" } as const;
 
         expect(await runWith(fakeChatTurns({ start }))).toEqual(start);
     });

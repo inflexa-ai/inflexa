@@ -3,10 +3,11 @@
  * for typed `@` turn references.
  *
  * Identity fields (`path`, `runId`, `stepId`, `findingId`, `columns`) are rejected when
- * they contain control characters, newlines, leading/trailing whitespace, non-NFC code
- * points, or secret patterns so distinct targets never collapse during idempotent resend
- * checks. Display fields (`label`, `scope`) are Unicode-normalized, collapsed to
- * single-line spaces, secret-redacted, and bounded after redaction.
+ * they contain control characters, newlines, leading/trailing whitespace, or secret
+ * patterns so distinct targets never collapse during idempotent resend checks. They keep
+ * their Unicode form, because a host finds a file by its exact name, and two forms of one
+ * name can be two files. Display fields (`label`, `scope`) are Unicode-normalized, collapsed
+ * to single-line spaces, secret-redacted, and bounded after redaction.
  *
  * The view of the app comes with each message, and no person attached it. Thus the check never refuses a view: it removes
  * the unsafe values, cuts the view to its own limit, and names both in the view.
@@ -128,16 +129,16 @@ function validateIdentityField(value: string, fieldName: string): Result<string,
     if (value.trim() !== value || value.length === 0) {
         return err(`reference ${fieldName} must not be empty or have leading/trailing whitespace`);
     }
-    const normalized = value.normalize("NFC");
-    if (normalized !== value) {
-        return err(`reference ${fieldName} must be NFC-normalized`);
-    }
-    return refuseCredential(normalized, fieldName);
+    return refuseCredential(value, fieldName);
 }
 
-/** The schema of a quote admits printable ASCII ids only, thus an id of a quote needs only this test. */
+/**
+ * The value keeps its form, and a credential counts in the value and in its composed form. The schema of a quote admits
+ * printable ASCII ids only, thus an id of a quote needs only this test.
+ */
 function refuseCredential(value: string, fieldName: string): Result<string, string> {
-    return redactSecrets(value) === value ? ok(value) : err(`reference ${fieldName} must not contain credentials or secret tokens`);
+    const isClean = [value, value.normalize("NFC")].every((form) => redactSecrets(form) === form);
+    return isClean ? ok(value) : err(`reference ${fieldName} must not contain credentials or secret tokens`);
 }
 
 function sanitizeDisplayField(value: string, fieldName: string): Result<string, string> {
