@@ -81,7 +81,7 @@ beforeAll(async () => {
     rig = await setupDbosForTests("launch-with-rows");
     if (!DBOS.isInitialized()) await DBOS.launch();
     launcher = createDbosRunLauncher({ pool: rig.pool });
-    (await upsertAnalysis(rig.pool, "a1", null))._unsafeUnwrap();
+    (await upsertAnalysis(rig.pool, "a1"))._unsafeUnwrap();
 });
 
 describe("RunLauncher.launchWith", () => {

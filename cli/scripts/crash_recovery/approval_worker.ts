@@ -135,7 +135,7 @@ const session = {
 };
 
 if (args.mode === "launch") {
-    (await upsertAnalysis(pool, args.analysisId, null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, args.analysisId))._unsafeUnwrap();
 
     // Turn 1: establish a standing `always` grant in `cortex_ask_grants`.
     const t1 = await turns.open(session, {

@@ -25,7 +25,7 @@ const RUN_ID = "3f9a1c2e-0000-4000-8000-000000000001";
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("watch-tool"));
-    (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, "a1"))._unsafeUnwrap();
     (await createThreadStore(pool).createThread({ threadId: "t2", analysisId: "a1", userId: "user-001" }))._unsafeUnwrap();
     (await insertRun(pool, { runId: RUN_ID, analysisId: "a1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
     (

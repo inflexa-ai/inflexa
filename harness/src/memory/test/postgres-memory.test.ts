@@ -30,8 +30,8 @@ let drop: () => Promise<void>;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("memory-postgres"));
-    (await upsertAnalysis(pool, ANALYSIS_A, null))._unsafeUnwrap();
-    (await upsertAnalysis(pool, ANALYSIS_B, null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, ANALYSIS_A))._unsafeUnwrap();
+    (await upsertAnalysis(pool, ANALYSIS_B))._unsafeUnwrap();
 });
 
 afterEach(async () => {

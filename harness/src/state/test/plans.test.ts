@@ -34,8 +34,8 @@ describe("upsertPlan", () => {
         drop = ctx.drop;
         // cortex_plans.analysis_id has an FK to cortex_analysis_state — seed both
         // analyses the parent-scope cases reference.
-        (await upsertAnalysis(pool, "analysis-1", null))._unsafeUnwrap();
-        (await upsertAnalysis(pool, "analysis-2", null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "analysis-1"))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "analysis-2"))._unsafeUnwrap();
     });
 
     afterAll(async () => {
@@ -221,7 +221,7 @@ describe("queryWaitingPlans", () => {
 
     beforeEach(async () => {
         ({ pool, drop } = await withSchema("plans_waiting"));
-        for (const analysisId of ["a1", "a2"]) (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
+        for (const analysisId of ["a1", "a2"]) (await upsertAnalysis(pool, analysisId))._unsafeUnwrap();
         await seedThread("t1", "a1", "u1");
         await seedThread("t2", "a2", "u1");
     });
@@ -388,7 +388,7 @@ describe("queryWaitingPlans", () => {
     it("The plan of a different person, of a different analysis, with no chat, or of an archived chat does not show", async () => {
         await seedThread("t-u2", "a1", "u2");
         await seedThread("t-archived", "a1", "u1", true);
-        (await upsertAnalysis(pool, "a3", null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "a3"))._unsafeUnwrap();
         await seedThread("t3", "a3", "u1");
         await waitingPlan("pln-0000000a", { threadId: "t-u2" });
         await waitingPlan("pln-0000000b", { threadId: null });
@@ -469,8 +469,8 @@ describe("loadPlanRecord", () => {
 
     beforeAll(async () => {
         ({ pool, drop } = await withSchema("plans_record"));
-        (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
-        (await upsertAnalysis(pool, "a2", null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "a1"))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "a2"))._unsafeUnwrap();
     });
 
     afterAll(async () => {
@@ -548,7 +548,7 @@ describe("queryPlanPage", () => {
     beforeAll(async () => {
         ({ pool, drop } = await withSchema("plans_page"));
         for (const analysisId of ["pg-order", "pg-tie", "pg-runs", "pg-title", "pg-pages", "pg-iso-1", "pg-iso-2", "pg-stmt", "pg-empty", "pg-bad"]) {
-            (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
+            (await upsertAnalysis(pool, analysisId))._unsafeUnwrap();
         }
     });
 

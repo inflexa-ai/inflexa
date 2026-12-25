@@ -268,7 +268,7 @@ beforeAll(async () => {
     rig = await setupDbosForTests("run_early_end");
     workspaceRoot = await mkdtemp(join(tmpdir(), "run-early-end-"));
     if (!DBOS.isInitialized()) await DBOS.launch();
-    (await upsertAnalysis(rig.pool, ANALYSIS_ID, null))._unsafeUnwrap();
+    (await upsertAnalysis(rig.pool, ANALYSIS_ID))._unsafeUnwrap();
 });
 
 afterAll(async () => {

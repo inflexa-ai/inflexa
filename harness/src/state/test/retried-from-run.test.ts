@@ -146,7 +146,7 @@ describe("the read of the link on each query that gives run rows", () => {
     let planId: string;
 
     beforeEach(async () => {
-        (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "a1"))._unsafeUnwrap();
         planId = (await insertPlan(pool, { analysisId: "a1", plan: { steps: [] } }))._unsafeUnwrap();
         await failedRun("r-failed", { threadId: "t1", planId });
         (
@@ -197,7 +197,7 @@ describe("the newest retry that each read of a run row gives", () => {
     let planId: string;
 
     beforeEach(async () => {
-        (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "a1"))._unsafeUnwrap();
         planId = (await insertPlan(pool, { analysisId: "a1", plan: { steps: [] } }))._unsafeUnwrap();
         // The source stays `running`, thus the reads of the active runs give it too.
         (await insertRun(pool, { ...SOURCE, planId }))._unsafeUnwrap();

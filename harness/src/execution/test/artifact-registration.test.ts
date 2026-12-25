@@ -484,7 +484,7 @@ describe("registerStepArtifacts — the role and the template of a row", () => {
     it("registers the summary with the step_summary role, and a rendered script with the facts of its template", async () => {
         const { pool, drop } = await withSchema("artifact-registration-template");
         try {
-            (await upsertAnalysis(pool, RID, null))._unsafeUnwrap();
+            (await upsertAnalysis(pool, RID))._unsafeUnwrap();
             const collector = new ProvenanceCollector({ stepId: STEP, runId: RUN });
             collector.recordFileToolWrite({
                 path: `runs/${RUN}/${STEP}/work/qc.R`,

@@ -268,7 +268,7 @@ const RICH_PROFILE = profileResult(
 );
 
 async function seedAnalysis(pool: Pool, analysisId: string): Promise<void> {
-    (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, analysisId))._unsafeUnwrap();
 }
 
 describe("generatePlan loop-driving tool", () => {

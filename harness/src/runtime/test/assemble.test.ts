@@ -114,7 +114,7 @@ describe("the report session handle", () => {
     it("anchors a seeded report thread through the exposed handle", async () => {
         const analysisId = "analysis-assemble";
         const threadId = "thread-assemble";
-        (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, analysisId))._unsafeUnwrap();
         (await createThreadStore(pool).createThread({ userId: "u-1", threadId, analysisId, type: "report" }))._unsafeUnwrap();
 
         // The exposed handle is the runtime's turn-start anchor. The assignment proves
@@ -305,7 +305,7 @@ describe("the approval of the composition", () => {
 
     beforeAll(async () => {
         ({ pool, drop } = await withSchema("assemble_approval"));
-        (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap();
         (await createThreadStore(pool).createThread({ userId: "u-1", threadId: THREAD_ID, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
         (await upsertPlan(pool, { planId: PLAN_ID, analysisId: ANALYSIS_ID, plan }))._unsafeUnwrap();
     });
@@ -383,7 +383,7 @@ describe("the items of the session files of the composition", () => {
         try {
             const analysisId = "analysis-report-ledger";
             const threadId = "thread-report-ledger";
-            (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
+            (await upsertAnalysis(pool, analysisId))._unsafeUnwrap();
             (await createThreadStore(pool).createThread({ userId: "u-1", threadId, analysisId, type: "report" }))._unsafeUnwrap();
             expect(
                 (

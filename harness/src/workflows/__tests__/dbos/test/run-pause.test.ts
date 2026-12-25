@@ -437,7 +437,7 @@ async function prepareRun(
     const analysisId = `a-${runId}`;
     const planId = `pln-${runId.slice(-8)}`;
     const stepIds = Object.keys(values.scripts);
-    (await upsertAnalysis(rig.pool, analysisId, null))._unsafeUnwrap();
+    (await upsertAnalysis(rig.pool, analysisId))._unsafeUnwrap();
     (
         await upsertPlan(rig.pool, {
             planId,
@@ -529,7 +529,7 @@ describe("the pause of a run", () => {
     it("lists a running run with no waits as active work", async () => {
         const runId = rig.nextWorkflowId("run-active-");
         const analysisId = `a-${runId}`;
-        (await upsertAnalysis(rig.pool, analysisId, null))._unsafeUnwrap();
+        (await upsertAnalysis(rig.pool, analysisId))._unsafeUnwrap();
         (await insertRun(rig.pool, { runId, analysisId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
         expect(await createWork({ pool: rig.pool, ...WORK_DEPS }).list(analysisId)).toEqual([
             { workId: runId, kind: "run", analysisId, userId: null, waiting: [] },

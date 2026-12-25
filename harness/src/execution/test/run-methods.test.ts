@@ -17,7 +17,7 @@ let drop: () => Promise<void>;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("run-methods"));
-    (await upsertAnalysis(pool, "an-1", null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, "an-1"))._unsafeUnwrap();
 });
 
 afterEach(async () => {

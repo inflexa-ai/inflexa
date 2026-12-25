@@ -361,7 +361,7 @@ describe("the citation evidence of the pin", () => {
 
     /** A run of a plan whose step `T1S2` cites one claim with `evidence`. */
     async function seedGroundedRun(runId: string, evidence: readonly unknown[] = DOI_EVIDENCE): Promise<void> {
-        (await upsertAnalysis(pool, ANALYSIS, null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, ANALYSIS))._unsafeUnwrap();
         const planId = (
             await insertPlan(pool, {
                 analysisId: ANALYSIS,

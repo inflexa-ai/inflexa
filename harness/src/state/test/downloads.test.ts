@@ -312,7 +312,7 @@ describe("the life of a row", () => {
     });
 
     it("stays when the row of the analysis goes", async () => {
-        (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "a1"))._unsafeUnwrap();
         await write(request(PATHS));
 
         await pool.query("DELETE FROM cortex_analysis_state WHERE analysis_id = 'a1'");

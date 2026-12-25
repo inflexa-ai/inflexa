@@ -188,7 +188,7 @@ describe("Postgres analysis entries", () => {
 
     it("verifies ordered quotes in one query and skips the query for an empty batch", async () => {
         const threadId = "chat-a";
-        unwrapOrThrow(await upsertAnalysis(pool, analysisId, null));
+        unwrapOrThrow(await upsertAnalysis(pool, analysisId));
         unwrapOrThrow(await createThreadStore(pool).createThread({ threadId, analysisId, title: "Quotes", userId: "user-a" }));
         const history = createThreadHistory(pool);
         unwrapOrThrow(

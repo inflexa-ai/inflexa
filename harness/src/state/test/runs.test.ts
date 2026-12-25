@@ -323,7 +323,7 @@ describe("runs: a run of a plan is active only while it runs", () => {
         const ctx = await withSchema("runs_active_plan_run");
         pool = ctx.pool;
         drop = ctx.drop;
-        (await upsertAnalysis(pool, "a-plan", null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "a-plan"))._unsafeUnwrap();
     });
 
     afterAll(async () => {
@@ -385,8 +385,8 @@ describe("queryRunIdsByPlan", () => {
 
     beforeAll(async () => {
         ({ pool, drop } = await withSchema("runs_ids_by_plan"));
-        (await upsertAnalysis(pool, "a-ids", null))._unsafeUnwrap();
-        (await upsertAnalysis(pool, "a-other", null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "a-ids"))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "a-other"))._unsafeUnwrap();
     });
 
     afterAll(async () => {
@@ -456,8 +456,8 @@ describe("queryNewestPlanRun", () => {
 
     beforeAll(async () => {
         ({ pool, drop } = await withSchema("runs_newest_plan_run"));
-        (await upsertAnalysis(pool, "a-newest", null))._unsafeUnwrap();
-        (await upsertAnalysis(pool, "a-other", null))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "a-newest"))._unsafeUnwrap();
+        (await upsertAnalysis(pool, "a-other"))._unsafeUnwrap();
     });
 
     afterAll(async () => {
@@ -518,7 +518,7 @@ describe("the text filter of the run reads", () => {
     beforeAll(async () => {
         ({ pool, drop } = await withSchema("runs_text_filter"));
         for (const analysisId of ["t-dex", "t-win", "t-wild", "t-scope", "t-scope-other", "t-comb", "t-count", "t-notitle"]) {
-            (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
+            (await upsertAnalysis(pool, analysisId))._unsafeUnwrap();
         }
     });
 

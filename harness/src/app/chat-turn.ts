@@ -38,7 +38,6 @@ import { findProviderError, modelFailureOf, type ProviderError } from "../provid
 import { CONVERSATION_PROMPT_CACHE } from "../providers/prompt-cache.js";
 import type { ChatProvider, PromptCachePolicy } from "../providers/types.js";
 import type { ThreadAgentResolver } from "../runtime/assemble.js";
-import { loadAnalysisStatus } from "../state/index.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
 import { instancesOf, runAgentsOfThread } from "../state/agent-instances.js";
 import { renderRoster } from "../agents/instances.js";
@@ -113,9 +112,8 @@ export type PrepareChatTurnResult =
 export type PreparedChatTurn = Extract<PrepareChatTurnResult, { kind: "ok" }> & { readonly opening?: readonly LoopMessage[] };
 
 /**
- * Prepare one chat turn: resolve thread ownership, seed the title, load
- * analysis status, and assemble the message array. Input sanitization stays
- * inside {@link assembleMessages} (applied once to the new user input only).
+ * Prepare one chat turn: resolve thread ownership, seed the title, and assemble the message array. Input sanitization
+ * stays inside {@link assembleMessages} (applied once to the new user input only).
  */
 export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: PrepareChatTurnParams, session: ChatTurnSession): Promise<PrepareChatTurnResult> {
     const checkedRefs = sanitizeTurnReferences(params.references);
@@ -232,21 +230,20 @@ export async function openThread(
     return { kind: "ok", threadType: existing.threadType, model: existing.model };
 }
 
-/** The analysis context, the project map, and the roster of a turn. A failed read gives the fallback of its kind. */
+/** The project map and the roster of a turn. A failed read gives the fallback of its kind. */
 export async function readTurnContext(
     deps: Pick<PrepareChatTurnDeps, "pool" | "resolveProjectView" | "logger">,
     session: ViewSession,
     threadId: string,
-): Promise<{ readonly analysisContext: string | null; readonly projectMapContext?: string; readonly rosterContext?: string }> {
+): Promise<{ readonly projectMapContext?: string; readonly rosterContext?: string }> {
     const { pool } = deps;
     const { analysisId } = analysisScopeOf(session.scope);
-    const analysisState = await loadAnalysisStatus(pool, analysisId).unwrapOr(null);
     // A failed read of the roster keeps the last stored roster record, because a record of a kind comes only with a new text.
     const roster = await instancesOf(pool, threadId).andThen((instances) =>
         runAgentsOfThread(pool, { analysisId, threadId }).map((runAgents) => renderRoster(instances, runAgents)),
     );
     const projectMapContext = await readProjectMap(deps.resolveProjectView, session, deps.logger ?? createNoopLogger());
-    return { analysisContext: analysisState?.context ?? null, projectMapContext, rosterContext: roster.unwrapOr(undefined) };
+    return { projectMapContext, rosterContext: roster.unwrapOr(undefined) };
 }
 
 /** The runtime values of a turn. `assembleCoreRuntime` gives them to the turn workflow. */
