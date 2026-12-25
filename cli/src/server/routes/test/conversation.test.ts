@@ -290,7 +290,6 @@ function routesWith(o: Options = {}): ReturnType<typeof conversationRoutes<Queri
         ...DEFAULT_CONVERSATION_ROUTE_OPTS,
         threads: () => store,
         loadPage: () => okAsync({ turns: [], before: null }),
-        retract: () => okAsync({ kind: "retracted", messages: 2 }),
         activeTurnId: () => okAsync(null),
         liveTurns: () => okAsync([]),
         runTurn: () => Promise.resolve({ kind: "ok", opened: true, finishReason: "stop", fallbackText: "" }),
@@ -350,7 +349,6 @@ describe("the Postgres handle of each conversation route", () => {
                 resolveConversationThread: (...args) => took("resolveConversationThread", handle, store.resolveConversationThread(...args)),
             }),
             loadPage: (handle) => took("loadPage", handle, okAsync({ turns: [], before: null })),
-            retract: (handle) => took("retract", handle, okAsync({ kind: "retracted", messages: 2 })),
             activeTurnId: (handle) => took("activeTurnId", handle, okAsync("turn-live")),
             liveTurns: (handle) => took("liveTurns", handle, okAsync([])),
             runTurn: () => Promise.resolve({ kind: "queued", turnId: "turn-live", itemId: "m-1" }),
@@ -376,13 +374,12 @@ describe("the Postgres handle of each conversation route", () => {
         expect(await handlesOf(path, { method })).toEqual(new Set(handles));
     });
 
-    test("only the resolve of the conversation thread and the retraction of a turn take the pool", async () => {
+    test("only the resolve of the conversation thread takes the pool", async () => {
         seedAnalysisRow();
         expect(await handlesOf(`/${A}/conversation`)).toEqual(new Set(["listThreads: reads", "resolveConversationThread: pool", "liveTurns: reads"]));
         expect(await handlesOf(`${THREAD}/chat`, json("POST", { messageId: "m-1", message: "hello" }))).toEqual(
             new Set(["getThread: reads", "resolveConversationThread: pool"]),
         );
-        expect(await handlesOf(`${THREAD}/retract`, json("POST", {}))).toEqual(new Set(["getThread: reads", "retract: pool"]));
     });
 });
 
@@ -784,20 +781,6 @@ describe("the thread routes", () => {
         const response = await routes.request(`/${A}/threads/${T}/messages`);
         expect(response.status).toBe(500);
         expect(await response.json()).toMatchObject({ error: "internal_error" });
-    });
-
-    test("POST {T}/retract passes `ifOrphan` to the store and gives its outcome", async () => {
-        const calls: boolean[] = [];
-        const routes = routesWith({
-            retract: (_pool, _id, ifOrphan) => {
-                calls.push(ifOrphan);
-                return okAsync(ifOrphan ? { kind: "not-orphaned" } : { kind: "retracted", messages: 3 });
-            },
-        });
-        expect(await (await routes.request(`/${A}/threads/${T}/retract`, json("POST", {}))).json()).toEqual({ kind: "retracted", messages: 3 });
-        expect(await (await routes.request(`/${A}/threads/${T}/retract`, json("POST", { ifOrphan: true }))).json()).toEqual({ kind: "not-orphaned" });
-        expect(calls).toEqual([false, true]);
-        expect((await routes.request(`/${A}/threads/missing/retract`, json("POST", {}))).status).toBe(404);
     });
 
     test("a thread route gives 503 `unavailable` until the runtime is ready", async () => {

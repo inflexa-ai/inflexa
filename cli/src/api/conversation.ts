@@ -151,7 +151,7 @@ export type TurnSummary = {
     startedAt: string;
     endedAt?: string;
     durationMs?: number;
-    /** True when the opening of the turn landed on the thread, thus a retract has a turn to remove. */
+    /** True when the opening of the turn landed on the thread. */
     opened?: boolean;
     turnUsage?: TokenUsageRollup;
     /** The final assistant text of a turn that ended, for a client that saw no text stream. */
@@ -181,14 +181,6 @@ export type InterruptTurnResponse = {
     turnId: string;
     outcome: "interrupted" | "sent" | "no_request" | "not_found";
 };
-
-/** The body of `POST {T}/retract`. With `ifOrphan`, the server removes the tail turn only when it has no assistant row. */
-export type RetractRequest = {
-    ifOrphan?: boolean;
-};
-
-/** The body of `POST {T}/retract`. `not-orphaned`: the tail turn has an answer, thus `ifOrphan` removed nothing. */
-export type RetractResponse = { kind: "retracted"; messages: number } | { kind: "empty-thread" } | { kind: "no-user-turn" } | { kind: "not-orphaned" };
 
 /** The body of `POST {A}/asks/:askId/answer`: the harness `AskReply`. A reject feedback has a maximum of 2000 characters. */
 export type AskReply = HarnessAskReply;

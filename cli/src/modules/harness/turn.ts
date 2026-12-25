@@ -1,19 +1,12 @@
-import { type ResultAsync, okAsync } from "neverthrow";
 import {
-    createThreadHistory,
     makeLocalAuth,
     type AgentFinish,
     type ChatTurnEnd,
     type ChatTurns,
     type ChatTurnSession,
-    type DbError,
-    type RetractOutcome,
-    type ThreadHistory,
     type ThreadType,
     type TurnReference,
 } from "@inflexa-ai/harness";
-import type { Connectable } from "@inflexa-ai/harness/lib/db-result.js";
-import type { Querier } from "@inflexa-ai/harness/state/db.js";
 
 import { getLogger } from "../../lib/log.ts";
 import { currentUserEmail } from "../auth/whoami.ts";
@@ -260,62 +253,4 @@ function outcomeOfEnd(end: ChatTurnEnd | null): TurnOutcome {
             throw new Error(`unhandled turn status: ${JSON.stringify(exhaustive)}`);
         }
     }
-}
-
-/** What the thread store reads of the pool: the direct `query` and the transactional `connect`. A `pg.Pool` satisfies it. */
-export type ThreadPool = Querier & Connectable;
-
-/**
- * Remove a thread's most recent turn durably — the tail-turn half of a TUI retract. Built over
- * `createThreadHistory(pool)` of the pool that the turn wrote through (the factory is a stateless
- * closure over the pool, so a fresh instance is equivalent). Returns the harness {@link RetractOutcome}
- * (or a `DbError`) verbatim for the caller to reduce: `retracted` removed the orphan, while
- * `empty-thread`/`no-user-turn` removed nothing.
- */
-export function retractTailTurn(pool: ThreadPool, threadId: string): ResultAsync<RetractOutcome, DbError> {
-    return createThreadHistory(pool).retractLastTurn(threadId);
-}
-
-/**
- * The outcome of {@link healTailOrphan}: whatever the tail retract reported, plus the one verdict only
- * the heal can reach — the tail is a real, answered turn, so there is no orphan and nothing was touched.
- */
-export type HealOutcome = RetractOutcome | { readonly kind: "not-orphaned" };
-
-/**
- * Injectable store edge so {@link healTailOrphan}'s three verdicts are unit-testable offline (no
- * Postgres) — mirrors {@link ChatTurnSeams}. Production callers omit the trailing argument and get the
- * real `createThreadHistory`; tests pass a fake thread store staged at the tail shape under test.
- */
-export type HealSeams = {
-    /** Build the thread store over the pool. Real: `createThreadHistory`. */
-    readonly history: (pool: ThreadPool) => ThreadHistory;
-};
-
-const realHealSeams: HealSeams = { history: createThreadHistory };
-
-/**
- * Remove a thread's tail turn ONLY IF it still looks like the orphan a failed retract left behind — a
- * turn with no assistant row: the user message and its context records.
- *
- * The check exists because the fault that schedules a heal is ambiguous about what it left on disk. A
- * retract commits in one transaction, but a `COMMIT` whose acknowledgement is lost (a connection dropped
- * at exactly the wrong moment) surfaces as a `DbError` from a transaction the server actually applied. A
- * blind retry would then take a SECOND turn off the tail — the previous, fully-answered exchange —
- * silently destroying real history to undo something already undone. Re-reading the tail first turns
- * that into a no-op: if the orphan is gone, the tail is an answered turn and the heal declines.
- *
- * One whole-thread read. `loadAll` hands back the grouping it already computed, so the tail turn is
- * the last element rather than a second read indexed by a count the first one yielded. The full read
- * is affordable precisely because this path is reached only after a database fault, never on a
- * healthy retract.
- */
-export function healTailOrphan(pool: ThreadPool, threadId: string, seams: HealSeams = realHealSeams): ResultAsync<HealOutcome, DbError> {
-    const history = seams.history(pool);
-    return history.loadAll(threadId).andThen((turns) => {
-        const tail = turns.at(-1);
-        if (!tail) return okAsync<HealOutcome, DbError>({ kind: "empty-thread" });
-        if (tail.some((row) => row.message.role === "assistant")) return okAsync<HealOutcome, DbError>({ kind: "not-orphaned" });
-        return history.retractLastTurn(threadId);
-    });
 }

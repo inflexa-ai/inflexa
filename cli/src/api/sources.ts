@@ -107,7 +107,7 @@ export type SourceView = {
 /** The body of `GET /api/v1/projects/:projectId/sources`: the sources of the project, with no items. */
 export type SourceList = ListEnvelope<"sources", SourceView>;
 
-/** The body of `GET /api/v1/projects/:projectId/sources/:sourceId`: the source with the whole report of its last pass. */
+/** The body of `POST /api/v1/projects/:projectId/sources/:sourceId/refresh`: the source with the whole report of its last pass. */
 export type SourceDetail = SourceView & {
     /** The report of the last pass, or `null` before the first pass. */
     lastPass: PassReport | null;
