@@ -69,6 +69,16 @@ describe("sanitizeTurnReferences", () => {
         expect(reversedRange.isErr()).toBe(true);
     });
 
+    it("scenario: A file name with a decomposed accent", () => {
+        // The name that the file API of macOS gives to a new file "Zellgröße Übersicht.csv".
+        const path = "/a1/data/inputs/f1/Zellgro\u0308\u00dfe U\u0308bersicht.csv";
+        const decomposed = { kind: "file" as const, path, selection: { columns: ["Gro\u0308\u00dfe"] } };
+        const composed = { ...decomposed, path: path.normalize("NFC") };
+
+        expect(sanitizeTurnReferences([decomposed, composed])._unsafeUnwrap()).toEqual([decomposed, composed]);
+        expect(canonicalTurnReferences([decomposed])).not.toBe(canonicalTurnReferences([composed]));
+    });
+
     it("rejects identity fields containing control characters, newlines, leading/trailing whitespace, or secrets", () => {
         expect(sanitizeTurnReferences([{ kind: "file", path: "/a1/de.csv\n" }]).isErr()).toBe(true);
         expect(sanitizeTurnReferences([{ kind: "file", path: " /a1/de.csv" }]).isErr()).toBe(true);
