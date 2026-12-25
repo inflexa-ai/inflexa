@@ -27,6 +27,7 @@ import { browserSessionRoutes } from "./routes/browser_session.ts";
 import { conversationRoutes, DEFAULT_CONVERSATION_ROUTE_OPTS } from "./routes/conversation.ts";
 import { customizationRoutes } from "./routes/customization.ts";
 import { evidenceRoutes } from "./routes/evidence.ts";
+import { evidencePinRoutes } from "./routes/evidence_pins.ts";
 import { fileSearchRoutes } from "./routes/file_search.ts";
 import { fsRoutes } from "./routes/fs.ts";
 import { FAVICON_PNG, guiRoutes } from "./routes/gui.ts";
@@ -121,6 +122,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1/projects", projectRoutes(DEFAULT_PROJECT_ROUTE_OPTS));
     app.route("/api/v1/projects/:projectId/sources", sourceRoutes(deps.boot, DEFAULT_SOURCE_ROUTE_OPTS));
     app.route("/api/v1/projects/:projectId/files", fileSearchRoutes(deps.boot));
+    app.route("/api/v1/projects/:projectId/evidence-pins", evidencePinRoutes());
     app.route("/api/v1", machineRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1", storeRoutes());
     app.route("/api/v1/structures", structureRoutes());
