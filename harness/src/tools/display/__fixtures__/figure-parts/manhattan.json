@@ -305,7 +305,8 @@
                             "color": "#0072b2",
                             "opacity": 0.85
                         },
-                        "symbolSize": 3
+                        "symbolSize": 3,
+                        "z": 2
                     },
                     {
                         "type": "scatter",
@@ -526,7 +527,8 @@
                             "color": "#94a3b8",
                             "opacity": 0.85
                         },
-                        "symbolSize": 3
+                        "symbolSize": 3,
+                        "z": 2
                     },
                     {
                         "type": "scatter",
@@ -747,7 +749,8 @@
                             "color": "#0072b2",
                             "opacity": 0.85
                         },
-                        "symbolSize": 3
+                        "symbolSize": 3,
+                        "z": 2
                     },
                     {
                         "type": "scatter",

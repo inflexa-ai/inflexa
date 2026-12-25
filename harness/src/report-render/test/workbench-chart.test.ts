@@ -367,6 +367,25 @@ describe("the chart of a view for the workbench", () => {
     });
 });
 
+describe("the null points of a dense plot", () => {
+    it.each([
+        ["an MA plot", { type: "ma", x: "depth", y: "effect", p: "p" }],
+        ["a volcano plot", { type: "volcano", x: "effect", y: "p" }],
+    ] as const)("draw under the other points of %s", (_name, chart) => {
+        const { option } = chartOf(viewOf(chart));
+
+        const svg = renderChartSvg(echarts, option, chartPageSize(320))._unsafeUnwrap();
+        const fills = svg.split("<path").flatMap((part) => {
+            const fill = part.split(' fill="')[1]?.split('"')[0];
+            return fill === undefined || fill === "none" ? [] : [fill];
+        });
+        const nulls = fills.flatMap((fill, place) => (fill === MUTED_CHART_COLOR ? [place] : []));
+        const others = fills.flatMap((fill, place) => (fill === MUTED_CHART_COLOR ? [] : [place]));
+        expect([nulls.length, others.length]).not.toContain(0);
+        expect(Math.max(...nulls)).toBeLessThan(Math.min(...others));
+    });
+});
+
 describe("the paint of many points", () => {
     /** `groups` layers with the same count of points. */
     const rows = (count: number, groups = 1): ChartRow[] =>
