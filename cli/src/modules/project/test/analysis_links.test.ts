@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { openWithNoLink } from "../../../server/routes/files.ts";
-import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../analysis/output.ts";
 import { writeMarker } from "../../anchor/marker.ts";
 import { analysisPathOf, DEFAULT_LINK_READS, type LinkReads } from "../analysis_links.ts";
@@ -99,4 +99,23 @@ test("the target of a link of the workspace that becomes a link to outside after
 
 test("an unknown analysis gives null", async () => {
     expect((await analysisPathOf("none", join(outside, "a.csv")))._unsafeUnwrap()).toBeNull();
+});
+
+test("a link of the workspace leads to a file of a folder source, and not to a hidden folder of it", async () => {
+    attachTestSource("a1", outside, true);
+    mkdirSync(join(outside, ".inflexa"));
+    writeFileSync(join(outside, ".inflexa", "a.csv"), "hidden");
+    symlinkSync(join(outside, "a.csv"), join(workspace, "runs", "data.csv"));
+    symlinkSync(join(outside, ".inflexa", "a.csv"), join(workspace, "runs", "hidden.csv"));
+    expect((await analysisPathOf("a1", join(workspace, "runs", "data.csv")))._unsafeUnwrap()).toEqual({ type: "at", path: join(outside, "a.csv") });
+    expect((await analysisPathOf("a1", join(workspace, "runs", "hidden.csv")))._unsafeUnwrap()).toEqual({ type: "outside_project" });
+
+    mkdirSync(join(outside, "cells.zarr", ".zattrs"), { recursive: true });
+    writeFileSync(join(outside, "cells.zarr", ".zgroup"), "{}");
+    symlinkSync(join(outside, "cells.zarr"), join(workspace, "runs", "cells.zarr"));
+    expect((await analysisPathOf("a1", join(workspace, "runs", "cells.zarr", ".zgroup")))._unsafeUnwrap()).toEqual({
+        type: "at",
+        path: join(outside, "cells.zarr", ".zgroup"),
+    });
+    expect((await analysisPathOf("a1", join(workspace, "runs", "cells.zarr", ".zattrs")))._unsafeUnwrap()).toEqual({ type: "outside_project" });
 });

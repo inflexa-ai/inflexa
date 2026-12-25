@@ -110,6 +110,13 @@ describe("a link in a folder that an agent can write", () => {
         }
     });
 
+    test("a link to a hidden folder of the Local files is refused (scenario: A link of the workspace to a hidden folder of a source)", async () => {
+        mkdirSync(join(study, ".inflexa"));
+        writeFileSync(join(study, ".inflexa", "table.csv"), CSV);
+        symlinkSync(join(study, ".inflexa", "table.csv"), join(workspace, "hidden.csv"));
+        expect(await answers(join(workspace, "hidden.csv"))).toEqual(REFUSED);
+    });
+
     test("a link to nothing answers 404, as an absent path", async () => {
         symlinkSync(join(outside, "none.csv"), join(workspace, "dead.csv"));
         expect(await answers(join(workspace, "dead.csv"))).toMatchObject({ preview: { status: 404 }, read: { status: 404 } });
