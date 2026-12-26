@@ -122,9 +122,9 @@ const answersOf = (verdict: BundleVerdict): Record<Question, Record<Exclude<Stat
 };
 
 /** Whether a record that is not in the bundle can explain why a receipt does not agree. The records of another log are never there. */
-function canDeclarationExplain({ operators, results: { inclusion } }: BundleVerdict, { code, origin }: Reason): boolean {
+function canDeclarationExplain({ operators, results: { inclusion } }: BundleVerdict, { code, origin, isBeyondLoss }: Reason): boolean {
     const isLogShown = operators !== null && inclusion.reasons.every(({ folder }) => folder !== "log/");
-    return ["conflict", "fork"].includes(stateOf([code])) && (origin !== undefined || !isLogShown);
+    return isBeyondLoss !== true && ["conflict", "fork"].includes(stateOf([code])) && (origin !== undefined || !isLogShown);
 }
 
 function answerOf(verdict: BundleVerdict, question: Question): string {

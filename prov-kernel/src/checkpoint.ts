@@ -141,16 +141,18 @@ export function checkReceipts<E>({ reader, checkpoint, trustFile, receipts, decl
             return ok<Receipt>({ tree, isOfThisLog: code === null, code });
         });
 
-    function codesOf({ tree, isOfThisLog, code }: Receipt, roots: ReadonlyMap<string, ReadonlySet<string>>): Set<ReasonCode> {
-        const codes = new Set<ReasonCode>();
-        if (isOfThisLog) return codes;
+    function noteReceipt({ tree, isOfThisLog, code }: Receipt, at: number, roots: ReadonlyMap<string, ReadonlySet<string>>): void {
+        if (isOfThisLog) return;
+        const origin = tree === null || tree.origin === own.origin ? undefined : tree.origin;
         const isLost = tree?.origin === own.origin && declared.lost.some(({ first, last }) => first < tree.size && tree.size <= last + 1);
         const rootCount = tree === null ? 0 : (roots.get(placeOf(tree))?.size ?? 0);
-        // A loss explains one lost tree beside one tree of this log, and this log has no tree above its own size.
-        if (rootCount > 1) codes.add(isLost && tree.size <= own.size && rootCount === 2 ? "DECLARED_LOSS" : "TWO_ROOTS");
+        // A loss explains one lost tree beside one tree of its log. An empty tree has no leaf to lose, and this log has no tree above its own size.
+        const canLossExplain = tree !== null && rootCount === 2 && tree.size > 0 && (origin !== undefined || tree.size <= own.size);
+        const codes = new Set<ReasonCode>();
+        if (rootCount > 1) codes.add(isLost && canLossExplain ? "DECLARED_LOSS" : "TWO_ROOTS");
         // The correct proof of this log does not connect a lost tree. A limit says nothing about the tree.
         if (code !== null) codes.add(isLost && code !== "LIMIT" ? "DECLARED_LOSS" : code);
-        return codes;
+        for (const found of codes) reasons.note(["receipts"], found, at, 1, origin, found === "TWO_ROOTS" && !canLossExplain ? true : undefined);
     }
 
     return safeTry(async function* () {
@@ -163,10 +165,7 @@ export function checkReceipts<E>({ reader, checkpoint, trustFile, receipts, decl
             const known = roots.get(placeOf(tree)) ?? new Set<string>();
             roots.set(placeOf(tree), known.add(tree.root));
         }
-        for (const [at, receipt] of found.entries()) {
-            const { origin = own.origin } = receipt.tree ?? {};
-            for (const code of codesOf(receipt, roots)) reasons.note(["receipts"], code, at, 1, origin === own.origin ? undefined : origin);
-        }
+        for (const [at, receipt] of found.entries()) noteReceipt(receipt, at, roots);
         return ok(undefined);
     });
 }

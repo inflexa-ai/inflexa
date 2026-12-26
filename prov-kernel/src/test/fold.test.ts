@@ -1,3 +1,4 @@
+import { heapStats } from "bun:jsc";
 import { describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -8,7 +9,7 @@ import { canonicalText } from "../canonical.js";
 import { createProvDocumentModel, PROV_UNIFY_OPTIONS } from "../document.js";
 import { MAX_ENTRY_PAYLOAD } from "../dsse.js";
 import { applyProvEvent, applyProvEventDelta, type ProvEvent } from "../events.js";
-import { createFoldV1, divideDelta, type Folded, type FoldEntry, type FoldError } from "../fold.js";
+import { createFoldV1, divideDelta, type Fold, type Folded, type FoldEntry, type FoldError } from "../fold.js";
 import { deriveLineageModel } from "../lineage.js";
 import { type JsonObject, jsonObject, openStatement, signStatement } from "../predicates.js";
 import { entryOf, GOLDEN_ANALYSIS, GOLDEN_NAMES, goldenEntries, goldenEvents, otherEntries } from "./golden_history.js";
@@ -97,6 +98,7 @@ const digest = (value: unknown): string =>
     createHash("sha256")
         .update(canonicalText(value) ?? "")
         .digest("hex");
+const range = (count: number): number[] => Array.from({ length: count }, (_, at) => at);
 const act = (attributes: JsonObject): JsonObject => ({ activity: { "inflexa:run-r1": attributes } });
 
 /** The histories of T5. Each letter is a writer, thus each arrival is an order in which the writers win the race to the log. */
@@ -228,6 +230,63 @@ describe("the arrival", () => {
         };
         // The first record is kept as its text, thus its own copies count until the second entry.
         expect(keptWith(1000) - keptWith(1)).toBeLessThan(1000 * 200);
+    });
+
+    test("the estimate counts a value of two different lists one time", () => {
+        const folding = createFoldV1();
+        const values = Array.from({ length: 1000 }, (_, at) => at);
+        const add = (order: number, record: JsonObject): number => {
+            const before = folding.kept();
+            folding.add({ eventId: String(order), scope: "s", order, delta: { entity: { e: record } } });
+            return folding.kept() - before;
+        };
+        // The first record is kept as its text, thus the first list comes in the second entry.
+        add(0, {});
+        const first = add(1, { "inflexa:x": values });
+        // Each later list has the cost of its entry, and that of its new values.
+        expect(add(2, { "inflexa:x": [...values].reverse() })).toBeLessThan(first / 100);
+        expect(add(3, { "inflexa:x": [...values, 1000] })).toBeLessThan(first / 100);
+    });
+
+    // The two maps of a record grow by a factor, thus a count that is just above a power of two needs the most memory for each attribute.
+    test.each<[name: string, first: number[], second: number[]]>([
+        ["the same value two times", [0], [0, 0]],
+        ["one more value", [0], [0, 1]],
+        ["another value", [0], [1]],
+        ["the other order of 17 values", range(17), range(17).reverse()],
+    ])("the estimate is not less than the memory of a list that becomes a set: %s", (_, first, second) => {
+        const [records, attributes] = [4, 4100];
+        const live = (): number => {
+            Bun.gc(true);
+            // `heapSize` includes `extraMemorySize`.
+            return heapStats().heapSize;
+        };
+        const add = (folding: Fold, record: number, list: number[] | null): void => {
+            const valueOf = (at: number): string[] => (list ?? []).map((item) => `value ${String(record)} ${String(at)} ${String(item)}`);
+            const content = Object.fromEntries(Array.from({ length: list === null ? 0 : attributes }, (__, at) => [`x${String(at)}`, valueOf(at)]));
+            const delta = { entity: { [`e${String(record)}`]: content } };
+            folding.add({ eventId: "e", scope: "s", order: 0, delta: jsonObject.parse(JSON.parse(JSON.stringify(delta))) });
+        };
+        const fill = (): Fold => {
+            const folding = createFoldV1();
+            for (let record = 0; record < records; record++) for (const list of [null, first, second]) add(folding, record, list);
+            return folding;
+        };
+        // The first fold is for the memory that the code itself needs one time.
+        fill();
+        const before = live();
+        const folding = fill();
+        expect(live() - before).toBeLessThan(folding.kept());
+        expect(folding.result().isOk()).toBe(true);
+    });
+
+    test.each<[name: string, recordOf: (order: number) => JsonObject]>([
+        ["a new value in each entry", (order) => ({ "inflexa:x": `${String(order)} ${"x".repeat(1000)}` })],
+        ["a new attribute in each entry", (order) => ({ [`inflexa:${String(order)}${"x".repeat(1000)}`]: 1 })],
+    ])("the estimate is not less than the document: %s", (_, recordOf) => {
+        const folding = createFoldV1();
+        for (let order = 0; order < 200; order++) folding.add({ eventId: String(order), scope: "s", order, delta: { entity: { e: recordOf(order) } } });
+        expect(folding.kept()).toBeGreaterThan(folding.result()._unsafeUnwrap().document.length);
     });
 
     test("a history with no amended attribute never needs the history", () => {
