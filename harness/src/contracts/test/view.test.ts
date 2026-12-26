@@ -207,6 +207,49 @@ describe("a view", () => {
         expect(refusalOf(volume({ camera: { center: [0, 0], zoom: 0 } }))).toStartWith("camera.zoom: Too small");
     });
 
+    it("scenario: A free shape", () => {
+        const image = (region: object | null): object => ({ kind: "image", source, region });
+        const corners = [
+            [0, 0],
+            [4, 0],
+            [6, 3],
+            [4, 6],
+            [0, 6],
+        ];
+        expect(ViewSchema.parse(image({ corners }))).toMatchObject({ region: { corners, saved: null } });
+        expect(ViewSchema.parse(image({ x: [0, 4], y: [0, 6] }))).toMatchObject({ region: { x: [0, 4], y: [0, 6], saved: null } });
+        expect(refusalOf(image({ corners: corners.slice(0, 2) }))).toStartWith("region");
+        expect(ViewSchema.parse({ kind: "image", source })).toMatchObject({ region: null });
+    });
+
+    it("scenario: A shape on some slices", () => {
+        const volume = (region: object): object => ({ kind: "volume", source, plane: "sagittal", region });
+        const corners = [
+            [1, 2, 3],
+            [1, 8, 3.5],
+            [1, 8, 9],
+        ];
+        expect(ViewSchema.parse(volume({ corners, through: [12, 8, 9] }))).toMatchObject({ region: { corners, through: [12, 8, 9], saved: null } });
+        expect(ViewSchema.parse(volume({ corners }))).toMatchObject({ region: { through: null } });
+        expect(refusalOf(volume({ corners: [...corners, [1, 2]] }))).toStartWith("region.corners.3");
+        expect(ViewSchema.parse({ kind: "volume", source })).toMatchObject({ region: null });
+    });
+
+    it("scenario: An unsaved shape", () => {
+        const box = { kind: "box", x: [0, 1], y: [0, 1] };
+        const cells = (rule: object): object => ({ kind: "cells", source, selection: { rule } });
+        expect(ViewSchema.parse(cells(box))).toMatchObject({ selection: { rule: { ...box, saved: null } } });
+        const saved = { id: "r1", name: "T cells" };
+        expect(ViewSchema.parse(cells({ ...box, saved }))).toMatchObject({ selection: { rule: { saved } } });
+    });
+
+    it("scenario: Two cells of a notebook", () => {
+        const file = (place: object): object => ({ kind: "file", source, place: { kind: "cells", ...place } });
+        expect(ViewSchema.parse(file({ from: 3, to: 4 }))).toMatchObject({ place: { kind: "cells", from: 3, to: 4 } });
+        expect(refusalOf(file({ from: 4, to: 3 }))).toStartWith("place.from");
+        expect(refusalOf(file({ from: 0, to: 3 }))).toStartWith("place.from");
+    });
+
     it("scenario: An earlier view of a volume", () => {
         expect(ViewSchema.parse({ kind: "volume", source, place: [1, 2, 3] })).toMatchObject({ place: [1, 2, 3], camera: null, slice: null });
     });

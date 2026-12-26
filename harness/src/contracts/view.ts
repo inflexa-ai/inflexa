@@ -8,10 +8,12 @@
  * leave such a member out, and the parse gives it back. The other defaults are the kind `region` of a region filter of
  * cells, and the plane `axial` of a volume.
  *
- * Browser-safe: imports only `zod`.
+ * Browser-safe: imports only `zod` and the modules beside it.
  */
 
 import { z } from "zod";
+
+import { MAX_REGION_CORNERS, MIN_REGION_CORNERS, RegionPointSchema, VOLUME_PLANES } from "./file-regions.js";
 
 /** The version of the shape. Each holder of a `View` keeps the version beside it: the reference of a message, and the state of an app. */
 export const VIEW_VERSION = 1;
@@ -467,11 +469,21 @@ const tableState = z
 
 const pair = z.tuple([z.number(), z.number()]);
 
+const saved = orNull(z.strictObject({ id, name: z.string().min(1) })).describe("The saved region that the shape shows. Null is a shape that nobody saved.");
+
 /** A place on one map of cells, in the values of its axes. */
 const cellRegion = z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("box"), x: pair, y: pair }),
-    z.strictObject({ kind: z.literal("lasso"), corners: lassoCorners }),
+    z.strictObject({ kind: z.literal("box"), x: pair, y: pair, saved }),
+    z.strictObject({ kind: z.literal("lasso"), corners: lassoCorners, saved }),
 ]);
+
+const imageRegion = z.union([z.strictObject({ x: pair, y: pair, saved }), z.strictObject({ corners: lassoCorners, saved })]);
+
+const volumeRegion = z.strictObject({
+    corners: z.array(RegionPointSchema).min(MIN_REGION_CORNERS).max(MAX_REGION_CORNERS),
+    through: orNull(RegionPointSchema).describe("A point on the last slice of the region. Null is one slice."),
+    saved,
+});
 
 /** One condition of the shown cells. A filter with no kind is a region. */
 const cellFilter = z.discriminatedUnion("kind", [
@@ -516,6 +528,10 @@ export const ViewSchema = z.discriminatedUnion("kind", [
             z.discriminatedUnion("kind", [
                 z.strictObject({ kind: z.literal("page"), page: z.int().min(1) }),
                 z.strictObject({ kind: z.literal("line"), line: z.int().min(1) }),
+                z
+                    .strictObject({ kind: z.literal("cells"), from: z.int().min(1), to: z.int().min(1) })
+                    .refine(isRising, RANGE_ENDS)
+                    .describe("The cells of a notebook by their place in the file, not by their execution count."),
             ]),
         ),
         hideCode: z.boolean().default(false).describe("The code of a notebook."),
@@ -569,12 +585,12 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         camera: orNull(z.strictObject({ center: pair, zoom: z.number().positive() })).describe(
             "The middle in pixels of the full image, and the pixels of the screen for each pixel of the full image. Null shows the whole image.",
         ),
-        region: orNull(z.strictObject({ x: pair, y: pair })).describe("The selected rectangle of the shown image, in its pixels."),
+        region: orNull(imageRegion).describe("The selected rectangle or free shape of the shown image, in pixels of the full image."),
     }),
     z.strictObject({
         kind: z.literal("volume"),
         source,
-        plane: z.enum(["axial", "coronal", "sagittal"]).default("axial"),
+        plane: z.enum(VOLUME_PLANES).default("axial"),
         place: orNull(z.tuple([z.number(), z.number(), z.number()])).describe("The point of the three planes, in mm."),
         slice: orNull(z.int().min(0)).describe(
             "From 0, as the slider counts: along the shown plane from the right, the back, or the feet of the patient, or in the order of the series for tilted and uneven slices. `place` wins over it. Null of both is the middle.",
@@ -583,6 +599,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
             "The middle in mm of the shown plane, and the pixels of the screen for each mm. Null shows the whole slice.",
         ),
         window: orNull(pair),
+        region: orNull(volumeRegion).describe("The selected shape on one slice of `plane`: x, y, and z of each corner in mm in RAS."),
     }),
     z.strictObject({
         kind: z.literal("genome"),
