@@ -25,7 +25,11 @@ COPY --from=packages /app/.venv ./.venv
 COPY data_reader ./data_reader
 RUN .venv/bin/python -m compileall -q data_reader
 # AWS Lambda starts each file of this folder, and this one gives the calls of a function to the port. Nothing else reads the folder.
-COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1dfea3f6a9a1e9c65fdac80aa4919b6085e746615530f43f57d2f1 /lambda-adapter /opt/extensions/lambda-adapter
+# It is version 1.1.0, from the first image that we published. Its own registry refuses downloads of shared addresses, see the README.
+COPY --from=ghcr.io/inflexa-ai/data-reader:20261226-dbf8715@sha256:f593d3a16536bdfc2e7dbada7957a5f4bb7ae0f1afcd77bda0ebab01c8e7a6c2 /opt/extensions/lambda-adapter /opt/extensions/lambda-adapter
+# The files of the upstream image public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0, for amd64 and for arm64.
+RUN sha256sum /opt/extensions/lambda-adapter \
+ | grep -E '^(358b36689e564ba479aba244916ba5226e18d7d01f4bf6bf164088552a71c40d|317590a03cf57b695c2075c6f42c01cc22ce50d5eb21d6b7ca844cba0403dedc) '
 USER 65532:65532
 EXPOSE 8080
 CMD [".venv/bin/python", "-m", "data_reader"]
