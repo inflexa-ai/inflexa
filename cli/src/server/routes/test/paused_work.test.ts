@@ -272,7 +272,7 @@ describe("GET /api/v1/paused-work", () => {
 
         expect(response.status).toBe(200);
         const body = pausedWorkBody.parse(await jsonBody(response));
-        expect(paused.listed).toEqual([undefined]);
+        expect(paused.listed).toStrictEqual([undefined]);
         expect(body.total).toBe(2);
         expect(body.pausedWork.map((work) => [work.workId, work.analysisId])).toEqual([
             ["turn-1", A],
