@@ -113,6 +113,20 @@ The image holds the [AWS Lambda Web Adapter](https://github.com/aws/aws-lambda-w
 thus the same image runs as a function with a function URL. Elsewhere, nothing starts the
 adapter.
 
+The Dockerfile takes the adapter from an image that we published before. The registry of the
+adapter, `public.ecr.aws`, limits the downloads of each address, and the runners of GitHub
+share their addresses. To upgrade the adapter:
+
+1. Take the new version from `public.ecr.aws/awsguru/aws-lambda-adapter`, by digest. Change
+   the two checksums of the file in the Dockerfile, and publish the image.
+2. Change the Dockerfile to take the adapter from that published image, by the digest of the
+   joined tag.
+
+No tool tells about a new version of the adapter. Do not delete a published image that the
+Dockerfile names.
+
+For the function:
+
 - Use the image of one architecture, `<date>-<commit>-arm64` for example. Lambda refuses the
   tag that joins them. The registry must be a private ECR in the region of the function.
 - Set `AWS_LWA_INVOKE_MODE=response_stream`, and `RESPONSE_STREAM` in the function URL. An
