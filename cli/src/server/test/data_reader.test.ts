@@ -16,7 +16,7 @@ import { present } from "../../lib/present.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../modules/analysis/output.ts";
 import { writeMarker } from "../../modules/anchor/marker.ts";
-import { readerRunArgs, startReaderContainer, type ReaderFault, type RunningReader } from "../../modules/infra/reader_container.ts";
+import { readerRunArgs, type ReaderFault, type RunningReader } from "../../modules/infra/reader_container.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../test_support/db.ts";
 import { errorBody } from "../../test_support/response_body.ts";
 import { idleAppDeps, idleBoot } from "../../test_support/server.ts";
@@ -493,10 +493,6 @@ describe("a reader that cannot run", () => {
         engineRuns = true;
         expect((await app.grant({ path: file })).status).toBe(200);
     });
-
-    test.skipIf(env.dataReaderImage !== undefined)("a build with no image (scenario: A build with no image)", async () => {
-        expect((await startReaderContainer(1, new AbortController().signal, () => undefined))._unsafeUnwrapErr().reason).toBe("no_image");
-    });
 });
 
 describe("the start with a fake engine", () => {
@@ -553,15 +549,28 @@ esac
         return { reason, container, steps, calls: readFileSync(calls, "utf8").trim().split("\n") };
     }
 
-    test("each reason (scenarios: No container engine, A stopped engine, A build with no image)", async () => {
-        const [unselected, stopped, denied, production] = await Promise.all([
+    test("each reason (scenarios: No container engine, A stopped engine)", async () => {
+        const [unselected, stopped, denied] = await Promise.all([
             startWith("unselected", {}, JSON.stringify({ telemetry: false })),
             startWith("stopped"),
             startWith("denied"),
-            startWith("production", { INFLEXA_BUILD_CHANNEL: "production" }),
         ]);
-        expect([unselected.reason, stopped.reason, denied.reason, production.reason]).toEqual(["no_engine", "engine_stopped", "start_failed", "no_image"]);
-        expect([unselected.calls, production.calls]).toEqual([[""], [""]]);
+        expect([unselected.reason, stopped.reason, denied.reason]).toEqual(["no_engine", "engine_stopped", "start_failed"]);
+        expect(unselected.calls).toEqual([""]);
+    }, 30_000);
+
+    test("a build with no variable takes the public image by its digest (scenario: The image of a release build)", async () => {
+        const { calls } = await startWith("pinned", { INFLEXA_DATA_READER_IMAGE: "" });
+        const image = present(
+            calls
+                .find((call) => call.startsWith("run "))
+                ?.split(" ")
+                .at(-1),
+            "the image of the run",
+        );
+        const [name, digest = ""] = image.split("@sha256:");
+        expect([name?.startsWith("ghcr.io/inflexa-ai/data-reader:"), digest.length]).toEqual([true, 64]);
+        expect(calls).toContain(`image inspect ${image}`);
     }, 30_000);
 
     test("a start tells its download with the size, and then the start of the container (scenarios: A download of the image, A download with no known size)", async () => {
