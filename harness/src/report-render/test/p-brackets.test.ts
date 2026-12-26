@@ -81,7 +81,7 @@ describe("the p values over a plot", () => {
     it("the app gets no rows for a bracket, and each other series keeps its rows", () => {
         const [bare, app] = [appOf(viewOf({ ...BOX, tests: undefined }), tablesOf([])), appOf(viewOf(BOX), tablesOf([testOf("a", "b", 0.003)]))];
 
-        expect(app.rows).toEqual([...bare.rows, undefined]);
+        expect(app.rows).toStrictEqual([...bare.rows, undefined]);
         expect(app.rows).toHaveLength(seriesOf(app.option).length);
         expect(app.colors).toEqual(bare.colors);
     });

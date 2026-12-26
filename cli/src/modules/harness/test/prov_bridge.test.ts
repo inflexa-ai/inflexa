@@ -269,7 +269,7 @@ describe("createBusArtifactRegistry — register", () => {
             ["own", true],
             ["own", false],
         ]);
-        expect(ref.inputs.map((i) => i.fileId)).toEqual(["file-1", undefined, "file-2", undefined]);
+        expect(ref.inputs.map((i) => i.fileId)).toStrictEqual(["file-1", undefined, "file-2", undefined]);
     });
 
     test("a command carries args, durationMs, and scriptPath as keys only when the collector captured them", async () => {
@@ -352,7 +352,7 @@ describe("createBusArtifactRegistry — register", () => {
         ]);
         expect(inputs.map((i) => i.input.source)).toEqual(["input", "artifact", "artifact"]);
         expect(inputs.map((i) => i.input.hash)).toEqual(["sha256:d1", "sha256:u1", "sha256:p1"]);
-        expect(inputs.map((i) => i.input.fileId)).toEqual(["file-1", undefined, undefined]);
+        expect(inputs.map((i) => i.input.fileId)).toStrictEqual(["file-1", undefined, undefined]);
         expect(inputs.map((i) => Object.hasOwn(i.input, "fileId"))).toEqual([true, false, false]);
         for (const i of inputs) {
             expect(i.analysisId).toBe("an-1");

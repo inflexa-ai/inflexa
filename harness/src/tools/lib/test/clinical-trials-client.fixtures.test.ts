@@ -32,7 +32,7 @@ runFixtureSuite("clinicaltrials golden fixtures", [
             expect(body.totalCount).toBe(881);
             const phases = (body.studies ?? []).map((s) => s.protocolSection?.designModule?.phases);
             // An observational study omits the `phases` key altogether.
-            expect(phases).toEqual([["PHASE3"], undefined, undefined]);
+            expect(phases).toStrictEqual([["PHASE3"], undefined, undefined]);
         },
     }),
     fixtureCase({

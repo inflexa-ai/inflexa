@@ -212,7 +212,7 @@ describe("model picker rows", () => {
         const items = modelPickerItems(listed(["claude-opus-4-8", "claude-sonnet-4-5"]), "claude-sonnet-4-5", (m) =>
             m.id === "claude-sonnet-4-5" ? "high" : undefined,
         );
-        expect(items.map((i) => i.hint)).toEqual([undefined, `current ${GLYPHS.middot} high`, undefined]);
+        expect(items.map((i) => i.hint)).toStrictEqual([undefined, `current ${GLYPHS.middot} high`, undefined]);
     });
 });
 

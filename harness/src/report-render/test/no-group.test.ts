@@ -179,7 +179,7 @@ describe("the rows with no category", () => {
         const derived = deriveChart({ kind: "chart", id: "figure", binding, chartType: "bar", encoding }, chartRows(table, [0, 1]))._unsafeUnwrap();
 
         expect(derived.statedGroups).toEqual(["b1", null]);
-        expect(seriesOf(derived.option).map(({ name }) => name)).toEqual(["b1", undefined]);
+        expect(seriesOf(derived.option).map(({ name }) => name)).toStrictEqual(["b1", undefined]);
     });
 
     it("leave the group of a bar chart with groups side by side null", () => {

@@ -1606,14 +1606,14 @@ describe("the item list", () => {
                 .items.map((i) => i.outcome?.uncopiedFiles);
 
         write(4);
-        expect(uncopied()).toEqual([4, 0, undefined]);
+        expect(uncopied()).toStrictEqual([4, 0, undefined]);
         expect(c).toBeDefined();
 
         write(0);
-        expect(uncopied()).toEqual([0, 0, undefined]);
+        expect(uncopied()).toStrictEqual([0, 0, undefined]);
 
         write(2);
-        expect(uncopied()).toEqual([2, 0, undefined]);
+        expect(uncopied()).toStrictEqual([2, 0, undefined]);
         expect(listItems(p1, { limit: 10, offset: 0 })._unsafeUnwrap().items[0]?.outcome).toEqual({
             state: "staged",
             rule: null,
