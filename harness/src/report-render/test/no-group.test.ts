@@ -189,6 +189,22 @@ describe("the rows with no category", () => {
         expect(derived.statedGroups).toEqual(["b1", null]);
     });
 
+    it.each(["bar", "line", "scatter", "box"] as const)("name only the axis of a %s whose group column is its category column", (chartType) => {
+        const binding = { kind: "artifact-table", path: "a.csv", hash: "none:0" } as const;
+        const encoding = { ...BY_ARM, group: "arm" };
+        const { option, statedGroups } = deriveChart({ kind: "chart", id: "figure", binding, chartType, encoding }, ONE_BATCH, COLUMNS)._unsafeUnwrap();
+
+        expect(categoriesOf(option)).toEqual(["A", "B", "No group"]);
+        expect(new Set(statedGroups)).toEqual(new Set(["A", "B", null]));
+        expect(seriesOf(option).map(({ name }) => name)).not.toContain("No group");
+    });
+
+    it("keep their name in the legend of a violin whose group column is its category column", () => {
+        const option = reportOf({ chartType: "violin", encoding: { ...BY_ARM, group: "arm" } }, ONE_BATCH);
+
+        expect(new Set(seriesOf(option).map(({ name }) => name))).toEqual(new Set(["A", "B", "No group"]));
+    });
+
     it("take no part in the order of the categories, thus their order cells refuse no chart", () => {
         const rows: ChartRow[] = [{ arm: "A", value: 1, rank: 2 }, { arm: "B", value: 1, rank: 1 }, { value: 1, rank: 1 }, { value: 2 }];
         const encoding = { x: { column: "arm", orderBy: "rank", order: "asc" }, y: "value" };

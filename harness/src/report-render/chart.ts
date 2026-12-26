@@ -173,9 +173,21 @@ function categoryStyle(name: Cell | undefined, focus: ReadonlySet<string> | unde
     return color === undefined ? {} : { itemStyle: { color } };
 }
 
-/** The groups of a column in the order of their first row, or in the order of the change. */
-function orderedGroups(rows: readonly ChartRow[], column: string, isChange: boolean): (Cell | undefined)[] {
-    const groups = firstAppearance(rows.map((row) => row[column]));
+/**
+ * The group of a row, for a chart that places its groups side by side: the rows with no group have none. A group column that
+ * is the category column too holds the name of these rows, `noGroup`, which only the axis shows.
+ */
+function groupOf(row: ChartRow, column: string, noGroup: string | undefined): Cell | undefined {
+    const cell = row[column];
+    return cell === noGroup ? undefined : cell;
+}
+
+/**
+ * The groups of a column in the order of their first row, or in the order of the change. A chart that names each group in its
+ * legend gives no `noGroup`, thus the rows with no group keep their name there.
+ */
+function orderedGroups(rows: readonly ChartRow[], column: string, isChange: boolean, noGroup: string | undefined): (Cell | undefined)[] {
+    const groups = firstAppearance(rows.map((row) => groupOf(row, column, noGroup)));
     return isChange ? inChangeOrder(groups, (name) => name) : groups;
 }
 
@@ -1087,10 +1099,15 @@ function deriveBar(
     let series: EchartOption[];
     if (mode === "bar") {
         const group = block.encoding.group;
-        const focused = focusSet(block.id, block.focus, rows.length, group === undefined ? categories : firstAppearance(rows.map((row) => row[group])));
+        const focused = focusSet(
+            block.id,
+            block.focus,
+            rows.length,
+            group === undefined ? categories : orderedGroups(rows, group, false, block.noGroup?.get(group)),
+        );
         if (focused.isErr()) return err(focused.error);
         const focus = focused.value;
-        const bars = groupedSeries(rows, group, block.isChange, (groupRows, name, places) => {
+        const bars = groupedSeries(rows, group, block, (groupRows, name, places) => {
             const bar: EchartOption = {
                 type: "bar",
                 ...categoryStyle(name, focus, block.isChange),
@@ -1152,7 +1169,7 @@ function deriveMeanBars(
     const axes = axesOf(block, rows, columns);
     if (axes.isErr()) return err(axes.error);
     const { x, y, categories } = axes.value;
-    const buckets = slotBuckets(rows, x, y, block.encoding.group);
+    const buckets = slotBuckets(block, rows, x, y);
     if (![...buckets.values()].some(({ values }) => values.length > 1)) return ok(undefined);
     const layout = slotGroupsOf(block, rows, categories);
     if (layout.isErr()) return err(layout.error);
@@ -1264,7 +1281,7 @@ function stackedSeries(
     const groupResult = requireColumn(block, rows, columns, "group");
     if (groupResult.isErr()) return err(groupResult.error);
     const group = groupResult.value;
-    const groups = tableGroups ?? orderedGroups(rows, group, block.isChange);
+    const groups = tableGroups ?? orderedGroups(rows, group, block.isChange, undefined);
     const bound = slotFault(block.id, categories.length, groups.length);
     if (bound !== undefined) return err(bound);
     const focused = focusSet(block.id, block.focus, rows.length, groups);
@@ -1331,7 +1348,7 @@ function deriveStackedFacets(
     const groupResult = requireColumn(block, rows, columns, "group");
     if (groupResult.isErr()) return err(groupResult.error);
     const group = groupResult.value;
-    const groups = orderedGroups(rows, group, block.isChange);
+    const groups = orderedGroups(rows, group, block.isChange, undefined);
     const names = firstAppearance(rows.map((row) => row[facet]));
     if (names.length > FACET_PANEL_LIMIT) {
         return err(
@@ -1412,7 +1429,7 @@ function derivePointForm(
     const x = xResult.value;
     const y = yResult.value;
     const group = block.encoding.group;
-    const focused = focusSet(block.id, block.focus, rows.length, group === undefined ? [] : firstAppearance(rows.map((row) => row[group])));
+    const focused = focusSet(block.id, block.focus, rows.length, group === undefined ? [] : orderedGroups(rows, group, false, block.noGroup?.get(group)));
     if (focused.isErr()) return err(focused.error);
 
     const xAxis = orderedAxis(block.id, rows, x, "x", axisTitles(block.labels, x), block.orders.x, namesCategories(block.meanings, x), block.noGroup?.get(x));
@@ -1425,7 +1442,7 @@ function derivePointForm(
     const yText = yAxis.value.type === "category";
     const pairOf = (row: ChartRow): (Cell | undefined)[] => [xText ? categoryCell(row[x]) : row[x], yText ? categoryCell(row[y]) : row[y]];
 
-    const series = groupedSeries(rows, group, block.isChange, (groupRows, name, places) => {
+    const series = groupedSeries(rows, group, block, (groupRows, name, places) => {
         const points = groupRows.map((row, index) => ({ pair: pairOf(row), place: places[index] ?? index }));
         if (form === "line") points.sort((a, b) => compareAlong(a.pair[0], b.pair[0], xPlaces));
         const entry: EchartOption = {
@@ -1483,7 +1500,7 @@ function deriveHistogram(
     }
     const edges = histogramEdges(values, maxBins);
     const shared = groupCol === undefined ? undefined : arrangement;
-    const series = groupedSeries(rows, groupCol, block.isChange, (groupRows, name, places) => ({
+    const series = groupedSeries(rows, groupCol, block, (groupRows, name, places) => ({
         ...histogramSeries(groupRows, places, x, edges, name, shared),
         ...histogramStyle(groupColor(name, block.isChange), shared),
     }));
@@ -1523,7 +1540,7 @@ function deriveBox(
     if (focused.isErr()) return err(focused.error);
 
     const series: EchartOption[] = [];
-    const buckets = slotBuckets(rows, x, y, groupColumn);
+    const buckets = slotBuckets(block, rows, x, y);
     const lanes = groups.map((group) => ({ name: group.name, slots: categories.map((category) => buckets.get(slotKey(group.name, category)) ?? EMPTY_SLOT) }));
     const grouped = groups.length > 1;
     const few = drawsDistributionPoints(lanes.flatMap((lane) => lane.slots.map(({ values }) => values)));
@@ -1827,14 +1844,16 @@ function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], colu
     const axes = axesOf(block, rows, columns);
     if (axes.isErr()) return err(axes.error);
     const { x, y, categories } = axes.value;
-    const slots = slotGroupsOf(block, rows, categories);
+    // The legend of a violin names each group, thus the rows with no group keep the name of the axis.
+    const inLegend = { ...block, noGroup: undefined };
+    const slots = slotGroupsOf(inLegend, rows, categories);
     if (slots.isErr()) return err(slots.error);
-    const { groupColumn, groups } = slots.value;
+    const { groups } = slots.value;
     const named = groups.flatMap((group) => (group.name === undefined ? [] : [group.name]));
     const focused = focusSet(block.id, block.focus, rows.length, named);
     if (focused.isErr()) return err(focused.error);
 
-    const buckets = slotBuckets(rows, x, y, groupColumn);
+    const buckets = slotBuckets(inLegend, rows, x, y);
     const lanes = groups.map((group) => ({
         name: group.name,
         shapes: categories.flatMap((category, index) => {
@@ -1929,7 +1948,7 @@ function deriveRadar(block: ResolvedChartBlock, rows: readonly ChartRow[], colum
     const group = groupResult.value;
 
     const categories = firstAppearance(rows.map((row) => row[x]));
-    const groups = orderedGroups(rows, group, block.isChange);
+    const groups = orderedGroups(rows, group, block.isChange, undefined);
     const bound = slotFault(block.id, categories.length, groups.length);
     if (bound !== undefined) return err(bound);
     const focused = focusSet(block.id, block.focus, rows.length, groups);
@@ -1980,12 +1999,13 @@ type SlotValues = { readonly values: number[]; readonly rows: number[] };
 const EMPTY_SLOT: SlotValues = { values: [], rows: [] };
 
 /** The numeric `y` values of each slot, keyed by `slotKey`, in one pass over the rows. */
-function slotBuckets(rows: readonly ChartRow[], x: string, y: string, groupColumn: string | undefined): Map<string, SlotValues> {
+function slotBuckets({ encoding: { group }, noGroup }: ResolvedChartBlock, rows: readonly ChartRow[], x: string, y: string): Map<string, SlotValues> {
+    const nameOfNone = group === undefined ? undefined : noGroup?.get(group);
     const buckets = new Map<string, SlotValues>();
     for (const [place, row] of rows.entries()) {
         const value = toNumber(row[y]);
         if (value === null) continue;
-        const key = slotKey(groupColumn === undefined ? undefined : row[groupColumn], row[x]);
+        const key = slotKey(group === undefined ? undefined : groupOf(row, group, nameOfNone), row[x]);
         const bucket = buckets.get(key) ?? { values: [], rows: [] };
         bucket.values.push(value);
         bucket.rows.push(place);
@@ -2045,7 +2065,9 @@ function slotGroupsOf(
 ): Result<{ groupColumn: string | undefined; groups: Array<{ name: Cell | undefined }> }, RenderProblem> {
     const groupColumn = block.encoding.group;
     const groups: Array<{ name: Cell | undefined }> =
-        groupColumn === undefined ? [{ name: undefined }] : orderedGroups(rows, groupColumn, block.isChange).map((name) => ({ name }));
+        groupColumn === undefined
+            ? [{ name: undefined }]
+            : orderedGroups(rows, groupColumn, block.isChange, block.noGroup?.get(groupColumn)).map((name) => ({ name }));
     const bound = slotFault(block.id, categories.length, groups.length);
     if (bound !== undefined) return err(bound);
     return ok({ groupColumn, groups });
@@ -4054,15 +4076,16 @@ function inferAxis(rows: readonly ChartRow[], column: string, axis: "x" | "y", t
 function groupedSeries(
     rows: readonly ChartRow[],
     groupCol: string | undefined,
-    isChange: boolean,
+    { isChange, noGroup }: Pick<ResolvedChartBlock, "isChange" | "noGroup">,
     make: (groupRows: readonly ChartRow[], name: Cell | undefined, places: readonly number[]) => EchartOption,
 ): EchartOption[] {
     if (groupCol === undefined) {
         return [make(rows, undefined, [...rows.keys()])];
     }
+    const nameOfNone = noGroup?.get(groupCol);
     const groups = new Map<Cell | undefined, { rows: ChartRow[]; places: number[] }>();
     for (const [place, row] of rows.entries()) {
-        const name = row[groupCol];
+        const name = groupOf(row, groupCol, nameOfNone);
         const group = groups.get(name) ?? { rows: [], places: [] };
         group.rows.push(row);
         group.places.push(place);
