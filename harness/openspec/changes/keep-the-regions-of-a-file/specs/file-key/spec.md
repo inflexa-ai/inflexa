@@ -10,7 +10,7 @@ The key of a file MUST be an opaque text of 1 to 200 characters that the host gi
 
 ### Requirement: A listing names the keys that the host knows
 
-Each listed file MUST have a key or null, and a previous key or null. The previous key is the key of the file before a move for which the host made a new key. Null MUST say nothing: the harness MUST NOT remove a stored key because of it. The record of a stored output, and of the synthesis of a run, MUST take the key of its stored copy: the listed file at its stored place with its stored version. A look and `recordStoredFiles` MUST each do it, because the two can come in each order.
+Each listed file MUST have a key or null, and a previous key or null. The previous key is the key of the file before a move for which the host made a new key. Null MUST say nothing: the harness MUST NOT remove a stored key because of it. The record of a stored output, and of the synthesis of a run, MUST take the key of its stored copy: the listed file at its stored place with its stored version. A look and `recordStoredFiles` MUST each do it, because the two can come in each order. When they name two keys, the later one MUST win. A text that can be no key MUST count as null in a listing, and it MUST fail the answer for one path.
 
 #### Scenario: A host that stores an output and names no key
 - **GIVEN** an output whose stored copy was recorded with no key
@@ -32,7 +32,7 @@ The port of the files MUST give the key and the previous key for one path of a s
 
 ### Requirement: A look follows a known key to its new path
 
-When a listing of an index root names a known key at another path of it, the harness MUST move the item, its note, its group, and its download row to that path. It MUST move all files of one look in one transaction. A note of a new version MUST stay, as for a file that did not move. A key that a listing names at two paths MUST move nothing.
+When a listing of an index root names a known key at another path of it, the harness MUST move the item, its note, its group, and its download row to that path. It MUST move all files of one look in one transaction. A note of a new version MUST stay, as for a file that did not move. A key that a listing names at two paths MUST move nothing. A profile MUST NOT describe a moved file at its old path. A dataset MUST move as one item, by the key of the file that holds its regions, else of its first file by name. The download rows of its files, and of a file whose key changed, MUST go as for a deleted file.
 
 #### Scenario: A folder that moves
 - **GIVEN** the notes of `raw/a.csv` and `raw/b.csv`
@@ -82,9 +82,21 @@ With each moved file, the harness MUST change the path in the files of the findi
 
 ### Requirement: A previous key joins two keys of one file
 
-When a listing names a previous key, the regions of all projects with that key MUST get the new key. An item with the previous key, also of another index root, MUST give its note to the item at the new path when that one has no note, and the findings MUST name the new path.
+When a listing names a previous key, the regions of all projects with that key MUST get the new key. An item with the previous key, also of another index root, MUST give its note to the item at the new path when that one has no note, and the findings MUST name the new path. A previous key that two files name, or that a listed file still has, MUST join nothing. A listing that does not prove a file gone MUST join nothing, because the file with the previous key can still be there.
+
+An item goes with its file, thus a look at the old index root before the look at the new one loses the note and the path of the finding. The regions MUST NOT get lost.
 
 #### Scenario: A move to another drive
 - **GIVEN** a file of `src1` with a note, a region, and a finding
 - **WHEN** it moves to `src2`, and a look at `src2` gives the new key and the previous key
-- **THEN** the note, the region, and the finding are on the file of `src2`, whichever drive has its look first
+- **THEN** the note, the region, and the finding are on the file of `src2`
+
+#### Scenario: A listing that does not show whether the previous key is still there
+- **GIVEN** a note on a file with the key `k1`
+- **WHEN** a listing with no end does not reach that file, and names another file with the previous key `k1`
+- **THEN** the note and the regions of `k1` stay
+
+#### Scenario: A look at the old drive first
+- **GIVEN** a file of `src1` with a note and a region
+- **WHEN** it moves to `src2`, and a look at `src1` runs before the look at `src2`
+- **THEN** the region is on the file of `src2`, and the next profile writes the note again

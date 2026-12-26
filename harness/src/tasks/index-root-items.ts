@@ -11,20 +11,22 @@ import type { AgentSession } from "../auth/types.js";
 import type { DataProfileInputSignature } from "../contracts/data-profile.js";
 import { listTree, type TreeListing, type UnlistedFile } from "../input-scan/scan.js";
 import { dirnameOf } from "../input-scan/tokens.js";
-import { tryQuery, type DbError } from "../lib/db-result.js";
+import { tryQuery, type Connectable, type DbError } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { presentFirst } from "../lib/present.js";
 import type { Querier } from "../state/db.js";
 import { deleteDownloads, readDownloadPage } from "../state/downloads.js";
+import { followFileKeys } from "../state/file-moves.js";
 import { recordIndexRootListing } from "../state/index-root-profiles.js";
-import { copyOutputColumns, ITEM_PAGE_ROWS, knownAnalyses, readListedPage } from "../state/items.js";
+import { copyOutputColumns, copyStoredKeys, ITEM_PAGE_ROWS, knownAnalyses, readListedPage } from "../state/items.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { PROJECT_ROOT } from "../workspace/read-access.js";
-import { belowRoot, bytesOf, itemDigestOf, provesGone, writeListedItems } from "./listed-items.js";
+import { belowRoot, bytesOf, itemDigestOf, itemsOf, provesGone, writeListedItems } from "./listed-items.js";
+import { findFileMoves } from "./key-moves.js";
 import { withStoredItems } from "./stored-listing.js";
 
 export type IndexRootItemsDeps = {
-    readonly pool: Querier;
+    readonly pool: Querier & Connectable;
     readonly workspaceFs: WorkspaceFilesystem;
     readonly logger: Logger;
 };
@@ -174,19 +176,37 @@ function readDatabaseTime(pool: Querier): ResultAsync<string, DbError> {
     });
 }
 
+/** Write what a listing says, and give the old path of each file that moved. */
 async function writeListing(
     { pool, logger }: IndexRootItemsDeps,
     indexRootId: string,
     { all, places }: IndexRootListing,
     listedAfter: string,
-): Promise<Result<void, DbError>> {
-    const written = await writeListedItems({ pool, logger }, { kind: "index_root", indexRootId }, canonicalRootOf(indexRootId), all);
-    if (written.isErr()) return written;
+): Promise<Result<ReadonlySet<string>, DbError>> {
+    const root = canonicalRootOf(indexRootId);
+    // The records of a moved file change first, because the note of an item goes with it.
+    const moves = await findFileMoves(pool, indexRootId, itemsOf(root, all), places, provesGone(all));
+    if (moves.isErr()) return err(moves.error);
+    const followed = await followFileKeys(pool, moves.value);
+    if (followed.isErr()) return err(followed.error);
+    const movedFrom = new Set(moves.value.moved.map(({ from }) => from));
+    if (movedFrom.size > 0) logger.info("the records follow the files that moved", { moved: movedFrom.size });
+    const written = await writeListedItems({ pool, logger }, { kind: "index_root", indexRootId }, root, all);
+    if (written.isErr()) return err(written.error);
     const copied = await copyOutputColumns(pool, indexRootId, places);
     if (copied.isErr()) return err(copied.error);
-    if (all.truncated) return ok(undefined);
+    const keyed = await copyStoredKeys(pool, indexRootId, places);
+    if (keyed.isErr()) return err(keyed.error);
+    if (all.truncated) return ok(movedFrom);
     const dropped = provesGone(all) ? await dropGoneDownloads(pool, indexRootId, all, listedAfter) : ok(undefined);
-    return dropped.isErr() ? dropped : recordIndexRootListing(pool, indexRootId, listedAfter);
+    if (dropped.isErr()) return err(dropped.error);
+    return recordIndexRootListing(pool, indexRootId, listedAfter).map(() => movedFrom);
+}
+
+/** The listing with no unlisted file whose item moved: the listing named that file at its new path. */
+function withoutMoved(root: string, listing: IndexRootListing, movedFrom: ReadonlySet<string>): IndexRootListing {
+    const stays = (tree: TreeListing): TreeListing => ({ ...tree, unlisted: tree.unlisted.filter(({ path }) => !movedFrom.has(belowRoot(root, path))) });
+    return movedFrom.size === 0 ? listing : { ...listing, all: stays(listing.all), described: stays(listing.described) };
 }
 
 /**
@@ -210,11 +230,11 @@ export function syncIndexRootItems(deps: IndexRootItemsDeps, session: AgentSessi
                 if (unreadCandidates.length > 0)
                     logger.warn("the metadata of folders that can be datasets was not read", { unreadCandidates: unreadCandidates.length });
                 return new ResultAsync(writeListing({ ...deps, logger }, indexRootId, listing, listedAfter))
-                    .map((): SyncedIndexRoot => ({
-                        described: listing.described,
-                        summary: summaryOf(canonicalRootOf(indexRootId), listing),
-                        outputFolders: listing.places.map(({ folder }) => folder),
-                    }))
+                    .map((movedFrom): SyncedIndexRoot => {
+                        const root = canonicalRootOf(indexRootId);
+                        const now = withoutMoved(root, listing, movedFrom);
+                        return { described: now.described, summary: summaryOf(root, now), outputFolders: now.places.map(({ folder }) => folder) };
+                    })
                     .mapErr((cause): IndexRootSyncFailure => ({ kind: "store_failed", cause }));
             }),
         );
