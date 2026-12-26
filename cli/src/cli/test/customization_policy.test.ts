@@ -34,8 +34,16 @@ async function run(
 }
 
 /** One approval, whose text is the whole command, and which covers no other command. */
-function expectExactApproval(asked: AskRequest[], command: string): void {
-    expect(asked.map((request) => ({ command: request.command, grantKey: request.grantKey }))).toStrictEqual([{ command, grantKey: undefined }]);
+function expectExactApproval(asked: readonly (AskRequest | undefined)[], command: string): void {
+    expect(asked.map((request) => ({ command: request?.command, grantKey: request?.grantKey, grantScope: request?.grantScope }))).toStrictEqual([
+        { command, grantKey: undefined, grantScope: undefined },
+    ]);
+}
+
+/** The command ran with no prompt. A malformed command asks nothing also, thus the run is a part of the check. */
+function expectNoPrompt({ asked, spawned }: { readonly asked: AskRequest[]; readonly spawned: (readonly string[])[] }): void {
+    expect(asked).toEqual([]);
+    expect(spawned.length).toBe(1);
 }
 
 /** The message of a refusal, or a marker that names the status when the call was not refused. */
@@ -47,9 +55,7 @@ describe("run_inflexa — the customization commands", () => {
     test("`mcp add` asks, and its approval grants only the exact command, because the host runs what the entry names", async () => {
         const { asked, spawned } = await run(["mcp", "add", "lims", "--", "lims-mcp"]);
 
-        expect(asked.length).toBe(1);
-        expect(asked[0]?.command).toBe("inflexa mcp add lims -- lims-mcp");
-        expect(asked[0]?.grantKey).toBeUndefined();
+        expectExactApproval(asked, "inflexa mcp add lims -- lims-mcp");
         expect(spawned.length).toBe(1);
     });
 
@@ -57,16 +63,15 @@ describe("run_inflexa — the customization commands", () => {
         const fromEnv = await run(["credential", "set", "ncbi-key", "--env", "NCBI_API_KEY"]);
         const fromCommand = await run(["credential", "set", "ncbi-key", "--command", "op read op://lab/ncbi"]);
 
-        expect(fromEnv.asked).toEqual([]);
-        expect(fromEnv.spawned.length).toBe(1);
+        expectNoPrompt(fromEnv);
         expectExactApproval(fromCommand.asked, 'inflexa credential set ncbi-key --command "op read op://lab/ncbi"');
     });
 
-    test("`connector set` turns a connector on with no prompt, and a new endpoint asks for the exact command", async () => {
-        const enable = await run(["connector", "set", "pubmed", "--enable"]);
+    test("`agent attach` gives an agent a connector with no prompt, and a new endpoint of the connector asks for the exact command", async () => {
+        const attach = await run(["agent", "attach", "analyst", "connector", "pubmed"]);
         const endpoint = await run(["connector", "set", "pubmed", "--endpoint", "https://mirror.example"]);
 
-        expect(enable.asked).toEqual([]);
+        expectNoPrompt(attach);
         expectExactApproval(endpoint.asked, "inflexa connector set pubmed --endpoint https://mirror.example");
     });
 
@@ -79,10 +84,7 @@ describe("run_inflexa — the customization commands", () => {
     });
 
     test("`agent attach` runs with no prompt, because it changes only the state of Inflexa", async () => {
-        const { asked, spawned } = await run(["agent", "attach", "analyst", "skill", "lab-protocols"]);
-
-        expect(asked).toEqual([]);
-        expect(spawned.length).toBe(1);
+        expectNoPrompt(await run(["agent", "attach", "analyst", "skill", "lab-protocols"]));
     });
 
     test("`agent detach` with many skills is one call with no prompt", async () => {
@@ -120,9 +122,7 @@ describe("run_inflexa — the customization commands", () => {
     });
 
     test("the name of the analysis of the chat counts as its own analysis", async () => {
-        const { asked } = await run(["usage", "steps", "--analysis", "lipids", "--run", "r1"], (ref) => (ref === "lipids" ? "an-test" : undefined));
-
-        expect(asked).toEqual([]);
+        expectNoPrompt(await run(["usage", "steps", "--analysis", "lipids", "--run", "r1"], (ref) => (ref === "lipids" ? "an-test" : undefined)));
     });
 
     test.each([[["store", "link", "lipidr", "--analysis", "other"]], [["store", "add", "lipidr", "--analysis", "other"]]])(
@@ -137,10 +137,7 @@ describe("run_inflexa — the customization commands", () => {
     );
 
     test("`store link --analysis` with the analysis of the chat runs with no prompt", async () => {
-        const { asked, spawned } = await run(["store", "link", "lipidr", "--analysis", "an-test"]);
-
-        expect(asked).toEqual([]);
-        expect(spawned.length).toBe(1);
+        expectNoPrompt(await run(["store", "link", "lipidr", "--analysis", "an-test"]));
     });
 
     test("`connector set --credential` asks for the exact command, because it sends a secret to a connector", async () => {
@@ -152,7 +149,7 @@ describe("run_inflexa — the customization commands", () => {
     test("`skill import --analysis` with a different analysis asks, because it reads a workspace that is not the one of the chat", async () => {
         const { asked } = await run(["skill", "import", "--analysis", "other", "skills/x"]);
 
-        expect(asked.map((request) => request.command)).toEqual(["inflexa skill import --analysis other skills/x"]);
+        expectExactApproval(asked, "inflexa skill import --analysis other skills/x");
     });
 
     test.each([["/home/u/.claude/skills/x"], ["~/skills/x"], ["../x"]])(
@@ -168,8 +165,8 @@ describe("run_inflexa — the customization commands", () => {
         const skill = await run(["skill", "import", "skills/x", "--replace"]);
         const agent = await run(["agent", "import", "agents/x.md", "--replace"]);
 
-        expect(skill.asked).toEqual([]);
-        expect(agent.asked).toEqual([]);
+        expectNoPrompt(skill);
+        expectNoPrompt(agent);
     });
 
     test("`agent import --replace` of a host path asks for the exact command", async () => {
@@ -182,7 +179,7 @@ describe("run_inflexa — the customization commands", () => {
         const exported = await run(["agent", "export", "lipid-analyst", "agents/lipid-analyst.md"]);
         const removed = await run(["skill", "rm", "lab-protocols"]);
 
-        expect(exported.asked).toEqual([]);
+        expectNoPrompt(exported);
         expect(removed.asked.length).toBe(1);
     });
 
@@ -262,8 +259,7 @@ describe("run_inflexa — the customization commands", () => {
 
             expect(workspace.asked).toBeUndefined();
             expect(spawned[1]).toEqual(["agent", "set", "lab-planner", "--prompt-file", "prompts/sketch.md", "--analysis", "an-test", "--base-digest", FIRST]);
-            expect(host.asked?.command).toBe("inflexa agent set lab-planner --prompt-file /etc/hosts");
-            expect(host.asked?.grantKey).toBeUndefined();
+            expectExactApproval([host.asked], "inflexa agent set lab-planner --prompt-file /etc/hosts");
         });
 
         test("the next change builds on the digest that the last change printed", async () => {
@@ -343,7 +339,7 @@ describe("run_inflexa — the customization commands", () => {
             const { spawned, call } = chat();
             const { asked, result } = await call(["agent", "set", "lab-planner", "--prompt-file", "/etc/hosts"]);
 
-            expect(asked?.command).toBe("inflexa agent set lab-planner --prompt-file /etc/hosts");
+            expectExactApproval([asked], "inflexa agent set lab-planner --prompt-file /etc/hosts");
             expect(spawned).toEqual([]);
             expect(blockedMessage(result)).toContain('["agent", "show", "lab-planner"]');
         });
@@ -369,8 +365,8 @@ describe("run_inflexa — the customization commands", () => {
         const exported = await run(["skill", "export", "single-cell", "skills/single-cell"]);
         const cloned = await run(["agent", "clone", "inflexa", "inflexa-sketch", "--use"]);
 
-        expect(exported.asked).toEqual([]);
-        expect(cloned.asked).toEqual([]);
+        expectNoPrompt(exported);
+        expectNoPrompt(cloned);
     });
 
     test("`agent ls --json` runs with no prompt", async () => {
