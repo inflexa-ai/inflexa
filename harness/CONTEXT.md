@@ -372,6 +372,11 @@ Each hook is optional. `syncSessionFile` is a notice, and each other one is a ga
   index roots, its siblings, and its stored outputs from this volume, read-only.
   The writable folder of the step stays on the session volume. If the hook is
   absent, the session volume holds each tree.
+- **`confirmStart`** (`sandbox/types.ts`) — a gate on the sandbox part of
+  `assembleCoreRuntime`, for the K8s backend. The harness calls it each 2 s while
+  a machine starts, with the input of `resolveReadVolume`. A failure removes the
+  machine, and the start ends as at a failure of that gate. If the hook is absent,
+  a start ends when the machine runs, when it fails, or after 5 minutes.
 - **`confirmAccess`** (`sandbox/types.ts`) — a gate on the sandbox part of
   `assembleCoreRuntime`. The sandbox module calls it with the session before each
   command, and each 30 s while the command runs. A refusal ends the command and its

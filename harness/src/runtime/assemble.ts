@@ -50,7 +50,7 @@ import type { ThreadType } from "../memory/thread-store.js";
 import { launchPlanRun, type LaunchPlanRunDeps, type LaunchPlanRunInput, type LaunchPlanRunRefusal, type PlanLaunch } from "../tools/execute-analysis.js";
 import { registerExecuteAnalysis, type ExecuteAnalysisDeps, type ExecuteAnalysisInput, type ExecuteAnalysisResult } from "../workflows/execute-analysis.js";
 import type { SandboxClient } from "../sandbox/client.js";
-import type { ConfirmAccess, ResolveReadVolume } from "../sandbox/types.js";
+import type { ConfirmAccess, ConfirmStart, ResolveReadVolume } from "../sandbox/types.js";
 import { createSandboxLeases, type SandboxLeases } from "../sandbox/leases.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { dbosClientFor } from "../execution/dbos-workflow-purger.js";
@@ -129,6 +129,8 @@ export type CoreSandboxDeps = {
     readonly idlePeriodMs?: number;
     /** Gives each machine a volume of the host with its read-only trees. Kubernetes only. Absent: the session volume holds the trees. */
     readonly resolveReadVolume?: ResolveReadVolume;
+    /** Confirms each machine while it starts, thus the host can end a start that cannot succeed. Kubernetes only. */
+    readonly confirmStart?: ConfirmStart;
     /** Confirms the access of each command, before it starts and while it runs. Absent: each command runs to its end. */
     readonly confirmAccess?: ConfirmAccess;
 };
@@ -538,6 +540,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         runAuthorizer: conversation.runAuthorizer,
         idlePeriodMs: deps.sandbox.idlePeriodMs,
         resolveReadVolume: deps.sandbox.resolveReadVolume,
+        confirmStart: deps.sandbox.confirmStart,
         confirmAccess: deps.sandbox.confirmAccess,
         pauseRetryDelaysMs,
         logger: conversation.logger,

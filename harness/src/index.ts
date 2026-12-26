@@ -796,7 +796,7 @@ export type { AcquireOutcome, BoundLease, LeaseBinding, NoLease, SandboxLeases }
 // gives a machine on Kubernetes a volume of the host for its read-only trees.
 // Hook: the access of a command. An optional gate on the sandbox part of the assembly.
 // The sandbox module asks it before a command and while the command runs.
-export type { ConfirmAccess, ResolveReadVolume, ResolveSandboxLabels, SandboxLabels, SandboxReadVolume, SandboxSpec } from "./sandbox/types.js";
+export type { ConfirmAccess, ConfirmStart, ResolveReadVolume, ResolveSandboxLabels, SandboxLabels, SandboxReadVolume, SandboxSpec } from "./sandbox/types.js";
 export type { SpawnSession } from "./auth/types.js";
 // The throw of the client seam. An embedder matches the class and reads the
 // typed variant on `error`, instead of a string match on the message.

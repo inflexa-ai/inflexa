@@ -35,7 +35,7 @@ import {
 import { ResultAsync, err, ok, type Result } from "neverthrow";
 
 import { waitUntilMachineGone } from "./machine-gone.js";
-import { type SandboxError, statusOf, trySandbox } from "./sandbox-error.js";
+import { type SandboxError, startRefused, statusOf, trySandbox } from "./sandbox-error.js";
 import { readFarmLock, resolveFarmSource } from "./farm.js";
 import { harnessLabels, MANAGED_BY_LABEL, MANAGED_BY_VALUE, mergeLabels, LEASE_ID_KEY, SANDBOX_ID_LABEL } from "./labels.js";
 import { buildMountPlan, buildSessionSubPaths, mountCoordsOf } from "./mount-plan.js";
@@ -69,6 +69,7 @@ const SANDBOX_SERVER_PORT = 8765;
 const DO_NOT_DISRUPT_KEY = "karpenter.sh/do-not-disrupt";
 const POD_READY_TIMEOUT_MS = 5 * 60_000;
 const POD_POLL_INTERVAL_MS = 1_000;
+const CONFIRM_START_INTERVAL_MS = 2_000;
 /**
  * How long a pod can take to reach Running before the wait is worth a warning.
  * A sandbox pod on a warm agent node starts in seconds; a minute means the
@@ -447,8 +448,7 @@ function pendingConditionReason(pod: V1Pod | undefined): string | undefined {
     return unmet?.reason;
 }
 
-/** Clock and sleep seams, so a test can drive the slow-pod warning without waiting a minute. */
-export type WaitForPodReadyDeps = {
+export type WaitForPodReadyDeps = Pick<SandboxSpec, "confirmStart"> & {
     readonly logger?: Logger;
     readonly now?: () => number;
     readonly sleep?: (ms: number) => Promise<void>;
@@ -476,6 +476,7 @@ export function waitForPodReady(
             const deadline = startedAt + POD_READY_TIMEOUT_MS;
             let warnedSlow = false;
             let lastSnapshot: PodStatusSnapshot = {};
+            let askAt = startedAt;
             while (now() < deadline) {
                 const listed = await trySandbox(
                     () =>
@@ -498,6 +499,11 @@ export function waitForPodReady(
                 }
                 if (pod?.status?.phase === "Failed") {
                     return err(createFailed(undefined, new Error(`K8sSandbox ${sandboxId}: pod phase=Failed before becoming ready`)));
+                }
+                if (deps.confirmStart !== undefined && now() >= askAt) {
+                    askAt = now() + CONFIRM_START_INTERVAL_MS;
+                    const confirmed = await deps.confirmStart();
+                    if (confirmed.isErr()) return err(startRefused("k8s.waitForPodReady", confirmed.error));
                 }
                 // One warning for one wait: the pod is still pending a minute in, and
                 // the condition reason says what it waits on. The timeout error
@@ -559,7 +565,7 @@ function waitForJobGone(batchApi: BatchJobApi, namespace: string, name: string):
  * recovery re-run of the spawn step (see the harness-sandbox-exec spec). A live/starting pod is adopted
  * as-is (the caller's `waitForPodReady` picks up its IP). A terminal pod is a
  * dead prior attempt under the same checkpointed name: delete it, wait for the
- * name to free, and recreate fresh.
+ * name to free, and recreate fresh. A Job that a refused start deleted goes the same way.
  *
  * Adoption (and deletion) is **owner-guarded**: the existing Job's recorded
  * lease id must match the `leaseId` of this step.
@@ -603,7 +609,8 @@ function createOrAdoptJob(
 
             const terminal = await existingPodIsTerminal(coreApi, namespace, sandboxId);
             if (terminal.isErr()) return err(terminal.error);
-            if (terminal.value) {
+            const isDeleted = existingRead.value.metadata?.deletionTimestamp !== undefined;
+            if (terminal.value || isDeleted) {
                 const deleted = await deleteJobIgnoreMissing(batchApi, namespace, sandboxId);
                 if (deleted.isErr()) return err(deleted.error);
                 const gone = await waitForJobGone(batchApi, namespace, sandboxId);
@@ -695,7 +702,7 @@ export function createK8sSandboxOps(config: K8sClientConfig): {
                     // finishes) — the Job controller retries pod creation forever. Delete
                     // the Job on any startup failure so a failed create can't leak a
                     // zombie that floods k8s events indefinitely.
-                    const ready = await waitForPodReady(coreApi, config.namespace, sandboxId, { logger: config.logger });
+                    const ready = await waitForPodReady(coreApi, config.namespace, sandboxId, { logger: config.logger, confirmStart: spec.confirmStart });
                     if (ready.isOk()) {
                         // An adopted Job runs with the token of the attempt that made it. A Job from
                         // before the token gives none, and the exec then refuses the machine.

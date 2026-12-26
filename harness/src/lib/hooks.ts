@@ -93,6 +93,7 @@ export type GateName =
     | "resolveSandboxLabels"
     | "resolveReadVolume"
     | "confirmAccess"
+    | "confirmStart"
     | "resolveProjectView"
     | "ProjectDownloads.folderOf"
     | "ProjectDownloads.filesComplete";

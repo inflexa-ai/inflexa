@@ -41,7 +41,18 @@ import { createSandboxLeases, type BoundLease, type LeaseBinding } from "../leas
 import { AccessRefused, CredentialRefused } from "../../catalog/sign-in.js";
 import { workPause } from "../../workflows/pause.js";
 import { runExec, type ExecAccess } from "../exec.js";
-import type { ConfirmAccess, ExecEmit, ExecRequest, ExecResult, ResolveReadVolume, SandboxReadVolume, SandboxRef, SandboxSpec } from "../types.js";
+import { startRefused } from "../sandbox-error.js";
+import type {
+    ConfirmAccess,
+    ConfirmStart,
+    ExecEmit,
+    ExecRequest,
+    ExecResult,
+    ResolveReadVolume,
+    SandboxReadVolume,
+    SandboxRef,
+    SandboxSpec,
+} from "../types.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -139,7 +150,7 @@ const client: SandboxClient = {
         const refusal = backend.refusals.shift();
         if (refusal !== undefined) {
             const { reason, suspend, transient = false, code } = refusal;
-            return errAsync({ type: "labels_refused", op: "createSandbox", reason, suspend, transient, code });
+            return errAsync({ type: "start_refused", op: "createSandbox", reason, suspend, transient, code });
         }
         if (backend.spawnFailure !== undefined) {
             return errAsync({ type: "container_create_failed", op: "createSandbox", cause: backend.spawnFailure(spec) });
@@ -149,7 +160,13 @@ const client: SandboxClient = {
         backend.machines.set(identity.sandboxId, spec.leaseId);
         const ref: SandboxRef = { sandboxId: identity.sandboxId, host: "127.0.0.1", port: 8765, backend: "docker", execToken: EXEC_TOKEN };
         backend.spawnHeld?.entered();
-        return ResultAsync.fromSafePromise(Promise.all([crashAt("spawn"), backend.spawnHeld?.left])).map(() => ref);
+        return ResultAsync.fromSafePromise(Promise.all([crashAt("spawn"), backend.spawnHeld?.left]))
+            .andThen(() => spec.confirmStart?.() ?? okAsync(undefined))
+            .map(() => ref)
+            .mapErr((refusal) => {
+                backend.machines.delete(identity.sandboxId);
+                return startRefused("createSandbox", refusal);
+            });
     },
     exec: (ref, request, emit, _deadline, execId, access) => {
         backend.execIds.push(execId);
@@ -178,6 +195,9 @@ let pauseRetryDelaysMs: readonly number[] | undefined;
 /** The access gate of the host. A test sets it, and each other test runs without it. */
 let confirmAccess: ConfirmAccess | undefined;
 
+/** The gate of the host for a machine that starts. A test sets it, and each other test runs without it. */
+let confirmStart: ConfirmStart | undefined;
+
 /** How far the clock of the confirmations is ahead. */
 let clockAheadMs = 0;
 
@@ -203,6 +223,9 @@ const leases = createSandboxLeases({
     },
     get confirmAccess() {
         return confirmAccess;
+    },
+    get confirmStart() {
+        return confirmStart;
     },
     nowMs: () => Date.now() + clockAheadMs,
     runAuthorizer: {
@@ -383,6 +406,7 @@ afterAll(async () => {
 
 beforeEach(() => {
     resolveReadVolume = undefined;
+    confirmStart = undefined;
     pauseRetryDelaysMs = undefined;
     projectView = EMPTY_PROJECT_VIEW;
     confirmAccess = undefined;
@@ -841,6 +865,36 @@ describe("the label gate", () => {
         expect(await run.result).toEqual({ kind: "refused", reason: "closed" });
         expect(backend.spawned).toHaveLength(0);
         expect(await leaseOf(run.caseId)).toBeUndefined();
+    }, 60_000);
+
+    it("ends the lease when the host refuses a machine that starts, and acquire gives the reason", async () => {
+        const asked: { leaseKey: string; sandboxId: string }[] = [];
+        confirmStart = ({ leaseKey, sandboxId }) => {
+            asked.push({ leaseKey, sandboxId });
+            return errAsync({ reason: "the drive Lab A cannot be read", suspend: false });
+        };
+        const run = start(rig.nextWorkflowId("an-"), (lease) => lease.acquire(SMALL));
+
+        expect(await run.result).toEqual({ kind: "refused", reason: "the drive Lab A cannot be read" });
+        expect(asked).toEqual([{ leaseKey: run.caseId, sandboxId: presentAt(backend.spawned, 0).sandboxId }]);
+        expect([...backend.machines.keys()]).toEqual([]);
+        expect(await leaseOf(run.caseId)).toBeUndefined();
+    }, 60_000);
+
+    it("starts the machine again after an outage of a start", async () => {
+        pauseRetryDelaysMs = [10];
+        const answers: ConfirmStart[] = [() => errAsync({ reason: "the storage does not answer", suspend: false, transient: true }), () => okAsync(undefined)];
+        confirmStart = (machine) => presentAt(answers.splice(0, 1), 0)(machine);
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            const outcome = await lease.acquire(SMALL);
+            await lease.release();
+            return outcome;
+        });
+
+        expect(await run.result).toEqual({ kind: "granted", size: SMALL });
+        const { sandboxId } = presentAt(backend.spawned, 0);
+        expect(backend.spawned.map((machine) => machine.sandboxId)).toEqual([sandboxId, sandboxId]);
+        expect(backend.standingAtSpawn).toEqual([[], []]);
     }, 60_000);
 
     it("ends the lease when the start of its machine throws, thus the lease holds no capacity", async () => {

@@ -13,7 +13,7 @@ import { z } from "zod";
 
 import type { ResourceCoordinates, RunSession, SpawnSession } from "../auth/types.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
-import type { GateFailure } from "../lib/hooks.js";
+import type { GateFailure, GateRefusal } from "../lib/hooks.js";
 import type { PackageQuery } from "./package-identity.js";
 import type { PersistedSandboxRef } from "../state/schema.js";
 
@@ -312,6 +312,8 @@ export type SandboxSpec = {
     writableTail?: string;
     /** The trees of the machine, from the view of its session at its creation. */
     readMounts: SandboxReadMounts;
+    /** The answer of the gate `ConfirmStart` for this machine. */
+    confirmStart?: () => ResultAsync<void, GateRefusal>;
 };
 
 /**
@@ -355,6 +357,18 @@ export type ResolveReadVolume = (machine: {
     readonly leaseKey: string;
     readonly sandboxId: string;
 }) => ResultAsync<SandboxReadVolume, GateFailure>;
+
+/**
+ * The gate (`lib/hooks.ts`) that confirms that a machine can go on with its start, for example while the host still makes its
+ * read volume. The Kubernetes backend calls it each 2 s until the machine runs. A failure removes the machine and ends the
+ * start as a failure of `ResolveReadVolume` does. That gate begins a new try with the same `sandboxId`, thus this one must
+ * not give the refusal of an earlier try.
+ */
+export type ConfirmStart = (machine: {
+    readonly session: SpawnSession;
+    readonly leaseKey: string;
+    readonly sandboxId: string;
+}) => ResultAsync<void, GateFailure>;
 
 /**
  * The gate (`lib/hooks.ts`) that confirms that a command can run for its session. The sandbox module calls it before each
