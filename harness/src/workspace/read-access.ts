@@ -84,7 +84,7 @@ export type ReadTarget = {
 const DECIDED: unique symbol = Symbol("decided");
 
 /** A file that this component decided and that the host listed. Its bytes are read at this version. */
-export type ReadableFile = Pick<ListedFile, "size" | "version" | "modifiedAt" | "changedAt"> & { readonly target: ReadTarget; readonly [DECIDED]: true };
+export type ReadableFile = Pick<ListedFile, "size" | "version" | "modifiedAt"> & { readonly target: ReadTarget; readonly [DECIDED]: true };
 
 /** The project directory itself: `/project`, whose entries are the index roots of the view. */
 export type ProjectRootTarget = { readonly kind: "project_root" };
@@ -234,8 +234,8 @@ export function parseReadPath(path: string): ParsedPath {
 /** The path below a root, normalized, or `undefined` for a `..` escape. */
 export function below(rest: string): string | undefined {
     if (rest === "") return "";
-    // Relative, thus `..` stays in the result instead of a clamp at `/`.
-    const normalized = posix.normalize(rest);
+    // Relative, thus `..` stays in the result instead of a clamp at `/`, and an empty first segment goes as each other one.
+    const normalized = posix.normalize(`./${rest}`);
     if (normalized === "." || normalized === "./") return "";
     const trimmed = normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
     return trimmed === ".." || trimmed.startsWith("../") ? undefined : trimmed;
@@ -484,9 +484,9 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         return { ...folder, relative, canonical: `${root}/${relative}` };
     }
 
-    function fileOf(folder: ReadTarget, { path, size, version, modifiedAt, changedAt }: ListedFile): ReadableFile | undefined {
+    function fileOf(folder: ReadTarget, { path, size, version, modifiedAt }: ListedFile): ReadableFile | undefined {
         const target = entryTarget(folder, path);
-        return target === undefined ? undefined : { target, size, version, modifiedAt, changedAt, [DECIDED]: true };
+        return target === undefined ? undefined : { target, size, version, modifiedAt, [DECIDED]: true };
     }
 
     /**

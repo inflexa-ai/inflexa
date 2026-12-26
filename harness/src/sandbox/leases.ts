@@ -363,7 +363,13 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         const lease = unwrapOrThrow(await readLease(pool, leaseId));
         if (lease === undefined) return;
         unwrapOrThrow(await releaseLease(pool, leaseId));
-        if (lease.sandboxId !== undefined) await teardownQuietly(lease.sandboxId);
+        if (lease.sandboxId !== undefined) {
+            await teardownQuietly(lease.sandboxId);
+            // A machine writes until it is gone, and the owner of a released lease reads what it wrote.
+            await client.waitUntilGone(lease.sandboxId).catch((failure: unknown) => {
+                logger.warn("the machine of a released lease did not go", { leaseId, sandboxId: lease.sandboxId, ...logger.errorFields(failure) });
+            });
+        }
         if (lease.machine !== undefined) recordMachineReplaced({ cause: "release" });
         await rm(await leaseRecordsDirOf(lease, config.resolveWorkspaceRoot), { recursive: true, force: true });
         logger.info("lease released", { leaseId, ownerWorkflowId: lease.ownerWorkflowId });

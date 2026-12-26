@@ -5,17 +5,12 @@
 
 import { posix } from "node:path";
 
-import { okAsync, ResultAsync } from "neverthrow";
-
 import { createNoopLogger } from "../lib/console-logger.js";
-import type { FsError } from "../lib/fs-result.js";
 import type { Logger } from "../lib/logger.js";
-import { openBelow, type ConfinedOutcome, type OpenedBelow } from "./confined-open.js";
 import { createDiskFiles } from "./disk-files.js";
 import type { HostFiles, ReadRoot } from "./host-files.js";
-import { isPrivate, type ResolveWorkspaceRoot } from "./paths.js";
+import type { ResolveWorkspaceRoot } from "./paths.js";
 import { resolveProjectViewOf, type ProjectIndexRoot, type ProjectView, type ResolveProjectView, type ViewSession } from "./project-view.js";
-import { below, parseReadPath } from "./read-access.js";
 
 /** What names the host directories of an embedder that holds each root on a disk. */
 export type DiskRootsDeps = {
@@ -55,33 +50,6 @@ export async function resolveSessionRoot(deps: DiskRootsDeps, session: ViewSessi
     const root = indexRootProfileRootOf(view.value, session.scope.indexRootId);
     if (root === undefined) throw new Error(`the view of the index root scope does not hold the index root ${session.scope.indexRootId}`);
     return root;
-}
-
-/**
- * Open a file of another analysis by its canonical path `/{analysisId}/{path}`, under a view that the caller resolved
- * before, with no call of the port. The view must list the analysis: only the port tells that an unlisted id is an
- * analysis of the project. The path must be below its tree and outside its private directory. Only the attestation of
- * the reads of a step uses it: each such read passed the access of the step already, and the view of the start of the
- * step bounds the reads that it attests.
- */
-export function openOtherAnalysisFile<T>(
-    resolveWorkspaceRoot: ResolveWorkspaceRoot,
-    view: ProjectView,
-    path: string,
-    use: (opened: OpenedBelow) => Promise<T>,
-): ResultAsync<ConfinedOutcome<T>, FsError> {
-    const parsed = parseReadPath(path);
-    if (parsed.kind !== "tree") return okAsync({ kind: "out_of_scope" });
-    const { id } = parsed;
-    if (!view.siblings.some((sibling) => sibling.analysisId === id)) return okAsync({ kind: "out_of_scope" });
-    const relative = below(parsed.rest);
-    if (relative === undefined || relative === "" || isPrivate(relative)) return okAsync({ kind: "out_of_scope" });
-    return ResultAsync.fromPromise(resolveWorkspaceRoot(parsed.id), (cause): FsError => ({
-        type: "read_failed",
-        op: "workspace.resolveWorkspaceRoot",
-        path: parsed.id,
-        cause,
-    })).andThen((root) => openBelow(root, relative, "file", use));
 }
 
 /** The host directory of a root that `ReadAccess` decided for the session. It rejects when the root does not resolve. */

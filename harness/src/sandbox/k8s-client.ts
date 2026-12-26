@@ -607,10 +607,10 @@ function createOrAdoptJob(
                 });
             }
 
-            const terminal = await existingPodIsTerminal(coreApi, namespace, sandboxId);
-            if (terminal.isErr()) return err(terminal.error);
             const isDeleted = existingRead.value.metadata?.deletionTimestamp !== undefined;
-            if (terminal.value || isDeleted) {
+            const terminal = isDeleted ? ok(true) : await existingPodIsTerminal(coreApi, namespace, sandboxId);
+            if (terminal.isErr()) return err(terminal.error);
+            if (terminal.value) {
                 const deleted = await deleteJobIgnoreMissing(batchApi, namespace, sandboxId);
                 if (deleted.isErr()) return err(deleted.error);
                 const gone = await waitForJobGone(batchApi, namespace, sandboxId);

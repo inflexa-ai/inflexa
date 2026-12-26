@@ -24,6 +24,8 @@ export const ArtifactManifestEntrySchema = z.object({
     size: z.number(),
     /** Artifact type inferred from the file extension. */
     type: ArtifactTypeSchema,
+    /** The file of the same step that a link leads to, relative to the step directory. */
+    target: z.string().optional(),
     /** SHA-256 content hash for integrity verification (e.g., sha256:abcdef...). */
     hash: z.string().optional(),
 });

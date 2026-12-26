@@ -149,6 +149,7 @@ describe("ReadAccess: each root, each operation", () => {
         ["a directory swapped for a symlink in a sibling", "/B/runs/r1/de/work/swapped/secret.txt"],
         ["the records of the own tree", "/A/.sandbox/exec-records/x.json"],
         ["the records of a sibling", "/B/.sandbox/exec-records/x.json"],
+        ["the records of a sibling, by a path with an empty segment", "/B//.sandbox/exec-records/x.json"],
         ["an unsafe id", "/a b/x.csv"],
         ["an index root outside the view", "/project/ir9/x.csv"],
     ];

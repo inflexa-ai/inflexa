@@ -42,6 +42,8 @@ import type { AgentSession, AuthContext, RunSession } from "../../../../auth/typ
 import type { RunChargeOutcome } from "../../../../billing/run-charge.js";
 import { createInMemoryCatalog, testCatalogServices, testRunSetup, TEST_RUN_MODELS } from "../../../../catalog/memory.js";
 import { CredentialRefused, HostOutage } from "../../../../catalog/sign-in.js";
+import type { QueryConfig } from "pg";
+import { createNoopArtifactRegistry } from "../../../../execution/noop-artifact-registry.js";
 import type { ArtifactRegistry } from "../../../../execution/artifact-registry.js";
 import { createAgentInstances, type AgentInstances } from "../../../../agents/instances.js";
 import { createThreadWatches, readThread, type ThreadEvent } from "../../../../app/thread-stream.js";
@@ -52,7 +54,8 @@ import { createDbosWorkflowPurger } from "../../../../execution/dbos-workflow-pu
 import { cancelStepsOf, RUN_AGENT_OUTCOME_TOPIC } from "../../../../agents/run-agent-turn.js";
 import { defaultKindRegistry, renderItems } from "../../../../inbox/kinds.js";
 import { takeItems } from "../../../../inbox/items.js";
-import { withTransaction } from "../../../../lib/db-result.js";
+import { withTransaction, type Connectable } from "../../../../lib/db-result.js";
+import type { Querier } from "../../../../state/db.js";
 import type { FsError } from "../../../../lib/fs-result.js";
 import type { GateFailure } from "../../../../lib/hooks.js";
 import { presentAt } from "../../../../lib/present.js";
@@ -153,8 +156,8 @@ type RunCase = {
     readonly holds?: Readonly<Record<string, Promise<unknown>>>;
     /** The delays of the timer of an outage in a step. Absent: the default. */
     readonly retryDelaysMs?: readonly number[];
-    /** Runs before each release of the machine of a step, thus a test can stop a process there. Absent: nothing. */
-    readonly beforeRelease?: () => Promise<void>;
+    /** Runs before a step records its end, thus a test can stop a process there. Absent: nothing. */
+    readonly beforeEnd?: () => Promise<void>;
     /** Runs before each engine cancel of the canceler of the run, thus a test can stop a process there. Absent: nothing. */
     readonly beforeEngineCancel?: () => Promise<void>;
     /** The ids of the steps whose child workflow started, in start order. */
@@ -262,23 +265,31 @@ function viewOf(current: RunCase, body: "run" | "step"): Promise<ProjectView> {
     return Promise.reject(new CredentialRefused("the mandate is suspended"));
 }
 
+/** The pool of the rig, with a stop before the write that ends a step. */
+function poolOf({ beforeEnd }: RunCase): Querier & Connectable {
+    if (beforeEnd === undefined) return rig.pool;
+    return {
+        connect: () => rig.pool.connect(),
+        query: async (config: string | QueryConfig, values?: unknown[]) => {
+            const { text, values: bound = values } = typeof config === "string" ? { text: config } : config;
+            if (text.includes("UPDATE cortex_step_executions") && bound?.some((value) => value === "completed" || value === "failed") === true)
+                await beforeEnd();
+            return typeof config === "string" ? rig.pool.query(config, values) : rig.pool.query(config);
+        },
+    };
+}
+
 function stepDeps(current: RunCase, stepId: string): SandboxStepDeps {
     const script = current.scripts.get(stepId);
     if (script === undefined) throw new Error(`no script for the step ${stepId}`);
     const services = testCatalogServices(createInMemoryCatalog());
     const leases = fakeLeases(leaseOverClient(current.sandboxClient, SANDBOX_REF));
     return {
-        pool: rig.pool,
+        pool: poolOf(current),
         runAuthorizer: current.host?.runAuthorizer ?? mandateAuthorizer(current),
         provider: script.provider,
         embedding: { dimensions: 3, embed: (texts: readonly string[]) => okAsync(texts.map(() => [0, 0, 0])) },
-        leases: {
-            ...leases,
-            release: async (...args) => {
-                await current.beforeRelease?.();
-                await leases.release(...args);
-            },
-        },
+        leases,
         artifactRegistry: current.artifactRegistry,
         pauseRetryDelaysMs: current.retryDelaysMs,
         instances: current.instances,
@@ -506,10 +517,10 @@ function sandboxClientOf(spawn: SandboxClient["createSandbox"]): SandboxClient {
     };
 }
 
-const acceptingRegistry: ArtifactRegistry = {
-    register: () => okAsync({ registered: [], failed: [], failedCount: 0 }),
-    sync: () => okAsync(undefined),
-};
+const acceptingRegistry = createNoopArtifactRegistry({
+    resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
+    resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+});
 
 /** Make the analysis, the plan, and the run row, and the case of the run. The run id is the id of the parent workflow. */
 async function prepareRun(
@@ -527,7 +538,7 @@ async function prepareRun(
             | "outage"
             | "dependsOn"
             | "retryDelaysMs"
-            | "beforeRelease"
+            | "beforeEnd"
             | "holds"
             | "beforeEngineCancel"
             | "ends"
@@ -577,7 +588,7 @@ async function prepareRun(
         dependsOn: values.dependsOn,
         holds: values.holds,
         retryDelaysMs: values.retryDelaysMs,
-        beforeRelease: values.beforeRelease,
+        beforeEnd: values.beforeEnd,
         beforeEngineCancel: values.beforeEngineCancel,
         childStarts: [],
         childEnds: [],
@@ -1041,6 +1052,7 @@ describe("the pause of a run", () => {
         const { runId, planId, current } = await prepareRun("run-pause-register", {
             scripts: { S1: completesStep() },
             artifactRegistry: {
+                ...acceptingRegistry,
                 register: () => {
                     order.push("register");
                     if (order.filter((op) => op === "register").length === 1) return errAsync(refusal);
@@ -1077,6 +1089,7 @@ describe("the pause of a run", () => {
             scripts: { S1: completesStep() },
             retryDelaysMs,
             artifactRegistry: {
+                ...acceptingRegistry,
                 register: () => {
                     const failure = left.shift();
                     return failure === undefined ? okAsync({ registered: [], failed: [], failedCount: 0 }) : errAsync(failure);
@@ -1159,17 +1172,27 @@ describe("the pause of a run", () => {
         it(`a restart after ${name}, keeps the outcome and registers nothing again`, async () => {
             const released = Promise.withResolvers<undefined>();
             const stopped = Promise.withResolvers<never>();
-            let releases = 0;
+            let ends = 0;
             let registrations = 0;
+            let lists = 0;
             const { runId, planId, current } = await prepareRun("run-registered-restart", {
                 scripts: { S1: completesStep() },
-                beforeRelease: async () => {
-                    releases += 1;
-                    if (releases > 1) return;
+                beforeEnd: async () => {
+                    ends += 1;
+                    if (ends > 1) return;
                     released.resolve(undefined);
                     await stopped.promise;
                 },
                 artifactRegistry: {
+                    ...acceptingRegistry,
+                    resultsOf: (...args) => {
+                        lists += 1;
+                        return lists === 1
+                            ? acceptingRegistry
+                                  .resultsOf(...args)
+                                  .map(({ files, notStored }) => ({ files: [...files, { path: "output/gone.csv", size: 1 }], notStored }))
+                            : okAsync({ files: [], notStored: [] });
+                    },
                     register: () => {
                         registrations += 1;
                         const failure = registrations === 1 ? first : later;
@@ -1196,7 +1219,7 @@ describe("the pause of a run", () => {
             stopped.reject(new Error("the process stopped"));
             await waitFor("the end of the old execution of the step", () => Promise.resolve(current.childEnds.length === 2 || undefined));
 
-            expect({ outcome, registrations }).toEqual({ outcome: end, registrations: 1 });
+            expect({ outcome, registrations, lists }).toEqual({ outcome: end, registrations: 1, lists: 1 });
             await DBOS.retrieveWorkflow(runId).getResult();
             const stored = (await queryFilesNotStored(rig.pool, current.analysisId, [{ runId, stepId: "S1" }]))._unsafeUnwrap();
             expect(stored.flatMap((row) => row.files)).toEqual(end === "completed" ? [NOT_STORED] : []);
@@ -1219,6 +1242,7 @@ describe("the pause of a run", () => {
             scripts: { S1: completesStep(), S2: completesStep() },
             dependsOn: { S2: ["S1"] },
             artifactRegistry: {
+                ...acceptingRegistry,
                 register: ({ stepId }) => okAsync({ registered: [], failed: [], failedCount: 0, notCounted: stepId === "S1" ? [missing] : undefined }),
                 sync: () => okAsync(undefined),
             },

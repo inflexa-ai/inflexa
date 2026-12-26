@@ -89,6 +89,8 @@ export type GateName =
     | "RunAuthorizer.renew"
     | "RunCharge.open"
     | "ArtifactRegistry.register"
+    | "ArtifactRegistry.versionsRead"
+    | "ArtifactRegistry.resultsOf"
     | "resolveRequestHeaders"
     | "resolveSandboxLabels"
     | "resolveReadVolume"

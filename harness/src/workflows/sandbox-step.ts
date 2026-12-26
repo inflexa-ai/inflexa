@@ -41,7 +41,7 @@ import type { Querier } from "../state/db.js";
 import { insertStepExecution, updateStepExecution, type FileNotStored } from "../state/index.js";
 import { recordStepCompleted } from "../lib/metrics.js";
 import { createNoopLogger } from "../lib/console-logger.js";
-import { deliverNotice } from "../lib/hooks.js";
+import { deliverNotice, passGate, type GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { buildStepAgent, type SandboxAgentDeps } from "../agents/sandbox/index.js";
@@ -75,23 +75,22 @@ import { providerOfModel, type ChatProvider, type EmbeddingProvider } from "../p
 import { forSubAgent, type RunSession, type SpawnSession } from "../auth/types.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { OutputNote } from "../execution/artifact-metadata.js";
-import type { StepFiles } from "../execution/artifact-registration.js";
-import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
+import { readStepFiles, type StepFiles } from "../execution/artifact-registration.js";
+import { inferArtifactType, type ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import type { SandboxLeases } from "../sandbox/leases.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
-import { HARNESS_PRIVATE_DIR, STEP_SUMMARY_FILE, STEP_WORK_DIR, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import { HARNESS_PRIVATE_DIR, STEP_SUMMARY_FILE, STEP_WORK_DIR, runStepDir, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import { isItemPath } from "../state/items.js";
 import { fileSystemNowMs } from "../lib/fs-helpers.js";
 import { renderTurnBudget } from "../prompts/briefing.js";
-import type { ArtifactRegistry } from "../execution/artifact-registry.js";
-import { walkStepArtifacts } from "../execution/post-step.js";
+import type { ArtifactRegistry, StepResult, StepResults } from "../execution/artifact-registry.js";
 import {
     collectStepOutputs,
     describeStepRegistrationFailure,
     generateStepFileMetadata,
     generateStepSummaryAndWrite,
-    readFilesOfRegisteredStep,
-    reconcileAndRegisterStepArtifacts,
+    registerResults,
     writeStepNotes,
     type StepFileMetadata,
 } from "../execution/post-step-pipeline.js";
@@ -225,6 +224,8 @@ export type StepFileEntry = {
     /** Schema-conformant `StepOutputFile.fileType`. */
     readonly fileType: "script" | "output" | "figure" | "log" | "notebook" | "summary";
     readonly description: string;
+    /** The file of the same step that a link leads to. */
+    readonly target?: string;
 };
 
 /**
@@ -255,11 +256,36 @@ export type PostStepArtifacts = {
     readonly summary: StepSummary | undefined;
 } & StepFiles;
 
-/** How the registration of a step ended, as `register-artifacts` records it. It holds no reason of an outage: that text is for the log only. */
-type RegistrationRecord =
-    | { readonly kind: "registered"; readonly notStored: readonly FileNotStored[] }
-    | { readonly kind: "suspended"; readonly reason: string }
-    | { readonly kind: "outage"; readonly code: string };
+/** A question to the registry that waits, as its step records it. It holds no reason of an outage: that text is for the log only. */
+type RegistryWait = { readonly kind: "suspended"; readonly reason: string } | { readonly kind: "outage"; readonly code: string };
+
+/** The results of the step, as `list-results` records them. */
+type ResultsRecord = { readonly kind: "results"; readonly results: StepResults };
+
+/** The end of the registration, as `register-artifacts` records it. `dropped`: the paths of the results that it did not register, absent in a record from before that field. */
+type RegistrationRecord = { readonly kind: "registered"; readonly notStored: readonly FileNotStored[]; readonly dropped?: readonly string[] };
+
+/** The record of a refusal that a person or time repairs. Each other one gives `undefined`. */
+function waitingRecordOf(refusal: GateRefusal, logger: Logger): RegistryWait | undefined {
+    if (refusal.kind === "suspended") return { kind: "suspended", reason: refusal.reason };
+    if (refusal.kind !== "failed" || !refusal.transient) return undefined;
+    const { gate, code, reason } = refusal;
+    logger.warn("a question to the registry of the host meets an outage", { gate, outageCode: code, reason });
+    return { kind: "outage", code };
+}
+
+/** The answer of the host with each file whose path or target no item can hold among the files that are not stored. `stepPath` is below the analysis. */
+function possibleResults({ files, notStored }: StepResults, stepPath: string): StepResults {
+    const isPossible = ({ path, target }: StepResult): boolean =>
+        isItemPath(`${stepPath}/${path}`) && (target === undefined || isItemPath(`${stepPath}/${target}`));
+    const refused = files
+        .filter((file) => !isPossible(file))
+        .map(({ path }) => ({ path: `${stepPath}/${path}`, error: "The name of the file is not possible." }));
+    return { files: files.filter(isPossible), notStored: [...notStored, ...refused] };
+}
+
+/** A step that ended its agent before this patch releases its machine at its end, and it asks for its results outside of a step. */
+const MACHINE_GOES_FIRST_PATCH = "sandbox-step-machine-goes-first";
 
 // ── Dep injection ─────────────────────────────────────────────────────
 
@@ -795,21 +821,44 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         });
     }
 
-    // Manifest walk, hoisted above the blocked branch so the capped-out
-    // predicate can read it. The call is inline (not `DBOS.runStep`-wrapped),
-    // so the hoist shifts no function id (see the harness-durable-runtime spec).
-    const noManifest: readonly ArtifactManifestEntry[] = [];
-    const manifest = await safeRunValue(
-        logger,
-        () =>
-            walkStepArtifacts({
-                stepDir,
-                stepId: input.stepId,
-                runId: input.runId,
-            }),
-        "post-step.walk",
-        noManifest,
-    );
+    /** Run a question to the registry until it is done. A person repairs a refusal with the suspend flag, and time an outage. */
+    const throughWaits = async <T extends ResultsRecord | RegistrationRecord>(ask: () => Promise<T | RegistryWait>): Promise<T> => {
+        for (let attempt = 0; ;) {
+            const record = await ask();
+            if (record.kind === "suspended") {
+                await pauseAtGate(pause, record.reason);
+                attempt = 0;
+            } else if (record.kind === "outage") {
+                const outage = new HostOutage(undefined, { code: record.code });
+                const end = await pause.afterFailure(outage, attempt);
+                if (end === undefined) throw outage;
+                attempt = end === "retry" ? attempt + 1 : 0;
+            } else return record;
+        }
+    };
+
+    // A program that a command left in the background writes until the machine goes.
+    const machineGoesFirst = !DBOS.isInWorkflow() || (await DBOS.patch(MACHINE_GOES_FIRST_PATCH));
+    if (machineGoesFirst) await tryRelease(logger, deps, childWorkflowId);
+    const askResults = async (): Promise<ResultsRecord | RegistryWait> => {
+        const coordinates = { resourceId: input.analysisId, runId: input.runId, stepId: input.stepId };
+        const asked = await passGate("ArtifactRegistry.resultsOf", deps.artifactRegistry.resultsOf(coordinates, session));
+        if (asked.isOk()) return { kind: "results", results: asked.value };
+        const waiting = waitingRecordOf(asked.error, logger);
+        if (waiting === undefined) throw new Error(`the registry gave no results of the step: ${asked.error.reason}`);
+        return waiting;
+    };
+    let results: StepResults;
+    try {
+        const listed = await throughWaits(machineGoesFirst ? () => DBOS.runStep(askResults, { name: "list-results" }) : askResults);
+        results = possibleResults(listed.results, runStepDir(input.runId, input.stepId));
+    } catch (failure) {
+        // oxlint-disable-next-line typescript/only-throw-error -- `failStep` always throws inside; the outer `throw` only ends the code path, and a wrapper would erase the scrubbed cause the parent reads.
+        throw await failStep("lineage_attestation", failure);
+    }
+    const manifest = results.files
+        .filter(({ path }) => path !== STEP_SUMMARY_FILE)
+        .map((file): ArtifactManifestEntry => ({ ...file, stepId: input.stepId, runId: input.runId, type: inferArtifactType(file.path) }));
 
     // Blocker (see the harness-sandbox-agents spec): the agent declared it cannot fulfil the step. A
     // blocked step has no deliverables — skip the artifact post-step pipeline,
@@ -838,7 +887,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                 : TEMPLATE_NOT_RUN_REASON;
     if (blockerOutcome || cappedOutEmpty || templateReason !== undefined) {
         const blockedReason = blockerOutcome?.reason ?? templateReason ?? CAPPED_OUT_EMPTY_REASON;
-        await tryRelease(logger, deps, childWorkflowId);
+        if (!machineGoesFirst) await tryRelease(logger, deps, childWorkflowId);
         await releaseInstance();
         const durationMs = (await DBOS.now()) - startedAt;
         await DBOS.runStep(
@@ -923,8 +972,8 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         "post-step.summary",
         undefined,
     );
-    // The summary of the host registers beside the files of the agent, under its own role. The reconcile hashes it
-    // from disk, and it drops the entry when the write of the summary failed.
+    // The summary of the host registers beside the files of the agent, under its own role. The registration hashes
+    // it from the disk, and it drops the entry when the write of the summary failed.
     const registrationManifest: readonly ArtifactManifestEntry[] =
         summary && summary.markdown.trim().length > 0
             ? [...manifest, { stepId: input.stepId, runId: input.runId, path: STEP_SUMMARY_FILE, size: 0, type: "output" }]
@@ -944,12 +993,12 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     let registeredFiles: StepFiles | undefined;
     // The step records how the registration ended, and the body branches on that record only. Thus a replay takes the same
     // way and calls no host, also when the host gives a different answer now. A final failure is the error of the step.
-    const register = async (): Promise<RegistrationRecord> =>
+    const register = async (): Promise<RegistrationRecord | RegistryWait> =>
         await DBOS.runStep(
             async () => {
-                let registration: Awaited<ReturnType<typeof reconcileAndRegisterStepArtifacts>>;
+                let registration: Awaited<ReturnType<typeof registerResults>>;
                 try {
-                    registration = await reconcileAndRegisterStepArtifacts(deps, postCtx, registrationManifest);
+                    registration = await registerResults(deps, postCtx, registrationManifest, results.notStored);
                 } finally {
                     // A notice: it never displaces a registration failure as the cause of one.
                     await deliverNotice(
@@ -961,45 +1010,29 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                 if (registration.isOk()) {
                     const { notStored, ...files } = registration.value;
                     registeredFiles = files;
-                    return { kind: "registered", notStored };
+                    const kept = new Set(files.entries.flatMap((entry) => (entry.kind === "file" ? [entry.file] : entry.members)).map(({ path }) => path));
+                    return { kind: "registered", notStored, dropped: registrationManifest.flatMap(({ path }) => (kept.has(path) ? [] : [path])) };
                 }
                 const failure = registration.error;
-                if (failure.kind === "refused" && failure.refusal.kind === "suspended") return { kind: "suspended", reason: failure.refusal.reason };
-                if (failure.kind === "refused" && failure.refusal.kind === "failed" && failure.refusal.transient) {
-                    const { code, reason } = failure.refusal;
-                    logger.warn("the registration of the step meets an outage of the host", { outageCode: code, reason });
-                    return { kind: "outage", code };
-                }
+                const waiting = failure.kind === "refused" ? waitingRecordOf(failure.refusal, logger) : undefined;
+                if (waiting !== undefined) return waiting;
                 throw new Error(describeStepRegistrationFailure(failure));
             },
             { name: "register-artifacts" },
         );
-    // A person repairs a refusal of the register gate with the suspend flag, and time repairs a transient one. The
-    // registration then runs again, and the work of the agent stays.
-    const registerThroughWaits = async (): Promise<readonly FileNotStored[]> => {
-        for (let attempt = 0; ;) {
-            const record = await register();
-            switch (record.kind) {
-                case "registered":
-                    return record.notStored;
-                case "suspended":
-                    await pauseAtGate(pause, record.reason);
-                    attempt = 0;
-                    break;
-                case "outage": {
-                    const outage = new HostOutage(undefined, { code: record.code });
-                    const end = await pause.afterFailure(outage, attempt);
-                    if (end === undefined) throw outage;
-                    attempt = end === "retry" ? attempt + 1 : 0;
-                }
-            }
-        }
-    };
     let notStored: readonly FileNotStored[];
     let stepFiles: StepFiles;
     try {
-        notStored = await registerThroughWaits();
-        stepFiles = registeredFiles ?? (await readFilesOfRegisteredStep(deps, postCtx, registrationManifest));
+        const registration = await throughWaits(register);
+        notStored = registration.notStored;
+        const dropped = new Set(registration.dropped);
+        stepFiles =
+            registeredFiles ??
+            (await readStepFiles(
+                stepDir,
+                registrationManifest.filter(({ path }) => !dropped.has(path)),
+                logger,
+            ));
     } catch (attestationErr) {
         if (isWorkflowCancellation(attestationErr)) throw attestationErr;
         // oxlint-disable-next-line typescript/only-throw-error -- `failStep` always throws inside; the outer `throw` only ends the code path, and a wrapper would erase the scrubbed cause the parent reads.
@@ -1013,8 +1046,8 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     await emitActivity("indexing", "Indexing outputs for search");
     await safeRun(logger, () => writeStepNotes(deps, postCtx, postArtifacts), "post-step.notes");
 
-    // (9) release — the lease removes the machine of the step, and the step instance ends its turn.
-    await deps.leases.release(childWorkflowId);
+    // (9) release — the step instance ends its turn.
+    if (!machineGoesFirst) await deps.leases.release(childWorkflowId);
     await releaseInstance();
 
     // (10) mark-terminal + emit. The outcome metric is recorded inside the same
@@ -1074,6 +1107,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                     size: f.size,
                     fileType: f.fileType,
                     description: f.description,
+                    target: f.target,
                 })),
                 artifactCount: stepOutputs.files.length,
                 durationMs,

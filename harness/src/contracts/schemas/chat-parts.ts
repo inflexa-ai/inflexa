@@ -334,6 +334,7 @@ export const StepOutputFileSchema = z.object({
     size: z.number(),
     fileType: z.enum(["script", "output", "figure", "log", "notebook", "summary"]),
     description: z.string(),
+    target: z.string().optional(),
 });
 
 export const StepOutputPartSchema = z.object({

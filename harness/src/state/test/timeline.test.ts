@@ -208,6 +208,7 @@ describe("queryAnalysisTimeline", () => {
                     hash: "h",
                     artifactType: item.artifactType ?? "figure",
                     template: null,
+                    linkTarget: null,
                 },
             },
         ]);

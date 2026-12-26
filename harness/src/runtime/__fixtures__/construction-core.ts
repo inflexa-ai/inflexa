@@ -36,7 +36,10 @@ export function constructionSandboxStepDeps(): CoreWorkflowDeps["sandboxStep"] {
         pool: new Pool(),
         provider: unusedChatProvider(),
         embedding: refuseEmbedding(),
-        artifactRegistry: createNoopArtifactRegistry(),
+        artifactRegistry: createNoopArtifactRegistry({
+            resolveWorkspaceRoot: () => refuse("resolveWorkspaceRoot"),
+            resolveProjectView: () => refuse("resolveProjectView"),
+        }),
         workspaceFs: makeFakeWorkspaceFs(),
         resolveWorkspaceRoot: () => Promise.resolve("/tmp/sessions/analysis-001"),
         model: "test/model",

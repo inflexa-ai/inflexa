@@ -328,14 +328,16 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   calls `suspend`, and a resume calls `renew` with the `auth` of the person before
   the work goes on.
 - **`ArtifactRegistry`** (`execution/artifact-registry.ts`) — post-step artifact
-  recording with content-attested lineage. `register(input, session)` and
-  `sync(input, session)` are the two methods. `register` takes the manifest of the
-  step, and `sync` copies its bytes to permanent storage. The two are
-  session-scoped, and the adapter authenticates for each run off the session. OSS
+  recording with content-attested lineage. `resultsOf` gives the files of a step that
+  are its results, and the harness asks after the machine of the step is gone.
+  `versionsRead` gives the version of each file that the step could read.
+  `register` takes the manifest of the step, and `sync` copies its bytes to
+  permanent storage. Each one is session-scoped, and the adapter authenticates for each run off the session. OSS
   realization: `createNoopArtifactRegistry` registers nothing outside and reports
   zero failures, because the harness itself writes the items of the files
-  (`cortex_items`) around the seam. Its `sync` does nothing, because the bytes are already
-  in the local workspace tree. `register` is a gate, and `sync` is a notice.
+  (`cortex_items`) around the call. It answers the two questions about the files
+  from the disk (`createDiskStepFiles`). Its `sync` does nothing, because the bytes are already
+  in the local workspace tree. `sync` is a notice, and each other method is a gate.
 - **`RunCharge`** (`billing/run-charge.ts`) — the run-level billing bracket that
   `executeAnalysis` opens at the init and closes on the terminal path, for one of
   four reasons. `open` is a gate, and `close` is a notice. Local realization:
@@ -458,10 +460,10 @@ its process bootstrap, and any adapter that is not local.
 ### Post-step pipeline
 
 After the sandbox-agent loop of a step returns, the child workflow body
-(`sandbox-step.ts`) runs a **typed post-step pipeline**. It walks the writable
-artifact tree of the step **one time** into a hashed manifest. Then it threads
+(`sandbox-step.ts`) runs a **typed post-step pipeline**. It releases the machine,
+and it asks the registry **one time** for the results of the step. Then it threads
 that manifest, and the typed output of each stage, explicitly through the body:
-`manifest → notes / step summary / reconciled manifest → items → notes of the
+`manifest → notes / step summary / hashed results → items → notes of the
 items + step-detail emit`.
 
 A stage output is a value that the body holds and passes downstream
@@ -473,7 +475,7 @@ stash, the producer-to-consumer order is a type constraint, and
 ([artifact-manifest](openspec/specs/artifact-manifest/spec.md)). Artifact
 **registration** and **sync** are content-attested lineage: a drift or a
 whole-activity rejection is terminal, and it fails the step loudly. The comment
-on `fillInputHashesFromDisk` (`src/execution/reconcile-manifest.ts`) gives the
+on `attestInputs` (`src/execution/reconcile-manifest.ts`) gives the
 outcome of each input read. A transient registry error throws, and DBOS retries
 it. A registry that is not available is a skip. The **metadata, summary, and
 notes** stages stay best-effort (`safeRun` and `safeRunValue` log and
@@ -484,9 +486,9 @@ The two post-step **LLM producers** (`generateFileMetadata`,
 checkpointed. The conditional terminal emits that they gate then become
 replay-stable, and the LLM calls stop the re-fire on recovery
 ([harness-durable-runtime](openspec/specs/harness-durable-runtime/spec.md)). The
-other stages (walk, reconcile, sync, index) still run inline and run again on
-replay. A durable cache for them is a deferred follow-up that the typed returns
-make possible.
+list of the results and the end of the registration are recorded too. The other
+stages (sync, index) still run inline and run again on replay. A durable cache for
+them is a deferred follow-up that the typed returns make possible.
 
 **The file metadata and the summary continue the conversation of the step
 agent** (`continueLoop`). Each request extends the prefix that the task cached.

@@ -517,6 +517,7 @@ describe("GET {A}/artifacts", () => {
         createdAt: "2026-10-01T00:00:00.000Z",
         template: null,
         dataset: null,
+        linkTarget: null,
     } as const;
 
     /** The routes over a read that records its queries and gives `page`. */
