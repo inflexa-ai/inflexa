@@ -55,7 +55,7 @@ import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
+import { Error as DBOSErrors, type StepConfig } from "@dbos-inc/dbos-sdk";
 import { errAsync, okAsync } from "neverthrow";
 import { ChatPartSchema, RunSynthesisPartSchema } from "@inflexa-ai/harness/contracts/schemas/chat-parts.js";
 
@@ -260,7 +260,7 @@ async function mockDbos(): Promise<void> {
     Reflect.set(
         dbos.DBOS,
         "runStep",
-        mock(async (fn: () => Promise<unknown>, config?: { name?: string; retriesAllowed?: boolean; maxAttempts?: number }) => {
+        mock(async (fn: () => Promise<unknown>, config?: StepConfig) => {
             dbosState.ops.push(`step:${config?.name ?? "(unnamed)"}`);
             const injectedError = config?.name ? dbosState.throwErrorOnStep.get(config.name) : undefined;
             if (injectedError !== undefined) throw injectedError;
@@ -284,6 +284,7 @@ async function mockDbos(): Promise<void> {
                     return await fn();
                 } catch (error) {
                     if (error instanceof DBOSErrors.DBOSWorkflowCancelledError || attempt >= maxAttempts) throw error;
+                    if (config?.shouldRetry !== undefined && !(await config.shouldRetry(error))) throw error;
                 } finally {
                     dbosState.stepStatus = undefined;
                 }

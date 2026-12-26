@@ -53,8 +53,10 @@ import { cancelStepsOf, RUN_AGENT_OUTCOME_TOPIC } from "../../../../agents/run-a
 import { defaultKindRegistry, renderItems } from "../../../../inbox/kinds.js";
 import { takeItems } from "../../../../inbox/items.js";
 import { withTransaction } from "../../../../lib/db-result.js";
+import type { FsError } from "../../../../lib/fs-result.js";
 import type { GateFailure } from "../../../../lib/hooks.js";
 import { presentAt } from "../../../../lib/present.js";
+import { errorMessageOf } from "../../../../lib/thrown.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
 import { createThreadStore } from "../../../../memory/thread-store.js";
 import { runEndIdOf, type RunLauncher } from "../../../../execution/run-launcher.js";
@@ -82,9 +84,15 @@ import { launchPlanRun } from "../../../../tools/execute-analysis.js";
 import { queryAnalysisTimeline, type TimelineEvent } from "../../../../state/timeline.js";
 import { queryPausesOfWork, type PauseRecord } from "../../../../state/paused-work.js";
 import { reply, scriptedModel, text, type ScriptedFailure, type ScriptStep } from "../../../../testing.js";
-import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisInput, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
+import {
+    RUN_BODY_FAILED,
+    runExecuteAnalysisBody,
+    type ExecuteAnalysisDeps,
+    type ExecuteAnalysisInput,
+    type ExecuteAnalysisResult,
+} from "../../../execute-analysis.js";
 import { runSandboxStepBody, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../../../sandbox-step.js";
-import { createReadAccess } from "../../../../workspace/read-access.js";
+import { createReadAccess, type ReadAccess } from "../../../../workspace/read-access.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../../workspace/project-view.js";
 import { diskReads, readAccessOver } from "../../../../workspace/__fixtures__/read-access.js";
 
@@ -138,7 +146,7 @@ type RunCase = {
     /** Which body gets a refusal of its project view while the mandate is suspended. Absent: none. */
     readonly refusedView?: "run" | "step";
     /** The service of the host that does not answer while `down`, and the reads that failed. Absent: each one answers. */
-    readonly outage?: { readonly of: "catalog" | "run-view" | "step-view"; down: boolean; failures: number };
+    readonly outage?: { readonly of: "catalog" | "run-view" | "step-view" | "storage"; down: boolean; failures: number; readonly error?: FsError };
     /** The steps that a step waits for. Absent: none. */
     readonly dependsOn?: Readonly<Record<string, readonly string[]>>;
     /** A step whose workflow waits for the promise before its body, and `body` for the body of the run. Absent: none. */
@@ -239,7 +247,7 @@ function mandateAuthorizer({ mandate }: RunCase): RunAuthorizer {
 }
 
 /** Does the service not answer now? A true answer counts as one failed read. */
-function outageOf({ outage }: RunCase, service: "catalog" | "run-view" | "step-view"): boolean {
+function outageOf({ outage }: RunCase, service: "catalog" | "run-view" | "step-view" | "storage"): boolean {
     if (outage?.down !== true || outage.of !== service) return false;
     outage.failures += 1;
     return true;
@@ -328,6 +336,19 @@ async function wakeRunAgent(threadId: string): Promise<void> {
     await DBOS.send(runId, outcome, RUN_AGENT_OUTCOME_TOPIC, `outcome:${runId}`);
 }
 
+/** The reads of a host whose storage gives the error of the outage while it does not answer. */
+function storageReads(current: RunCase): ReadAccess {
+    const reads = readAccessOver(workspaceRoot);
+    return {
+        ...reads,
+        firstBytes: async (session, paths, limit, map) => {
+            const error = current.outage?.error;
+            if (error === undefined || !outageOf(current, "storage")) return await reads.firstBytes(session, paths, limit, map);
+            return paths.map(() => ({ kind: "failed", error }));
+        },
+    };
+}
+
 function parentDeps(current: RunCase): ExecuteAnalysisDeps {
     return {
         catalogs: singleCatalog(createInMemoryCatalog()),
@@ -338,7 +359,7 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         sandboxStepCallable: sandboxStep,
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
         resolveProjectView: () => viewOf(current, "run"),
-        readAccess: readAccessOver(workspaceRoot),
+        readAccess: storageReads(current),
         memory: createPostgresMemory({ pool: rig.pool }),
         synthesisModel: "test-model",
         runCharge: current.runCharge,
@@ -1295,6 +1316,50 @@ describe("a direct retry", () => {
         const rows = (await queryRunsByAnalysis(rig.pool, current.analysisId))._unsafeUnwrap();
         expect(rows.map((run) => run.runId)).toEqual([runId, sourceRunId]);
     });
+});
+
+describe("a storage that does not give a summary", () => {
+    const fetchFailed = (cause: Error): FsError => ({ type: "fetch_failed", op: "storage.read", cause });
+    const OUTAGE = fetchFailed(new HostOutage("the storage is down"));
+
+    it.each<[string, FsError, Pick<Parameters<typeof prepareRun>[1], "scripts" | "dependsOn">]>([
+        ["at the end of its steps, after an outage that the host reports", OUTAGE, { scripts: { S1: completesStep() } }],
+        [
+            "at the start of a step, after an outage that the host reports",
+            OUTAGE,
+            { scripts: { S1: completesStep(), S2: completesStep() }, dependsOn: { S2: ["S1"] } },
+        ],
+        ["after a failed fetch that the host does not explain", fetchFailed(new Error("getaddrinfo ENOTFOUND storage")), { scripts: { S1: completesStep() } }],
+    ])(
+        "does not end the run that reads it again %s",
+        async (_name, error, values) => {
+            const outage = { of: "storage" as const, down: true, failures: 0, error };
+            const { runId, planId, current } = await prepareRun("storage", { ...values, outage });
+            const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+
+            await waitFor("the fourth read", () => Promise.resolve(outage.failures > 3 || undefined));
+            expect((await queryRun(rig.pool, runId))._unsafeUnwrap()?.status).toBe("running");
+
+            outage.down = false;
+            expect((await handle.getResult()).status).toBe("completed");
+            expect((await queryRun(rig.pool, runId))._unsafeUnwrap()).toMatchObject({ status: "completed", error: null });
+            expect(current.childStarts).toEqual([...current.stepIds]);
+        },
+        60_000,
+    );
+
+    it("ends the run after three reads that fail for another reason", async () => {
+        const error: FsError = { type: "read_failed", op: "hostFiles.list", cause: new Error("a page names a path that is not below its folder") };
+        const outage = { of: "storage" as const, down: true, failures: 0, error };
+        const { runId, planId, current } = await prepareRun("storage-refused", { scripts: { S1: completesStep() }, outage });
+        const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+
+        const end: unknown = await handle.getResult().catch((failure: unknown) => failure);
+        expect(errorMessageOf(end)).toContain("read_failed");
+        expect(outage.failures).toBe(3);
+        expect((await queryRun(rig.pool, runId))._unsafeUnwrap()?.error).toBe(RUN_BODY_FAILED);
+        expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
+    }, 60_000);
 });
 
 describe("the retry of a paused run", () => {
