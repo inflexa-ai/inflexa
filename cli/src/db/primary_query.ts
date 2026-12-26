@@ -19,6 +19,7 @@ import type { Project, ProjectDownloads } from "../types/project.ts";
 import type { Analysis, AnalysisId } from "../types/analysis.ts";
 import type { PickerPin, RecentFile } from "../types/picker.ts";
 import type { EvidencePin, EvidencePinKind } from "../types/evidence_pin.ts";
+import type { FileKeyOwner, FileKeyRow } from "../types/file_key.ts";
 import {
     SOURCE_KIND_NAMES,
     SOURCE_KINDS,
@@ -1548,6 +1549,105 @@ export function listStagedFiles(sourceId: string, after: string | null): Result<
     });
 }
 
+/** The page of the paths of a source staged since a time, after a path. Exported for the plan test. */
+export const LIST_STAGED_SINCE_SQL = `SELECT path FROM staged_files
+ WHERE source_id = ?1 AND path > ?2 AND staged_at >= ?3 ORDER BY path LIMIT ?4`;
+
+/**
+ * The next page of the paths of the records of a source with `staged_at` at or after `since`: at most
+ * {@link STAGED_FILE_PAGE} paths after `after` (from the first path when `after` is `null`), in the byte order of the
+ * UTF-8 paths. A record with no hash has no staged time, thus it is not in the pages. No index holds `staged_at`: the
+ * pages of one call read the records of the source one time together, and a stage writes one index less.
+ */
+export function listStagedSince(sourceId: string, since: number, after: string | null): Result<string[], DbError> {
+    return tryQuery("listStagedSince", (conn) => {
+        // The statement selects `path` by name, so the row shape below holds.
+        return conn
+            .query<{ path: string }, [string, string, number, number]>(LIST_STAGED_SINCE_SQL)
+            .all(sourceId, after ?? "", since, STAGED_FILE_PAGE)
+            .map((r) => r.path);
+    });
+}
+
+/** The mtime in the version tag `size:mtime:ctime` of a record, as the text that `file_keys.mtime_ns` holds. */
+const RECORD_MTIME_SQL = "substr(version_tag, instr(version_tag, ':') + 1, instr(substr(version_tag, instr(version_tag, ':') + 1), ':') - 1)";
+
+/** The content that the record of a staged file names, in the form of the columns of `file_keys`. */
+export type StagedContentRow = { path: string; size_bytes: number; mtime_ns: string; sha256: string | null };
+
+/** The records of a source at a JSON array of paths. */
+export const STAGED_FILES_AT_SQL = `SELECT path, size_bytes, ${RECORD_MTIME_SQL} AS mtime_ns, sha256 FROM staged_files
+ WHERE source_id = ?1 AND path IN (SELECT value FROM json_each(?2))`;
+
+/**
+ * For each content (hash, size, and mtime) with a hash of the JSON array `?2`: how many records of the source hold it at
+ * a path that is not in the JSON array `?3`, and one of these paths. One read of the records of the source, and at most
+ * one row for each content, however many files are equal.
+ */
+export const STAGED_CONTENT_SQL = `SELECT sha256, size_bytes, ${RECORD_MTIME_SQL} AS mtime_ns, COUNT(*) AS paths, MIN(path) AS path FROM staged_files
+ WHERE source_id = ?1 AND sha256 IN (SELECT value FROM json_each(?2)) AND path NOT IN (SELECT value FROM json_each(?3))
+ GROUP BY sha256, size_bytes, mtime_ns`;
+
+/** A row of `file_keys` with no owner columns: each read names its owner. */
+export type FileKeyDbRow = {
+    created_at: number;
+    updated_at: number;
+    key: string;
+    path: string;
+    identity: string | null;
+    size_bytes: number;
+    mtime_ns: string;
+    sha256: string | null;
+    gone_at: number | null;
+};
+
+export const FILE_KEY_COLS = "created_at, updated_at, key, path, identity, size_bytes, mtime_ns, sha256, gone_at";
+
+/** The column of `file_keys` that holds the id of an owner. */
+export function fileKeyOwnerColumn(owner: FileKeyOwner): "source_id" | "analysis_id" {
+    switch (owner.kind) {
+        case "index_root":
+            return "source_id";
+        case "analysis":
+            return "analysis_id";
+        default: {
+            const exhaustive: never = owner;
+            throw new Error(`unhandled file key owner: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
+export function fileKeyFromRow(row: FileKeyDbRow, owner: FileKeyOwner): FileKeyRow {
+    return {
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        key: row.key,
+        path: row.path,
+        identity: row.identity,
+        sizeBytes: row.size_bytes,
+        mtimeNs: BigInt(row.mtime_ns),
+        sha256: row.sha256,
+        goneAt: row.gone_at,
+        owner,
+    };
+}
+
+/** The rows of one owner, in the order of their keys. Exported for the plan test. */
+export function listFileKeysSql(column: "source_id" | "analysis_id"): string {
+    return `SELECT ${FILE_KEY_COLS} FROM file_keys WHERE ${column} = ?1 ORDER BY key`;
+}
+
+/** Each file key of an owner, also the gone ones. A person makes the rows by hand, thus the list has no page. */
+export function listFileKeys(owner: FileKeyOwner): Result<FileKeyRow[], DbError> {
+    return tryQuery("listFileKeys", (conn) => {
+        // The statement selects `FILE_KEY_COLS`, the columns of the row type.
+        return conn
+            .query<FileKeyDbRow, [string]>(listFileKeysSql(fileKeyOwnerColumn(owner)))
+            .all(owner.id)
+            .map((row) => fileKeyFromRow(row, owner));
+    });
+}
+
 /** The position after a tombstone in the order of the pages of {@link listTombstonesOfAllSources}: its source, the time of its remove, then its id. */
 export type AllTombstonesCursor = { sourceId: string; removedAt: number; id: string };
 
@@ -2037,4 +2137,15 @@ export function listLegacyInputMovesOfProject(projectId: string): Result<LegacyI
             .all(projectId);
         return rows.map(legacyInputMoveFromRow);
     });
+}
+
+/** The ids of at most `limit` deleted projects whose data in Postgres can still exist, the oldest delete first. */
+export function listDeletedProjects(limit: number): Result<string[], DbError> {
+    return tryQuery("listDeletedProjects", (conn) =>
+        conn
+            // The statement selects `id` by name, so the row shape holds.
+            .query<{ id: string }, [number]>("SELECT id FROM deleted_projects ORDER BY created_at, id LIMIT ?")
+            .all(limit)
+            .map((row) => row.id),
+    );
 }

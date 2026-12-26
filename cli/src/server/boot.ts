@@ -24,6 +24,7 @@ import { resolveHarnessConfig, resolveModelConnection } from "../modules/harness
 import { bootHarnessRuntime, describeBootError, type HarnessBootError, type HarnessRuntime } from "../modules/harness/runtime.ts";
 import { ensureProxyReady } from "../modules/infra/setup.ts";
 import { collectStoreDebris } from "../modules/libs/store.ts";
+import { clearDeletedProjects } from "../modules/project/deleted_projects.ts";
 import type { SourceStage } from "../modules/project/folders.ts";
 import { sourceProfileRowsOf, sourceWork } from "./source_queue.ts";
 
@@ -85,6 +86,7 @@ export const DEFAULT_SERVER_BOOT_OPTS: Omit<ServerBootOpts, "missingSetup" | "po
         collectDebrisAtReady();
         // In the background: each route serves during the start sweep, and the queues of the sources start after it.
         void sourceWork.start({ rows: sourceProfileRowsOf(runtime.pool), profiles: runtime.sourceProfiles });
+        void clearDeletedProjects(runtime.pool);
     },
     onSettle: () => undefined,
 };

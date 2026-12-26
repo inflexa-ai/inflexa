@@ -9,10 +9,12 @@ import { createProject, deleteProject, setCopyAnswer } from "../../db/primary_mu
 import { getProjectDownloads, getProjectOfAnchor, getProjectSource, getProjectWithCount, listProjectPage } from "../../db/primary_query.ts";
 import { findMarkerUpwards } from "../../modules/anchor/marker.ts";
 import { str256 } from "../../lib/types.ts";
+import { clearDeletedProjects } from "../../modules/project/deleted_projects.ts";
 import { changeDownloadFolder, copyQuestionOf, downloadFolderOf } from "../../modules/project/folders.ts";
 import { DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../../modules/staging/link.ts";
 import type { Project } from "../../types/project.ts";
-import { absolutePath, apiError, internalError, listEnvelope, parsePage, readBody, type ServerEnv } from "../http.ts";
+import { absolutePath, apiError, internalError, listEnvelope, parsePage, readBody, type PoolRuntime, type ServerEnv } from "../http.ts";
+import type { ServerBoot } from "../boot.ts";
 import { sourceWork, type SourceWork } from "../source_queue.ts";
 
 /** The body of `POST /api/v1/projects`. The db stores the tags comma-joined, thus a tag with a comma is refused here. */
@@ -30,10 +32,21 @@ export type ProjectRouteOpts = {
     /** The queues of the sources: the delete of a project queues the cleanup of each source that no project holds after it, and a yes to a copy queues a pass. */
     readonly work: Pick<SourceWork, "remove" | "pass">;
     readonly copyProbe: CopyProbeOpts;
+    /** Remove what Postgres holds of the deleted projects, in the background. The ready edge of the runtime does it for a delete before it. */
+    readonly clearDeleted: () => void;
 };
 
 /** The production {@link ProjectRouteOpts}. */
-export const DEFAULT_PROJECT_ROUTE_OPTS: ProjectRouteOpts = { work: sourceWork, copyProbe: DEFAULT_COPY_PROBE_OPTS };
+export function projectRouteOpts(boot: ServerBoot<PoolRuntime>): ProjectRouteOpts {
+    return {
+        work: sourceWork,
+        copyProbe: DEFAULT_COPY_PROBE_OPTS,
+        clearDeleted: () => {
+            const runtime = boot.runtime();
+            if (runtime !== null) void clearDeletedProjects(runtime.pool);
+        },
+    };
+}
 
 /** The routes under `/api/v1/projects` (draft 2.2). They need no runtime. */
 export function projectRoutes(opts: ProjectRouteOpts): Hono<ServerEnv> {
@@ -155,7 +168,9 @@ export function projectRoutes(opts: ProjectRouteOpts): Hono<ServerEnv> {
         const deleted = deleteProject(projectId);
         if (deleted.isOk()) {
             for (const sourceId of deleted.value.deletedSourceIds) void opts.work.remove(sourceId);
-            return deleted.value.deleted === 0 ? apiError(c, "not_found", "Project not found.") : c.json({ deleted: true } satisfies DeleteProjectResponse);
+            if (deleted.value.deleted === 0) return apiError(c, "not_found", "Project not found.");
+            opts.clearDeleted();
+            return c.json({ deleted: true } satisfies DeleteProjectResponse);
         }
         if (deleted.error.type !== "project_not_empty") return internalError(c, deleted.error, "delete a project");
         const count = getProjectWithCount(projectId).match(

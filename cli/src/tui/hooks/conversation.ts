@@ -603,6 +603,9 @@ export function applyServerFrame(frame: ChatFrame): void {
             }
             return;
         }
+        case "data-file-region":
+            // The part is transient: a reload does not give it, thus it never lands in the message.
+            return;
         default:
             return readChatTail(frame, applyDataFrame);
     }

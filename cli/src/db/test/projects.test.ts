@@ -18,6 +18,7 @@ import {
     deletePrunedAnchors,
     deleteStoreFlight,
     enqueuePendingStoreAdd,
+    forgetDeletedProject,
     insertAnalysis,
     insertAnchor,
     recordAnalysisActivity,
@@ -32,6 +33,7 @@ import {
     listAnchorHomes,
     listAnchorPathsOfProject,
     listAskedSiblings,
+    listDeletedProjects,
     listLegacyInputMoves,
     listLegacyInputMovesOfProject,
     listProjectSiblings,
@@ -460,6 +462,84 @@ describe("deleteProject", () => {
 
     test("an unknown project deletes nothing", () => {
         expect(deleteProject("nope")._unsafeUnwrap()).toEqual({ deleted: 0, deletedSourceIds: [] });
+    });
+
+    function deletedRows(): { id: string; created_at: number }[] {
+        return conn.query<{ id: string; created_at: number }, []>("SELECT id, created_at FROM deleted_projects ORDER BY id").all();
+    }
+
+    test("a delete leaves the row of the project, with the time of the delete", () => {
+        const p1 = newProject("P1");
+        newProject("P2");
+        const before = Date.now();
+
+        expect(deleteProject(p1.id)._unsafeUnwrap().deleted).toBe(1);
+
+        const rows = deletedRows();
+        expect(rows.map((row) => row.id)).toEqual([p1.id]);
+        expect(rows[0]?.created_at).toBeGreaterThanOrEqual(before);
+        expect(rows[0]?.created_at).toBeLessThanOrEqual(Date.now());
+    });
+
+    test("a refused delete leaves no row", () => {
+        const p1 = newProject("P1");
+        seed("a1", "anc", p1.id);
+
+        expect(deleteProject(p1.id)._unsafeUnwrapErr()).toEqual({ type: "project_not_empty", projectId: p1.id });
+
+        expect(deletedRows()).toEqual([]);
+    });
+
+    test("a project that does not exist leaves no row, and a second delete adds none", () => {
+        const p1 = newProject("P1");
+
+        expect(deleteProject("nope")._unsafeUnwrap().deleted).toBe(0);
+        expect(deletedRows()).toEqual([]);
+
+        expect(deleteProject(p1.id)._unsafeUnwrap().deleted).toBe(1);
+        const rows = deletedRows();
+        expect(deleteProject(p1.id)._unsafeUnwrap().deleted).toBe(0);
+        expect(deletedRows()).toEqual(rows);
+    });
+
+    test("the project, its source, and its items stay when the row cannot be written", () => {
+        const p1 = newProject("P1");
+        addItems(p1.id, itemsOf(...files(2)).refs, "src-1", new Set())._unsafeUnwrap();
+        conn.run("CREATE TEMP TRIGGER probe_refusal BEFORE INSERT ON deleted_projects BEGIN SELECT RAISE(ABORT, 'row refusal'); END");
+
+        const error = deleteProject(p1.id)._unsafeUnwrapErr();
+
+        expect(error).toMatchObject({ type: "mutation_failed", op: "deleteProject", cause: { message: "row refusal" } });
+        expect(count("SELECT COUNT(*) AS n FROM projects")).toBe(1);
+        expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(1);
+        expect(count("SELECT COUNT(*) AS n FROM source_items")).toBe(2);
+        expect(deletedRows()).toEqual([]);
+    });
+});
+
+describe("the deleted projects", () => {
+    beforeEach(() => {
+        conn.run("INSERT INTO deleted_projects (id, created_at) VALUES ('b', 2), ('d', 3), ('a', 3), ('c', 1)");
+    });
+
+    test("the list gives at most the limit, the oldest delete first, and the id breaks a tie", () => {
+        expect(listDeletedProjects(10)._unsafeUnwrap()).toEqual(["c", "b", "a", "d"]);
+        expect(listDeletedProjects(2)._unsafeUnwrap()).toEqual(["c", "b"]);
+    });
+
+    test("a forget removes the row of one project, and gives the count of the rows", () => {
+        expect(forgetDeletedProject("b")._unsafeUnwrap()).toBe(1);
+        expect(forgetDeletedProject("b")._unsafeUnwrap()).toBe(0);
+        expect(listDeletedProjects(10)._unsafeUnwrap()).toEqual(["c", "a", "d"]);
+    });
+
+    test("the list sorts the rows of the table with no index of its own", () => {
+        const plan = planOf(
+            statementOf(() => listDeletedProjects(10)._unsafeUnwrap()),
+            10,
+        );
+
+        expect(plan).toEqual(["SCAN deleted_projects", "USE TEMP B-TREE FOR ORDER BY"]);
     });
 });
 
