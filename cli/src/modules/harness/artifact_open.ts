@@ -4,7 +4,7 @@ import { basename, dirname, extname, join, posix } from "node:path";
 import { makeLocalAuth, type AgentSession, type ProjectView, type ResolveProjectView } from "@inflexa-ai/harness";
 import { validatePath } from "@inflexa-ai/harness/tools/lib/path-validation";
 import { openBelow, type OpenedBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
-import { createWorkspaceDiskFiles, hostDirectoryOf } from "@inflexa-ai/harness/workspace/disk-roots.js";
+import { hostDirectoryOf } from "@inflexa-ai/harness/workspace/disk-roots.js";
 import { createReadAccess, type ReadAccess, type ReadTarget } from "@inflexa-ai/harness/workspace/read-access.js";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 
@@ -17,6 +17,7 @@ import { pinnedFolder } from "../../lib/paths.ts";
 import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE } from "../../lib/text.ts";
 import { resolveWorkspaceRootPort, workspaceRootForAnalysisId } from "../analysis/output.ts";
 import { resolveProjectViewPort } from "../project/project.ts";
+import { keyedDiskFiles } from "./disk_file_keys.ts";
 import { copyFromDescriptor } from "../staging/link.ts";
 import { checkSourcePath, readProtectedFolders } from "../staging/rules.ts";
 import type { OpenTarget } from "../../types/session.ts";
@@ -136,7 +137,7 @@ export type AgentPathOpts = {
 function agentReadsOver(resolveProjectView: ResolveProjectView): Pick<AgentPathOpts, "readAccess" | "directoryOf"> {
     const roots = { resolveWorkspaceRoot: resolveWorkspaceRootPort, resolveProjectView, logger: harnessLogger("server") };
     return {
-        readAccess: createReadAccess({ files: createWorkspaceDiskFiles(roots), resolveProjectView, logger: roots.logger }),
+        readAccess: createReadAccess({ files: keyedDiskFiles(roots), resolveProjectView, logger: roots.logger }),
         directoryOf: (session, root) => hostDirectoryOf(roots, session, root),
     };
 }

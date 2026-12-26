@@ -7,7 +7,6 @@ import { Readable } from "node:stream";
 import {
     createDiskStepFiles,
     createNoopLogger,
-    createWorkspaceDiskFiles,
     makeLocalAuth,
     type AgentSession,
     type CompletedFile,
@@ -25,6 +24,7 @@ import { z } from "zod";
 
 import { addItems, removeItem, setCopyAnswer } from "../../../db/primary_mutation.ts";
 import { getItemOverPath, getProjectDownloads, getProjectSource, listItems } from "../../../db/primary_query.ts";
+import { keyedDiskFiles } from "../../harness/disk_file_keys.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { present } from "../../../lib/present.ts";
 import { createSourceWork, type SourceWork } from "../../../server/source_queue.ts";
@@ -489,7 +489,7 @@ describe("the lineage of a download", () => {
                 return { project: { indexRoots }, output: null, outputsProtected: false, siblings: [] };
             };
             const resolveProjectView = (): Promise<ProjectView> => Promise.resolve(viewNow());
-            const readAccess = createReadAccess({ files: createWorkspaceDiskFiles({ resolveWorkspaceRoot, resolveProjectView }), resolveProjectView });
+            const readAccess = createReadAccess({ files: keyedDiskFiles({ resolveWorkspaceRoot, resolveProjectView }), resolveProjectView });
             const pool = memoryLedger();
             const tool = createDownloadTool({
                 options: { port: portOf(work) },

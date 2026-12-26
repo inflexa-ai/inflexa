@@ -14,7 +14,6 @@ import {
     createPool,
     createReadPool,
     createSandboxClient,
-    createWorkspaceDiskFiles,
     createWorkspaceFilesystem,
     makeLocalAuth,
     REPORT_ASSETS,
@@ -67,6 +66,7 @@ import { nameFromGoalAfterTurn, type GoalNameRuntime } from "../analysis/goal_na
 import { resolveWorkspaceRootPort } from "../analysis/output.ts";
 import { analysisFarmPath, linkPackagesIntoFarm, resolveAnalysisFarm } from "../libs/composition.ts";
 import { resolveProjectViewPort } from "../project/project.ts";
+import { keyedDiskFiles } from "./disk_file_keys.ts";
 import { readPoolInventorySections } from "../libs/packages.ts";
 import { classifyPoolMiss } from "../libs/store_flight.ts";
 import { resolveEmbedder, type EmbeddingResolveError } from "../embedding/resolve.ts";
@@ -1195,7 +1195,7 @@ async function bootHarnessRuntimeOnce(
         });
         const diskRoots = { resolveWorkspaceRoot, resolveProjectView, logger };
         const workspaceFs = createWorkspaceFilesystem({
-            files: createWorkspaceDiskFiles(diskRoots),
+            files: keyedDiskFiles(diskRoots),
             resolveProjectView,
             logger,
         });

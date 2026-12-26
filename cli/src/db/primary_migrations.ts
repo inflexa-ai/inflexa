@@ -767,6 +767,47 @@ export const migrations: Migration[] = [
             CREATE UNIQUE INDEX uq_evidence_pins_evidence ON evidence_pins(analysis_id, kind, evidence_id);
         `,
     },
+    {
+        // The key of each file that got a region, in a source or in the workspace of an analysis: exactly one of the two.
+        // A person makes the rows by hand, thus an owner has few of them.
+        //
+        // `mtime_ns` is a 64-bit integer as decimal text, because a JS number cannot hold it. The CHECK refuses each
+        // other text: a cast clamps a number past 64 bits, thus it does not give the text back.
+        //
+        // The unique indexes of the key lead with the owner, thus they also serve the reads of an owner and the two
+        // cascades. A path is unique only between the rows that are not gone. Each index holds only the rows of its kind of
+        // owner: a comparison of the owner column with a value implies `IS NOT NULL`, thus each query still uses it.
+        //
+        // `deleted_projects` holds each deleted project whose regions can still be in Postgres. It has no foreign key,
+        // because the project is gone. It has no index on `created_at`: it holds only the deletes that wait for Postgres.
+        version: 20,
+        up: `
+            CREATE TABLE file_keys (
+                created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer' AND created_at >= 0),
+                updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer' AND updated_at >= 0),
+                key TEXT NOT NULL CHECK (length(key) BETWEEN 1 AND 200),
+                path TEXT NOT NULL CHECK (path <> ''),
+                identity TEXT CHECK (identity <> ''),
+                size_bytes INTEGER NOT NULL CHECK (typeof(size_bytes) = 'integer' AND size_bytes >= 0),
+                mtime_ns TEXT NOT NULL CHECK (mtime_ns = CAST(CAST(mtime_ns AS INTEGER) AS TEXT)),
+                sha256 TEXT CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+                gone_at INTEGER CHECK (gone_at IS NULL OR (typeof(gone_at) = 'integer' AND gone_at >= 0)),
+                source_id TEXT REFERENCES sources(id) ON DELETE CASCADE,
+                analysis_id TEXT REFERENCES analyses(id) ON DELETE CASCADE,
+                CHECK ((source_id IS NULL) <> (analysis_id IS NULL))
+            );
+            CREATE UNIQUE INDEX uq_file_keys_source_key ON file_keys(source_id, key) WHERE source_id IS NOT NULL;
+            CREATE UNIQUE INDEX uq_file_keys_analysis_key ON file_keys(analysis_id, key) WHERE analysis_id IS NOT NULL;
+            CREATE UNIQUE INDEX uq_file_keys_source_path ON file_keys(source_id, path) WHERE source_id IS NOT NULL AND gone_at IS NULL;
+            CREATE UNIQUE INDEX uq_file_keys_analysis_path ON file_keys(analysis_id, path) WHERE analysis_id IS NOT NULL AND gone_at IS NULL;
+            CREATE TRIGGER trg_file_keys_key BEFORE UPDATE OF key ON file_keys
+                BEGIN SELECT RAISE(ABORT, 'file_keys.key never changes'); END;
+            CREATE TABLE deleted_projects (
+                id TEXT NOT NULL PRIMARY KEY CHECK (id <> ''),
+                created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer' AND created_at >= 0)
+            );
+        `,
+    },
 ];
 
 /** The most skipped inputs that one log line of migration 14 names. The line also gives the count of each one. */

@@ -7,7 +7,6 @@ import {
     createNoopLogger,
     createPool,
     createSandboxClient,
-    createWorkspaceDiskFiles,
     createWorkspaceFilesystem,
     EMPTY_PROJECT_VIEW,
     type ArtifactRegistrationInput,
@@ -23,6 +22,7 @@ import { buildAgentSession, buildRunSession } from "../../../test_support/builde
 import { fakeCollector, type FakeRecord } from "../../../test_support/fake_collector.ts";
 import { refuse, refusingRunAuthorizer, refusingStepFiles } from "../../../test_support/harness_stubs.ts";
 import type { StampedEvent } from "../../../types/events.ts";
+import { keyedDiskFiles } from "../disk_file_keys.ts";
 import { createProvenanceSeam, createSwappableSandboxEmitters, installProvenanceSeam } from "../prov_bridge.ts";
 import { buildExecuteAnalysisDeps, buildSandboxStepDeps, type RunEngineComposition } from "../run_deps.ts";
 import { present } from "../../../lib/present.ts";
@@ -55,7 +55,7 @@ function testComposition(overrides: { sandbox?: string; modelProvider?: string }
             farmSource: { kind: "fixed", location: { farmPath: "/tmp/farm" } },
             resourceLimits: { maxCpu: 1, maxMemoryGb: 1, maxGpuCount: 0 },
         }),
-        workspaceFs: createWorkspaceFilesystem({ files: createWorkspaceDiskFiles({ resolveWorkspaceRoot, resolveProjectView }), resolveProjectView }),
+        workspaceFs: createWorkspaceFilesystem({ files: keyedDiskFiles({ resolveWorkspaceRoot, resolveProjectView }), resolveProjectView }),
         resolveWorkspaceRoot,
         resolveProjectView,
         conversation: { provider: makeProvider("claude-test"), model: "claude-test" },

@@ -97,6 +97,7 @@ import { holdProjectFolder } from "../../modules/project/folders.ts";
 import { sourceWork } from "../source_queue.ts";
 import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
 import { readSessionOf } from "../../modules/harness/artifact_open.ts";
+import { diskFileKeys } from "../../modules/harness/disk_file_keys.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import { buildChatSession } from "../../modules/harness/turn.ts";
 import { lockProjectOfAnalysis, resolveProjectViewPort } from "../../modules/project/project.ts";
@@ -993,7 +994,8 @@ async function readSynthesisOf(analysisId: string, runId: string): Promise<RunSy
     const session = readSessionOf(analysisId);
     const lookup = await workspaceRoot(analysisId);
     if (session === null || lookup.kind !== "root") return null;
-    const files = createDiskFiles({ directoryOf: () => Promise.resolve(lookup.root) });
+    const directoryOf = (): Promise<string> => Promise.resolve(lookup.root);
+    const files = createDiskFiles({ directoryOf, ...diskFileKeys(directoryOf) });
     const readAccess = createReadAccess({ files, resolveProjectView: resolveProjectViewPort });
     return (await readRunSynthesis({ readAccess, session, runId })).match(
         (part) => part,
