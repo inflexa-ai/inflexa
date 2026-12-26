@@ -2714,6 +2714,7 @@ A route MUST read the pending asks one time and the live turns one time for each
 - `createdAt`, the time of the first registration of the path
 - `note`: what an agent wrote about that one file, whole: the title of the note when it has one, else its description, or `null` when no agent wrote about the file. The words about a group of files are not the note of one of its files.
 - `template`: the template that rendered the file, or `null`. It holds the template reference, the label, the method, the snapshot digest when the template source has releases, and the environment match. Only a script that `run_template` wrote has one. A template can come from any template source.
+- `linkTarget`: the path of the target, in the form of `path`, for a result of a step that is a link to a file of the same step, else `null`. The results of a step on the local disk hold no link, thus the value is `null` for each of them.
 
 The server MUST read the notes of one page together, and not one by one. When this read fails, the server MUST answer 500 `internal_error`.
 
