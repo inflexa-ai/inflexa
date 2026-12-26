@@ -1890,7 +1890,7 @@ The server MUST hold one map from the extension or the name of a file to the kin
 | `data` | `json` | `json` |
 | `data` | `jsonl` | `jsonl` |
 | `data` | `xml` | `xml` |
-| `data` | `text` | `h5ad`, `h5mu`, `h5seurat`, `h5`, `hdf5`, `loom`, `rds`, `rdata`, `rda`, `npy`, `npz`, `pkl`, `feather`, `arrow`, `sqlite`, `db`, `mtx`, `gmt`, `bam`, `sam`, `cram`, `bai`, `vcf`, `bcf`, `bed`, `bb`, `bigbed`, `narrowpeak`, `broadpeak`, `gff`, `gff3`, `gtf`, `fa`, `fasta`, `fna`, `faa`, `fastq`, `fq`, `bw`, `bigwig`, `bedgraph`, `fai`, `nwk`, `newick`, `sdf`, `mol2`, `tif`, `tiff`, `svs`, `zip`, `tar`, `bz2`, `xz`, `zst` |
+| `data` | `text` | `h5ad`, `h5mu`, `h5seurat`, `h5`, `hdf5`, `loom`, `rds`, `rdata`, `rda`, `npy`, `npz`, `pkl`, `feather`, `arrow`, `sqlite`, `db`, `mtx`, `gmt`, `bam`, `sam`, `cram`, `bai`, `vcf`, `bcf`, `bed`, `bb`, `bigbed`, `narrowpeak`, `broadpeak`, `gff`, `gff3`, `gtf`, `fa`, `fasta`, `fna`, `faa`, `fastq`, `fq`, `bw`, `bigwig`, `bedgraph`, `fai`, `nwk`, `newick`, `sdf`, `mol2`, `tif`, `tiff`, `svs`, `nii`, `dcm`, `zip`, `tar`, `bz2`, `xz`, `zst` |
 | `doc` | `markdown` | `md`, `rmd`, `qmd` |
 | `doc` | `html` | `html`, `htm` |
 | `doc` | `latex` | `tex`, `cls`, `sty` |
@@ -2028,7 +2028,7 @@ The kind and the language MUST come from the file name only. The folder of the f
 
 #### Scenario: A file of data
 
-- **WHEN** a client lists a folder with `cells.h5mu`, `slide.svs`, `peaks.narrowPeak`, and `genes.bb`
+- **WHEN** a client lists a folder with `cells.h5mu`, `slide.svs`, `brain.nii`, `slice.dcm`, `peaks.narrowPeak`, and `genes.bb`
 - **THEN** the kind of each file is `data`, and its language is `text`
 
 ### Requirement: The server gives a preview of a file or a folder
