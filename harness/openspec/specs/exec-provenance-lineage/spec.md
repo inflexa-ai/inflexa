@@ -12,7 +12,7 @@ injected `ArtifactRegistry` sees real input/script edges instead of empty ones.
 Lineage is content-attested (see the artifact-manifest spec). The
 sandbox provenance frame is path-only: it names the files a
 command read and wrote but never carries their bytes, so input refs arrive with
-empty hashes. `reconcileManifestWithDisk` fills those hashes from disk just
+empty hashes. `attestInputs` fills those hashes from disk just
 before registration — safe because a tracked input's producer has finished
 writing: classification admits a same-run sibling edge only when that sibling
 was a declared dependency, which the scheduler guarantees completed before this
@@ -71,7 +71,7 @@ a reader to filter away the signal. A frame path that does not lie under the mou
 the mount root prepended: reconcile drops both a foreign path and a missing in-tree one, but only the
 verbatim name says which of the two happened, and the drop record is the only account a reader gets of a
 hook-filter leak. Read hashes SHALL be left unset at track time and filled from disk by
-`reconcileManifestWithDisk` before registration. When the frame is absent or `disabled`, `feedExecFrame`
+`attestInputs` before registration. When the frame is absent or `disabled`, `feedExecFrame`
 SHALL record the command with no inputs and no writes rather than throw. A `disabled` frame SHALL
 additionally be logged: it means the sandbox tracker never started, so the record is empty rather than
 complete, and nothing downstream distinguishes the two. Left unlogged, a total capture failure is
@@ -117,13 +117,13 @@ indistinguishable from a command that touched no files.
 
 - **GIVEN** step `T2S2`, whose `dependsOn` does not contain `T5S1`, and an exec frame reporting a read of `/{rid}/runs/{runId}/T5S1/output/_ct_for_r_BRAF.csv`
 - **WHEN** the tool feeds the frame via `feedExecFrame`
-- **THEN** no `InputRef` is tracked for that path, so `reconcileManifestWithDisk` has nothing to attest and the step's lineage never asserted an edge over a sibling that was still writing
+- **THEN** no `InputRef` is tracked for that path, so `attestInputs` has nothing to attest and the step's lineage never asserted an edge over a sibling that was still writing
 
 #### Scenario: A read outside the mount keeps its own name
 
 - **GIVEN** an exec whose frame reports a read of `/etc/passwd` — naming nothing under the mount, a path the hooks should have filtered
 - **WHEN** the tool feeds the frame via `feedExecFrame`
-- **THEN** the tracked `InputRef` carries `path: "/etc/passwd"` verbatim, and `reconcileManifestWithDisk` later drops it at the container-prefix bound, naming that bound rather than reporting a missing in-tree file
+- **THEN** the tracked `InputRef` carries `path: "/etc/passwd"` verbatim, and `attestInputs` later drops it at the container-prefix bound, naming that bound rather than reporting a missing in-tree file
 
 #### Scenario: Missing or disabled frame degrades to no inputs
 
@@ -326,13 +326,18 @@ When a sandbox step has a collector, `read_file`, `grep`, and the `read_table`, 
 
 ### Requirement: Only a read of the whole file carries a hash
 
-A read of the whole file MUST carry the SHA-256 of the bytes that the tool read, and the tool MUST NOT read the file again for the hash. A read of a part (a line window, or a read that the byte cap truncated) MUST carry no hash, because the kernel keys an input entity on the path and the hash. `reconcileManifestWithDisk` then hashes the file from disk.
+A read of the whole file MUST carry the SHA-256 of the bytes that the tool read, and the tool MUST NOT read the file again for the hash. A read of a part (a line window, or a read that the byte cap truncated) MUST carry no hash, because the kernel keys an input entity on the path and the hash. The reconcile then gives the hash. A read of a file of the project MUST carry `version:` with the version that the tool read, also for a part, because that version can be newer than the one that the sandbox saw.
 
 #### Scenario: A window read leaves the hash to the reconcile
 
 - **GIVEN** a step with `dependsOn: ["qc"]`
 - **WHEN** the agent reads `runs/{runId}/qc/output/qc.csv` with `headLines`
 - **THEN** the collector tracks an `artifact` input for `qc` with an empty hash
+
+#### Scenario: A window read of a file of the project
+
+- **WHEN** the agent reads the first lines of `/project/ir1/a.csv`, whose version is `v2`
+- **THEN** the collector tracks the input with the hash `version:v2`
 
 ### Requirement: A read tool records only the files whose content it gives
 
@@ -347,16 +352,6 @@ A read of the whole file MUST carry the SHA-256 of the bytes that the tool read,
 
 - **WHEN** the agent calls `read_pdf` in a `run_script` script, and the loop folds the record of `run_script`
 - **THEN** the collector tracks the PDF with the SHA-256 of its bytes
-
-### Requirement: The start of a step and the staging time share one clock
-
-The step SHALL take its start time from the clock of the database that writes the staging time, in the ISO shape of its other start times, and the reconcile SHALL compare the two times in the database.
-
-#### Scenario: A host clock ahead of the database
-
-- **GIVEN** a host clock that runs ahead of the database clock, and a file staged again after the step started
-- **WHEN** the step reconciles a read of that file
-- **THEN** the input has the hash `unknown:{runId}/{stepId}`, because both times come from the database clock
 
 ### Requirement: The start of a step is recorded on the clock of the file system of the analysis trees
 
@@ -378,114 +373,18 @@ The embedder SHALL keep the workspace roots of the analyses of one project on on
 - **WHEN** the step of `A` reconciles a read of that file
 - **THEN** the change time of the file is after the recorded start, and the input has the hash `unknown:{runId}/{stepId}`
 
-### Requirement: A project read names the version of its item
-
-The reconcile of a step SHALL give a read under `/project` the identity `version:` with the version of its item, and the size of the item, and SHALL read no byte of the file. A read of a file whose version now is that of its row in the download ledger SHALL take that version, the size of the row, and the source of the row, also for a member of a dataset. Each other read of a member of a dataset SHALL take the version of the dataset. A file in the folder of a 10x dataset or of a DICOM series that is no member of it SHALL take no version of the dataset. It SHALL read the items in pages of at most 1000 paths. A read of an index file, for example `s.bam.bai`, SHALL take the version of the dataset of its data file. When the item changed at or after the start of the step, on the clock of the database, when the host gives another version for the file now, or when the host gives no listing, the hash SHALL be `unknown:{runId}/{stepId}`. The requirements of `artifact-manifest` give the rule for a path with no item. The reconcile SHALL NOT ask the host for the version of a member of a dataset that no download gave, because the version of a dataset needs a listing of all its members. A download during the step SHALL keep its edge while its version is that of the ledger.
-
-#### Scenario: A large project file is not hashed
-- **GIVEN** a step that read `/project/src1/raw/a.fastq`, a file of 10 GB with the version `v7`
-- **WHEN** the step reconciles its provenance
-- **THEN** the edge has the identity `version:v7`, and the reconcile reads no byte of the file
-
-#### Scenario: A chunk of a store
-- **GIVEN** a step that read `/project/src1/cells/c/0/0` of the dataset `cells`
-- **THEN** the edge of that path names the version of `cells`
-
-#### Scenario: Another file in the folder of a dataset
-- **GIVEN** a 10x dataset `tenx`, and a file `tenx/late.csv` that came after the last sync and before the start of the step
-- **WHEN** a step that read the file reconciles its provenance
-- **THEN** the edge has the version of the host for `tenx/late.csv`, and not the version of `tenx`
-
-#### Scenario: A downloaded member of a dataset
-- **GIVEN** a downloaded file `tenx/matrix.mtx` with the version `v1`, and a sync that recorded `tenx` as one dataset
-- **WHEN** a step reads the file
-- **THEN** the edge names `version:v1`, thus the lineage reaches the download
-
-#### Scenario: A file that changed during the step
-- **GIVEN** a trigger that wrote a new version of an item after the start of the step
-- **THEN** the input has the hash `unknown:{runId}/{stepId}`, and a warning names the path
-
-#### Scenario: A member of a dataset that changed during the step
-- **GIVEN** a read of `/project/src1/cells/c/0/0`, and a trigger that wrote a new version of the dataset `cells` after the start of the step
-- **THEN** the input has the hash `unknown:{runId}/{stepId}`, and the reconcile asks the host for no member
-
-#### Scenario: A file that changed with no trigger
-- **GIVEN** the item `a.csv` with the version `v1` from before the step, and a change of the file to `v2` that no trigger followed
-- **WHEN** a step that read the file reconciles its provenance
-- **THEN** the input has the hash `unknown:{runId}/{stepId}`, and a warning names the path
-
-#### Scenario: A file with no item
-- **GIVEN** a step that read a path under `/project` that has no item, and a file that came there before the start of the step
-- **THEN** the edge has the version of the host for that file
-
 ### Requirement: The view of the start of the step decides each read beyond the own tree
 
-Each step SHALL resolve its read view once at its start and record it. The reconcile SHALL decide each read beyond the own tree by that view. It SHALL ask the read access one time for the versions of the project files now, thus it makes at most one call of the view port. A project read of a source outside the view, and a read of an analysis that the view does not list or does not hold, SHALL lose their edge.
+Each step SHALL resolve its read view once at its start and record it. The reconcile SHALL decide each read beyond the own tree by that view. A project read of a source outside the view, and a read of an analysis that the view does not list or does not hold, SHALL lose their edge.
 
 #### Scenario: The reconcile decides by the view of the start
 
 - **GIVEN** a step of `A` that read three files of `B` and one file of a source `s1`, under a view that holds `B` and `s1` at the start of the step
 - **WHEN** the step reconciles its provenance
-- **THEN** each read keeps its edge, and the reconcile makes one call of the view port
+- **THEN** each read keeps its edge
 
 #### Scenario: A read of an unlisted analysis loses its edge
 
 - **GIVEN** a step of `A` whose start view lists only `B`, and a recorded read of `/D/runs/r1/qc/work/output/qc.csv`
 - **WHEN** the step reconciles its provenance
 - **THEN** the step records no input edge for that path, and a warning names the path
-
-### Requirement: A stored file of a sibling needs an item from before the start
-
-When only the storage of the host holds a file of a sibling, the reconcile SHALL name its bytes only when an item of the sibling from before the start of the step stands for the file: its own item, with the size of the stored file, or the item of its dataset. The hash SHALL be that of its own item, or of the bytes when no item holds one. Each other file SHALL have the hash `unknown:{runId}/{stepId}`. The change time of a stored copy SHALL NOT count, because it is the time of the upload.
-
-#### Scenario: An output of a sibling whose folder left the disk
-
-- **GIVEN** a step of `A` that read `/B/runs/r1/de/work/output/de.csv`, which only the storage of the host holds
-- **WHEN** the step reconciles its provenance
-- **THEN** the input has the hash and the size of the item of that file
-
-#### Scenario: A sibling output that a step registered during the read
-
-- **GIVEN** a file of `B` that only the storage holds, whose item changed after the step of `A` started
-- **WHEN** the step of `A` reconciles its provenance
-- **THEN** the input has the hash `unknown:{runId}/{stepId}`, and a warning names the path
-
-#### Scenario: A stored file of a sibling with no item
-
-- **GIVEN** a file of `B` that only the storage holds, and no item of `B` that stands for it
-- **WHEN** the step of `A` reconciles its provenance
-- **THEN** the input has the hash `unknown:{runId}/{stepId}`, and a warning names the path
-
-### Requirement: A read of another analysis is hashed from its root
-
-The reconcile SHALL open a file of another analysis below the root of that analysis, by the confinement of the read surface and without a block. It SHALL hash the file, and then read the change time of the same descriptor. When that time is at or after the recorded start, the hash SHALL be `unknown:{runId}/{stepId}`. A path that is no regular file SHALL lose its edge with a warning. A file that is not on the disk SHALL be found through the port of the host. The step SHALL NOT fail.
-
-#### Scenario: A sibling file that a later run removed
-
-- **GIVEN** a step of `A` that read `/B/runs/r1/de/work/output/de.csv`
-- **WHEN** the file is gone at the reconcile of the step, on the disk and in the storage of the host
-- **THEN** the step completes without that input edge, and a warning names the path
-
-#### Scenario: A sibling file that changed during the step
-
-- **GIVEN** a step of `A` that read `/B/conversation-sessions/t1/table.csv`, and a chat of `B` that wrote that file again after the step started
-- **WHEN** the step reconciles its provenance
-- **THEN** the input has the hash `unknown:{runId}/{stepId}`, and a warning names the path
-
-#### Scenario: A modification time that a script set back does not hide a change
-
-- **GIVEN** a sibling file that a chat of `B` wrote after the step of `A` started, and then set to an earlier modification time
-- **WHEN** the step of `A` reconciles its provenance
-- **THEN** the input has the hash `unknown:{runId}/{stepId}`, because the change time is after the recorded start
-
-#### Scenario: A change during the hash
-
-- **GIVEN** a sibling file that a chat of `B` writes again while the reconcile of a step of `A` hashes it
-- **WHEN** the reconcile reads the change time of the descriptor after the hash
-- **THEN** the change time is after the recorded start, and the input has the hash `unknown:{runId}/{stepId}`
-
-#### Scenario: A named pipe in a sibling does not block the reconcile
-
-- **GIVEN** a step of `A` that read a path of `B` where a script of `B` later made a named pipe
-- **WHEN** the step of `A` reconciles its provenance
-- **THEN** the reconcile does not wait, and the step records no input edge for that path

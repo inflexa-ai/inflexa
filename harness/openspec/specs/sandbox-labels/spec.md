@@ -21,7 +21,7 @@ calls the hook at no other place. Thus each spawn path gets the host labels on b
 and no spawn path has label code of its own.
 
 If the hook gives an `err`, the client MUST refuse the spawn with the `SandboxError` variant
-`labels_refused`. The variant MUST carry the reason, the suspend flag, and the transient flag of the refusal. The flags
+`start_refused`. The variant MUST carry the reason, the suspend flag, and the transient flag of the refusal. The flags
 `suspend` and `credential` win over `transient` (see the host-hooks spec).
 The client MUST NOT make the step tree, and it MUST NOT call a backend. `createSandbox` MUST
 give the refusal as an `err` value, the same as each other `SandboxError` of the client seam.
@@ -53,7 +53,7 @@ consumer (see the work-pause spec).
 
 - **GIVEN** a hook that gives `err({ reason: "no_funds", suspend: true })`
 - **WHEN** a caller runs `createSandbox(session, spec, identity)`
-- **THEN** `createSandbox` gives an `err` whose variant is `labels_refused`
+- **THEN** `createSandbox` gives an `err` whose variant is `start_refused`
 - **AND** the variant carries the reason `no_funds`, the suspend flag `true`, and the transient flag `false`
 - **AND** the client makes no step tree and calls no backend
 
@@ -67,7 +67,7 @@ consumer (see the work-pause spec).
 
 - **GIVEN** a hook that gives `err({ reason: "no_answer", suspend: false, transient: true })`
 - **WHEN** a caller runs `createSandbox(session, spec, identity)`
-- **THEN** the variant `labels_refused` carries the transient flag `true` and the suspend flag `false`
+- **THEN** the variant `start_refused` carries the transient flag `true` and the suspend flag `false`
 
 ### Requirement: Each sandbox carries the harness label set on both backends
 
