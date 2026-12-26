@@ -30,6 +30,8 @@ const READER_MEMORY_GB = 4;
 const READER_PIDS_LIMIT = 4096;
 const READY_LIMIT_MS = 30_000;
 const READY_POLL_MS = 100;
+/** How long an ended download can go on before its process is killed. */
+const PULL_KILL_MS = 2_000;
 
 /** Why no reader runs. */
 export type ReaderFault = {
@@ -186,7 +188,7 @@ async function pull(rt: ContainerRuntime, image: string, signal: AbortSignal, on
             if (pulling && bytes !== null) onStep({ reason: "download", bytes });
         })
         .catch((cause: unknown) => getLogger("reader").warn({ err: cause }, "could not tell the size of the data reader"));
-    const pulled = await stream(rt, ["pull", image], () => undefined, signal).finally(() => {
+    const pulled = await stream(rt, ["pull", image], () => undefined, signal, PULL_KILL_MS).finally(() => {
         pulling = false;
     });
     if (pulled.code !== 0) return startFailed(`Could not download the data reader (${image}).\n  ${pulled.stderr.trim()}`);
@@ -211,8 +213,9 @@ async function start(
     }
 
     const memoryGb = Math.min(READER_MEMORY_GB, (await engineCapacity(rt))?.memoryGb ?? READER_MEMORY_GB);
+    // A later start can hold the name by now, thus a start that ended removes nothing.
+    if (signal.aborted) return startFailed("The start of the data reader ended.");
     await removeByName(rt);
-    if (signal.aborted) return startFailed("The server stops.");
     const run = await capture(rt, readerRunArgs(image, network.value, storagePort, memoryGb), { timeoutMs: ENGINE_QUERY_TIMEOUT_MS });
     const started =
         run.code === 0
@@ -232,7 +235,7 @@ async function reach(rt: ContainerRuntime, network: ReaderNetwork, storagePort: 
 
 /**
  * Start the reader, in the place of a container that has its name, and wait until it answers. The reader gets the public key and
- * the files from the listener at `storagePort` of 127.0.0.1. An abort ends the download and the wait, and the caller then removes
+ * the files from the listener at `storagePort` of 127.0.0.1. An abort ends the download and the wait, and a server that stops then removes
  * the container. `onStep` runs at the start and at the end of a download, and when its size is known.
  */
 export async function startReaderContainer(storagePort: number, signal: AbortSignal, onStep: OnReaderStep): Promise<Result<RunningReader, ReaderFault>> {
