@@ -67,6 +67,8 @@
  *      writes no message of a thread: a turn of the thread takes the item.
  */
 
+import { hostFailureOf } from "../catalog/sign-in.js";
+import { describeFsError } from "../lib/fs-result.js";
 import { runOutside } from "../background/promote.js";
 import { putItem, type ItemPayload } from "../inbox/items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
@@ -81,7 +83,7 @@ import { abortPendingAsksOfRun } from "../tools/approval/queries.js";
 import { watchesStep, type StepWatchEvent } from "../state/run-subscriptions.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
-import { DBOS, type WorkflowHandle } from "@dbos-inc/dbos-sdk";
+import { DBOS, type StepConfig, type WorkflowHandle } from "@dbos-inc/dbos-sdk";
 import { DEFAULT_EXECUTOR_ID } from "../catalog/builtins.js";
 import { ownerOf } from "../catalog/owner.js";
 import { agentSnapshotOf, pinnedTemplatesOf, type RunSetupSnapshot, type StepSetupSnapshot } from "../catalog/snapshot.js";
@@ -106,7 +108,8 @@ import type { Logger } from "../lib/logger.js";
 import { ATTR_INFLEXA_STEP_ID, stableSpan } from "../lib/otel-spans.js";
 import { recordRunCompleted, recordStepCompleted, stepOutcomeOf } from "../lib/metrics.js";
 import { describeDbError, tryMutation, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
-import { unwrapOrThrow } from "../lib/result.js";
+import { ResultError, unwrapOrThrow } from "../lib/result.js";
+import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { RunSynthesisSchema } from "../schemas/run-synthesis.js";
 import {
     cancelRunningStepExecutions,
@@ -813,7 +816,7 @@ export async function gatherStepPackage(args: StepPackageArgs): Promise<StepPack
     ];
     const memory = memoryReadError === undefined ? stepMemoryFromEntries(seedEntries) : emptyStepMemory();
 
-    const upstream = await collectUpstreamHandoffs(deps, input, runId, step.depends_on);
+    const upstream = await collectUpstreamHandoffs(deps, pause, input, runId, step.depends_on);
 
     // Only a template step runs a template, thus only its seed carries the contract.
     const ref = stepTemplateOf(step);
@@ -860,16 +863,50 @@ export type StepSeed = {
     readonly template?: StepTemplate;
 };
 
-/** The summaries of completed steps. A step with none is an error in the log. A read that fails throws, thus the durable step runs again. */
-async function summariesOfCompleted(deps: ExecuteAnalysisDeps, args: Omit<LoadStepSummariesInput, "readAccess">): Promise<LoadedStepSummaries> {
-    const loaded = unwrapOrThrow(await loadStepSummaries({ ...args, readAccess: deps.readAccess }));
+/**
+ * The summaries of completed steps. A step with none is an error in the log. A read that fails with a failure of the host
+ * as its cause waits in place. Each other failure throws, thus the durable step runs again.
+ */
+async function summariesOfCompleted(
+    deps: ExecuteAnalysisDeps,
+    pause: InPlacePause | undefined,
+    args: Omit<LoadStepSummariesInput, "readAccess">,
+): Promise<LoadedStepSummaries> {
     const logger = (deps.logger ?? createNoopLogger()).named("executeAnalysis");
+    const loaded = await readWhenHostAnswers(pause, async () => {
+        const read = await loadStepSummaries({ ...args, readAccess: deps.readAccess });
+        if (read.isErr()) {
+            const hostFailure = hostFailureOf(read.error);
+            if (hostFailure !== undefined) throw hostFailure;
+            logger.warn("the read of the summaries failed", { runId: args.runId, op: describeFsError(read.error), ...logger.errorFields(read.error.cause) });
+        }
+        return unwrapOrThrow(read);
+    });
     for (const stepId of loaded.missing) logger.error("a completed step has no summary", { runId: args.runId, stepId });
     return loaded;
 }
 
-/** The retries of a durable step that reads finished work, because the host can read it over a network. */
-const FINISHED_WORK_RETRIES = { retriesAllowed: true, maxAttempts: 3, intervalSeconds: 1, backoffRate: 2 } as const;
+const FINISHED_WORK_ATTEMPTS = 3;
+
+/**
+ * The retries of a durable step that reads finished work. The host can read it over a network, thus a failed fetch gets
+ * about 3.5 minutes. Each other failure, for example a denied access, ends after {@link FINISHED_WORK_ATTEMPTS}.
+ */
+function finishedWorkRetries(): StepConfig {
+    let others = 0;
+    return {
+        retriesAllowed: true,
+        maxAttempts: 12,
+        intervalSeconds: 1,
+        backoffRate: 2,
+        maxIntervalSeconds: 30,
+        shouldRetry: (error: unknown) => isFailedFetch(error) || ++others < FINISHED_WORK_ATTEMPTS,
+    };
+}
+
+function isFailedFetch(error: unknown): boolean {
+    return error instanceof ResultError && parseUnknownRecord(error.value)?.["type"] === "fetch_failed";
+}
 
 /**
  * Gather what each completed dependency produced, in the declared `depends_on` order of the plan, thus the seed is
@@ -878,13 +915,14 @@ const FINISHED_WORK_RETRIES = { retriesAllowed: true, maxAttempts: 3, intervalSe
  */
 async function collectUpstreamHandoffs(
     deps: ExecuteAnalysisDeps,
+    pause: InPlacePause | undefined,
     input: ExecuteAnalysisInput,
     runId: string,
     dependsOn: readonly string[],
 ): Promise<UpstreamHandoff[]> {
     if (dependsOn.length === 0) return [];
     const { analysisId, agentByStepId, reusedStepRunById } = input;
-    const { summaries } = await summariesOfCompleted(deps, { session: input.runSession, runId, stepIds: dependsOn, agentByStepId, reusedStepRunById });
+    const { summaries } = await summariesOfCompleted(deps, pause, { session: input.runSession, runId, stepIds: dependsOn, agentByStepId, reusedStepRunById });
     const summaryOf = new Map(summaries.map((summary) => [summary.stepId, summary]));
     const stepsRan = dependsOn.map((stepId) => ({ runId: stepRunId(reusedStepRunById, stepId, runId), stepId }));
     const notStoredOf = new Map(unwrapOrThrow(await queryFilesNotStored(deps.pool, analysisId, stepsRan)).map(({ stepId, files }) => [stepId, files]));
@@ -1008,10 +1046,11 @@ async function putStepsEnded(
         readonly runThreadId: string;
         readonly completed: readonly string[];
         readonly synthesisEnabled: boolean;
+        readonly pause: InPlacePause;
     },
 ): Promise<{ readonly summaries: boolean; readonly runAgentFailed: boolean }> {
     const { input, runId } = args;
-    const { summaries, missing } = await summariesOfCompleted(deps, {
+    const { summaries, missing } = await summariesOfCompleted(deps, args.pause, {
         session: input.runSession,
         runId,
         stepIds: args.completed,
@@ -1392,8 +1431,8 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
     // agent writes the synthesis, or it reports, or it failed. Only a run agent that failed before the end of the steps fails the run.
     // A run that recorded this step before `runAgentFailed` existed replays a result without it.
     const ended: { readonly summaries: boolean; readonly runAgentFailed?: boolean } = await DBOS.runStep(
-        () => putStepsEnded(deps, { input, runId, runThreadId, completed: [...final.completed], synthesisEnabled }),
-        { name: "run-agent.steps-ended", ...FINISHED_WORK_RETRIES },
+        () => putStepsEnded(deps, { input, runId, runThreadId, completed: [...final.completed], synthesisEnabled, pause: pauseAs({ kind: "run" }) }),
+        { name: "run-agent.steps-ended", ...finishedWorkRetries() },
     );
     // The clock reads time the synthesis row, thus a run with no summary to synthesize makes none.
     const synthesizes = synthesisEnabled && ended.summaries;
@@ -1432,7 +1471,7 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
             try {
                 part = await DBOS.runStep(
                     async () => unwrapOrThrow(await readRunSynthesis({ readAccess: deps.readAccess, session: input.runSession, runId })),
-                    { name: "run-agent.read-synthesis", ...FINISHED_WORK_RETRIES },
+                    { name: "run-agent.read-synthesis", ...finishedWorkRetries() },
                 );
             } catch (cause) {
                 if (isWorkflowCancellation(cause)) throw cause;
@@ -1723,7 +1762,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                     stableSpan(seedStepName, "compose-step-seed", { [ATTR_INFLEXA_STEP_ID]: stepId });
                     return composeStepSeed({ input, stepId, runId, deps, pause: args.pause });
                 },
-                { name: seedStepName, ...FINISHED_WORK_RETRIES },
+                { name: seedStepName, ...finishedWorkRetries() },
             );
             // A run recovered from a checkpoint written when this step returned the
             // bare seed string replays that string: it carries no template.

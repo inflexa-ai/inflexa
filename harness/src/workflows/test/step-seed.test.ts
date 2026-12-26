@@ -17,6 +17,7 @@ import { errAsync, okAsync } from "neverthrow";
 
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createNoopRunCharge } from "../../billing/noop-run-charge.js";
+import type { FsError } from "../../lib/fs-result.js";
 import type { MemoryEntryWithState, MemoryPort } from "../../memory/port.js";
 import { createPostgresMemory } from "../../memory/postgres-memory.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
@@ -28,13 +29,14 @@ import type { KnowledgeClient } from "../../tools/knowledge/client.js";
 import { contractAnswer, fakeKnowledgeClient } from "../../tools/knowledge/__fixtures__/fake-client.js";
 import { composeStepSeed } from "../execute-analysis.js";
 import { createInMemoryCatalog, createInMemoryTemplateCatalog, testRunSetup } from "../../catalog/memory.js";
-import { HostOutage } from "../../catalog/sign-in.js";
+import { CredentialRefused, HostOutage, type HostFailure } from "../../catalog/sign-in.js";
 import { buildCustomTemplateVersion } from "../../catalog/template-files.js";
 import type { AgentCatalogs, CatalogOwner } from "../../catalog/types.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput } from "../execute-analysis.js";
 import { singleCatalog } from "../../catalog/owner.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
-import { memoryWorkspace, readAccessOver } from "../../workspace/__fixtures__/read-access.js";
+import type { HostFiles } from "../../workspace/host-files.js";
+import { memoryHost, memoryWorkspace, readAccessOver } from "../../workspace/__fixtures__/read-access.js";
 import { createReadAccess } from "../../workspace/read-access.js";
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
@@ -495,22 +497,73 @@ describe("composeStepSeed", () => {
         expect(logger.records.filter(({ level }) => level === "error").map(({ fields }) => [fields.runId, fields.stepId])).toEqual([[RUN_ID, "T1S0"]]);
     });
 
-    it("fails when the host does not read the summary of a dependency", async () => {
-        const down = createReadAccess({
-            files: {
-                list: () => errAsync({ type: "fetch_failed", op: "storage.list", cause: new Error("the storage is down") }),
-                read: () => errAsync({ type: "fetch_failed", op: "storage.read", cause: new Error("the storage is down") }),
-            },
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-        });
-        const composed = composeStepSeed({
-            input: input([planStep("T1S1"), planStep("T1S2", ["T1S1"])]),
-            stepId: "T1S2",
-            runId: RUN_ID,
-            deps: { ...deps(await makeWorkspace()), readAccess: down },
-        });
+    /**
+     * The seed of a step whose dependency has its summary in a storage that gives `answer` until the first wait of the
+     * run, with the failures that the run waited for and the reasons that the log names.
+     */
+    function seedOverStorage(answer: HostFiles["list"]): {
+        readonly seed: Promise<{ prompt: string }>;
+        readonly waits: HostFailure[];
+        readonly logged: () => unknown[];
+    } {
+        const logger = createCapturingLogger();
+        const { host } = memoryHost({ [`runs/${RUN_ID}/T1S1/summary.md`]: "STORED_FINDING" });
+        const waits: HostFailure[] = [];
+        const list: HostFiles["list"] = (session, query) => (waits.length === 0 ? answer : host.list)(session, query);
+        const waitOut = (failure: HostFailure): Promise<boolean> => {
+            waits.push(failure);
+            return Promise.resolve(true);
+        };
+        const seed = makeWorkspace().then((root) =>
+            composeStepSeed({
+                input: input([planStep("T1S1"), planStep("T1S2", ["T1S1"])]),
+                stepId: "T1S2",
+                runId: RUN_ID,
+                deps: {
+                    ...deps(root),
+                    logger,
+                    readAccess: createReadAccess({ files: { ...host, list }, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
+                },
+                pause: { waitOut, inPlace },
+            }),
+        );
+        const logged = (): unknown[] => logger.records.filter(({ msg }) => msg.endsWith("the read of the summaries failed")).map(({ fields }) => fields.err);
+        return { seed, waits, logged };
+    }
 
-        await expect(composed).rejects.toMatchObject({ value: { type: "fetch_failed", op: "storage.list" } });
+    it.each([new HostOutage("the storage is down"), new CredentialRefused()])(
+        "waits for the host when the read of a summary fails with the cause %p",
+        async (cause) => {
+            const { seed, waits, logged } = seedOverStorage(() => errAsync({ type: "fetch_failed", op: "storage.list", cause }));
+
+            expect((await seed).prompt).toContain("STORED_FINDING");
+            expect(waits).toEqual([cause]);
+            expect(logged()).toEqual([]);
+        },
+    );
+
+    const at = "2026-01-01T00:00:00.000Z";
+    const outsideFile = { path: "runs/other/summary.md", version: "1", size: 1, modifiedAt: at, changedAt: at };
+    const failed =
+        (type: FsError["type"], reason: string): HostFiles["list"] =>
+        () =>
+            errAsync({ type, op: "storage.list", cause: new Error(reason) });
+    it.each<[string, HostFiles["list"], FsError["type"], string]>([
+        [
+            "a page names a path outside its folder",
+            () => okAsync({ kind: "ok", files: [outsideFile], folders: [], nextCursor: null }),
+            "read_failed",
+            "a page names a path that is not below its folder",
+        ],
+        ["a disk fails", failed("read_failed", "EIO"), "read_failed", "EIO"],
+        ["the access is denied", failed("permission_denied", "EACCES"), "permission_denied", "EACCES"],
+        ["the storage refuses the request", failed("fetch_failed", "the storage answered 403"), "fetch_failed", "the storage answered 403"],
+    ])("fails the read of a summary with its reason in the log, and does not wait, when %s", async (_name, answer, type, reason) => {
+        const { seed, waits, logged } = seedOverStorage(answer);
+
+        await expect(seed).rejects.toMatchObject({ value: { type } });
+        expect(waits).toEqual([]);
+        expect(logged()).toEqual([reason]);
     });
 
     it("includes the data orientation when a profile is persisted", async () => {
