@@ -166,7 +166,7 @@ describe("credentialItems", () => {
             { name: "bad", problem: "kind: Invalid input" },
         ]);
 
-        expect(items.map((item) => item.description)).toEqual([
+        expect(items.map((item) => item.description)).toStrictEqual([
             "env NCBI_API_KEY · gives a value",
             "stored value · gives a value",
             "not correct · kind: Invalid input",

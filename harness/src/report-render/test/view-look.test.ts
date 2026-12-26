@@ -190,7 +190,7 @@ describe("the hidden groups of a view", () => {
         expect(drawnLayout(echarts, chart.option, PAGE).guides).toHaveLength(3);
         const app = workbenchChart(viewOf(VOLCANO, { look: { hiddenGroups: ["Down"] } }), { table: tableOf(GENES), trees: {} }, PAGE)._unsafeUnwrap();
         expect(app.colors.get("Up")).toBe(CHART_PALETTE[1]);
-        expect(app.rows.map((rows) => rows?.length)).toEqual([0, 3, 1, undefined]);
+        expect(app.rows.map((rows) => rows?.length)).toStrictEqual([0, 3, 1, undefined]);
     });
 
     it("a chart whose groups are all hidden draws no point and no name", () => {
@@ -266,7 +266,7 @@ describe("the groups of a scatter plot", () => {
 
         const app = workbenchChart(view, { table: tableOf(GENES), trees: {} }, PAGE)._unsafeUnwrap();
 
-        expect(app.rows.map((rows) => rows?.length)).toEqual([GENES.length, undefined]);
+        expect(app.rows.map((rows) => rows?.length)).toStrictEqual([GENES.length, undefined]);
         for (const option of [page, app.option, exportOption(page, single.textPx, single.widthPx, single.heightPx)]) {
             const { points, texts } = drawnLayout(echarts, option, PAGE);
             expect(points).toHaveLength(GENES.length);

@@ -1250,7 +1250,7 @@ describe("appendTurn turn author", () => {
 
         expect(await storedAuthors()).toEqual([AUTHOR, null, null, null]);
         const page = (await history.loadAll(THREAD))._unsafeUnwrap();
-        expect(page.flat().map((m) => m.author)).toEqual([AUTHOR, undefined, undefined, undefined]);
+        expect(page.flat().map((m) => m.author)).toStrictEqual([AUTHOR, undefined, undefined, undefined]);
     });
 
     it("stores no author when the caller supplies none", async () => {

@@ -1326,7 +1326,7 @@ describe("GET {T}/stream", () => {
             }),
         );
         await sseText(await routes.request(`/${A}/threads/${T}/stream`));
-        expect(reads).toEqual([cursorAt(4), undefined]);
+        expect(reads).toStrictEqual([cursorAt(4), undefined]);
 
         const bad = await routes.request(`/${A}/threads/${T}/stream`, {
             headers: { "Last-Event-ID": "not-a-cursor" },

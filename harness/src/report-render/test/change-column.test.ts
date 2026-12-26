@@ -269,6 +269,6 @@ describe("the rule of a change column", () => {
             undefined,
         ]);
         const groups = ["ns", undefined, "Down", "up", "Unchanged", "Upregulated"];
-        expect(inChangeOrder(groups, (name) => name)).toEqual(["up", "Upregulated", "Down", "ns", "Unchanged", undefined]);
+        expect(inChangeOrder(groups, (name) => name)).toStrictEqual(["up", "Upregulated", "Down", "ns", "Unchanged", undefined]);
     });
 });
