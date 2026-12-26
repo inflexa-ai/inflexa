@@ -602,7 +602,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         releaseLeasesOf: (workflowIds) => leases.releaseOwnedBy(workflowIds),
         runItems: { kinds: inboxKinds, wake },
     });
-    registerEndRetriedRun(runCanceler.endRetriedRun);
+    registerEndRetriedRun(runCanceler.endRetriedRun, wake);
     const executeAnalysis = registerExecuteAnalysis({
         runItems: { kinds: inboxKinds, wake },
         ...executeAnalysisDeps,

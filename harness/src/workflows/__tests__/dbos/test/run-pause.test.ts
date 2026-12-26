@@ -357,6 +357,22 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
     };
 }
 
+const wakeTurn = DBOS.registerWorkflow((threadId: string): Promise<string> => Promise.resolve(threadId), { name: "run-pause-wake-turn" });
+
+const wakeTurnIdOf = (threadId: string): string => `wake:${threadId}`;
+
+/** The wake of a chat, which starts a workflow as the wake of the chat turns does. */
+async function wakeChat(threadId: string): Promise<void> {
+    await DBOS.startWorkflow(wakeTurn, { workflowID: wakeTurnIdOf(threadId) })(threadId);
+}
+
+/** A tool call that finds a dead run is a step of the turn of its chat. */
+const endsDeadRunInStep = DBOS.registerWorkflow(
+    (runId: string, session: AgentSession): Promise<boolean> =>
+        DBOS.runStep(() => cancelerOf(caseOf(runId)).endDeadRun(runId, session), { name: "end-dead-run" }),
+    { name: "run-pause-end-dead-run" },
+);
+
 /** The run canceler of a host, which records the ends of the run in its case. */
 function cancelerOf(current: RunCase, over: Partial<RunCancelerDeps> = {}): ReturnType<typeof createRunCanceler> {
     const end = (reason: string) => {
@@ -376,7 +392,7 @@ function cancelerOf(current: RunCase, over: Partial<RunCancelerDeps> = {}): Retu
             revoke: ({ identity }, reason) => end(`${reason}:${identity.user}`),
             revokeByMandateId: (_mandate, reason) => end(reason),
         },
-        runItems: { kinds, wake: () => Promise.resolve() },
+        runItems: { kinds, wake: wakeChat },
         ...over,
     });
 }
@@ -439,7 +455,7 @@ const parent = DBOS.registerWorkflow(
     { name: "run-pause-execute-analysis" },
 );
 
-registerEndRetriedRun((runId, retryId) => cancelerOf(caseOf(runId)).endRetriedRun(runId, retryId));
+registerEndRetriedRun((runId, retryId) => cancelerOf(caseOf(runId)).endRetriedRun(runId, retryId), wakeChat);
 
 beforeAll(async () => {
     rig = await setupDbosForTests("run_pause");
@@ -1812,6 +1828,44 @@ describe("the retry of a paused run", () => {
         expect(next.childStarts).toEqual([]);
         const { rows } = await rig.pool.query("SELECT payload FROM cortex_inbox_items WHERE item_id = $1", [`run.steps.ended:${attemptId}`]);
         expect(rows).toMatchObject([{ payload: { completed: ["S1", "S2"], failed: [] } }]);
+    }, 60_000);
+
+    /** The wake turn of the chat ran, and it is no child of the work that ended the run. */
+    async function expectChatWoke(threadId: string): Promise<void> {
+        const woke = await waitFor(`the wake of ${threadId}`, async () => (await DBOS.getWorkflowStatus(wakeTurnIdOf(threadId))) ?? undefined, 10_000);
+        expect(woke.parentWorkflowID).toBeUndefined();
+        expect(await DBOS.retrieveWorkflow<string>(wakeTurnIdOf(threadId)).getResult()).toBe(threadId);
+    }
+
+    it("wakes the chat of a paused run that another person retries", async () => {
+        const source = await pausedRun("wake-retried");
+        const { attemptId, run } = retryOf(source);
+        expect((await run()).isOk()).toBe(true);
+
+        await expectChatWoke(source.threadId);
+        // The step gives the chat and does not wake it: the body does, after the step.
+        const { rows } = await rig.pool.query<{ output: string }>(
+            "SELECT output FROM dbos.operation_outputs WHERE workflow_uuid = $1 AND function_name = 'end-retried-run'",
+            [runEndIdOf(source.runId)],
+        );
+        expect(rows[0]?.output).toContain(source.threadId);
+        await DBOS.retrieveWorkflow(attemptId).getResult();
+    }, 60_000);
+
+    it("wakes the chat of a run that a person stops", async () => {
+        const source = await pausedRun("wake-stopped");
+        await cancelerOf(source.current).cancel(source.runId, stopSession(source.current));
+
+        await expectChatWoke(source.threadId);
+    }, 60_000);
+
+    it("wakes the chat of a dead run that a step of another workflow ends", async () => {
+        const source = await pausedRun("wake-dead");
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'MAX_RECOVERY_ATTEMPTS_EXCEEDED' WHERE workflow_uuid = $1", [source.runId]);
+        const ended = await DBOS.startWorkflow(endsDeadRunInStep)(source.runId, stopSession(source.current));
+        expect(await ended.getResult()).toBe(true);
+
+        await expectChatWoke(source.threadId);
     }, 60_000);
 
     it("ends no dead run of a different analysis than the session", async () => {
