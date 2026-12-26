@@ -12,6 +12,8 @@
  * and the note goes with the item. The function also reads an index root whose listing the caller wrote first.
  *
  * A second call with the same moves changes nothing, because a move counts only while its key is at its old path.
+ *
+ * A look at an index root with no profile row changes nothing, because a removal deleted the records of the root.
  */
 
 import { randomUUID } from "node:crypto";
@@ -23,7 +25,8 @@ import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { MAX_EVIDENCE_PATH_BYTES } from "../schemas/run-synthesis.js";
 import { LEDGER_LOCK_SPACE } from "./downloads.js";
-import { isFileKey, isItemPath } from "./items.js";
+import { isFileKey, isItemPath, ROOT_SHARE } from "./items.js";
+import { MAX_WORKBENCH_STATE_BYTES } from "./workbench-states.js";
 
 /** What a look found. Each path is below its root. */
 export type FileMoves = {
@@ -139,13 +142,14 @@ function findStatements({ indexRootId, places }: FileMoves, keys: readonly LookK
         ],
         ["outputs.stale", "DELETE FROM look_outputs o WHERE NOT EXISTS (SELECT FROM look_keys k WHERE k.old_key = o.old_key)"],
         ["outputs.analyze", "ANALYZE look_outputs"],
-        // The items with a previous key, in each index root. An item at the new path that can be the same file is kept, and
-        // then one of them gives it its note. Else one of them moves there, the one with a note first. The others go.
+        // The items with a previous key, in each index root. An item at the new path that can be the same file is kept, also
+        // with the previous key, and then one of them gives it its note. Else one of them moves there, the one with a note
+        // first. The others go.
         [
             "items.rekeyed",
             `WITH donors AS (
                  SELECT i.owner_id, i.path, k.new_key, k.to_path, n.key IS NOT NULL AS has_note,
-                        t.path IS NOT NULL AND (t.file_id IS NULL OR t.file_id = k.new_key) AS kept
+                        t.path IS NOT NULL AND (t.file_id IS NULL OR t.file_id IN (k.old_key, k.new_key)) AS kept
                  FROM look_keys k
                  JOIN cortex_items i ON i.file_id = k.old_key AND i.owner_kind = 'index_root' AND (i.owner_id, i.path) IS DISTINCT FROM ($1, k.to_path)
                  LEFT JOIN cortex_items t ON t.owner_id = $1 AND t.owner_kind = 'index_root' AND t.path = k.to_path
@@ -222,7 +226,7 @@ function changeStatements({ indexRootId }: FileMoves): Statement[] {
              WHERE i.owner_id = $1 AND i.owner_kind = 'index_root' AND i.path = k.to_path
                AND NOT EXISTS (SELECT FROM look_items s WHERE s.owner_kind = 'index_root' AND s.owner_id = i.owner_id AND s.path = i.path)
                AND (EXISTS (SELECT FROM look_items s WHERE s.owner_kind = 'index_root' AND s.new_owner = $1 AND s.new_path = k.to_path)
-                    OR (i.file_id IS DISTINCT FROM k.new_key AND NOT (k.from_path IS NULL AND i.file_id IS NULL)))`,
+                    OR (i.file_id IS DISTINCT FROM k.new_key AND NOT (k.from_path IS NULL AND (i.file_id IS NULL OR i.file_id = k.old_key))))`,
             [indexRootId],
         ],
         [
@@ -234,7 +238,8 @@ function changeStatements({ indexRootId }: FileMoves): Statement[] {
         [
             "items.keep",
             `UPDATE cortex_items i SET file_id = k.new_key FROM look_keys k
-             WHERE k.from_path IS NULL AND i.owner_id = $1 AND i.owner_kind = 'index_root' AND i.path = k.to_path AND i.file_id IS NULL`,
+             WHERE k.from_path IS NULL AND i.owner_id = $1 AND i.owner_kind = 'index_root' AND i.path = k.to_path
+               AND (i.file_id IS NULL OR i.file_id = k.old_key)`,
             [indexRootId],
         ],
         // A row whose path another row takes goes aside first, thus no two rows ever have one path.
@@ -358,16 +363,26 @@ function escapeRegex(text: string): string {
     return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** A pattern of the text of a state that can hold one of the paths, or `null` when no path starts with `/`. */
+/** The most paths that the pattern of the states names one by one. Above it, the pattern names only their roots. */
+const PATTERN_PATHS = 100;
+
+/**
+ * A pattern of the text of a state that can hold one of the paths, or `null` when no path starts with `/`. A small look
+ * names each path, thus it reads only the states that hold one, and not each state that names the same index root.
+ */
 function patternOf(everywhere: ReadonlyMap<string, string>): string | null {
+    const paths = [...everywhere.keys()];
+    if (paths.length === 0) return null;
+    // The column holds the JSON text, thus a path with a quote stands there with its escape.
+    if (paths.length <= PATTERN_PATHS) return `"(${paths.map((path) => escapeRegex(JSON.stringify(path).slice(1, -1))).join("|")})"`;
     // A path of an index root is `/project/{indexRootId}/...`, and a path of an analysis is `/{analysisId}/...`.
     const roots = new Set(
-        [...everywhere.keys()].map((path) => {
+        paths.map((path) => {
             const [, first = "", second = ""] = path.split("/");
             return first === "project" ? `${first}/${second}` : first;
         }),
     );
-    return roots.size === 0 ? null : `"/(${[...roots].map(escapeRegex).join("|")})/`;
+    return `"/(${[...roots].map(escapeRegex).join("|")})/`;
 }
 
 type StateRow = { analysis_id: string; user_id: string; state: unknown };
@@ -391,7 +406,10 @@ function renameInStates(client: TransactionQuerier, renames: Renames): ResultAsy
             const changed = rows.flatMap((row) => {
                 const own = renames.ofAnalysis.get(row.analysis_id);
                 const state = renameTexts(row.state, (text) => renames.everywhere.get(text) ?? own?.get(text));
-                return state === row.state ? [] : [{ analysisId: row.analysis_id, userId: row.user_id, state: JSON.stringify(state) }];
+                if (state === row.state) return [];
+                const text = JSON.stringify(state);
+                // The store refuses the next write of a window whose state is past the limit, thus such a state stays.
+                return Buffer.byteLength(text) > MAX_WORKBENCH_STATE_BYTES ? [] : [{ analysisId: row.analysis_id, userId: row.user_id, state: text }];
             });
             const written =
                 changed.length === 0
@@ -415,7 +433,7 @@ function renameInStates(client: TransactionQuerier, renames: Renames): ResultAsy
 export function followFileKeys(pool: Connectable, look: FileMoves): ResultAsync<void, DbError> {
     const keys = lookKeysOf(look);
     if (keys.length === 0) return okAsync(undefined);
-    return withTransaction(pool, "fileMoves.follow", (client) =>
+    const follow = (client: TransactionQuerier): ResultAsync<void, DbError> =>
         runAll(client, [...findStatements(look, keys), ...changeStatements(look)])
             .andThen(() =>
                 run<{ analysis_id: string | null; old_path: string; new_path: string }>(
@@ -424,6 +442,9 @@ export function followFileKeys(pool: Connectable, look: FileMoves): ResultAsync<
                     "SELECT analysis_id, old_path, new_path FROM look_paths",
                 ),
             )
-            .andThen((rows) => (rows.length === 0 ? okAsync(undefined) : renameInStates(client, renamesOf(rows)))),
+            .andThen((rows) => (rows.length === 0 ? okAsync(undefined) : renameInStates(client, renamesOf(rows))));
+    // The lock of the profile row is before each other lock: a removal takes it first, and then the rows of the root.
+    return withTransaction(pool, "fileMoves.follow", (client) =>
+        run(client, "root", ROOT_SHARE, [look.indexRootId]).andThen((root) => (root.length === 0 ? okAsync(undefined) : follow(client))),
     );
 }

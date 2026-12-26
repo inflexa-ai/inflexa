@@ -25,6 +25,7 @@ import {
     type StoredListedItem,
     type WriteOwner,
 } from "../state/items.js";
+import type { FileKeys } from "../workspace/host-files.js";
 
 /** The path of a listed file below the root of its owner. The root of an analysis is `""`, because its paths are relative. */
 export function belowRoot(root: string, path: string): string {
@@ -41,6 +42,8 @@ export function bytesOf(files: readonly ListedInput[]): number {
     return files.reduce((sum, { file }) => sum + file.size, 0);
 }
 
+type KeyedItem = ListedItem & FileKeys;
+
 /** `entry` is the file that stands for the dataset, and its key is the key of the dataset. */
 function datasetItem(
     path: string,
@@ -48,7 +51,7 @@ function datasetItem(
     format: string | null,
     members: readonly ListedInput[],
     entry: ListedInput | undefined,
-): ListedItem {
+): KeyedItem {
     const newest = members.reduce((latest, { file }) => Math.max(latest, Date.parse(file.modifiedAt)), 0);
     return {
         ...shape,
@@ -61,19 +64,20 @@ function datasetItem(
         version: digestOf(members.map(({ path: member, file }) => ({ path: member, version: file.version }))),
         modifiedAt: new Date(newest).toISOString(),
         fileKey: entry?.file.fileKey ?? null,
+        previousKey: entry?.file.previousKey ?? null,
     };
 }
 
-/** The file that stands for a dataset folder. */
+/** The file that stands for a dataset folder: the one that holds its regions, else the first one by name. */
 function entryOf({ path, members }: TreeListing["datasets"][number]): ListedInput | undefined {
     const direct = new Map(members.flatMap((member) => (dirnameOf(member.path) === path ? [[basenameOf(member.path), member] as const] : [])));
-    const name = datasetFileOf([...direct.keys()]);
-    return name === undefined ? undefined : direct.get(name);
+    const names = [...direct.keys()].sort();
+    return direct.get(datasetFileOf(names) ?? names[0] ?? "");
 }
 
 /** The items of a listing, by path below `root`. */
-function itemsOf(root: string, { files, datasets }: Pick<TreeListing, "files" | "datasets">): Map<string, ListedItem> {
-    const items = new Map<string, ListedItem>();
+export function itemsOf(root: string, { files, datasets }: Pick<TreeListing, "files" | "datasets">): Map<string, KeyedItem> {
+    const items = new Map<string, KeyedItem>();
     const indexes = indexFilesOf(files);
     const indexFiles = new Set([...indexes.values()].flat());
     for (const input of files) {
@@ -82,11 +86,11 @@ function itemsOf(root: string, { files, datasets }: Pick<TreeListing, "files" | 
         const { format: named } = detectFormat({ extensions: extensionChain(basenameOf(path)), prefix: null });
         const format = named === "unknown" ? null : named;
         const own = indexes.get(input.path);
-        const { size, version, modifiedAt, fileKey } = input.file;
+        const { size, version, modifiedAt, fileKey, previousKey } = input.file;
         items.set(
             path,
             own === undefined
-                ? { kind: "file", path, sizeBytes: size, format, columns: null, version, modifiedAt, fileKey }
+                ? { kind: "file", path, sizeBytes: size, format, columns: null, version, modifiedAt, fileKey, previousKey }
                 : datasetItem(path, { dataset: "indexed" }, format, [input, ...own], input),
         );
     }
