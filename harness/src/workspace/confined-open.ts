@@ -75,7 +75,14 @@ export type ConfinedOutcome<T> = { readonly kind: "ok"; readonly value: T } | { 
 /** An entry of a directory. A symlink is a file with its own size, and a pipe, a socket, or a device is no entry. */
 export type ListedEntry =
     | { readonly name: string; readonly type: "directory" }
-    | { readonly name: string; readonly type: "file"; readonly size: number; readonly version: string; readonly modifiedAt: string };
+    | {
+          readonly name: string;
+          readonly type: "file";
+          readonly size: number;
+          readonly version: string;
+          readonly modifiedAt: string;
+          readonly changedAt: string;
+      };
 
 /** The part of a directory that a listing asks for: at most `limit` entries, from the name `from` on. */
 export type ListPart = { readonly from: string; readonly limit: number };
@@ -302,7 +309,14 @@ async function partOf(directory: string, dirents: readonly Dirent[], { from, lim
             if (stats.isDirectory()) return { name, type: "directory" };
             // The type can change after the directory gave the name.
             if (!stats.isFile() && !stats.isSymbolicLink()) return undefined;
-            return { name, type: "file", size: Number(stats.size), version: diskVersionOf(stats), modifiedAt: stats.mtime.toISOString() };
+            return {
+                name,
+                type: "file",
+                size: Number(stats.size),
+                version: diskVersionOf(stats),
+                modifiedAt: stats.mtime.toISOString(),
+                changedAt: stats.ctime.toISOString(),
+            };
         }),
     );
     return { entries: entries.filter((entry) => entry !== undefined), next: names[limit] ?? null };

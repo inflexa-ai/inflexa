@@ -46,6 +46,7 @@ import {
     writeItemColumns,
     type AnalysisOwner,
     type ArtifactPageQuery,
+    type ItemBefore,
     type ItemFacts,
     type ItemOf,
     type ListedItem,
@@ -1343,7 +1344,7 @@ describe("the listed items", () => {
         expect([...known].sort()).toEqual(["copy-a", "copy-b"]);
     });
 
-    it("gives the item at a path, or the dataset whose folder holds it, that changed before the step started", async () => {
+    it("gives the item at a path, or the dataset whose folder holds it, that was there before the step started", async () => {
         await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('before-root', 'pending')");
         const drive = { kind: "index_root", indexRootId: "before-root" } as const;
         const dataset = (path: string, shape: "zarr" | "10x"): ListedItem => ({
@@ -1381,8 +1382,6 @@ describe("the listed items", () => {
         );
         expect((await readItemsBefore(pool, keys, { runId: "before-run", stepId: "pending" }))._unsafeUnwrap()).toEqual([]);
         expect((await readItemsBefore(pool, keys, { runId: "before-run", stepId: "missing" }))._unsafeUnwrap()).toEqual([]);
-        (await upsertListedItems(pool, drive, [listed("a.csv", "v2")]))._unsafeUnwrap();
-        expect((await readItemsBefore(pool, keys, { runId: "before-run", stepId: "s1" }))._unsafeUnwrap()).toEqual([]);
     });
 
     it("gives no item of a series to a file below its folder that is no member", async () => {
@@ -1426,6 +1425,7 @@ describe("the listed items", () => {
             shape: "file",
             version: "v599",
             sizeBytes: 599,
+            isChangedSince: false,
         });
     });
 
@@ -1460,6 +1460,53 @@ describe("the listed items", () => {
             before.rows,
         );
         expect((await setAnalysisProject(pool, "move-a", "p2"))._unsafeUnwrap()).toBe(true);
+    });
+});
+
+describe("the listed items that were there before the start of a step", () => {
+    const drive = { kind: "index_root", indexRootId: "since-root" } as const;
+    const step = { runId: "since-run", stepId: "s1" };
+    const read = async (path: string): Promise<unknown[]> => (await readItemsBefore(pool, [{ indexRootId: drive.indexRootId, path }], step))._unsafeUnwrap();
+    const found = (path: string, item: string, over: Partial<ItemBefore>): ItemBefore => ({
+        indexRootId: drive.indexRootId,
+        path,
+        item,
+        shape: "file",
+        version: "v1",
+        sizeBytes: 10,
+        isChangedSince: false,
+        ...over,
+    });
+
+    beforeAll(async () => {
+        (await ensureIndexRootRow(pool, drive.indexRootId))._unsafeUnwrap();
+        (await upsertListedItems(pool, drive, [listed("same.csv"), listed("changed.csv"), listedDataset("cells", "zarr")]))._unsafeUnwrap();
+        await startStep(step.runId, step.stepId);
+        (
+            await upsertListedItems(pool, drive, [
+                listed("changed.csv", "v2", { sizeBytes: 42 }),
+                { ...listedDataset("cells", "zarr", 5), version: "v2" },
+                listed("late.csv"),
+                listed("cells/added.csv"),
+            ])
+        )._unsafeUnwrap();
+    });
+
+    it("gives an item that changed after the start, with the facts of now", async () => {
+        expect(await read("changed.csv")).toEqual([found("changed.csv", "changed.csv", { version: "v2", sizeBytes: 42, isChangedSince: true })]);
+    });
+
+    it("gives an item that did not change after the start", async () => {
+        expect(await read("same.csv")).toEqual([found("same.csv", "same.csv", {})]);
+    });
+
+    it("gives nothing for an item created after the start, also below a dataset from before it", async () => {
+        expect(await read("late.csv")).toEqual([]);
+        expect(await read("cells/added.csv")).toEqual([]);
+    });
+
+    it("gives a member of a dataset that changed after the start", async () => {
+        expect(await read("cells/c/0/0")).toEqual([found("cells/c/0/0", "cells", { shape: "zarr", version: "v2", isChangedSince: true })]);
     });
 });
 
@@ -1512,6 +1559,10 @@ describe("the written items from before the start of a step", () => {
             { analysisId, path: `${out}/de.csv`, item: `${out}/de.csv`, shape: "file", hash: "sha256:de", sizeBytes: 21 },
             { analysisId, path: "runs/r1/synthesis.json", item: "runs/r1/synthesis.json", shape: "file", hash: null, sizeBytes: 5 },
         ]);
+    });
+
+    it("gives no item that changed after the start, although it was there before", async () => {
+        expect((await readWrittenItemsBefore(pool, ask(owner.analysisId, [`${out}/late.csv`]), step))._unsafeUnwrap()).toEqual([]);
     });
 
     it("gives no item of a series to a file below its folder that is no member", async () => {

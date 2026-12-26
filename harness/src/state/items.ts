@@ -504,15 +504,29 @@ export type ItemBefore = {
     readonly shape: "file" | DatasetKind;
     readonly version: string;
     readonly sizeBytes: number;
+    /**
+     * The item was there before the start of the step, and it changed at or after the start. `version`, `sizeBytes`, and
+     * `shape` are then the ones of now, and they can differ from what the step read.
+     */
+    readonly isChangedSince: boolean;
 };
 
-type BeforeRow<Shape, Token> = { owner_id: string; path: string; item: string; shape: Shape; any_slice_name: boolean; token: Token; size_bytes: string };
+type BeforeRow<Shape, Token> = {
+    owner_id: string;
+    path: string;
+    item: string;
+    shape: Shape;
+    any_slice_name: boolean;
+    token: Token;
+    size_bytes: string;
+    is_changed_since: boolean;
+};
 
 /**
- * The item of each file of an owner of one kind, when it changed before the start of the step, with `column` as its
- * token. A file below a folder dataset gets the item of the folder only when it is a member of it. An item of an
- * analysis counts only when the harness wrote it. The start and the change are both times of the database, thus one
- * clock compares them. A step with no start gives no item.
+ * The item of each file of an owner of one kind, when its time `beforeStart` is before the start of the step, with
+ * `column` as its token. A file below a folder dataset gets the item of the folder only when it is a member of it. An
+ * item of an analysis counts only when the harness wrote it. The start and the times of an item are all times of the
+ * database, thus one clock compares them. A step with no start gives no item.
  *
  * `Shape` and `Token` state what the checks of the table give the column of that kind of owner.
  */
@@ -521,22 +535,25 @@ function readBefore<Shape extends "file" | DatasetKind, Token extends string | n
     op: string,
     ownerKind: ItemOwner["kind"],
     column: "version" | "hash",
+    beforeStart: "created_at" | "changed_at",
     files: readonly { readonly ownerId: string; readonly path: string }[],
     step: { readonly runId: string; readonly stepId: string },
 ): ResultAsync<BeforeRow<Shape, Token>[], DbError> {
     const written = ownerKind === "analysis" ? "AND c.origin <> 'listed'" : "";
     // The folders of a dataset are the prefixes of the path. The array of them is the key of the index scan.
-    const text = `SELECT k.owner_id, k.path, i.path AS item, i.shape, i.any_slice_name, i.${column} AS token, i.size_bytes::text AS size_bytes
+    const text = `SELECT k.owner_id, k.path, i.path AS item, i.shape, i.any_slice_name, i.${column} AS token, i.size_bytes::text AS size_bytes,
+                         i.changed_at >= step.started_at AS is_changed_since
                   FROM unnest($1::text[], $2::text[]) AS k(owner_id, path)
+                  CROSS JOIN (SELECT started_at::timestamptz AS started_at FROM cortex_step_executions WHERE run_id = $3 AND step_id = $4) AS step
                   CROSS JOIN LATERAL (SELECT string_to_array(k.path, '/') AS parts) AS s
                   CROSS JOIN LATERAL (
-                      SELECT c.path, c.shape, c.any_slice_name, c.${column}, c.size_bytes, c.changed_at FROM cortex_items c
+                      SELECT c.path, c.shape, c.any_slice_name, c.${column}, c.size_bytes, c.created_at, c.changed_at FROM cortex_items c
                       WHERE c.owner_id = k.owner_id AND c.owner_kind = '${ownerKind}' ${written}
                         AND c.path = ANY(ARRAY(SELECT array_to_string(s.parts[1:n], '/') FROM generate_series(1, cardinality(s.parts)) AS n))
                         AND (c.path = k.path OR c.shape IN ('zarr', '10x', 'dicom'))
                       ORDER BY length(c.path) DESC LIMIT 1
                   ) AS i
-                  WHERE i.changed_at < (SELECT started_at::timestamptz FROM cortex_step_executions WHERE run_id = $3 AND step_id = $4)`;
+                  WHERE i.${beforeStart} < step.started_at`;
     const unique = [...new Map(files.map((file) => [`${file.ownerId}/${file.path}`, file] as const)).values()];
     return eachPage(unique, (page) =>
         tryQuery(op, async () => {
@@ -549,14 +566,14 @@ function readBefore<Shape extends "file" | DatasetKind, Token extends string | n
     ).map((pages) => pages.flat());
 }
 
-/** For the reconcile of a step: the listed item of each file of an index root, from before the start of the step. */
+/** For the reconcile of a step: the listed item of each file of an index root that was there before the start of the step. */
 export function readItemsBefore(
     q: Querier,
     files: readonly { readonly indexRootId: string; readonly path: string }[],
     step: { readonly runId: string; readonly stepId: string },
 ): ResultAsync<ItemBefore[], DbError> {
     const keys = files.map((file) => ({ ownerId: file.indexRootId, path: file.path }));
-    return readBefore<"file" | DatasetKind, string>(q, "items.readBefore", "index_root", "version", keys, step).map((rows) =>
+    return readBefore<"file" | DatasetKind, string>(q, "items.readBefore", "index_root", "version", "created_at", keys, step).map((rows) =>
         rows.map((row) => ({
             indexRootId: row.owner_id,
             path: row.path,
@@ -564,6 +581,7 @@ export function readItemsBefore(
             shape: row.shape,
             version: row.token,
             sizeBytes: Number(row.size_bytes),
+            isChangedSince: row.is_changed_since,
         })),
     );
 }
@@ -581,14 +599,14 @@ export type WrittenItemBefore = {
     readonly sizeBytes: number;
 };
 
-/** The written item of each file of an analysis, from before the start of the step. */
+/** The written item of each file of an analysis that did not change at or after the start of the step. */
 export function readWrittenItemsBefore(
     q: Querier,
     files: readonly { readonly analysisId: string; readonly path: string }[],
     step: { readonly runId: string; readonly stepId: string },
 ): ResultAsync<WrittenItemBefore[], DbError> {
     const keys = files.map((file) => ({ ownerId: file.analysisId, path: file.path }));
-    return readBefore<"file" | FolderDatasetKind, string | null>(q, "items.readWrittenBefore", "analysis", "hash", keys, step).map((rows) =>
+    return readBefore<"file" | FolderDatasetKind, string | null>(q, "items.readWrittenBefore", "analysis", "hash", "changed_at", keys, step).map((rows) =>
         rows.map((row) => ({
             analysisId: row.owner_id,
             path: row.path,

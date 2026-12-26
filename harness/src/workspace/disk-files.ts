@@ -50,8 +50,8 @@ function childOf(folder: string, name: string): string {
     return folder === "" ? name : `${folder}/${name}`;
 }
 
-function fileOf(folder: string, { name, size, version, modifiedAt }: Extract<ListedEntry, { type: "file" }>): ListedFile {
-    return { path: childOf(folder, name), version, size, modifiedAt };
+function fileOf(folder: string, { name, size, version, modifiedAt, changedAt }: Extract<ListedEntry, { type: "file" }>): ListedFile {
+    return { path: childOf(folder, name), version, size, modifiedAt, changedAt };
 }
 
 /** A part of a folder. `absent`: what a folder that is not there gives. */

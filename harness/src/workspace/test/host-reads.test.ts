@@ -244,7 +244,7 @@ describe("a page of a host that breaks the port", () => {
                     : errAsync({ type: "read_failed", op: "test.pages", cause: new Error("too many pages") }),
         });
     };
-    const fileAt = (path: string) => ({ path, version: "1", size: 5, modifiedAt: "2026-01-01T00:00:00.000Z" });
+    const fileAt = (path: string) => ({ path, version: "1", size: 5, modifiedAt: "2026-01-01T00:00:00.000Z", changedAt: "2026-01-01T00:00:00.000Z" });
 
     it.each(["other/a.csv", "raw", "raw/", "raw/../.sandbox/a", "raw//a.csv", "/raw/a.csv", "raw/a\0.csv", "rawer/a.csv"])(
         "fails for the entry %j",

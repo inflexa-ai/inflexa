@@ -360,10 +360,10 @@ export type LineageInputDropReason =
     | "missing"
     | "unread"
     | "directory"
-    | "project-version"
+    | "project-absent"
+    | "project-directory"
     | "project-out-of-view"
-    | "other-analysis-unread"
-    | "other-analysis-changed";
+    | "other-analysis-unread";
 
 /** Record one tracked input read dropped from lineage at reconcile. */
 export function recordLineageInputDropped(args: { readonly agentId: string; readonly reason: LineageInputDropReason }): void {

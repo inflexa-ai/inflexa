@@ -24,7 +24,7 @@ import { getAnalysisProvenance } from "../../db/primary_query.ts";
 import { visibleRow } from "../../lib/env.ts";
 import { withoutPrefix } from "../../lib/text.ts";
 import type { Analysis } from "../../types/analysis.ts";
-import { dotQuoted, localpart, mermaidIds, mermaidLabel, shortHash } from "./lineage.ts";
+import { dotQuoted, identityText, localpart, mermaidIds, mermaidLabel, shortHash } from "./lineage.ts";
 
 /** Why a run reference names no single run of the document. */
 export type RunRefError =
@@ -265,7 +265,7 @@ function commandText(cmd: { command?: string; args?: string }): string {
 }
 
 function fileText(f: ProvRunFileEntry): string {
-    return `${f.path ?? f.qn}  (hash ${shortHash(f.hash)})`;
+    return `${f.path ?? f.qn}  (${identityText(f.hash)})`;
 }
 
 /** Render a run for a person. */
