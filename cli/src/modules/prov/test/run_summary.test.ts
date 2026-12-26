@@ -333,7 +333,7 @@ describe("run summary", () => {
 
         const model = deriveLineageModel(doc.unified(PROV_UNIFY_OPTIONS).serialize("json"))._unsafeUnwrap();
         const summary = buildRunSummary(scopeRun(model, resolveRunRef(model, "r9")._unsafeUnwrap()));
-        expect(summary.steps[0]?.commands.map((c) => c.unresolvedScript)).toEqual([undefined]);
+        expect(summary.steps[0]?.commands.map((c) => c.unresolvedScript)).toStrictEqual([undefined]);
 
         const tree = formatRunSummaryTree(summary);
         // Only child of step s1 is the command -> uses `└─ cmd:` and sub-outputs use `├─ out:` then `└─ out:` under `   `.
