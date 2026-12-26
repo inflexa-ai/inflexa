@@ -2000,7 +2000,7 @@ describe("loadMessages reads older pages until the window is full", () => {
         const load = pagingLoad(threeMessageTurns(10), 50);
         await loadMessages(AID, SID, load);
 
-        expect(load.cursors).toEqual([undefined]);
+        expect(load.cursors).toStrictEqual([undefined]);
         expect(messages.length).toBe(30);
     });
 
