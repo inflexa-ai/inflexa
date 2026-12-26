@@ -11,6 +11,7 @@ import type { ProviderError } from "@inflexa-ai/harness";
 import { env } from "../../../lib/env.ts";
 import { buildAgentSession } from "../../../test_support/builders.ts";
 import { embeddingsRequestSchema, tokenizeRequestSchema } from "../../../test_support/embedding_requests.ts";
+import { awaitOk } from "../../../test_support/result.ts";
 import {
     __resetLocalRuntimeForTest,
     __setProcessScanForTest,
@@ -135,6 +136,8 @@ function startStub(
     let lastInputs: string[] = [];
     const tokenizeInputs: string[] = [];
     const server = Bun.serve({
+        // With no hostname, macOS gives a port that another server holds on 127.0.0.1, and that server gets the requests.
+        hostname: "127.0.0.1",
         port: 0,
         fetch: llamaShapedFetch(expectedKey, {
             ...opts,
@@ -290,11 +293,7 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
             expect(launches).toBe(0);
 
-            const first = await provider.embed(["one"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
-            expect(first).not.toBeNull();
+            await awaitOk(provider.embed(["one"], fakeSession));
             expect(launches).toBe(1);
 
             await provider.embed(["two"], fakeSession).match(
@@ -352,11 +351,7 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         );
         try {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
-            const vectors = await provider.embed(["a", "b"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
-            expect(vectors).not.toBeNull();
+            const vectors = await awaitOk(provider.embed(["a", "b"], fakeSession));
             expect(present(vectors).length).toBe(2);
             expect(present(present(vectors)[0]).length).toBe(384);
             expect(present(present(vectors)[1]).length).toBe(384);
@@ -375,11 +370,7 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
             const short = "a short one-sentence file description, well under the token budget";
             expect(short.length).toBeLessThanOrEqual(510);
-            const vectors = await provider.embed([short], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
-            expect(vectors).not.toBeNull();
+            await awaitOk(provider.embed([short], fakeSession));
             // Embedded unchanged, and no round-trip: ≤510 code units cannot exceed 510 tokens.
             expect(stub.getLastInputs()).toEqual([short]);
             expect(stub.getTokenizeCount()).toBe(0);
@@ -400,11 +391,7 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
             const fits = "abcd ".repeat(400); // 2000 code units — measured (not fast path), yet fits
             expect(fits.length).toBeGreaterThan(510);
             expect(uniformTokens(fits)).toBeLessThanOrEqual(510);
-            const vectors = await provider.embed([fits], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
-            expect(vectors).not.toBeNull();
+            await awaitOk(provider.embed([fits], fakeSession));
             // A long document that fits the token budget is embedded WHOLE — no char cap cuts it.
             expect(stub.getLastInputs()).toEqual([fits]);
             // It passed through measurement (the whole-input measure), not the fast path.
@@ -426,11 +413,7 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
             // budget (200 dense + 650 sparse = 850 tokens), so it must be cut and re-measured.
             const over = "abcd ".repeat(600);
             expect(nonUniformTokens(over)).toBeGreaterThan(510);
-            const vectors = await provider.embed([over], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
-            expect(vectors).not.toBeNull();
+            await awaitOk(provider.embed([over], fakeSession));
             const seen = stub.getLastInputs();
             expect(seen.length).toBe(1);
             const embedded = present(seen[0]);
@@ -480,22 +463,14 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         const { crashFirst, launchCount } = stubLauncherWithCrashableFirstSidecar(key, stub);
         try {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
-            const first = await provider.embed(["one"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
-            expect(first).not.toBeNull();
+            await awaitOk(provider.embed(["one"], fakeSession));
             expect(launchCount()).toBe(1);
 
             // Crash the running sidecar and let the exit watcher run.
             crashFirst();
             await Bun.sleep(10);
 
-            const second = await provider.embed(["two"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
-            expect(second).not.toBeNull();
+            await awaitOk(provider.embed(["two"], fakeSession));
             // The invalidated cache forced a fresh spawn for the second request.
             expect(launchCount()).toBe(2);
         } finally {
@@ -587,11 +562,7 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         );
         try {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
-            const vectors = await provider.embed(["through the bypass"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
-            expect(vectors).not.toBeNull();
+            const vectors = await awaitOk(provider.embed(["through the bypass"], fakeSession));
             expect(present(present(vectors)[0]).length).toBe(384);
             // The bypass appended loopback to BOTH spellings and preserved the existing entry.
             expect(process.env.NO_PROXY).toContain("corp.example.com");
@@ -692,7 +663,7 @@ describe("launchWithBinary (readiness: exit race + authenticated /props gate)", 
     // correct LLAMA_API_KEY delivery, a different key models broken delivery / a
     // foreign auth-enforcing server.
     function spawnLlamaShapedServer(port: number, serverKey: string) {
-        const server = Bun.serve({ port, fetch: llamaShapedFetch(serverKey) });
+        const server = Bun.serve({ hostname: "127.0.0.1", port, fetch: llamaShapedFetch(serverKey) });
         return {
             exited: new Promise<number>(() => {}),
             tail: (): string => "",
@@ -982,11 +953,7 @@ describe.skipIf(runtimeBin === null || !modelPresent)("real llama-server sidecar
     test("vectors are 384-dimensional and L2-normalized", async () => {
         const provider = createLocalEmbeddingProvider({ modelPath: env.embeddingModelPath });
         try {
-            const vectors = await provider.embed(["The sky is clear and blue today"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
-            expect(vectors).not.toBeNull();
+            const vectors = await awaitOk(provider.embed(["The sky is clear and blue today"], fakeSession));
             expect(present(vectors).length).toBe(1);
             expect(present(present(vectors)[0]).length).toBe(384);
             const norm = Math.sqrt(present(present(vectors)[0]).reduce((s, x) => s + x * x, 0));
