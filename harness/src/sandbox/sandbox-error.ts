@@ -40,6 +40,7 @@
 import { ResultAsync, err, ok, type Result } from "neverthrow";
 import { z, ZodError } from "zod";
 
+import type { GateRefusal } from "../lib/hooks.js";
 import { presentFirst } from "../lib/present.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { unwrapOrThrow, type DomainError } from "../lib/result.js";
@@ -97,14 +98,15 @@ export type SandboxError =
       }
     | {
           /**
-           * The label hook of the host refused the spawn. The client made no
-           * step tree and called no backend. `reason` is the text of the host,
+           * A gate of the host refused the start: the label hook, before the
+           * client made a step tree or called a backend, or `confirmStart`,
+           * and the machine is then removed. `reason` is the text of the host,
            * and `suspend` asks a caller inside a workflow to pause the work in
            * place of a failure (see `workflows/pause.ts`). `transient` says
            * that time repairs the refusal, thus such a caller asks again later,
            * and `code` names that outage.
            */
-          readonly type: "labels_refused";
+          readonly type: "start_refused";
           readonly op: string;
           readonly reason: string;
           readonly suspend: boolean;
@@ -219,11 +221,11 @@ function causeLine(cause: unknown): string | undefined {
  * on the operator surfaces.
  */
 export function describeSandboxError(e: SandboxError): string {
-    // `farm_unavailable` and `labels_refused` are the two variants whose head
+    // `farm_unavailable` and `start_refused` are the two variants whose head
     // already carries its reason, the text of the resolver or of the host. A
     // cause line after it would put two dashes on one row. Every other variant
     // names its reason only through the cause.
-    const line = e.type === "farm_unavailable" || e.type === "labels_refused" ? undefined : causeLine(e.cause);
+    const line = e.type === "farm_unavailable" || e.type === "start_refused" ? undefined : causeLine(e.cause);
     const head = describeVariant(e);
     return line === undefined ? head : `${head} — ${line}`;
 }
@@ -243,8 +245,8 @@ function describeVariant(e: SandboxError): string {
             return `sandbox teardown failed (${e.op}${e.sandboxId ? `: ${e.sandboxId}` : ""})`;
         case "liveness_failed":
             return `sandbox liveness probe failed (${e.op}${e.sandboxId ? `: ${e.sandboxId}` : ""})`;
-        case "labels_refused":
-            return `the label hook refused the spawn (${e.op}) — ${e.reason}`;
+        case "start_refused":
+            return `the host refused the start of the sandbox (${e.op}) — ${e.reason}`;
         case "farm_unavailable":
             return `farm unavailable (${e.op}: ${e.analysisId}) — ${e.reason}`;
         case "farm_unusable":
@@ -266,10 +268,22 @@ export class SandboxFailure extends Error {
     }
 }
 
-export type SuspendingRefusal = Extract<SandboxError, { readonly type: "labels_refused" }> & { readonly suspend: true };
+export function startRefused(op: string, refusal: GateRefusal): SandboxError {
+    const outage = refusal.kind === "failed" && refusal.transient ? refusal : undefined;
+    return {
+        type: "start_refused",
+        op,
+        reason: refusal.reason,
+        suspend: refusal.kind === "suspended",
+        transient: outage !== undefined,
+        code: outage?.code,
+    };
+}
+
+export type SuspendingRefusal = Extract<SandboxError, { readonly type: "start_refused" }> & { readonly suspend: true };
 
 function isSuspendingRefusal(e: SandboxError): e is SuspendingRefusal {
-    return e.type === "labels_refused" && e.suspend;
+    return e.type === "start_refused" && e.suspend;
 }
 
 /**

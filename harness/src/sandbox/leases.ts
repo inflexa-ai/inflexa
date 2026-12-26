@@ -68,7 +68,17 @@ import { LEASE_OBJECT, leaseIdPrefix, leaseRecordsDirOf, leaseRecordTail, newLea
 import { readMountsOf } from "./read-mounts.js";
 import { registerSandboxReconciler } from "./reconciler.js";
 import { SandboxFailure } from "./sandbox-error.js";
-import type { ConfirmAccess, ExecEmit, ExecRequest, ExecResult, ResolveReadVolume, SandboxReadMounts, SandboxRef, ToolchainSource } from "./types.js";
+import type {
+    ConfirmAccess,
+    ConfirmStart,
+    ExecEmit,
+    ExecRequest,
+    ExecResult,
+    ResolveReadVolume,
+    SandboxReadMounts,
+    SandboxRef,
+    ToolchainSource,
+} from "./types.js";
 
 /** The poll of a consumer that waits for its grant. */
 const GRANT_POLL_MS = 1_000;
@@ -171,6 +181,8 @@ export type SandboxLeasesConfig = {
     readonly resolveProjectView: ResolveProjectView;
     /** The volume of the host that takes the place of the sources and the other analyses. Kubernetes only. */
     readonly resolveReadVolume?: ResolveReadVolume;
+    /** Confirms each machine while it starts. Absent: a start ends only with the machine or at its limit. Kubernetes only. */
+    readonly confirmStart?: ConfirmStart;
     /** Confirms the access of each command. Absent: each command runs to its end. */
     readonly confirmAccess?: ConfirmAccess;
     readonly runAuthorizer: RunAuthorizer;
@@ -311,6 +323,8 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         const startedAt = Date.now();
         const readMounts = await readMountsFor(lease, session, identity.sandboxId);
         if (readMounts.isErr()) return readMounts.error;
+        const { confirmStart } = config;
+        const starting = { session, leaseKey: lease.leaseKey, sandboxId: identity.sandboxId };
         const created = await client.createSandbox(
             session,
             {
@@ -322,12 +336,13 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
                 readOnly: spec.readOnly,
                 writableTail: spec.writableTail,
                 readMounts: readMounts.value,
+                confirmStart: confirmStart && (() => passGate("confirmStart", confirmStart(starting))),
             },
             identity,
         );
         if (created.isErr()) {
             const failure = created.error;
-            if (failure.type === "labels_refused") {
+            if (failure.type === "start_refused") {
                 const { reason, code } = failure;
                 if (failure.suspend) return { kind: "suspended", reason };
                 return failure.transient ? { kind: "outage", reason, code } : { kind: "refused", reason };
