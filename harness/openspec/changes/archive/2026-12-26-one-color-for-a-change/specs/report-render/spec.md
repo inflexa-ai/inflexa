@@ -2,13 +2,23 @@
 
 ### Requirement: A change column
 
-A group column MUST be a change column when each of its values names a change, and one value at least names a direction. The compare MUST ignore the case, spaces, `-`, and `_`. The words are `up`, `upregulated`, `down`, `downregulated`, `notchanged`, `nochange`, `unchanged`, `notsignificant`, `notsig`, and `ns`. A missing cell is not a value. The values of the whole file MUST decide, and never the rows that a filter leaves.
+A group column MUST be a change column when each of its values names a change, and one value at least names a direction. The compare MUST ignore the case, spaces, `-`, and `_`. The words are `up`, `upregulated`, `down`, `downregulated`, `notchanged`, `nochange`, `unchanged`, `notsignificant`, `notsig`, and `ns`. A column with more than 24 different spellings, or with a value of more than 40 characters, MUST NOT be a change column. A missing cell is not a value. The values of the whole file MUST decide, and never the rows that a filter leaves.
 
 #### Scenario: A filter hides a value
 
 - **GIVEN** a column of `Up`, `Down`, and `Not changed`, and another one of `Up`, `Down`, and `Mixed`
 - **WHEN** a filter hides `Up` in the first one, and `Mixed` in the second one
 - **THEN** the first one keeps its colors, and the second one is still no change column
+
+#### Scenario: A column with many spellings
+
+- **WHEN** a group column holds 25 different spellings of the words
+- **THEN** it is no change column, and with 24 it is one
+
+#### Scenario: A long name
+
+- **WHEN** a value has 41 characters with its spaces
+- **THEN** the column is no change column, and with 40 it is one
 
 ### Requirement: The groups of a change column
 
