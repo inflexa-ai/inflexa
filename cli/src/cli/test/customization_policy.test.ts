@@ -192,6 +192,7 @@ describe("run_inflexa — the customization commands", () => {
     test("`agent set --base-digest` asks for the exact command", async () => {
         const { asked } = await run(["agent", "set", "inflexa-sketch", "--prompt-file", "prompts/sketch.md", "--base-digest", "0f3a"]);
 
+        expect(asked.map((request) => request.command)).toEqual(["inflexa agent set inflexa-sketch --prompt-file prompts/sketch.md --base-digest 0f3a"]);
         expect(asked.map((request) => request.grantKey)).toStrictEqual([undefined]);
     });
 
