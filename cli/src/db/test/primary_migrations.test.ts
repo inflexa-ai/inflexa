@@ -133,6 +133,10 @@ describe("runMigrations", () => {
             "idx_source_items_walk",
             "idx_source_states_pending",
             "uq_evidence_pins_evidence",
+            "uq_file_keys_analysis_key",
+            "uq_file_keys_analysis_path",
+            "uq_file_keys_source_key",
+            "uq_file_keys_source_path",
             "uq_picker_pins_path",
             "uq_projects_anchor",
             "uq_ps_flight_subs_analysis",
@@ -619,6 +623,31 @@ describe("migration 14 — the shape of the tables", () => {
         );
     });
 
+    test("each unique index of file_keys holds only the rows of its kind of owner", () => {
+        const db = migratedMemoryDb();
+        const sqlOf = (name: string): string | undefined => db.query<{ sql: string }, [string]>("SELECT sql FROM sqlite_master WHERE name = ?").get(name)?.sql;
+        for (const owner of ["source", "analysis"]) {
+            expect(sqlOf(`uq_file_keys_${owner}_key`)).toEndWith(`WHERE ${owner}_id IS NOT NULL`);
+            expect(sqlOf(`uq_file_keys_${owner}_path`)).toEndWith(`WHERE ${owner}_id IS NOT NULL AND gone_at IS NULL`);
+        }
+    });
+
+    test("deleted_projects has no foreign key, and refuses an id that is absent, empty, or repeated, and a bad time", () => {
+        const db = migratedMemoryDb();
+        expect(db.query("PRAGMA foreign_key_list(deleted_projects)").all()).toEqual([]);
+        const insert = (id: string | null, createdAt: number | string | null): void => {
+            db.query("INSERT INTO deleted_projects (id, created_at) VALUES (?, ?)").run(id, createdAt);
+        };
+
+        insert("p1", 0);
+
+        expect(() => insert("p1", 1)).toThrow("UNIQUE constraint failed");
+        expect(() => insert(null, 1)).toThrow("NOT NULL constraint failed");
+        expect(() => insert("p2", null)).toThrow("NOT NULL constraint failed");
+        expect(() => insert("", 1)).toThrow("CHECK constraint failed");
+        for (const bad of [-1, 1.5, "soon"]) expect(() => insert("p2", bad)).toThrow("CHECK constraint failed");
+    });
+
     test("the column of the project of an analysis has no NOT NULL, and the triggers refuse a NULL and guard the items", () => {
         const db = migratedMemoryDb();
         const column = db
@@ -633,6 +662,7 @@ describe("migration 14 — the shape of the tables", () => {
         expect(triggers).toEqual([
             "trg_analyses_project_insert",
             "trg_analyses_project_update",
+            "trg_file_keys_key",
             "trg_source_items_entry_insert",
             "trg_source_items_entry_update",
             "trg_source_items_tombstone",

@@ -28,13 +28,14 @@ import { conversationRoutes, DEFAULT_CONVERSATION_ROUTE_OPTS } from "./routes/co
 import { customizationRoutes } from "./routes/customization.ts";
 import { evidenceRoutes } from "./routes/evidence.ts";
 import { evidencePinRoutes } from "./routes/evidence_pins.ts";
+import { fileRegionRoutes } from "./routes/file_regions.ts";
 import { fileSearchRoutes } from "./routes/file_search.ts";
 import { fsRoutes } from "./routes/fs.ts";
 import { FAVICON_PNG, guiRoutes } from "./routes/gui.ts";
 import { DEFAULT_LICENSE_GATE_OPTS, licenseRoutes } from "./routes/license.ts";
 import { machineRoutes } from "./routes/machine.ts";
 import { pausedWorkCollectionRoutes, pausedWorkRoutes, workRoutes } from "./routes/paused_work.ts";
-import { DEFAULT_PROJECT_ROUTE_OPTS, projectRoutes } from "./routes/projects.ts";
+import { projectRouteOpts, projectRoutes } from "./routes/projects.ts";
 import { DEFAULT_SOURCE_ROUTE_OPTS, sourceRoutes } from "./routes/sources.ts";
 import { provenanceRoutes } from "./routes/provenance.ts";
 import { readerRoutes } from "./routes/reader.ts";
@@ -119,10 +120,11 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.use("/api/v1/*", newerDatabaseGate());
     app.route("/api/v1/fs", fsRoutes(deps.boot));
     app.route("/api/v1/reader", readerRoutes(deps.reader));
-    app.route("/api/v1/projects", projectRoutes(DEFAULT_PROJECT_ROUTE_OPTS));
+    app.route("/api/v1/projects", projectRoutes(projectRouteOpts(deps.boot)));
     app.route("/api/v1/projects/:projectId/sources", sourceRoutes(deps.boot, DEFAULT_SOURCE_ROUTE_OPTS));
     app.route("/api/v1/projects/:projectId/files", fileSearchRoutes(deps.boot));
     app.route("/api/v1/projects/:projectId/evidence-pins", evidencePinRoutes());
+    app.route("/api/v1/projects/:projectId/files/regions", fileRegionRoutes(deps.boot));
     app.route("/api/v1", machineRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1", storeRoutes());
     app.route("/api/v1/structures", structureRoutes());

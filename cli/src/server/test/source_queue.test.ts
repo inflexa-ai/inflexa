@@ -1,7 +1,20 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+    appendFileSync,
+    chmodSync,
+    existsSync,
+    linkSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    renameSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IndexRootFacts, IndexRootProfileTrigger } from "@inflexa-ai/harness";
@@ -9,10 +22,11 @@ import { err, errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { addItems, createProject, deleteProject, removeItem, writeStagedFiles } from "../../db/primary_mutation.ts";
-import { getItemOverPath, getSource, getSourceState, type HoldingItem } from "../../db/primary_query.ts";
+import { getItemOverPath, getSource, getSourceState, listFileKeys, type HoldingItem } from "../../db/primary_query.ts";
 import { asStr256 } from "../../lib/types.ts";
 import type { ProjectId } from "../../types/project.ts";
 import type { ListModelsError } from "../../modules/harness/model_listing.ts";
+import { makeFileKey } from "../../modules/project/file_keys.ts";
 import { DEFAULT_LINK, type LinkCall } from "../../modules/staging/link.ts";
 import type { SourceRecords } from "../../modules/staging/pass.ts";
 import { readProtectedFolders, type ProtectedFolders } from "../../modules/staging/rules.ts";
@@ -850,6 +864,59 @@ describe("a download that arrives", () => {
         while (work.pending(id)) await Promise.sleep(1);
 
         expect(filesOf(id)).toBe(before + 1);
+    });
+});
+
+describe("the keys of the files with a region", () => {
+    const stagedDir = (id: string): string => join(sourcesDir, id, "files");
+    const pathOfKey = (id: string): string[] =>
+        listFileKeys({ kind: "index_root", id })
+            ._unsafeUnwrap()
+            .filter((row) => row.goneAt === null)
+            .map((row) => row.path);
+
+    /** A source after its first pass, with a region on its file. */
+    async function drawn(work: SourceWork): Promise<{ id: string; dir: string }> {
+        const { id, dir } = folderSource();
+        (await work.pass(id, "remove"))._unsafeUnwrap();
+        (await makeFileKey({ kind: "index_root", id }, stagedDir(id), "trial/counts.csv"))._unsafeUnwrap();
+        return { id, dir };
+    }
+
+    test("a pass after a stop of the server brings the key to the renamed file, before the refresh of the facts (scenario: A stop after a pass)", async () => {
+        const { id, dir } = await drawn(await started());
+        renameSync(join(dir, "counts.csv"), join(dir, "moved.csv"));
+        const seen: string[][] = [];
+        const work = createSourceWork(optsWith());
+        await work.start({
+            rows,
+            profiles: {
+                ...profiles,
+                refreshIndexRootFacts: (params) => {
+                    seen.push(pathOfKey(id));
+                    return profiles.refreshIndexRootFacts(params);
+                },
+            },
+        });
+        (await work.pass(id, "remove"))._unsafeUnwrap();
+        await until(() => seen.length > 0);
+        expect(seen[0]).toEqual(["trial/moved.csv"]);
+    });
+
+    test("a clock that goes back hides no renamed file", async () => {
+        const work = await started();
+        const { id, dir } = await drawn(work);
+        (await work.pass(id, "remove"))._unsafeUnwrap();
+        renameSync(join(dir, "counts.csv"), join(dir, "moved.csv"));
+        // The content differs too, thus only the look at the new record finds the file.
+        appendFileSync(join(dir, "moved.csv"), "more");
+        const clock = spyOn(Date, "now").mockImplementation(() => 1_000);
+        try {
+            (await work.pass(id, "remove"))._unsafeUnwrap();
+        } finally {
+            clock.mockRestore();
+        }
+        expect(pathOfKey(id)).toEqual(["trial/moved.csv"]);
     });
 });
 

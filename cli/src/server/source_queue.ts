@@ -49,6 +49,7 @@ import {
     type SourceRecords,
 } from "../modules/staging/pass.ts";
 import { readProtectedFolders, type ProtectedFolders } from "../modules/staging/rules.ts";
+import { settleKeysOfSource, stagedDirIn } from "../modules/project/file_keys.ts";
 import { BACKGROUND_SANDBOX_GATE_OPTS, DEFAULT_SANDBOX_GATE_OPTS, sandboxRefusal } from "./sandbox_gate.ts";
 
 // The work of the sources in the server (project-sources, "One queue for each source, and passes only on an act of
@@ -238,6 +239,8 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
     const factsQueued = new Set<string>();
     // The sources whose items hold the versions of their last pass. It starts empty, because a stop of the server can come between a pass and its refresh.
     const factsFresh = new Set<string>();
+    // The time before each pass whose moved files the keys do not hold yet. It starts empty, thus the first pass of a server looks at each file of a source with a key.
+    const keysSettled = new Map<string, number>();
     // The record paths of the downloads that arrived while a pass of the source runs, and the count of the stages that run.
     const arrivals = new Map<string, { readonly paths: Set<string>; staging: number }>();
     // The sources whose profile trigger runs, and whether a stage of arrived files ended during it.
@@ -342,6 +345,15 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         }).catch((cause: unknown) => log.error({ err: cause, sourceId }, "the refresh of the facts of a source threw"));
     }
 
+    /** Bring the keys of the files of a source up to date after its pass. A failure keeps the earlier time, thus the next pass looks at the same files too. */
+    async function settleKeys(sourceId: string, passStart: number): Promise<void> {
+        const last = keysSettled.get(sourceId) ?? 0;
+        // A clock that went back gives the new records an earlier time, thus each record counts as new.
+        const settled = await settleKeysOfSource(sourceId, stagedDirIn(opts.sourcesDir, sourceId), Math.min(passStart, Date.now()) < last ? 0 : last);
+        if (settled.isOk()) keysSettled.set(sourceId, passStart);
+        else log.warn({ err: settled.error, sourceId }, "the keys of the files of a source did not settle, and the next pass tries again");
+    }
+
     /** Forget the arrived paths when no pass can remove them and no stage adds to them. */
     function settleArrivals(sourceId: string): void {
         if (!passing.has(sourceId) && arrivals.get(sourceId)?.staging === 0) arrivals.delete(sourceId);
@@ -401,7 +413,10 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
      * removal failed keeps its farm and its root.
      */
     async function removeLeftovers(handle: SourceWorkHandle, sourceIds: readonly string[]): Promise<void> {
-        for (const sourceId of sourceIds) cancelTrigger(sourceId);
+        for (const sourceId of sourceIds) {
+            cancelTrigger(sourceId);
+            keysSettled.delete(sourceId);
+        }
         const gone = await removeProfiles(handle, sourceIds);
         for (const sourceId of gone) {
             await opts.removeFarm(sourceId);
@@ -475,12 +490,16 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             };
             // A throw of a file system call or of a store becomes the error of the pass: a route drops the promise,
             // and an unhandled rejection ends the server.
+            const passStart = Date.now();
             const outcome = await passes.add(async () => {
                 passing.add(sourceId);
                 try {
                     // A server that stopped during a stage left its temp files.
                     if (!arrivals.has(sourceId)) await rm(arrivedDirOf(opts.sourcesDir, sourceId), { recursive: true, force: true });
-                    return await runPass(sourceId, cause, passOpts, progress);
+                    const passed = await runPass(sourceId, cause, passOpts, progress);
+                    // The refresh of the facts reads the keys, thus they settle before it.
+                    if (passed.isOk() && passed.value.kind !== "gone") await settleKeys(sourceId, passStart);
+                    return passed;
                 } catch (thrown) {
                     return err<PassOutcome, PassError>({ type: "io_failed", op: "pass", cause: thrown });
                 } finally {
