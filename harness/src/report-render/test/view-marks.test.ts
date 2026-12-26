@@ -60,6 +60,12 @@ const marksOf = ({ option, rows }: WorkbenchChart, type: string): number[][] =>
         return held.map((places) => [...places]);
     });
 
+/** Each row that a series draws, in the order of the rows. */
+const drawnRows = (places: WorkbenchChart["rows"]): number[] => {
+    const rows = places.flatMap((held) => (held === undefined ? [] : [...held].flatMap((mark) => (typeof mark === "number" ? [mark] : [...mark]))));
+    return [...new Set(rows)].sort((a, b) => a - b);
+};
+
 /** The row and the value of each sample. */
 const samplesOf = ({ option, rows }: WorkbenchChart): { row: number | undefined; value: unknown }[] =>
     seriesOf(option).flatMap((series, index) => {
@@ -346,11 +352,52 @@ describe("rows with no group", () => {
         ["a histogram", { ...HISTOGRAM, group: "batch" }],
         ["a bar chart", { ...BAR, group: "batch" }],
         ["a box plot", { ...BOX, group: "batch" }],
+        ["a scatter plot", { type: "scatter", x: "value", y: "value", group: "batch" }],
     ] as const)("leave %s when the view hides them", (_name, chart) => {
         const { rows: places } = appOf(viewOf(chart, { look: { hiddenGroups: [null] } }), rows);
 
-        const drawn = places.flatMap((held) => (held === undefined ? [] : [...held].flatMap((mark) => (typeof mark === "number" ? [mark] : [...mark]))));
-        expect([...new Set(drawn)].sort()).toEqual([0, 2]);
+        expect(drawnRows(places)).toEqual([0, 2]);
+    });
+});
+
+describe("rows with no group, in a chart whose category column is its group column (report-render spec)", () => {
+    const armsOf = (...arms: (string | undefined)[]): ChartRow[] =>
+        arms.map((arm, value) => {
+            const row: ChartRow = { value };
+            if (arm !== undefined) row.arm = arm;
+            return row;
+        });
+    const TWO_EACH = armsOf("a", undefined, "a", undefined, "No group", "No group");
+    const ONE_EACH = armsOf("a", undefined, "No group");
+
+    describe.each([
+        ["bar chart of means", { ...BAR, group: "arm" }, TWO_EACH],
+        ["bar chart of one row for each arm", { ...BAR, group: "arm" }, ONE_EACH],
+        ["box plot", { ...BOX, group: "arm" }, TWO_EACH],
+        ["scatter plot", { type: "scatter", x: "arm", y: "value", group: "arm" }, TWO_EACH],
+        ["line chart", { type: "line", x: "arm", y: "value", group: "arm" }, TWO_EACH],
+    ] as const)("a %s", (_name, chart, rows) => {
+        it("scenario: A chart whose group column is its category column", () => {
+            const { seriesGroups, option } = pictureOf(viewOf(chart), rows);
+            const named = seriesOf(option).map(({ name }, index) => [seriesGroups[index], name]);
+
+            expect(new Set(seriesGroups)).toEqual(new Set(["a", null, "No group"]));
+            expect(named.filter(([group]) => group === null).every(([, name]) => name === undefined)).toBe(true);
+            const [axis] = isUnknownArray(option.xAxis) ? option.xAxis : [option.xAxis];
+            expect(axis).toMatchObject({ data: ["a", "No group (empty)", "No group"] });
+        });
+
+        it.each([null, "No group"])("scenario: A view hides the rows with no group (%p, and the real group stays apart)", (group) => {
+            const view = viewOf(chart, { look: { hiddenGroups: [group] } });
+            const left = rows.flatMap(({ arm }, row) => ((arm ?? null) === group ? [] : [row]));
+            const { option, seriesRows, seriesGroups } = pictureOf(view, rows);
+            const hidden = seriesOf(option).filter((_series, index) => seriesGroups[index] === group);
+
+            expect(drawnRows(appOf(view, rows).rows)).toEqual(left);
+            expect(drawnRows(seriesRows)).toEqual(left);
+            expect(hidden.length).toBeGreaterThan(0);
+            expect(hidden.map(({ data }) => data)).toEqual(hidden.map(() => []));
+        });
     });
 });
 
