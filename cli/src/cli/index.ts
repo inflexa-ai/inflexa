@@ -754,7 +754,7 @@ export function buildProgram(): Command {
         "instance",
         {
             kind: "auto",
-            safeFlags: ["description", "prompt", "promptFile"],
+            safeFlags: ["description", "prompt", "promptFile", "baseDigest"],
             exactGrant: true,
             workspacePaths: true,
             workspacePathFlags: ["promptFile"],
