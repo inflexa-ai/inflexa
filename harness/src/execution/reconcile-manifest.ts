@@ -23,14 +23,15 @@ import { createHash } from "node:crypto";
 import type { Stats } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 
-import { ResultAsync } from "neverthrow";
+import { err, ok, ResultAsync, type Result } from "neverthrow";
 import PQueue from "p-queue";
 
 import type { AgentSession } from "../auth/types.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { ProvenanceCollector } from "../provenance/collector.js";
-import { projectFileHash, type InputRef } from "../provenance/types.js";
+import { projectFileHash, unknownVersionHash, type InputRef } from "../provenance/types.js";
 import { indexedPathsOf } from "../input-scan/companions.js";
 import type { Querier } from "../state/db.js";
 import { readDownloadSources, type ProjectFile } from "../state/downloads.js";
@@ -38,13 +39,13 @@ import { readItemsBefore, readWrittenItemsBefore } from "../state/items.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ProjectView } from "../workspace/project-view.js";
 import { openOtherAnalysisFile } from "../workspace/disk-roots.js";
-import { toIndexRootFilePath, type BatchOutcome, type ReadableFile, type ReadAccess } from "../workspace/read-access.js";
+import { toIndexRootFilePath, type BatchOutcome, type FindOutcome, type ReadableFile, type ReadAccess } from "../workspace/read-access.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { classifyWithinRoot, computeSha256, computeSha256File, computeSha256Handle, hasValidContentHash } from "../lib/fs-helpers.js";
 import { recordArtifactReconcileDropped, recordLineageInputDropped } from "../lib/metrics.js";
-import { errnoOf } from "../lib/fs-result.js";
+import { errnoOf, type FsError } from "../lib/fs-result.js";
 import { presentAt } from "../lib/present.js";
 
 export type ReconcileManifestInput = {
@@ -84,6 +85,8 @@ export type BeyondReads = {
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
     /** The start of the step on the clock of the file system of the analysis trees, in epoch milliseconds. */
     readonly startedAtFsMs: number;
+    /** The most time that the host has to find the read files. After it, the version of each one is unknown. */
+    readonly findDeadlineMs?: number;
 };
 
 export type ReconcileManifestResult = {
@@ -199,22 +202,27 @@ export async function reconcileOutputsWithDisk(input: ReconcileOutputsInput): Pr
  * | Project: a file whose version now is that of its download | that version, its size, and its source |
  * | Project: a member of a dataset whose item is older than the start of the step | the version and the size of the dataset |
  * | Project: a file whose version now is that of its item from before the start | that version, and its size |
+ * | Project: a file with no earlier item, no download, and no version of a read tool, whose version came to its path before the start | that version, and its size |
+ * | Project: each other ref that has a hash | skip |
+ * | Project: a folder, or a path that the host does not hold and that no item and no download names | drop |
  * | Project: a failed query of the items or the downloads | throw, with a log record |
- * | Project: each other, also when the host gives no version | drop |
+ * | Project: each other, also when the host does not answer in time | the path, with {@link unknownVersionHash} |
  * | Other analysis: {@link openOtherAnalysisFile} finds no file | {@link attestStoredReads} |
- * | Other analysis: {@link openOtherAnalysisFile} refuses the path, or a fault of the read | drop |
- * | Other analysis: a change time at or after the start of the step | drop |
+ * | Other analysis: {@link openOtherAnalysisFile} refuses the path | drop |
+ * | Other analysis: a fault of the read, or a change time at or after the start of the step | the path, with {@link unknownVersionHash} |
  * | Other analysis: each other | the hash and the size of the disk |
- * | Not on the disk: the host does not hold it, refuses it, or does not answer | drop |
+ * | Not on the disk: the host does not hold it, or refuses it | drop |
+ * | Not on the disk, own tree: the host does not answer in time | drop |
  * | Not on the disk, own tree: a ref that has a hash | its hash, and the size that the host gives |
  * | Not on the disk: a file with the size and a hash in its item from before the start of the step | that hash, and its size |
  * | Not on the disk, own tree: each other file | the hash and the size of the bytes that the host gives |
  * | Not on the disk, other analysis: a file whose item, or the item of its dataset, is from before the start of the step | the same |
- * | Not on the disk, other analysis: each other file | drop |
- * | Not on the disk: a file whose version changes before the read of its bytes | drop |
+ * | Not on the disk, other analysis: each other file, also when the host does not answer in time | the path, with {@link unknownVersionHash} |
+ * | Not on the disk, own tree: a file whose version changes before the read of its bytes | drop |
  * | Not on the disk: a failed query of the items | throw, with a log record |
  *
- * Thus each ref that is left has a hash, except an `own` ref.
+ * Thus each ref that is left has a hash, except an `own` ref. A ref that comes here with a hash has it from a read tool, which
+ * names the bytes that it read. A project ref of a tool has the scheme `version:`.
  *
  * The reasons:
  * - Not on the disk: a host can move the folder of a finished step into a storage, at any time. The port of the host then
@@ -317,8 +325,7 @@ async function fillInputHashesFromDisk(
             continue;
         }
 
-        // A registration refuses an input with a hash and no size. A ref that a read tool hashed from the bytes it
-        // read keeps that hash, and takes its size from this stat.
+        // A ref that a read tool hashed from the bytes it read keeps that hash, and takes its size from this stat.
         if (hasValidContentHash(ref.hash)) {
             ref.size = info.size;
             continue;
@@ -327,7 +334,7 @@ async function fillInputHashesFromDisk(
     }
 
     await attestProjectReads(projectReadsInView(projectReads, beyond.view, collector, agentId, logger), beyond, { runId, stepId }, collector, agentId, logger);
-    notOnDisk.push(...(await attestOtherAnalysisReads(otherAnalysisReads, beyond, collector, agentId, logger)));
+    notOnDisk.push(...(await attestOtherAnalysisReads(otherAnalysisReads, beyond, { runId, stepId }, collector, agentId, logger)));
 
     const queue = new PQueue({ concurrency: INPUT_HASH_WIDTH });
     // Two refs to one file in this step share one read.
@@ -371,6 +378,42 @@ async function fillInputHashesFromDisk(
 /** A read that needs more than the disk of the own tree, with the fields of its log records. */
 type BeyondRead = { readonly ref: InputRef; readonly attestation: Record<string, unknown> };
 
+const FIND_DEADLINE_MS = 60_000;
+
+/** The host and the step read two clocks, and a storage gives whole seconds. */
+const CLOCK_MARGIN_MS = 2_000;
+
+/** Find each path at the host. A host that does not answer in time gives an error, thus it never holds the end of the step. */
+async function findInTime(
+    { readAccess, session, findDeadlineMs = FIND_DEADLINE_MS }: BeyondReads,
+    paths: readonly string[],
+): Promise<Result<readonly FindOutcome[], FsError>> {
+    if (paths.length === 0) return ok([]);
+    const cause = new Error(`the host gave no answer in ${String(findDeadlineMs)} ms`);
+    const late: Result<never, FsError> = err({ type: "read_failed", op: "readAccess.findEach", cause });
+    const answered = new AbortController();
+    try {
+        return await Promise.race([readAccess.findEach(session, paths), wait(findDeadlineMs, late, { signal: answered.signal })]);
+    } finally {
+        answered.abort();
+    }
+}
+
+type UnknownVersionCause = "changed" | "gone" | "refused" | "unread" | "undated";
+
+/** Keep a read whose bytes no version names, by its path. */
+function recordUnknownVersion(
+    { ref, attestation }: BeyondRead,
+    step: { readonly runId: string; readonly stepId: string },
+    logger: Logger,
+    why: UnknownVersionCause,
+    size?: number,
+): void {
+    ref.hash = unknownVersionHash(step);
+    ref.size = size;
+    logger.warn("recording an input whose version nobody knows", { ...attestation, why });
+}
+
 /**
  * The project reads whose index root the read view of the start of the step holds. An item outside the view must not
  * give its version to the step. {@link fillInputHashesFromDisk} owns the outcome of each other read.
@@ -392,6 +435,10 @@ function projectReadsInView(reads: readonly BeyondRead[], view: ProjectView, col
  * start of the step, on the clock of the database, and the host names the version now. A version never comes back, thus
  * the step read no other bytes when the two are equal. A download never replaces a file, thus the version of its ledger
  * row does the same for a file that arrived during the step.
+ *
+ * A listing sees an upload only after some minutes. Thus a file with no item from before the start takes the time of the
+ * host in place of the item. That time can be the start of a long upload, which replaced an earlier version during the
+ * step. Thus it never counts for a path that had another version.
  *
  * The item of a dataset stands for each of its members that no download gave. The host is not asked about it, because a version of the dataset
  * needs a listing of all its members. {@link fillInputHashesFromDisk} owns the outcome of each other read.
@@ -435,31 +482,70 @@ async function attestProjectReads(
         return { read, file, item: itemOf.get(keyOf(file)) ?? ofIndex, download: downloadOf.get(keyOf(file)) };
     });
 
-    const asked = known.filter(({ item, download }) => item?.shape === "file" || download !== undefined);
-    const found = await beyond.readAccess.findEach(
-        beyond.session,
+    const asked = known.filter(({ item, download }) => item === undefined || item.shape === "file" || download !== undefined);
+    const found = await findInTime(
+        beyond,
         asked.map(({ file }) => toIndexRootFilePath(file.indexRootId, file.path)),
     );
     if (found.isErr()) logger.warn("the host gave no version of the project inputs", { op: found.error.op, ...logger.errorFields(found.error.cause) });
-    const versionNow = new Map<string, string>();
-    for (const [index, outcome] of (found.isOk() ? found.value : []).entries()) {
-        if (outcome.kind === "file") versionNow.set(keyOf(presentAt(asked, index, "the project input of the version").file), outcome.file.version);
-    }
+    const outcomeOf = new Map<string, FindOutcome>();
+    for (const [index, outcome] of (found.isOk() ? found.value : []).entries())
+        outcomeOf.set(keyOf(presentAt(asked, index, "the project input of the outcome").file), outcome);
 
+    const notFiles = { absent: 0, directories: 0 };
     for (const { read, file, item, download } of known) {
-        const now = versionNow.get(keyOf(file));
+        const outcome = outcomeOf.get(keyOf(file));
+        const there = outcome?.kind === "file" ? outcome.file : undefined;
+        const now = there?.version;
         const placed = download !== undefined && download.version === now ? download : undefined;
         // A download names its file and not the dataset of the file, thus the row of the ledger comes first.
-        const named = placed ?? (item !== undefined && (item.shape !== "file" || item.version === now) ? item : undefined);
-        if (named === undefined) {
-            logger.warn("dropping a project input whose bytes no version names", { ...read.attestation, dropSite: "project-version" });
-            recordLineageInputDropped({ agentId, reason: "project-version" });
+        const ofItem = item !== undefined && !item.isChangedSince && (item.shape !== "file" || item.version === now) ? item : undefined;
+        const isFirst = item === undefined && download === undefined;
+        const cameAt = there === undefined ? NaN : Date.parse(there.changedAt);
+        const cameBefore = there !== undefined && cameAt + CLOCK_MARGIN_MS < beyond.startedAtFsMs;
+        const hasToolVersion = read.ref.hash.startsWith(projectFileHash(""));
+        const dated = isFirst && cameBefore && !hasToolVersion ? { version: there.version, sizeBytes: there.size } : undefined;
+        const named = placed ?? ofItem ?? dated;
+        if (named !== undefined) {
+            read.ref.hash = projectFileHash(named.version);
+            read.ref.size = named.sizeBytes;
+            if (placed !== undefined) read.ref.download = placed.source;
+            continue;
+        }
+        if (read.ref.hash !== "") continue;
+        // The capture also reports an open that failed, and the listing of a folder.
+        const isFolder = outcome?.kind === "directory";
+        if (isFolder || (outcome?.kind === "not_found" && isFirst)) {
+            const site = isFolder ? "project-directory" : "project-absent";
+            notFiles[isFolder ? "directories" : "absent"] += 1;
+            logger.debug("dropping a project input that is no file", { ...read.attestation, dropSite: site });
+            recordLineageInputDropped({ agentId, reason: site });
             collector.dropInput(read.ref);
             continue;
         }
-        read.ref.hash = projectFileHash(named.version);
-        read.ref.size = named.sizeBytes;
-        if (placed !== undefined) read.ref.download = placed.source;
+        recordUnknownVersion(read, step, logger, causeOf(outcome, item?.isChangedSince === true, isFirst && Number.isNaN(cameAt)), there?.size);
+    }
+    if (notFiles.absent + notFiles.directories > 0) logger.warn("dropped the project inputs that are no files", notFiles);
+}
+
+/** Why no version names a project read that keeps its path. */
+function causeOf(outcome: FindOutcome | undefined, isChangedSince: boolean, isUndated: boolean): UnknownVersionCause {
+    if (isChangedSince) return "changed";
+    switch (outcome?.kind) {
+        case undefined:
+            return "unread";
+        case "file":
+            return isUndated ? "undated" : "changed";
+        case "directory":
+            return "changed";
+        case "not_found":
+            return "gone";
+        case "out_of_scope":
+            return "refused";
+        default: {
+            const unhandled: never = outcome;
+            throw new Error(`unhandled outcome: ${JSON.stringify(unhandled)}`);
+        }
     }
 }
 
@@ -472,6 +558,7 @@ async function attestProjectReads(
 async function attestOtherAnalysisReads(
     reads: readonly BeyondRead[],
     beyond: BeyondReads,
+    step: { readonly runId: string; readonly stepId: string },
     collector: ProvenanceCollector,
     agentId: string,
     logger: Logger,
@@ -495,11 +582,14 @@ async function attestOtherAnalysisReads(
             notOnDisk.push(read);
             continue;
         }
-        if (outcome.isErr() || outcome.value.kind !== "ok") {
-            const why = outcome.isErr() ? outcome.error.type : outcome.value.kind;
+        if (outcome.isErr()) {
+            recordUnknownVersion({ ref: read.ref, attestation: { ...read.attestation, fault: outcome.error.type } }, step, logger, "unread");
+            continue;
+        }
+        if (outcome.value.kind !== "ok") {
             logger.warn("dropping an input of another analysis that the step cannot read again", {
                 ...read.attestation,
-                why,
+                why: outcome.value.kind,
                 dropSite: "other-analysis-unread",
             });
             recordLineageInputDropped({ agentId, reason: "other-analysis-unread" });
@@ -508,12 +598,7 @@ async function attestOtherAnalysisReads(
         }
         const { hash, size, ctimeMs } = outcome.value.value;
         if (ctimeMs >= beyond.startedAtFsMs) {
-            logger.warn("dropping an input of another analysis that changed after the start of the step", {
-                ...read.attestation,
-                dropSite: "other-analysis-changed",
-            });
-            recordLineageInputDropped({ agentId, reason: "other-analysis-changed" });
-            collector.dropInput(read.ref);
+            recordUnknownVersion(read, step, logger, "changed", size);
             continue;
         }
         read.ref.hash = hash;
@@ -539,7 +624,7 @@ async function attestStoredReads(
 ): Promise<void> {
     if (reads.length === 0) return;
     const isOwn = ({ ref }: BeyondRead): boolean => ref.analysisId === undefined || ref.analysisId === ownId;
-    const drop = (read: BeyondRead, why: "absent" | "directory" | "unread" | "undated", cause: Record<string, unknown> = {}): void => {
+    const drop = (read: BeyondRead, why: "absent" | "directory" | "unread", cause: Record<string, unknown> = {}): void => {
         collector.dropInput(read.ref);
         if (!isOwn(read)) {
             logger.warn("dropping an input of another analysis that the step cannot read again", {
@@ -564,13 +649,19 @@ async function attestStoredReads(
         }
     };
 
-    const found = await beyond.readAccess.findEach(
-        beyond.session,
+    /** The file of another analysis was there, thus its read stays. */
+    const lose = (read: BeyondRead, why: UnknownVersionCause, cause: Record<string, unknown> = {}, size?: number): void => {
+        if (isOwn(read)) drop(read, "unread", cause);
+        else recordUnknownVersion({ ref: read.ref, attestation: { ...read.attestation, ...cause } }, step, logger, why, size);
+    };
+
+    const found = await findInTime(
+        beyond,
         reads.map(({ ref }) => ref.path),
     );
     if (found.isErr()) {
         const cause = { op: found.error.op, ...logger.errorFields(found.error.cause) };
-        for (const read of reads) drop(read, "unread", cause);
+        for (const read of reads) lose(read, "unread", cause);
         return;
     }
     const there: { readonly read: BeyondRead; readonly file: ReadableFile; readonly analysisId: string }[] = [];
@@ -619,7 +710,7 @@ async function attestStoredReads(
         const hash = isOwn(read) && hasValidContentHash(read.ref.hash) ? read.ref.hash : isItem ? item.hash : null;
         if (hash !== null && hasValidContentHash(hash)) attest(read.ref, hash, file.size);
         else if (isOwn(read) || isItem || isMember) toRead.push(entry);
-        else drop(read, "undated");
+        else lose(read, "undated", {}, file.size);
     }
 
     const hashes = await hashStoredFiles(
@@ -629,10 +720,12 @@ async function attestStoredReads(
     for (const [index, outcome] of hashes.entries()) {
         const { read, file } = presentAt(toRead, index, "the read of the hash");
         // Another version came after the checks of the item, thus nothing says that the step read these bytes.
-        if (outcome.kind === "ok" && outcome.file.version !== file.version) drop(read, "unread");
+        if (outcome.kind === "ok" && outcome.file.version !== file.version) lose(read, "changed", {}, file.size);
         else if (outcome.kind === "ok") attest(read.ref, outcome.value, file.size);
-        else if (outcome.kind === "failed") drop(read, "unread", { op: outcome.error.op, ...logger.errorFields(outcome.error.cause) });
-        else drop(read, outcome.kind === "changed" ? "unread" : "absent");
+        else if (outcome.kind === "failed") lose(read, "unread", { op: outcome.error.op, ...logger.errorFields(outcome.error.cause) }, file.size);
+        else if (outcome.kind === "changed") lose(read, "changed", {}, file.size);
+        else if (!isOwn(read)) lose(read, outcome.kind === "not_found" ? "gone" : "refused", {}, file.size);
+        else drop(read, "absent");
     }
 }
 

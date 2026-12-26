@@ -41,8 +41,13 @@ export type FileAtVersion = {
 };
 
 export type ListedFile = FileAtVersion & {
-    /** ISO 8601. */
+    /** ISO 8601. A writer can set it, for example a copy that keeps the time of its source. */
     readonly modifiedAt: string;
+    /**
+     * ISO 8601: when this version came to its path, on the clock of the host. No writer can set it. A storage can give the
+     * start of a long upload, thus alone it does not prove that a file with an earlier version is unchanged since then.
+     */
+    readonly changedAt: string;
 };
 
 export type FolderQuery = {

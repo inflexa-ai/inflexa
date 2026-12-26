@@ -174,6 +174,10 @@ function pathedInfos(model: LineageModel): LineageFileInfo[] {
     return model.nodes.filter((n) => (n.kind === "file" || n.kind === "input") && n.path !== undefined).map(toFileInfo);
 }
 
+/** The harness gives this scheme to an input whose version nobody knows. The rest names the step that read it, and no bytes. */
+const UNKNOWN_VERSION_SCHEME = "unknown";
+const VERSION_NOT_KNOWN = "version not known";
+
 /**
  * Split a hash at its first colon into its scheme and digest. A hash with no colon has no scheme
  * and is all digest.
@@ -211,6 +215,7 @@ export function resolveLineageRef(model: LineageModel, ref: string): Result<Line
         model.nodes.filter((n) => {
             if (n.kind !== "file" || n.hash === undefined) return false;
             const stored = splitHash(n.hash);
+            if (stored.scheme === UNKNOWN_VERSION_SCHEME) return false;
             return (refHash.scheme === null || refHash.scheme === stored.scheme) && matchDigest(stored.digest);
         });
 
@@ -419,16 +424,24 @@ function buildRootTree(
 
 /**
  * The first 12 digest chars of `hash`, with no scheme, for display — a copied label resolves as a
- * prefix. Full hashes are for `--format json` and exact addressing.
+ * prefix. A hash that names no bytes gives {@link VERSION_NOT_KNOWN}. Full hashes are for `--format json` and exact addressing.
  */
 export function shortHash(hash: string | null): string {
-    return hash === null ? "?" : splitHash(hash).digest.slice(0, 12);
+    if (hash === null) return "?";
+    const { scheme, digest } = splitHash(hash);
+    return scheme === UNKNOWN_VERSION_SCHEME ? VERSION_NOT_KNOWN : digest.slice(0, 12);
+}
+
+/** The identity of a file for a label: its short hash, or that its version is not known. */
+export function identityText(hash: string | null): string {
+    const short = shortHash(hash);
+    return short === VERSION_NOT_KNOWN ? short : `hash ${short}`;
 }
 
 /** One human line for a file node: path (hash), plus its source classification and any marker. */
 function fileLine(file: LineageFile): string {
     const name = file.path ?? file.qn;
-    const bits = [`(hash ${shortHash(file.hash)}`];
+    const bits = [`(${identityText(file.hash)}`];
     if (file.source !== null) bits.push(`, source ${file.source}`);
     bits.push(")");
     const marker = file.marker === "revisit" ? "  [already shown above]" : file.marker === "depth" ? "  [depth limit]" : "";
@@ -629,7 +642,7 @@ export function dotQuoted(s: string): string {
 function dotNodeStatement(qn: string, node: LineageJsonNode): string {
     if (node.kind === "file") {
         const truncated = node.truncated === true;
-        const label = `${node.path ?? qn}  (hash ${shortHash(node.hash)})${truncated ? "  [truncated]" : ""}`;
+        const label = `${node.path ?? qn}  (${identityText(node.hash)})${truncated ? "  [truncated]" : ""}`;
         return `    ${dotQuoted(qn)} [shape=box${truncated ? ", style=dashed" : ""}, label=${dotQuoted(label)}];`;
     }
     if (node.kind === "download_source") return `    ${dotQuoted(qn)} [shape=box, label=${dotQuoted(node.label)}];`;
@@ -702,7 +715,7 @@ export function formatMermaid(walk: LineageWalk): string {
     for (const [qn, node] of Object.entries(flat.nodes)) {
         if (node.kind === "file") {
             const truncated = node.truncated === true;
-            const label = `${node.path ?? qn}  (hash ${shortHash(node.hash)})${truncated ? "  [truncated]" : ""}`;
+            const label = `${node.path ?? qn}  (${identityText(node.hash)})${truncated ? "  [truncated]" : ""}`;
             lines.push(`    ${idOf(qn)}([${mermaidLabel(label)}])`);
         } else if (node.kind === "download_source") {
             lines.push(`    ${idOf(qn)}([${mermaidLabel(node.label)}])`);
@@ -737,7 +750,7 @@ function describeRefError(e: LineageRefError, ref: string, analysisName: string)
         }
         case "ambiguous_search": {
             const list = e.candidates
-                .map((c) => (c.kind === "file" ? `  file      ${c.path ?? "?"}  (hash ${shortHash(c.hash)})` : `  activity  ${c.line}`))
+                .map((c) => (c.kind === "file" ? `  file      ${c.path ?? "?"}  (${identityText(c.hash)})` : `  activity  ${c.line}`))
                 .join("\n");
             const more = e.total - e.candidates.length;
             return `"${ref}" matches ${e.total} records — candidates:\n${list}${more > 0 ? `\n  + ${more} more` : ""}`;

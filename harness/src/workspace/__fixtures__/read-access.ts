@@ -34,6 +34,7 @@ export function memoryHost(
         version: versions[path] ?? "1",
         size: held.get(path)?.length ?? 0,
         modifiedAt: "2026-01-01T00:00:00.000Z",
+        changedAt: "2026-01-01T00:00:00.000Z",
     });
     const entriesOf = ({ path: folder, recursive }: FolderQuery): Map<string, "file" | "folder"> => {
         const prefix = folder === "" ? "" : `${folder}/`;
@@ -88,7 +89,13 @@ export function endlessHost(
     const { host } = memoryHost({ ...reached, ...beyond }, versions);
     const start = memoryHost(reached, versions).host;
     const chunksOf = (page: number, count: number): ListedFile[] =>
-        Array.from({ length: count }, (_, i) => ({ path: `${store}/c/${page}-${i}`, version: "1", size: 1, modifiedAt: "2026-01-01T00:00:00.000Z" }));
+        Array.from({ length: count }, (_, i) => ({
+            path: `${store}/c/${page}-${i}`,
+            version: "1",
+            size: 1,
+            modifiedAt: "2026-01-01T00:00:00.000Z",
+            changedAt: "2026-01-01T00:00:00.000Z",
+        }));
     return {
         ...host,
         list: (session, query) => {

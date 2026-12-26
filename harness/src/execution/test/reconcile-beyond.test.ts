@@ -141,8 +141,10 @@ type Reads = {
     readonly stored?: Readonly<Record<string, string | Uint8Array>>;
     /** The project files that a read tool read whole, with the hash of their bytes. */
     readonly toolReads?: readonly string[];
+    readonly toolHash?: string;
     readonly db?: Querier;
     readonly logger?: CapturingLogger;
+    readonly findDeadlineMs?: number;
 };
 
 /** Feed one exec that read `reads`, and reconcile the step. */
@@ -156,12 +158,14 @@ async function reconcileReads(
         stored = {},
         host,
         toolReads = [],
+        toolHash = `sha256:${"a".repeat(64)}`,
         db = pool,
         logger = createCapturingLogger(),
+        findDeadlineMs,
     }: Reads = {},
 ) {
     const collector = new ProvenanceCollector({ stepId, runId: RUN });
-    for (const path of toolReads) collector.trackInputAccess("/A", path, { hash: `sha256:${"a".repeat(64)}`, size: 1 });
+    for (const path of toolReads) collector.trackInputAccess("/A", path, { hash: toolHash, size: 1 });
     feedExecFrame({
         collector,
         mountRoot: "/A",
@@ -171,7 +175,7 @@ async function reconcileReads(
         provenance: { disabled: false, reads: reads.map((path) => ({ path, layers: ["python"] })), writes: [], deletes: [] },
     });
     const { access, calls } = accessOver(held, portView, stored, host);
-    await reconcileCollector(collector, access, { startedAtFsMs, stepId, db, logger });
+    await reconcileCollector(collector, access, { startedAtFsMs, stepId, db, logger, findDeadlineMs });
     const dropped = logger.records
         .filter((record) => record.fields.dropSite !== undefined)
         .map((record) => `${textOf(record.fields.dropSite)} ${textOf(record.fields.path)}`);
@@ -182,7 +186,13 @@ async function reconcileReads(
 async function reconcileCollector(
     collector: ProvenanceCollector,
     access: ReadAccess,
-    { startedAtFsMs = Date.now(), stepId = STEP, db = pool, logger }: Pick<Reads, "startedAtFsMs" | "stepId" | "db" | "logger"> = {},
+    {
+        startedAtFsMs = Date.now(),
+        stepId = STEP,
+        db = pool,
+        logger,
+        findDeadlineMs,
+    }: Pick<Reads, "startedAtFsMs" | "stepId" | "db" | "logger" | "findDeadlineMs"> = {},
 ): Promise<void> {
     const resolved = (await access.view(session))._unsafeUnwrap();
     portCalls = 0;
@@ -194,13 +204,212 @@ async function reconcileCollector(
         agentId: "step-agent",
         manifest: [],
         collector,
-        beyond: { pool: db, view: resolved, readAccess: access, session, resolveWorkspaceRoot: (id) => Promise.resolve(rootOf(id)), startedAtFsMs },
+        beyond: {
+            pool: db,
+            view: resolved,
+            readAccess: access,
+            session,
+            resolveWorkspaceRoot: (id) => Promise.resolve(rootOf(id)),
+            startedAtFsMs,
+            findDeadlineMs,
+        },
         logger,
     });
 }
 
+/** A host that gives the time when each file came to its path, by its path below its root, in milliseconds before now. */
+function cameBefore(held: Held, msAgo: Readonly<Record<string, number>>, stored: NonNullable<Reads["stored"]> = {}): Partial<HostFiles> {
+    const { host } = memoryHost({ ...Object.fromEntries(Object.keys(held).map((path) => [path, ""])), ...stored }, held);
+    const now = Date.now();
+    return {
+        list: (viewSession, query) =>
+            host.list(viewSession, query).map((page) => {
+                if (page.kind !== "ok") return page;
+                return { ...page, files: page.files.map((found) => ({ ...found, changedAt: new Date(now - (msAgo[found.path] ?? 0)).toISOString() })) };
+            }),
+    };
+}
+
 /** A database whose queries fail. */
 const brokenDb: Querier = { query: () => Promise.reject(new Error("the database is down")) };
+
+const recorded = (inputs: readonly InputRef[]) => inputs.map(({ path, hash, size }) => ({ path, hash, size }));
+
+describe('a read that no item names (artifact-manifest spec, "Each read of a project file is recorded")', () => {
+    const MINUTE = 60_000;
+
+    it("scenario: An upload that a run uses at once", async () => {
+        await startStep("upload");
+        const held = { "new/counts.csv": "v1" };
+
+        const { inputs, dropped, calls } = await reconcileReads(["/project/s1/new/counts.csv"], {
+            stepId: "upload",
+            held,
+            host: cameBefore(held, { "new/counts.csv": MINUTE }),
+        });
+
+        expect(recorded(inputs)).toEqual([{ path: "/project/s1/new/counts.csv", hash: "version:v1", size: 0 }]);
+        expect(dropped).toEqual([]);
+        expect(calls.ranges).toEqual([]);
+    });
+
+    it("scenario: A file that changed after the start of the step", async () => {
+        await listed("s1", [file("new/replaced.csv", "v1", 4)]);
+        await startStep("late");
+        const held = { "new/late.csv": "v2", "new/edge.csv": "v2", "new/replaced.csv": "v2" };
+        const names = Object.keys(held).map((path) => `/project/s1/${path}`);
+
+        const { inputs, dropped } = await reconcileReads(names, {
+            stepId: "late",
+            held,
+            host: cameBefore(held, { "new/late.csv": -MINUTE, "new/edge.csv": 1_000, "new/replaced.csv": MINUTE }),
+        });
+
+        expect(recorded(inputs)).toEqual(names.map((path) => ({ path, hash: `unknown:${RUN}/late`, size: 0 })));
+        expect(dropped).toEqual([]);
+    });
+
+    it("scenario: A file that is gone, and a path that was never there", async () => {
+        await listed("s1", [file("new/gone.csv", "v1", 4)]);
+        await startStep("gone");
+
+        const { inputs, dropped } = await reconcileReads(["/project/s1/new/gone.csv", "/project/s1/new/never.csv", "/project/s1/new"], {
+            stepId: "gone",
+            held: { "new/other.csv": "v1" },
+        });
+
+        expect(recorded(inputs)).toEqual([{ path: "/project/s1/new/gone.csv", hash: `unknown:${RUN}/gone`, size: undefined }]);
+        expect(dropped).toEqual(["project-absent /project/s1/new/never.csv", "project-directory /project/s1/new"]);
+    });
+
+    it("scenario: A read tool that named the version before the file changed", async () => {
+        await startStep("tool-version");
+        const held = { "new/tool.csv": "v2-etag" };
+        const names = ["/project/s1/new/tool.csv", "/project/s1/new/tool-gone.csv"];
+
+        const { inputs, dropped } = await reconcileReads([], {
+            stepId: "tool-version",
+            held,
+            host: cameBefore(held, { "new/tool.csv": -MINUTE }),
+            toolReads: names,
+            toolHash: "version:v1-etag",
+        });
+
+        expect(recorded(inputs)).toEqual(names.map((path) => ({ path, hash: "version:v1-etag", size: 1 })));
+        expect(dropped).toEqual([]);
+    });
+
+    it("scenario: A read tool that named the version before a long upload replaced it", async () => {
+        await startStep("tool-upload");
+        const held = { "new/tool-large.bam": "v2-etag" };
+
+        const { inputs } = await reconcileReads([], {
+            stepId: "tool-upload",
+            held,
+            host: cameBefore(held, { "new/tool-large.bam": MINUTE }),
+            toolReads: ["/project/s1/new/tool-large.bam"],
+            toolHash: "version:v1-etag",
+        });
+
+        expect(recorded(inputs)).toEqual([{ path: "/project/s1/new/tool-large.bam", hash: "version:v1-etag", size: 1 }]);
+    });
+
+    it("scenario: A long upload that replaced a file during the step", async () => {
+        await listed("s1", [file("new/large.bam", "v1", 4), file("new/listed.bam", "v1", 4)]);
+        await startStep("long-upload");
+        // The storage gives the start of the upload, and a listing during the step writes the new version over the item.
+        await listed("s1", [file("new/listed.bam", "v2", 9)]);
+        const held = { "new/large.bam": "v2", "new/listed.bam": "v2" };
+        const names = Object.keys(held).map((path) => `/project/s1/${path}`);
+
+        const { inputs } = await reconcileReads(names, {
+            stepId: "long-upload",
+            held,
+            host: cameBefore(held, { "new/large.bam": MINUTE, "new/listed.bam": MINUTE }),
+        });
+
+        expect(recorded(inputs)).toEqual(names.map((path) => ({ path, hash: `unknown:${RUN}/long-upload`, size: 0 })));
+    });
+
+    it("scenario: An upload that a listing sees during the step", async () => {
+        await startStep("listed-late");
+        await listed("s1", [file("new/seen.csv", "v1", 0)]);
+        const held = { "new/seen.csv": "v1" };
+
+        const { inputs } = await reconcileReads(["/project/s1/new/seen.csv"], {
+            stepId: "listed-late",
+            held,
+            host: cameBefore(held, { "new/seen.csv": MINUTE }),
+        });
+
+        expect(recorded(inputs)).toEqual([{ path: "/project/s1/new/seen.csv", hash: "version:v1", size: 0 }]);
+    });
+
+    it("scenario: A host that is too slow", async () => {
+        await startStep("slow");
+        const list: HostFiles["list"] = () => new ResultAsync(new Promise(() => undefined));
+        const logger = createCapturingLogger();
+
+        const { inputs } = await reconcileReads(["/project/s1/new/slow.csv"], { stepId: "slow", host: { list }, findDeadlineMs: 20, logger });
+
+        expect(recorded(inputs)).toEqual([{ path: "/project/s1/new/slow.csv", hash: `unknown:${RUN}/slow`, size: undefined }]);
+        expect(logger.records.map(({ fields }) => fields.why ?? fields.op)).toEqual(["readAccess.findEach", "unread"]);
+    });
+
+    it("scenario: A host that does not answer", async () => {
+        await listed("s1", [file("new/down.csv", "v1", 4)]);
+        await startStep("host-down");
+        const list: HostFiles["list"] = () => errAsync({ type: "read_failed", op: "hostFiles.list", cause: new Error("the storage is down") });
+        const names = ["/project/s1/new/down.csv", "/project/s1/new/no-item.csv"];
+
+        const { inputs, dropped } = await reconcileReads(names, { stepId: "host-down", host: { list } });
+
+        expect(recorded(inputs)).toEqual(names.map((path) => ({ path, hash: `unknown:${RUN}/host-down`, size: undefined })));
+        expect(dropped).toEqual([]);
+    });
+
+    it("scenario: An output of another analysis with no item from before the start", async () => {
+        await startStep("sibling-new");
+        const dir = "runs/r9/de/work/output";
+        const stored = { [`${dir}/before.csv`]: "a\n1\n", [`${dir}/after.csv`]: "a\n2\n" };
+
+        const { inputs, dropped } = await reconcileReads([`/B/${dir}/before.csv`, `/B/${dir}/after.csv`, `/B/${dir}/never.csv`], {
+            stepId: "sibling-new",
+            stored,
+            host: cameBefore({}, { [`${dir}/before.csv`]: MINUTE, [`${dir}/after.csv`]: -MINUTE }, stored),
+        });
+
+        expect(recorded(inputs)).toEqual([
+            { path: `/B/${dir}/before.csv`, hash: `unknown:${RUN}/sibling-new`, size: 4 },
+            { path: `/B/${dir}/after.csv`, hash: `unknown:${RUN}/sibling-new`, size: 4 },
+        ]);
+        expect(dropped).toEqual([`other-analysis-unread /B/${dir}/never.csv`]);
+    });
+
+    it("records a stored file of another analysis, and drops one of the own analysis, when the host does not answer", async () => {
+        await startStep("stored-down");
+        const list: HostFiles["list"] = () => errAsync({ type: "read_failed", op: "hostFiles.list", cause: new Error("the storage is down") });
+        const [ofB, own] = ["/B/runs/r9/de/work/output/down.csv", "/A/runs/r9/de/work/output/down.csv"] as const;
+
+        const { inputs, dropped } = await reconcileReads([ofB, own], { stepId: "stored-down", host: { list } });
+
+        expect(recorded(inputs)).toEqual([{ path: ofB, hash: `unknown:${RUN}/stored-down`, size: undefined }]);
+        expect(dropped).toEqual([`input-unread ${own}`]);
+    });
+
+    it("says that a file is not dated when its host gives no time", async () => {
+        await startStep("undated");
+        const { host } = memoryHost({ "new/undated.csv": "" }, { "new/undated.csv": "v1" });
+        const list: HostFiles["list"] = (viewSession, query) =>
+            host.list(viewSession, query).map((page) => (page.kind === "ok" ? { ...page, files: page.files.map((f) => ({ ...f, changedAt: "" })) } : page));
+        const logger = createCapturingLogger();
+
+        const { inputs } = await reconcileReads(["/project/s1/new/undated.csv"], { stepId: "undated", host: { list }, logger });
+
+        expect(recorded(inputs)).toEqual([{ path: "/project/s1/new/undated.csv", hash: `unknown:${RUN}/undated`, size: 0 }]);
+        expect(logger.records.map(({ fields }) => fields.why)).toEqual(["undated"]);
+    });
+});
 
 describe("the reconcile of a project read", () => {
     it("names the version and the size of the item, and reads no byte of the file", async () => {
@@ -232,19 +441,19 @@ describe("the reconcile of a project read", () => {
         expect(inputs.map(({ hash, size }) => ({ hash, size }))).toEqual([{ hash: "version:v1", size: 4 }]);
     });
 
-    it("drops a file that changed during the step, a file that changed with no trigger, a file that is gone, and a file with no item", async () => {
+    it("records the path of a file that changed during the step, a file that changed with no trigger, and a file that is gone", async () => {
         await listed("s1", [file("raw/during.csv", "v1", 5), file("raw/quiet.csv", "v1", 5), file("raw/gone.csv", "v1", 5)]);
         await startStep("changes");
         await listed("s1", [file("raw/during.csv", "v2", 6)]);
-        const names = ["during", "quiet", "gone", "none"].map((name) => `/project/s1/raw/${name}.csv`);
+        const names = ["during", "quiet", "gone"].map((name) => `/project/s1/raw/${name}.csv`);
 
         const { inputs, dropped } = await reconcileReads(names, {
             stepId: "changes",
-            held: { "raw/during.csv": "v2", "raw/quiet.csv": "v2", "raw/none.csv": "v1" },
+            held: { "raw/during.csv": "v2", "raw/quiet.csv": "v2" },
         });
 
-        expect(inputs).toEqual([]);
-        expect(dropped).toEqual(names.map((path) => `project-version ${path}`));
+        expect(inputs.map(({ path, hash }) => [path, hash])).toEqual(names.map((path) => [path, `unknown:${RUN}/changes`]));
+        expect(dropped).toEqual([]);
     });
 
     it("names the version of the dataset for each of its members, and lists no folder", async () => {
@@ -264,6 +473,19 @@ describe("the reconcile of a project read", () => {
         expect(calls.lists).toEqual([]);
     });
 
+    it("scenario: A member of a dataset that changed during the step (exec-provenance-lineage spec)", async () => {
+        await listed("s1", [dataset("zarr", "grown", "digest-1", 900, 4)]);
+        await startStep("grown");
+        await listed("s1", [dataset("zarr", "grown", "digest-2", 950, 5)]);
+        const logger = createCapturingLogger();
+
+        const { inputs, calls } = await reconcileReads(["/project/s1/grown/c/0/0"], { stepId: "grown", held: { "grown/c/0/0": "v1" }, logger });
+
+        expect(recorded(inputs)).toEqual([{ path: "/project/s1/grown/c/0/0", hash: `unknown:${RUN}/grown`, size: undefined }]);
+        expect(calls.lists).toEqual([]);
+        expect(logger.records.map(({ fields }) => fields.why)).toEqual(["changed"]);
+    });
+
     it("gives the version of a 10x folder and of a DICOM folder only to their members", async () => {
         await listed("s1", [dataset("10x", "tenx", "digest-10x", 90, 3), dataset("dicom", "ct", "digest-ct", 80, 2)]);
         await startStep("members");
@@ -278,7 +500,7 @@ describe("the reconcile of a project read", () => {
             "/project/s1/ct/1.dcm version:digest-ct",
             "/project/s1/ct/2.DCM version:digest-ct",
         ]);
-        expect(dropped).toEqual(others.map((path) => `project-version ${path}`));
+        expect(dropped).toEqual(others.map((path) => `project-absent ${path}`));
     });
 
     it("drops the read of a new file beside the slices of a series, by the names that its item says", async () => {
@@ -294,16 +516,16 @@ describe("the reconcile of a project read", () => {
             "/project/s1/scan/1.dcm version:digest-scan",
             "/project/s1/philips/I10 version:digest-philips",
         ]);
-        expect(dropped).toEqual(others.map((path) => `project-version ${path}`));
+        expect(dropped).toEqual(others.map((path) => `project-absent ${path}`));
     });
 
-    it("gives no version of a data file to an index with no item", async () => {
+    it("gives the version of its own file to an index with no item, and not the one of its data file", async () => {
         await listed("s1", [file("lone/s.bam", "v1", 60)]);
         await startStep("lone");
 
-        const { dropped } = await reconcileReads(["/project/s1/lone/s.bam.bai"], { stepId: "lone", held: { "lone/s.bam": "v1", "lone/s.bam.bai": "v1" } });
+        const { inputs } = await reconcileReads(["/project/s1/lone/s.bam.bai"], { stepId: "lone", held: { "lone/s.bam": "v1", "lone/s.bam.bai": "v7" } });
 
-        expect(dropped).toEqual(["project-version /project/s1/lone/s.bam.bai"]);
+        expect(inputs.map(({ hash }) => hash)).toEqual(["version:v7"]);
     });
 
     it("gives no edge for a read of a source that the view does not hold, also when the source has an item", async () => {
@@ -316,15 +538,15 @@ describe("the reconcile of a project read", () => {
         expect(dropped).toEqual(["project-out-of-view /project/s2/raw/b.fastq"]);
     });
 
-    it("drops the edges and ends the step when the host gives no listing", async () => {
+    it("records the path and ends the step when the host gives no listing", async () => {
         await listed("s1", [file("raw/down.csv", "v1", 5)]);
         await startStep("down");
         const list: HostFiles["list"] = () => errAsync({ type: "read_failed", op: "hostFiles.list", cause: new Error("the host is down") });
 
         const { inputs, dropped } = await reconcileReads(["/project/s1/raw/down.csv"], { stepId: "down", host: { list } });
 
-        expect(inputs).toEqual([]);
-        expect(dropped).toEqual(["project-version /project/s1/raw/down.csv"]);
+        expect(recorded(inputs)).toEqual([{ path: "/project/s1/raw/down.csv", hash: `unknown:${RUN}/down`, size: undefined }]);
+        expect(dropped).toEqual([]);
     });
 
     it("fails the step with a log record when the query of the items fails", async () => {
@@ -407,7 +629,7 @@ describe("the reconcile of a read of another analysis", () => {
         ]);
     });
 
-    it("drops a file that is gone, a file that changed after the start, a modification time that was set back, and a named pipe, and does not wait", async () => {
+    it("drops a file that is gone and a named pipe, records the path of a file that changed after the start, and does not wait", async () => {
         const dir = join(rootOf("B"), "conversation-sessions", "t1");
         await mkdir(dir, { recursive: true });
         await writeFile(join(dir, "changed.csv"), "old\n");
@@ -423,9 +645,14 @@ describe("the reconcile of a read of another analysis", () => {
         const reads = ["gone.csv", "changed.csv", "set-back.csv", "pipe"].map((name) => `/B/conversation-sessions/t1/${name}`);
         const { inputs, dropped } = await reconcileReads(reads, { startedAtFsMs: start });
 
-        expect(inputs).toEqual([]);
-        const sites = ["other-analysis-unread", "other-analysis-changed", "other-analysis-changed", "other-analysis-unread"];
-        expect([...dropped].sort()).toEqual(reads.map((path, index) => `${sites[index] ?? ""} ${path}`).sort());
+        const changed = reads.filter((path) => path.endsWith("changed.csv") || path.endsWith("set-back.csv"));
+        expect(recorded(inputs)).toEqual(changed.map((path) => ({ path, hash: `unknown:${RUN}/${STEP}`, size: 4 })));
+        expect([...dropped].sort()).toEqual(
+            reads
+                .filter((path) => !changed.includes(path))
+                .map((path) => `other-analysis-unread ${path}`)
+                .sort(),
+        );
     });
 
     it("attests the reads of other analyses and of the project with one call of the view port", async () => {
@@ -574,7 +801,7 @@ describe("the reconcile of an input that only the storage of the host holds", ()
         expect(dropped).toEqual(["input-unread /A/imports/refused.csv"]);
     });
 
-    it("drops a file that changed between the listing and the read of its bytes", async () => {
+    it("records the path of a file that changed between the listing and the read of its bytes", async () => {
         const path = "runs/r1/sib3/work/output/cells.zarr/X/c/0";
         await registered("B", "sib3", {}, { "runs/r1/sib3/work/output/cells.zarr": 5 });
         await startStep("sibling-switch");
@@ -591,8 +818,8 @@ describe("the reconcile of an input that only the storage of the host holds", ()
 
         const { inputs, dropped } = await reconcileReads([`/B/${path}`], { stepId: "sibling-switch", host });
 
-        expect(inputs).toEqual([]);
-        expect(dropped).toEqual([`other-analysis-unread /B/${path}`]);
+        expect(recorded(inputs)).toEqual([{ path: `/B/${path}`, hash: `unknown:${RUN}/sibling-switch`, size: 5 }]);
+        expect(dropped).toEqual([]);
     });
 
     it("keeps the hash that a read tool gave to a file, and takes its size from the host", async () => {
@@ -676,7 +903,7 @@ describe("the reconcile of an input that only the storage of the host holds", ()
         ]);
     });
 
-    it("drops a file of a sibling whose item changed after the start, has another size, or is not there", async () => {
+    it("records the path of a file of a sibling whose item changed after the start, has another size, or is not there", async () => {
         const dir = "runs/r1/sib2/work/output";
         await registered("B", "sib2", { [`${dir}/late.csv`]: "old\n", [`${dir}/size.csv`]: "short\n" });
         await startStep("sibling-doubt");
@@ -688,7 +915,7 @@ describe("the reconcile of an input that only the storage of the host holds", ()
             { stepId: "sibling-doubt", stored: { [`${dir}/late.csv`]: "new\n", [`${dir}/size.csv`]: "longer text\n", [`${dir}/none.csv`]: "x\n" } },
         );
 
-        expect(inputs).toEqual([]);
-        expect(dropped).toEqual(names.map((name) => `other-analysis-unread /B/${dir}/${name}`));
+        expect(inputs.map(({ path, hash }) => [path, hash])).toEqual(names.map((name) => [`/B/${dir}/${name}`, `unknown:${RUN}/sibling-doubt`]));
+        expect(dropped).toEqual([]);
     });
 });

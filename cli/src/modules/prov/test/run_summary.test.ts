@@ -154,6 +154,30 @@ function buildMultiRunModel(opts: { laterRun: boolean } = { laterRun: true }) {
 }
 
 describe("run summary", () => {
+    test("a file whose version is not known has no hash in a label, and the JSON gives the stored hash", () => {
+        const doc = provModel.freshDocument({ analysisId: "a1", name: "Study", slug: "study" });
+        const step = { runId: "abcd1111", stepId: "s1" };
+        const input = { path: "/project/s1/counts.csv", hash: "unknown:abcd1111/s1" };
+        applyProvEvent(provModel, doc, { type: "run_started", analysisId: "a1", actor: systemActor, run: { runId: "abcd1111", startedAtMs: 1 } });
+        applyProvEvent(provModel, doc, { type: "input_used", analysisId: "a1", actor: systemActor, step, input: { ...input, source: "project" } });
+        applyProvEvent(provModel, doc, {
+            type: "step_completed",
+            analysisId: "a1",
+            actor: systemActor,
+            model: modelId,
+            outcome: { ...step, status: "completed", completedAtMs: 2, durationMs: 1 },
+        });
+        const model = deriveLineageModel(doc.unified(PROV_UNIFY_OPTIONS).serialize("json"))._unsafeUnwrap();
+        const scope = scopeRun(model, resolveRunRef(model, "abcd1111")._unsafeUnwrap());
+        const summary = buildRunSummary(scope);
+
+        for (const text of [formatRunSummaryTree(summary), formatRunDot(scope), formatRunMermaid(scope)]) {
+            expect(text).toContain(input.path);
+            expect(text).toContain("(version not known)");
+        }
+        expect(summary.inputs.map(({ path, hash }) => ({ path, hash }))).toEqual([input]);
+    });
+
     test("listRunsInModel returns all runs ordered chronologically", () => {
         const model = buildMultiRunModel();
         const runs = listRunsInModel(model);

@@ -80,6 +80,14 @@ export function projectFileHash(version: string): string {
     return `version:${version}`;
 }
 
+/**
+ * The hash of an input whose version nobody knows. It names the step, thus two steps that read one path never seem to have
+ * read the same bytes. It is no checksum, and no reader can compare it with one.
+ */
+export function unknownVersionHash({ runId, stepId }: { readonly runId: string; readonly stepId: string }): string {
+    return `unknown:${runId}/${stepId}`;
+}
+
 /** A single input reference in a lineage chain. */
 export const InputRefSchema = z.object({
     /**
@@ -89,11 +97,12 @@ export const InputRefSchema = z.object({
      */
     path: z.string(),
     /**
-     * The identity of the read bytes, with its scheme: `sha256:{hex}`, or `version:{version}` for a file of the project.
-     * The version is the opaque text of the host. Empty until the reconcile sets it.
+     * The identity of the read bytes, with its scheme: `sha256:{hex}`, `version:{version}` for a file of the project, or
+     * `unknown:{runId}/{stepId}` for a file whose version nobody knows. The version is the opaque text of the host. Empty
+     * until the reconcile sets it.
      */
     hash: z.string(),
-    /** Size in bytes, from the stat or the item that gave the identity. Absent until then. */
+    /** Size in bytes, from the stat or the item that gave the identity. Absent until then, and for a file with no known size. */
     size: z.number().optional(),
     source: InputSourceSchema,
     /** Step ID that produced this input (absent for analysis inputs). */
