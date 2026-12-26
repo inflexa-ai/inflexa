@@ -69,8 +69,8 @@ type ProvenanceTracker struct {
 	mu  sync.Mutex
 	ops map[string]map[string]map[string]bool // op → path → layers
 
-	// Presence probe for read reports. Left nil outside tests, where the
-	// watch-dir cases inject one to stay off the real filesystem.
+	// Presence probe for the open events of inotify. Left nil outside tests,
+	// which count its calls.
 	pathExists func(string) bool
 
 	// Inotify state (Linux-only, see provenance_inotify_linux.go)
@@ -320,43 +320,41 @@ func (pt *ProvenanceTracker) recordOp(op, path, layer string) {
 		pt.ops[op] = opMap
 	}
 	if opMap[path] == nil {
-		// A read report is a claim of intent, not of consumption. Two layers fire
-		// ahead of the call they observe — the Python audit hook runs before the
-		// open, R's trace() at call entry over a normalizePath(mustWork = FALSE)
-		// name — so a read that fails is reported exactly like one that succeeds.
-		// CPython makes that routine rather than exotic: displaying an uncaught
-		// traceback whose frame carries a relative co_filename (every Cython frame
-		// — pandas' .pxi/.pyx) probes "<entry>/<basename>" for every sys.path entry
-		// until one opens, and the entries under the analysis mount become reads of
-		// files that were never there. The host cannot tell such a probe from an
-		// input and cannot hash it either. Writes and deletes are exempt — a write is
-		// reported before the file it creates exists.
-		//
-		// Probed on first sighting only, which is what keeps a syscall off the hot
-		// path: a frame holds one entry per path however many times it is reported,
-		// and inotify reports EVERY open of every file in the tree, so a script
-		// reading one file in a loop would otherwise pay a stat per iteration. A
-		// later report of a path already in the frame cannot add a path to it, so
-		// there is nothing a second verdict could decide.
-		if op == "read" && !pt.exists(path) {
-			if sandboxLogLevel == logLevelDebug {
-				log.Printf("[provenance] dropping read report for absent path layer=%s path=%q", layer, path)
-			}
-			return
-		}
 		opMap[path] = make(map[string]bool)
 	}
 	opMap[path][layer] = true
 }
 
-// exists reports whether a reported path is present in the container. The
-// question it answers is "would the read this reports have succeeded", so it
-// follows symlinks exactly as the open would: a link whose target is gone fails
-// the open too, and the layer that reported it — firing before the call — could
-// not have told that from a name that never existed. Only absence answers false:
-// a stat failing any other way — a permission the server lacks and the workload
-// had, a mount hiccup — keeps the report rather than losing a real lineage edge
-// to a transient error.
+// recordOpenEvent records an IN_OPEN of inotify as a read, if its path is there.
+//
+// Each other report is a fact when it gets here: the native hook reports after
+// the call, and the Python and R hooks ask the kernel immediately before it if
+// the call can succeed. No later look at the file can decide that. The file can
+// be gone after a good read, and it can be there after a refused one.
+//
+// IN_OPEN alone does not say if the open was for a read. The check of the path
+// keeps out most files that a command only wrote and then deleted. IN_CLOSE_NOWRITE
+// is the proof of a read, and it goes to recordOp. But an open for read and write,
+// for example by sqlite, gives no IN_CLOSE_NOWRITE, thus IN_OPEN must stay.
+//
+// inotify reports each open of each file in the tree, thus a path that the frame
+// has already costs no stat.
+func (pt *ProvenanceTracker) recordOpenEvent(path string) {
+	pt.mu.Lock()
+	known := pt.ops["read"][filepath.Clean(path)] != nil
+	pt.mu.Unlock()
+	if !known && !pt.exists(path) {
+		if sandboxLogLevel == logLevelDebug {
+			log.Printf("[provenance] dropping open event for absent path %q", path)
+		}
+		return
+	}
+	pt.recordOp("read", path, "inotify")
+}
+
+// exists follows symlinks as the open does. Only absence answers false: a stat
+// that fails in a different way, for example on a permission that the server
+// lacks and the workload had, keeps the read.
 func (pt *ProvenanceTracker) exists(path string) bool {
 	if pt.pathExists != nil {
 		return pt.pathExists(path)

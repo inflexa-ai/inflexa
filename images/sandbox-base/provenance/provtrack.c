@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -149,7 +150,6 @@ static void send_provenance(const char *path, const char *op) {
         pthread_mutex_unlock(&prov_mu);
         return;
     }
-    mark_seen(dedup_key);
     pthread_mutex_unlock(&prov_mu);
 
     /* Escape backslashes and double-quotes in the path before embedding in JSON */
@@ -180,12 +180,25 @@ static void send_provenance(const char *path, const char *op) {
     addr.sun_family = AF_UNIX;
     strncpy(addr.sun_path, prov_socket_path, sizeof(addr.sun_path) - 1);
 
-    ssize_t sent = sendto(sock, msg, len, MSG_DONTWAIT,
-                          (struct sockaddr *)&addr, sizeof(addr));
+    /* The socket holds few datagrams (net.unix.max_dgram_qlen, 10 by default),
+     * thus a burst must wait for the server. The limit keeps a server that does
+     * not read from stopping the workload. */
+    struct timeval limit = { .tv_sec = 0, .tv_usec = 100000 };
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+
+    ssize_t sent;
+    do {
+        sent = sendto(sock, msg, len, 0, (struct sockaddr *)&addr, sizeof(addr));
+    } while (sent < 0 && errno == EINTR);
     if (sent < 0 && debug_enabled) {
         fprintf(stderr, "[provtrack] sendto failed for %s: %s\n", abspath, strerror(errno));
     }
     close(sock);
+    if (sent < 0) return;  /* not marked as seen, thus a later call reports it */
+
+    pthread_mutex_lock(&prov_mu);
+    mark_seen(dedup_key);
+    pthread_mutex_unlock(&prov_mu);
 }
 
 static const char *classify_flags(int flags) {
@@ -197,9 +210,8 @@ static const char *classify_flags(int flags) {
 
 static const char *classify_mode_str(const char *mode) {
     if (!mode) return NULL;
-    if (mode[0] == 'r' && mode[1] != '+') return "read";
+    if (mode[0] == 'r') return strchr(mode, '+') ? "write" : "read";
     if (mode[0] == 'w' || mode[0] == 'a' || mode[0] == 'x') return "write";
-    if (mode[0] == 'r' && mode[1] == '+') return "write";
     return NULL;
 }
 
