@@ -34,10 +34,10 @@ afterEach(async () => {
     await drop();
 });
 
-const FILE: RegionFile = { projectId: "p1", fileKey: "k1", previousKey: null };
+const FILE: RegionFile = { projectId: "p1", fileKey: "k1", previousKeys: [] };
 
 /** The same file after a move for which the host made a new key. */
-const MOVED: RegionFile = { projectId: "p1", fileKey: "k2", previousKey: "k1" };
+const MOVED: RegionFile = { projectId: "p1", fileKey: "k2", previousKeys: ["k1"] };
 
 const IMAGE: RegionPlace = {
     kind: "image",
@@ -168,7 +168,7 @@ describe("the regions belong to a project and to the key of a file", () => {
     it("scenario: a renamed file", async () => {
         const made = await make();
         // The path is no part of the file of a region, thus the host gives the same file after a rename.
-        expect(await read({ projectId: "p1", fileKey: "k1", previousKey: null })).toEqual([made]);
+        expect(await read({ projectId: "p1", fileKey: "k1", previousKeys: [] })).toEqual([made]);
         const { rows } = await pool.query<{ column_name: string }>(
             "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'cortex_file_regions' AND column_name IN ('path', 'owner_id', 'owner_kind')",
         );
@@ -194,7 +194,19 @@ describe("the regions belong to a project and to the key of a file", () => {
 
     it("gives each region one time when the previous key is the key", async () => {
         const made = await make();
-        expect(await read({ ...FILE, previousKey: "k1" })).toEqual([made]);
+        expect(await read({ ...FILE, previousKeys: ["k1"] })).toEqual([made]);
+    });
+
+    it("gives the regions on three keys of one file as one list, the oldest first", async () => {
+        const second = { projectId: "p1", fileKey: "k2", previousKeys: ["k1"] };
+        const third = { projectId: "p1", fileKey: "k3", previousKeys: ["k2", "k1"] };
+        await make({ region: drawn({ name: "on k1" }) });
+        await make({ region: drawn({ name: "on k2" }) }, second);
+        await make({ region: drawn({ name: "on k3" }) }, third);
+
+        expect(await namesOf(third)).toEqual(["on k1", "on k2", "on k3"]);
+        // The key of a file that came back is also in the previous keys.
+        expect(await namesOf({ ...third, previousKeys: ["k2", "k3", "k1", "k2"] })).toEqual(["on k1", "on k2", "on k3"]);
     });
 
     it("gives the oldest first", async () => {
@@ -407,6 +419,10 @@ describe("a file has at most 200 regions in a project", () => {
     it("scenario: two persons draw the last one, and only one of them knows the previous key", async () => {
         // The first one writes under the previous key, which each of the two counts.
         await lastOneOfTwo(FILE, MOVED);
+    });
+
+    it("scenario: two persons draw the last one, and the key of the first one is an older previous key of the other", async () => {
+        await lastOneOfTwo(FILE, { projectId: "p1", fileKey: "k3", previousKeys: ["k2", "k1"] });
     });
 });
 

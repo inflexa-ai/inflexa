@@ -406,12 +406,12 @@ describe("a previous key joins two keys of one file", () => {
             },
         },
     };
-    const move = { indexRootId: "src2", rekeyed: [{ previousKey: "old", fileKey: "new", to: "in/a.csv" }] };
+    const move = { indexRootId: "src2", rekeyed: [{ previousKeys: ["old"], fileKey: "new", to: "in/a.csv" }] };
 
     async function setUp(): Promise<void> {
         await list(SRC1, { "a.csv": "old" });
         await note(SRC1, "a.csv", "A");
-        for (const projectId of ["p1", "p2"]) (await makeFileRegion(pool, { projectId, fileKey: "old", previousKey: null }, region))._unsafeUnwrap();
+        for (const projectId of ["p1", "p2"]) (await makeFileRegion(pool, { projectId, fileKey: "old", previousKeys: [] }, region))._unsafeUnwrap();
         await finding("A", "e1", ["/project/src1/a.csv"]);
         await state("A", "u1", { open: "/project/src1/a.csv" });
     }
@@ -421,7 +421,7 @@ describe("a previous key joins two keys of one file", () => {
         expect(await itemsOf("src2")).toEqual({ "in/a.csv": "new" });
         expect(await notesOf("src2")).toEqual({ "in/a.csv": "A" });
         for (const projectId of ["p1", "p2"]) {
-            expect((await listFileRegions(pool, { projectId, fileKey: "new", previousKey: null }))._unsafeUnwrap()).toHaveLength(1);
+            expect((await listFileRegions(pool, { projectId, fileKey: "new", previousKeys: [] }))._unsafeUnwrap()).toHaveLength(1);
         }
         expect(await targetsOf("e1")).toEqual(["/project/src2/in/a.csv"]);
         expect(await stateOf("A")).toEqual({ revision: 2, state: { open: "/project/src2/in/a.csv" } });
@@ -453,7 +453,7 @@ describe("a previous key joins two keys of one file", () => {
         expect(await notesOf("src2")).toEqual({ "in/a.csv": "new words" });
     });
 
-    const samePath = { rekeyed: [{ previousKey: "k1", fileKey: "k2", to: "a.csv" }] };
+    const samePath = { rekeyed: [{ previousKeys: ["k1"], fileKey: "k2", to: "a.csv" }] };
 
     it("keeps the item at its path and its note when only the key changes", async () => {
         await list(SRC1, { "a.csv": "k1" });
@@ -497,6 +497,251 @@ describe("a previous key joins two keys of one file", () => {
 
         expect(await itemsOf("A")).toEqual({ [OUTPUT]: "new" });
         expect(await targetsOf("own")).toEqual(["/project/src2/in/a.csv"]);
+    });
+});
+
+describe("each previous key of a file goes to the file", () => {
+    const region = (name: string): NewRegionWrite => ({
+        author: "u1",
+        byAgent: false,
+        region: {
+            name,
+            versionTag: null,
+            place: {
+                kind: "cells",
+                map: "umap",
+                corners: [
+                    [0, 0],
+                    [1, 0],
+                    [1, 1],
+                ],
+            },
+        },
+    });
+
+    async function draw(fileKey: string, name: string): Promise<void> {
+        (await makeFileRegion(pool, { projectId: "p1", fileKey, previousKeys: [] }, region(name)))._unsafeUnwrap();
+    }
+
+    /** The names of the regions of one key alone. */
+    async function regionsOn(fileKey: string): Promise<string[]> {
+        return (await listFileRegions(pool, { projectId: "p1", fileKey, previousKeys: [] }))._unsafeUnwrap().map((found) => found.name);
+    }
+
+    /** The count of the items of all index roots. */
+    async function indexRootItems(): Promise<number> {
+        const { rows } = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM cortex_items WHERE owner_kind = 'index_root'");
+        return rows[0]?.n ?? 0;
+    }
+
+    /** The file with the key `k1` in `src1`, before it goes to `src2` and back with the key `k3`. */
+    async function setUp(): Promise<void> {
+        await list(SRC1, { "a.csv": "k1" });
+        await note(SRC1, "a.csv", "A");
+        await draw("k1", "r");
+        await finding("A", "e1", ["/project/src1/a.csv"]);
+    }
+
+    const back = { rekeyed: [{ previousKeys: ["k2", "k1"], fileKey: "k3", to: "a.csv" }] };
+
+    async function expectBack(): Promise<void> {
+        expect(await indexRootItems()).toBe(1);
+        expect(await itemsOf("src1")).toEqual({ "a.csv": "k3" });
+        expect(await notesOf("src1")).toEqual({ "a.csv": "A" });
+        expect(await regionsOn("k3")).toEqual(["r"]);
+        expect(await targetsOf("e1")).toEqual(["/project/src1/a.csv"]);
+    }
+
+    it("scenario: there and back with no look between", async () => {
+        await setUp();
+
+        await follow(back);
+
+        await expectBack();
+        await follow(back);
+        await expectBack();
+    });
+
+    for (const listedFirst of [false, true]) {
+        it(`scenario: there and back with a look between, the listing ${listedFirst ? "before" : "after"} the last look`, async () => {
+            await setUp();
+            await list(SRC2, { "a.csv": "k2" });
+            await follow({ indexRootId: "src2", rekeyed: [{ previousKeys: ["k1"], fileKey: "k2", to: "a.csv" }] });
+            expect(await notesOf("src2")).toEqual({ "a.csv": "A" });
+            if (listedFirst) await list(SRC1, { "a.csv": "k3" });
+
+            await follow(back);
+
+            await expectBack();
+        });
+    }
+
+    it.each([
+        ["the newest previous key over an older one at the new path", "k1", "of k2"],
+        ["the item at the new path for the same key", "k2", "at the path"],
+        ["the item at the new path with the new key", "k3", "at the path"],
+        ["the item at the new path with no key", null, "at the path"],
+    ])("takes the note of %s", async (_, key, words) => {
+        await list(SRC1, { "a.csv": key });
+        await note(SRC1, "a.csv", "at the path");
+        await list(SRC2, { "in/a.csv": "k2" });
+        await note(SRC2, "in/a.csv", "of k2");
+
+        await follow(back);
+
+        expect(await indexRootItems()).toBe(1);
+        expect(await itemsOf("src1")).toEqual({ "a.csv": "k3" });
+        expect(await notesOf("src1")).toEqual({ "a.csv": words });
+    });
+
+    it("takes the note of the newest previous key when the item at the new path has none", async () => {
+        await list(SRC1, { "a.csv": "k3" });
+        await list(SRC2, { "old/a.csv": "k1", "new/a.csv": "k2" });
+        await note(SRC2, "old/a.csv", "of k1");
+        await note(SRC2, "new/a.csv", "of k2");
+
+        await follow(back);
+
+        expect(await itemsOf("src2")).toEqual({});
+        expect(await notesOf("src1")).toEqual({ "a.csv": "of k2" });
+    });
+
+    it("leaves one item of a file with 8 previous keys in 8 index roots, with each record of each key", async () => {
+        const keys = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `p${n}`);
+        const targets: string[] = [];
+        for (const [at, key] of keys.entries()) {
+            const indexRootId = `old${at}`;
+            await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ($1, 'pending')", [indexRootId]);
+            await list({ kind: "index_root", indexRootId }, { [`${key}.csv`]: key });
+            await draw(key, key);
+            targets.push(`/project/${indexRootId}/${key}.csv`);
+        }
+        // The newest previous key with a note is `p3`.
+        await note({ kind: "index_root", indexRootId: "old6" }, "p7.csv", "of p7");
+        await note({ kind: "index_root", indexRootId: "old2" }, "p3.csv", "of p3");
+        for (const [at, target] of targets.entries()) await finding("A", `e${at}`, [target]);
+        await state("A", "u1", { open: targets });
+
+        await follow({ rekeyed: [{ previousKeys: keys, fileKey: "now", to: "a.csv" }] });
+
+        expect(await indexRootItems()).toBe(1);
+        expect(await itemsOf("src1")).toEqual({ "a.csv": "now" });
+        expect(await notesOf("src1")).toEqual({ "a.csv": "of p3" });
+        expect(await regionsOn("now")).toEqual(keys);
+        for (const at of keys.keys()) expect(await targetsOf(`e${at}`)).toEqual(["/project/src1/a.csv"]);
+        expect((await stateOf("A"))?.state).toEqual({ open: keys.map(() => "/project/src1/a.csv") });
+    });
+
+    it("gives the outputs of each previous key the new key, and the output at the new path stays there", async () => {
+        const other = "runs/r1/s1/output/b.csv";
+        await output(A, OUTPUT, "k1");
+        await output(A, other, "k2");
+        await note(A, OUTPUT, "at the path");
+        await finding("A", "own", [other]);
+
+        await follow({ rekeyed: [{ previousKeys: ["k2", "k1"], fileKey: "k3", to: `out/A/${OUTPUT}` }], places: [PLACE] });
+
+        expect(await itemsOf("A")).toEqual({ [OUTPUT]: "k3", [other]: "k3" });
+        expect(await notesOf("A")).toEqual({ [OUTPUT]: "at the path" });
+        expect(await targetsOf("own")).toEqual([OUTPUT]);
+    });
+
+    const sibling = "runs/r1/s1/output/b.csv";
+    const onto = { rekeyed: [{ previousKeys: ["k2"], fileKey: "k3", to: `out/A/${OUTPUT}` }], places: [PLACE] };
+
+    /** `OUTPUT` with `key`, and `sibling` with the previous key, both with a note. */
+    async function outputAtNewPath(key: string | null): Promise<void> {
+        await output(A, OUTPUT, "set-below");
+        await pool.query("UPDATE cortex_items SET file_id = $1 WHERE owner_id = 'A'", [key]);
+        await output(A, sibling, "k2");
+        await note(A, OUTPUT, "at the path");
+        await note(A, sibling, "of k2");
+        await finding("A", "own", [sibling, `/A/${sibling}`]);
+        await state("A", "u1", { file: sibling });
+    }
+
+    it.each([
+        ["the new key", "k3"],
+        ["no key", null],
+    ])("keeps the output at the new path that has %s, with its note", async (_, key) => {
+        await outputAtNewPath(key);
+
+        await follow(onto);
+
+        expect(await itemsOf("A")).toEqual({ [OUTPUT]: key === null ? null : "k3", [sibling]: "k3" });
+        expect(await notesOf("A")).toEqual({ [OUTPUT]: "at the path", [sibling]: "of k2" });
+        expect(await targetsOf("own")).toEqual([OUTPUT, `/A/${OUTPUT}`]);
+        expect((await stateOf("A"))?.state).toEqual({ file: OUTPUT });
+    });
+
+    it("leaves an output dataset at the new path with no key", async () => {
+        const dataset = "runs/r1/s1/output/a.zarr";
+        const origin = { by: "step", runId: "r1", stepId: "s1", stepTitle: "DE", role: "output", hash: "h", artifactType: "output" } as const;
+        (
+            await upsertStepItems(pool, A, [
+                {
+                    path: dataset,
+                    sizeBytes: 1,
+                    format: null,
+                    columns: null,
+                    kind: "dataset",
+                    dataset: "zarr",
+                    members: 2,
+                    origin: { ...origin, template: null, linkTarget: null },
+                },
+            ])
+        )._unsafeUnwrap();
+
+        await follow({ rekeyed: [{ previousKeys: ["k1"], fileKey: "k2", to: `out/A/${dataset}` }], places: [PLACE] });
+
+        expect(await itemsOf("A")).toEqual({ [dataset]: null });
+    });
+
+    it("removes the output at the new path that has the key of a different file", async () => {
+        await outputAtNewPath("different");
+
+        await follow(onto);
+
+        expect(await itemsOf("A")).toEqual({ [OUTPUT]: "k3" });
+        expect(await notesOf("A")).toEqual({ [OUTPUT]: "of k2" });
+        expect(await targetsOf("own")).toEqual([OUTPUT, `/A/${OUTPUT}`]);
+    });
+});
+
+describe("a look keeps its bounds", () => {
+    it("fails for two files at one path, and changes nothing", async () => {
+        await list(SRC1, { "a.csv": "k1" });
+        await note(SRC1, "a.csv", "A");
+        await finding("A", "e1", ["/project/src1/a.csv"]);
+
+        const failed = await followFileKeys(pool, {
+            indexRootId: "src1",
+            moved: [],
+            rekeyed: [
+                { previousKeys: ["k1"], fileKey: "k2", to: "in/c.csv" },
+                { previousKeys: ["j1"], fileKey: "j2", to: "in/c.csv" },
+            ],
+            places: [],
+        });
+
+        expect(failed._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "look_keys_to_path_idx" });
+        expect(await itemsOf("src1")).toEqual({ "a.csv": "k1" });
+        expect(await notesOf("src1")).toEqual({ "a.csv": "A" });
+        expect(await targetsOf("e1")).toEqual(["/project/src1/a.csv"]);
+    });
+
+    it("follows each file of a look with more keys than one page", async () => {
+        const count = 10_001;
+        await pool.query(
+            `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, format, version, modified_at, file_id)
+             SELECT 'index_root', 'src1', 'raw/f' || n, 'listed', 'file', 1, 'csv', 'v1', now(), 'k' || n FROM generate_series(1, $1) AS n`,
+            [count],
+        );
+
+        await follow({ moved: Array.from({ length: count }, (_, i) => moved(`k${i + 1}`, `raw/f${i + 1}`, `new/f${i + 1}`)) });
+
+        const { rows } = await pool.query("SELECT count(*)::int AS n FROM cortex_items WHERE path = 'new/f' || substr(file_id, 2)");
+        expect(rows).toEqual([{ n: count }]);
     });
 });
 
@@ -593,12 +838,43 @@ describe("a look and the removal of its index root", () => {
         }
     });
 
+    it("keeps the note of the item that stays when a delete takes the note of the donor", async () => {
+        await list(SRC1, { "a.csv": "k1" });
+        await note(SRC1, "a.csv", "at the path");
+        await list(SRC2, { "in/a.csv": "k2" });
+        await note(SRC2, "in/a.csv", "of k2");
+        const other = await pool.connect();
+        try {
+            await other.query("BEGIN");
+            await other.query("DELETE FROM cortex_file_notes WHERE owner_id = 'src2'");
+            const { rows } = await other.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+            const look = followFileKeys(pool, {
+                indexRootId: "src1",
+                moved: [],
+                rekeyed: [{ previousKeys: ["k2", "k1"], fileKey: "k3", to: "a.csv" }],
+                places: [],
+            }).match(
+                () => "ok",
+                (error) => error,
+            );
+            const waits = () => pool.query("SELECT FROM pg_stat_activity WHERE pg_blocking_pids(pid) @> ARRAY[$1]::int[]", [rows[0]?.pid]);
+            for (let tries = 0; tries < 500 && (await waits()).rowCount === 0; tries++) await sleep(10);
+            await other.query("COMMIT");
+
+            expect(await look).toBe("ok");
+            expect(await notesOf("src1")).toEqual({ "a.csv": "at the path" });
+        } finally {
+            await other.query("ROLLBACK");
+            other.release();
+        }
+    });
+
     it("changes nothing for an index root with no profile row", async () => {
         await list(SRC2, { "in/a.csv": "k1" });
         await note(SRC2, "in/a.csv", "A");
         (await deleteIndexRootProfiles(pool, ["src1"]))._unsafeUnwrap();
 
-        await follow({ rekeyed: [{ previousKey: "k1", fileKey: "k2", to: "a.csv" }] });
+        await follow({ rekeyed: [{ previousKeys: ["k1"], fileKey: "k2", to: "a.csv" }] });
 
         expect(await itemsOf("src2")).toEqual({ "in/a.csv": "k1" });
         expect(await notesOf("src2")).toEqual({ "in/a.csv": "A" });
@@ -625,7 +901,7 @@ describe("a look that stops in the middle", () => {
         (
             await makeFileRegion(
                 pool,
-                { projectId: "p1", fileKey: "old", previousKey: null },
+                { projectId: "p1", fileKey: "old", previousKeys: [] },
                 {
                     author: null,
                     byAgent: false,
@@ -671,7 +947,7 @@ describe("a look that stops in the middle", () => {
         const look: FileMoves = {
             indexRootId: "src1",
             moved: [moved("ka", `out/A/${OUTPUT}`, "out/A/a.csv"), moved("kb", "b.csv", "d.csv")],
-            rekeyed: [{ previousKey: "old", fileKey: "new", to: "e.csv" }],
+            rekeyed: [{ previousKeys: ["old"], fileKey: "new", to: "e.csv" }],
             places: [PLACE],
         };
 

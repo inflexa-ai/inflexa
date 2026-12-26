@@ -64,7 +64,7 @@ function datasetItem(
         version: digestOf(members.map(({ path: member, file }) => ({ path: member, version: file.version }))),
         modifiedAt: new Date(newest).toISOString(),
         fileKey: entry?.file.fileKey ?? null,
-        previousKey: entry?.file.previousKey ?? null,
+        previousKeys: entry?.file.previousKeys ?? [],
     };
 }
 
@@ -86,11 +86,11 @@ export function itemsOf(root: string, { files, datasets }: Pick<TreeListing, "fi
         const { format: named } = detectFormat({ extensions: extensionChain(basenameOf(path)), prefix: null });
         const format = named === "unknown" ? null : named;
         const own = indexes.get(input.path);
-        const { size, version, modifiedAt, fileKey, previousKey } = input.file;
+        const { size, version, modifiedAt, fileKey, previousKeys } = input.file;
         items.set(
             path,
             own === undefined
-                ? { kind: "file", path, sizeBytes: size, format, columns: null, version, modifiedAt, fileKey, previousKey }
+                ? { kind: "file", path, sizeBytes: size, format, columns: null, version, modifiedAt, fileKey, previousKeys }
                 : datasetItem(path, { dataset: "indexed" }, format, [input, ...own], input),
         );
     }

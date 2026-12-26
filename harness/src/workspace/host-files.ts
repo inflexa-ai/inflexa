@@ -42,13 +42,19 @@ export type FileAtVersion = {
 
 /**
  * Which file a path holds. A key is an opaque text of 1 to 200 characters that stays when the file gets another path.
- * `null` says nothing.
+ * A `null` key and an empty list say nothing.
  */
 export type FileKeys = {
     readonly fileKey: string | null;
-    /** The key of the file before a move for which the host made a new key. */
-    readonly previousKey: string | null;
+    /**
+     * The keys of the file before each move for which the host made a new key, the newest first, at most
+     * {@link MAX_PREVIOUS_KEYS}. Empty for none.
+     */
+    readonly previousKeys: readonly string[];
 };
+
+/** A host gives the newest ones when a file had more keys. */
+export const MAX_PREVIOUS_KEYS = 16;
 
 export type ListedFile = FileAtVersion &
     FileKeys & {
