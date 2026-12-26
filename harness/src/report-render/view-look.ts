@@ -115,7 +115,15 @@ export function drawSettings(derived: DerivedChart, input: LookInput): Result<Lo
     const isRanked = derived.ranked !== undefined;
     const named = withNames({ ...derived, option, seriesRows: hidden.seriesRows }, input);
     if (named !== undefined && (isRanked || (view.labels.top ?? 0) === 0)) leftOut.delete("labels");
-    return ok({ ...(named ?? { option, names: [] }), seriesRows: hidden.seriesRows, seriesGroups, leftOut: listed() });
+    const drawn = named ?? { option, names: [] };
+    // The names are a series of their own, and each series has an entry in both lists.
+    const series = seriesOf(drawn.option);
+    return ok({
+        ...drawn,
+        seriesRows: series.map((_entry, index) => hidden.seriesRows[index]),
+        seriesGroups: series.map((_entry, index) => seriesGroups[index]),
+        leftOut: listed(),
+    });
 }
 
 /** Draw the axes, the hidden groups, the look, and the p values on a chart of marks. */
