@@ -60,6 +60,7 @@ import { abortPendingAsksOfRun } from "../tools/approval/queries.js";
 import { runAgentOfRun, type AgentInstance } from "../state/agent-instances.js";
 import { putRunItem } from "../inbox/run-items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
+import { runOutside } from "../background/promote.js";
 import { tryMutation, type DbError } from "../lib/db-result.js";
 import type { ResultAsync } from "neverthrow";
 import { createDbosWorkflowPurger, dbosClientFor } from "./dbos-workflow-purger.js";
@@ -177,9 +178,9 @@ export type EndDeadRun = (runId: string, session: AgentSession) => Promise<boole
  * leases, its steps, its charge, and its mandate. The pause suspended the mandate of the ended run, thus the end acts under
  * the session of the retry. Only the workflow that the launch of the retry enqueued calls it (`end-retried-run.ts`), thus it
  * has one caller for each run. Rejects when the engine cancel fails, thus the step that calls it tries again. After a crash
- * it does each act again, as the recovery of the body of a run does.
+ * it does each act again, as the recovery of the body of a run does. It wakes no thread: it gives the threads to wake.
  */
-export type EndRetriedRun = (runId: string, retryId: string) => Promise<void>;
+export type EndRetriedRun = (runId: string, retryId: string) => Promise<readonly string[]>;
 
 const TERMINAL: ReadonlySet<RunStatus> = new Set(["completed", "partial", "failed", "canceled"]);
 
@@ -219,10 +220,10 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
         }
     };
 
-    /** Put `run.failed` into each subscribed thread of a canceled run, and wake the threads whose item wakes. A failed put costs the item, never the cancel. */
-    const putCanceledItem = async (runId: string, handle: string | undefined, error: string): Promise<void> => {
+    /** Put `run.failed` into each subscribed thread of a canceled run, and give the threads whose item wakes. A failed put costs the item, never the cancel. */
+    const putCanceledItem = async (runId: string, handle: string | undefined, error: string): Promise<readonly string[]> => {
         const items = deps.runItems;
-        if (items === undefined) return;
+        if (items === undefined) return [];
         const woken = await putRunItem(pool, items.kinds, {
             runId,
             kind: "run.failed",
@@ -230,9 +231,14 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
         });
         if (woken.isErr()) {
             logger.error("the run.failed item of a canceled run did not land", { runId, op: woken.error.op });
-            return;
+            return [];
         }
-        for (const threadId of woken.value) await items.wake(threadId).catch(() => undefined);
+        return woken.value;
+    };
+
+    /** Wake the threads of an end. A caller can be a step, where DBOS refuses the start of the wake turn, thus the wake runs outside. */
+    const wakeThreads = async (threadIds: readonly string[]): Promise<void> => {
+        for (const threadId of threadIds) await runOutside(async () => await deps.runItems?.wake(threadId)).catch(() => undefined);
     };
 
     /**
@@ -271,7 +277,8 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
     const closeCharge = ({ runId, analysisId }: Pick<CortexRunRow, "runId" | "analysisId">, end: ExternalEnd): Promise<boolean> =>
         deliverNotice(logger.with({ runId }), "RunCharge.close", runCharge.close({ analysisId, runId, outcome: end.charge, session: end.session }));
 
-    const endRun = async (runId: string, end: ExternalEnd): Promise<CancelRunResult> => {
+    /** End the run. `wakes` holds the threads that the caller wakes after it. */
+    const endRun = async (runId: string, end: ExternalEnd): Promise<{ readonly result: CancelRunResult; readonly wakes: readonly string[] }> => {
         const { session } = end;
         const row = unwrapOrThrow(await queryRun(pool, runId));
         if (row === null) throw new UnknownRunError(runId);
@@ -280,11 +287,14 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
 
         if (TERMINAL.has(row.status) && end.rowEnded === undefined) {
             return {
-                runId,
-                workflowId,
-                outcome: "already_terminal",
-                finalStatus: row.status,
-                converged: { steps: false, charge: false, mandate: false },
+                result: {
+                    runId,
+                    workflowId,
+                    outcome: "already_terminal",
+                    finalStatus: row.status,
+                    converged: { steps: false, charge: false, mandate: false },
+                },
+                wakes: [],
             };
         }
 
@@ -344,6 +354,7 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
             }
         }
         const transitioned = writeOutcome === "changed";
+        let wakes: readonly string[] = [];
         // A terminal step of the workflow that started before the cancel can still
         // write, but its write is conditional on a `running` row too. The first
         // write wins, and the run-end acts ride behind the write that won: a
@@ -356,7 +367,7 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
         }
         if (transitioned && recorded === null) {
             recordRunCompleted({ workflow: "analysis", status: end.status, durationMs: elapsedSinceIso(row.startedAt) });
-            await putCanceledItem(runId, runAgent?.handle, end.notice);
+            wakes = await putCanceledItem(runId, runAgent?.handle, end.notice);
             for (const step of cutSteps ?? []) recordStepCompleted({ agentId: step.agentId, status: "canceled" });
 
             // The end of the run rides the same condition. One wall-clock read stamps every event:
@@ -425,7 +436,7 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
             finalStatus = reread?.status ?? end.status;
         }
 
-        return { runId, workflowId, outcome: "canceled", finalStatus, converged: { steps, charge, mandate } };
+        return { result: { runId, workflowId, outcome: "canceled", finalStatus, converged: { steps, charge, mandate } }, wakes };
     };
 
     const workflowOf = async (runId: string): Promise<WorkflowStatus> => {
@@ -481,16 +492,21 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
 
     const endRetriedRun: EndRetriedRun = async (runId, retryId) => {
         const session = withoutRunFrame(runSessionOf(await workflowOf(retryId)));
-        const { converged } = await endRun(runId, { ...endByPerson(runId, session), rowEnded: true });
+        const {
+            result: { converged },
+            wakes,
+        } = await endRun(runId, { ...endByPerson(runId, session), rowEnded: true });
         // Another attempt would do the acts that passed again, and a failed notice changes no outcome. No person reads the
         // result of this end, thus the log is the only place that names what is left.
         if (!(converged.steps && converged.charge && converged.mandate)) logger.error("the end of a retried run left work open", { runId, ...converged });
+        return wakes;
     };
 
     return {
         async cancel(runId, session) {
             const source = await endSourceOfRetry(runId, session);
-            const canceled = await endRun(runId, endByPerson(runId, session));
+            const { result: canceled, wakes } = await endRun(runId, endByPerson(runId, session));
+            await wakeThreads(wakes);
             const { steps, charge, mandate } = canceled.converged;
             return { ...canceled, converged: { steps, charge: charge && source.charge, mandate: mandate && source.mandate } };
         },
@@ -504,7 +520,10 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
                 if (isActive(workflow)) return false;
                 logger.error("the workflow of a running run ended, thus the run ends", { runId, workflowStatus: workflow.status });
                 const session = withoutRunFrame(caller);
-                const { finalStatus, converged } = await endRun(runId, {
+                const {
+                    result: { finalStatus, converged },
+                    wakes,
+                } = await endRun(runId, {
                     status: "failed",
                     reason: DEAD_RUN_REASON,
                     notice: DEAD_RUN_REASON,
@@ -513,6 +532,7 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
                     revoke: revokeUnder(runId, session, DEAD_RUN_REASON),
                     hostFirst: true,
                 });
+                await wakeThreads(wakes);
                 if (!converged.steps) logger.error("the step rows of a run whose workflow ended did not settle", { runId });
                 return finalStatus !== "running";
             } catch (err) {
