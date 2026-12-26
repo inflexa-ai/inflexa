@@ -71,18 +71,32 @@ export type ArtifactRegistrationFailure =
 /** The entries of a manifest whose files are in the directory of the step, and the headers of their tables. */
 export async function readStepFiles(stepDir: string, manifest: readonly ArtifactManifestEntry[], logger: Logger): Promise<StepFiles> {
     const entries = await stepEntries(stepDir, manifest);
-    const columns = await readStepColumns(
-        stepDir,
-        entries.flatMap((entry) => (entry.kind === "file" ? [entry.path] : [])),
-        logger,
+    const files = entries.flatMap((entry) => (entry.kind === "file" ? [entry.file] : []));
+    const read = await readStepColumns(stepDir, [...new Set(files.map(({ path, target }) => target ?? path))], logger);
+    const columns = new Map(
+        files.flatMap(({ path, target }) => {
+            const names = read.get(target ?? path);
+            return names === undefined ? [] : [[path, names] as const];
+        }),
     );
     return { entries, columns };
 }
 
 // ── Registration ─────────────────────────────────────────────────────
 
-/** What the items of a step hold beside its manifest: the title of the step, and the headers of the tables in its directory. */
-export type RegisteredStep = { readonly title: string; readonly dir: string };
+/** The step beside its manifest. `notStored`: the files that are no results, because nobody could read or store them. */
+export type RegisteredStep = { readonly title: string; readonly dir: string; readonly notStored: readonly FileNotStored[] };
+
+/** The entries by path, the last one for each. Their texts go into the seeds of other agents, thus a file name must not start a line there. */
+function cleanNotStored(entries: readonly FileNotStored[]): FileNotStored[] {
+    const byPath = new Map(
+        entries.map(({ path, error }) => [
+            singleLineOf(path, NOT_STORED_PATH_MAX_CHARS),
+            { path: singleLineOf(path, NOT_STORED_PATH_MAX_CHARS), error: singleLineOf(error, NOT_STORED_ERROR_MAX_CHARS) },
+        ]),
+    );
+    return [...byPath.values()];
+}
 
 /**
  * Register the files of a step (paths under `runs/{runId}/{stepId}/`): write their items, then delegate the external
@@ -110,7 +124,8 @@ export async function registerStepArtifacts(
     const log = logger.named("artifact-registration").with({ runId, stepId });
 
     if (artifacts.length === 0) {
-        return ok({ entries: [], columns: new Map(), notStored: [], localCount: 0, externalRegistered: 0, externalFailed: 0, failureDetails: [] });
+        const notStored = cleanNotStored(step.notStored).slice(0, MAX_FILES_NOT_STORED);
+        return ok({ entries: [], columns: new Map(), notStored, localCount: 0, externalRegistered: 0, externalFailed: 0, failureDetails: [] });
     }
 
     const dbPathPrefix = `runs/${runId}/${stepId}/`;
@@ -149,6 +164,7 @@ export async function registerStepArtifacts(
                     hash: hashOf(members),
                     artifactType: "output",
                     template: null,
+                    linkTarget: null,
                 },
             };
         }
@@ -160,7 +176,7 @@ export async function registerStepArtifacts(
             kind: "file",
             path,
             sizeBytes: artifact.size,
-            format: fileFormatOf(artifact.path),
+            format: fileFormatOf(artifact.target ?? artifact.path),
             columns: columns.get(artifact.path) ?? null,
             origin: {
                 ...ofStep,
@@ -168,6 +184,7 @@ export async function registerStepArtifacts(
                 hash: artifact.hash ?? "",
                 artifactType: artifact.type,
                 template: templateByPath.get(artifact.path) ?? null,
+                linkTarget: artifact.target === undefined ? null : `${dbPathPrefix}${artifact.target}`,
             },
         };
     };
@@ -184,11 +201,7 @@ export async function registerStepArtifacts(
     if (registered.isErr()) return err({ kind: "refused", refusal: registered.error });
     const result = registered.value;
 
-    // The texts go into the seeds of other agents, thus a name of a file must not start a line there.
-    const notCounted = (result.notCounted ?? []).map(({ path, error }) => ({
-        path: singleLineOf(path, NOT_STORED_PATH_MAX_CHARS),
-        error: singleLineOf(error, NOT_STORED_ERROR_MAX_CHARS),
-    }));
+    const notCounted = cleanNotStored([...step.notStored, ...(result.notCounted ?? [])]);
     for (let first = 0; first < notCounted.length; first += REJECTIONS_PER_RECORD) {
         const rejected = notCounted.slice(first, first + REJECTIONS_PER_RECORD);
         log.warn("registry rejections excluded from the failure count", { rejected, total: notCounted.length });

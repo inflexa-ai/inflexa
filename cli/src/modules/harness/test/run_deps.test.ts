@@ -21,7 +21,7 @@ import {
 import { Bus } from "../../../lib/bus.ts";
 import { buildAgentSession, buildRunSession } from "../../../test_support/builders.ts";
 import { fakeCollector, type FakeRecord } from "../../../test_support/fake_collector.ts";
-import { refuse, refusingRunAuthorizer } from "../../../test_support/harness_stubs.ts";
+import { refuse, refusingRunAuthorizer, refusingStepFiles } from "../../../test_support/harness_stubs.ts";
 import type { StampedEvent } from "../../../types/events.ts";
 import { createProvenanceSeam, createSwappableSandboxEmitters, installProvenanceSeam } from "../prov_bridge.ts";
 import { buildExecuteAnalysisDeps, buildSandboxStepDeps, type RunEngineComposition } from "../run_deps.ts";
@@ -64,7 +64,7 @@ function testComposition(overrides: { sandbox?: string; modelProvider?: string }
         modelProvider,
         // The REAL swappable holder stamped with the boot name — the same stable handles boot injects, so
         // `comp.sandboxEmitters.swap(...)` drives the exact live-switch path the snapshot-safety tests need.
-        sandboxEmitters: createSwappableSandboxEmitters(`${modelProvider}/${sandboxModel}`),
+        sandboxEmitters: createSwappableSandboxEmitters(`${modelProvider}/${sandboxModel}`, refusingStepFiles),
         farmLockFile: (resource) => `/tmp/store/farms/${resource.resourceId}/inflexa.lock`,
         imagePackagesFile: "/tmp/store/image-packages.json",
         extendAnalysisFarm: () => okAsync([]),

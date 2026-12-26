@@ -308,7 +308,17 @@ async function newSource(files: Record<string, string>): Promise<string> {
 /** An analysis with one output, thus a folder with its id holds outputs. */
 async function knownAnalysis(): Promise<string> {
     const analysisId = rig.nextWorkflowId("an-");
-    const origin = { by: "step", runId: "r1", stepId: "de", stepTitle: "DE", role: "output", hash: "h", artifactType: "output", template: null } as const;
+    const origin = {
+        by: "step",
+        runId: "r1",
+        stepId: "de",
+        stepTitle: "DE",
+        role: "output",
+        hash: "h",
+        artifactType: "output",
+        template: null,
+        linkTarget: null,
+    } as const;
     const output = { path: "runs/r1/de/output/t.csv", sizeBytes: 5, format: "csv", columns: null, kind: "file" as const, origin };
     (await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "p1" }, [output]))._unsafeUnwrap();
     return analysisId;
@@ -884,7 +894,17 @@ describe("the profile of a source", () => {
         const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         const first = await day(indexRootId, run.calls);
         const analysisId = rig.nextWorkflowId("an-");
-        const origin = { by: "step", runId: "r1", stepId: "de", stepTitle: "DE", role: "output", hash: "h", artifactType: "output", template: null } as const;
+        const origin = {
+            by: "step",
+            runId: "r1",
+            stepId: "de",
+            stepTitle: "DE",
+            role: "output",
+            hash: "h",
+            artifactType: "output",
+            template: null,
+            linkTarget: null,
+        } as const;
         const output = { path: "runs/r1/de/output/t.csv", sizeBytes: 5, format: "csv", columns: null, kind: "file" as const, origin };
         (await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "p1" }, [output]))._unsafeUnwrap();
         await stage(indexRootId, { [`out/${analysisId}/t.csv`]: "gene\nTP53\n", [`out/${analysisId}/cells/zarr.json`]: '{"zarr_format":3}' });
@@ -945,7 +965,17 @@ describe("the profile of a source", () => {
         const callsOfFirst = run.calls.length;
 
         const analysisId = rig.nextWorkflowId("an-");
-        const origin = { by: "step", runId: "r1", stepId: "de", stepTitle: "DE", role: "output", hash: "h", artifactType: "output", template: null } as const;
+        const origin = {
+            by: "step",
+            runId: "r1",
+            stepId: "de",
+            stepTitle: "DE",
+            role: "output",
+            hash: "h",
+            artifactType: "output",
+            template: null,
+            linkTarget: null,
+        } as const;
         const outputs = Array.from({ length: 40 }, (_, i) => `runs/r1/de/output/t${i}.csv`);
         const written = outputs.map((path) => ({ path, sizeBytes: 5, format: "csv", columns: ["g", "p"], kind: "file" as const, origin }));
         (await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "p1" }, written))._unsafeUnwrap();

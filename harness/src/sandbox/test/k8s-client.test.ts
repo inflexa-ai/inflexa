@@ -94,6 +94,7 @@ function stubApis(podSequence: V1Pod[], opts: { create409Times?: number; existin
         coreApi,
         createdJobs,
         deletedJobs,
+        podReads: () => podIdx,
         setDeleteError: (err: { code: number } | null) => {
             deletedError = err;
         },
@@ -642,15 +643,13 @@ describe("k8s createSandbox adoption (recovery re-run)", () => {
     });
 
     test("does not adopt a Job that is on its way out, thus a start after an outage gets its own machine", async () => {
-        const { stub, result } = await spawnSandbox(
-            [
-                { status: { phase: "Pending" }, metadata: { name: "p" } },
-                { status: { phase: "Running", podIP: "10.0.0.8" }, metadata: { name: "p" } },
-            ],
-            { stubApis: { create409Times: 1, existingIsDeleted: true } },
-        );
+        const { stub, result } = await spawnSandbox([{ status: { phase: "Running", podIP: "10.0.0.8" }, metadata: { name: "p" } }], {
+            stubApis: { create409Times: 1, existingIsDeleted: true },
+        });
 
         expect(result._unsafeUnwrap().host).toBe("10.0.0.8");
+        // The pod of the deleted Job is not asked: the one answer is about the new machine.
+        expect(stub.podReads()).toBe(1);
         expect(stub.createdJobs).toHaveLength(1);
     });
 
@@ -934,10 +933,13 @@ describe("k8s teardown", () => {
 describe("the wait for the end of a machine", () => {
     const gone = Object.assign(new Error("not found"), { code: 404 });
 
-    test("ends when the Job is gone, and not before", async () => {
+    const down = Object.assign(new Error("down"), { code: 500 });
+
+    test("ends when the Job is gone, and not before, also after a read that failed", async () => {
         let reads = 0;
         const read = () => {
             reads += 1;
+            if (reads === 1) return Promise.reject(down);
             return reads < 3 ? Promise.resolve({}) : Promise.reject(gone);
         };
 
@@ -945,9 +947,9 @@ describe("the wait for the end of a machine", () => {
         expect(reads).toBe(3);
     });
 
-    test("fails at its limit while the Job stays, and at a read that fails", async () => {
+    test("fails at its limit while the Job stays, and while no read answers", async () => {
         const stays = await waitUntilMachineGone("sbx-1", "k8s.waitUntilGone", () => Promise.resolve({}), 600);
-        const unreadable = await waitUntilMachineGone("sbx-1", "k8s.waitUntilGone", () => Promise.reject(Object.assign(new Error("down"), { code: 500 })));
+        const unreadable = await waitUntilMachineGone("sbx-1", "k8s.waitUntilGone", () => Promise.reject(down), 600);
 
         expect(stays._unsafeUnwrapErr()).toMatchObject({ type: "teardown_failed", sandboxId: "sbx-1" });
         expect(unreadable._unsafeUnwrapErr()).toMatchObject({ type: "teardown_failed", status: 500 });

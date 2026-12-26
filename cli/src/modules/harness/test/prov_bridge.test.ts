@@ -9,6 +9,7 @@ import { env } from "../../../lib/env.ts";
 import { captureBusEvents } from "../../../test_support/bus_spy.ts";
 import { buildAgentSession } from "../../../test_support/builders.ts";
 import { fakeCollector, type FakeProducer } from "../../../test_support/fake_collector.ts";
+import { refusingStepFiles } from "../../../test_support/harness_stubs.ts";
 import type { StampedEvent } from "../../../types/events.ts";
 import type { ProvModelId } from "../../../types/prov.ts";
 import { provModel } from "../../prov/document.ts";
@@ -672,7 +673,7 @@ describe("createSwappableSandboxEmitters", () => {
     }
 
     test("emitProvenance stamps the pre-swap name, then the post-swap name, through ONE captured function reference", () => {
-        const emitters = createSwappableSandboxEmitters("anthropic/claude-old");
+        const emitters = createSwappableSandboxEmitters("anthropic/claude-old", refusingStepFiles);
         // Snapshot the handle exactly as a registration-time consumer would — the worst case for a swap.
         const emit = emitters.emitProvenance;
 
@@ -686,7 +687,7 @@ describe("createSwappableSandboxEmitters", () => {
     });
 
     test("artifactRegistry forwards register to the current inner across a swap, through ONE captured object reference", async () => {
-        const emitters = createSwappableSandboxEmitters("anthropic/claude-old");
+        const emitters = createSwappableSandboxEmitters("anthropic/claude-old", refusingStepFiles);
         const registry = emitters.artifactRegistry;
 
         (await registry.register(commandInput(), noSession))._unsafeUnwrap();
@@ -697,7 +698,7 @@ describe("createSwappableSandboxEmitters", () => {
     });
 
     test("swap leaves the outer emitProvenance function and artifactRegistry object identities unchanged", () => {
-        const emitters = createSwappableSandboxEmitters("anthropic/claude-old");
+        const emitters = createSwappableSandboxEmitters("anthropic/claude-old", refusingStepFiles);
         const emit = emitters.emitProvenance;
         const registry = emitters.artifactRegistry;
 
@@ -1002,7 +1003,7 @@ describe("createProvenanceSeam", () => {
     });
 
     test("the seam binds the two emits, and its run emit is the holder's stable handle", () => {
-        const emitters = createSwappableSandboxEmitters("anthropic/claude-old");
+        const emitters = createSwappableSandboxEmitters("anthropic/claude-old", refusingStepFiles);
         const seam = createProvenanceSeam({ emitters, sessionModel: () => "openai/gpt-5" });
 
         expect(seam.emitRunEvent).toBe(emitters.emitProvenance);
@@ -1016,7 +1017,7 @@ describe("createProvenanceSeam", () => {
     });
 
     test("the accessor gives the exact installed object, and a null install clears it", () => {
-        const emitters = createSwappableSandboxEmitters("anthropic/claude-old");
+        const emitters = createSwappableSandboxEmitters("anthropic/claude-old", refusingStepFiles);
         const seam = createProvenanceSeam({ emitters, sessionModel: () => sessionModelId });
 
         installProvenanceSeam(seam);

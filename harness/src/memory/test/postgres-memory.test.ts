@@ -61,7 +61,17 @@ async function seedRun(analysisId: string, runId: string): Promise<void> {
 }
 
 function outputItem(path: string, runId: string): ItemOf<"step"> {
-    const origin = { by: "step", runId, stepId: "s1", stepTitle: "Step", role: "output", hash: "sha256:h", artifactType: "output", template: null } as const;
+    const origin = {
+        by: "step",
+        runId,
+        stepId: "s1",
+        stepTitle: "Step",
+        role: "output",
+        hash: "sha256:h",
+        artifactType: "output",
+        template: null,
+        linkTarget: null,
+    } as const;
     return { path, sizeBytes: 1, format: null, columns: null, kind: "file", origin };
 }
 

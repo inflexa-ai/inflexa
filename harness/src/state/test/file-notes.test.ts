@@ -82,6 +82,7 @@ async function stepItems(paths: readonly string[]): Promise<void> {
             hash: "h",
             artifactType: "output",
             template: null,
+            linkTarget: null,
         },
     }));
     (await upsertStepItems(pool, ANALYSIS, items))._unsafeUnwrap();

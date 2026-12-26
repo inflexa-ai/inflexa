@@ -25,8 +25,11 @@ export function waitUntilMachineGone(
             const deadline = performance.now() + limitMs;
             for (;;) {
                 const found = await trySandbox(read, failed);
-                if (found.isErr()) return statusOf(found.error) === 404 ? ok(undefined) : err(found.error);
-                if (performance.now() >= deadline) return err(failed(undefined, new Error(`the machine did not end within ${limitMs / 1000} s`)));
+                if (found.isErr() && statusOf(found.error) === 404) return ok(undefined);
+                if (performance.now() >= deadline) {
+                    if (found.isErr()) return err(found.error);
+                    return err(failed(undefined, new Error(`the machine did not end within ${limitMs / 1000} s`)));
+                }
                 await sleep(GONE_POLL_MS);
             }
         })(),

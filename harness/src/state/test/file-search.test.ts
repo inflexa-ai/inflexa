@@ -68,7 +68,7 @@ async function output(owner: AnalysisOwner, path: string, columns: string[] | nu
                 format: "csv",
                 columns,
                 kind: "file",
-                origin: { by: "step", ...STEP, role: "output", hash: "h", artifactType: "output", template: null },
+                origin: { by: "step", ...STEP, role: "output", hash: "h", artifactType: "output", template: null, linkTarget: null },
             },
         ])
     )._unsafeUnwrap();
@@ -1384,7 +1384,7 @@ describe("a protected file matches by its name and its path only", () => {
                     format: "md",
                     columns: null,
                     kind: "file",
-                    origin: { by: "step", ...STEP, role: "summary", hash: "h", artifactType: "output", template: null },
+                    origin: { by: "step", ...STEP, role: "summary", hash: "h", artifactType: "output", template: null, linkTarget: null },
                 },
             ])
         )._unsafeUnwrap();

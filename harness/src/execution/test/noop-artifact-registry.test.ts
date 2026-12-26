@@ -10,6 +10,7 @@ import { ProvenanceCollector } from "../../provenance/collector.js";
 import type { ArtifactManifestEntry } from "../../schemas/artifact-manifest.js";
 import type { AgentSession } from "../../auth/types.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { createNoopArtifactRegistry } from "../noop-artifact-registry.js";
 
 // The noop registry ignores the session; a minimal valid one suffices.
@@ -20,6 +21,8 @@ const session: AgentSession = {
     auth: makeLocalAuth(),
 };
 
+const ROOTS = { resolveWorkspaceRoot: () => Promise.reject(new Error("no disk")), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) };
+
 const artifacts: ArtifactManifestEntry[] = [
     { stepId: "tmm", runId: "run-001", path: "scripts/tmm.py", size: 200, type: "script", hash: "h1" },
     { stepId: "tmm", runId: "run-001", path: "output/tmm.csv", size: 4096, type: "output", hash: "h2" },
@@ -27,7 +30,7 @@ const artifacts: ArtifactManifestEntry[] = [
 
 describe("createNoopArtifactRegistry", () => {
     test("register reports zero failures and no external ids", async () => {
-        const registry = createNoopArtifactRegistry();
+        const registry = createNoopArtifactRegistry(ROOTS);
 
         const result = await registry.register(
             {
@@ -44,7 +47,7 @@ describe("createNoopArtifactRegistry", () => {
     });
 
     test("sync gives ok without effect", async () => {
-        const registry = createNoopArtifactRegistry();
+        const registry = createNoopArtifactRegistry(ROOTS);
 
         expect((await registry.sync({ resourceId: "a1", runId: "run-001", stepId: "tmm" }, session)).isOk()).toBe(true);
     });

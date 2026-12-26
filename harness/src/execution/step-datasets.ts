@@ -32,7 +32,7 @@ export async function stepEntries(stepDir: string, manifest: readonly ArtifactMa
     const outputs = manifest.filter((file) => file.path.startsWith(`${OUTPUT_DIR}/`));
     const { datasets } = await findDatasets({ root: OUTPUT_DIR, files: outputs }, (files, length) =>
         allWithConcurrency(
-            files.map((file) => () => firstBytes(stepDir, file.path, length)),
+            files.map((file) => () => firstBytes(stepDir, file.target ?? file.path, length)),
             PROBE_READS,
         ),
     );

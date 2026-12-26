@@ -156,7 +156,7 @@ export function createGrepTool(
             /** True when no further file can add to the answer. */
             const isOver = (): boolean => stoppedAt !== undefined || matches.length >= DEFAULT_MAX_MATCHES;
 
-            function searchText(bytes: Buffer, { target, size }: ReadableFile, file: string): void {
+            function searchText(bytes: Buffer, { target, size, version }: ReadableFile, file: string): void {
                 if (looksBinary(bytes)) return;
                 const whole = bytes.length === size;
                 if (!whole) truncated = true;
@@ -169,7 +169,7 @@ export function createGrepTool(
                     if (!regex.test(line)) continue;
                     matches.push({ file, line: index + 1, preview: line.slice(0, DEFAULT_MAX_MATCH_BYTES) });
                 }
-                if (matches.length > before && lineage !== undefined) reads.push(lineage.readOf(target, whole ? bytes : null));
+                if (matches.length > before && lineage !== undefined) reads.push(lineage.readOf({ target, version }, whole ? bytes : null));
             }
 
             /** The next files inside the limits, or the limit that stops the search. */

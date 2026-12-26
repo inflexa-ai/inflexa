@@ -47,7 +47,7 @@ export async function computeSha256Handle(handle: FileHandle): Promise<string> {
  * (`ValidateContentHash`) rejects any file row without one — and rolls back the
  * whole activity transaction on the first bad row — so this gates what reaches
  * registration. Inputs arrive hashless from the path-only provenance frame and
- * are filled by `reconcileManifestWithDisk`; an empty hash past that point is
+ * are filled by `attestInputs`; an empty hash past that point is
  * an attestation invariant violation, not something to paper over.
  */
 export function hasValidContentHash(hash: string | undefined): boolean {

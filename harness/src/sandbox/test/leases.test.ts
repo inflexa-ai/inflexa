@@ -93,6 +93,8 @@ type Backend = {
     crash: { readonly at: "spawn" | "teardown" | "health"; readonly entered: () => void; readonly left: Promise<void> } | undefined;
     /** What each spawn waits for, after the backend has its machine. */
     spawnHeld: { readonly entered: () => void; readonly left: Promise<void> } | undefined;
+    /** What the wait for the end of a machine waits for. */
+    machineEnds: (() => Promise<void>) | undefined;
     /** The machines that do not go within the limit of the wait. */
     readonly lingering: Set<string>;
     /** The teardowns that fail. */
@@ -113,6 +115,7 @@ const backend: Backend = {
     machines: new Map(),
     crash: undefined,
     spawnHeld: undefined,
+    machineEnds: undefined,
     lingering: new Set(),
     spawnFailure: undefined,
     failedTeardowns: 0,
@@ -176,7 +179,8 @@ const client: SandboxClient = {
     isAliveById: () => Promise.resolve({ alive: true, oomKilled: false }),
     teardown: (ref) => teardown(ref.sandboxId),
     teardownById: teardown,
-    waitUntilGone: (sandboxId) => (backend.lingering.has(sandboxId) ? Promise.reject(new Error("the machine still ends")) : Promise.resolve()),
+    waitUntilGone: (sandboxId) =>
+        backend.lingering.has(sandboxId) ? Promise.reject(new Error("the machine still ends")) : (backend.machineEnds?.() ?? Promise.resolve()),
     listManagedSandboxes: () => Promise.resolve([...backend.machines].map(([sandboxId, leaseId]) => ({ sandboxId, leaseId, createdAtMs: Date.now() }))),
 };
 
@@ -419,6 +423,7 @@ beforeEach(() => {
     backend.machines.clear();
     backend.crash = undefined;
     backend.spawnHeld = undefined;
+    backend.machineEnds = undefined;
     backend.lingering.clear();
     backend.spawnFailure = undefined;
     backend.failedTeardowns = 0;
@@ -462,6 +467,34 @@ describe("a lease", () => {
                 () => "absent",
             ),
         ).toBe("absent");
+    }, 60_000);
+
+    it("a release returns after the machine is gone", async () => {
+        let isGone = false;
+        backend.machineEnds = async () => {
+            await sleep(50);
+            isGone = true;
+        };
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire(SMALL);
+            await lease.release();
+            return isGone;
+        });
+
+        expect(await run.result).toBe(true);
+    }, 60_000);
+
+    it("a release ends when the machine does not go within the limit", async () => {
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire(SMALL);
+            backend.lingering.add(presentAt(backend.spawned, 0).sandboxId);
+            await lease.release();
+            return "released";
+        });
+
+        expect(await run.result).toBe("released");
+        const { sandboxId } = presentAt(backend.spawned, 0);
+        expect(logs.records.filter(({ level, fields }) => level === "warn" && fields.sandboxId === sandboxId)).toHaveLength(1);
     }, 60_000);
 
     it("writes a lease of a source scope with its source and its root, and a release removes its records from that root", async () => {

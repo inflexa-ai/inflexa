@@ -166,7 +166,17 @@ export type { UsageRecorder, LlmUsageRecord } from "./billing/usage-recorder.js"
 
 // Seam: artifact registration.
 export { createNoopArtifactRegistry } from "./execution/noop-artifact-registry.js";
-export type { ArtifactRegistry, ArtifactRegistrationInput, ArtifactSyncInput, ExternalRegistrationResult } from "./execution/artifact-registry.js";
+export { createDiskStepFiles } from "./execution/disk-step-files.js";
+export type {
+    ArtifactRegistry,
+    ArtifactRegistrationInput,
+    ArtifactSyncInput,
+    ExternalRegistrationResult,
+    StepQuestion,
+    StepResult,
+    StepResults,
+    VersionRead,
+} from "./execution/artifact-registry.js";
 // The `ArtifactRegistrationInput` payload types an embedder's `register` seam
 // destructures: the reconciled manifest entries and the step-level lineage
 // collector (the `provenance/collector.js` class that tracks a step's

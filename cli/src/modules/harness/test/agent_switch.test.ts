@@ -3,6 +3,7 @@ import { fixedTurnAgent, type AgentDefinition, type AgentSession, type ChatProvi
 
 import { Bus } from "../../../lib/bus.ts";
 import type { StampedEvent } from "../../../types/events.ts";
+import { refusingStepFiles } from "../../../test_support/harness_stubs.ts";
 import { createSwappableSandboxEmitters } from "../prov_bridge.ts";
 import { buildChatSession, runChatTurn } from "../turn.ts";
 import {
@@ -82,7 +83,7 @@ function setup(
         sandbox: createSwappableProvider(fakeProvider(sel(models.sandbox))),
         observer: createSwappableProvider(fakeProvider(sel(models.observer))),
     };
-    const emitters = createSwappableSandboxEmitters(`anthropic/${models.sandbox}`);
+    const emitters = createSwappableSandboxEmitters(`anthropic/${models.sandbox}`, refusingStepFiles);
     const emitterSwapNames: string[] = [];
     let rebuilds = 0;
 
