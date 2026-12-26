@@ -24,7 +24,7 @@ export type ReaderGrant = {
 };
 
 /** Why the reader cannot run: `details.reason` of a `reader_unavailable`. */
-export type ReaderUnavailableReason = "no_engine" | "engine_stopped" | "no_image" | "start_failed";
+export type ReaderUnavailableReason = "no_engine" | "engine_stopped" | "start_failed";
 
 /** The `details` of a `reader_unavailable`. */
 export type ReaderUnavailableDetails = { reason: ReaderUnavailableReason };
