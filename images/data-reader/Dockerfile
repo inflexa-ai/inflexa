@@ -30,5 +30,8 @@ USER 65532:65532
 EXPOSE 8080
 CMD [".venv/bin/python", "-m", "data_reader"]
 
-FROM runtime AS function
-COPY --from=public.ecr.aws/lambda/provided:al2023@sha256:a1413faebf7e769ee4f70e8dbb1ba45a2902add1362b230086bb3b1a6d2821fb /usr/local/bin/aws-lambda-rie /usr/local/bin/aws-lambda-rie
+FROM runtime AS function-amd64
+ADD --chmod=755 --checksum=sha256:5ccd1df155e92aa3eb055e60fba492afdebf424626a7983b13a39aa5c2b71616 https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/download/v1.38/aws-lambda-rie-x86_64 /usr/local/bin/aws-lambda-rie
+FROM runtime AS function-arm64
+ADD --chmod=755 --checksum=sha256:65ade4687c22c308ff7acac6974d088d8aafaadea59e61985a083bad86f921d2 https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/download/v1.38/aws-lambda-rie-arm64 /usr/local/bin/aws-lambda-rie
+FROM function-${TARGETARCH} AS function
