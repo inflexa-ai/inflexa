@@ -221,7 +221,8 @@ describe("createHttpKnowledgeClient", () => {
     it("classifies a service that takes the connection and never answers as unavailable, for each operation", async () => {
         // A refused connection fails fast. A service that hangs is the case that can stop a run, thus each
         // operation must come back at the timeout.
-        const silent = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
+        // With no hostname, macOS gives a port that another server holds on 127.0.0.1, and that server gets the requests.
+        const silent = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Promise<Response>(() => {}) });
         try {
             const hung = createHttpKnowledgeClient({ baseUrl: `http://127.0.0.1:${String(silent.port)}`, apiKey: "k", maxRetries: 0, timeoutMs: 200 });
             const answers = await Promise.all([

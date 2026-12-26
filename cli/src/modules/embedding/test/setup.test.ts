@@ -169,6 +169,8 @@ function startEmbeddingStub(
     // Unit vector (all components equal → L2 norm 1), mirroring local-provider.test.ts's fixture.
     const vector = Array.from({ length: dimensions }, () => 1 / Math.sqrt(dimensions));
     const server = Bun.serve({
+        // With no hostname, macOS gives a port that another server holds on 127.0.0.1, and that server gets the requests.
+        hostname: "127.0.0.1",
         port: 0,
         fetch: async (req: Request): Promise<Response> => {
             const url = new URL(req.url);
