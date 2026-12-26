@@ -172,12 +172,8 @@ async function expectHardCutOverBrokenTokenizer(opts: {
     try {
         const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
         const over = "abcd ".repeat(600); // 3000 code units, over budget
-        const vectors = await provider.embed([over], fakeSession).match(
-            (v) => v,
-            () => null,
-        );
         // The embed succeeds even though measurement failed.
-        expect(vectors).not.toBeNull();
+        await awaitOk(provider.embed([over], fakeSession));
         const embedded = present(stub.getLastInputs()[0]);
         // Hard cut at 510 code units (word-boundary-backed) — a provable fit with no tokenizer.
         expect(over.startsWith(embedded)).toBe(true);
@@ -273,10 +269,7 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
             );
         });
         const provider = createLocalEmbeddingProvider({ modelPath: "/nonexistent/path.gguf" });
-        const outcome = await provider.embed([], fakeSession).match(
-            (v) => v,
-            () => null,
-        );
+        const outcome = await awaitOk(provider.embed([], fakeSession));
         expect(outcome).toEqual([]);
         expect(launches).toBe(0);
     });
@@ -296,14 +289,8 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
             await awaitOk(provider.embed(["one"], fakeSession));
             expect(launches).toBe(1);
 
-            await provider.embed(["two"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
-            await provider.embed(["three"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
+            await awaitOk(provider.embed(["two"], fakeSession));
+            await awaitOk(provider.embed(["three"], fakeSession));
             // Still one launch — the running sidecar is reused for the process lifetime.
             expect(launches).toBe(1);
         } finally {
@@ -321,21 +308,11 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         });
         try {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
-            const results = await Promise.all([
-                provider.embed(["a"], fakeSession).match(
-                    (v) => v,
-                    () => null,
-                ),
-                provider.embed(["b"], fakeSession).match(
-                    (v) => v,
-                    () => null,
-                ),
-                provider.embed(["c"], fakeSession).match(
-                    (v) => v,
-                    () => null,
-                ),
+            await Promise.all([
+                awaitOk(provider.embed(["a"], fakeSession)),
+                awaitOk(provider.embed(["b"], fakeSession)),
+                awaitOk(provider.embed(["c"], fakeSession)),
             ]);
-            for (const r of results) expect(r).not.toBeNull();
             // Three concurrent first embeds share one spawn — the cached promise coalesces them.
             expect(launches).toBe(1);
         } finally {
@@ -352,9 +329,9 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         try {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
             const vectors = await awaitOk(provider.embed(["a", "b"], fakeSession));
-            expect(present(vectors).length).toBe(2);
-            expect(present(present(vectors)[0]).length).toBe(384);
-            expect(present(present(vectors)[1]).length).toBe(384);
+            expect(vectors.length).toBe(2);
+            expect(present(vectors[0]).length).toBe(384);
+            expect(present(vectors[1]).length).toBe(384);
         } finally {
             stub.stop();
         }
@@ -449,12 +426,8 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
             ),
         );
         const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
-        const message = await provider.embed(["probe"], fakeSession).match(
-            () => null,
-            (e) => e.message,
-        );
-        expect(message).not.toBeNull();
-        expect(message).toContain("inflexa setup --embeddings local");
+        const failure = (await provider.embed(["probe"], fakeSession))._unsafeUnwrapErr();
+        expect(failure.message).toContain("inflexa setup --embeddings local");
     });
 
     test("a sidecar that exits after readiness invalidates the cache so the next embed respawns", async () => {
@@ -485,20 +458,14 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         try {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
             // Launch 1.
-            await provider.embed(["one"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
+            await awaitOk(provider.embed(["one"], fakeSession));
             expect(launchCount()).toBe(1);
 
             // Stop supersedes launch 1: bumps the epoch, clears the cache.
             await stopLocalSidecarAndWait();
 
             // Launch 2 — a fresh spawn now that the cache is clear.
-            await provider.embed(["two"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
+            await awaitOk(provider.embed(["two"], fakeSession));
             expect(launchCount()).toBe(2);
 
             // NOW crash sidecar 1, LATE. Its exit watcher fires against the current epoch:
@@ -508,10 +475,7 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
             await Bun.sleep(10);
 
             // Launch 2's cache survived: a third embed reuses it with no new launch.
-            await provider.embed(["three"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
+            await awaitOk(provider.embed(["three"], fakeSession));
             expect(launchCount()).toBe(2);
         } finally {
             stub.stop();
@@ -533,17 +497,13 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         try {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
             // Kick off the launch — ensureReady runs synchronously and captures the epoch...
-            const embedOutcome = provider.embed(["x"], fakeSession).match(
-                () => ({ ok: true }),
-                () => ({ ok: false }),
-            );
+            const embedding = provider.embed(["x"], fakeSession);
             // ...then stop while it is still in flight: bumps the epoch, clears the cache.
             stopLocalSidecar();
             // Now the launch resolves: the map sees a superseded epoch, reaps its own
             // process, and caches nothing.
             resolveLaunch({ baseURL: `${stub.origin}/v1`, origin: stub.origin, key, stop: stopSpy });
-            const outcome = await embedOutcome;
-            expect(outcome.ok).toBe(false);
+            expect((await embedding)._unsafeUnwrapErr().message).toContain("stopped while it was still launching");
             expect(stopSpy).toHaveBeenCalledTimes(1);
         } finally {
             stub.stop();
@@ -563,7 +523,7 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         try {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
             const vectors = await awaitOk(provider.embed(["through the bypass"], fakeSession));
-            expect(present(present(vectors)[0]).length).toBe(384);
+            expect(present(vectors[0]).length).toBe(384);
             // The bypass appended loopback to BOTH spellings and preserved the existing entry.
             expect(process.env.NO_PROXY).toContain("corp.example.com");
             expect(process.env.NO_PROXY).toContain("127.0.0.1");
@@ -588,10 +548,7 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         );
         try {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
-            await provider.embed(["x"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
+            await awaitOk(provider.embed(["x"], fakeSession));
             // Both spellings now carry the union: the user's corp host plus loopback.
             for (const spelling of [process.env.NO_PROXY, process.env.no_proxy]) {
                 expect(spelling).toContain("corp.example.com");
@@ -623,12 +580,10 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         );
         try {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
-            const outcome = await provider.embed(["through the dead proxy"], fakeSession).match(
-                () => "ok",
-                () => "err",
-            );
+            const failure = (await provider.embed(["through the dead proxy"], fakeSession))._unsafeUnwrapErr();
             // The embedding POST could not reach the loopback stub — proof the bypass matters.
-            expect(outcome).toBe("err");
+            expect(failure.message).toContain("Connection error");
+            expect(stub.getLastInputs()).toEqual([]);
         } finally {
             stub.stop();
             restoreProxyEnv();
@@ -642,10 +597,7 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         __setSidecarLauncherForTest(() => Promise.resolve(ok<StubHandle, ProviderError>({ baseURL: `${stub.origin}/v1`, origin: stub.origin, key, stop })));
         try {
             const provider = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
-            await provider.embed(["one"], fakeSession).match(
-                (v) => v,
-                () => null,
-            );
+            await awaitOk(provider.embed(["one"], fakeSession));
             expect(stop).toHaveBeenCalledTimes(0);
             stopLocalSidecar();
             expect(stop).toHaveBeenCalledTimes(1);
@@ -954,9 +906,9 @@ describe.skipIf(runtimeBin === null || !modelPresent)("real llama-server sidecar
         const provider = createLocalEmbeddingProvider({ modelPath: env.embeddingModelPath });
         try {
             const vectors = await awaitOk(provider.embed(["The sky is clear and blue today"], fakeSession));
-            expect(present(vectors).length).toBe(1);
-            expect(present(present(vectors)[0]).length).toBe(384);
-            const norm = Math.sqrt(present(present(vectors)[0]).reduce((s, x) => s + x * x, 0));
+            expect(vectors.length).toBe(1);
+            expect(present(vectors[0]).length).toBe(384);
+            const norm = Math.sqrt(present(vectors[0]).reduce((s, x) => s + x * x, 0));
             expect(Math.abs(norm - 1.0)).toBeLessThan(0.01);
         } finally {
             stopLocalSidecar();
