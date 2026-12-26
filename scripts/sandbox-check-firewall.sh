@@ -18,7 +18,7 @@
 #   5. An entrypoint override (--entrypoint sandbox-server) with
 #      SANDBOX_EGRESS_FIREWALL=1 fails closed at startup (verifyPrivilegeDrop).
 #
-# Usage: scripts/sandbox-check-firewall.sh [--image <ref>]
+# Usage: scripts/sandbox-check-firewall.sh [--image <ref>] [--env-from <container>]
 # Env:
 #   SANDBOX_BASE_IMAGE   the image to check (default sandbox-base:local)
 #   CTR                  docker or podman (default: whichever has a daemon)
@@ -26,10 +26,14 @@
 set -uo pipefail
 
 SANDBOX_BASE_IMAGE="${SANDBOX_BASE_IMAGE:-sandbox-base:local}"
+ENV_ARGS=()
 
 usage() {
     cat <<'EOF'
-Usage: scripts/sandbox-check-firewall.sh [--image <ref>]
+Usage: scripts/sandbox-check-firewall.sh [--image <ref>] [--env-from <container>]
+
+  --env-from   Mount the volumes of this container read-only, for an image that
+               holds no python3 of its own
 
 Environment:
   SANDBOX_BASE_IMAGE   Image reference to check (default: sandbox-base:local)
@@ -42,6 +46,11 @@ while [[ $# -gt 0 ]]; do
         --image)
             [[ $# -ge 2 ]] || { echo "error: --image requires an argument" >&2; exit 2; }
             SANDBOX_BASE_IMAGE="$2"
+            shift 2
+            ;;
+        --env-from)
+            [[ $# -ge 2 ]] || { echo "error: --env-from requires an argument" >&2; exit 2; }
+            ENV_ARGS=(--volumes-from "$2:ro")
             shift 2
             ;;
         -h|--help)
@@ -127,6 +136,7 @@ start_confined_container() { # start_confined_container <name> <token> [extra-ru
     shift 2
     CONTAINERS+=("$cname")
     "$CTR" run -d \
+        ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} \
         --name "$cname" \
         --user 0:0 \
         --cap-drop ALL \
@@ -214,13 +224,14 @@ print(json.dumps({"execId": exec_id, "command": cmd, "timeoutSeconds": 20}))
             echo "GET /exec/$exec_id returned HTTP $poll_code" >&2
             return 1
         fi
-        local status
-        status=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$out_json" 2>/dev/null || true)
-        if [[ "$status" == "completed" ]]; then
+        # The server sets the status before it stores the result, thus only the result ends the poll.
+        local exit_code
+        exit_code=$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("result") or {}).get("exitCode", ""))' "$out_json")
+        if [[ "$exit_code" == "0" ]]; then
             return 0
         fi
-        if [[ "$status" != "running" ]]; then
-            echo "exec $exec_id ended with status=$status" >&2
+        if [[ -n "$exit_code" ]]; then
+            echo "exec $exec_id ended with exitCode=$exit_code" >&2
             return 1
         fi
         sleep 0.2
@@ -492,6 +503,7 @@ if "$CTR" network create --ipv6 --subnet "$ULA_SUBNET" "$IPV6_NET" >/dev/null 2>
     PEER_CTR="inflexa-fw-e2e-peer-$RUN_ID"
     CONTAINERS+=("$PEER_CTR")
     "$CTR" run -d \
+        ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} \
         --name "$PEER_CTR" \
         --user 0:0 \
         --network "$IPV6_NET" \
@@ -691,6 +703,7 @@ OVERRIDE_ROOT_CTR="inflexa-fw-e2e-override-root-$RUN_ID"
 OVERRIDE_TOKEN="$(mint_token)"
 CONTAINERS+=("$OVERRIDE_ROOT_CTR")
 "$CTR" run -d \
+    ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} \
     --name "$OVERRIDE_ROOT_CTR" \
     --user 0:0 \
     --cap-drop ALL \
@@ -721,6 +734,7 @@ fi
 OVERRIDE_GID0_CTR="inflexa-fw-e2e-override-gid0-$RUN_ID"
 CONTAINERS+=("$OVERRIDE_GID0_CTR")
 "$CTR" run -d \
+    ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} \
     --name "$OVERRIDE_GID0_CTR" \
     --user 1000:0 \
     --cap-drop ALL \

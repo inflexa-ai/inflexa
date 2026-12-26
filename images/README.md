@@ -13,6 +13,14 @@ part of a large scientific file for a viewer. It runs no code of an agent, and i
 shares nothing with the sandbox images. Refer to its
 [README](./data-reader/README.md).
 
+## The thin sandbox image
+
+[`sandbox/`](./sandbox) is the next runtime image, on the new package system of
+[`inflexa-packages`](https://github.com/inflexa-ai/inflexa-packages). No workflow
+publishes it, and nothing uses it yet. It takes the exec server, the provenance
+hooks, and the entrypoint from `sandbox-base/`. Thus a change of one of these files
+changes the two images. Refer to its [README](./sandbox/README.md).
+
 ## The two sandbox images
 
 Two images, two roles. No variant exists, and no image layers on another.
