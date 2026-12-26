@@ -191,12 +191,23 @@ The view of each agent MUST give `modelRole`: the model role whose model the age
 
 ### Requirement: A chat edits a custom agent with no file outside its workspace
 
-`inflexa agent show` MUST print the prompt body and, for a custom agent, the digest of its file. `inflexa agent set --prompt-file <path>` MUST read the prompt body from a file. With `--analysis`, a relative path MUST read inside the workspace of that analysis, and a linked file or a file larger than 256 KiB MUST be refused. `inflexa agent clone --use` MUST make the new agent the active agent of its role. In a chat, a call of `agent set` with `--base-digest` MUST ask for approval.
+`inflexa agent show` MUST print the prompt body and, for a custom agent, the digest of its file. `inflexa agent set --prompt-file <path>` MUST read the prompt body from a file. With `--analysis`, a relative path MUST read inside the workspace of that analysis, and a linked file or a file larger than 256 KiB MUST be refused. `inflexa agent clone --use` MUST make the new agent the active agent of its role. In a chat, `run_inflexa` MUST add `--base-digest` to each call of `agent set` that has none, with the digest that the last successful `agent show` or `agent set` of that agent printed in the same thread. A digest in the description or the prompt of the agent MUST NOT count, and an `agent show` whose output is cut is no read. The digest needs no approval, given by the chat or added by the tool. If the thread read no digest of the agent, the tool MUST refuse the call, name `agent show`, and run nothing. A call that asks for approval for another reason, for example a file outside the workspace, MUST ask in each case.
 
 #### Scenario: The chat adds a rule to a copy of the chat agent
 
-- **WHEN** the chat clones `inflexa` with `--use`, reads the prompt and the digest with `agent show`, writes it with one more rule to `prompts/sketch.md`, and runs `agent set inflexa-sketch --prompt-file prompts/sketch.md --base-digest <digest>`
-- **THEN** only the call of `agent set` asks for approval, and the next message uses the new prompt
+- **WHEN** the chat clones `inflexa` with `--use`, reads the prompt with `agent show`, writes it with one more rule to `prompts/sketch.md`, and runs `agent set inflexa-sketch --prompt-file prompts/sketch.md`
+- **THEN** no call asks for approval, the tool sends the digest that `agent show` printed, and the next message uses the new prompt
+
+#### Scenario: The page changes an agent after the chat read it
+
+- **GIVEN** the chat read `lab-planner` with `agent show`, and then the page changed its prompt
+- **WHEN** the chat runs `agent set lab-planner --prompt-file prompts/planner.md`
+- **THEN** the command fails, and the file holds the prompt of the page
+
+#### Scenario: The chat changes an agent that it did not read
+
+- **WHEN** the chat runs `agent set lab-planner --description "Plans."` and did not read `lab-planner`
+- **THEN** the tool refuses the call and names `agent show`, and the file does not change
 
 ### Requirement: Export copies the file of a custom agent
 

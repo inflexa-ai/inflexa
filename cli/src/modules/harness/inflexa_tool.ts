@@ -22,7 +22,18 @@
 
 import { join } from "node:path";
 
-import { analysisScopeOf, defineTool, viewFields, viewJson, viewText, type AskRequest, type Tool, type ToolError, type ViewFields } from "@inflexa-ai/harness";
+import {
+    analysisScopeOf,
+    defineTool,
+    viewFields,
+    viewJson,
+    viewText,
+    type AskRequest,
+    type Scope,
+    type Tool,
+    type ToolError,
+    type ViewFields,
+} from "@inflexa-ai/harness";
 import type { Command } from "commander";
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
@@ -41,7 +52,7 @@ import { hasWhitespace } from "../../lib/text.ts";
 import { runAfter } from "../../lib/timer.ts";
 import { findAnalysesByRef } from "../../db/primary_query.ts";
 import { anchorPathForAnalysisId } from "../analysis/output.ts";
-import { classifyInflexaArgv, toEffectiveArgv } from "./inflexa_classify.ts";
+import { classifyInflexaArgv, toEffectiveArgv, type Classification } from "./inflexa_classify.ts";
 
 /** Combined cap on a run's captured output (stdout and stderr together), so one runaway command cannot overflow the turn's context. */
 const MAX_OUTPUT_CHARS = 60_000;
@@ -259,7 +270,7 @@ export function resolveInvocation(argv: readonly string[], opts: { isDevelopment
  * subprocess seam is injectable and the bound must hold for any seam.
  */
 function truncateOutput(text: string): string {
-    return text.length <= MAX_OUTPUT_CHARS ? text : text.slice(0, MAX_OUTPUT_CHARS) + "…[truncated]";
+    return text.length <= MAX_OUTPUT_CHARS ? text : text.slice(0, MAX_OUTPUT_CHARS) + CUT_MARK;
 }
 
 /**
@@ -285,6 +296,12 @@ function analysisValuesOf(argv: readonly string[]): string[] {
         else if (element.startsWith("--analysis=")) values.push(element.slice("--analysis=".length));
     }
     return values;
+}
+
+/** `argv` with `options` at its end, before a `--`, because each word after `--` is an operand. */
+function withOptions(argv: readonly string[], options: readonly string[]): string[] {
+    const end = argv.indexOf("--");
+    return end === -1 ? [...argv, ...options] : [...argv.slice(0, end), ...options, ...argv.slice(end)];
 }
 
 /** The {@link AnalysisTarget} of `argv` for the chat of `ownId`. A name counts as own when it resolves to `ownId`. */
@@ -350,7 +367,7 @@ function collectCapped(
         done,
         /** Stop reading (a pending read settles as done) — for a pipe a grandchild still holds open. */
         cancel: (): void => void reader.cancel().catch(() => {}),
-        text: (): string => (truncated ? text + "…[truncated]" : text),
+        text: (): string => (truncated ? text + CUT_MARK : text),
     };
 }
 
@@ -505,6 +522,24 @@ export type RunInflexaToolDeps = {
     readonly analysisIdOf?: (ref: string) => string | undefined;
 };
 
+/** What {@link collectCapped} and {@link truncateOutput} put at the end of an output that they cut. */
+const CUT_MARK = "…[truncated]";
+
+// Each pattern starts at the start of the output and ends before the first text that a person wrote, thus a digest in
+// the description or the prompt of an agent never matches.
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the text for a person has no parser.
+const SHOWN_DIGEST = /^\n {2}[^\n]+ {2}\((?!built-in)[^\n]*\)\n {2}digest: ([0-9a-f]{64}) /;
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the text for a person has no parser.
+const NEXT_DIGEST = /^Changed the [a-z ]+ of "[^"\n]*"\. The digest for the next change: ([0-9a-f]{64})\n/;
+const shownAgentSchema = z.object({ digest: z.hash("sha256").optional() });
+
+/** The digest that an `agent show` or an `agent set` printed. A cut output of `agent show` gives none, because the chat did not get the whole text. */
+function printedDigest(command: Extract<Classification, { kind: "action" }>, stdout: string): string | undefined {
+    if (command.grantKey === "inflexa agent set") return NEXT_DIGEST.exec(stdout)?.[1];
+    if (stdout.endsWith(CUT_MARK)) return undefined;
+    return command.setOptions.includes("json") ? JSON.parseWith(stdout, shownAgentSchema)?.digest : SHOWN_DIGEST.exec(stdout)?.[1];
+}
+
 /**
  * Build the `run_inflexa` conversation tool. Defaults wire the real host: the
  * baked dev/release channel, this process's `bun`/binary path, the source entry
@@ -527,6 +562,17 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
                 (rows) => rows[0]?.id,
                 () => undefined,
             ));
+    // The digest of the text of each agent that a chat read or wrote last, by analysis, thread, and agent. It is in
+    // memory only: after a restart of the server, a chat reads an agent again before it changes it.
+    const lastRead = new Map<string, string>();
+    /** The key in `lastRead` of the agent of an `agent show` or an `agent set`, or `undefined` for another command. */
+    const readKeyOf = (c: Classification, scope: Scope): string | undefined => {
+        if (c.kind !== "action" || (c.grantKey !== "inflexa agent show" && c.grantKey !== "inflexa agent set")) return undefined;
+        const { analysisId, threadId } = analysisScopeOf(scope);
+        return JSON.stringify([analysisId, threadId, c.operands[0]]);
+    };
+    /** Whether `c` changes an agent and names no digest. */
+    const needsDigest = (c: Classification): boolean => c.kind === "action" && c.grantKey === "inflexa agent set" && !c.setOptions.includes("baseDigest");
 
     return defineTool({
         id: "run_inflexa",
@@ -638,6 +684,20 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
                 // row, deliberately matching introspection's audit posture.
             }
 
+            const readKey = readKeyOf(c, ctx.session.scope);
+            const base = needsDigest(c) && readKey !== undefined ? lastRead.get(readKey) : undefined;
+            if (c.kind === "action" && needsDigest(c) && base === undefined) {
+                const id = c.operands[0] ?? "";
+                return ok({
+                    status: "blocked",
+                    message:
+                        `This chat did not read the agent "${id}", thus the change could go over text that you do not know. ` +
+                        `Run ["agent", "show", ${JSON.stringify(id)}], build the change on that text, then run this command again. ` +
+                        "A built-in agent has no digest and is read-only: change a clone of it. " +
+                        `If the output of "agent show" is cut, export the agent, change the copy, and import it with "--replace".`,
+                });
+            }
+
             // Introspection and an approved action both reach here and run the same way.
             //
             // The agent route of `store add` rides the hidden `--queued` flag (the
@@ -654,12 +714,14 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
                 const scoped = analysisScopeOf(ctx.session.scope);
                 const extra = ["--queued"];
                 if (analysisValuesOf(argv).length === 0) extra.push("--analysis", scoped.analysisId);
-                argv = [...argv, ...extra];
+                argv = withOptions(argv, extra);
             }
             // An import of the chat reads a relative path inside the workspace of its own analysis, the place where
             // its file tools write. The analysis comes from the trusted session scope, as for `store add` above.
             if (c.kind === "action" && isWorkspacePathPolicy(c.policy) && analysisValuesOf(argv).length === 0)
-                argv = [...argv, "--analysis", analysisScopeOf(ctx.session.scope).analysisId];
+                argv = withOptions(argv, ["--analysis", analysisScopeOf(ctx.session.scope).analysisId]);
+            // The approval prompt does not show the digest: it can only make the server refuse the change.
+            if (base !== undefined) argv = withOptions(argv, ["--base-digest", base]);
             const cmd = resolveInvocation(argv, { isDevelopment, execPath, scriptPath });
             // Run the child in the analysis's own folder, so a command that resolves its target from the
             // working directory lands on the chat's analysis rather than wherever this process happens to
@@ -675,9 +737,14 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
             const r = await runSubprocess(cmd, cwd, ctx.signal, { timeoutMs, idleTimeoutMs });
             // truncateOutput re-bounds here because the seam is injectable: the real
             // spawn already caps at source, but the contract must hold for any seam.
-            if (r.endedBy === "timeout") return ok({ status: "timed_out", stdout: truncateOutput(r.stdout), stderr: truncateOutput(r.stderr) });
+            const stdout = truncateOutput(r.stdout);
+            if (r.endedBy === "timeout") return ok({ status: "timed_out", stdout, stderr: truncateOutput(r.stderr) });
             if (r.endedBy === "cancel") return ok({ status: "cancelled" });
-            return ok({ status: "ran", exitCode: r.exitCode, stdout: truncateOutput(r.stdout), stderr: truncateOutput(r.stderr) });
+            const digest = c.kind === "action" && readKey !== undefined && r.exitCode === 0 ? printedDigest(c, stdout) : undefined;
+            if (readKey !== undefined && digest !== undefined) lastRead.set(readKey, digest);
+            // The chat saw a part of the text only, thus an older read of the agent does not count any more.
+            else if (readKey !== undefined && r.exitCode === 0) lastRead.delete(readKey);
+            return ok({ status: "ran", exitCode: r.exitCode, stdout, stderr: truncateOutput(r.stderr) });
         },
     });
 }

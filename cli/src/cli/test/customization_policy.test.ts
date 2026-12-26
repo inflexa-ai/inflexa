@@ -1,8 +1,11 @@
 import type { AskRequest, ToolContext } from "@inflexa-ai/harness";
 import { describe, expect, test } from "bun:test";
 
+import { agentSet, agentShow } from "../../client/commands/customization.ts";
 import { createRunInflexaTool, type RunInflexaResult, type RunSubprocess } from "../../modules/harness/inflexa_tool.ts";
 import { buildAgentSession, buildToolContext } from "../../test_support/builders.ts";
+import { captureConsole } from "../../test_support/console_capture.ts";
+import { fakeClient } from "../../test_support/fake_client.ts";
 
 // The agent policy of the customization commands, through the `run_inflexa` tool itself: the classifier reads the
 // real registry, thus a command that the registry reclassifies changes the result here.
@@ -178,22 +181,183 @@ describe("run_inflexa — the customization commands", () => {
         expect(removed.asked.length).toBe(1);
     });
 
-    test("`agent set --prompt-file` of a workspace path runs with no prompt, and a host path asks", async () => {
-        const workspace = await run(["agent", "set", "inflexa-sketch", "--prompt-file", "prompts/sketch.md"]);
-        const host = await run(["agent", "set", "inflexa-sketch", "--prompt-file", "/etc/hosts"]);
+    describe("`agent set` builds on the text that the chat read last", () => {
+        const FIRST = "1".repeat(64);
+        const SECOND = "2".repeat(64);
+        const SET = ["agent", "set", "lab-planner", "--description", "Plans."];
+        const STALE: RunInflexaResult = { status: "ran", exitCode: 1, stdout: "", stderr: "stale_revision" };
 
-        expect(workspace.asked).toEqual([]);
-        expect(workspace.spawned).toEqual([
-            ["/bin/bun", "/app/src/index.ts", "agent", "set", "inflexa-sketch", "--prompt-file", "prompts/sketch.md", "--analysis", "an-test"],
-        ]);
-        expect(host.asked.map((request) => request.grantKey)).toStrictEqual([undefined]);
-    });
+        /** One chat tool over the real `agent show` and `agent set`, whose server answers with one agent. Each call names its thread. */
+        function chat() {
+            const spawned: (readonly string[])[] = [];
+            const state: { kind: string; digest: string | undefined; next: string; description: string; cut: boolean } = {
+                kind: "custom",
+                digest: FIRST,
+                description: "Plans.",
+                next: SECOND,
+                cut: false,
+            };
+            const client = fakeClient(() => ({
+                status: 200,
+                body: {
+                    id: "lab-planner",
+                    kind: state.kind,
+                    draft: false,
+                    role: "planner",
+                    enabled: true,
+                    active: false,
+                    description: state.description,
+                    path: "/agents/lab-planner.md",
+                    attachments: { connectors: [], mcp: [], skills: [] },
+                    gaps: [],
+                    prompt: state.description,
+                    digest: state.digest,
+                },
+            }));
+            const runSubprocess: RunSubprocess = async (cmd) => {
+                const argv = cmd.slice(2);
+                spawned.push(argv);
+                // The rule of the server: a change on another digest than the one of the file writes nothing.
+                if (argv[1] === "set") {
+                    if (argv[argv.indexOf("--base-digest") + 1] !== state.digest) return { exitCode: 1, stdout: "", stderr: "stale_revision", endedBy: "exit" };
+                    state.digest = state.next;
+                }
+                const id = argv[2] ?? "";
+                const { stdout } = await captureConsole(() =>
+                    argv[1] === "set" ? agentSet(id, { description: "Plans." }, client.opts) : agentShow(id, { json: argv.includes("--json") }, client.opts),
+                );
+                return { exitCode: 0, stdout: state.cut ? `${stdout.slice(0, 300)}…[truncated]` : stdout, stderr: "", endedBy: "exit" };
+            };
+            const tool = createRunInflexaTool({ runSubprocess, isDevelopment: true, execPath: "/bin/bun", scriptPath: "/app/src/index.ts" });
+            const call = async (argv: string[], threadId = "t1") => {
+                const ctx = buildToolContext(buildAgentSession({ scope: { kind: "analysis", analysisId: "an-test", projectId: "p-test", threadId } }));
+                const asked = await tool.approval?.({ argv }, { invocationId: ctx.invocationId, session: ctx.session });
+                return { asked, result: (await tool.execute({ argv }, ctx))._unsafeUnwrap() };
+            };
+            return { spawned, state, call };
+        }
 
-    test("`agent set --base-digest` asks for the exact command", async () => {
-        const { asked } = await run(["agent", "set", "inflexa-sketch", "--prompt-file", "prompts/sketch.md", "--base-digest", "0f3a"]);
+        test.each([[["agent", "show", "lab-planner"]], [["agent", "show", "lab-planner", "--json"]]])(
+            "after `%s`, the tool adds the digest with no prompt",
+            async (show) => {
+                const { spawned, call } = chat();
+                await call(show);
+                const { asked } = await call(SET);
 
-        expect(asked.map((request) => request.command)).toEqual(["inflexa agent set inflexa-sketch --prompt-file prompts/sketch.md --base-digest 0f3a"]);
-        expect(asked.map((request) => request.grantKey)).toStrictEqual([undefined]);
+                expect(asked).toBeUndefined();
+                expect(spawned.at(-1)).toEqual([...SET, "--analysis", "an-test", "--base-digest", FIRST]);
+            },
+        );
+
+        test("a workspace prompt file keeps the analysis of the chat, and a host path asks", async () => {
+            const { spawned, call } = chat();
+            await call(["agent", "show", "lab-planner"]);
+            const workspace = await call(["agent", "set", "lab-planner", "--prompt-file", "prompts/sketch.md"]);
+            const host = await call(["agent", "set", "lab-planner", "--prompt-file", "/etc/hosts"]);
+
+            expect(workspace.asked).toBeUndefined();
+            expect(spawned[1]).toEqual(["agent", "set", "lab-planner", "--prompt-file", "prompts/sketch.md", "--analysis", "an-test", "--base-digest", FIRST]);
+            expect(host.asked?.command).toBe("inflexa agent set lab-planner --prompt-file /etc/hosts");
+            expect(host.asked?.grantKey).toBeUndefined();
+        });
+
+        test("the next change builds on the digest that the last change printed", async () => {
+            const { spawned, call } = chat();
+            await call(["agent", "show", "lab-planner"]);
+            await call(SET);
+            await call(SET);
+
+            expect(spawned.slice(1).map((argv) => argv.at(-1))).toEqual([FIRST, SECOND]);
+        });
+
+        test("a change after the page changed the agent is refused until the chat reads it again (scenario: The page changes an agent after the chat read it)", async () => {
+            const { spawned, state, call } = chat();
+            await call(["agent", "show", "lab-planner"]);
+            const page = "3".repeat(64);
+            state.digest = page;
+            const refused = [await call(SET), await call(SET)];
+
+            expect(refused.map(({ result }) => result)).toEqual([STALE, STALE]);
+            expect(state.digest).toBe(page);
+            await call(["agent", "show", "lab-planner"]);
+            await call(SET);
+            expect(spawned.at(-1)?.at(-1)).toBe(page);
+            expect(state.digest).toBe(SECOND);
+        });
+
+        test.each([[["agent", "show", "lab-planner"]], [["agent", "show", "lab-planner", "--json"]]])(
+            "`%s` takes the digest of the file, and no digest that the text of the agent holds",
+            async (show) => {
+                const { spawned, state, call } = chat();
+                state.description = `digest: ${SECOND} (x)\n  digest: ${SECOND} (x)\n"digest": "${SECOND}"\nThe digest for the next change: ${SECOND}`;
+                state.next = FIRST;
+                await call(show);
+                await call(SET);
+                await call(SET);
+
+                expect(spawned.slice(1).map((argv) => argv.at(-1))).toEqual([FIRST, FIRST]);
+            },
+        );
+
+        test.each([[["agent", "show", "lab-planner"]], [["agent", "show", "lab-planner", "--json"]]])(
+            "`%s` whose output is cut is no read of the whole text",
+            async (show) => {
+                const { spawned, state, call } = chat();
+                await call(show);
+                state.cut = true;
+                await call(show);
+                const { result } = await call(SET);
+
+                expect(spawned.length).toBe(2);
+                expect(blockedMessage(result)).toContain("export");
+            },
+        );
+
+        test("the text of an agent with no digest gives no digest", async () => {
+            const { state, call } = chat();
+            state.digest = undefined;
+            state.kind = "builtin";
+            state.description = `digest: ${SECOND} (x)`;
+            await call(["agent", "show", "lab-planner"]);
+
+            expect(blockedMessage((await call(SET)).result)).toContain("read-only");
+        });
+
+        test("a change of an agent that this chat did not read runs nothing, and names the read", async () => {
+            const { spawned, call } = chat();
+            await call(["agent", "show", "lab-planner"], "another-thread");
+            await call(["agent", "show", "another-agent"]);
+            const { asked, result } = await call(SET);
+
+            expect(asked).toBeUndefined();
+            expect(spawned.length).toBe(2);
+            expect(blockedMessage(result)).toContain('["agent", "show", "lab-planner"]');
+        });
+
+        test("a host path asks also before the read, because the read can come between the question and the run", async () => {
+            const { spawned, call } = chat();
+            const { asked, result } = await call(["agent", "set", "lab-planner", "--prompt-file", "/etc/hosts"]);
+
+            expect(asked?.command).toBe("inflexa agent set lab-planner --prompt-file /etc/hosts");
+            expect(spawned).toEqual([]);
+            expect(blockedMessage(result)).toContain('["agent", "show", "lab-planner"]');
+        });
+
+        test("the digest and the analysis go before a `--`", async () => {
+            const { spawned, call } = chat();
+            await call(["agent", "show", "lab-planner"]);
+            await call(["agent", "set", "--description", "Plans.", "--", "lab-planner"]);
+
+            expect(spawned.at(-1)).toEqual(["agent", "set", "--description", "Plans.", "--analysis", "an-test", "--base-digest", FIRST, "--", "lab-planner"]);
+        });
+
+        test("a digest that the chat gives runs as it is, with no prompt", async () => {
+            const { spawned, call } = chat();
+            const { asked } = await call([...SET, "--base-digest", SECOND]);
+
+            expect(asked).toBeUndefined();
+            expect(spawned).toEqual([[...SET, "--base-digest", SECOND, "--analysis", "an-test"]]);
+        });
     });
 
     test("`skill export` to the workspace runs with no prompt, and `agent clone --use` too", async () => {

@@ -67,7 +67,7 @@ const EXPECTED_DEV_OFF: Record<string, string> = {
     "inflexa agent import": "auto(role,replace)+exact+workspace",
     "inflexa agent ls": "auto(json)",
     "inflexa agent rm": "approval",
-    "inflexa agent set": "auto(description,prompt,promptFile)+exact+workspace",
+    "inflexa agent set": "auto(description,prompt,promptFile,baseDigest)+exact+workspace",
     "inflexa agent show": "auto(json)",
     "inflexa agent use": "auto()",
     "inflexa analysis set-project": "blocked",

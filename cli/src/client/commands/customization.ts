@@ -121,9 +121,10 @@ function printGaps(agent: AgentView, indent: string): void {
 function printAgent(agent: AgentDetail): void {
     const active = agent.active && agent.role !== "executor" ? ", active" : "";
     console.log(`\n  ${agent.id}  (${agentKindLabel(agent)}, ${agent.role}, ${agent.enabled ? "on" : "off"}${active})`);
+    // Before each text of the agent: `run_inflexa` reads the digest from this line, and a description can hold the same words.
+    if (agent.digest !== undefined) console.log(`  digest: ${agent.digest} (for \`agent set --base-digest\`, when a change builds on this text)`);
     if (agent.description.length > 0) console.log(`  ${agent.description}`);
     if (agent.path !== undefined) console.log(`  file: ${agent.path}`);
-    if (agent.digest !== undefined) console.log(`  digest: ${agent.digest} (for \`agent set --base-digest\`, when a change builds on this text)`);
     printAttachments("attachments:", agent.attachments);
     if (agent.change !== undefined) {
         printAttachments("added by you:", agent.change.add);
