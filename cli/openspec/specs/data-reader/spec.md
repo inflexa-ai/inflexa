@@ -144,7 +144,7 @@ The server SHALL open the file when it makes the grant, and SHALL give its byte 
 
 ### Requirement: The answer tells why the reader does not run
 
-When the reader cannot run, a grant SHALL get 404 `reader_unavailable` with `details.reason` and a message for the person. The reason is `no_engine`, `engine_stopped`, `no_image`, or `start_failed`. While a start takes longer than 5 seconds, a grant SHALL get 503 `reader_starting` with `Retry-After`. Its `details.reason` SHALL be `download` while the image downloads, and `start` for the rest of the start. During a download, `details.bytes` SHALL be the size of the whole download when the registry tells it, and SHALL be absent when not. The read of the size SHALL NOT hold up or fail the download. The next grant SHALL try again.
+When the reader cannot run, a grant SHALL get 404 `reader_unavailable` with `details.reason` and a message for the person. The reason is `no_engine`, `engine_stopped`, or `start_failed`. While a start takes longer than 5 seconds, a grant SHALL get 503 `reader_starting` with `Retry-After`. Its `details.reason` SHALL be `download` while the image downloads, and `start` for the rest of the start. During a download, `details.bytes` SHALL be the size of the whole download when the registry tells it, and SHALL be absent when not. The read of the size SHALL NOT hold up or fail the download. The next grant SHALL try again.
 
 #### Scenario: No container engine
 
@@ -157,10 +157,10 @@ When the reader cannot run, a grant SHALL get 404 `reader_unavailable` with `det
 - **WHEN** a client asks for a grant, the person starts the engine, and the client asks again
 - **THEN** the first answer has the reason `engine_stopped`, and the second one is a grant
 
-#### Scenario: A build with no image
+#### Scenario: The image of a release build
 
-- **WHEN** a release build that names no image of the reader gets a request for a grant
-- **THEN** the answer is 404 `reader_unavailable` with the reason `no_image`
+- **WHEN** a release build starts the reader
+- **THEN** it takes the public image that the build names by its tag and its digest, and no variable changes that
 
 #### Scenario: A slow start
 

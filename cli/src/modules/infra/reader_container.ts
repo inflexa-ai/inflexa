@@ -22,8 +22,8 @@ import { sleepUntilAbort } from "../../lib/timer.ts";
 /** The container of the data reader. The name is its one handle: a start, the stop of the server, and `inflexa down` remove it by the name. */
 export const READER_CONTAINER_NAME = `${env.stackName}-reader`;
 
-// TODO(extend): the reference with its tag and digest, when the image is published. It must know the setting HOST.
-const DATA_READER_IMAGE: string | null = null;
+// The digest is of the multi-platform index. A new image must know the setting HOST, which {@link readerRunArgs} gives for the host network.
+const DATA_READER_IMAGE = "ghcr.io/inflexa-ai/data-reader:20261226-dbf8715@sha256:f593d3a16536bdfc2e7dbada7957a5f4bb7ae0f1afcd77bda0ebab01c8e7a6c2";
 
 const READER_PORT = 8080;
 const READER_MEMORY_GB = 4;
@@ -237,7 +237,6 @@ async function reach(rt: ContainerRuntime, network: ReaderNetwork, storagePort: 
  */
 export async function startReaderContainer(storagePort: number, signal: AbortSignal, onStep: OnReaderStep): Promise<Result<RunningReader, ReaderFault>> {
     const image = env.dataReaderImage ?? DATA_READER_IMAGE;
-    if (image === null) return err({ reason: "no_image", message: "This version of Inflexa does not have the data reader." });
     const rt = selectedRuntime();
     if (rt === null) return err({ reason: "no_engine", message: runtimes.docker.notFoundHint });
     const ready = await ResultAsync.fromPromise(ensureReady(rt), messageOf);

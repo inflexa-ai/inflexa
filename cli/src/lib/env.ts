@@ -364,6 +364,11 @@ export function sandboxIdlePeriodMs(channel: string | undefined, raw: string | u
     return raw.trim() !== "" && Number.isInteger(ms) && ms > 0 ? ms : undefined;
 }
 
+/** The image of the data reader from `INFLEXA_DATA_READER_IMAGE`, in a development build only. A production build runs only its pinned image. */
+export function devReaderImage(channel: string | undefined, raw: string | undefined): string | undefined {
+    return isDevelopmentBuild(channel) ? raw || undefined : undefined;
+}
+
 /**
  * The host ports the stack binds and the host-side mount/compose paths it binds — split into pure
  * helpers so the whole stack identity derives from ONE channel signal ({@link isDevelopmentBuild} over the
@@ -906,7 +911,7 @@ export const env = Object.freeze({
     /** {@link sandboxIdlePeriodMs} of `INFLEXA_SANDBOX_IDLE_MS`. A dev-only variable, thus it is not in envDoc/--help. */
     sandboxIdlePeriodMs: sandboxIdlePeriodMs(bakedEnv.buildChannel, process.env.INFLEXA_SANDBOX_IDLE_MS),
     /** The local image of the data reader that a dev build runs. A production build ignores the variable, thus it is not in envDoc/--help. */
-    dataReaderImage: isDevelopmentBuild(bakedEnv.buildChannel) ? process.env.INFLEXA_DATA_READER_IMAGE || undefined : undefined,
+    dataReaderImage: devReaderImage(bakedEnv.buildChannel, process.env.INFLEXA_DATA_READER_IMAGE),
 });
 
 /** {@link engineRefusal} of this process now. It reads the variable of compose at each call, because an engine command inherits it at its spawn. */

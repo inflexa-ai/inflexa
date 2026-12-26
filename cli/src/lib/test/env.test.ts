@@ -21,6 +21,7 @@ import {
     resolveDataRoot,
     resolveEmbeddingApiKey,
     resolveModelApiKey,
+    devReaderImage,
     sandboxIdlePeriodMs,
     serverChildEnv,
     serverFsPoolSize,
@@ -50,6 +51,14 @@ describe("isDevelopmentBuild", () => {
     test("any other channel → development build", () => {
         expect(isDevelopmentBuild("development")).toBe(true);
         expect(isDevelopmentBuild("beta")).toBe(true);
+    });
+});
+
+describe("devReaderImage", () => {
+    test("a production build runs no other image of the data reader (scenario: The image of a release build)", () => {
+        expect(devReaderImage("production", "whole/data-reader:local")).toBeUndefined();
+        expect(devReaderImage("development", "whole/data-reader:local")).toBe("whole/data-reader:local");
+        expect(devReaderImage("development", "")).toBeUndefined();
     });
 });
 
