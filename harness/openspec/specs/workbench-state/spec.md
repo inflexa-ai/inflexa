@@ -1,7 +1,7 @@
 # workbench-state Specification
 
 ## Purpose
-Define the kept state of the workbench: one state for each person and each analysis. The state holds what the page needs to show the same workbench again. The harness keeps it and does not read its content.
+Define the kept state of the workbench: one state for each person and each analysis. The state holds what the page needs to show the same workbench again. The harness keeps it. It reads the content only to change the path of a file that moved.
 
 A host gives the routes. It takes the person from the session, checks the access to the analysis, and checks the types of a request. The page owns the shape of the state and the format number.
 
@@ -117,3 +117,16 @@ The harness MUST count the nested objects and arrays of a state, with the state 
 - **GIVEN** a state at revision 1
 - **WHEN** a host writes a state with a cycle or with a big integer
 - **THEN** the write gives a database error, and the state and the revision stay
+
+### Requirement: The paths of a state move with their files
+
+When a look finds moved files, the harness MUST change each text of a stored state that is the old path of such a file, as an agent names it. It MUST change nothing else of the state, and it MUST increase the revision by 1. A state with no such path MUST stay as it is, and so MUST a state that the new paths make too large for a write. This is the one case in which the harness reads the content of a state.
+
+#### Scenario: An open tab of a moved file
+- **GIVEN** a state at revision 3 with the text `/project/src1/raw/a.tif`
+- **WHEN** the file moves to `2026/a.tif`, and a look runs
+- **THEN** the state has the text `/project/src1/2026/a.tif` and the revision 4
+
+#### Scenario: A window with the old state
+- **WHEN** a window writes with revision 3 after the look
+- **THEN** it gets a stale-revision error with revision 4
