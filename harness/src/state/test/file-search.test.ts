@@ -82,6 +82,7 @@ async function listed(owner: WriteOwner, paths: readonly string[], columns: stri
         columns,
         version: "v1",
         modifiedAt: "2026-12-01T00:00:00.000Z",
+        fileKey: null,
         kind: "file",
     }));
     (await upsertListedItems(pool, owner, items))._unsafeUnwrap();
@@ -415,6 +416,7 @@ describe("searchFiles", () => {
                     columns: null,
                     version: "d1",
                     modifiedAt: "2026-12-01T00:00:00.000Z",
+                    fileKey: null,
                     kind: "dataset",
                     dataset: "zarr",
                     members: 501,
@@ -710,7 +712,7 @@ describe("one file gives one hit", () => {
     beforeEach(async () => {
         await output(A, DE, ["gene", "padj"]);
         await notes(A, [itemNote(DE, "the note of the step")]);
-        (await recordStoredFiles(pool, place, [{ path: DE, sizeBytes: 10, version: "v1" }]))._unsafeUnwrap();
+        (await recordStoredFiles(pool, place, [{ path: DE, sizeBytes: 10, version: "v1", fileKey: null }]))._unsafeUnwrap();
         await listed(DRIVE, [COPY]);
         (await copyOutputColumns(pool, place.indexRootId, [place]))._unsafeUnwrap();
     });
@@ -759,6 +761,7 @@ describe("one file gives one hit", () => {
                     columns: null,
                     version: "v1",
                     modifiedAt: "2026-12-01T00:00:00Z",
+                    fileKey: null,
                 },
             ])
         )._unsafeUnwrap();
@@ -1203,14 +1206,23 @@ describe("an output that its open output place lists again is open", () => {
     });
 
     async function storedGone(path: string): Promise<void> {
-        const files = [{ path, sizeBytes: 10, version: "v1" }];
+        const files = [{ path, sizeBytes: 10, version: "v1", fileKey: null }];
         (await recordStoredFiles(pool, { analysisId: "A", indexRootId: "gone", folder: "out" }, files))._unsafeUnwrap();
     }
 
     type Other = { version?: string; sizeBytes?: number } | Extract<ItemShape, { kind: "dataset" }>;
 
     async function listedAt(indexRootId: string, path: string, over: Other = {}): Promise<void> {
-        const item = { path, sizeBytes: 10, format: "csv", columns: null, version: "v1", modifiedAt: "2026-12-01T00:00:00.000Z", kind: "file" as const };
+        const item = {
+            path,
+            sizeBytes: 10,
+            format: "csv",
+            columns: null,
+            version: "v1",
+            modifiedAt: "2026-12-01T00:00:00.000Z",
+            kind: "file" as const,
+            fileKey: null,
+        };
         (await upsertListedItems(pool, { kind: "index_root", indexRootId }, [{ ...item, ...over }]))._unsafeUnwrap();
     }
 
@@ -1233,7 +1245,7 @@ describe("an output that its open output place lists again is open", () => {
     it("looks for each output in the folder of its own analysis", async () => {
         await output(B, DE);
         await notes(B, [itemNote(DE, "treated controls")]);
-        const files = [{ path: DE, sizeBytes: 10, version: "v1" }];
+        const files = [{ path: DE, sizeBytes: 10, version: "v1", fileKey: null }];
         (await recordStoredFiles(pool, { analysisId: "B", indexRootId: "gone", folder: "out" }, files))._unsafeUnwrap();
         const both = { ...reach, analysisIds: ["A", "B"], outputs: [place, { analysisId: "B", indexRootId: "d1", folder: "b-out" }] };
         await listedAt("d1", `b-out/${DE}`);
@@ -1246,7 +1258,7 @@ describe("an output that its open output place lists again is open", () => {
     it("opens nothing for a stored copy in a protected index root, also when another analysis has the same copy at the same place", async () => {
         await output(B, DE);
         await notes(B, [itemNote(DE, "treated controls")]);
-        const files = [{ path: DE, sizeBytes: 10, version: "v1" }];
+        const files = [{ path: DE, sizeBytes: 10, version: "v1", fileKey: null }];
         (await recordStoredFiles(pool, { analysisId: "B", indexRootId: "shut", folder: "out" }, files))._unsafeUnwrap();
         await listedAt("d1", `out/${DE}`);
         const both: FileSearchReach = {
@@ -1319,7 +1331,7 @@ describe("a protected file matches by its name and its path only", () => {
     });
 
     async function stored(analysisId: string, indexRootId: string, paths: readonly string[]): Promise<void> {
-        const files = paths.map((path) => ({ path, sizeBytes: 10, version: "v1" }));
+        const files = paths.map((path) => ({ path, sizeBytes: 10, version: "v1", fileKey: null }));
         (await recordStoredFiles(pool, { analysisId, indexRootId, folder: "out" }, files))._unsafeUnwrap();
     }
 

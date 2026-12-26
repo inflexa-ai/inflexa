@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { AnalogicalReasonerOutputSchema } from "../analogy-report.js";
 import type { FileReferenceEntry, FileTreeEntry } from "../chat-parts.js";
+import { FileRegionSchema } from "../file-regions.js";
 import { ToolCallOutcomeSchema } from "./chat-events.js";
 import { TokenUsageRollupSchema } from "./usage.js";
 
@@ -549,6 +550,14 @@ export const ToolProgressPartSchema = z.object({
     text: z.string(),
 });
 
+// ── Region of a file ────────────────────────────────────────────────
+
+export const FileRegionPartSchema = z.object({
+    type: z.literal("data-file-region"),
+    path: z.string().min(1),
+    region: FileRegionSchema,
+});
+
 // ── Sub-agent activity ──────────────────────────────────────────────
 
 export const SubAgentActivityEntrySchema = z.object({
@@ -600,4 +609,5 @@ export const ChatPartSchema = z.discriminatedUnion("type", [
     ModelRetryPartSchema,
     ModelRefusalPartSchema,
     ToolProgressPartSchema,
+    FileRegionPartSchema,
 ]);

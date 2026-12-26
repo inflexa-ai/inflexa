@@ -3,7 +3,7 @@ import { describe, test, expect } from "bun:test";
 import { inProcessSubAgent } from "../../loop/sub-agent.js";
 import { collapseWhitespace } from "../../lib/text.js";
 import { join } from "node:path";
-import { ok } from "neverthrow";
+import { ok, okAsync } from "neverthrow";
 import { z } from "zod";
 import { Pool } from "pg";
 
@@ -68,6 +68,7 @@ function makeAgentDeps(hostTools?: readonly Tool[], webSearch?: WebSearchEngine,
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         embedding: unusedEmbedding,
         workspaceFs: makeFakeWorkspaceFs(),
+        canMakeRegion: () => okAsync(true),
         model: "anthropic/claude-opus-4-7",
         executeAnalysisWorkflow: refuseExecuteAnalysis,
         anchorReportSession: refuseAnchorReportSession,
@@ -187,6 +188,8 @@ describe("createConversationAgent", () => {
             "workspace_search",
             "read_file",
             "grep",
+            "read_file_regions",
+            "draw_file_region",
             "render_template",
             "write_file",
             "edit_file",

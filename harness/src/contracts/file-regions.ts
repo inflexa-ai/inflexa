@@ -16,10 +16,10 @@ export const MAX_FILE_REGIONS = 200;
 export const MIN_REGION_CORNERS = 3;
 export const MAX_REGION_CORNERS = 64;
 
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- no builtin tests the control characters of Unicode. With `u`, `Cs` is only an unpaired surrogate.
-const REFUSED = /[\p{Cc}\p{Cs}]/u;
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- no builtin tests a set of code points: the control characters, the separators of lines, and the marks of a text direction, which can show a name as another one. With `u`, `Cs` is only an unpaired surrogate.
+const REFUSED = /[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c\ufeff]/u;
 
-/** Text of 1 to `most` code points with no control character. The database cannot hold an unpaired surrogate. */
+/** Text of 1 to `most` code points with no control character and no mark of a text direction. The database cannot hold an unpaired surrogate. */
 const text = (most: number): z.ZodString =>
     z.string().refine((value) => value !== "" && value.length <= 2 * most && Array.from(value).length <= most && !REFUSED.test(value), {
         message: `1 to ${String(most)} characters, and no control character`,
@@ -72,8 +72,11 @@ export type DrawnRegion = z.infer<typeof DrawnRegionSchema>;
 export const NewFileRegionSchema = z.strictObject({ path: z.string().min(1), ...DrawnRegionSchema.shape });
 export type NewFileRegion = z.infer<typeof NewFileRegionSchema>;
 
-export const RenameFileRegionSchema = z.strictObject({ name: RegionNameSchema });
-export type RenameFileRegion = z.infer<typeof RenameFileRegionSchema>;
+/** The body of a change of a region: its name, its place, or both. The kind of the place cannot change. */
+export const UpdateFileRegionSchema = z
+    .strictObject({ name: RegionNameSchema.optional(), place: RegionPlaceSchema.optional() })
+    .refine(({ name, place }) => name !== undefined || place !== undefined, { message: "a name, a place, or both" });
+export type UpdateFileRegion = z.infer<typeof UpdateFileRegionSchema>;
 
 /** A region as each host gives it. An app can be older than its host, thus a member that it does not know is no fault. */
 export const FileRegionSchema = z.object({

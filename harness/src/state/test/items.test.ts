@@ -11,6 +11,7 @@ import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { FolderShape } from "../../input-scan/datasets.js";
 import type { Connectable } from "../../lib/db-result.js";
+import { presentAt } from "../../lib/present.js";
 import type { Querier } from "../db.js";
 import { setItemGroups, upsertNotes } from "../file-notes.js";
 import { initCortexState } from "../init.js";
@@ -38,7 +39,6 @@ import {
     recordStoredFiles,
     replaceStepItems,
     setArtifactIds,
-    updateFileIds,
     upsertListedItems,
     upsertSessionItem,
     upsertStepItems,
@@ -103,8 +103,8 @@ function sessionItem(path: string, origin: ItemOf<"thread">["origin"] = { by: "t
     return { path, sizeBytes: 3, format: null, columns: null, origin };
 }
 
-function listed(path: string, version = "v1", over: Partial<{ sizeBytes: number; columns: string[] | null }> = {}): ListedItem {
-    return { path, sizeBytes: 10, format: "csv", columns: null, version, modifiedAt: "2026-12-01T00:00:00.000Z", kind: "file", ...over };
+function listed(path: string, version = "v1", over: Partial<{ sizeBytes: number; columns: string[] | null; fileKey: string | null }> = {}): ListedItem {
+    return { path, sizeBytes: 10, format: "csv", columns: null, version, modifiedAt: "2026-12-01T00:00:00.000Z", kind: "file", fileKey: null, ...over };
 }
 
 const listedDataset = (path: string, dataset: "zarr" | "10x" | "dicom" | "indexed", members = 3, anySliceName = false): ListedItem => {
@@ -123,6 +123,11 @@ type ItemRow = {
     created_at: Date;
     changed_at: Date;
 };
+
+/** The external id of a stored file, as the host writes it with its own statement. */
+async function setFileId(artifactId: string, fileId: string): Promise<void> {
+    await pool.query({ text: "UPDATE cortex_items SET file_id = $2 WHERE artifact_id = $1", values: [artifactId, fileId] });
+}
 
 async function rowsOf(ownerId: string): Promise<ItemRow[]> {
     const { rows } = await pool.query<ItemRow>({ text: "SELECT * FROM cortex_items WHERE owner_id = $1 ORDER BY path", values: [ownerId] });
@@ -263,7 +268,7 @@ describe("the writes of the files that the harness wrote", () => {
         const path = "runs/r1/s1/output/a.csv";
         (await upsertSessionItem(pool, owner, sessionItem(path, { by: "thread", threadId: "t1", hash: "sha256:old" })))._unsafeUnwrap();
         (await setArtifactIds(pool, owner.analysisId, [{ path, artifactId: "art-1" }]))._unsafeUnwrap();
-        (await updateFileIds(pool, [{ artifactId: "art-1", fileId: "file-1" }]))._unsafeUnwrap();
+        await setFileId("art-1", "file-1");
         const [before] = await rowsOf(owner.analysisId);
 
         (await upsertStepItems(pool, owner, [stepItem(path, { columns: ["gene", "padj\u0007"] })]))._unsafeUnwrap();
@@ -469,7 +474,7 @@ describe("the versions of stored files", () => {
         (await upsertSessionItem(pool, owner, chat))._unsafeUnwrap();
         (await upsertListedItems(pool, owner, [input]))._unsafeUnwrap();
         (await setArtifactIds(pool, owner.analysisId, [{ path: output.path, artifactId: "art-stored" }]))._unsafeUnwrap();
-        (await updateFileIds(pool, [{ artifactId: "art-stored", fileId: "file-stored" }]))._unsafeUnwrap();
+        await setFileId("art-stored", "file-stored");
         (
             await upsertNotes(pool, owner, [
                 { note: { target: "item", path: output.path, note: { description: "results", kind: "result-table" } }, embedding: null, textDigest: null },
@@ -483,11 +488,11 @@ describe("the versions of stored files", () => {
             [chat.path, "drive-chat"],
         ]);
         const files = [
-            { path: output.path, version: "drive-output", sizeBytes: output.sizeBytes },
-            { path: chat.path, version: "drive-chat", sizeBytes: chat.sizeBytes },
-            { path: wrongSize.path, version: "drive-old", sizeBytes: wrongSize.sizeBytes - 1 },
-            { path: input.path, version: "drive-input", sizeBytes: input.sizeBytes },
-            { path: "missing.csv", version: "drive-missing", sizeBytes: 10 },
+            { path: output.path, version: "drive-output", sizeBytes: output.sizeBytes, fileKey: null },
+            { path: chat.path, version: "drive-chat", sizeBytes: chat.sizeBytes, fileKey: null },
+            { path: wrongSize.path, version: "drive-old", sizeBytes: wrongSize.sizeBytes - 1, fileKey: null },
+            { path: input.path, version: "drive-input", sizeBytes: input.sizeBytes, fileKey: null },
+            { path: "missing.csv", version: "drive-missing", sizeBytes: 10, fileKey: null },
         ];
 
         expect((await recordStoredFiles(pool, place, files))._unsafeUnwrap()).toBe(2);
@@ -506,7 +511,7 @@ describe("the versions of stored files", () => {
     it("changes the stored index root when the version stays the same", async () => {
         const owner = analysis("stored-move");
         const file = stepItem("runs/r1/s1/output/a.csv");
-        const files = [{ path: file.path, sizeBytes: file.sizeBytes, version: "v1" }];
+        const files = [{ path: file.path, sizeBytes: file.sizeBytes, version: "v1", fileKey: null }];
         (await upsertStepItems(pool, owner, [file]))._unsafeUnwrap();
 
         expect((await recordStoredFiles(pool, { analysisId: owner.analysisId, indexRootId: "drive-a", folder: "" }, files))._unsafeUnwrap()).toBe(1);
@@ -529,7 +534,7 @@ describe("the versions of stored files", () => {
         (await upsertStepItems(pool, owner, [step]))._unsafeUnwrap();
         (await upsertSessionItem(pool, owner, chat))._unsafeUnwrap();
         (await upsertSynthesisItem(pool, owner, synthesis))._unsafeUnwrap();
-        const files = [step, chat, synthesis].map(({ path, sizeBytes }) => ({ path, sizeBytes, version: "drive-v1" }));
+        const files = [step, chat, synthesis].map(({ path, sizeBytes }) => ({ path, sizeBytes, version: "drive-v1", fileKey: null }));
         expect((await recordStoredFiles(pool, place, files))._unsafeUnwrap()).toBe(3);
 
         (await upsertStepItems(pool, owner, [step]))._unsafeUnwrap();
@@ -555,7 +560,7 @@ describe("the versions of stored files", () => {
         const place = { analysisId: owner.analysisId, indexRootId: "drive", folder: "" };
         const items = Array.from({ length: 2500 }, (_, i) => stepItem(`runs/r1/s1/output/p${i}.csv`));
         (await upsertStepItems(pool, owner, items))._unsafeUnwrap();
-        const files = items.map(({ path, sizeBytes }) => ({ path, sizeBytes, version: "drive-v1" }));
+        const files = items.map(({ path, sizeBytes }) => ({ path, sizeBytes, version: "drive-v1", fileKey: null }));
         const { querier, calls } = countingQuerier(pool);
 
         expect((await recordStoredFiles(querier, place, []))._unsafeUnwrap()).toBe(0);
@@ -604,7 +609,7 @@ describe("the datasets of the steps", () => {
             (await pool.query<{ shape: string }>("SELECT shape, artifact_id, file_id FROM cortex_items WHERE owner_id = $1", [owner.analysisId])).rows;
         (await upsertStepItems(pool, owner, [stepItem(path)]))._unsafeUnwrap();
         (await setArtifactIds(pool, owner.analysisId, [{ path, artifactId: "art-cells" }]))._unsafeUnwrap();
-        (await updateFileIds(pool, [{ artifactId: "art-cells", fileId: "file-cells" }]))._unsafeUnwrap();
+        await setFileId("art-cells", "file-cells");
 
         (await upsertStepItems(pool, owner, [stepDataset(path, "zarr")]))._unsafeUnwrap();
         expect(await ids()).toEqual([{ shape: "zarr", artifact_id: null, file_id: null }]);
@@ -774,7 +779,7 @@ describe("the datasets of the steps", () => {
             (await upsertStepItems(pool, owner, [stepDataset(stepPath, "dicom", 3, anySliceName)]))._unsafeUnwrap();
 
             expect((await readListedPage(pool, owner, null))._unsafeUnwrap()).toEqual([
-                { path: listedPath, version, sizeBytes: 10, kind: "dataset", dataset: "dicom", members: 3, anySliceName },
+                { path: listedPath, version, sizeBytes: 10, kind: "dataset", dataset: "dicom", members: 3, anySliceName, fileKey: null },
             ]);
             expect(await stored()).toEqual([{ any_slice_name: anySliceName }]);
         }
@@ -1034,7 +1039,7 @@ describe("the reads of the artifacts of an analysis", () => {
             },
         ]);
         expect(typeof unsynced[0]?.createdAt).toBe("string");
-        (await updateFileIds(pool, [{ artifactId: "art-de", fileId: "file-de" }]))._unsafeUnwrap();
+        await setFileId("art-de", "file-de");
         expect((await queryUnsyncedStepArtifacts(pool, id, "r1", "s1"))._unsafeUnwrap()).toEqual([]);
     });
 
@@ -1127,11 +1132,11 @@ describe("the hashes of the stored files", () => {
             })
         )._unsafeUnwrap();
         await stored("hash-a", [
-            { path: de, version: "va", sizeBytes: 10 },
-            { path: `${out}/cells.zarr`, version: "vz", sizeBytes: 10 },
-            { path: "runs/r1/synthesis.json", version: "vs", sizeBytes: 5 },
+            { path: de, version: "va", sizeBytes: 10, fileKey: null },
+            { path: `${out}/cells.zarr`, version: "vz", sizeBytes: 10, fileKey: null },
+            { path: "runs/r1/synthesis.json", version: "vs", sizeBytes: 5, fileKey: null },
         ]);
-        await stored("hash-b", [{ path: de, version: "vb", sizeBytes: 10 }]);
+        await stored("hash-b", [{ path: de, version: "vb", sizeBytes: 10, fileKey: null }]);
     });
 
     it("gives the hash of a file whose item holds the asked stored version", async () => {
@@ -1158,7 +1163,7 @@ describe("the hashes of the stored files", () => {
     it("gives nothing for an item with an empty hash", async () => {
         const path = `${out}/empty-hash.csv`;
         (await upsertStepItems(pool, analysis("hash-a"), [stepItem(path, {}, { hash: "" })]))._unsafeUnwrap();
-        expect(await stored("hash-a", [{ path, version: "ve", sizeBytes: 10 }])).toBe(1);
+        expect(await stored("hash-a", [{ path, version: "ve", sizeBytes: 10, fileKey: null }])).toBe(1);
 
         expect(await read("hash-a", path, "ve")).toEqual([]);
     });
@@ -1179,7 +1184,7 @@ describe("the hashes of the stored files", () => {
         (await upsertStepItems(pool, analysis("hash-pages"), items))._unsafeUnwrap();
         await stored(
             "hash-pages",
-            items.map((item) => ({ path: item.path, version: "v1", sizeBytes: 10 })),
+            items.map((item) => ({ path: item.path, version: "v1", sizeBytes: 10, fileKey: null })),
         );
         const files = items.map((item) => ({ analysisId: "hash-pages", path: item.path, version: "v1" }));
         const { querier, calls } = countingQuerier(pool);
@@ -1234,9 +1239,9 @@ describe("the listed items", () => {
 
         expect(first.length).toBe(1000);
         expect(first.slice(0, 3)).toEqual([
-            { path: "B", version: "v1", sizeBytes: 10, kind: "file" },
-            { path: "a", version: "v1", sizeBytes: 10, kind: "file" },
-            { path: "p/f0000", version: "v1", sizeBytes: 10, kind: "file" },
+            { path: "B", version: "v1", sizeBytes: 10, kind: "file", fileKey: null },
+            { path: "a", version: "v1", sizeBytes: 10, kind: "file", fileKey: null },
+            { path: "p/f0000", version: "v1", sizeBytes: 10, kind: "file", fileKey: null },
         ]);
         expect(second.length).toBe(502);
     });
@@ -1253,9 +1258,9 @@ describe("the listed items", () => {
         )._unsafeUnwrap();
 
         expect((await readListedPage(pool, owner, null))._unsafeUnwrap()).toEqual([
-            { path: "a.csv", version: "v1", sizeBytes: 3_000_000_000, kind: "file" },
-            { path: "cells.zarr", version: "v2", sizeBytes: 40, kind: "dataset", dataset: "zarr", members: 7 },
-            { path: "reads.bam", version: "v3", sizeBytes: 20, kind: "dataset", dataset: "indexed", members: 2 },
+            { path: "a.csv", version: "v1", sizeBytes: 3_000_000_000, kind: "file", fileKey: null },
+            { path: "cells.zarr", version: "v2", sizeBytes: 40, kind: "dataset", dataset: "zarr", members: 7, fileKey: null },
+            { path: "reads.bam", version: "v3", sizeBytes: 20, kind: "dataset", dataset: "indexed", members: 2, fileKey: null },
         ]);
     });
 
@@ -1278,13 +1283,17 @@ describe("the listed items", () => {
             await client.query("BEGIN");
             (await upsertListedItems(client, drive, [listed("new.csv")]))._unsafeUnwrap();
             expect((await deleteListedItems(client, drive, ["kept.csv"]))._unsafeUnwrap()).toBe(1);
-            expect((await readListedPage(client, drive, null))._unsafeUnwrap()).toEqual([{ path: "new.csv", version: "v1", sizeBytes: 10, kind: "file" }]);
+            expect((await readListedPage(client, drive, null))._unsafeUnwrap()).toEqual([
+                { path: "new.csv", version: "v1", sizeBytes: 10, kind: "file", fileKey: null },
+            ]);
         } finally {
             await client.query("ROLLBACK");
             client.release();
         }
 
-        expect((await readListedPage(pool, drive, null))._unsafeUnwrap()).toEqual([{ path: "kept.csv", version: "v1", sizeBytes: 10, kind: "file" }]);
+        expect((await readListedPage(pool, drive, null))._unsafeUnwrap()).toEqual([
+            { path: "kept.csv", version: "v1", sizeBytes: 10, kind: "file", fileKey: null },
+        ]);
     });
 
     it("writes columns only at the same version, and only where they differ", async () => {
@@ -1341,12 +1350,12 @@ describe("the listed items", () => {
         ];
         (
             await recordStoredFiles(pool, { analysisId: "copy-a", indexRootId: drive.indexRootId, folder: "out/copy-a" }, [
-                { path: "runs/r1/s1/output/de.csv", sizeBytes: 10, version: "v1" },
+                { path: "runs/r1/s1/output/de.csv", sizeBytes: 10, version: "v1", fileKey: null },
             ])
         )._unsafeUnwrap();
         (
             await recordStoredFiles(pool, { analysisId: "copy-b", indexRootId: drive.indexRootId, folder: "" }, [
-                { path: "runs/r9/s1/output/b.csv", sizeBytes: 10, version: "v1" },
+                { path: "runs/r9/s1/output/b.csv", sizeBytes: 10, version: "v1", fileKey: null },
             ])
         )._unsafeUnwrap();
 
@@ -1372,7 +1381,7 @@ describe("the listed items", () => {
         (await upsertStepItems(pool, owner, [file]))._unsafeUnwrap();
         (
             await recordStoredFiles(pool, { analysisId: owner.analysisId, indexRootId: storedRoot, folder: place.folder }, [
-                { path: file.path, sizeBytes: file.sizeBytes, version: "v1" },
+                { path: file.path, sizeBytes: file.sizeBytes, version: "v1", fileKey: null },
             ])
         )._unsafeUnwrap();
         for (const indexRootId of [storedRoot, otherRoot]) {
@@ -1399,7 +1408,7 @@ describe("the listed items", () => {
         if (storedVersion !== null) {
             (
                 await recordStoredFiles(pool, { analysisId: owner.analysisId, indexRootId, folder: "out" }, [
-                    { path: file.path, sizeBytes: file.sizeBytes, version: storedVersion },
+                    { path: file.path, sizeBytes: file.sizeBytes, version: storedVersion, fileKey: null },
                 ])
             )._unsafeUnwrap();
         }
@@ -1423,7 +1432,7 @@ describe("the listed items", () => {
             (await copyOutputColumns(pool, indexRootId, [place]))._unsafeUnwrap();
         };
         const record = async (): Promise<void> => {
-            (await recordStoredFiles(pool, place, [{ path: file.path, sizeBytes: file.sizeBytes, version: "v1" }]))._unsafeUnwrap();
+            (await recordStoredFiles(pool, place, [{ path: file.path, sizeBytes: file.sizeBytes, version: "v1", fileKey: null }]))._unsafeUnwrap();
         };
 
         for (const step of order === "listing-first" ? [list, record] : [record, list]) await step();
@@ -1438,7 +1447,7 @@ describe("the listed items", () => {
         const otherRoot = "record-copy-other-root";
         const de = stepItem("runs/r1/s1/output/de.csv", { columns: ["padj"] });
         const old = stepItem("runs/r1/s1/output/old.csv", { columns: ["old"] });
-        const copies = [de, old].map(({ path, sizeBytes }) => ({ path, sizeBytes, version: "v1" }));
+        const copies = [de, old].map(({ path, sizeBytes }) => ({ path, sizeBytes, version: "v1", fileKey: null }));
         (await upsertStepItems(pool, owner, [de, old]))._unsafeUnwrap();
         (await upsertStepItems(pool, other, [stepItem(de.path, { columns: ["theirs"] })]))._unsafeUnwrap();
         (await recordStoredFiles(pool, { ...place, analysisId: other.analysisId, folder: "b" }, copies))._unsafeUnwrap();
@@ -1541,7 +1550,6 @@ describe("the plans of the reads of one analysis beside 50,000 items of another 
         (await queryStepTemplateArtifacts(querier, "small", "r1", "s1"))._unsafeUnwrap();
         (await pathsOfRuns(querier, "small", [{ runId: "r1", stepId: null }]))._unsafeUnwrap();
         (await setArtifactIds(querier, "small", [{ path: "runs/r1/s1/output/a.csv", artifactId: "art-small" }]))._unsafeUnwrap();
-        (await updateFileIds(querier, [{ artifactId: "art-small", fileId: "f" }]))._unsafeUnwrap();
         (await readHashesOfStored(querier, [{ analysisId: "small", path: "runs/r1/s1/output/a.csv", version: "v1" }]))._unsafeUnwrap();
     });
 
@@ -1550,7 +1558,7 @@ describe("the plans of the reads of one analysis beside 50,000 items of another 
     });
 
     it("reads no row of the other analysis", async () => {
-        expect(statements.length).toBe(13);
+        expect(statements.length).toBe(12);
         for (const statement of statements) {
             const { rows } = await planPool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (FORMAT JSON) ${statement.text}`, statement.values);
             const plan = rows[0]?.["QUERY PLAN"][0].Plan;
@@ -1558,5 +1566,91 @@ describe("the plans of the reads of one analysis beside 50,000 items of another 
             expect({ text: statement.text, seq: nodes.filter((node) => node["Node Type"] === "Seq Scan").length }).toEqual({ text: statement.text, seq: 0 });
             expect(nodes.some((node) => node["Index Name"] !== undefined)).toBe(true);
         }
+    });
+});
+
+describe("the key of a file", () => {
+    type KeyRow = { path: string; file_id: string | null; columns: string[] | null; changed_at: Date };
+    const keysOf = async (ownerId: string): Promise<KeyRow[]> =>
+        (await pool.query<KeyRow>("SELECT path, file_id, columns, changed_at FROM cortex_items WHERE owner_id = $1 ORDER BY path", [ownerId])).rows;
+
+    it("keeps the key of a listed file, and reads it", async () => {
+        const owner = analysis("key-listed");
+        (await upsertListedItems(pool, owner, [listed("a.csv", "v1", { fileKey: "k1" }), listed("b.csv")]))._unsafeUnwrap();
+
+        const page = (await readListedPage(pool, owner, null))._unsafeUnwrap();
+
+        expect(page.map(({ path, fileKey }) => ({ path, fileKey }))).toEqual([
+            { path: "a.csv", fileKey: "k1" },
+            { path: "b.csv", fileKey: null },
+        ]);
+    });
+
+    it("scenario: a file with no key", async () => {
+        const owner = analysis("key-kept");
+        (await upsertListedItems(pool, owner, [listed("a.csv", "v1", { fileKey: "k1" })]))._unsafeUnwrap();
+
+        expect((await upsertListedItems(pool, owner, [listed("a.csv")]))._unsafeUnwrap().written).toBe(0);
+        expect(await keysOf("key-kept")).toMatchObject([{ file_id: "k1" }]);
+        expect((await upsertListedItems(pool, owner, [listed("a.csv", "v2")]))._unsafeUnwrap().written).toBe(1);
+        expect(await keysOf("key-kept")).toMatchObject([{ file_id: "k1" }]);
+    });
+
+    it("writes a key that is new for a file of the same version, and keeps what a reader found", async () => {
+        const owner = analysis("key-late");
+        (await upsertListedItems(pool, owner, [listed("a.csv")]))._unsafeUnwrap();
+        (await writeItemColumns(pool, owner, [{ path: "a.csv", version: "v1", columns: ["gene"] }]))._unsafeUnwrap();
+        const before = presentAt(await keysOf("key-late"), 0, "the item");
+
+        expect((await upsertListedItems(pool, owner, [listed("a.csv", "v1", { fileKey: "k1" })]))._unsafeUnwrap().written).toBe(1);
+
+        expect(await keysOf("key-late")).toEqual([{ path: "a.csv", file_id: "k1", columns: ["gene"], changed_at: before.changed_at }]);
+        expect((await upsertListedItems(pool, owner, [listed("a.csv", "v1", { fileKey: "k1" })]))._unsafeUnwrap().written).toBe(0);
+    });
+
+    it("takes no key that no file can have as a key", async () => {
+        const owner = analysis("key-bad");
+        const bad = ["", "k".repeat(201), "a\u0000b"];
+        (
+            await upsertListedItems(
+                pool,
+                owner,
+                bad.map((fileKey, at) => listed(`${at}.csv`, "v1", { fileKey })),
+            )
+        )._unsafeUnwrap();
+
+        expect((await keysOf("key-bad")).map((row) => row.file_id)).toEqual([null, null, null]);
+    });
+
+    it("keeps the key of each stored file, also of a synthesis, and a null key removes none", async () => {
+        const owner = analysis("key-stored");
+        const place = { analysisId: owner.analysisId, indexRootId: "drive", folder: "" };
+        const paths = ["runs/r1/s1/output/a.csv", "runs/r1/synthesis.json", "out.csv"] as const;
+        (await upsertStepItems(pool, owner, [stepItem(paths[0])]))._unsafeUnwrap();
+        (
+            await upsertSynthesisItem(pool, owner, {
+                path: paths[1],
+                sizeBytes: 10,
+                format: "json",
+                columns: null,
+                origin: { by: "run", runId: "r1", role: "synthesis" },
+            })
+        )._unsafeUnwrap();
+        (await upsertSessionItem(pool, owner, sessionItem(paths[2])))._unsafeUnwrap();
+        const files = (fileKey: string | null) => paths.map((path) => ({ path, version: "s1", sizeBytes: path === "out.csv" ? 3 : 10, fileKey }));
+
+        expect((await recordStoredFiles(pool, place, files(null)))._unsafeUnwrap()).toBe(3);
+        expect((await recordStoredFiles(pool, place, files("k")))._unsafeUnwrap()).toBe(3);
+        expect((await recordStoredFiles(pool, place, files(null)))._unsafeUnwrap()).toBe(0);
+        expect((await recordStoredFiles(pool, place, files("k")))._unsafeUnwrap()).toBe(0);
+
+        expect((await keysOf("key-stored")).map((row) => row.file_id)).toEqual(["k", "k", "k"]);
+    });
+
+    it("finds an item by its key with an index", async () => {
+        const { rows } = await pool.query<{ indexdef: string }>(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_cortex_items_file'",
+        );
+        expect(rows[0]?.indexdef).toContain("(file_id) WHERE (file_id IS NOT NULL)");
     });
 });

@@ -33,6 +33,7 @@ import {
     MAX_READ_BYTES,
     queryFault,
     rangesFault,
+    type FileKeys,
     type FileRange,
     type FolderPage,
     type FolderQuery,
@@ -42,6 +43,7 @@ import {
     type ReadRoot,
     type Refused,
 } from "./host-files.js";
+import { isFileKey } from "../state/items.js";
 import { isPrivate, isSafeId, toRootedPath } from "./paths.js";
 import {
     cleanDisplayName,
@@ -84,7 +86,7 @@ export type ReadTarget = {
 const DECIDED: unique symbol = Symbol("decided");
 
 /** A file that this component decided and that the host listed. Its bytes are read at this version. */
-export type ReadableFile = Pick<ListedFile, "size" | "version" | "modifiedAt"> & { readonly target: ReadTarget; readonly [DECIDED]: true };
+export type ReadableFile = Omit<ListedFile, "path"> & { readonly target: ReadTarget; readonly [DECIDED]: true };
 
 /** The project directory itself: `/project`, whose entries are the index roots of the view. */
 export type ProjectRootTarget = { readonly kind: "project_root" };
@@ -123,6 +125,9 @@ export type ReadOutcome<T> =
     | typeof OUT_OF_SCOPE
     | { readonly kind: "not_found" }
     | typeof CHANGED;
+
+/** The keys of a file. Never show one to an agent. */
+export type KeysOutcome = ({ readonly kind: "ok" } & FileKeys) | typeof OUT_OF_SCOPE;
 
 /** The outcome of one file of a batch, whose failure costs no other file. */
 export type BatchOutcome<T> = ReadOutcome<T> | { readonly kind: "failed"; readonly error: FsError };
@@ -189,6 +194,8 @@ export type ReadAccess = {
         length: number,
         use: (bytes: Buffer, file: ReadableFile, index: number) => T | Promise<T>,
     ): Promise<readonly BatchOutcome<T>[]>;
+    /** The keys of a file now, from the host. `make` asks for a new key when the file has none (`HostFiles.fileKeyOf`). */
+    fileKeyOf(session: AgentSession, file: ReadableFile, options: { readonly make: boolean }): ResultAsync<KeysOutcome, FsError>;
     /** The checked view of a session, from the port: what the session reads beyond its own tree. */
     view(session: ReaderSession): ResultAsync<ProjectView, ProjectViewFailure>;
     /** The reader of a session over its view and over those of `analysisIds` that the list of the view does not name. */
@@ -484,9 +491,9 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         return { ...folder, relative, canonical: `${root}/${relative}` };
     }
 
-    function fileOf(folder: ReadTarget, { path, size, version, modifiedAt }: ListedFile): ReadableFile | undefined {
+    function fileOf(folder: ReadTarget, { path, size, version, modifiedAt, fileKey, previousKey }: ListedFile): ReadableFile | undefined {
         const target = entryTarget(folder, path);
-        return target === undefined ? undefined : { target, size, version, modifiedAt, [DECIDED]: true };
+        return target === undefined ? undefined : { target, size, version, modifiedAt, fileKey, previousKey, [DECIDED]: true };
     }
 
     /**
@@ -807,6 +814,15 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         },
 
         firstBytes,
+
+        fileKeyOf(session, { target }, options) {
+            return host.fileKeyOf(session, target.root, target.relative, options).andThen((keys): Result<KeysOutcome, FsError> => {
+                if (keys.kind === "refused") return ok(refuse(session, target.canonical, target.canonical, "host"));
+                if ([keys.fileKey, keys.previousKey].every((key) => key === null || isFileKey(key))) return ok(keys);
+                return err({ type: "read_failed", op: "hostFiles.fileKeyOf", path: target.canonical, cause: new Error("the host gave a text that is no key") });
+            });
+        },
+
         view: (session) => viewFor(session),
         reader: (session, analysisIds) => new ResultAsync(readerOf(session, analysisIds)),
     };

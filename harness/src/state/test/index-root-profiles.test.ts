@@ -354,7 +354,7 @@ describe("the ledger of the index root profiles", () => {
         /** Write the listed items of `s1`: a file, or a dataset for a path in `datasets`. */
         async function items(paths: readonly string[], version = "v1", datasets: readonly string[] = []): Promise<void> {
             const listed = paths.map((path): ListedItem => {
-                const file = { path, sizeBytes: 1, format: null, columns: null, version, modifiedAt: "2026-12-01T00:00:00.000Z" };
+                const file = { path, sizeBytes: 1, format: null, columns: null, version, modifiedAt: "2026-12-01T00:00:00.000Z", fileKey: null };
                 return datasets.includes(path) ? { ...file, kind: "dataset", dataset: "zarr", members: 2 } : { ...file, kind: "file" };
             });
             (await upsertListedItems(pool, { kind: "index_root", indexRootId: "s1" }, listed))._unsafeUnwrap();

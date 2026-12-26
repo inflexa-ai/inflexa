@@ -20,6 +20,7 @@ export * from "./read-file.js";
 export * from "./list-files.js";
 export * from "./file-stat.js";
 export * from "./grep.js";
+export * from "./file-regions.js";
 
 // Mutate surface
 export * from "./mutator.js";

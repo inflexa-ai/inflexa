@@ -184,6 +184,7 @@ async function driveFiles(
         columns: null,
         version: "v1",
         modifiedAt: "2026-12-01T00:00:00.000Z",
+        fileKey: null,
         ...file,
     }));
     (await upsertListedItems(pool, { kind: "index_root", indexRootId }, items))._unsafeUnwrap();
@@ -400,6 +401,7 @@ describe("workspace_search over the view of the session", () => {
             columns: null,
             version: "v1",
             modifiedAt: "2026-12-01T00:00:00.000Z",
+            fileKey: null,
         };
         (await upsertListedItems(pool, { kind: "index_root", indexRootId: "src1" }, [store]))._unsafeUnwrap();
 
@@ -505,7 +507,7 @@ describe("workspace_search over an output and its copy in a drive", () => {
         await output(analysisId, "P", DE, { columns: ["gene", "padj"] });
         const path = folder === "" ? DE : `${folder}/${DE}`;
         const indexRootId = "src1";
-        (await recordStoredFiles(pool, { analysisId, indexRootId, folder }, [{ path: DE, sizeBytes: 10, version: "v1" }]))._unsafeUnwrap();
+        (await recordStoredFiles(pool, { analysisId, indexRootId, folder }, [{ path: DE, sizeBytes: 10, version: "v1", fileKey: null }]))._unsafeUnwrap();
         await driveFiles(indexRootId, [{ path }]);
         (await copyOutputColumns(pool, indexRootId, [{ analysisId, folder }]))._unsafeUnwrap();
     }
@@ -588,7 +590,7 @@ describe("the hits of an agent over a project with each kind of file", () => {
     async function storedOutput(analysisId: string, file: OutputFile): Promise<void> {
         const place = { analysisId, indexRootId: "src1", folder: `out/${analysisId}` };
         await output(analysisId, "P", DE, { ...TABLE, ...file });
-        (await recordStoredFiles(pool, place, [{ path: DE, sizeBytes: 10, version: "v1" }]))._unsafeUnwrap();
+        (await recordStoredFiles(pool, place, [{ path: DE, sizeBytes: 10, version: "v1", fileKey: null }]))._unsafeUnwrap();
         await driveFiles("src1", [{ path: `${place.folder}/${DE}` }]);
         (await copyOutputColumns(pool, "src1", [place]))._unsafeUnwrap();
     }

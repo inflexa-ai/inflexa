@@ -61,6 +61,7 @@ async function listedItems(owner: WriteOwner, paths: readonly string[]): Promise
         columns: null,
         version: "v1",
         modifiedAt: "2026-12-01T00:00:00.000Z",
+        fileKey: null,
         kind: "file" as const,
     }));
     (await upsertListedItems(pool, owner, items))._unsafeUnwrap();
@@ -621,7 +622,9 @@ describe("queryFileNotes", () => {
         await stepItems([TABLE, PLOT, local]);
         (await upsertNotes(pool, ANALYSIS, [itemNote(TABLE), itemNote(PLOT), itemNote(local)]))._unsafeUnwrap();
         const stored = async (indexRootId: string, path: string): Promise<void> => {
-            (await recordStoredFiles(pool, { analysisId: "a1", indexRootId, folder: "out" }, [{ path, sizeBytes: 1, version: "v1" }]))._unsafeUnwrap();
+            (
+                await recordStoredFiles(pool, { analysisId: "a1", indexRootId, folder: "out" }, [{ path, sizeBytes: 1, version: "v1", fileKey: null }])
+            )._unsafeUnwrap();
         };
         await stored("src1", TABLE);
         await stored("src2", PLOT);
@@ -642,7 +645,9 @@ describe("queryFileNotes", () => {
         await stepItems([TABLE]);
         (await upsertNotes(pool, ANALYSIS, [itemNote(TABLE)]))._unsafeUnwrap();
         (
-            await recordStoredFiles(pool, { analysisId: "a1", indexRootId: "src2", folder: "out" }, [{ path: TABLE, sizeBytes: 1, version: "v1" }])
+            await recordStoredFiles(pool, { analysisId: "a1", indexRootId: "src2", folder: "out" }, [
+                { path: TABLE, sizeBytes: 1, version: "v1", fileKey: null },
+            ])
         )._unsafeUnwrap();
         const access: FileNotesAccess = { indexRoots, output: { indexRootId: "src1", folder: "out" }, outputsProtected: false };
 
@@ -682,7 +687,7 @@ describe("queryFileNotes", () => {
                 outputs.map((path) => itemNote(path)),
             )
         )._unsafeUnwrap();
-        const stored = outputs.map((path) => ({ path, sizeBytes: 1, version: "v1" }));
+        const stored = outputs.map((path) => ({ path, sizeBytes: 1, version: "v1", fileKey: null }));
         (await recordStoredFiles(pool, { analysisId: "a1", indexRootId: "gone", folder: "out" }, stored))._unsafeUnwrap();
         await listedItems(
             ROOT,
@@ -737,7 +742,9 @@ describe("queryFileNotes", () => {
             await stepItems([TABLE]);
             (await upsertNotes(pool, ANALYSIS, [itemNote(TABLE)]))._unsafeUnwrap();
             (
-                await recordStoredFiles(pool, { analysisId: "a1", indexRootId: "gone", folder: "out" }, [{ path: TABLE, sizeBytes: 1, version: "v1" }])
+                await recordStoredFiles(pool, { analysisId: "a1", indexRootId: "gone", folder: "out" }, [
+                    { path: TABLE, sizeBytes: 1, version: "v1", fileKey: null },
+                ])
             )._unsafeUnwrap();
         });
 
@@ -746,7 +753,16 @@ describe("queryFileNotes", () => {
             path: string,
             over: { version?: string; sizeBytes?: number } | Extract<ItemShape, { kind: "dataset" }> = {},
         ): Promise<void> {
-            const item = { path, sizeBytes: 1, format: "csv", columns: null, version: "v1", modifiedAt: "2026-12-01T00:00:00.000Z", kind: "file" as const };
+            const item = {
+                path,
+                sizeBytes: 1,
+                format: "csv",
+                columns: null,
+                version: "v1",
+                modifiedAt: "2026-12-01T00:00:00.000Z",
+                kind: "file" as const,
+                fileKey: null,
+            };
             (await upsertListedItems(pool, { kind: "index_root", indexRootId }, [{ ...item, ...over }]))._unsafeUnwrap();
         }
 

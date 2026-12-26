@@ -29,7 +29,9 @@
  * with no sandbox backend, thus it only marks each lease of the analysis `released`, and
  * the sweep of the sandbox reconciler then removes the machine and after it the row), the
  * download ledger (`cortex_downloads`: a row belongs to its index root, and it names the
- * analysis that made it), and workspace files on disk (the embedder owns their disposal).
+ * analysis that made it), the regions of files (`cortex_file_regions`: a row belongs to a
+ * project and to the key of a file, thus it stays), and workspace files on disk (the embedder
+ * owns their disposal).
  */
 
 import { ResultAsync, errAsync, okAsync } from "neverthrow";

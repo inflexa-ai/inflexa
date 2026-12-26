@@ -573,6 +573,7 @@ export type {
     ModelRefusal,
     ModelRefusalPart,
     ToolProgressPart,
+    FileRegionPart,
     AskPart,
     ChildSessionStartedPart,
     ReportRenderedPart,
@@ -755,6 +756,9 @@ export type { FileKind, FileNote, GroupMembers, NoteTarget } from "./contracts/f
 // The kept state of the workbench of a person in an analysis. The host takes the person from its session, and checks the access and the types of a request.
 export { MAX_WORKBENCH_STATE_BYTES, readWorkbenchState, writeWorkbenchState } from "./state/workbench-states.js";
 export type { WorkbenchState, WorkbenchWrite, WorkbenchWriteError } from "./state/workbench-states.js";
+export { deleteFileRegion, deleteFileRegionsOfProject, listFileRegions, makeFileRegion, updateFileRegion } from "./state/file-regions.js";
+export type { MakeRegionError, NewRegionWrite, RegionFile, UpdateRegionError } from "./state/file-regions.js";
+export type { CanMakeRegion } from "./tools/workspace/file-regions.js";
 
 // Analysis reclamation — `purgeAnalysis` reclaims an analysis's whole Postgres
 // footprint from its id alone; workspace files stay the embedder's to dispose of.
@@ -858,7 +862,20 @@ export { createWorkspaceFilesystem } from "./workspace/filesystem.js";
 export type { WorkspaceFilesystem } from "./workspace/filesystem.js";
 // The port of the files that the host reads for a session, and its realization for an embedder that holds them on a disk.
 export { createWorkspaceDiskFiles, type DiskRootsDeps } from "./workspace/disk-roots.js";
-export type { FileAtVersion, FileRange, FolderPage, FolderQuery, HostFiles, ListedFile, RangeOutcome, ReadRoot, Refused } from "./workspace/host-files.js";
+export type { DiskFileKeys } from "./workspace/disk-files.js";
+export type {
+    FileAtVersion,
+    FileKeys,
+    FileKeysOutcome,
+    FileRange,
+    FolderPage,
+    FolderQuery,
+    HostFiles,
+    ListedFile,
+    RangeOutcome,
+    ReadRoot,
+    Refused,
+} from "./workspace/host-files.js";
 
 // Run engine — the analysis + sandbox-step durable workflows an embedder
 // registers itself (in child-before-parent assemble-order: the parent's deps

@@ -113,6 +113,7 @@ function sha256(body: Buffer | string): string {
 const hostFiles: HostFiles = {
     list: (session, query) => memoryHost(Object.fromEntries(hosted), Object.fromEntries(versions)).host.list(session, query),
     read: () => errAsync({ type: "read_failed", op: "test", cause: new Error("the tool reads no byte") }),
+    fileKeyOf: () => okAsync({ kind: "ok", fileKey: null, previousKey: null }),
 };
 
 const resolveProjectView: ResolveProjectView = () =>

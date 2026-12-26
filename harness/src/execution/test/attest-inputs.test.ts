@@ -234,7 +234,7 @@ describe("a read of an output of an analysis that the disk of the step does not 
         } as const;
         (await replaceStepItems(pool, owner, { runId: "r1", stepId: "qc" }, [item]))._unsafeUnwrap();
         const place = { analysisId: "B", indexRootId: "s1", folder: "out/B" };
-        (await recordStoredFiles(pool, place, [{ path, version: storedVersion, sizeBytes: content.length }]))._unsafeUnwrap();
+        (await recordStoredFiles(pool, place, [{ path, version: storedVersion, sizeBytes: content.length, fileKey: null }]))._unsafeUnwrap();
     }
 
     it("scenario: An output of another analysis", async () => {
