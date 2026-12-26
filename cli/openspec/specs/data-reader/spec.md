@@ -146,6 +146,8 @@ The server SHALL open the file when it makes the grant, and SHALL give its byte 
 
 When the reader cannot run, a grant SHALL get 404 `reader_unavailable` with `details.reason` and a message for the person. The reason is `no_engine`, `engine_stopped`, or `start_failed`. While a start takes longer than 5 seconds, a grant SHALL get 503 `reader_starting` with `Retry-After`. Its `details.reason` SHALL be `download` while the image downloads, and `start` for the rest of the start. During a download, `details.bytes` SHALL be the size of the whole download when the registry tells it, and SHALL be absent when not. The read of the size SHALL NOT hold up or fail the download. The next grant SHALL try again.
 
+A download SHALL end when no client asked for the reader for 90 seconds, thus a person stops it with the close of the file. The limit is longer than one minute, because a browser runs the timers of a hidden page one time each minute. A later request SHALL start the download again.
+
 #### Scenario: No container engine
 
 - **WHEN** no container engine is installed or selected
@@ -172,6 +174,23 @@ When the reader cannot run, a grant SHALL get 404 `reader_unavailable` with `det
 - **GIVEN** an engine that does not hold the image, and a registry that tells its size
 - **WHEN** a client asks for a grant during the download
 - **THEN** the details are the reason `download` and the size in bytes, and after the download the reason is `start` with no size
+
+#### Scenario: A page that closed
+
+- **GIVEN** a download of the image, and no client that asks for the reader any more
+- **WHEN** 90 seconds pass
+- **THEN** the download ends, and the next request starts it again after that end
+
+#### Scenario: Two pages
+
+- **GIVEN** two pages that wait for the same download
+- **WHEN** one page closes
+- **THEN** the download goes on
+
+#### Scenario: A hidden page
+
+- **WHEN** the page that waits is in a hidden tab, and it asks one time each minute
+- **THEN** the download goes on
 
 #### Scenario: A download with no known size
 

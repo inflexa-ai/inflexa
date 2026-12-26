@@ -25,6 +25,9 @@ const FILE_GRACE_SECONDS = 5;
 /** The most files that are open for grants. */
 const MAX_OPEN_FILES = 64;
 
+/** A page asks again each second. A browser lets the timers of a hidden page run one time each minute, thus a shorter limit would end a download that a hidden page waits for. */
+const DOWNLOAD_IDLE_MS = 90_000;
+
 const SERVER_STOPS: ReaderFault = { reason: "start_failed", message: "The server stops." };
 
 /** The container, the clock of a grant, and the wait of the first use. Tests replace each one. */
@@ -33,6 +36,10 @@ export type DataReaderOpts = {
     readonly remove: () => Promise<void>;
     /** How long a use waits for a start. A longer start goes on, and the use gets `starting`. */
     readonly startWaitMs: number;
+    /** How long a download of the image goes on after the last request of a page. */
+    readonly downloadIdleMs: number;
+    /** How long the next start waits for the end of such a download. An engine command that ignores its stop must not block the reader for ever. */
+    readonly downloadEndMs: number;
     readonly grantSeconds: number;
     readonly fileGraceSeconds: number;
 };
@@ -42,6 +49,8 @@ export const DEFAULT_DATA_READER_OPTS: DataReaderOpts = {
     start: startReaderContainer,
     remove: removeReaderContainer,
     startWaitMs: 5_000,
+    downloadIdleMs: DOWNLOAD_IDLE_MS,
+    downloadEndMs: 10_000,
     grantSeconds: GRANT_SECONDS,
     fileGraceSeconds: FILE_GRACE_SECONDS,
 };
@@ -136,6 +145,13 @@ async function closeFile(files: Map<string, GrantedFile>, secret: string): Promi
     await closeHandle(file.handle);
 }
 
+/** One start of the container: its step, the end of its download when no page waits for it, and the stop of the watch for that. */
+type ReaderStart = { step: ReaderStartingDetails; readonly unwanted: AbortController; endWatch: () => void };
+
+function newStart(): ReaderStart {
+    return { step: { reason: "start" }, unwanted: new AbortController(), endWatch: () => undefined };
+}
+
 /**
  * Make the data reader of one server process. Nothing starts before the first use. All uses share one start, and a use after a
  * failed start, or after the container ended, starts again. The key and the open files belong to the process, thus a grant stays
@@ -143,13 +159,34 @@ async function closeFile(files: Map<string, GrantedFile>, secret: string): Promi
  */
 export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS): DataReader {
     const stopping = new AbortController();
+    /** What must end before a start: the removal of the container of a killed server, or a download that no page waits for. */
     let leftover: Promise<void> = Promise.resolve();
     let listener: Promise<FileListener> | null = null;
     let running: Promise<Result<RunningReader, ReaderFault>> | null = null;
     /** The start in `running`. Each start has its own object, thus a late step of an old one changes nothing. */
-    let begun: { step: ReaderStartingDetails } = { step: { reason: "start" } };
+    let begun = newStart();
 
-    async function launch(own: { step: ReaderStartingDetails }): Promise<Result<RunningReader, ReaderFault>> {
+    /** A download that no page waits for ends. Each request for the reader sets the limit again. */
+    function watchDownload(start: ReaderStart): void {
+        start.endWatch();
+        if (start.step.reason !== "download") return;
+        start.endWatch = runAfter(
+            opts.downloadIdleMs,
+            () => {
+                getLogger("reader").info("no page waits for the data reader, its download ends");
+                // The next request starts a new download, and does not join the one that ends. The new one and the stop of the
+                // server wait for that end, because each start uses the one name of the container.
+                if (begun === start && running !== null) {
+                    leftover = withinDeadline(running, opts.downloadEndMs).then(() => undefined);
+                    running = null;
+                }
+                start.unwanted.abort();
+            },
+            { unref: true },
+        );
+    }
+
+    async function launch(own: ReaderStart): Promise<Result<RunningReader, ReaderFault>> {
         await leftover;
         const opening = (listener ??= openFileListener());
         // The next use opens a new listener after a failure.
@@ -158,8 +195,12 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
         });
         const { port } = await opening;
         if (stopping.signal.aborted) return err(SERVER_STOPS);
-        return opts.start(port, stopping.signal, (next) => {
+        return opts.start(port, AbortSignal.any([stopping.signal, own.unwanted.signal]), (next) => {
+            if (begun !== own || own.unwanted.signal.aborted) return;
+            const begins = next.reason !== own.step.reason;
             own.step = next;
+            // The size of the download comes late, and it is no request of a page.
+            if (begins) watchDownload(own);
         });
     }
 
@@ -167,18 +208,21 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
     async function use(): Promise<Result<RunningReader, ReaderUseError>> {
         if (stopping.signal.aborted) return err({ type: "unavailable", fault: SERVER_STOPS });
         if (running === null) {
-            begun = { step: { reason: "start" } };
-            const launched = launch(begun)
+            const own = newStart();
+            begun = own;
+            const launched = launch(own)
                 .catch((cause: unknown): Result<RunningReader, ReaderFault> => {
                     getLogger("reader").error({ err: cause }, "the start of the data reader failed");
                     return err({ reason: "start_failed", message: messageOf(cause) });
                 })
                 .then((started) => {
+                    own.endWatch();
+                    own.step = { reason: "start" };
                     if (started.isErr() && running === launched) running = null;
                     return started;
                 });
             running = launched;
-        }
+        } else watchDownload(begun);
         const outcome = await withinDeadline(running, opts.startWaitMs);
         if (outcome.kind === "timeout") return err({ type: "starting", step: begun.step });
         return outcome.value.mapErr((fault) => ({ type: "unavailable", fault }));

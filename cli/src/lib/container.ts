@@ -15,7 +15,7 @@ import type { ExecutorUser, SandboxExecutor } from "@inflexa-ai/harness";
 import { currentEngineRefusal, env } from "./env.ts";
 import { runBounded } from "./bounded_run.ts";
 import { messageOf } from "./cause.ts";
-import { withinDeadline } from "./timer.ts";
+import { runAfter, withinDeadline } from "./timer.ts";
 
 /**
  * Ordered id list — single source of truth for the picker order, the
@@ -187,13 +187,26 @@ async function captureCommand(cmd: readonly string[], opts: { readonly timeoutMs
  * then reach end of stream, and the run reports the exit code that the signal produced. A caller that
  * must stop work in flight — an acquisition flight whose last subscriber cancelled — needs a handle on
  * the process, and only this function holds one.
+ *
+ * `killAfterMs` is how long an aborted child can go on before SIGKILL. Give it only for a command that leaves nothing behind,
+ * for example a pull: a killed `run` leaves its container.
  */
-export async function stream(rt: ContainerRuntime, args: string[], onLine: (line: string) => void, signal?: AbortSignal): Promise<CaptureResult> {
+export async function stream(
+    rt: ContainerRuntime,
+    args: string[],
+    onLine: (line: string) => void,
+    signal?: AbortSignal,
+    killAfterMs?: number,
+): Promise<CaptureResult> {
     assertOwnStack();
     const proc = Bun.spawn({ cmd: [rt.bin, ...args], stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     // A signal that was already aborted kills the child at once, because `addEventListener` fires for a
     // later abort only and the caller asked for no work.
-    const onAbort = (): void => proc.kill();
+    let stopKill = (): void => {};
+    const onAbort = (): void => {
+        proc.kill();
+        if (killAfterMs !== undefined) stopKill = runAfter(killAfterMs, () => proc.kill("SIGKILL"));
+    };
     if (signal?.aborted === true) onAbort();
     else signal?.addEventListener("abort", onAbort, { once: true });
     const captured = { stdout: "", stderr: "" };
@@ -228,6 +241,7 @@ export async function stream(rt: ContainerRuntime, args: string[], onLine: (line
         return { code, stdout: captured.stdout, stderr: captured.stderr };
     } finally {
         signal?.removeEventListener("abort", onAbort);
+        stopKill();
     }
 }
 
