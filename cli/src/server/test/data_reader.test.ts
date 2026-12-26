@@ -16,7 +16,7 @@ import { present } from "../../lib/present.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../modules/analysis/output.ts";
 import { writeMarker } from "../../modules/anchor/marker.ts";
-import { readerRunArgs, type ReaderFault, type RunningReader } from "../../modules/infra/reader_container.ts";
+import { readerRunArgs, type OnReaderStep, type ReaderFault, type RunningReader } from "../../modules/infra/reader_container.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../test_support/db.ts";
 import { errorBody } from "../../test_support/response_body.ts";
 import { idleAppDeps, idleBoot } from "../../test_support/server.ts";
@@ -101,8 +101,7 @@ type Client = {
     opened(path: string): Promise<z.infer<typeof grantSchema>>;
 };
 
-function client(opts: DataReaderOpts): Client {
-    const reader = createDataReader(opts);
+function client(opts: DataReaderOpts, reader = createDataReader(opts)): Client {
     cleanups.push(() => reader.stop());
     const app = buildApp(idleAppDeps(TOKEN, { reader }));
     const post = async (path: string, body: unknown): Promise<Response> =>
@@ -495,6 +494,168 @@ describe("a reader that cannot run", () => {
     });
 });
 
+describe("a download that no page waits for", () => {
+    /** A start whose download never ends by itself, and the signals of its starts. */
+    function endlessDownload(idleMs: number): { signals: AbortSignal[]; steps: OnReaderStep[]; app: Client } {
+        const signals: AbortSignal[] = [];
+        const steps: OnReaderStep[] = [];
+        const container = standIn({
+            startWaitMs: 0,
+            downloadIdleMs: idleMs,
+            start: (_port, signal, onStep) => {
+                signals.push(signal);
+                steps.push(onStep);
+                onStep({ reason: "download" });
+                return new Promise((resolve) => {
+                    signal.addEventListener("abort", () => resolve(err({ reason: "start_failed", message: "The download ended." })), { once: true });
+                });
+            },
+        });
+        return { signals, steps, app: client(container.opts) };
+    }
+
+    test("ends, and the next request starts a new one (scenario: A page that closed)", async () => {
+        const { signals, app } = endlessDownload(40);
+        expect((await errorBody(await app.grant({ path: file }))).error).toBe("reader_starting");
+        await until(() => Promise.resolve(signals[0]?.aborted === true));
+
+        await until(async () => {
+            const next = await errorBody(await app.grant({ path: file }));
+            return next.error === "reader_starting" && Bun.deepEquals(next.details, { reason: "download" });
+        });
+        expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+    });
+
+    test("ends before the server removes the container", async () => {
+        const events: string[] = [];
+        const gone = Promise.withResolvers<null>();
+        const container = standIn({
+            startWaitMs: 0,
+            downloadIdleMs: 20,
+            start: async (_port, signal, onStep) => {
+                events.push("start");
+                onStep({ reason: "download" });
+                await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+                events.push("abort");
+                await gone.promise;
+                events.push("end");
+                return err({ reason: "start_failed", message: "The download ended." });
+            },
+            remove: () => {
+                events.push("remove");
+                return Promise.resolve();
+            },
+        });
+        const reader = createDataReader(container.opts);
+        const app = client(container.opts, reader);
+        await app.grant({ path: file });
+        await until(() => Promise.resolve(events.includes("abort")));
+        await app.grant({ path: file });
+        const stopped = reader.stop();
+        await Promise.sleep(30);
+        expect(events).toEqual(["start", "abort"]);
+
+        gone.resolve(null);
+        await stopped;
+        expect(events).toEqual(["start", "abort", "end", "remove"]);
+    });
+
+    test("the limit is above the one minute of the timers of a hidden page (scenario: A hidden page)", () => {
+        expect(DEFAULT_DATA_READER_OPTS.downloadIdleMs).toBe(90_000);
+    });
+
+    test("the size of the download does not count as a request of a page", async () => {
+        const aborted: number[] = [];
+        const container = standIn({
+            startWaitMs: 0,
+            downloadIdleMs: 200,
+            start: async (_port, signal, onStep) => {
+                const from = performance.now();
+                onStep({ reason: "download" });
+                signal.addEventListener("abort", () => aborted.push(performance.now() - from), { once: true });
+                while (!signal.aborted && performance.now() - from < 2_000) {
+                    await Promise.sleep(20);
+                    onStep({ reason: "download", bytes: 1 });
+                }
+                return err({ reason: "start_failed", message: "The download ended." });
+            },
+        });
+        await client(container.opts).grant({ path: file });
+        await until(() => Promise.resolve(aborted.length === 1));
+        // The reports of the size go on for 2 s, thus a later end means that they moved the limit.
+        expect(aborted[0]).toBeLessThan(1_500);
+    });
+
+    test("that does not end holds back the next start only for a limited time", async () => {
+        let starts = 0;
+        let aborts = 0;
+        const container = standIn({
+            startWaitMs: 0,
+            downloadIdleMs: 20,
+            downloadEndMs: 100,
+            start: (_port, signal, onStep) => {
+                starts += 1;
+                signal.addEventListener("abort", () => (aborts += 1));
+                onStep({ reason: "download" });
+                return starts === 1 ? new Promise(() => undefined) : Promise.resolve(err({ reason: "start_failed", message: "No." }));
+            },
+        });
+        const app = client(container.opts);
+        await app.grant({ path: file });
+        await until(() => Promise.resolve(aborts === 1));
+        const from = performance.now();
+        await app.grant({ path: file });
+        await until(() => Promise.resolve(starts === 2));
+        expect(performance.now() - from).toBeGreaterThan(50);
+    });
+
+    test("ends before the next start begins", async () => {
+        const events: string[] = [];
+        let aborts = 0;
+        const container = standIn({
+            startWaitMs: 0,
+            downloadIdleMs: 20,
+            start: async (_port, signal, onStep) => {
+                events.push("start");
+                onStep({ reason: "download" });
+                await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+                aborts += 1;
+                await Promise.sleep(50);
+                events.push("end");
+                return err({ reason: "start_failed", message: "The download ended." });
+            },
+        });
+        const app = client(container.opts);
+        await app.grant({ path: file });
+        await until(() => Promise.resolve(aborts === 1));
+        await app.grant({ path: file });
+        await until(() => Promise.resolve(events.length === 3));
+        expect(events).toEqual(["start", "end", "start"]);
+    });
+
+    test("goes on while one of two pages asks (scenario: Two pages)", async () => {
+        const { signals, app } = endlessDownload(1_000);
+        await app.grant({ path: file });
+        await app.grant({ path: file });
+        // The second page asks for longer than the limit, and the first page is closed.
+        for (let asked = 0; asked < 12; asked += 1) {
+            await Promise.sleep(100);
+            await app.grant({ path: file });
+        }
+        expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+    });
+
+    test("does not end the start of the container after the download", async () => {
+        const { signals, steps, app } = endlessDownload(200);
+        await app.grant({ path: file });
+        await until(() => Promise.resolve(signals.length === 1));
+        steps[0]?.({ reason: "start" });
+        await app.grant({ path: file });
+        await Promise.sleep(300);
+        expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+    });
+});
+
 describe("the start with a fake engine", () => {
     // The fake names itself Docker Desktop, thus each platform takes the bridge network, whose port the engine tells.
     // Each wait of the fake has a limit: the end of a test kills its child and not the fake, which would then wait for ever.
@@ -505,10 +666,11 @@ case "$FAKE_CASE:$1" in
     stopped:info) echo "no daemon" >&2; exit 1 ;;
     denied:info) echo "permission denied" >&2; exit 1 ;;
     *:info) echo "Docker Desktop" ;;
-    download:image | unsized:image | late:image | broken:image) exit 1 ;;
+    stuck:image | download:image | unsized:image | late:image | broken:image) exit 1 ;;
     # The size and the download each wait for the other one, thus a start that does one after the other fails.
     download:manifest) await "$FAKE_CALLS.pulls"; echo '{"layers":[{"size":300},{"size":112}]}' ;;
     download:pull) touch "$FAKE_CALLS.pulls"; await "$FAKE_CALLS.sized" ;;
+    stuck:pull) trap '' TERM; n=0; while [ "$n" -lt 50 ]; do sleep 0.2; n=$((n + 1)); done; echo "pull ended by itself" >> "$FAKE_CALLS" ;;
     unsized:manifest) echo '{"layers":[{"size":-1}]}' ;;
     late:manifest | broken:manifest) await "$FAKE_CALLS.ended"; echo '{"layers":[{"size":412}]}' ;;
     broken:pull) echo "no network" >&2; exit 1 ;;
@@ -529,8 +691,10 @@ esac
             await import(${JSON.stringify(srcPath("extensions/index.ts"))});
             const { READER_CONTAINER_NAME, startReaderContainer } = await import(${JSON.stringify(srcPath("modules/infra/reader_container.ts"))});
             const steps = [];
-            const started = await startReaderContainer(1, new AbortController().signal, (step) => {
+            const ended = new AbortController();
+            const started = await startReaderContainer(1, ended.signal, (step) => {
                 steps.push(step);
+                if (process.env.FAKE_CASE === "stuck") setTimeout(() => ended.abort(), 500);
                 // The pull of the fake ends only after this file is there, thus the size comes before its end.
                 if (step.bytes !== undefined) require("node:fs").writeFileSync(process.env.FAKE_CALLS + ".sized", "");
             });
@@ -586,6 +750,14 @@ esac
         expect(late.steps).toEqual([{ reason: "download" }, { reason: "start" }]);
         expect([broken.reason, broken.steps]).toEqual(["start_failed", [{ reason: "download" }]]);
         expect(broken.calls.some((call) => call.startsWith("run "))).toBe(false);
+    }, 30_000);
+
+    test("an ended download whose process ignores its stop is killed, and starts nothing", async () => {
+        const { reason, calls } = await startWith("stuck");
+        expect(reason).toBe("start_failed");
+        expect(calls).toContain("pull image");
+        expect(calls).not.toContain("pull ended by itself");
+        expect(calls.some((call) => call.startsWith("run ") || call.startsWith("rm "))).toBe(false);
     }, 30_000);
 
     test("a start that fails leaves no container, also when another process answers on the port", async () => {
