@@ -5,8 +5,11 @@ import { mkdir, mkdtemp, open, rm, symlink, utimes, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { errAsync, okAsync } from "neverthrow";
+
 import { presentAt } from "../../lib/present.js";
-import { createDiskFiles, rangeOf } from "../disk-files.js";
+import type { FsError } from "../../lib/fs-result.js";
+import { createDiskFiles, rangeOf, type DiskFileKeys } from "../disk-files.js";
 import {
     MAX_LIST_PAGE,
     MAX_RANGES,
@@ -19,6 +22,7 @@ import {
     type Refused,
 } from "../host-files.js";
 import type { ViewSession } from "../project-view.js";
+import { NO_KEYS } from "../__fixtures__/read-access.js";
 import { createMergedFiles, createStorageFiles, startStorage, type Storage } from "../__fixtures__/storage-host.js";
 
 const SESSION: ViewSession = { identity: { user: "u1", org: "o1" }, auth: {}, scope: { kind: "analysis", analysisId: "A", projectId: "P" } };
@@ -35,7 +39,7 @@ let stored: HostFiles;
 beforeEach(async () => {
     base = await mkdtemp(join(tmpdir(), "host-files-"));
     storage = startStorage();
-    disk = createDiskFiles({ directoryOf: (_session, root) => Promise.resolve(join(base, nameOf(root))) });
+    disk = createDiskFiles({ ...NO_KEYS, directoryOf: (_session, root) => Promise.resolve(join(base, nameOf(root))) });
     stored = createStorageFiles(storage, (_session, root) => nameOf(root));
 });
 
@@ -301,11 +305,69 @@ describe("the files of a disk", () => {
     });
 
     it("gives a failure with a type when the root does not resolve", async () => {
-        const broken = createDiskFiles({ directoryOf: () => Promise.reject(new Error("no root")) });
+        const broken = createDiskFiles({ ...NO_KEYS, directoryOf: () => Promise.reject(new Error("no root")) });
 
         const failed = await broken.list(SESSION, { root: OWN, path: "", recursive: false, cursor: null, pageSize: 1 });
 
         expect(failed._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "diskFiles.directoryOf" });
+    });
+});
+
+describe("the keys of a disk", () => {
+    const known: Record<string, string> = { "raw/b.csv": "k-b" };
+    const over = (keys: Partial<DiskFileKeys> = {}): HostFiles =>
+        createDiskFiles({
+            directoryOf: (_session, root) => Promise.resolve(join(base, nameOf(root))),
+            findKeys: (_session, _root, paths) => okAsync(paths.map((path) => known[path] ?? null)),
+            makeKey: (_session, _root, path) => okAsync(known[path] ?? `new:${path}`),
+            ...keys,
+        });
+    const query = { root: DRIVE, path: "raw", recursive: false, cursor: null, pageSize: 10 };
+    const DOWN: FsError = { type: "read_failed", op: "test.keys", cause: new Error("down") };
+
+    beforeEach(async () => {
+        for (const name of ["a.csv", "b.csv"]) await putOnDisk(DRIVE, `raw/${name}`, "x");
+    });
+
+    it("names in a listing the key of each file that has one", async () => {
+        const page = (await over().list(SESSION, query))._unsafeUnwrap();
+        const files = page.kind === "ok" ? page.files : [];
+        expect(files.map(({ path, fileKey, previousKey }) => [path, fileKey, previousKey])).toEqual([
+            ["raw/a.csv", null, null],
+            ["raw/b.csv", "k-b", null],
+        ]);
+    });
+
+    it("makes a key only when it is asked to", async () => {
+        const keyOf = async (path: string, make: boolean) => (await over().fileKeyOf(SESSION, DRIVE, path, { make }))._unsafeUnwrap();
+        expect(await keyOf("raw/a.csv", false)).toEqual({ kind: "ok", fileKey: null, previousKey: null });
+        expect(await keyOf("raw/a.csv", true)).toEqual({ kind: "ok", fileKey: "new:raw/a.csv", previousKey: null });
+        expect(await keyOf("raw/b.csv", true)).toEqual({ kind: "ok", fileKey: "k-b", previousKey: null });
+    });
+
+    it("asks for no key of a path that leaves the root, or that holds no file", async () => {
+        const asked: string[] = [];
+        const files = over({
+            makeKey: (_session, _root, path) => {
+                asked.push(path);
+                return okAsync("k");
+            },
+        });
+        await writeFile(join(base, "outside.csv"), "x");
+        await symlink(join(base, "outside.csv"), join(base, nameOf(DRIVE), "link.csv"));
+        const keyOf = async (path: string) => (await files.fileKeyOf(SESSION, DRIVE, path, { make: true }))._unsafeUnwrap();
+        expect(await keyOf("link.csv")).toEqual({ kind: "refused" });
+        expect(await keyOf("../outside.csv")).toEqual({ kind: "refused" });
+        expect(await keyOf("none.csv")).toEqual({ kind: "ok", fileKey: null, previousKey: null });
+        expect(asked).toEqual([]);
+    });
+
+    it("fails when the embedder cannot answer, and for a wrong count of keys", async () => {
+        const down = over({ findKeys: () => errAsync(DOWN), makeKey: () => errAsync(DOWN) });
+        expect((await down.list(SESSION, query))._unsafeUnwrapErr()).toEqual(DOWN);
+        for (const make of [true, false]) expect((await down.fileKeyOf(SESSION, DRIVE, "raw/a.csv", { make }))._unsafeUnwrapErr()).toEqual(DOWN);
+        const short = over({ findKeys: () => okAsync(["k"]) });
+        expect((await short.list(SESSION, query))._unsafeUnwrapErr()).toMatchObject({ op: "diskFiles.findKeys" });
     });
 });
 

@@ -18,6 +18,7 @@ import type { ViewInput } from "../../contracts/view.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import {
     canonicalTurnReferences,
+    formatOpenView,
     formatTurnReferences,
     parseStoredTurnReferences,
     sanitizeTurnReferences,
@@ -609,5 +610,51 @@ describe("the view of the app", () => {
 
         expect(sanitizeTurnReferences([...runs, viewOf(table())]).isOk()).toBe(true);
         expect(sanitizeTurnReferences([...runs, { kind: "run", runId: "one-more" }]).isErr()).toBe(true);
+    });
+});
+
+describe("the unit of a shape in the open view", () => {
+    const source = { path: "/project/src1/a" };
+    const corners: [number, number][] = [
+        [0, 0],
+        [4, 0],
+        [4, 4],
+    ];
+    const recordOf = (view: ViewInput, beside?: ViewInput): string =>
+        formatOpenView(
+            ViewTurnReferenceSchema.parse({
+                kind: "view",
+                version: 1,
+                active: { tab: "t1", view, compare: beside === undefined ? null : { view: beside } },
+                screen: { theme: "light", width: 800, height: 600 },
+            }),
+        );
+    const volume: ViewInput = {
+        kind: "volume",
+        source,
+        region: {
+            corners: [
+                [0, 0, 5],
+                [4, 0, 5],
+                [4, 4, 5],
+            ],
+        },
+    };
+
+    it("scenario: A shape on a scan", () => {
+        expect(recordOf(volume)).toContain("x, y, and z in mm of the patient in RAS");
+    });
+
+    it("scenario: A view with no shape", () => {
+        for (const kind of ["volume", "image", "cells"] as const) expect(recordOf({ kind, source })).not.toContain("The corners are");
+    });
+
+    it("names the unit of an image, of a map, and of each side of a comparison", () => {
+        expect(recordOf({ kind: "image", source, region: { corners } })).toContain("x and y in pixels of the full image");
+        expect(recordOf({ kind: "cells", source, map: "X_umap", selection: { rule: { kind: "lasso", corners } } })).toContain("coordinates of the map");
+        expect(recordOf({ kind: "cells", source, filters: [{ map: "X_umap", region: { kind: "lasso", corners } }] })).toContain("coordinates of the map");
+        const both = recordOf(volume, { kind: "image", source, region: { corners } });
+        expect(both).toContain("in mm");
+        expect(both).toContain("in pixels");
     });
 });

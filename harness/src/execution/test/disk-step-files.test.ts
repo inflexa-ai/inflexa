@@ -10,6 +10,7 @@ import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { AgentSession } from "../../auth/types.js";
 import type { DiskRootsDeps } from "../../workspace/disk-roots.js";
 import { createWorkspaceDiskFiles } from "../../workspace/disk-roots.js";
+import { NO_KEYS } from "../../workspace/__fixtures__/read-access.js";
 import type { ProjectView } from "../../workspace/project-view.js";
 import { createDiskStepFiles } from "../disk-step-files.js";
 
@@ -56,7 +57,7 @@ describe("the versions that a step read", () => {
         const answers = await ask(paths, Date.now() + 10_000);
 
         const query = { recursive: true, cursor: null, pageSize: 10, path: "" } as const;
-        const files = createWorkspaceDiskFiles(deps);
+        const files = createWorkspaceDiskFiles({ ...deps, ...NO_KEYS });
         const roots = [{ kind: "index_root", indexRootId: "s1" }, { kind: "own" }, { kind: "sibling", analysisId: "B" }] as const;
         const pages = await Promise.all(roots.map(async (root) => (await files.list(session, { ...query, root }))._unsafeUnwrap()));
         const listed = pages.flatMap((page) => (page.kind === "ok" ? page.files : []));

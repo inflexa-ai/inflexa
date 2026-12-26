@@ -57,7 +57,16 @@ describe("pinReportSnapshot", () => {
         await seedSessionItem(pool, ANALYSIS, "conversation-sessions/c-1/derived/top.csv", "c-1");
         (
             await upsertListedItems(pool, { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" }, [
-                { kind: "file", path: COUNTS, sizeBytes: 1, format: "tsv", columns: null, version: "v1", modifiedAt: "2026-10-01T00:00:00.000Z" },
+                {
+                    kind: "file",
+                    path: COUNTS,
+                    sizeBytes: 1,
+                    format: "tsv",
+                    columns: null,
+                    version: "v1",
+                    modifiedAt: "2026-10-01T00:00:00.000Z",
+                    fileKey: null,
+                },
             ])
         )._unsafeUnwrap();
 

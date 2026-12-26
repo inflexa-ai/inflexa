@@ -2,15 +2,19 @@
 
 import { okAsync, ResultAsync } from "neverthrow";
 
+import type { DiskFileKeys } from "../disk-files.js";
 import { createWorkspaceDiskFiles, type DiskRootsDeps } from "../disk-roots.js";
 import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../filesystem.js";
-import type { FolderQuery, HostFiles, ListedFile, RangeOutcome } from "../host-files.js";
+import type { FileKeys, FolderQuery, HostFiles, ListedFile, RangeOutcome } from "../host-files.js";
 import { EMPTY_PROJECT_VIEW } from "../project-view.js";
 import { createReadAccess, type ReadAccess, type ReadableFile, type ReadAccessDeps, type ReadTarget } from "../read-access.js";
 
+/** An embedder that knows no key of a file. */
+export const NO_KEYS: DiskFileKeys = { findKeys: (_session, _root, paths) => okAsync(paths.map(() => null)), makeKey: () => okAsync(null) };
+
 /** The dependencies of the reads of an embedder that holds each root on a disk. */
-export function diskReads(deps: DiskRootsDeps): ReadAccessDeps {
-    return { files: createWorkspaceDiskFiles(deps), resolveProjectView: deps.resolveProjectView, logger: deps.logger };
+export function diskReads(deps: DiskRootsDeps & Partial<DiskFileKeys>): ReadAccessDeps {
+    return { files: createWorkspaceDiskFiles({ ...NO_KEYS, ...deps }), resolveProjectView: deps.resolveProjectView, logger: deps.logger };
 }
 
 /** The read access of a session whose own tree is `root`, and whose view holds nothing more. */
@@ -21,15 +25,21 @@ export function readAccessOver(root: string): ReadAccess {
 /** What a host was asked for: each listing by its folder, and each range. */
 export type HostCalls = { readonly lists: string[]; readonly ranges: { readonly path: string; readonly start: number; readonly length: number }[] };
 
-/** A host that holds files in memory, by their path below any root. A file has the version `1` when `versions` does not name it. */
+/**
+ * A host that holds files in memory, by their path below any root. A file has the version `1` when `versions` does not
+ * name it, and no key when `keys` does not name it.
+ */
 export function memoryHost(
     files: Readonly<Record<string, string | Uint8Array>>,
     versions: Readonly<Record<string, string>> = {},
+    keys: Readonly<Record<string, Partial<FileKeys>>> = {},
 ): { readonly host: HostFiles; readonly calls: HostCalls } {
     const calls: HostCalls = { lists: [], ranges: [] };
     const held = new Map(Object.entries(files).map(([path, content]) => [path, typeof content === "string" ? Buffer.from(content) : content]));
     const paths = [...held.keys()].sort((a, b) => (a < b ? -1 : 1));
+    const keysOf = (path: string): FileKeys => ({ fileKey: null, previousKey: null, ...keys[path] });
     const listed = (path: string): ListedFile => ({
+        ...keysOf(path),
         path,
         version: versions[path] ?? "1",
         size: held.get(path)?.length ?? 0,
@@ -70,6 +80,7 @@ export function memoryHost(
                         return { kind: "ok", bytes };
                     }),
                 ),
+            fileKeyOf: (_session, _root, path) => okAsync({ kind: "ok", ...keysOf(path) }),
         },
     };
 }
@@ -93,6 +104,8 @@ export function endlessHost(
             version: "1",
             size: 1,
             modifiedAt: "2026-01-01T00:00:00.000Z",
+            fileKey: null,
+            previousKey: null,
         }));
     return {
         ...host,
@@ -133,6 +146,7 @@ export const refusingReadAccess: ReadAccess = {
     list: () => okAsync({ kind: "out_of_scope" }),
     open: () => okAsync({ kind: "out_of_scope" }),
     firstBytes: (_session, files) => Promise.resolve(files.map(() => ({ kind: "out_of_scope" }) as const)),
+    fileKeyOf: () => okAsync({ kind: "out_of_scope" }),
     view: () => okAsync(EMPTY_PROJECT_VIEW),
     reader: () => okAsync({ view: EMPTY_PROJECT_VIEW, decide: (paths) => okAsync(paths.map(() => ({ kind: "out_of_scope" }) as const)) }),
 };

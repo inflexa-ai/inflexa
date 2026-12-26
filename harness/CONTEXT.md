@@ -19,6 +19,11 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
   `resolveProjectView` of the embedder names the index roots that a session can
   read. A file has the path `/project/{indexRootId}/…` in each tool and in each
   sandbox, and it is read-only there.
+- **Key of a file** — An opaque text that the host gives, and that stays when the
+  file gets another path. A path says where a file is, and a key says which file it
+  is. `HostFiles` names it in a listing (`fileKey`), and `fileKeyOf` asks for one
+  file. The previous key (`previousKey`) is the key before a move for which the host
+  made a new one. A region of a file belongs to the key. No agent sees a key.
 - **Data profile** — What the files of one index root are. Each index root has one
   profile, and each analysis whose view holds the index root reads it
   ([index-root-data-profile](openspec/specs/index-root-data-profile/spec.md)). The
@@ -357,7 +362,7 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   host-neutral realization, `createDbosRunLauncher`
   (`execution/dbos-run-launcher.ts`), is shared by each embedder.
 
-Each hook is optional. `syncSessionFile` is a notice, and each other one is a gate:
+Each hook is optional, except `canMakeRegion`. `syncSessionFile` is a notice, and each other one is a gate:
 
 - **`resolveRequestHeaders`** (`providers/request-headers.ts`) — a gate on each
   model provider and on the embedding provider. The provider adds the headers
@@ -379,6 +384,10 @@ Each hook is optional. `syncSessionFile` is a notice, and each other one is a ga
   a machine starts, with the input of `resolveReadVolume`. A failure removes the
   machine, and the start ends as at a failure of that gate. If the hook is absent,
   a start ends when the machine runs, when it fails, or after 5 minutes.
+- **`canMakeRegion`** (`tools/workspace/file-regions.ts`) — a gate on the
+  conversation part of `assembleCoreRuntime`, with no default. `draw_file_region`
+  calls it with the session before each write. The host answers whether the person
+  of the session can write in the analysis now. A `false` draws nothing.
 - **`confirmAccess`** (`sandbox/types.ts`) — a gate on the sandbox part of
   `assembleCoreRuntime`. The sandbox module calls it with the session before each
   command, and each 30 s while the command runs. A refusal ends the command and its

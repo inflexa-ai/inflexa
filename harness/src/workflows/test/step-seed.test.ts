@@ -543,7 +543,7 @@ describe("composeStepSeed", () => {
     );
 
     const at = "2026-01-01T00:00:00.000Z";
-    const outsideFile = { path: "runs/other/summary.md", version: "1", size: 1, modifiedAt: at };
+    const outsideFile = { path: "runs/other/summary.md", version: "1", size: 1, modifiedAt: at, fileKey: null, previousKey: null };
     const failed =
         (type: FsError["type"], reason: string): HostFiles["list"] =>
         () =>

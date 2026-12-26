@@ -43,10 +43,13 @@ export type ItemFacts = {
     readonly columns: readonly string[] | null;
 };
 
-/** A file that the harness did not write: the host gives its version. */
-export type ListedItem = ItemFacts & ItemShape & { readonly version: string; readonly modifiedAt: string };
+/**
+ * A file that the harness did not write: the host gives its version, and its key when it knows one. A `null` key says
+ * nothing, and it removes no stored key.
+ */
+export type ListedItem = ItemFacts & ItemShape & { readonly version: string; readonly modifiedAt: string; readonly fileKey: string | null };
 
-export type StoredListedItem = Pick<ItemFacts, "path" | "sizeBytes"> & ItemShape & { readonly version: string };
+export type StoredListedItem = Pick<ItemFacts, "path" | "sizeBytes"> & ItemShape & { readonly version: string; readonly fileKey: string | null };
 
 export type ItemOrigin =
     | {
@@ -67,8 +70,11 @@ export type ItemOrigin =
 /** A file that the harness wrote for an analysis. */
 export type WrittenItem = ItemFacts & { readonly origin: ItemOrigin };
 
-/** A file of an analysis that the host stored: its path below the analysis, and the version and the size of the stored copy. */
-export type StoredFile = { readonly path: string; readonly version: string; readonly sizeBytes: number };
+/**
+ * A file of an analysis that the host stored: its path below the analysis, and the version, the size, and the key of the
+ * stored copy.
+ */
+export type StoredFile = { readonly path: string; readonly version: string; readonly sizeBytes: number; readonly fileKey: string | null };
 
 /** A written item of one kind of writer. */
 export type ItemOf<By extends ItemOrigin["by"]> = ItemFacts & { readonly origin: Extract<ItemOrigin, { readonly by: By }> } & (By extends "step"
@@ -98,6 +104,19 @@ export function isItemPath(path: string): boolean {
         path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..") &&
         !REFUSED_CHARACTERS.test(path)
     );
+}
+
+/** The most characters of the key of a file. */
+const FILE_KEY_MAX_CHARS = 200;
+
+/** Whether a text can be the key of a file: 1 to 200 characters that a text value of the database can hold. */
+export function isFileKey(key: string): boolean {
+    // oxlint-disable-next-line no-control-regex, eslint-js/no-restricted-syntax -- NUL and a lone surrogate are the code points that a text value cannot hold.
+    return key !== "" && !/[\u0000\p{Cs}]/u.test(key) && Array.from(key).length <= FILE_KEY_MAX_CHARS;
+}
+
+function keyOrNull(key: string | null): string | null {
+    return key !== null && isFileKey(key) ? key : null;
 }
 
 export function pagesOf<T>(items: readonly T[]): T[][] {
@@ -331,7 +350,8 @@ const COPY_COLUMNS = copyColumnsText("");
 const COPY_COLUMNS_OF_PATHS = copyColumnsText("AND a.path = ANY($4::text[])");
 
 /**
- * Record the version and index root of each stored copy of an analysis file, and give the count of changed items.
+ * Record the version, the index root, and the key of each stored copy of an analysis file, and give the count of changed
+ * items.
  * Each copy is in the same index root, and `folder` is the folder of the analysis in it, `''` for the top. The size of
  * an item must match the size of its copy. A listed file of a stored copy also gets the columns of its output.
  *
@@ -346,13 +366,16 @@ export function recordStoredFiles(
     const { kept } = writablePaths(files);
     return eachPage(kept, (page) =>
         tryMutation("items.recordStoredFiles", async () => {
-            const rows = page.map(({ path, version, sizeBytes }) => ({ path, version, size_bytes: sizeBytes }));
+            const rows = page.map(({ path, version, sizeBytes, fileKey }) => ({ path, version, size_bytes: sizeBytes, file_key: keyOrNull(fileKey) }));
             const { rowCount } = await q.query({
-                text: `UPDATE cortex_items AS i SET stored_version = r.version, stored_index_root_id = $2
-                       FROM json_to_recordset($3::json) AS r(path text, version text, size_bytes bigint)
+                // A dataset of a step has no key, because it is not one file.
+                text: `UPDATE cortex_items AS i SET stored_version = r.version, stored_index_root_id = $2,
+                           file_id = CASE WHEN i.shape = 'file' THEN COALESCE(r.file_key, i.file_id) END
+                       FROM json_to_recordset($3::json) AS r(path text, version text, size_bytes bigint, file_key text)
                        WHERE i.owner_id = $1 AND i.owner_kind = 'analysis' AND i.path = r.path
                          AND i.origin IN ('step', 'run', 'thread', 'analysis') AND i.size_bytes = r.size_bytes
-                         AND (i.stored_version IS DISTINCT FROM r.version OR i.stored_index_root_id IS DISTINCT FROM $2)`,
+                         AND (i.stored_version IS DISTINCT FROM r.version OR i.stored_index_root_id IS DISTINCT FROM $2
+                              OR (i.shape = 'file' AND r.file_key IS NOT NULL AND i.file_id IS DISTINCT FROM r.file_key))`,
                 values: [place.analysisId, place.indexRootId, JSON.stringify(rows)],
             });
             await q.query({
@@ -379,13 +402,13 @@ export function deleteSessionItems(q: Querier, analysisId: string, paths: readon
 /** The next page of the listed items of an owner after the path `after`, in the byte order of the paths. */
 export function readListedPage(q: Querier, owner: ItemOwner, after: string | null): ResultAsync<StoredListedItem[], DbError> {
     return tryQuery("items.readListedPage", async () => {
-        const { rows } = await q.query<ShapeColumns & { path: string; version: string; size: string }>({
-            text: `SELECT path, version, size_bytes AS size, shape, members, any_slice_name FROM cortex_items
+        const { rows } = await q.query<ShapeColumns & { path: string; version: string; size: string; file_key: string | null }>({
+            text: `SELECT path, version, size_bytes AS size, shape, members, any_slice_name, file_id AS file_key FROM cortex_items
                    WHERE owner_id = $1 AND owner_kind = $2 AND origin = 'listed' AND path > $3 ORDER BY path LIMIT $4`,
             // The check of the table refuses an empty path, and `''` sorts before each other text.
             values: [ownerIdOf(owner), owner.kind, after ?? "", ITEM_PAGE_ROWS],
         });
-        return rows.map((row) => ({ path: row.path, version: row.version, sizeBytes: Number(row.size), ...shapeOf(row) }));
+        return rows.map((row) => ({ path: row.path, version: row.version, sizeBytes: Number(row.size), fileKey: row.file_key, ...shapeOf(row) }));
     });
 }
 
@@ -393,21 +416,27 @@ function upsertListedText(owner: WriteOwner): string {
     const analysis = owner.kind === "analysis";
     const rows = analysis ? "$3" : "$2";
     return `${analysis ? `WITH ${RECORD_OF_ANALYSIS}` : ""}
-        INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, any_slice_name, size_bytes, format, columns, version, modified_at)
-        SELECT '${owner.kind}', $1, r.path, 'listed', r.shape, r.members, r.any_slice_name, r.size_bytes, r.format, r.columns, r.version, r.modified_at
-        FROM json_to_recordset(${rows}::json) AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, version text, modified_at timestamptz)
+        INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, any_slice_name, size_bytes, format, columns, version, modified_at, file_id)
+        SELECT '${owner.kind}', $1, r.path, 'listed', r.shape, r.members, r.any_slice_name, r.size_bytes, r.format, r.columns, r.version, r.modified_at, r.file_key
+        FROM json_to_recordset(${rows}::json) AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, version text, modified_at timestamptz, file_key text)
         ${analysis ? "" : `WHERE ${ROOT_HELD}`}
         ORDER BY r.path COLLATE "C"
         ON CONFLICT (owner_id, owner_kind, path) DO UPDATE SET
             shape = EXCLUDED.shape, members = EXCLUDED.members, any_slice_name = EXCLUDED.any_slice_name, size_bytes = EXCLUDED.size_bytes,
-            format = EXCLUDED.format, columns = EXCLUDED.columns, version = EXCLUDED.version, modified_at = EXCLUDED.modified_at, changed_at = clock_timestamp()
-        WHERE cortex_items.origin = 'listed' AND cortex_items.version IS DISTINCT FROM EXCLUDED.version`;
+            format = EXCLUDED.format, version = EXCLUDED.version, modified_at = EXCLUDED.modified_at,
+            file_id = COALESCE(EXCLUDED.file_id, cortex_items.file_id),
+            columns = CASE WHEN cortex_items.version IS DISTINCT FROM EXCLUDED.version THEN EXCLUDED.columns ELSE cortex_items.columns END,
+            changed_at = CASE WHEN cortex_items.version IS DISTINCT FROM EXCLUDED.version THEN clock_timestamp() ELSE cortex_items.changed_at END
+        WHERE cortex_items.origin = 'listed'
+          AND (cortex_items.version IS DISTINCT FROM EXCLUDED.version
+               OR (EXCLUDED.file_id IS NOT NULL AND cortex_items.file_id IS DISTINCT FROM EXCLUDED.file_id))`;
 }
 
 /**
- * Write the items of the files that a listing gave. Only a new item and an item with another version change. A changed
- * item gets the facts of the new version, thus the columns of the old version go, and it keeps its group and its note.
- * A write of an index root with no profile row fails.
+ * Write the items of the files that a listing gave. Only a new item, an item with another version, and an item with
+ * another key change. An item of a new version gets the facts of that version, thus the columns of the old version go,
+ * and it keeps its group and its note. A new key alone changes only the key. A write of an index root with no profile row
+ * fails.
  */
 export function upsertListedItems(q: Querier, owner: WriteOwner, items: readonly ListedItem[]): ResultAsync<Written, DbError> {
     const { kept, refused } = writablePaths(items);
@@ -420,6 +449,7 @@ export function upsertListedItems(q: Querier, owner: WriteOwner, items: readonly
                 ...shapeRecord(item),
                 version: item.version,
                 modified_at: item.modifiedAt,
+                file_key: keyOrNull(item.fileKey),
             }));
             const { rowCount } = await q.query({ text, values: [...ownerValues, JSON.stringify(rows)] });
             return rowCount ?? 0;
@@ -937,19 +967,6 @@ export function setArtifactIds(
                        WHERE i.owner_id = $1 AND i.owner_kind = 'analysis' AND i.path = c.path AND i.origin IN ('step', 'thread', 'analysis')
                          AND i.shape = 'file'`,
                 values: [analysisId, page.map((id) => id.path), page.map((id) => id.artifactId)],
-            });
-        }),
-    ).map(() => undefined);
-}
-
-export function updateFileIds(pool: Querier, pairs: Array<{ artifactId: string; fileId: string }>): ResultAsync<void, DbError> {
-    return eachPage(pairs, (page) =>
-        tryMutation("items.updateFileIds", async () => {
-            await pool.query({
-                text: `UPDATE cortex_items AS i SET file_id = c.file_id
-                       FROM unnest($1::text[], $2::text[]) AS c(artifact_id, file_id)
-                       WHERE i.artifact_id = c.artifact_id`,
-                values: [page.map((pair) => pair.artifactId), page.map((pair) => pair.fileId)],
             });
         }),
     ).map(() => undefined);

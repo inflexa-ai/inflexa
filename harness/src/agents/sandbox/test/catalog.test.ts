@@ -71,7 +71,7 @@ describe("the sandbox agents of the catalog", () => {
 
             // The fixture deps wire no blocker, embedding, store, seam, or template step, thus the
             // direct surface is exactly the role tools, with no run_template.
-            expect(new Set(def.tools.map((t) => t.id)), id).toEqual(new Set([...ROLE_TOOLS, ...(id === "data-profiler" ? ["scan_inputs"] : [])]));
+            expect(new Set(def.tools.map((t) => t.id)), id).toEqual(new Set([...ROLE_TOOLS, id === "data-profiler" ? "scan_inputs" : "read_file_regions"]));
             // The lookups of outside sources run in a script, and the environment of the step stays direct.
             expect(new Set((def.scriptTools ?? []).map((t) => t.id)), id).toEqual(new Set([...connectorTools, ...READ_SCRIPT_TOOLS]));
         }

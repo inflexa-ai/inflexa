@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { ok, err, ResultAsync, type Result } from "neverthrow";
+import { ok, okAsync, err, ResultAsync, type Result } from "neverthrow";
 import {
     bootHarness,
     singleCatalog,
@@ -1364,6 +1364,8 @@ async function bootHarnessRuntimeOnce(
             pool,
             embedding,
             workspaceFs,
+            // The one person of this machine owns each project.
+            canMakeRegion: () => okAsync(true),
             model: conversationModel,
             resolveWorkspaceRoot,
             runAuthorizer,
