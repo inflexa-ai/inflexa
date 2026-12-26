@@ -364,7 +364,7 @@ describe("readFileReference", () => {
             id: "g",
             files: [{ path: "runs/r/out.csv", fromAnalysis: { analysisId: "a2", name: "qc" } }, { path: "runs/r/own.csv" }],
         });
-        expect(out.entries.map((e) => e.fromAnalysis)).toEqual([{ analysisId: "a2", name: "qc" }, undefined]);
+        expect(out.entries.map((e) => e.fromAnalysis)).toStrictEqual([{ analysisId: "a2", name: "qc" }, undefined]);
     });
 
     test("a project file keeps its path, and the top of a source gives no folder to open", () => {

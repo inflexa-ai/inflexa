@@ -205,7 +205,7 @@ describe("the typed columns", () => {
             categories,
         );
 
-        expect(columns.get("arm")).toEqual({ name: "arm", kind: "text", values: ["early", undefined], categories: ["late", "early"] });
+        expect(columns.get("arm")).toStrictEqual({ name: "arm", kind: "text", values: ["early", undefined], categories: ["late", "early"] });
         expect(columns.get("dose")).toEqual({ name: "dose", kind: "number", values: new Float64Array([1, 2]) });
         expect(viewTable(["arm"], [{ arm: "early" }], true, new Map([["arm", ["NA"]]])).columns.get("arm")).not.toHaveProperty("categories");
     });

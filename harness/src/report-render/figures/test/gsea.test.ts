@@ -128,7 +128,7 @@ describe("the gsea figure", () => {
             [2, 1, 1000],
         ]);
         expect(xAxes.map((axis) => axis.name)).toEqual([undefined, undefined, "Rank in ordered dataset"]);
-        expect(xAxes.map((axis) => optionAt(axis, "axisLabel").show)).toEqual([false, false, undefined]);
+        expect(xAxes.map((axis) => optionAt(axis, "axisLabel").show)).toStrictEqual([false, false, undefined]);
         expect(xAxes[2]).toMatchObject({ type: "value", nameLocation: "middle" });
     });
 

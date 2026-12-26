@@ -502,7 +502,7 @@ describe("the colors of a volcano plot", () => {
 
         const sideOf = new Map(pointsOf(chart).map(({ name, row }) => [row, name]));
         expect([sideOf.get(6), sideOf.get(7), sideOf.get(2)]).toEqual(["Up", "Below a threshold", "Down"]);
-        expect(guidesOf(chart).filter((line) => isUnknownArray(line) && line[0] !== undefined)).toEqual([[0, undefined]]);
+        expect(guidesOf(chart).filter((line) => isUnknownArray(line) && line[0] !== undefined)).toStrictEqual([[0, undefined]]);
         expect(chart.thresholds).toEqual({ significance: 0.05, effect: 0 });
     });
 });

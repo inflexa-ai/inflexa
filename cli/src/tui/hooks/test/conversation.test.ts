@@ -2475,7 +2475,7 @@ describe("a reload keeps the outcome and the detail of each call", () => {
         const calls = (messages[0]?.parts ?? []).filter(isToolCall);
         expect(calls.map((c) => c.outcome)).toEqual(["error", "denied", "ok", "incomplete"]);
         // A call the resolver could not describe carries no detail.
-        expect(calls.map((c) => c.detail)).toEqual([undefined, undefined, "runs/r1/s2/output/summary.md", undefined]);
+        expect(calls.map((c) => c.detail)).toStrictEqual([undefined, undefined, "runs/r1/s2/output/summary.md", undefined]);
     });
 });
 
