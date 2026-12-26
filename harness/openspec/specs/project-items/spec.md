@@ -268,22 +268,6 @@ A registration can run again for one step, and find a dataset that the first one
 - **WHEN** a host asks for `s1`
 - **THEN** `otherFiles` is false
 
-### Requirement: A written item records when its content changed
-
-An item of a file that the harness wrote SHALL hold the time when its content changed, on the clock of the database. A second write with the same hash SHALL keep that time. A second write with another hash SHALL set it. A second write of a synthesis, which has no hash, SHALL set it.
-
-#### Scenario: A registration that runs again
-
-- **GIVEN** a step whose registration wrote an item, and that registers the same bytes again
-- **WHEN** the second registration lands
-- **THEN** the item keeps its time of change
-
-#### Scenario: A registration with other bytes
-
-- **GIVEN** a step whose registration wrote an item, and that registers other bytes at the same path
-- **WHEN** the second registration lands
-- **THEN** the item holds the time of the second registration
-
 ### Requirement: The columns of a table come from its header, for delimited text and for Parquet
 
 The columns of an item SHALL be the names in the header line of a delimited table, or the names of the top-level fields of the schema of a Parquet table. The harness SHALL read only the footer of a Parquet file, up to the table cap of `read_table`, and SHALL decode it in a decode worker.
@@ -371,3 +355,19 @@ Each write of a complete listing of an index root MUST set the time when the lis
 - **GIVEN** an index root with the time of a listing
 - **WHEN** the host refuses the next listing
 - **THEN** the time does not change
+
+### Requirement: The item of a link names its target
+
+The item of a result that is a link SHALL hold the path of its target below the analysis, and each other item SHALL hold none. The page of the files of an analysis and the output part of a step SHALL give the target. A migration SHALL add the column to an existing database, and each earlier item SHALL have no target.
+
+#### Scenario: A link in the page of the files
+
+- **GIVEN** a step whose result `work/latest.csv` is a link to `work/results.csv`
+- **WHEN** a host reads the page of the files
+- **THEN** the entry of `latest.csv` has the target `runs/{runId}/{stepId}/work/results.csv`, and the entry of `results.csv` has none
+
+#### Scenario: A database from before the column
+
+- **GIVEN** a database with items from before the migration
+- **WHEN** the migrator runs
+- **THEN** each item stays as it is, with no target

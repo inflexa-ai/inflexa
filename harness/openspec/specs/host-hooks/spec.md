@@ -101,10 +101,13 @@ the table gives no value, the `ok` of the hook MUST carry `void`.
 | `resolveRequestHeaders` | gate | `RequestHeaders` |
 | `resolveSandboxLabels` | gate | `SandboxLabels` |
 | `resolveReadVolume` | gate | `SandboxReadVolume` |
+| `confirmStart` | gate | none |
 | `confirmAccess` | gate | none |
 | `RunCharge.open` | gate | none |
 | `RunCharge.close` | notice | none |
 | `ArtifactRegistry.register` | gate | `ExternalRegistrationResult` |
+| `ArtifactRegistry.versionsRead` | gate | `readonly VersionRead[]` |
+| `ArtifactRegistry.resultsOf` | gate | `StepResults` |
 | `ArtifactRegistry.sync` | notice | none |
 | `UsageRecorder.record` | notice | none |
 

@@ -142,7 +142,7 @@ When a gate inside a workflow gives an `err` with `suspend: true`, the work MUST
 
 - `RunCharge.open` of a run
 - the label gate of a sandbox spawn, in the `start` method of the lease
-- `ArtifactRegistry.register` in a sandbox step
+- `ArtifactRegistry.resultsOf`, `ArtifactRegistry.versionsRead`, and `ArtifactRegistry.register` in a sandbox step
 
 The `start` method of a lease waits under the work of the consumer of the lease, thus the resume of that work reaches it. After the resume, the method calls the gate again. The `acquire` of the consumer waits during the pause.
 
@@ -156,6 +156,12 @@ A gate that runs before the work starts MUST NOT pause. Its refusal stays a refu
 - **WHEN** a sandbox step acquires a lease, and the user resumes the run
 - **THEN** the `start` method of the lease waits under the run before the first spawn makes a machine, and the `acquire` of the step waits
 - **AND** the second spawn makes the sandbox, and the `acquire` of the step returns
+
+#### Scenario: A refused question for the results pauses the step
+
+- **GIVEN** a registry that gives `err({ reason: "r", suspend: true })` for `resultsOf` and then the results
+- **WHEN** a sandbox step ends its agent, and the user resumes the run
+- **THEN** the step waits, and it asks again after the resume and completes
 
 ### Requirement: An outage retries on a timer with no end
 
