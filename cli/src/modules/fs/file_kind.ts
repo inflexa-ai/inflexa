@@ -108,6 +108,8 @@ const FILE_TYPES: readonly (readonly [FileKind, string, readonly string[], (read
             "tif",
             "tiff",
             "svs",
+            "nii",
+            "dcm",
             "zip",
             "tar",
             "bz2",
