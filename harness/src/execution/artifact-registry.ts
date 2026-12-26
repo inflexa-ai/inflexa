@@ -81,7 +81,52 @@ export const MAX_FILES_NOT_STORED = 100;
 export const NOT_STORED_PATH_MAX_CHARS = 500;
 export const NOT_STORED_ERROR_MAX_CHARS = 300;
 
+/** The step of a question to the registry. */
+export type StepQuestion = ArtifactSyncInput & {
+    /**
+     * The start of the step on the clock of the file system of the analysis trees, in epoch milliseconds. A host that fixes
+     * the versions of a step does not need it.
+     */
+    readonly startedAtFsMs: number;
+};
+
+/** The version of a file, opaque and compared for equality only, with its size. */
+export type VersionOfFile = { readonly version: string; readonly size: number };
+
+/** What the host knows about a path that a step tried to open. */
+export type VersionRead =
+    /** The version that the step could read. */
+    | ({ readonly kind: "version" } & VersionOfFile)
+    /** The step could not read a file at this path. A host that lost its record gives `unknown`. */
+    | { readonly kind: "absent" }
+    /** The host cannot say which version the step read. `now` is the version of the file now, when the host knows it. */
+    | { readonly kind: "unknown"; readonly now?: VersionOfFile };
+
+/** A result of a step. The paths are below the folder of the step. */
+export type StepResult = {
+    readonly path: string;
+    readonly size: number;
+    /** The file of the same step that a link leads to. Its bytes are the bytes of the result. */
+    readonly target?: string;
+};
+
+export type StepResults = {
+    readonly files: readonly StepResult[];
+    /** The files that the host cannot store. `path` is relative to the analysis, and `error` is a short sentence for an agent. */
+    readonly notStored: ReadonlyArray<{ readonly path: string; readonly error: string }>;
+};
+
 export type ArtifactRegistry = {
+    /**
+     * The files of a step that are its results. The harness asks after the machine of the step is gone, and it looks
+     * through no folder itself.
+     */
+    resultsOf(step: ArtifactSyncInput, session: AgentSession): ResultAsync<StepResults, GateFailure>;
+    /**
+     * The version of each path, in the order of the paths. A path is canonical: `/project/{indexRootId}/...` or
+     * `/{analysisId}/...`. The list has no bound. A capture also names an open that failed.
+     */
+    versionsRead(step: StepQuestion, paths: readonly string[], session: AgentSession): ResultAsync<readonly VersionRead[], GateFailure>;
     /**
      * Register one step's artifacts with the external provenance system.
      * Implementations MUST NOT touch the items — that

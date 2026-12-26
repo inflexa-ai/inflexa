@@ -111,6 +111,7 @@ async function output(analysisId: string, path = DE, columns: readonly string[] 
         hash: "sha256:h",
         artifactType: "output",
         template: null,
+        linkTarget: null,
     } as const;
     (await upsertStepItems(pool, owner, [{ path, sizeBytes: 10, format: "csv", columns, kind: "file", origin }]))._unsafeUnwrap();
     const note = { target: "item", path, note: { description: "Treated against control", kind: "result-table" } } as const;

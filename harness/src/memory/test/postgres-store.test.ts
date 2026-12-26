@@ -41,6 +41,7 @@ function outputItem(path: string): ItemOf<"step"> {
         hash: "sha256:h",
         artifactType: "output",
         template: null,
+        linkTarget: null,
     } as const;
     return { path, sizeBytes: 1, format: null, columns: null, kind: "file", origin };
 }

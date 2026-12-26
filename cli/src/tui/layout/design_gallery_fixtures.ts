@@ -1148,6 +1148,7 @@ export const mockRunArtifacts: ArtifactList = {
             createdAt: "2026-12-17T10:02:00.000Z",
             note: null,
             template: null,
+            linkTarget: null,
         },
     ],
     total: 1,

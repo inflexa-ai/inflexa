@@ -358,12 +358,9 @@ export type LineageInputDropReason =
     | "workspace-root"
     | "symlink-escape"
     | "missing"
-    | "unread"
     | "directory"
-    | "project-absent"
-    | "project-directory"
     | "project-out-of-view"
-    | "other-analysis-unread";
+    | "other-analysis-out-of-view";
 
 /** Record one tracked input read dropped from lineage at reconcile. */
 export function recordLineageInputDropped(args: { readonly agentId: string; readonly reason: LineageInputDropReason }): void {

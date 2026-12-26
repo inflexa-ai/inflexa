@@ -1,5 +1,5 @@
 /**
- * The reconcile of the reads of a step in its own analysis tree. The comment on `fillInputHashesFromDisk` gives the
+ * The reconcile of the reads of a step in its own analysis tree. The comment on `attestInputs` gives the
  * outcome of each read.
  */
 
@@ -7,52 +7,51 @@ import { describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, rm, symlink, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { okAsync } from "neverthrow";
 import { metrics } from "@opentelemetry/api";
 import { AggregationTemporality, InMemoryMetricExporter, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
+import { createNoopLogger } from "../../lib/console-logger.js";
+import type { Logger } from "../../lib/logger.js";
 import { __resetMetricsForTest } from "../../lib/metrics.js";
 import { ProvenanceCollector } from "../../provenance/collector.js";
 import { feedExecFrame } from "../../provenance/exec-frame.js";
-import { __clearInputHashCacheForTest, reconcileManifestWithDisk } from "../reconcile-manifest.js";
+import { __clearInputHashCacheForTest, attestInputs, hashResults } from "../reconcile-manifest.js";
 import { computeSha256File } from "../../lib/fs-helpers.js";
 import type { ArtifactManifestEntry } from "../../schemas/artifact-manifest.js";
 import { presentAt } from "../../lib/present.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
-import { memoryWorkspace } from "../../workspace/__fixtures__/read-access.js";
+import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
-
-/** The reconcile of one DE run under the suite root: the fixture ids, and the caller's manifest and collector. */
-function reconcileDeRun(
-    root: string,
-    manifest: ArtifactManifestEntry[],
-    collector: ProvenanceCollector,
-    logger?: Parameters<typeof reconcileManifestWithDisk>[0]["logger"],
-) {
-    return reconcileManifestWithDisk({
-        workspaceRoot: root,
-        resourceId: RID,
-        runId: "run-001",
-        stepId: "de",
-        agentId: "agent-x",
-        manifest,
-        collector,
-        beyond: NO_BEYOND_READS,
-        logger,
-    });
-}
 
 const RID = "a1";
 
-/** A step that reads nothing beyond its own tree, over a host that holds no more than the disk. */
-const NO_BEYOND_READS = {
-    pool: { query: () => Promise.resolve({ rows: [], rowCount: 0 }) },
-    view: EMPTY_PROJECT_VIEW,
-    readAccess: memoryWorkspace({}).fs.readAccess,
-    session: makeSession({ scope: { kind: "analysis", analysisId: RID, projectId: "p1" } }),
-    resolveWorkspaceRoot: () => Promise.reject(new Error("the step reads no file of another analysis")),
-    startedAtFsMs: 0,
-};
+/** Hash the results of the step `de` and attest its inputs, over a host that holds no more than the disk. */
+async function reconcileDeRun(root: string, results: ArtifactManifestEntry[], collector: ProvenanceCollector, logger: Logger = createNoopLogger()) {
+    const step = { resourceId: RID, runId: "run-001", stepId: "de" };
+    const agentId = "agent-x";
+    const hashed = await hashResults({ stepDir: join(root, "runs/run-001/de"), results, collector, agentId, logger });
+    const attested = await attestInputs(
+        {
+            pool: { query: () => Promise.resolve({ rows: [], rowCount: 0 }) },
+            registry: { versionsRead: (_step, paths) => okAsync(paths.map(() => ({ kind: "absent" }) as const)) },
+            readAccess: refusingReadAccess,
+        },
+        {
+            workspaceRoot: root,
+            step,
+            agentId,
+            session: makeSession({ scope: { kind: "analysis", analysisId: RID, projectId: "p1" } }),
+            view: EMPTY_PROJECT_VIEW,
+            startedAtFsMs: 0,
+            collector,
+            logger,
+        },
+    );
+    attested._unsafeUnwrap();
+    return hashed;
+}
 
 /** Lay out a session tree with a prior step's output (the upstream input) and
  *  the current step's output, then drive a collector frame over them. */
@@ -100,7 +99,7 @@ async function reconcileStagedFrame(opts: {
     manifest?: ArtifactManifestEntry[];
     logger?: ReturnType<typeof createCapturingLogger>;
     stage?: (root: string) => Promise<void>;
-}): Promise<{ collector: ProvenanceCollector; manifest: ArtifactManifestEntry[]; result: Awaited<ReturnType<typeof reconcileManifestWithDisk>> }> {
+}): Promise<{ collector: ProvenanceCollector; manifest: ArtifactManifestEntry[]; result: Awaited<ReturnType<typeof reconcileDeRun>> }> {
     await opts.stage?.(opts.root);
     await mkdir(join(opts.root, "runs/run-001/de/output"), { recursive: true });
     await writeFile(join(opts.root, "runs/run-001/de/output/result.csv"), "result\n1\n");
@@ -120,21 +119,11 @@ async function reconcileStagedFrame(opts: {
         },
     });
     const manifest = opts.manifest ?? [{ stepId: "de", runId: "run-001", path: "output/result.csv", size: 0, type: "output", hash: "" }];
-    const result = await reconcileManifestWithDisk({
-        workspaceRoot: opts.root,
-        resourceId: RID,
-        runId: "run-001",
-        stepId: "de",
-        agentId: "agent-x",
-        manifest,
-        collector,
-        beyond: NO_BEYOND_READS,
-        logger: opts.logger,
-    });
+    const result = await reconcileDeRun(opts.root, manifest, collector, opts.logger);
     return { collector, manifest, result };
 }
 
-describe("reconcileManifestWithDisk — input content attestation", () => {
+describe("the hashes of a step — input content attestation", () => {
     test("fills the upstream input hash from disk (immutable bytes the step read)", async () => {
         const { sessionPath, root, upstreamRel, collector, manifest } = await setup({ writeUpstream: true });
         try {
@@ -220,7 +209,7 @@ describe("reconcileManifestWithDisk — input content attestation", () => {
             // Dropping lineage is never silent — the warn names the ref and the bound.
             const warns = logger.records.filter((r) => r.level === "warn");
             expect(warns).toHaveLength(1);
-            expect(presentAt(warns, 0).msg).toBe("[reconcile-manifest] dropping out-of-tree input from lineage");
+            expect(presentAt(warns, 0).msg).toBe("[attest-inputs] dropping out-of-tree input from lineage");
             expect(presentAt(warns, 0).fields).toMatchObject({
                 runId: "run-001",
                 stepId: "de",
@@ -261,7 +250,7 @@ describe("reconcileManifestWithDisk — input content attestation", () => {
             const warns = logger.records.filter((r) => r.level === "warn");
             expect(warns).toHaveLength(2);
             expect(presentAt(warns, 0).fields).toMatchObject({ path: "/../etc/passwd", boundSite: "container-prefix" });
-            expect(presentAt(warns, 1).fields).toMatchObject({ path: "/etc/passwd", dropSite: "other-analysis-unread" });
+            expect(presentAt(warns, 1).fields).toMatchObject({ path: "/etc/passwd", dropSite: "other-analysis-out-of-view" });
             expect(logger.records.filter((r) => r.level === "error")).toHaveLength(0);
         } finally {
             await rm(sessionPath, { recursive: true, force: true });
@@ -314,7 +303,7 @@ describe("reconcileManifestWithDisk — input content attestation", () => {
 
             const warns = logger.records.filter((r) => r.level === "warn");
             expect(warns).toHaveLength(1);
-            expect(presentAt(warns, 0).msg).toBe("[reconcile-manifest] skipping symlink-escape entry");
+            expect(presentAt(warns, 0).msg).toBe("[hash-results] dropping a result that leads out of the folder of the step");
             expect(presentAt(warns, 0).fields).toMatchObject({ path: "output/leak.csv" });
             // A skip is not a failure: the reconcile completes without an error.
             expect(logger.records.filter((r) => r.level === "error")).toHaveLength(0);
@@ -353,7 +342,7 @@ describe("reconcileManifestWithDisk — input content attestation", () => {
 
             const warns = logger.records.filter((r) => r.level === "warn");
             expect(warns).toHaveLength(1);
-            expect(presentAt(warns, 0).msg).toBe("[reconcile-manifest] dropping out-of-tree input from lineage");
+            expect(presentAt(warns, 0).msg).toBe("[attest-inputs] dropping out-of-tree input from lineage");
             expect(presentAt(warns, 0).fields).toMatchObject({ path: `/${RID}/${upstreamRel}`, boundSite: "realpath" });
             expect(logger.records.filter((r) => r.level === "error")).toHaveLength(0);
         } finally {
@@ -389,7 +378,7 @@ describe("reconcileManifestWithDisk — input content attestation", () => {
 
             const warns = logger.records.filter((r) => r.level === "warn");
             expect(warns).toHaveLength(1);
-            expect(presentAt(warns, 0).msg).toBe("[reconcile-manifest] dropping input not present at reconcile from lineage");
+            expect(presentAt(warns, 0).msg).toBe("[attest-inputs] dropping an input that is not present from lineage");
             expect(presentAt(warns, 0).fields).toMatchObject({
                 // Which step, which input, and how it was classified — the read's
                 // `source` is what says whether the step ever declared this input.
@@ -471,7 +460,7 @@ describe("reconcileManifestWithDisk — input content attestation", () => {
     });
 });
 
-describe("reconcileManifestWithDisk — input hashes at scale", () => {
+describe("the hashes of a step — input hashes at scale", () => {
     test("each attested input carries the size of its stat beside its hash", async () => {
         const { sessionPath, root, upstreamRel, collector, manifest } = await setup({ writeUpstream: true });
         try {
@@ -623,7 +612,7 @@ describe("reconcileManifestWithDisk — input hashes at scale", () => {
     });
 });
 
-describe("reconcileManifestWithDisk — undeclared sibling reads", () => {
+describe("the hashes of a step — undeclared sibling reads", () => {
     test("a vanished undeclared sibling read does not fail the step", async () => {
         // The reported failure: a concurrently-running step wrote a scratch file,
         // this step's capture layer observed it, and the writer deleted it before
@@ -702,7 +691,7 @@ describe("reconcileManifestWithDisk — undeclared sibling reads", () => {
     });
 });
 
-describe("reconcileManifestWithDisk — metric labels", () => {
+describe("the hashes of a step — metric labels", () => {
     test("the two reconcile counters carry agent_id (and reason), never step_id", async () => {
         // A per-step label multiplies the series count without bound; the
         // counters stay at one series per agent (per reason).

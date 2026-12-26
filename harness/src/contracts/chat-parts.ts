@@ -364,6 +364,8 @@ export type StepOutputFile = {
     fileType: "script" | "output" | "figure" | "log" | "notebook" | "summary";
     /** LLM-generated description of the file contents. */
     description: string;
+    /** The file of the same step that a link leads to. Absent for a file that is no link. */
+    target?: string;
 };
 
 export type StepOutputPart = {

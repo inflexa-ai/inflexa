@@ -9,6 +9,7 @@ import {
     createHttpKnowledgeClient,
     createKnowledgeRecommendTool,
     createDbosRunLauncher,
+    createDiskStepFiles,
     createLocalRunAuthorizer,
     createPool,
     createReadPool,
@@ -1192,8 +1193,9 @@ async function bootHarnessRuntimeOnce(
             executor: detected.executor,
             ...engineOptions,
         });
+        const diskRoots = { resolveWorkspaceRoot, resolveProjectView, logger };
         const workspaceFs = createWorkspaceFilesystem({
-            files: createWorkspaceDiskFiles({ resolveWorkspaceRoot, resolveProjectView, logger }),
+            files: createWorkspaceDiskFiles(diskRoots),
             resolveProjectView,
             logger,
         });
@@ -1219,7 +1221,7 @@ async function bootHarnessRuntimeOnce(
         // registered workflows hold these identities for the runtime's life; a live sandbox-model switch
         // re-points only the cli-owned inner behind them via `emitters.swap`, so
         // no harness-held object is mutated and the swap lands regardless of the workflows' read discipline.
-        const emitters = createSwappableSandboxEmitters(`${connection.provider}/${sandboxModel}`);
+        const emitters = createSwappableSandboxEmitters(`${connection.provider}/${sandboxModel}`, createDiskStepFiles(diskRoots));
         // The ONE provenance seam of this boot: the run emit is the holder's stable handle, the
         // session emit names the model that drove each act, and the read gives the recorded document
         // back. The conversation agent is the one that drives a report session, thus the source reads

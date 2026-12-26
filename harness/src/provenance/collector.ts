@@ -17,7 +17,7 @@ import type { ProvenanceRecord, InputContent, InputRef, InputSource, Producer } 
 /** A single observed write from the provenance frame.
  *
  * `hash` is left empty by `feedExecFrame` — it is the
- * responsibility of `reconcileManifestWithDisk` to populate the hash
+ * responsibility of `attestInputs` to populate the hash
  * from disk just before registration, so the registered hash always
  * matches the bytes the storage backend will receive at upload time. Callers that
  * synthesize writes from a context where the bytes are already known
@@ -138,7 +138,7 @@ export function classifyReadPath(relativePath: string, ownStepId: string, ownRun
 /**
  * A read under another root keeps its canonical path. A path under `/project` names a file of the project. A
  * path under another safe id names a file of another analysis, with its run and its step under `runs/`. The reconcile
- * (`fillInputHashesFromDisk`) owns the outcome of each of them.
+ * (`attestInputs`) owns the outcome of each of them.
  */
 function classifyRootedRead(path: string): ReadClassification {
     const [root = "", ...rest] = path.slice(1).split("/");
@@ -175,6 +175,7 @@ export class ProvenanceCollector {
 
     /** Tracked reads from read-only mounts, keyed by `mountPath:relativePath`. */
     private readonly inputAccesses = new Map<string, InputRef>();
+    private readonly toolReads = new Set<InputRef>();
 
     /** File tool write records, keyed by output path (relative to /artifacts). */
     private readonly fileToolRecords = new Map<string, ProvenanceRecord>();
@@ -258,7 +259,7 @@ export class ProvenanceCollector {
         // A still-absolute `relativePath` is a report the caller could not
         // relativize — it names somewhere outside the mount. It rides verbatim:
         // prepending the mount root would forge an in-tree name for a foreign
-        // path, and reconcile (`fillInputHashesFromDisk`) would then judge the
+        // path, and reconcile (`attestInputs`) would then judge the
         // wrong path.
         const fullPath = relativePath.startsWith("/") ? relativePath : `${mountPath}/${relativePath}`;
 
@@ -277,9 +278,28 @@ export class ProvenanceCollector {
             fileId,
         };
         if (classification.analysisId !== undefined) ref.analysisId = classification.analysisId;
-        if (content !== null) ref.size = content.size;
+        if (content?.size !== undefined) ref.size = content.size;
         this.inputAccesses.set(key, ref);
         return ref;
+    }
+
+    /**
+     * Track a file whose content a read tool gave to the agent. A capture can report an open that failed, but the content of
+     * such a file was there.
+     */
+    trackToolRead(mountPath: string, relativePath: string, content: InputContent | null): InputRef | null {
+        const ref = this.trackInputAccess(mountPath, relativePath, content);
+        if (ref === null) return null;
+        this.toolReads.add(ref);
+        if (ref.hash === "" && content !== null) {
+            ref.hash = content.hash;
+            ref.size = content.size;
+        }
+        return ref;
+    }
+
+    isToolRead(ref: InputRef): boolean {
+        return this.toolReads.has(ref);
     }
 
     /**
@@ -430,7 +450,7 @@ export class ProvenanceCollector {
     /**
      * All distinct input refs observed this step, any source. The returned refs
      * are the live objects also held by the per-command records, so repairing a
-     * `hash` here (e.g. `reconcileManifestWithDisk` filling read hashes from
+     * `hash` here (e.g. `attestInputs` filling read hashes from
      * disk) propagates into the registration payload.
      */
     getTrackedInputs(): InputRef[] {
@@ -440,7 +460,7 @@ export class ProvenanceCollector {
     /**
      * Drop an input ref from lineage entirely — removes it from the tracked-input
      * map and from every record's `inputs` array (identity match, since the refs
-     * are shared objects). `fillInputHashesFromDisk` in
+     * are shared objects). `attestInputs` in
      * `execution/reconcile-manifest.ts` owns which reads it drops.
      */
     dropInput(ref: InputRef): void {

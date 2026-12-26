@@ -58,6 +58,8 @@ export type ItemOrigin =
           readonly hash: string;
           readonly artifactType: string;
           readonly template: ArtifactTemplate | null;
+          /** The path of the target below the analysis, for a result that is a link. */
+          readonly linkTarget: string | null;
       }
     | { readonly by: "run"; readonly runId: string; readonly role: "synthesis" }
     | { readonly by: "thread"; readonly threadId: string; readonly hash: string };
@@ -187,14 +189,11 @@ function namesFile(row: { path: string; item: string; shape: "file" | DatasetKin
     return isMemberOf(shape, row.path.slice(row.item.length + 1));
 }
 
-/** A written item gets a new time of change only with other content. The hash of the row can be null. */
-const CHANGED_AT_OF_HASH = "changed_at = CASE WHEN cortex_items.hash IS DISTINCT FROM EXCLUDED.hash THEN clock_timestamp() ELSE cortex_items.changed_at END";
-
 const UPSERT_STEP_ITEMS = `WITH ${RECORD_OF_ANALYSIS}
-    INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, any_slice_name, size_bytes, format, columns, hash, run_id, step_id, step_title, role, artifact_type, template)
-    SELECT 'analysis', $1, r.path, 'step', r.shape, r.members, r.any_slice_name, r.size_bytes, r.format, r.columns, r.hash, r.run_id, r.step_id, r.step_title, r.role, r.artifact_type, r.template
+    INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, any_slice_name, size_bytes, format, columns, hash, run_id, step_id, step_title, role, artifact_type, template, link_target)
+    SELECT 'analysis', $1, r.path, 'step', r.shape, r.members, r.any_slice_name, r.size_bytes, r.format, r.columns, r.hash, r.run_id, r.step_id, r.step_title, r.role, r.artifact_type, r.template, r.link_target
     FROM json_to_recordset($3::json)
-        AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, hash text, run_id text, step_id text, step_title text, role text, artifact_type text, template jsonb)
+        AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, hash text, run_id text, step_id text, step_title text, role text, artifact_type text, template jsonb, link_target text)
     ORDER BY r.path COLLATE "C"
     ON CONFLICT (owner_id, owner_kind, path) DO UPDATE SET
         origin = 'step', shape = EXCLUDED.shape, members = EXCLUDED.members, any_slice_name = EXCLUDED.any_slice_name, version = NULL, modified_at = NULL, thread_id = NULL,
@@ -202,10 +201,9 @@ const UPSERT_STEP_ITEMS = `WITH ${RECORD_OF_ANALYSIS}
         stored_index_root_id = CASE WHEN cortex_items.hash = EXCLUDED.hash THEN cortex_items.stored_index_root_id END,
         size_bytes = EXCLUDED.size_bytes, format = EXCLUDED.format, columns = EXCLUDED.columns, hash = EXCLUDED.hash,
         run_id = EXCLUDED.run_id, step_id = EXCLUDED.step_id, step_title = EXCLUDED.step_title, role = EXCLUDED.role,
-        artifact_type = EXCLUDED.artifact_type, template = EXCLUDED.template,
+        artifact_type = EXCLUDED.artifact_type, template = EXCLUDED.template, link_target = EXCLUDED.link_target,
         artifact_id = CASE WHEN EXCLUDED.shape = 'file' THEN cortex_items.artifact_id END,
-        file_id = CASE WHEN EXCLUDED.shape = 'file' THEN cortex_items.file_id END,
-        ${CHANGED_AT_OF_HASH}`;
+        file_id = CASE WHEN EXCLUDED.shape = 'file' THEN cortex_items.file_id END`;
 
 /**
  * Write the items of the files and the folder datasets of a step. An item of a session at the same path becomes the item of the step, and an
@@ -225,6 +223,7 @@ export function upsertStepItems(q: TransactionQuerier, owner: AnalysisOwner, ite
                 role: item.origin.role,
                 artifact_type: item.origin.artifactType,
                 template: item.origin.template,
+                link_target: item.origin.linkTarget,
             }));
             const { rowCount } = await q.query({ text: UPSERT_STEP_ITEMS, values: [owner.analysisId, owner.projectId, JSON.stringify(rows)] });
             return rowCount ?? 0;
@@ -279,7 +278,7 @@ export function upsertSynthesisItem(q: Querier, owner: AnalysisOwner, item: Item
                    VALUES ('analysis', $1, $3, 'run', 'file', $4, $5, $6, $7, 'synthesis')
                    ON CONFLICT (owner_id, owner_kind, path) DO UPDATE SET
                        size_bytes = EXCLUDED.size_bytes, format = EXCLUDED.format, columns = EXCLUDED.columns, run_id = EXCLUDED.run_id,
-                       stored_version = NULL, stored_index_root_id = NULL, changed_at = clock_timestamp()
+                       stored_version = NULL, stored_index_root_id = NULL
                    WHERE cortex_items.origin = 'run'`,
             values: [owner.analysisId, owner.projectId, item.path, facts.size_bytes, facts.format, facts.columns, item.origin.runId],
         });
@@ -305,8 +304,7 @@ export function upsertSessionItem(q: Querier, owner: AnalysisOwner, item: ItemOf
                        origin = EXCLUDED.origin, size_bytes = EXCLUDED.size_bytes, format = EXCLUDED.format,
                        columns = EXCLUDED.columns, hash = EXCLUDED.hash, thread_id = EXCLUDED.thread_id,
                        stored_version = CASE WHEN cortex_items.hash = EXCLUDED.hash THEN cortex_items.stored_version END,
-                       stored_index_root_id = CASE WHEN cortex_items.hash = EXCLUDED.hash THEN cortex_items.stored_index_root_id END,
-                       ${CHANGED_AT_OF_HASH}
+                       stored_index_root_id = CASE WHEN cortex_items.hash = EXCLUDED.hash THEN cortex_items.stored_index_root_id END
                    WHERE cortex_items.${OF_A_SESSION}`,
             values: [owner.analysisId, owner.projectId, item.path, facts.size_bytes, facts.format, facts.columns, item.origin.hash, item.origin.threadId],
         });
@@ -495,127 +493,31 @@ export function knownAnalyses(q: Querier, names: readonly string[]): ResultAsync
     ).map((pages) => new Set(pages.flat()));
 }
 
-/** A file of an index root that an item speaks for: the item at its path, or the dataset whose folder has it as a member. */
-export type ItemBefore = {
-    readonly indexRootId: string;
-    readonly path: string;
-    /** The path of the item. */
-    readonly item: string;
-    readonly shape: "file" | DatasetKind;
-    readonly version: string;
-    readonly sizeBytes: number;
-    /**
-     * The item was there before the start of the step, and it changed at or after the start. `version`, `sizeBytes`, and
-     * `shape` are then the ones of now, and they can differ from what the step read.
-     */
-    readonly isChangedSince: boolean;
-};
-
-type BeforeRow<Shape, Token> = {
-    owner_id: string;
-    path: string;
-    item: string;
-    shape: Shape;
-    any_slice_name: boolean;
-    token: Token;
-    size_bytes: string;
-    is_changed_since: boolean;
-};
-
 /**
- * The item of each file of an owner of one kind, when its time `beforeStart` is before the start of the step, with
- * `column` as its token. A file below a folder dataset gets the item of the folder only when it is a member of it. An
- * item of an analysis counts only when the harness wrote it. The start and the times of an item are all times of the
- * database, thus one clock compares them. A step with no start gives no item.
- *
- * `Shape` and `Token` state what the checks of the table give the column of that kind of owner.
+ * The hash of each file whose own item holds `version` as its stored version. A file with no such item has no entry, and
+ * the order of the entries is not defined. An empty list gives `[]` and sends no statement.
  */
-function readBefore<Shape extends "file" | DatasetKind, Token extends string | null>(
+export function readHashesOfStored(
     q: Querier,
-    op: string,
-    ownerKind: ItemOwner["kind"],
-    column: "version" | "hash",
-    beforeStart: "created_at" | "changed_at",
-    files: readonly { readonly ownerId: string; readonly path: string }[],
-    step: { readonly runId: string; readonly stepId: string },
-): ResultAsync<BeforeRow<Shape, Token>[], DbError> {
-    const written = ownerKind === "analysis" ? "AND c.origin <> 'listed'" : "";
-    // The folders of a dataset are the prefixes of the path. The array of them is the key of the index scan.
-    const text = `SELECT k.owner_id, k.path, i.path AS item, i.shape, i.any_slice_name, i.${column} AS token, i.size_bytes::text AS size_bytes,
-                         i.changed_at >= step.started_at AS is_changed_since
-                  FROM unnest($1::text[], $2::text[]) AS k(owner_id, path)
-                  CROSS JOIN (SELECT started_at::timestamptz AS started_at FROM cortex_step_executions WHERE run_id = $3 AND step_id = $4) AS step
-                  CROSS JOIN LATERAL (SELECT string_to_array(k.path, '/') AS parts) AS s
-                  CROSS JOIN LATERAL (
-                      SELECT c.path, c.shape, c.any_slice_name, c.${column}, c.size_bytes, c.created_at, c.changed_at FROM cortex_items c
-                      WHERE c.owner_id = k.owner_id AND c.owner_kind = '${ownerKind}' ${written}
-                        AND c.path = ANY(ARRAY(SELECT array_to_string(s.parts[1:n], '/') FROM generate_series(1, cardinality(s.parts)) AS n))
-                        AND (c.path = k.path OR c.shape IN ('zarr', '10x', 'dicom'))
-                      ORDER BY length(c.path) DESC LIMIT 1
-                  ) AS i
-                  WHERE i.${beforeStart} < step.started_at`;
-    const unique = [...new Map(files.map((file) => [`${file.ownerId}/${file.path}`, file] as const)).values()];
+    files: readonly { readonly analysisId: string; readonly path: string; readonly version: string }[],
+): ResultAsync<{ analysisId: string; path: string; hash: string }[], DbError> {
+    // A path that breaks the rule has no item, and a NUL or a lone surrogate fails the statement.
+    const asked = files.filter((file) => isItemPath(file.path));
+    const unique = [...new Map(asked.map((file) => [JSON.stringify([file.analysisId, file.path, file.version]), file] as const)).values()];
     return eachPage(unique, (page) =>
-        tryQuery(op, async () => {
-            const { rows } = await q.query<BeforeRow<Shape, Token>>({
-                text,
-                values: [page.map((file) => file.ownerId), page.map((file) => file.path), step.runId, step.stepId],
+        tryQuery("items.readHashesOfStored", async () => {
+            const { rows } = await q.query<{ analysis_id: string; path: string; hash: string }>({
+                // The join is on the whole primary key, thus each asked entry gives at most one row.
+                text: `SELECT k.analysis_id, k.path, i.hash
+                       FROM unnest($1::text[], $2::text[], $3::text[]) AS k(analysis_id, path, version)
+                       JOIN cortex_items i
+                         ON i.owner_id = k.analysis_id AND i.owner_kind = 'analysis' AND i.path = k.path
+                       WHERE i.stored_version = k.version AND i.shape = 'file' AND i.hash <> ''`,
+                values: [page.map((file) => file.analysisId), page.map((file) => file.path), page.map((file) => file.version)],
             });
-            return rows.filter(namesFile);
+            return rows.map((row) => ({ analysisId: row.analysis_id, path: row.path, hash: row.hash }));
         }),
     ).map((pages) => pages.flat());
-}
-
-/** For the reconcile of a step: the listed item of each file of an index root that was there before the start of the step. */
-export function readItemsBefore(
-    q: Querier,
-    files: readonly { readonly indexRootId: string; readonly path: string }[],
-    step: { readonly runId: string; readonly stepId: string },
-): ResultAsync<ItemBefore[], DbError> {
-    const keys = files.map((file) => ({ ownerId: file.indexRootId, path: file.path }));
-    return readBefore<"file" | DatasetKind, string>(q, "items.readBefore", "index_root", "version", "created_at", keys, step).map((rows) =>
-        rows.map((row) => ({
-            indexRootId: row.owner_id,
-            path: row.path,
-            item: row.item,
-            shape: row.shape,
-            version: row.token,
-            sizeBytes: Number(row.size_bytes),
-            isChangedSince: row.is_changed_since,
-        })),
-    );
-}
-
-/** A file of an analysis that a written item speaks for: its own item, or the folder dataset that has it as a member. */
-export type WrittenItemBefore = {
-    readonly analysisId: string;
-    /** The asked path. */
-    readonly path: string;
-    /** The path of the item. */
-    readonly item: string;
-    readonly shape: "file" | FolderDatasetKind;
-    /** `null` for a synthesis. */
-    readonly hash: string | null;
-    readonly sizeBytes: number;
-};
-
-/** The written item of each file of an analysis that did not change at or after the start of the step. */
-export function readWrittenItemsBefore(
-    q: Querier,
-    files: readonly { readonly analysisId: string; readonly path: string }[],
-    step: { readonly runId: string; readonly stepId: string },
-): ResultAsync<WrittenItemBefore[], DbError> {
-    const keys = files.map((file) => ({ ownerId: file.analysisId, path: file.path }));
-    return readBefore<"file" | FolderDatasetKind, string | null>(q, "items.readWrittenBefore", "analysis", "hash", "changed_at", keys, step).map((rows) =>
-        rows.map((row) => ({
-            analysisId: row.owner_id,
-            path: row.path,
-            item: row.item,
-            shape: row.shape,
-            hash: row.token,
-            sizeBytes: Number(row.size_bytes),
-        })),
-    );
 }
 
 /** An item that is a folder dataset. `otherFiles`: the owner has another item below the folder. */
@@ -857,6 +759,8 @@ export type ArtifactPageEntry = {
     template: ArtifactTemplate | null;
     /** The folder dataset that the entry is. `null` for a file, and for an `indexed` item. */
     readonly dataset: Dataset | null;
+    /** The path of the target below the analysis. `null` for each file but a link of a step. */
+    linkTarget: string | null;
 };
 
 /** The count of the selected rows that have one extension. */
@@ -918,10 +822,11 @@ export function queryArtifactPage(pool: Querier, analysisId: string, query: Arti
                 thread_id: string | null;
                 created_at: Date;
                 template: unknown;
+                link_target: string | null;
             } & (DatasetRow | { shape: "file" | "indexed"; size: string; other_files: null })
         >({
             text: `SELECT path, size_bytes AS size, artifact_type, ${ROLE_SQL} AS role, ${OWNER_KIND_SQL} AS owner_kind, run_id, step_id,
-                          thread_id, created_at, template, shape, members,
+                          thread_id, created_at, template, link_target, shape, members,
                           CASE WHEN shape IN ('zarr', '10x', 'dicom') THEN ${OTHER_FILES_SQL} END AS other_files
                    FROM cortex_items AS d WHERE ${where}
                    ORDER BY ${order}
@@ -942,6 +847,7 @@ export function queryArtifactPage(pool: Querier, analysisId: string, query: Arti
                 // A row that no schema of a template admits is a file with no template, as `queryStepTemplateArtifacts` reads it.
                 template: ArtifactTemplateSchema.safeParse(r.template).data ?? null,
                 dataset: r.other_files === null ? null : datasetOf(r),
+                linkTarget: r.link_target,
             })),
             total: extensionCounts.reduce((sum, e) => sum + e.count, 0),
             extensionCounts,

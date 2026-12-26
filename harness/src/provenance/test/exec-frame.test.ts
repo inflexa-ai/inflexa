@@ -96,7 +96,7 @@ describe("feedExecFrame", () => {
     test("a read outside the mount keeps its own name on the ref", () => {
         // A path no hook should have let through. Prepending the mount root
         // would forge the in-tree name `/a1/etc/passwd`, and reconcile
-        // (`fillInputHashesFromDisk`) would judge the wrong path.
+        // (`attestInputs`) would judge the wrong path.
         const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
         feedExecFrame({
             collector,

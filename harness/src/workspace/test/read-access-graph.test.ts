@@ -18,7 +18,7 @@ const DIRECT_READERS: Readonly<Record<string, string>> = {
     "lib/fs-helpers.ts": "helpers over a path that their caller decided, for example the hash of a decided file",
     "catalog/skill-files.ts": "the files of the skill store of the host",
     "downloads/request.ts": "the partial file of a transfer, which the tool opens for a write",
-    "execution/post-step.ts": "the walk of the step directory that the harness made, for the manifest of the step",
+    "execution/disk-step-files.ts": "the walk of the step directory that the harness made, for the results of the step",
     "input-scan/container-readout-source.ts": "the decoder script of the harness, in a run from source",
     "lib/host-workers.ts": "the entry of the heavy workers inside the executable of the host, which a child process needs as a file",
     "lib/svg-png.ts": "the picture library and its fonts, at the paths of the report assets",

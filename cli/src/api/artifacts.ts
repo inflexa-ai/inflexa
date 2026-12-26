@@ -84,6 +84,8 @@ export type ArtifactEntry = {
     note: string | null;
     /** The template that rendered the file, from any template source: a script that `run_template` wrote. `null` for every other file. */
     template: ArtifactTemplate | null;
+    /** The path of the target, in the form of `path`, for a result of a step that is a link. `null` for every other file. */
+    linkTarget: string | null;
 };
 
 /** The count of the selected rows that share one extension. */

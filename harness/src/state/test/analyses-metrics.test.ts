@@ -639,6 +639,7 @@ describe("queryDatasetTotalsByAnalyses", () => {
             hash: "h",
             artifactType: "output",
             template: null,
+            linkTarget: null,
         } as const;
         const facts = { path, sizeBytes: 1, format: null, columns: null, origin };
         if (dataset === null) return { ...facts, kind: "file" };

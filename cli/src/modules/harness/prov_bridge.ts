@@ -235,7 +235,7 @@ function callOf(producer: Extract<CollectorProducer, { type: "file_tool" }>): Pr
  *     (`execution/post-step-pipeline.ts`). So a hash-less entry OR a hash-less input ref reported in
  *     `failed` will fail the step — which is intended (fail-fast attestation), because reconcile
  *     rehashes entries, and every tracked input that reaches here, except an `"own"` one, has a hash
- *     (the harness's `fillInputHashesFromDisk` owns that rule). A missing hash is an upstream defect
+ *     (the harness's `attestInputs` owns that rule). A missing hash is an upstream defect
  *     that must surface, not be papered over with a sentinel.
  *  2. The harness writes each `registered[].externalId` back onto its item keyed
  *     by `registered[].path`, and it only matches rows it upserted under the analysis-scoped path
@@ -247,12 +247,12 @@ function callOf(producer: Extract<CollectorProducer, { type: "file_tool" }>): Pr
  *     artifacts — they carry no `externalId` and never enter `registered`.
  *  3. Tracked input refs (`getTrackedInputs()`) and record inputs carry container-absolute paths
  *     (`/{resourceId}/…`). The step's own outputs re-surface as `source: "own"` — skipped by the
- *     step-level registry (mirroring `fillInputHashesFromDisk`'s reconcile-time skip) but RESOLVED to a
+ *     step-level registry (mirroring `attestInputs`'s reconcile-time skip) but RESOLVED to a
  *     command-scoped `source: "own"` input; the rest strip the mount prefix to analysis-relative — a
  *     `source: "artifact"` read then keys onto the SAME file QName the producing run emitted, chaining
  *     lineage across runs for free.
  */
-export function createBusArtifactRegistry(model: ProvModelId): ArtifactRegistry {
+export function createBusArtifactRegistry(model: ProvModelId): Pick<ArtifactRegistry, "register" | "sync"> {
     const registerOnBus = (input: ArtifactRegistrationInput): ExternalRegistrationResult => {
         // One actor stamp for the whole step — `systemActor()` is pure over pkg version + build
         // commit, so a single value across the step's events is identical to re-reading per event.
@@ -383,7 +383,7 @@ export function createBusArtifactRegistry(model: ProvModelId): ArtifactRegistry 
 
             const path = readPath(ref, input.resourceId);
 
-            // The harness's `fillInputHashesFromDisk` guarantees a hash here, so a hash-less ref is an
+            // The harness's `attestInputs` guarantees a hash here, so a hash-less ref is an
             // upstream defect — fail registration rather than record a non-attested read.
             if (!ref.hash) {
                 failed.push({
@@ -496,14 +496,20 @@ export type SwappableSandboxEmitters = {
  * once, exactly as `SwappableChatProvider` re-points every captured provider handle. The name is baked
  * into each inner at construction (via the two prov-bridge constructors), so a swap re-stamps every
  * FUTURE step/run while in-flight work — excluded by the switch's idle gate — keeps its emitters.
+ *
+ * `stepFiles` answers about the files of a step. No answer names a model, thus a swap leaves them.
  */
-export function createSwappableSandboxEmitters(initialName: ProvModelId): SwappableSandboxEmitters {
+export function createSwappableSandboxEmitters(
+    initialName: ProvModelId,
+    stepFiles: Pick<ArtifactRegistry, "resultsOf" | "versionsRead">,
+): SwappableSandboxEmitters {
     let registry = createBusArtifactRegistry(initialName);
     let emitter = createRunProvenanceEmitter(initialName);
     return {
         // Stable outer object: `register`/`sync` forward to whichever inner `swap` last installed. Both
         // params are contextually typed by the `ArtifactRegistry` seam, so no local type annotation is needed.
         artifactRegistry: {
+            ...stepFiles,
             register: (input, session) => registry.register(input, session),
             sync: (input, session) => registry.sync(input, session),
         },

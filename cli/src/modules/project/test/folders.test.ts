@@ -4,9 +4,18 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { Readable } from "node:stream";
-import { createWorkspaceDiskFiles, makeLocalAuth, type AgentSession, type CompletedFile, type ProjectDownloads, type ProjectView } from "@inflexa-ai/harness";
+import {
+    createDiskStepFiles,
+    createNoopLogger,
+    createWorkspaceDiskFiles,
+    makeLocalAuth,
+    type AgentSession,
+    type CompletedFile,
+    type ProjectDownloads,
+    type ProjectView,
+} from "@inflexa-ai/harness";
 import { DownloadSourceSchema } from "@inflexa-ai/harness/downloads/source.js";
-import { reconcileManifestWithDisk } from "@inflexa-ai/harness/execution/reconcile-manifest.js";
+import { attestInputs, hashResults } from "@inflexa-ai/harness/execution/reconcile-manifest.js";
 import { ProvenanceCollector } from "@inflexa-ai/harness/provenance/collector.js";
 import { feedExecFrame } from "@inflexa-ai/harness/provenance/exec-frame.js";
 import { createDownloadTool } from "@inflexa-ai/harness/tools/downloads/download.js";
@@ -495,7 +504,9 @@ describe("the lineage of a download", () => {
                     pause: () => Promise.resolve(),
                 },
             });
-            const { downloads } = (await tool.execute({ source: { kind: "urls", urls: [url] }, reason: "Compare the genes" }, buildToolContext(session)))._unsafeUnwrap();
+            const { downloads } = (
+                await tool.execute({ source: { kind: "urls", urls: [url] }, reason: "Compare the genes" }, buildToolContext(session))
+            )._unsafeUnwrap();
             const downloaded = present(present(downloads[0]).path);
 
             const step = { runId: "run-1", stepId: "qc" };
@@ -516,15 +527,18 @@ describe("the lineage of a download", () => {
                     deletes: [],
                 },
             });
-            const { manifest } = await reconcileManifestWithDisk({
-                workspaceRoot: tree,
-                resourceId: analysisId,
-                ...step,
-                agentId: "qc-agent",
-                manifest: [{ ...step, path: "output/qc.csv", type: "output", size: 2 }],
-                collector,
-                beyond: { pool, view: viewNow(), readAccess, session, resolveWorkspaceRoot, startedAtFsMs: Date.now() },
+            const ofStep = { agentId: "qc-agent", collector, logger: createNoopLogger() };
+            const { manifest } = await hashResults({
+                ...ofStep,
+                stepDir: join(tree, "runs", step.runId, step.stepId),
+                results: [{ ...step, path: "output/qc.csv", type: "output", size: 2 }],
             });
+            await awaitOk(
+                attestInputs(
+                    { pool, registry: createDiskStepFiles({ resolveWorkspaceRoot, resolveProjectView }), readAccess },
+                    { ...ofStep, workspaceRoot: tree, step: { resourceId: analysisId, ...step }, session, view: viewNow(), startedAtFsMs: Date.now() },
+                ),
+            );
             await awaitOk(
                 createBusArtifactRegistry("anthropic/step-model").register({ resourceId: analysisId, ...step, artifacts: manifest, collector }, session),
             );

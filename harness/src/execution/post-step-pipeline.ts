@@ -29,9 +29,9 @@ import type { Logger } from "../lib/logger.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { writeFileWithinRoot } from "../lib/fs-helpers.js";
 
-import type { ArtifactRegistry } from "./artifact-registry.js";
-import { readStepFiles, registerStepArtifacts, type ArtifactRegistrationFailure, type RegisteredFiles, type StepFiles } from "./artifact-registration.js";
-import { reconcileManifestWithDisk, reconcileOutputsWithDisk } from "./reconcile-manifest.js";
+import type { ArtifactRegistry, StepResults } from "./artifact-registry.js";
+import { registerStepArtifacts, type ArtifactRegistrationFailure, type RegisteredFiles } from "./artifact-registration.js";
+import { attestInputs, hashResults } from "./reconcile-manifest.js";
 import { generateFileMetadata as coreGenerateFileMetadata, type FileMetadataResult, type OutputFile, type OutputNote } from "./artifact-metadata.js";
 import { sizeOf, stepEntries } from "./step-datasets.js";
 import { generateStepSummary as coreGenerateStepSummary } from "./step-summary.js";
@@ -162,74 +162,41 @@ export function describeStepRegistrationFailure(failure: StepRegistrationFailure
     }
 }
 
-/** The files of a step that registered them before a restart. It reads only the directory of the step, and calls no host. */
-export async function readFilesOfRegisteredStep(
-    deps: PostStepPipelineDeps,
-    { input, lineageCollector, stepDir }: PostStepContext,
-    manifest: readonly ArtifactManifestEntry[],
-): Promise<StepFiles> {
-    const reconciled = await reconcileOutputsWithDisk({
-        workspaceRoot: await deps.resolveWorkspaceRoot(input.analysisId),
-        runId: input.runId,
-        stepId: input.stepId,
-        agentId: input.agentId,
-        manifest: [...manifest],
-        collector: lineageCollector,
-        logger: deps.logger,
-    });
-    return await readStepFiles(stepDir, reconciled.manifest, deps.logger ?? createNoopLogger());
-}
-
 /**
- * Reconcile the manifest against disk (drop phantoms, rehash) and register the
- * survivors: their items, then the injected `ArtifactRegistry`. Fail-fast
+ * Hash the results of a step, attest its inputs, and register the results: their items, then the injected `ArtifactRegistry`.
+ * Fail-fast
  * (see the artifact-manifest spec): `externalFailed` counts only the terminal
  * rejections — a rejected output whose bytes exist nowhere but the step tree,
  * plus anything rejected as a consequence of one — so a non-zero count means
  * real outputs went unregistered, and the `err` carries the per-file detail (the
  * OSS filesystem registry returns `externalFailed: 0`, so it never trips). A
- * refusal of the `register` gate and a failed ledger write are the other `err`s.
+ * refusal of a gate of the registry and a failed ledger write are the other `err`s.
  * Returns what the registration wrote.
  */
-export async function reconcileAndRegisterStepArtifacts(
+export async function registerResults(
     deps: PostStepPipelineDeps,
     postCtx: PostStepContext,
-    manifest: readonly ArtifactManifestEntry[],
+    results: readonly ArtifactManifestEntry[],
+    notStored: StepResults["notStored"],
 ): Promise<Result<RegisteredFiles, StepRegistrationFailure>> {
-    const { input, session, lineageCollector, stepDir } = postCtx;
+    const { input, session, lineageCollector: collector, stepDir, startView: view, startedAtFsMs } = postCtx;
+    const logger = deps.logger ?? createNoopLogger();
+    const { agentId } = input;
+    const step = { resourceId: input.analysisId, runId: input.runId, stepId: input.stepId };
 
-    const reconciled = await reconcileManifestWithDisk({
-        workspaceRoot: await deps.resolveWorkspaceRoot(input.analysisId),
-        resourceId: input.analysisId,
-        runId: input.runId,
-        stepId: input.stepId,
-        agentId: input.agentId,
-        manifest: [...manifest],
-        collector: lineageCollector,
-        beyond: {
-            pool: deps.pool,
-            view: postCtx.startView,
-            readAccess: deps.workspaceFs.readAccess,
-            session,
-            resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
-            startedAtFsMs: postCtx.startedAtFsMs,
-        },
-        logger: deps.logger,
-    });
-
-    if (reconciled.manifest.length === 0) return ok({ entries: [], columns: new Map(), notStored: [] });
+    const hashed = await hashResults({ stepDir, results, collector, agentId, logger });
+    const workspaceRoot = await deps.resolveWorkspaceRoot(input.analysisId);
+    const attested = await attestInputs(
+        { pool: deps.pool, registry: deps.artifactRegistry, readAccess: deps.workspaceFs.readAccess },
+        { workspaceRoot, step, agentId, session, view, startedAtFsMs, collector, logger },
+    );
+    if (attested.isErr()) return err({ kind: "refused", refusal: attested.error });
 
     const registered = await registerStepArtifacts(
         deps.pool,
         deps.artifactRegistry,
-        {
-            resourceId: input.analysisId,
-            runId: input.runId,
-            stepId: input.stepId,
-            artifacts: reconciled.manifest,
-            collector: lineageCollector,
-        },
-        { title: input.title, dir: stepDir },
+        { ...step, artifacts: hashed.manifest, collector },
+        { title: input.title, dir: stepDir, notStored: [...notStored, ...hashed.notStored] },
         session,
         deps.logger,
     );
@@ -253,7 +220,7 @@ export async function reconcileAndRegisterStepArtifacts(
         // Logged as fields as well as returned: the failure reaches `failStep` as one
         // opaque string, so the per-path rejections are only queryable from here.
         // This is what distinguishes a registry rejection from the attestation
-        // throws in `reconcileManifestWithDisk` when a step dies.
+        // throws in `attestInputs` when a step dies.
         (deps.logger ?? createNoopLogger()).named("post-step").named("reconcile").error("external registration failed", {
             runId: input.runId,
             stepId: input.stepId,
@@ -368,6 +335,7 @@ export function collectStepOutputs(artifacts: PostStepArtifacts): StepOutputs | 
     const files = ofAgent.map((entry): StepFileEntry => ({
         path: entry.path,
         size: entry.kind === "file" ? entry.file.size : sizeOf(entry.members),
+        target: entry.kind === "file" ? entry.file.target : undefined,
         fileType: entry.kind === "file" ? entry.file.type : "output",
         description: byPath.get(workingPath(entry.path))?.note.description ?? "",
     }));

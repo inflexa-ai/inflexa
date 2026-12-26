@@ -11,20 +11,21 @@ import { computeSha256 } from "../lib/fs-helpers.js";
 import type { Logger } from "../lib/logger.js";
 import type { ReadTarget } from "../workspace/read-access.js";
 import type { ProvenanceCollector } from "./collector.js";
+import { projectFileHash } from "./types.js";
 
 /**
  * One file whose content a read tool gave to the agent. `path` is relative to the own tree, or the canonical path of a
- * read under another root (`/project/{sourceId}/...`, `/{siblingId}/...`). `hash` and `size` are the SHA-256 and the
- * byte count of the whole file, or `hash` is `null` when the tool held only a part of it.
+ * read under another root (`/project/{sourceId}/...`, `/{siblingId}/...`). `hash` names the version of a file of the
+ * project, or it is the SHA-256 of a whole file of an analysis. It is `null` when the tool held only a part of such a file.
  */
-export type WorkspaceRead = { readonly path: string; readonly hash: string; readonly size: number } | { readonly path: string; readonly hash: null };
+export type WorkspaceRead = { readonly path: string; readonly hash: string | null; readonly size?: number };
 
 /** The call record of a read tool. */
 export type WorkspaceReadRecord = { readonly reads: readonly WorkspaceRead[] };
 
 export type WorkspaceReadLineage = {
     /** The read of a decided target of the read seam. `wholeFile` is the bytes of the whole file, or `null` for a part. */
-    readOf(target: ReadTarget, wholeFile: Buffer | null): WorkspaceRead;
+    readOf(file: { readonly target: ReadTarget; readonly version: string }, wholeFile: Buffer | null): WorkspaceRead;
     /** Track the reads of one call in the collector of the step. */
     track(reads: readonly WorkspaceRead[]): void;
 };
@@ -41,16 +42,17 @@ export function createWorkspaceReadLineage(deps: WorkspaceReadLineageDeps): Work
     const mountRoot = `/${analysisId}`;
     const logger = (deps.logger ?? createNoopLogger()).named("workspace-reads");
     return {
-        readOf(target, wholeFile) {
+        readOf({ target, version }, wholeFile) {
             // The read of another root keeps its canonical path, thus the collector can classify it by its root.
             const path = target.root.kind === "own" ? target.relative : target.canonical;
-            // A hash of a part names no version of the file. Reconcile hashes the file from disk instead.
-            return wholeFile === null ? { path, hash: null } : { path, hash: computeSha256(wholeFile), size: wholeFile.byteLength };
+            const size = wholeFile?.byteLength;
+            if (target.root.kind === "index_root") return { path, hash: projectFileHash(version), size };
+            return wholeFile === null ? { path, hash: null } : { path, hash: computeSha256(wholeFile), size };
         },
         track(reads) {
             for (const read of reads) {
                 const content = read.hash === null ? null : { hash: read.hash, size: read.size };
-                if (collector.trackInputAccess(mountRoot, read.path, content) !== null) continue;
+                if (collector.trackToolRead(mountRoot, read.path, content) !== null) continue;
                 if (collector.claimRefusalNarration(read.path)) logger.warn("refusing lineage edge to an undeclared same-run path", { path: read.path });
             }
         },

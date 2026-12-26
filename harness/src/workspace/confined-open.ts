@@ -81,7 +81,6 @@ export type ListedEntry =
           readonly size: number;
           readonly version: string;
           readonly modifiedAt: string;
-          readonly changedAt: string;
       };
 
 /** The part of a directory that a listing asks for: at most `limit` entries, from the name `from` on. */
@@ -315,7 +314,6 @@ async function partOf(directory: string, dirents: readonly Dirent[], { from, lim
                 size: Number(stats.size),
                 version: diskVersionOf(stats),
                 modifiedAt: stats.mtime.toISOString(),
-                changedAt: stats.ctime.toISOString(),
             };
         }),
     );

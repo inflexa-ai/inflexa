@@ -26,7 +26,7 @@ import { textOf } from "../../lib/unknown-text.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, test } from "bun:test";
 import { PAUSE_CLEAR_WRITE, PAUSE_RECORD_WRITE, STEP_EXECUTIONS_UPDATE } from "./sql-writes.js";
 import { referencedToolOutput } from "../../lib/test/text-shapes.js";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APICallError, type LanguageModelV4CallOptions, type LanguageModelV4Prompt, type LanguageModelV4ToolResultPart } from "@ai-sdk/provider";
@@ -50,6 +50,11 @@ import { fakeLeases, leaseOverClient, type FakeLeases } from "../../sandbox/__fi
 import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
 import type { SandboxRef, SandboxSpec } from "../../sandbox/types.js";
+import { createDiskStepFiles } from "../../execution/disk-step-files.js";
+import { createNoopArtifactRegistry } from "../../execution/noop-artifact-registry.js";
+import { computeSha256 } from "../../lib/fs-helpers.js";
+import type { ArtifactManifestEntry } from "../../schemas/artifact-manifest.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import type { ArtifactRegistry, ArtifactSyncInput } from "../../execution/artifact-registry.js";
 import type { GateFailure } from "../../lib/hooks.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptedReply } from "../../testing.js";
@@ -375,6 +380,8 @@ function stepServices(tools: readonly Tool[] = [], prompt = STEP_AGENT_PROMPT): 
     };
 }
 
+const DISK_ROOTS = { resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) };
+
 /**
  * Deps for a step whose agent declares only the output tool: one LLM call,
  * then an empty artifact tree.
@@ -389,10 +396,7 @@ function usageStepDeps(usage: ChatUsage | undefined): SandboxStepDeps {
         provider,
         embedding: { dimensions: 3, embed: (texts: readonly string[]) => okAsync(texts.map(() => [0, 0, 0])) },
         leases: fakeLeases(leaseOverClient(makeSandboxClient(), SANDBOX_REF)),
-        artifactRegistry: {
-            register: () => okAsync({ registered: [], failed: [], failedCount: 0 }),
-            sync: () => okAsync(undefined),
-        },
+        artifactRegistry: createNoopArtifactRegistry(DISK_ROOTS),
         workspaceFs: makeFakeWorkspaceFs(),
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
         model: STEP_MODEL_ID,
@@ -1339,6 +1343,7 @@ describe("sandbox-step pause", () => {
 describe("sandbox-step lineage attestation", () => {
     const REGISTRY_REJECTION = "provenance registry rejected the payload";
     const SYNC_FAILURE = "artifact store reachability lost";
+    const RESULT_HASH = computeSha256(Buffer.from("gene,count\nTP53,7\n"));
     /** The generic phrase `failStep` scrubs a lineage failure down to. */
     const SCRUBBED = "Step results could not be finalized.";
 
@@ -1370,6 +1375,7 @@ describe("sandbox-step lineage attestation", () => {
         const syncCalls: ArtifactSyncInput[] = [];
         const order: string[] = [];
         const artifactRegistry: ArtifactRegistry = {
+            ...createDiskStepFiles(DISK_ROOTS),
             register: (registration) => {
                 order.push("register");
                 if (args.refuseRegistration) return errAsync(args.refuseRegistration);
@@ -1461,6 +1467,7 @@ describe("sandbox-step lineage attestation", () => {
         const { pool, statements } = statementPool();
         const order: string[] = [];
         const artifactRegistry: ArtifactRegistry = {
+            ...createDiskStepFiles(DISK_ROOTS),
             register: () => {
                 order.push("register");
                 if (order.filter((op) => op === "register").length === 1) return errAsync({ reason: "ledger frozen", suspend: true });
@@ -1477,6 +1484,114 @@ describe("sandbox-step lineage attestation", () => {
 
         expect(result.status).toBe("complete");
         expect(order).toEqual(["register", "sync", "register", "sync"]);
+        expectOnePauseResumed(statements, "ledger frozen");
+    });
+
+    it.each([
+        ["scenario: A program in the background", true],
+        ["a step that ended its agent before the patch keeps its order", false],
+    ] as const)("%s", async (_name, goesFirst) => {
+        const dbos = await import("@dbos-inc/dbos-sdk");
+        Reflect.set(
+            dbos.DBOS,
+            "patch",
+            mock(() => Promise.resolve(goesFirst)),
+        );
+        await runInWorkflow();
+        await seedStepOutput();
+        const deps = usageStepDeps(undefined);
+        const order: string[] = [];
+        const leases = {
+            ...deps.leases,
+            release: (key: string) => {
+                order.push("machine gone");
+                return deps.leases.release(key);
+            },
+        };
+        const artifactRegistry: ArtifactRegistry = {
+            ...deps.artifactRegistry,
+            resultsOf: (...args) => {
+                order.push("results");
+                return deps.artifactRegistry.resultsOf(...args);
+            },
+        };
+
+        const result = await runSandboxStepBody(usageStepInput(), { ...deps, leases, artifactRegistry });
+
+        expect(result.status).toBe("complete");
+        expect(order).toEqual(goesFirst ? ["machine gone", "results"] : ["results", "machine gone"]);
+    });
+
+    it("scenario: A link to a file of the step, and A result that cannot be read", async () => {
+        await seedStepOutput();
+        const registered: ArtifactManifestEntry[] = [];
+        const closed = join(workspaceRoot, "runs", USAGE_RUN_ID, USAGE_STEP_ID, "output", "closed.csv");
+        await writeFile(closed, "x");
+        await chmod(closed, 0o000);
+        const artifactRegistry: ArtifactRegistry = {
+            ...usageStepDeps(undefined).artifactRegistry,
+            resultsOf: () =>
+                okAsync({
+                    files: [
+                        { path: "output/result.csv", size: 21 },
+                        { path: "output/latest.csv", size: 21, target: "output/result.csv" },
+                        { path: "output/closed.csv", size: 1 },
+                        { path: "../other/output/result.csv", size: 21, target: "output/result.csv" },
+                        { path: "./summary.md", size: 21, target: "output/result.csv" },
+                        { path: "/output/result.csv", size: 21, target: "output/result.csv" },
+                        { path: "output/a\\b.csv", size: 21, target: "output/result.csv" },
+                        { path: "output/odd.csv", size: 21, target: "output/a\u202eb.csv" },
+                        { path: "output/outside.csv", size: 21, target: "../other/output/result.csv" },
+                    ],
+                    notStored: [{ path: "runs/r/s/bad", error: "The name is not possible." }],
+                }),
+            register: ({ artifacts }) => {
+                registered.push(...artifacts);
+                return okAsync({ registered: [], failed: [], failedCount: 0 });
+            },
+        };
+
+        const result = await runSandboxStepBody(usageStepInput(), { ...usageStepDeps(undefined), artifactRegistry });
+
+        expect(registered.filter(({ path }) => path !== "summary.md").map(({ path, target, hash }) => ({ path, target, hash }))).toEqual([
+            { path: "output/result.csv", target: undefined, hash: RESULT_HASH },
+            { path: "output/latest.csv", target: "output/result.csv", hash: RESULT_HASH },
+        ]);
+        expect(result.filesNotStored).toEqual([
+            { path: "runs/r/s/bad", error: "The name is not possible." },
+            ...["../other/output/result.csv", "./summary.md", "/output/result.csv", "output/a\\b.csv", "output/odd.csv", "output/outside.csv"].map((path) => ({
+                path: `runs/${USAGE_RUN_ID}/${USAGE_STEP_ID}/${path}`,
+                error: "The name of the file is not possible.",
+            })),
+            { path: `runs/${USAGE_RUN_ID}/${USAGE_STEP_ID}/output/closed.csv`, error: "The file cannot be read." },
+        ]);
+        const output = dbosState.emittedParts.find((part) => part.type === "data-step-output");
+        expect(output?.files).toMatchObject([{ path: "output/result.csv" }, { path: "output/latest.csv", target: "output/result.csv" }]);
+    });
+
+    it("scenario: Only files that cannot be stored", async () => {
+        const notStored = [{ path: "runs/r/s/bad", error: "The name is not possible." }];
+        const artifactRegistry: ArtifactRegistry = { ...usageStepDeps(undefined).artifactRegistry, resultsOf: () => okAsync({ files: [], notStored }) };
+
+        const result = await runSandboxStepBody(usageStepInput(), { ...usageStepDeps(undefined), artifactRegistry });
+
+        expect(result).toMatchObject({ status: "complete", filesNotStored: notStored });
+    });
+
+    it("pauses the step when the host refuses the results with the suspend flag, and asks again after the resume", async () => {
+        await seedStepOutput();
+        const { pool, statements } = statementPool();
+        const deps = usageStepDeps(undefined);
+        let asked = 0;
+        const artifactRegistry: ArtifactRegistry = {
+            ...deps.artifactRegistry,
+            resultsOf: (...args) => (++asked === 1 ? errAsync({ reason: "ledger frozen", suspend: true }) : deps.artifactRegistry.resultsOf(...args)),
+        };
+        await runInWorkflow();
+
+        const result = await runSandboxStepBody(usageStepInput(), { ...deps, pool, artifactRegistry });
+
+        expect({ status: result.status, asked }).toEqual({ status: "complete", asked: 2 });
         expectOnePauseResumed(statements, "ledger frozen");
     });
 

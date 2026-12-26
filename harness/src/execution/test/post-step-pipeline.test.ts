@@ -96,6 +96,8 @@ function makePostCtx(
     };
 }
 
+const ROOTS = { resolveWorkspaceRoot: (id: string) => Promise.resolve(id), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) };
+
 function makeDeps(
     pool: Pool,
     embedding: EmbeddingProvider,
@@ -107,7 +109,7 @@ function makeDeps(
         logger,
         embedding,
         provider,
-        artifactRegistry: createNoopArtifactRegistry(),
+        artifactRegistry: createNoopArtifactRegistry(ROOTS),
         resolveWorkspaceRoot: (id) => Promise.resolve(id),
         workspaceFs: { readAccess: refusingReadAccess },
     };
@@ -191,7 +193,7 @@ async function register(deps: { readonly pool: Pool }, postCtx: PostStepContext,
     const registered = (
         await registerStepArtifacts(
             deps.pool,
-            createNoopArtifactRegistry(),
+            createNoopArtifactRegistry(ROOTS),
             {
                 resourceId: input.analysisId,
                 runId: input.runId,
@@ -199,7 +201,7 @@ async function register(deps: { readonly pool: Pool }, postCtx: PostStepContext,
                 artifacts: entries.flatMap(filesOf).map((file) => ({ ...file, hash: `sha256:${"a".repeat(64)}` })),
                 collector: lineageCollector,
             },
-            { title: input.title, dir: stepDir },
+            { title: input.title, dir: stepDir, notStored: [] },
             session,
         )
     )._unsafeUnwrap();

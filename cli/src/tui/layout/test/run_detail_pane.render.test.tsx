@@ -120,6 +120,7 @@ function makeOpts(over: Partial<RunDetailOpts> = {}): RunDetailOpts {
                         createdAt: "2026-12-17T10:00:30.000Z",
                         note: null,
                         template: null,
+                        linkTarget: null,
                     },
                 ],
                 total: 1,
