@@ -408,8 +408,8 @@ only signal that degradation occurred.
 ### Requirement: Optional external sync tracking
 
 The items of a step SHALL track external sync state via `artifact_id` (set after
-external registration, applied in batch by `setArtifactIds`) and `file_id` (set when an adapter
-reports an external file identity, applied in batch by `updateFileIds`). A
+external registration, applied in batch by `setArtifactIds`) and `file_id` (the key of the file, from
+`recordStoredFiles` or from the listed file of the stored copy). A
 registry realization with no external system (the OSS noop) MAY leave both null
 because the bytes already live in the local workspace tree. `queryUnsyncedStepArtifacts(pool, resourceId, runId,
 stepId)` SHALL return the `step_output` and `step_summary` rows of the step where
@@ -426,8 +426,8 @@ stepId)` SHALL return the `step_output` and `step_summary` rows of the step wher
 - **THEN** `artifact_id` and `file_id` are both NULL
 - **WHEN** external registration succeeds
 - **THEN** `artifact_id` is set via `setArtifactIds`
-- **WHEN** an adapter reports an external file identity
-- **THEN** `file_id` is set via `updateFileIds`
+- **WHEN** a host names the key of the stored copy, or a look lists that copy with a key
+- **THEN** `file_id` is that key
 
 ### Requirement: Manifest is scoped per analysis with cross-run visibility
 
