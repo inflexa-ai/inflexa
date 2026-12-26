@@ -8,6 +8,7 @@ import { __setCompiledBinaryForTest } from "../../../lib/install_context.ts";
 import { env } from "../../../lib/env.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import { llamaFixtureArchive, llamaFixturePin } from "../../../test_support/llama_fixture.ts";
+import { awaitOk } from "../../../test_support/result.ts";
 import { __resetLlamaRuntimeForTest, __setLlamaAcquireForTest, __setLlamaPinForTest, ensureLlamaServer, materializedLlamaServer } from "../llama_runtime.ts";
 
 // Drives the materialization pipeline through its public surface against the sandboxed
@@ -52,11 +53,7 @@ describe("ensureLlamaServer — materialization", () => {
         __setLlamaPinForTest(llamaFixturePin(TEST_TAG, fixture.sha256));
         stubAcquire(fixture.bytes);
 
-        const result = await ensureLlamaServer();
-        const path = result.match(
-            (p) => p,
-            () => null,
-        );
+        const path = await awaitOk(ensureLlamaServer());
         expect(path).toBe(join(finalDir, "llama-server"));
         expect(existsSync(join(finalDir, "llama-server"))).toBe(true);
         // Nothing left staging behind on success.
@@ -68,12 +65,7 @@ describe("ensureLlamaServer — materialization", () => {
         __setLlamaPinForTest(llamaFixturePin(TEST_TAG, "0".repeat(64)));
         stubAcquire(fixture.bytes);
 
-        const result = await ensureLlamaServer();
-        const errType = result.match(
-            () => null,
-            (e) => e.type,
-        );
-        expect(errType).toBe("hash_mismatch");
+        expect((await ensureLlamaServer())._unsafeUnwrapErr().type).toBe("hash_mismatch");
         expect(existsSync(finalDir)).toBe(false);
     });
 
@@ -84,12 +76,7 @@ describe("ensureLlamaServer — materialization", () => {
         __setLlamaPinForTest(llamaFixturePin(TEST_TAG, sha256));
         stubAcquire(notAnArchive);
 
-        const result = await ensureLlamaServer();
-        const errType = result.match(
-            () => null,
-            (e) => e.type,
-        );
-        expect(errType).toBe("extract_failed");
+        expect((await ensureLlamaServer())._unsafeUnwrapErr().type).toBe("extract_failed");
         expect(existsSync(finalDir)).toBe(false);
     });
 
@@ -102,11 +89,7 @@ describe("ensureLlamaServer — materialization", () => {
         expect(spy.calls).toBe(1);
 
         // Second call sees the materialized tag dir and short-circuits — no acquire, no extraction.
-        const second = await ensureLlamaServer();
-        const path = second.match(
-            (p) => p,
-            () => null,
-        );
+        const path = await awaitOk(ensureLlamaServer());
         expect(path).toBe(join(finalDir, "llama-server"));
         expect(spy.calls).toBe(1);
     });
@@ -140,10 +123,7 @@ describe("materializedLlamaServer", () => {
         stubAcquire(fixture.bytes);
 
         expect(materializedLlamaServer()).toBeNull();
-        (await ensureLlamaServer()).match(
-            () => undefined,
-            () => undefined,
-        );
+        await awaitOk(ensureLlamaServer());
         expect(materializedLlamaServer()).toBe(join(finalDir, "llama-server"));
     });
 });
