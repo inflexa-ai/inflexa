@@ -84,6 +84,7 @@ import { keepTheFilesThatAreNotStored } from "./20261224200000_keep_the_files_th
 import { keepTheNamesOfTheSlices } from "./20261225180000_keep_the_names_of_the_slices.js";
 import { dropTheGuidanceCorpus } from "./20261226090000_drop_the_guidance_corpus.js";
 import { keepTheTargetOfALink } from "./20261226200000_keep_the_target_of_a_link.js";
+import { keepTheRegionsOfAFile } from "./20261226210000_keep_the_regions_of_a_file.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -176,5 +177,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261225180000_keep_the_names_of_the_slices": keepTheNamesOfTheSlices,
         "20261226090000_drop_the_guidance_corpus": dropTheGuidanceCorpus,
         "20261226200000_keep_the_target_of_a_link": keepTheTargetOfALink,
+        "20261226210000_keep_the_regions_of_a_file": keepTheRegionsOfAFile,
     };
 }

@@ -661,6 +661,7 @@ describe("queryDatasetTotalsByAnalyses", () => {
                     columns: null,
                     version: "v1",
                     modifiedAt: "2026-12-01T00:00:00.000Z",
+                    fileKey: null,
                     kind: "dataset",
                     dataset: "zarr",
                     members: 500,

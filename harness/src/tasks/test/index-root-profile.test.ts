@@ -984,7 +984,7 @@ describe("the profile of a source", () => {
         const copies = await Promise.all(
             outputs.map(async (path) => {
                 const version = diskVersionOf(await lstat(join(indexRootPath(indexRootId), "files", "out", analysisId, path), { bigint: true }));
-                return { path, version, sizeBytes: 5 };
+                return { path, version, sizeBytes: 5, fileKey: null };
             }),
         );
         expect((await recordStoredFiles(pool, { analysisId, indexRootId, folder: `out/${analysisId}` }, copies))._unsafeUnwrap()).toBe(40);

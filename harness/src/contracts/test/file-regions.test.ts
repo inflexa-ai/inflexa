@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { datasetFileOf, NewFileRegionSchema, RenameFileRegionSchema } from "../file-regions.js";
+import { datasetFileOf, NewFileRegionSchema, UpdateFileRegionSchema } from "../file-regions.js";
 
 const square = [
     [0, 0],
@@ -56,15 +56,23 @@ describe("a new region", () => {
     });
 
     it("scenario: A name with a line break", () => {
-        for (const name of ["", "a\nb", "a\u0085b", "\ud800", "x".repeat(101)]) {
+        for (const name of ["", "a\nb", "a\u0085b", "a\u2028b", "a\u202eb", "\ufeffa", "\ud800", "x".repeat(101)]) {
             expect(refusalOf(region({ name }))).toBe("name");
-            expect(RenameFileRegionSchema.safeParse({ name }).success).toBe(false);
+            expect(UpdateFileRegionSchema.safeParse({ name }).success).toBe(false);
         }
         // 100 characters are 200 UTF-16 code units here.
         expect(refusalOf(region({ name: "🧬".repeat(100) }))).toBe("accepted");
         expect(refusalOf(region({ versionTag: "" }))).toBe("versionTag");
         expect(refusalOf(region({ versionTag: null }))).toBe("accepted");
         expect(refusalOf(region({ place: { kind: "cells", map: "", corners: square } }))).toBe("place.map");
+    });
+});
+
+describe("a change of a region", () => {
+    it("takes a name, a place, or both, and no other member", () => {
+        const takes = (change: object): boolean => UpdateFileRegionSchema.safeParse(change).success;
+        for (const change of [{ name: "Edge" }, { place: image }, { name: "Edge", place: volume }]) expect(takes(change)).toBe(true);
+        for (const change of [{}, { name: "Edge", versionTag: "v2" }, { place: { ...image, corners: [...square, [0, 0]] } }]) expect(takes(change)).toBe(false);
     });
 });
 

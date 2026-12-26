@@ -12,6 +12,7 @@
  *   Model retry:     data-model-retry (a retry of a model request inside the retry envelope of the provider)
  *   Model refusal:   data-model-refusal (a model request that the provider declined)
  *   Tool progress:   data-tool-progress (the progress of a tool call that runs for a long time)
+ *   File region:     data-file-region (a region that the agent drew on a file)
  *   Run lifecycle:   run-started, dag-state, run-completed, run-failed, run-synthesis,
  *                    synthesis-progress
  *   Per-step live:   step-activity, step-file-tree
@@ -21,6 +22,7 @@
 
 import type { AnalogicalReasonerOutput } from "./analogy-report.js";
 import type { ToolCallOutcome } from "./chat-events.js";
+import type { FileRegion } from "./file-regions.js";
 import type { TokenUsageRollup } from "./usage.js";
 
 // ── Presentation (agent-synthesized content) ────────────────────────
@@ -678,6 +680,13 @@ export type ToolProgressPart = {
     text: string;
 };
 
+/** A region that the agent drew. `path` is the path that a view names, thus an open view of the file can show the region at once. */
+export type FileRegionPart = {
+    type: "data-file-region";
+    path: string;
+    region: FileRegion;
+};
+
 /**
  * One retry of a model request inside the retry envelope of the provider, before the wait of that retry. Re-emitted
  * under the same `id` for each retry of the request. A later frame of the same agent ends it: the request then gave
@@ -803,7 +812,8 @@ export type KnownChatPart =
     | PausePart
     | ModelRetryPart
     | ModelRefusalPart
-    | ToolProgressPart;
+    | ToolProgressPart
+    | FileRegionPart;
 
 /**
  * A part of a known contract, or a part whose type this build does not know. An emitter newer than this

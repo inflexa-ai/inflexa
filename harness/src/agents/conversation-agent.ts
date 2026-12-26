@@ -61,10 +61,12 @@ import { createAgentTools } from "../tools/agents.js";
 import { createSuggestAnswerTool } from "./run-asks.js";
 import { createCallLock } from "../loop/call-lock.js";
 import {
+    createDrawFileRegionTool,
     createEditFileTool,
     createFileStatTool,
     createGrepTool,
     createListFilesTool,
+    createReadFileRegionsTool,
     createReadFileTool,
     createSessionWorkspaceMutator,
     createReadPlanTool,
@@ -72,6 +74,7 @@ import {
     createWorkspaceSearchTool,
     createWriteFileTool,
     createShowFileTool,
+    type CanMakeRegion,
 } from "../tools/workspace/index.js";
 import { createDrawChartTool, createShowUserTool } from "../tools/display/index.js";
 import { createRecallMemoryTool, createRememberTool } from "../tools/memory/index.js";
@@ -158,6 +161,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
     readonly embedding: EmbeddingProvider;
     /** Workspace filesystem read seam — `read_file` and `grep`. */
     readonly workspaceFs: WorkspaceFilesystem;
+    /** The right of the person to draw a region. It has no default, because only the host knows it. */
+    readonly canMakeRegion: CanMakeRegion;
     /** Model id — provenance / metric label; the provider owns the wire model. */
     readonly model: string;
     /**
@@ -459,6 +464,8 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             createListFilesTool(workspaceFs, pool),
             createFileStatTool(workspaceFs, pool),
             createGrepTool(workspaceFs),
+            createReadFileRegionsTool({ workspaceFs, pool }),
+            createDrawFileRegionTool({ workspaceFs, pool, canMakeRegion: deps.canMakeRegion }),
             createReadToolOutputTool(toolOutputStore),
             // The test render of a template directory that the agent wrote.
             createRenderTemplateTool(workspaceFs),

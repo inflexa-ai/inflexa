@@ -378,7 +378,9 @@ is an embedder concern.
   `inspect_data_profile`, `remember`, `recall_memory`, `start_agent` and
   `send_to_agent` (the planner, the analogy, and the run-agent instances),
   `execute_analysis` (plan mode and ad hoc mode), `start_report_session`, and the
-  display tools `show_user`, `show_file`, and `show_plan`.
+  display tools `show_user`, `show_file`, and `show_plan`. It reads the regions of a
+  file with `read_file_regions`, and it draws one with `draw_file_region` when the
+  person asks.
   Its bio-lookup tools and its table tools (`read_table`, `write_derived`,
   `render_chart`) are script tools (`AgentDefinition.scriptTools`). The agent
   calls them from one JavaScript script through `run_script`
@@ -669,6 +671,9 @@ carries the workflow state, the step cache, and the durable streams. The app tab
 `cortex_memory_entries`, `cortex_tool_outputs`) are thin ledgers.
 `cortex_tool_outputs` holds the kept text of each cut tool result. It is
 conversation data, the same as the rows of `messages`.
+`cortex_file_regions` holds the named shapes that persons draw on a file. A region
+belongs to a project and to the key of its file. The host gives the key
+(`HostFiles.fileKeyOf`), and it stays when the file gets another path.
 The rich data (the summaries, the findings) is in files and in the
 notes of the files (`cortex_file_notes`). The connection parameters come from
 `DB_PG_HOST`, `DB_PG_PORT`, `DB_PG_NAME`, `DB_PG_USER`, `DB_PG_PASSWORD`, and

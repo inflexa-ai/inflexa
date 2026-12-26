@@ -27,6 +27,11 @@ export function callRunId(callKey: string): string {
     return uuidOf(digest("plan", callKey));
 }
 
+/** The id of the region that a call draws, a version-5 UUID of the key of the call. A rerun of the call finds its first write. */
+export function callRegionId(callKey: string): string {
+    return uuidOf(digest("region", callKey));
+}
+
 /** The key of a tool call inside a workflow, `${workflowId}:${toolCallId}`, or `undefined` outside one, where nothing reruns. */
 export function durableCallKey(toolCallId: string): string | undefined {
     const workflowId = DBOS.workflowID;

@@ -1,17 +1,18 @@
 /**
  * The items of the files that a host lists (project-items spec): the files of an index root. A write compares the
- * listing with the stored items by path and version, and writes only the difference.
+ * listing with the stored items by path, version, and key, and writes only the difference.
  */
 
 import { createHash } from "node:crypto";
 
 import { err, ok, type Result } from "neverthrow";
 
+import { datasetFileOf } from "../contracts/file-regions.js";
 import { indexFilesOf } from "../input-scan/companions.js";
 import { folderShapeOf, type FolderShape } from "../input-scan/datasets.js";
 import { detectFormat, extensionChain } from "../input-scan/formats.js";
 import type { ListedInput, TreeListing } from "../input-scan/scan.js";
-import { basenameOf } from "../input-scan/tokens.js";
+import { basenameOf, dirnameOf } from "../input-scan/tokens.js";
 import type { DbError } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import type { Querier } from "../state/db.js";
@@ -40,7 +41,14 @@ export function bytesOf(files: readonly ListedInput[]): number {
     return files.reduce((sum, { file }) => sum + file.size, 0);
 }
 
-function datasetItem(path: string, shape: FolderShape | { readonly dataset: "indexed" }, format: string | null, members: readonly ListedInput[]): ListedItem {
+/** `entry` is the file that stands for the dataset, and its key is the key of the dataset. */
+function datasetItem(
+    path: string,
+    shape: FolderShape | { readonly dataset: "indexed" },
+    format: string | null,
+    members: readonly ListedInput[],
+    entry: ListedInput | undefined,
+): ListedItem {
     const newest = members.reduce((latest, { file }) => Math.max(latest, Date.parse(file.modifiedAt)), 0);
     return {
         ...shape,
@@ -52,7 +60,15 @@ function datasetItem(path: string, shape: FolderShape | { readonly dataset: "ind
         columns: null,
         version: digestOf(members.map(({ path: member, file }) => ({ path: member, version: file.version }))),
         modifiedAt: new Date(newest).toISOString(),
+        fileKey: entry?.file.fileKey ?? null,
     };
+}
+
+/** The file that stands for a dataset folder. */
+function entryOf({ path, members }: TreeListing["datasets"][number]): ListedInput | undefined {
+    const direct = new Map(members.flatMap((member) => (dirnameOf(member.path) === path ? [[basenameOf(member.path), member] as const] : [])));
+    const name = datasetFileOf([...direct.keys()]);
+    return name === undefined ? undefined : direct.get(name);
 }
 
 /** The items of a listing, by path below `root`. */
@@ -66,17 +82,17 @@ function itemsOf(root: string, { files, datasets }: Pick<TreeListing, "files" | 
         const { format: named } = detectFormat({ extensions: extensionChain(basenameOf(path)), prefix: null });
         const format = named === "unknown" ? null : named;
         const own = indexes.get(input.path);
-        const { size, version, modifiedAt } = input.file;
+        const { size, version, modifiedAt, fileKey } = input.file;
         items.set(
             path,
             own === undefined
-                ? { kind: "file", path, sizeBytes: size, format, columns: null, version, modifiedAt }
-                : datasetItem(path, { dataset: "indexed" }, format, [input, ...own]),
+                ? { kind: "file", path, sizeBytes: size, format, columns: null, version, modifiedAt, fileKey }
+                : datasetItem(path, { dataset: "indexed" }, format, [input, ...own], input),
         );
     }
     for (const dataset of datasets) {
         const path = belowRoot(root, dataset.path);
-        items.set(path, datasetItem(path, folderShapeOf(dataset), dataset.kind, dataset.members));
+        items.set(path, datasetItem(path, folderShapeOf(dataset), dataset.kind, dataset.members, entryOf(dataset)));
     }
     return items;
 }
@@ -115,7 +131,10 @@ export async function writeListedItems(
     do {
         const page: Result<StoredListedItem[], DbError> = await readListedPage(pool, owner, after);
         if (page.isErr()) return err(page.error);
-        for (const { path, version } of page.value) if (listed.get(path)?.version === version) changed.delete(path);
+        for (const { path, version, fileKey } of page.value) {
+            const now = listed.get(path);
+            if (now?.version === version && (now.fileKey === null || now.fileKey === fileKey)) changed.delete(path);
+        }
         const gone = !provesGone(listing) ? [] : page.value.filter(({ path }) => !listed.has(path)).map(({ path }) => path);
         const removed = await deleteListedItems(pool, owner, gone);
         if (removed.isErr()) return err(removed.error);

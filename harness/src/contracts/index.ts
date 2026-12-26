@@ -55,6 +55,7 @@ export type {
     ModelRefusal,
     ModelRefusalPart,
     ToolProgressPart,
+    FileRegionPart,
     ChatPart,
     KnownChatPart,
 } from "./chat-parts.js";

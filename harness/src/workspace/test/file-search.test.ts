@@ -119,7 +119,16 @@ async function output(analysisId: string, path = DE, columns: readonly string[] 
 }
 
 async function driveFile(path: string): Promise<void> {
-    const file = { kind: "file", path, sizeBytes: 10, format: "csv", columns: null, version: "v1", modifiedAt: "2026-12-01T00:00:00.000Z" } as const;
+    const file = {
+        kind: "file",
+        path,
+        sizeBytes: 10,
+        format: "csv",
+        columns: null,
+        version: "v1",
+        modifiedAt: "2026-12-01T00:00:00.000Z",
+        fileKey: null,
+    } as const;
     (await upsertListedItems(pool, { kind: "index_root", indexRootId: "d1" }, [file]))._unsafeUnwrap();
 }
 
@@ -127,7 +136,7 @@ async function driveFile(path: string): Promise<void> {
 async function storedOutput(analysisId: string): Promise<void> {
     const place = { analysisId, indexRootId: "d1", folder: `out/${analysisId}` };
     await output(analysisId);
-    (await recordStoredFiles(pool, place, [{ path: DE, sizeBytes: 10, version: "v1" }]))._unsafeUnwrap();
+    (await recordStoredFiles(pool, place, [{ path: DE, sizeBytes: 10, version: "v1", fileKey: null }]))._unsafeUnwrap();
     await driveFile(`${place.folder}/${DE}`);
     (await copyOutputColumns(pool, "d1", [place]))._unsafeUnwrap();
 }
@@ -499,6 +508,7 @@ describe("a search by name has pages", () => {
                     columns: null,
                     version: "v1",
                     modifiedAt: "2026-12-01T00:00:00.000Z",
+                    fileKey: null,
                 }) as const,
         );
         (await upsertListedItems(pool, owner, files))._unsafeUnwrap();
@@ -678,6 +688,7 @@ describe("a page names the index roots that the search did not read", () => {
             columns: null,
             version: "v1",
             modifiedAt: "2026-12-01T00:00:00.000Z",
+            fileKey: null,
         } as const;
         (await upsertListedItems(pool, { kind: "index_root", indexRootId: "d2" }, [file]))._unsafeUnwrap();
         const deps = { pool, readAccess: accessTo({ d2: "Coh\u202eort\n" }) };
@@ -736,6 +747,7 @@ describe("a search leaves out the notes of a protected index root", () => {
             columns: ["gene", "padj"],
             version: "v1",
             modifiedAt: "2026-12-01T00:00:00.000Z",
+            fileKey: null,
         } as const;
         (await upsertListedItems(pool, owner, [file]))._unsafeUnwrap();
         const note = { target: "item", path, note: { title: "Dose table", description: "Treated against control", kind: "result-table" } } as const;
@@ -798,7 +810,7 @@ describe("a search leaves out the notes of a protected index root", () => {
 
     const store = async (path: string, indexRootId: string): Promise<void> => {
         const place = { analysisId: "A", indexRootId, folder: "out/A" };
-        expect((await recordStoredFiles(pool, place, [{ path, sizeBytes: 10, version: "v1" }]))._unsafeUnwrap()).toBe(1);
+        expect((await recordStoredFiles(pool, place, [{ path, sizeBytes: 10, version: "v1", fileKey: null }]))._unsafeUnwrap()).toBe(1);
     };
 
     it("The outputs of an analysis are on a protected drive", async () => {
@@ -859,7 +871,7 @@ describe("a search leaves out the notes of a protected index root", () => {
     describe("a drive that got a new index root id", () => {
         const now = { kind: "index_root", indexRootId: "d2" } as const;
         const listed = (path: string, version = "v1", sizeBytes = 10) =>
-            ({ kind: "file", path, sizeBytes, format: "csv", columns: null, version, modifiedAt: "2026-12-01T00:00:00.000Z" }) as const;
+            ({ kind: "file", path, sizeBytes, format: "csv", columns: null, version, modifiedAt: "2026-12-01T00:00:00.000Z", fileKey: null }) as const;
         const list = async (owner: { kind: "index_root"; indexRootId: string }, file: ReturnType<typeof listed>): Promise<void> => {
             await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ($1, 'pending') ON CONFLICT DO NOTHING", [
                 owner.indexRootId,

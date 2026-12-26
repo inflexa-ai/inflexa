@@ -40,10 +40,21 @@ export type FileAtVersion = {
     readonly size: number;
 };
 
-export type ListedFile = FileAtVersion & {
-    /** ISO 8601. A writer can set it, for example a copy that keeps the time of its source. */
-    readonly modifiedAt: string;
+/**
+ * Which file a path holds. A key is an opaque text of 1 to 200 characters that stays when the file gets another path.
+ * `null` says nothing.
+ */
+export type FileKeys = {
+    readonly fileKey: string | null;
+    /** The key of the file before a move for which the host made a new key. */
+    readonly previousKey: string | null;
 };
+
+export type ListedFile = FileAtVersion &
+    FileKeys & {
+        /** ISO 8601. A writer can set it, for example a copy that keeps the time of its source. */
+        readonly modifiedAt: string;
+    };
 
 export type FolderQuery = {
     readonly root: ReadRoot;
@@ -96,6 +107,8 @@ export type RangeOutcome =
     | Refused
     | { readonly kind: "failed"; readonly error: FsError };
 
+export type FileKeysOutcome = ({ readonly kind: "ok" } & FileKeys) | Refused;
+
 export type HostFiles = {
     readonly list: (session: ViewSession, query: FolderQuery) => ResultAsync<FolderPage | Refused, FsError>;
     /**
@@ -103,6 +116,11 @@ export type HostFiles = {
      * the whole call, for example a refused signature.
      */
     readonly read: (session: ViewSession, root: ReadRoot, ranges: readonly FileRange[]) => ResultAsync<readonly RangeOutcome[], FsError>;
+    /**
+     * The keys of one file. With `make: true` the host makes a key for a file that has none, and a `null` key says that
+     * the file is not stored yet. With `make: false` it makes none. An outage is an `err`, and never a `null` key.
+     */
+    readonly fileKeyOf: (session: ViewSession, root: ReadRoot, path: string, options: { readonly make: boolean }) => ResultAsync<FileKeysOutcome, FsError>;
 };
 
 /** Why a query is outside the bounds of the port, or `undefined`. */

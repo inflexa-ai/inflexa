@@ -20,7 +20,6 @@ export {
     queryStepTemplateArtifacts,
     queryUnsyncedStepArtifacts,
     setArtifactIds,
-    updateFileIds,
     queryArtifactPage,
     queryArtifactOrigins,
     queryDatasets,

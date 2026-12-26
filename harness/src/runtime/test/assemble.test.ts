@@ -342,6 +342,7 @@ describe("the approval of the composition", () => {
                 pool,
                 embedding: refuseEmbedding(),
                 workspaceFs: makeFakeWorkspaceFs(),
+                canMakeRegion: () => okAsync(true),
                 model: "test/model",
                 resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
                 runAuthorizer,

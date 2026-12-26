@@ -300,6 +300,7 @@ describe("the life of a row", () => {
                     columns: null,
                     version: "d",
                     modifiedAt: "2026-12-01T00:00:00.000Z",
+                    fileKey: null,
                     kind: "dataset",
                     dataset: "10x",
                     members: 3,
