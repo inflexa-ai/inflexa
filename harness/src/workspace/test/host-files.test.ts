@@ -96,6 +96,18 @@ const places = [
     ["a storage", () => ({ files: stored, put: putInStorage })],
 ] as const;
 
+it("gives the time of the write beside a modification time that a writer set back (host-files spec)", async () => {
+    const before = Date.now();
+    await putOnDisk(DRIVE, "a.csv", "1");
+    const earlier = new Date("2020-01-01T00:00:00.000Z");
+    await utimes(join(base, "d1", "a.csv"), earlier, earlier);
+
+    const { modifiedAt, changedAt } = await find(disk, DRIVE, "a.csv");
+
+    expect(modifiedAt).toBe(earlier.toISOString());
+    expect(Date.parse(changedAt)).toBeGreaterThanOrEqual(before - 1_000);
+});
+
 describe.each(places)("the files of %s", (_name, placeOf) => {
     it("lists the direct entries of a folder with the version, the size, and the time of each file", async () => {
         const { files, put } = placeOf();

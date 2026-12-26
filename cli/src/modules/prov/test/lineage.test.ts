@@ -9,7 +9,17 @@ import { asStr256 } from "../../../lib/types.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import type { ProvActor, ProvCallRef, ProvCommandRef, ProvFileRef, ProvModelId, ProvStepRef } from "../../../types/prov.ts";
 import { cliProvDigest, provModel } from "../document.ts";
-import { computeLineage, formatDot, formatJson, formatMermaid, formatTree, resolveLineageRef, type LineageFileInfo, type LineageRoots } from "../lineage.ts";
+import {
+    computeLineage,
+    formatDot,
+    formatJson,
+    formatMermaid,
+    formatTree,
+    resolveLineageRef,
+    type LineageFileInfo,
+    type LineageRoots,
+    type LineageWalk,
+} from "../lineage.ts";
 import type { LineageJson } from "../../../api/provenance.ts";
 import { present } from "../../../lib/present.ts";
 import { parsedJson } from "../../../test_support/json.ts";
@@ -102,10 +112,10 @@ function lineageModelOf(doc: ProvDocument): LineageModel {
 const graph = lineageModelOf(canonicalDoc());
 
 /** Resolve a ref, walk it, and render both projections — the construction every scenario shares. */
-function lineageOf(g: LineageModel, ref: string, opts: { forward: boolean; depth?: number }): { json: LineageJson; tree: string } {
+function lineageOf(g: LineageModel, ref: string, opts: { forward: boolean; depth?: number }): { json: LineageJson; tree: string; walk: LineageWalk } {
     const roots = resolveLineageRef(g, ref)._unsafeUnwrap();
     const walk = computeLineage(g, roots, opts);
-    return { json: formatJson(walk), tree: formatTree(walk, opts) };
+    return { json: formatJson(walk), tree: formatTree(walk, opts), walk };
 }
 
 /** The file infos of a resolution asserted to root at file entities. */
@@ -511,6 +521,23 @@ describe("resolveLineageRef with scheme-prefixed hashes", () => {
             const err = resolveLineageRef(g, ref)._unsafeUnwrapErr();
             expect(err.type).toBe("not_found");
         }
+    });
+
+    test("a file whose version is not known has no hash to find or to show", () => {
+        const doc = freshDocument(analysis);
+        appendStepCompleted(doc, "a1", system, { runId: "run-001", stepId: "step-de", status: "completed", completedAtMs: 1 }, model);
+        const input = { path: "/project/s1/counts.csv", hash: "unknown:run-0123456789/de" };
+        appendInputUsed(doc, "a1", system, stepRef, { ...input, source: "project" });
+        const g = lineageModelOf(doc);
+
+        for (const ref of ["run-0123456789", "run-0123456789/de", input.hash, input.hash.slice(0, 18)])
+            expect(resolveLineageRef(g, ref)._unsafeUnwrapErr().type).toBe("not_found");
+        const { json, tree, walk } = lineageOf(g, input.path, { forward: true });
+        for (const text of [tree, formatDot(walk), formatMermaid(walk)]) {
+            expect(text).toContain("version not known");
+            expect(text).not.toContain("run-01234567");
+        }
+        expect(Object.values(json.nodes).map((node) => (node.kind === "file" ? node.hash : null))).toContain(input.hash);
     });
 
     test("a bare hex prefix that two digests share is ambiguous", () => {
