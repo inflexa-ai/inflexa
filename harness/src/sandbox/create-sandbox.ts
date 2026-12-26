@@ -28,7 +28,7 @@ import { runExec, stepExecId, type ExecDeps } from "./exec.js";
 import { sandboxExecOutcomeOf } from "./exec-outcome.js";
 import { createK8sSandboxOps } from "./k8s-client.js";
 import { mountCoordsOf, sandboxWriteTail, type MountPlanCoords } from "./mount-plan.js";
-import { SandboxFailure, type SandboxError } from "./sandbox-error.js";
+import { SandboxFailure, startRefused, type SandboxError } from "./sandbox-error.js";
 import type { FarmSource, ResolveSandboxLabels, SandboxLabels, SandboxLiveness, SandboxRef, SandboxSpec, ToolchainSource } from "./types.js";
 import { workloadIdentityOf, type SandboxExecutor } from "./workload-identity.js";
 
@@ -270,14 +270,7 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
     const hostLabelsFor = (session: SpawnSession): ResultAsync<SandboxLabels, SandboxError> => {
         const hook = config.resolveSandboxLabels;
         if (hook === undefined) return okAsync({});
-        return passGate("resolveSandboxLabels", hook(session)).mapErr((refusal): SandboxError => ({
-            type: "labels_refused",
-            op: "createSandbox",
-            reason: refusal.reason,
-            suspend: refusal.kind === "suspended",
-            transient: refusal.kind === "failed" && refusal.transient,
-            code: refusal.kind === "failed" && refusal.transient ? refusal.code : undefined,
-        }));
+        return passGate("resolveSandboxLabels", hook(session)).mapErr((refusal) => startRefused("createSandbox", refusal));
     };
 
     const createSandbox = async (

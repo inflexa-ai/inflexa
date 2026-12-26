@@ -510,16 +510,16 @@ describe("createSandboxClient — the label hook", () => {
         expect(presentAt(calls, 0).hostLabels).toEqual({ "example.com/tenant": "acme" });
     });
 
-    test("a refused spawn gives labels_refused with the reason and the flag, makes no step tree, and calls no backend", async () => {
+    test("a refused spawn gives start_refused with the reason and the flag, makes no step tree, and calls no backend", async () => {
         const client = clientWith(() => errAsync({ reason: "no_funds", suspend: true }));
 
         const refusal = (await client.createSandbox(...splitSpawn(ownSpawn()), keyedSandboxIdentity("run-1", "lease#1")))._unsafeUnwrapErr();
 
-        expect(refusal).toEqual({ type: "labels_refused", op: "createSandbox", reason: "no_funds", suspend: true, transient: false });
+        expect(refusal).toEqual({ type: "start_refused", op: "createSandbox", reason: "no_funds", suspend: true, transient: false });
         expect(calls).toEqual([]);
         await expect(stat(join(root, "runs", "run-1", "step-a"))).rejects.toThrow();
         await expect(stat(join(root, RECORD_TAIL))).rejects.toThrow();
-        expect(keepSuspendingRefusal(err(refusal))._unsafeUnwrapErr()).toMatchObject({ type: "labels_refused", suspend: true });
+        expect(keepSuspendingRefusal(err(refusal))._unsafeUnwrapErr()).toMatchObject({ type: "start_refused", suspend: true });
     });
 
     test.each([
@@ -532,7 +532,7 @@ describe("createSandboxClient — the label hook", () => {
 
         const refusal = (await client.createSandbox(...splitSpawn(ownSpawn()), keyedSandboxIdentity("run-1", "lease#1")))._unsafeUnwrapErr();
 
-        expect(refusal).toEqual({ type: "labels_refused", op: "createSandbox", reason: "r", ...flags });
+        expect(refusal).toEqual({ type: "start_refused", op: "createSandbox", reason: "r", ...flags });
     });
 
     test.each([

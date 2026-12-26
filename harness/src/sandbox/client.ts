@@ -50,7 +50,7 @@ export type SandboxClient = {
      * spawn and checkpoint) **adopts** it rather than leaking a second one.
      *
      * Each spawn failure is an `err` value, the refusal of the label hook
-     * (`labels_refused`) included: a spawn path splits the result with
+     * (`start_refused`) included: a spawn path splits the result with
      * `keepSuspendingRefusal`. Only a defect of the deployment config, or a
      * rejection of the workspace-root resolver, throws, and it fails the workflow.
      */

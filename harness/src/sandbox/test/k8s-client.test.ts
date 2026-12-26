@@ -15,11 +15,14 @@ import { join } from "node:path";
 import type { V1Job, V1Pod } from "@kubernetes/client-node";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
+import { errAsync, okAsync } from "neverthrow";
+
 import { createK8sSandboxOps, waitForPodReady, type BatchJobApi, type CorePodApi, type K8sClientConfig } from "../k8s-client.js";
 import { waitUntilMachineGone } from "../machine-gone.js";
 import { keyedSandboxIdentity } from "../identity.js";
-import type { FarmSource, SandboxReadMounts } from "../types.js";
+import type { ConfirmStart, FarmSource, SandboxReadMounts } from "../types.js";
 import { splitSpawn, type TestSpawn } from "../__fixtures__/spawn.js";
+import { passGate } from "../../lib/hooks.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 
 /** The conventional managed layout: workspace roots sit directly under the PVC mountpoint. */
@@ -34,7 +37,7 @@ function isHexToken(token: string | undefined): boolean {
 /** The managed shape: one farm location, PVC-relative, for every analysis. */
 const FIXED_FARM: FarmSource = { kind: "fixed", location: { farmPath: "farms/catalog" } };
 
-function stubApis(podSequence: V1Pod[], opts: { create409Times?: number; existingOwner?: string; existingToken?: string } = {}) {
+function stubApis(podSequence: V1Pod[], opts: { create409Times?: number; existingOwner?: string; existingToken?: string; existingIsDeleted?: boolean } = {}) {
     const createdJobs: V1Job[] = [];
     const deletedJobs: string[] = [];
     let podIdx = 0;
@@ -67,7 +70,12 @@ function stubApis(podSequence: V1Pod[], opts: { create409Times?: number; existin
             }
             const env = opts.existingToken === undefined ? [] : [{ name: "SANDBOX_EXEC_TOKEN", value: opts.existingToken }];
             return Promise.resolve({
-                metadata: { name, uid: "job-uid-existing", annotations: { "cortex/owner-workflow-id": existingOwner } },
+                metadata: {
+                    name,
+                    uid: "job-uid-existing",
+                    annotations: { "cortex/owner-workflow-id": existingOwner },
+                    deletionTimestamp: opts.existingIsDeleted ? new Date(0) : undefined,
+                },
                 spec: { template: { spec: { containers: [{ name: "sandbox", env }] } } },
             });
         },
@@ -105,7 +113,7 @@ const DEFAULT_SPAWN: TestSpawn = {
 async function spawnSandbox(
     pods: V1Pod[],
     overrides: {
-        stubApis?: { create409Times?: number; existingOwner?: string; existingToken?: string };
+        stubApis?: Parameters<typeof stubApis>[1];
         ops?: Partial<K8sClientConfig>;
         spawn?: Partial<TestSpawn>;
     } = {},
@@ -591,6 +599,30 @@ describe("k8s createSandbox failure cleanup", () => {
         if (created === undefined) throw new Error("created is absent");
         expect(stub.deletedJobs).toEqual([created]);
     });
+
+    test("a host that refuses the start ends it with its reason, and the machine is gone", async () => {
+        const { stub, result } = await spawnSandbox([{ status: { phase: "Pending" }, metadata: { name: "p" } }], {
+            spawn: { confirmStart: () => passGate("confirmStart", errAsync({ reason: "the drive Lab A cannot be read", suspend: false })) },
+        });
+
+        expect(result._unsafeUnwrapErr()).toEqual({
+            type: "start_refused",
+            op: "k8s.waitForPodReady",
+            reason: "the drive Lab A cannot be read",
+            suspend: false,
+            transient: false,
+            code: undefined,
+        });
+        expect(stub.deletedJobs).toEqual([presentAt(stub.createdJobs, 0).metadata?.name ?? "no name"]);
+    });
+
+    test("a machine that runs starts, also when the host would refuse it now", async () => {
+        const { result } = await spawnSandbox([{ status: { phase: "Running", podIP: "10.0.0.1" }, metadata: { name: "p" } }], {
+            spawn: { confirmStart: () => passGate("confirmStart", errAsync({ reason: "too late", suspend: false })) },
+        });
+
+        expect(result._unsafeUnwrap().host).toBe("10.0.0.1");
+    });
 });
 
 describe("k8s createSandbox adoption (recovery re-run)", () => {
@@ -607,6 +639,19 @@ describe("k8s createSandbox adoption (recovery re-run)", () => {
         // No Job created (the sole attempt 409'd) and the live pod was not deleted.
         expect(stub.createdJobs).toHaveLength(0);
         expect(stub.deletedJobs).toEqual([]);
+    });
+
+    test("does not adopt a Job that is on its way out, thus a start after an outage gets its own machine", async () => {
+        const { stub, result } = await spawnSandbox(
+            [
+                { status: { phase: "Pending" }, metadata: { name: "p" } },
+                { status: { phase: "Running", podIP: "10.0.0.8" }, metadata: { name: "p" } },
+            ],
+            { stubApis: { create409Times: 1, existingIsDeleted: true } },
+        );
+
+        expect(result._unsafeUnwrap().host).toBe("10.0.0.8");
+        expect(stub.createdJobs).toHaveLength(1);
     });
 
     test("on 409 with a terminal prior pod, deletes and recreates fresh", async () => {
@@ -1100,6 +1145,22 @@ describe("k8s waitForPodReady — the slow pod", () => {
             },
         };
     }
+
+    test("asks the host each 2 seconds, and an outage of the third answer ends the wait", async () => {
+        const clockedApi = pendingPod({ status: { phase: "Pending" }, metadata: { name: "sbx-asked" } });
+        const outage = { reason: "the storage does not answer", suspend: false, transient: true, code: "storage" } as const;
+        const answers: ConfirmStart[] = [() => okAsync(undefined), () => okAsync(undefined), () => errAsync(outage)];
+        const machine = { session: splitSpawn(DEFAULT_SPAWN)[0], leaseKey: "lease", sandboxId: "sbx-asked" };
+
+        const result = await waitForPodReady(clockedApi.coreApi, "sandbox", "sbx-asked", {
+            now: clockedApi.now,
+            sleep: clockedApi.sleep,
+            confirmStart: () => passGate("confirmStart", presentAt(answers.splice(0, 1), 0)(machine)),
+        });
+
+        expect(result._unsafeUnwrapErr()).toEqual({ type: "start_refused", op: "k8s.waitForPodReady", ...outage });
+        expect(clockedApi.now()).toBe(4_000);
+    });
 
     test("warns once past a minute, naming the condition the pod waits on", async () => {
         const clockedApi = pendingPod({
