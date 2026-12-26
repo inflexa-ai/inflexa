@@ -22,8 +22,9 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
 - **Key of a file** — An opaque text that the host gives, and that stays when the
   file gets another path. A path says where a file is, and a key says which file it
   is. `HostFiles` names it in a listing (`fileKey`), and `fileKeyOf` asks for one
-  file. The previous key (`previousKey`) is the key before a move for which the host
-  made a new one. A region of a file belongs to the key. No agent sees a key.
+  file. The previous keys (`previousKeys`) are the keys before each move for which the
+  host made a new one, the newest first. A region of a file belongs to the key. No
+  agent sees a key.
 - **Data profile** — What the files of one index root are. Each index root has one
   profile, and each analysis whose view holds the index root reads it
   ([index-root-data-profile](openspec/specs/index-root-data-profile/spec.md)). The

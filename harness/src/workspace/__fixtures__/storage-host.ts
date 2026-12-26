@@ -144,7 +144,7 @@ export function createStorageFiles(storage: Storage, prefixOf: PrefixOf): HostFi
         const page = parseJsonAs(await answer.text(), PageSchema);
         return {
             kind: "ok",
-            files: page.files.map((file): ListedFile => ({ ...file, path: file.path.slice(base.length), fileKey: null, previousKey: null })),
+            files: page.files.map((file): ListedFile => ({ ...file, path: file.path.slice(base.length), fileKey: null, previousKeys: [] })),
             folders: page.folders.map((folder) => folder.slice(base.length)),
             nextCursor: page.nextCursor,
         };
@@ -170,7 +170,7 @@ export function createStorageFiles(storage: Storage, prefixOf: PrefixOf): HostFi
                 })(),
                 (cause) => failed("storage.read", cause),
             ),
-        fileKeyOf: () => okAsync({ kind: "ok", fileKey: null, previousKey: null }),
+        fileKeyOf: () => okAsync({ kind: "ok", fileKey: null, previousKeys: [] }),
     };
 }
 

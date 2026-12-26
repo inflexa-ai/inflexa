@@ -37,7 +37,7 @@ export function memoryHost(
     const calls: HostCalls = { lists: [], ranges: [] };
     const held = new Map(Object.entries(files).map(([path, content]) => [path, typeof content === "string" ? Buffer.from(content) : content]));
     const paths = [...held.keys()].sort((a, b) => (a < b ? -1 : 1));
-    const keysOf = (path: string): FileKeys => ({ fileKey: null, previousKey: null, ...keys[path] });
+    const keysOf = (path: string): FileKeys => ({ fileKey: null, previousKeys: [], ...keys[path] });
     const listed = (path: string): ListedFile => ({
         ...keysOf(path),
         path,
@@ -106,7 +106,7 @@ export function endlessHost(
             size: 1,
             modifiedAt: "2026-01-01T00:00:00.000Z",
             fileKey: null,
-            previousKey: null,
+            previousKeys: [],
         }));
     return {
         ...host,

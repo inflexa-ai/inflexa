@@ -69,7 +69,7 @@ function contextOf(projectId: string): ReturnType<typeof makeToolContext> {
     const session = { ...makeSession({ scope: { kind: "analysis", analysisId: "A", projectId } }), identity: { user: "ada", org: "o1" } };
     return { ...made, ctx: { ...made.ctx, session } };
 }
-const onDrive = (projectId: string, path: string): RegionFile => ({ projectId, fileKey: keyOf(path), previousKey: null });
+const onDrive = (projectId: string, path: string): RegionFile => ({ projectId, fileKey: keyOf(path), previousKeys: [] });
 const drawn = async (file: RegionFile, name: string, place: RegionPlace) =>
     (await makeFileRegion(pool, file, { author: "grace", byAgent: false, region: { name, versionTag: "v1", place } }))._unsafeUnwrap();
 const read = async (projectId: string, path: string, files = workspaceFs) =>
@@ -142,7 +142,7 @@ describe("the keys of the host at a read", () => {
 
     it("scenario: A move to another drive before the next look", async () => {
         await drawn(onDrive("p-moved", "a.tif"), "Tumor", image);
-        const moved = workspaceOver(keyedHost({ "b.tif": { fileKey: "k2", previousKey: keyOf("a.tif") } }));
+        const moved = workspaceOver(keyedHost({ "b.tif": { fileKey: "k2", previousKeys: ["k1", keyOf("a.tif")] } }));
         expect(await read("p-moved", "/project/src1/b.tif", moved)).toMatchObject({ regions: [{ name: "Tumor" }] });
     });
 
@@ -152,7 +152,7 @@ describe("the keys of the host at a read", () => {
             ...host,
             fileKeyOf: (_session, root, path, options) => {
                 asked.push([root, path, options]);
-                return okAsync({ kind: "ok", fileKey: null, previousKey: null });
+                return okAsync({ kind: "ok", fileKey: null, previousKeys: [] });
             },
         };
         expect(await read("p-no-key", "/project/src1/a.tif", workspaceOver(files))).toMatchObject({ status: "ok", regions: [], units: {} });
@@ -240,7 +240,7 @@ describe("draw_file_region", () => {
             ...host,
             fileKeyOf: (_session, _root, _path, options) => {
                 asked.push(options);
-                return okAsync({ kind: "ok", fileKey: "made", previousKey: null });
+                return okAsync({ kind: "ok", fileKey: "made", previousKeys: [] });
             },
         };
         const drawAs = (permitted: boolean) => createDrawFileRegionTool({ workspaceFs: workspaceOver(files), pool, canMakeRegion: () => okAsync(permitted) });
@@ -251,7 +251,7 @@ describe("draw_file_region", () => {
         expect((await drawAs(true).execute({ path, name: "x", place: image }, ctx))._unsafeUnwrap().status).toBe("ok");
 
         expect(asked).toEqual([{ make: true }]);
-        const file = { projectId: "p-made", fileKey: "made", previousKey: null };
+        const file = { projectId: "p-made", fileKey: "made", previousKeys: [] };
         expect((await listFileRegions(pool, file))._unsafeUnwrap()).toHaveLength(1);
     });
 

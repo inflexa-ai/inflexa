@@ -21,8 +21,8 @@ import {
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 
-/** A file in a project. `previousKey` is the key of the file before a move for which the host made a new key. */
-export type RegionFile = { readonly projectId: string; readonly fileKey: string; readonly previousKey: string | null };
+/** A file in a project. `previousKeys` are the keys of the file before the moves for which the host made a new key. */
+export type RegionFile = { readonly projectId: string; readonly fileKey: string; readonly previousKeys: readonly string[] };
 
 export type NewRegionWrite = {
     /** A UUID. A caller that can run again gives it, thus the second run writes no second region. */
@@ -75,8 +75,8 @@ function admit<T>(schema: z.ZodType<T>, value: unknown, op: string, constraint: 
 }
 
 /** The keys under which the file can have regions. */
-function keysOf({ fileKey, previousKey }: RegionFile): string[] {
-    return previousKey === null || previousKey === fileKey ? [fileKey] : [fileKey, previousKey];
+function keysOf({ fileKey, previousKeys }: RegionFile): string[] {
+    return [...new Set([fileKey, ...previousKeys])];
 }
 
 /** The regions of one file, the oldest first. The id breaks a tie of the time. */
@@ -145,7 +145,7 @@ function insertRegion(client: TransactionQuerier, file: RegionFile, write: NewRe
  * because a statement does not see a row that commits while it waits. The locks are taken in one order, thus two writes
  * cannot each hold the lock that the other wants.
  *
- * A writer that does not know the previous key of a file does not count its regions. Thus a file can get more than the
+ * A writer that does not know a previous key of a file does not count its regions. Thus a file can get more than the
  * limit from a drawing between a move and the look that follows it.
  */
 function lockKeys(client: TransactionQuerier, file: RegionFile): ResultAsync<void, DbError> {

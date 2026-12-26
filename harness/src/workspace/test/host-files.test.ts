@@ -332,17 +332,17 @@ describe("the keys of a disk", () => {
     it("names in a listing the key of each file that has one", async () => {
         const page = (await over().list(SESSION, query))._unsafeUnwrap();
         const files = page.kind === "ok" ? page.files : [];
-        expect(files.map(({ path, fileKey, previousKey }) => [path, fileKey, previousKey])).toEqual([
-            ["raw/a.csv", null, null],
-            ["raw/b.csv", "k-b", null],
+        expect(files.map(({ path, fileKey, previousKeys }) => [path, fileKey, previousKeys])).toEqual([
+            ["raw/a.csv", null, []],
+            ["raw/b.csv", "k-b", []],
         ]);
     });
 
     it("makes a key only when it is asked to", async () => {
         const keyOf = async (path: string, make: boolean) => (await over().fileKeyOf(SESSION, DRIVE, path, { make }))._unsafeUnwrap();
-        expect(await keyOf("raw/a.csv", false)).toEqual({ kind: "ok", fileKey: null, previousKey: null });
-        expect(await keyOf("raw/a.csv", true)).toEqual({ kind: "ok", fileKey: "new:raw/a.csv", previousKey: null });
-        expect(await keyOf("raw/b.csv", true)).toEqual({ kind: "ok", fileKey: "k-b", previousKey: null });
+        expect(await keyOf("raw/a.csv", false)).toEqual({ kind: "ok", fileKey: null, previousKeys: [] });
+        expect(await keyOf("raw/a.csv", true)).toEqual({ kind: "ok", fileKey: "new:raw/a.csv", previousKeys: [] });
+        expect(await keyOf("raw/b.csv", true)).toEqual({ kind: "ok", fileKey: "k-b", previousKeys: [] });
     });
 
     it("asks for no key of a path that leaves the root, or that holds no file", async () => {
@@ -358,7 +358,7 @@ describe("the keys of a disk", () => {
         const keyOf = async (path: string) => (await files.fileKeyOf(SESSION, DRIVE, path, { make: true }))._unsafeUnwrap();
         expect(await keyOf("link.csv")).toEqual({ kind: "refused" });
         expect(await keyOf("../outside.csv")).toEqual({ kind: "refused" });
-        expect(await keyOf("none.csv")).toEqual({ kind: "ok", fileKey: null, previousKey: null });
+        expect(await keyOf("none.csv")).toEqual({ kind: "ok", fileKey: null, previousKeys: [] });
         expect(asked).toEqual([]);
     });
 

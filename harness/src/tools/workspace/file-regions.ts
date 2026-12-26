@@ -69,7 +69,7 @@ async function regionFileOf(
 ): Promise<RegionFile | Refused | null> {
     const keys = unwrapOrThrow(await readAccess.fileKeyOf(session, file, options));
     if (keys.kind !== "ok") return { status: keys.kind, path };
-    return keys.fileKey === null ? null : { projectId, fileKey: keys.fileKey, previousKey: keys.previousKey };
+    return keys.fileKey === null ? null : { projectId, fileKey: keys.fileKey, previousKeys: keys.previousKeys };
 }
 
 const pathInput = z

@@ -1,12 +1,11 @@
 /**
  * The records follow the keys of the files (file-key spec). A look at an index root finds a known key at another path of
- * it, or a key with a previous key, and {@link followFileKeys} then changes the items, the notes, the download rows, the
+ * it, or a key with previous keys, and {@link followFileKeys} then changes the items, the notes, the download rows, the
  * files of the findings, the regions, and the open tabs.
  *
  * The whole look is one transaction of set statements, thus a look that stops changes nothing, and the count of the
- * statements does not grow with the count of the files. Only the states of the workbenches go in pages. Two files can
- * change places, thus each table changes at one time: a row whose path another row takes first gets a path that no file
- * has.
+ * statements grows only with the pages of the keys and of the states of the workbenches. Two files can change places,
+ * thus each table changes at one time: a row whose path another row takes first gets a path that no file has.
  *
  * The caller runs this before it writes the items of the listing. A listing deletes each item that it does not hold,
  * and the note goes with the item. The function also reads an index root whose listing the caller wrote first.
@@ -33,17 +32,31 @@ export type FileMoves = {
     readonly indexRootId: string;
     /** A known key at another path of the index root. Each key, each `from`, and each `to` one time. */
     readonly moved: readonly { readonly fileKey: string; readonly from: string; readonly to: string }[];
-    /** A file of the index root whose key changed with a move. */
-    readonly rekeyed: readonly { readonly previousKey: string; readonly fileKey: string; readonly to: string }[];
+    /**
+     * A file of the index root whose key changed with its moves, with the newest previous key first. Each file is here or
+     * in `moved`. Each `to` one time, and each previous key one time over all files.
+     */
+    readonly rekeyed: readonly { readonly previousKeys: readonly string[]; readonly fileKey: string; readonly to: string }[];
     /** The folders of the known analyses in the index root, `''` for the top. */
     readonly places: readonly { readonly analysisId: string; readonly folder: string }[];
 };
 
 /**
  * One key of the look. `from_path` is `null` for a previous key, whose items are found by the key. `to_path` is `null`
- * for a path that no item can hold, and the rows of the file then go.
+ * for a path that no item can hold, and the rows of the file then go. A file with previous keys has one row for each,
+ * with `age` 0 for the newest, thus `new_key` and `to_path` name more than one row. A join that must give one row for
+ * each file takes `age = 0`.
  */
-type LookKey = { readonly oldKey: string; readonly newKey: string; readonly fromPath: string | null; readonly toPath: string | null };
+type LookKey = {
+    readonly oldKey: string;
+    readonly newKey: string;
+    readonly fromPath: string | null;
+    readonly toPath: string | null;
+    readonly age: number;
+};
+
+/** The keys that one message sends. A look can have a great many of them. */
+const KEY_PAGE_ROWS = 10_000;
 
 /** The states that one page reads. A state has at most 256 KiB, thus a page holds at most 25 MiB. */
 const STATE_PAGE_ROWS = 100;
@@ -53,10 +66,14 @@ function lookKeysOf({ moved, rekeyed }: FileMoves): LookKey[] {
     return [
         ...moved
             .filter((move) => isFileKey(move.fileKey) && isItemPath(move.from))
-            .map((move) => ({ oldKey: move.fileKey, newKey: move.fileKey, fromPath: move.from, toPath: toPathOf(move.to) })),
+            .map((move) => ({ oldKey: move.fileKey, newKey: move.fileKey, fromPath: move.from, toPath: toPathOf(move.to), age: 0 })),
         ...rekeyed
-            .filter((move) => isFileKey(move.previousKey) && isFileKey(move.fileKey) && move.previousKey !== move.fileKey)
-            .map((move) => ({ oldKey: move.previousKey, newKey: move.fileKey, fromPath: null, toPath: toPathOf(move.to) })),
+            .filter((file) => isFileKey(file.fileKey))
+            .flatMap(({ previousKeys, fileKey, to }) =>
+                previousKeys
+                    .filter((key) => isFileKey(key) && key !== fileKey)
+                    .map((key, age) => ({ oldKey: key, newKey: fileKey, fromPath: null, toPath: toPathOf(to), age })),
+            ),
     ];
 }
 
@@ -82,6 +99,7 @@ function runAll(client: TransactionQuerier, statements: readonly Statement[]): R
 function findStatements({ indexRootId, places }: FileMoves, keys: readonly LookKey[]): Statement[] {
     const analyses = places.map((place) => place.analysisId);
     const folders = places.map((place) => place.folder);
+    const pages = Array.from({ length: Math.ceil(keys.length / KEY_PAGE_ROWS) }, (_, at) => keys.slice(at * KEY_PAGE_ROWS, (at + 1) * KEY_PAGE_ROWS));
     return [
         // The deferred check lets an item and its note get another path one after the other.
         ["defer", "SET CONSTRAINTS cortex_file_notes_item_fkey DEFERRED"],
@@ -89,16 +107,26 @@ function findStatements({ indexRootId, places }: FileMoves, keys: readonly LookK
         ["lock", "SELECT pg_advisory_xact_lock($1, hashtext($2))", [LEDGER_LOCK_SPACE, indexRootId]],
         [
             "keys",
-            `CREATE TEMP TABLE look_keys (old_key TEXT PRIMARY KEY, new_key TEXT NOT NULL UNIQUE, from_path TEXT COLLATE "C" UNIQUE,
-                 to_path TEXT COLLATE "C" UNIQUE, at TEXT COLLATE "C") ON COMMIT DROP`,
+            `CREATE TEMP TABLE look_keys (old_key TEXT PRIMARY KEY, new_key TEXT NOT NULL, from_path TEXT COLLATE "C" UNIQUE,
+                 to_path TEXT COLLATE "C", at TEXT COLLATE "C",
+                 age INTEGER NOT NULL CHECK (age >= 0 AND (age = 0 OR from_path IS NULL))) ON COMMIT DROP`,
         ],
-        [
+        ...pages.map((page): Statement => [
             "keys.fill",
-            `INSERT INTO look_keys (old_key, new_key, from_path, to_path, at)
-             SELECT k.old_key, k.new_key, k.from_path, k.to_path, k.from_path
-             FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS k(old_key, new_key, from_path, to_path)`,
-            [keys.map((key) => key.oldKey), keys.map((key) => key.newKey), keys.map((key) => key.fromPath), keys.map((key) => key.toPath)],
-        ],
+            `INSERT INTO look_keys (old_key, new_key, from_path, to_path, at, age)
+             SELECT k.old_key, k.new_key, k.from_path, k.to_path, k.from_path, k.age
+             FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::int[]) AS k(old_key, new_key, from_path, to_path, age)`,
+            [
+                page.map((key) => key.oldKey),
+                page.map((key) => key.newKey),
+                page.map((key) => key.fromPath),
+                page.map((key) => key.toPath),
+                page.map((key) => key.age),
+            ],
+        ]),
+        // One file for each new key and for each new path, else the result depends on the order of the rows.
+        ["keys.oneKey", "CREATE UNIQUE INDEX ON look_keys (new_key) WHERE age = 0"],
+        ["keys.onePath", "CREATE UNIQUE INDEX ON look_keys (to_path) WHERE age = 0"],
         ["keys.analyze", "ANALYZE look_keys"],
         // A row of `look_items` goes to `new_path`, or goes for a `NULL` one. `at` is its path during the look.
         [
@@ -120,6 +148,7 @@ function findStatements({ indexRootId, places }: FileMoves, keys: readonly LookK
             "outputs",
             `CREATE TEMP TABLE look_outputs ON COMMIT DROP AS
              SELECT DISTINCT ON (o.owner_id, o.path) o.owner_id AS analysis_id, o.path, k.old_key, k.new_key, k.to_path,
+                    k.from_path IS NULL AS rekeyed, k.age,
                     CASE WHEN p.folder = '' THEN k.to_path ELSE substr(k.to_path, length(p.folder) + 2) END AS new_path
              FROM look_keys k
              JOIN cortex_items o ON o.file_id = k.old_key AND o.owner_kind = 'analysis' AND o.origin <> 'listed'
@@ -142,26 +171,35 @@ function findStatements({ indexRootId, places }: FileMoves, keys: readonly LookK
         ],
         ["outputs.stale", "DELETE FROM look_outputs o WHERE NOT EXISTS (SELECT FROM look_keys k WHERE k.old_key = o.old_key)"],
         ["outputs.analyze", "ANALYZE look_outputs"],
-        // The items with a previous key, in each index root. An item at the new path that can be the same file is kept, also
-        // with the previous key, and then one of them gives it its note. Else one of them moves there, the one with a note
-        // first. The others go.
+        // The items of each file with previous keys: those with a previous key in each index root, and the item at `to` when
+        // it can be the same file. `age` is -1 for an item at `to` with the new key or no key, thus its note wins first.
+        // The first of the items with a note gives the note, the newest key first, and for one key the item at `to`. When
+        // the item at `to` is there, it stays and gets that note. Else the first of the items moves to `to`. The others go.
         [
             "items.rekeyed",
-            `WITH donors AS (
-                 SELECT i.owner_id, i.path, k.new_key, k.to_path, n.key IS NOT NULL AS has_note,
-                        t.path IS NOT NULL AND (t.file_id IS NULL OR t.file_id IN (k.old_key, k.new_key)) AS kept
+            `WITH at_to AS (
+                 SELECT f.new_key, t.path, CASE WHEN p.old_key IS NULL THEN -1 ELSE p.age END AS age
+                 FROM look_keys f
+                 JOIN cortex_items t ON t.owner_id = $1 AND t.owner_kind = 'index_root' AND t.path = f.to_path
+                 LEFT JOIN look_keys p ON p.old_key = t.file_id AND p.new_key = f.new_key AND p.from_path IS NULL
+                 WHERE f.from_path IS NULL AND f.age = 0 AND (t.file_id IS NULL OR t.file_id = f.new_key OR p.old_key IS NOT NULL)
+             ), candidates AS (
+                 SELECT i.owner_id, i.path, k.new_key, k.to_path, k.age, false AS is_at_to
                  FROM look_keys k
                  JOIN cortex_items i ON i.file_id = k.old_key AND i.owner_kind = 'index_root' AND (i.owner_id, i.path) IS DISTINCT FROM ($1, k.to_path)
-                 LEFT JOIN cortex_items t ON t.owner_id = $1 AND t.owner_kind = 'index_root' AND t.path = k.to_path
-                 LEFT JOIN cortex_file_notes n ON n.owner_id = i.owner_id AND n.owner_kind = 'index_root' AND n.scope = 'item' AND n.key = i.path
                  WHERE k.from_path IS NULL
+                 UNION ALL
+                 SELECT $1, path, new_key, path, age, true FROM at_to
              ), ranked AS (
-                 SELECT d.*, row_number() OVER (PARTITION BY d.new_key ORDER BY d.has_note DESC, d.owner_id, d.path) AS rank FROM donors d
+                 SELECT c.*, n.key IS NOT NULL AS has_note, bool_or(c.is_at_to) OVER (PARTITION BY c.new_key) AS stays,
+                        row_number() OVER (PARTITION BY c.new_key ORDER BY n.key IS NULL, c.age, c.is_at_to DESC, c.owner_id, c.path) AS rank
+                 FROM candidates c
+                 LEFT JOIN cortex_file_notes n ON n.owner_id = c.owner_id AND n.owner_kind = 'index_root' AND n.scope = 'item' AND n.key = c.path
              )
              INSERT INTO look_items (owner_kind, owner_id, path, new_owner, new_path, new_key, note_to, at)
-             SELECT 'index_root', owner_id, path, $1, CASE WHEN NOT kept AND rank = 1 THEN to_path END, new_key,
-                    CASE WHEN kept AND rank = 1 AND has_note THEN to_path END, path
-             FROM ranked`,
+             SELECT 'index_root', owner_id, path, $1, CASE WHEN NOT stays AND rank = 1 THEN to_path END, new_key,
+                    CASE WHEN stays AND rank = 1 AND has_note THEN to_path END, path
+             FROM ranked WHERE NOT is_at_to`,
             [indexRootId],
         ],
         // The paths as a finding or a tab names them. A path with no `analysis_id` means the same file to each analysis.
@@ -174,7 +212,7 @@ function findStatements({ indexRootId, places }: FileMoves, keys: readonly LookK
                  FROM look_keys k WHERE k.from_path IS NOT NULL
                  UNION ALL
                  SELECT NULL, '/project/' || m.owner_id || '/' || m.path, '/project/' || $1 || '/' || k.to_path
-                 FROM look_items m JOIN look_keys k ON k.new_key = m.new_key AND k.from_path IS NULL
+                 FROM look_items m JOIN look_keys k ON k.new_key = m.new_key AND k.from_path IS NULL AND k.age = 0
                  WHERE m.owner_kind = 'index_root'
                  UNION ALL
                  SELECT o.analysis_id, o.path, COALESCE(o.new_path, '/project/' || $1 || '/' || o.to_path) FROM look_outputs o
@@ -187,13 +225,23 @@ function findStatements({ indexRootId, places }: FileMoves, keys: readonly LookK
             [indexRootId],
         ],
         ["paths.analyze", "ANALYZE look_paths"],
-        // One record of a key in an analysis moves to the new path. A record of a file that left stays.
+        // One record of a file in an analysis moves to the new path. A record of a file that left stays. A record with a
+        // previous key that is at the new path stays there, else the record of the newest previous key moves. For a file
+        // with previous keys, no record moves onto one at the new path with the new key or no key.
         [
             "items.outputs",
             `INSERT INTO look_items (owner_kind, owner_id, path, new_owner, new_path, new_key, at)
-             SELECT DISTINCT ON (analysis_id, new_path) 'analysis', analysis_id, path, analysis_id, new_path, new_key, path
-             FROM look_outputs WHERE new_path <> path
-             ORDER BY analysis_id, new_path, path`,
+             SELECT 'analysis', analysis_id, path, analysis_id, new_path, new_key, path
+             FROM (
+                 SELECT DISTINCT ON (analysis_id, new_path) analysis_id, path, new_path, new_key, rekeyed
+                 FROM look_outputs WHERE rekeyed OR new_path <> path
+                 ORDER BY analysis_id, new_path, new_path <> path, age, path
+             ) AS o
+             WHERE new_path <> path
+               AND NOT (rekeyed AND EXISTS (
+                   SELECT FROM cortex_items t
+                   WHERE t.owner_id = o.analysis_id AND t.owner_kind = 'analysis' AND t.path = o.new_path AND t.origin <> 'listed'
+                     AND (t.file_id IS NULL OR t.file_id = o.new_key)))`,
         ],
         ["items.analyze", "ANALYZE look_items"],
     ];
@@ -204,13 +252,26 @@ function changeStatements({ indexRootId }: FileMoves): Statement[] {
     // A path that no file has: no host lists a folder of this name.
     const aside = `.follow-${randomUUID()}/`;
     return [
+        // An item that stays gets the note of another item of its file, thus its own note goes. The look does not lock the
+        // index root of that item, thus the lock of its note keeps a delete out until the commit.
+        [
+            "notes.replaced",
+            `WITH donor AS (
+                 SELECT m.note_to FROM look_items m
+                 JOIN cortex_file_notes n ON n.owner_id = m.owner_id AND n.owner_kind = 'index_root' AND n.scope = 'item' AND n.key = m.path
+                 WHERE m.note_to IS NOT NULL
+                 ORDER BY n.owner_id, n.key
+                 FOR UPDATE OF n
+             )
+             DELETE FROM cortex_file_notes t USING donor d
+             WHERE t.owner_id = $1 AND t.owner_kind = 'index_root' AND t.scope = 'item' AND t.key = d.note_to`,
+            [indexRootId],
+        ],
         [
             "notes.give",
             `UPDATE cortex_file_notes t SET owner_id = $1, key = m.note_to
              FROM look_items m
-             WHERE m.note_to IS NOT NULL AND t.owner_id = m.owner_id AND t.owner_kind = 'index_root' AND t.scope = 'item' AND t.key = m.path
-               AND NOT EXISTS (SELECT FROM cortex_file_notes x
-                               WHERE x.owner_id = $1 AND x.owner_kind = 'index_root' AND x.scope = 'item' AND x.key = m.note_to)`,
+             WHERE m.note_to IS NOT NULL AND t.owner_id = m.owner_id AND t.owner_kind = 'index_root' AND t.scope = 'item' AND t.key = m.path`,
             [indexRootId],
         ],
         // The note of an item goes with it, by cascade.
@@ -223,10 +284,11 @@ function changeStatements({ indexRootId }: FileMoves): Statement[] {
         [
             "items.replaced",
             `DELETE FROM cortex_items i USING look_keys k
-             WHERE i.owner_id = $1 AND i.owner_kind = 'index_root' AND i.path = k.to_path
+             WHERE i.owner_id = $1 AND i.owner_kind = 'index_root' AND i.path = k.to_path AND k.age = 0
                AND NOT EXISTS (SELECT FROM look_items s WHERE s.owner_kind = 'index_root' AND s.owner_id = i.owner_id AND s.path = i.path)
                AND (EXISTS (SELECT FROM look_items s WHERE s.owner_kind = 'index_root' AND s.new_owner = $1 AND s.new_path = k.to_path)
-                    OR (i.file_id IS DISTINCT FROM k.new_key AND NOT (k.from_path IS NULL AND (i.file_id IS NULL OR i.file_id = k.old_key))))`,
+                    OR (i.file_id IS DISTINCT FROM k.new_key AND NOT (k.from_path IS NULL AND (i.file_id IS NULL
+                        OR EXISTS (SELECT FROM look_keys p WHERE p.old_key = i.file_id AND p.new_key = k.new_key AND p.from_path IS NULL)))))`,
             [indexRootId],
         ],
         [
@@ -239,7 +301,7 @@ function changeStatements({ indexRootId }: FileMoves): Statement[] {
             "items.keep",
             `UPDATE cortex_items i SET file_id = k.new_key FROM look_keys k
              WHERE k.from_path IS NULL AND i.owner_id = $1 AND i.owner_kind = 'index_root' AND i.path = k.to_path
-               AND (i.file_id IS NULL OR i.file_id = k.old_key)`,
+               AND (i.file_id = k.old_key OR (i.file_id IS NULL AND k.age = 0))`,
             [indexRootId],
         ],
         // A row whose path another row takes goes aside first, thus no two rows ever have one path.

@@ -188,7 +188,7 @@ export function createDiskFiles(deps: DiskFilesDeps): HostFiles {
             session,
             root,
             files.map(({ path }) => path),
-        ).map((keys) => ({ ...rest, files: files.map((file, index) => ({ ...file, fileKey: keys[index] ?? null, previousKey: null })) }));
+        ).map((keys) => ({ ...rest, files: files.map((file, index) => ({ ...file, fileKey: keys[index] ?? null, previousKeys: [] })) }));
     };
 
     return {
@@ -237,7 +237,7 @@ export function createDiskFiles(deps: DiskFilesDeps): HostFiles {
                             : make
                               ? deps.makeKey(session, root, path)
                               : keysOf(session, root, [path]).map(([found = null]) => found);
-                    return key.map((fileKey) => ({ kind: "ok", fileKey, previousKey: null }));
+                    return key.map((fileKey) => ({ kind: "ok", fileKey, previousKeys: [] }));
                 }),
     };
 }

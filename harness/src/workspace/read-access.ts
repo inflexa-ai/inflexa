@@ -29,6 +29,7 @@ import type { Logger } from "../lib/logger.js";
 import { presentAt } from "../lib/present.js";
 import {
     MAX_LIST_PAGE,
+    MAX_PREVIOUS_KEYS,
     MAX_RANGES,
     MAX_READ_BYTES,
     queryFault,
@@ -491,9 +492,11 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         return { ...folder, relative, canonical: `${root}/${relative}` };
     }
 
-    function fileOf(folder: ReadTarget, { path, size, version, modifiedAt, fileKey, previousKey }: ListedFile): ReadableFile | undefined {
+    function fileOf(folder: ReadTarget, { path, size, version, modifiedAt, fileKey, previousKeys }: ListedFile): ReadableFile | undefined {
         const target = entryTarget(folder, path);
-        return target === undefined ? undefined : { target, size, version, modifiedAt, fileKey, previousKey, [DECIDED]: true };
+        return target === undefined
+            ? undefined
+            : { target, size, version, modifiedAt, fileKey, previousKeys: previousKeys.slice(0, MAX_PREVIOUS_KEYS).filter(isFileKey), [DECIDED]: true };
     }
 
     /**
@@ -818,8 +821,11 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         fileKeyOf(session, { target }, options) {
             return host.fileKeyOf(session, target.root, target.relative, options).andThen((keys): Result<KeysOutcome, FsError> => {
                 if (keys.kind === "refused") return ok(refuse(session, target.canonical, target.canonical, "host"));
-                if ([keys.fileKey, keys.previousKey].every((key) => key === null || isFileKey(key))) return ok(keys);
-                return err({ type: "read_failed", op: "hostFiles.fileKeyOf", path: target.canonical, cause: new Error("the host gave a text that is no key") });
+                const { fileKey, previousKeys } = keys;
+                const areKeys = (fileKey === null || isFileKey(fileKey)) && previousKeys.length <= MAX_PREVIOUS_KEYS && previousKeys.every(isFileKey);
+                if (areKeys) return ok(keys);
+                const cause = new Error("the host gave a text that is no key, or too many previous keys");
+                return err({ type: "read_failed", op: "hostFiles.fileKeyOf", path: target.canonical, cause });
             });
         },
 

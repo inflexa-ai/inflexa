@@ -244,7 +244,7 @@ describe("a page of a host that breaks the port", () => {
                     : errAsync({ type: "read_failed", op: "test.pages", cause: new Error("too many pages") }),
         });
     };
-    const fileAt = (path: string) => ({ path, version: "1", size: 5, modifiedAt: "2026-01-01T00:00:00.000Z", fileKey: null, previousKey: null });
+    const fileAt = (path: string) => ({ path, version: "1", size: 5, modifiedAt: "2026-01-01T00:00:00.000Z", fileKey: null, previousKeys: [] });
 
     it.each(["other/a.csv", "raw", "raw/", "raw/../.sandbox/a", "raw//a.csv", "/raw/a.csv", "raw/a\0.csv", "rawer/a.csv"])(
         "fails for the entry %j",
@@ -266,6 +266,23 @@ describe("a page of a host that breaks the port", () => {
         const found = (await readAccess.find(session, "raw/a.csv"))._unsafeUnwrap();
         if (found.kind !== "file") throw new Error(found.kind);
         expect((await readAccess.fileKeyOf(session, found.file, { make: false }))._unsafeUnwrapErr()).toMatchObject({ op: "hostFiles.fileKeyOf" });
+    });
+
+    it("fails for more previous keys than a file can have, and a listing keeps the newest ones", async () => {
+        const previousKeys = Array.from({ length: 17 }, (_, at) => `k${at}`);
+        const { host } = memoryHost({ "raw/a.csv": "x" }, {}, { "raw/a.csv": { fileKey: "k", previousKeys } });
+        const { readAccess } = over(host);
+        const found = (await readAccess.find(session, "raw/a.csv"))._unsafeUnwrap();
+        if (found.kind !== "file") throw new Error(found.kind);
+        expect(found.file.previousKeys).toEqual(previousKeys.slice(0, 16));
+        expect((await readAccess.fileKeyOf(session, found.file, { make: false }))._unsafeUnwrapErr()).toMatchObject({ op: "hostFiles.fileKeyOf" });
+    });
+
+    it("drops a previous key of a listing that is no key", async () => {
+        const { host } = memoryHost({ "raw/a.csv": "x" }, {}, { "raw/a.csv": { fileKey: "k", previousKeys: ["", "k1", "k".repeat(201)] } });
+        const found = (await over(host).readAccess.find(session, "raw/a.csv"))._unsafeUnwrap();
+        if (found.kind !== "file") throw new Error(found.kind);
+        expect(found.file.previousKeys).toEqual(["k1"]);
     });
 
     it("fails for a cursor that does not move", async () => {

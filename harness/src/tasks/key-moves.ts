@@ -11,13 +11,13 @@ import type { FileMoves } from "../state/file-moves.js";
 import { findOutputsByKey, ITEM_PAGE_ROWS, readListedPage, type StoredListedItem } from "../state/items.js";
 import type { FileKeys } from "../workspace/host-files.js";
 
-/** The value of each key that one entry names. Two entries with one key say nothing about it. */
+/** The value of each key that names one value. Two values of one key say nothing about it. */
 function oneEach(entries: Iterable<readonly [key: string | null, value: string]>): Map<string, string> {
     const values = new Map<string, string>();
     const twice = new Set<string>();
     for (const [key, value] of entries) {
         if (key === null) continue;
-        if (values.has(key)) twice.add(key);
+        if (values.has(key) && values.get(key) !== value) twice.add(key);
         values.set(key, value);
     }
     for (const key of twice) values.delete(key);
@@ -84,12 +84,14 @@ export async function findFileMoves(
     });
     const movedKeys = new Set(moved.map(({ fileKey }) => fileKey));
     const current = new Set([...listed.values()].map(({ fileKey }) => fileKey));
-    const previous = isWhole ? oneEach([...listed].map(([path, { previousKey }]) => [previousKey, path])) : [];
-    const rekeyed = [...previous].flatMap(([previousKey, to]) => {
-        const fileKey = listed.get(to)?.fileKey ?? null;
-        // A file that also moved has its new path first, and the next look joins its two keys.
-        const isJoined = fileKey !== null && pathOf.has(fileKey) && !movedKeys.has(fileKey) && !current.has(previousKey);
-        return isJoined ? [{ previousKey, fileKey, to }] : [];
+    const ownerOf = isWhole
+        ? oneEach([...listed].flatMap(([path, { previousKeys }]) => previousKeys.map((key) => [key, path] as const)))
+        : new Map<string, string>();
+    const rekeyed = [...listed].flatMap(([to, { fileKey, previousKeys }]) => {
+        // A file that also moved has its new path first, and the next look joins its keys.
+        if (fileKey === null || !pathOf.has(fileKey) || movedKeys.has(fileKey)) return [];
+        const joined = [...new Set(previousKeys)].filter((key) => ownerOf.get(key) === to && !current.has(key));
+        return joined.length === 0 ? [] : [{ previousKeys: joined, fileKey, to }];
     });
     return ok({ indexRootId, moved, rekeyed, places });
 }

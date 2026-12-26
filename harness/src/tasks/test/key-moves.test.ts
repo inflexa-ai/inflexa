@@ -253,7 +253,7 @@ describe("the findings and the outputs follow a key", () => {
 });
 
 describe("a previous key joins two keys of one file", () => {
-    const file = (fileKey: string) => ({ projectId: "p1", fileKey, previousKey: null });
+    const file = (fileKey: string) => ({ projectId: "p1", fileKey, previousKeys: [] });
     const regionsOf = async (fileKey: string): Promise<string[]> => (await listFileRegions(pool, file(fileKey)))._unsafeUnwrap().map(({ name }) => name);
     const draw = async (fileKey: string): Promise<void> => {
         const place: RegionPlace = {
@@ -273,11 +273,30 @@ describe("a previous key joins two keys of one file", () => {
         await note("a.csv", "A");
         await draw("k1");
 
-        await look({ "in/a.csv": { fileKey: "k2", previousKey: "k1" } }, {}, "src2");
+        await look({ "in/a.csv": { fileKey: "k2", previousKeys: ["k1"] } }, {}, "src2");
         await look({ "b.csv": "k3" });
 
         expect([await notesOf("src1"), await notesOf("src2")]).toEqual([{}, { "in/a.csv": "A" }]);
         expect([await regionsOf("k1"), await regionsOf("k2")]).toEqual([[], ["Tumor"]]);
+    });
+
+    it.each([true, false])("scenario: A file that goes to another drive and back, with a look between: %p", async (isSeen) => {
+        await look({ "a.csv": "k1", "b.csv": "k9" });
+        await note("a.csv", "A");
+        await draw("k1");
+        if (isSeen) await look({ "in/a.csv": { fileKey: "k2", previousKeys: ["k1"] } }, {}, "src2");
+
+        await look({ "a.csv": { fileKey: "k3", previousKeys: ["k2", "k1"] }, "b.csv": "k9" });
+
+        expect([await itemsOf(), await notesOf()]).toEqual([{ "a.csv": "k3", "b.csv": "k9" }, { "a.csv": "A" }]);
+        expect([await itemsOf("src2"), await notesOf("src2")]).toEqual([{}, {}]);
+        expect([await regionsOf("k1"), await regionsOf("k2"), await regionsOf("k3")]).toEqual([[], [], ["Tumor"]]);
+    });
+
+    it("joins the older key of a file that has its first key again", async () => {
+        await draw("k2");
+        await look({ "a.csv": { fileKey: "k1", previousKeys: ["k2", "k1"] } });
+        expect(await regionsOf("k1")).toEqual(["Tumor"]);
     });
 
     it("scenario: A look at the old drive first", async () => {
@@ -286,7 +305,7 @@ describe("a previous key joins two keys of one file", () => {
         await draw("k1");
 
         await look({ "b.csv": "k3" });
-        await look({ "in/a.csv": { fileKey: "k2", previousKey: "k1" } }, {}, "src2");
+        await look({ "in/a.csv": { fileKey: "k2", previousKeys: ["k1"] } }, {}, "src2");
 
         expect(await notesOf("src2")).toEqual({});
         expect(await regionsOf("k2")).toEqual(["Tumor"]);
@@ -297,7 +316,7 @@ describe("a previous key joins two keys of one file", () => {
         await note("a.csv", "A");
         await draw("k1");
 
-        await look({ "a.csv": { fileKey: "k2", previousKey: "k1" } });
+        await look({ "a.csv": { fileKey: "k2", previousKeys: ["k1"] } });
 
         expect([await itemsOf(), await notesOf()]).toEqual([{ "a.csv": "k2" }, { "a.csv": "A" }]);
         expect(await regionsOf("k2")).toEqual(["Tumor"]);
@@ -307,7 +326,7 @@ describe("a previous key joins two keys of one file", () => {
         await look({ "z.csv": "k1" });
         await note("z.csv", "Z");
         await draw("k1");
-        const keys = { "b.csv": { fileKey: "k2", previousKey: "k1" } };
+        const keys = { "b.csv": { fileKey: "k2", previousKeys: ["k1"] } };
 
         (await lookOver(endlessHost({ "b.csv": "x" }, "cells", {}, {}, keys)))._unsafeUnwrap();
 
@@ -316,11 +335,11 @@ describe("a previous key joins two keys of one file", () => {
     });
 
     it("moves a file again while the host still names its previous key", async () => {
-        await look({ "a.csv": { fileKey: "k2", previousKey: "k1" } });
+        await look({ "a.csv": { fileKey: "k2", previousKeys: ["k1"] } });
         await note("a.csv", "A");
         await draw("k1");
 
-        const again = { "b.csv": { fileKey: "k2", previousKey: "k1" } };
+        const again = { "b.csv": { fileKey: "k2", previousKeys: ["k1"] } };
         await look(again);
         expect(await notesOf()).toEqual({ "b.csv": "A" });
         await look(again);
@@ -331,8 +350,11 @@ describe("a previous key joins two keys of one file", () => {
 
     it("joins nothing for a previous key of two files, or of a file that is still there", async () => {
         await draw("k1");
-        await look({ "a.csv": { fileKey: "k2", previousKey: "k1" }, "b.csv": { fileKey: "k3", previousKey: "k1" } });
-        await look({ "a.csv": "k1", "b.csv": { fileKey: "k3", previousKey: "k1" } });
+        await look({ "a.csv": { fileKey: "k2", previousKeys: ["k1"] }, "b.csv": { fileKey: "k3", previousKeys: ["k1"] } });
+        await look({ "a.csv": "k1", "b.csv": { fileKey: "k3", previousKeys: ["k1"] } });
         expect(await regionsOf("k1")).toEqual(["Tumor"]);
+        await draw("k4");
+        await look({ "a.csv": { fileKey: "k2", previousKeys: ["k4", "k1"] }, "b.csv": { fileKey: "k3", previousKeys: ["k1"] } });
+        expect([await regionsOf("k1"), await regionsOf("k2")]).toEqual([["Tumor"], ["Tumor"]]);
     });
 });
