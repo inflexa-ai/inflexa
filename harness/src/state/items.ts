@@ -163,9 +163,12 @@ export const RECORD_OF_ANALYSIS = `record AS (INSERT INTO cortex_analysis_projec
 
 /**
  * A share of the lock of the profile row of the index root `$1`, taken before the first row. A removal of the root
- * locks that row first, thus it cannot deadlock with a write of many rows.
+ * locks that row first, thus it cannot deadlock with a write of many rows. It gives no row when the profile is gone.
  */
-export const ROOT_HELD = `(SELECT count(*) FROM (SELECT FROM cortex_index_root_profiles WHERE index_root_id = $1 FOR KEY SHARE) AS root) >= 0`;
+export const ROOT_SHARE = "SELECT FROM cortex_index_root_profiles WHERE index_root_id = $1 FOR KEY SHARE";
+
+/** {@link ROOT_SHARE} as a condition of a write, which holds also when the profile is gone. */
+export const ROOT_HELD = `(SELECT count(*) FROM (${ROOT_SHARE}) AS root) >= 0`;
 
 const PAGE_FIELDS = "path text, size_bytes bigint, format text, columns text[]";
 
@@ -331,32 +334,51 @@ export function upsertSessionItem(q: Querier, owner: AnalysisOwner, item: ItemOf
 }
 
 /**
- * The copy of the columns of the outputs to the files of the index root `$1`. `$2` and `$3` are the analyses and their
- * folders in it. `ofOutputs` narrows the outputs that the statement reads.
+ * Whether the file `d` of the index root `$1` is the stored copy of the output `a`. `p` is an analysis of `$2` with its
+ * folder of `$3`.
  */
+const STORED_COPY = `d.owner_id = $1 AND d.owner_kind = 'index_root'
+    AND a.owner_id = p.analysis_id AND a.owner_kind = 'analysis' AND a.origin <> 'listed'
+    AND d.path = CASE WHEN p.folder = '' THEN a.path ELSE p.folder || '/' || a.path END
+    AND a.stored_index_root_id = d.owner_id AND d.version = a.stored_version`;
+
+/** The copy of the columns of the outputs to their stored copies. `ofOutputs` narrows the outputs that the statement reads. */
 function copyColumnsText(ofOutputs: string): string {
     return `UPDATE cortex_items AS d SET columns = a.columns
-            FROM unnest($2::text[], $3::text[]) AS p(analysis_id, folder)
-            JOIN cortex_items a
-              ON a.owner_id = p.analysis_id AND a.owner_kind = 'analysis' AND a.origin <> 'listed' AND a.columns IS NOT NULL ${ofOutputs}
-            WHERE d.owner_id = $1 AND d.owner_kind = 'index_root'
-              AND d.path = CASE WHEN p.folder = '' THEN a.path ELSE p.folder || '/' || a.path END
-              AND a.stored_index_root_id = d.owner_id AND d.version = a.stored_version
-              AND d.columns IS DISTINCT FROM a.columns`;
+            FROM unnest($2::text[], $3::text[]) AS p(analysis_id, folder), cortex_items AS a
+            WHERE ${STORED_COPY} AND a.columns IS NOT NULL AND d.columns IS DISTINCT FROM a.columns ${ofOutputs}`;
+}
+
+/**
+ * The copy of the keys of the stored copies to their outputs: {@link copyColumnsText} in the other direction. The later
+ * answer wins: a record with a named key keeps it over the listed key, and a later run of this copy gives the listed key.
+ */
+function copyKeysText(ofOutputs: string): string {
+    return `UPDATE cortex_items AS a SET file_id = d.file_id
+            FROM unnest($2::text[], $3::text[]) AS p(analysis_id, folder), cortex_items AS d
+            WHERE ${STORED_COPY} AND a.shape = 'file' AND d.shape = 'file' AND d.origin = 'listed' AND d.size_bytes = a.size_bytes
+              AND d.file_id IS NOT NULL AND a.file_id IS DISTINCT FROM d.file_id ${ofOutputs}`;
 }
 
 const COPY_COLUMNS = copyColumnsText("");
 
-const COPY_COLUMNS_OF_PATHS = copyColumnsText("AND a.path = ANY($4::text[])");
+const COPY_KEYS = copyKeysText("");
+
+/**
+ * Both copies for a page of records: `$4` the paths of the page, and `$5` those whose record names no key, because a
+ * named key stays. The two updates share one statement, and they change different rows.
+ */
+const COPY_OF_RECORDS = `WITH keys AS (${copyKeysText("AND a.path = ANY($5::text[])")}) ${copyColumnsText("AND a.path = ANY($4::text[])")}`;
 
 /**
  * Record the version, the index root, and the key of each stored copy of an analysis file, and give the count of changed
  * items.
  * Each copy is in the same index root, and `folder` is the folder of the analysis in it, `''` for the top. The size of
- * an item must match the size of its copy. A listed file of a stored copy also gets the columns of its output.
+ * an item must match the size of its copy. A listed file of a stored copy also gets the columns of its output, and an
+ * output with no named key gets the key of that file.
  *
- * The copy of the columns is a statement after the record. With a querier outside a transaction, a listing that commits
- * at the same time thus gets the columns from this call or from the copy of its sync.
+ * The copies are a statement after the record. With a querier outside a transaction, a listing that commits at the same
+ * time thus gets them from this call or from the copies of its sync.
  */
 export function recordStoredFiles(
     q: Querier,
@@ -379,8 +401,14 @@ export function recordStoredFiles(
                 values: [place.analysisId, place.indexRootId, JSON.stringify(rows)],
             });
             await q.query({
-                text: COPY_COLUMNS_OF_PATHS,
-                values: [place.indexRootId, [place.analysisId], [place.folder], page.map((file) => file.path)],
+                text: COPY_OF_RECORDS,
+                values: [
+                    place.indexRootId,
+                    [place.analysisId],
+                    [place.folder],
+                    page.map((file) => file.path),
+                    rows.filter((row) => row.file_key === null).map((row) => row.path),
+                ],
             });
             return rowCount ?? 0;
         }),
@@ -508,6 +536,41 @@ export function copyOutputColumns(
             return rowCount ?? 0;
         }),
     ).map(sumOf);
+}
+
+/**
+ * Give each output whose stored copy is a listed file of the index root the key of that file, and give the count of
+ * changed outputs. A file with no key changes nothing.
+ */
+export function copyStoredKeys(
+    q: Querier,
+    indexRootId: string,
+    places: readonly { readonly analysisId: string; readonly folder: string }[],
+): ResultAsync<number, DbError> {
+    return eachPage(places, (page) =>
+        tryMutation("items.copyStoredKeys", async () => {
+            const { rowCount } = await q.query({
+                text: COPY_KEYS,
+                values: [indexRootId, page.map((place) => place.analysisId), page.map((place) => place.folder)],
+            });
+            return rowCount ?? 0;
+        }),
+    ).map(sumOf);
+}
+
+/** The outputs of the analyses that have one of the keys. The order of the entries is not defined. */
+export function findOutputsByKey(q: Querier, keys: readonly string[]): ResultAsync<{ analysisId: string; path: string; fileKey: string }[], DbError> {
+    // A text that is no key names no item, and a NUL or a lone surrogate fails the statement.
+    return eachPage([...new Set(keys.filter(isFileKey))], (page) =>
+        tryQuery("items.findOutputsByKey", async () => {
+            const { rows } = await q.query<{ analysis_id: string; path: string; file_id: string }>({
+                text: `SELECT owner_id AS analysis_id, path, file_id FROM cortex_items
+                       WHERE file_id = ANY($1::text[]) AND owner_kind = 'analysis' AND origin <> 'listed'`,
+                values: [page],
+            });
+            return rows.map((row) => ({ analysisId: row.analysis_id, path: row.path, fileKey: row.file_id }));
+        }),
+    ).map((pages) => pages.flat());
 }
 
 /** The names that are an analysis with a record. */

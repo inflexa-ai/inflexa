@@ -18,9 +18,11 @@ import { initCortexState } from "../init.js";
 import { deleteIndexRootProfiles, ensureIndexRootRow, readIndexRootProfiles } from "../index-root-profiles.js";
 import {
     copyOutputColumns,
+    copyStoredKeys,
     countArtifactsByRuns,
     deleteListedItems,
     deleteSessionItems,
+    findOutputsByKey,
     isItemPath,
     ITEM_PAGE_ROWS,
     knownAnalyses,
@@ -553,6 +555,27 @@ describe("the versions of stored files", () => {
             [null, null],
             [null, null],
         ]);
+    });
+
+    it("gives an output the key of the later answer of a record and of a look", async () => {
+        const owner = analysis("stored-keys");
+        const place = { analysisId: owner.analysisId, indexRootId: "drive-keys", folder: "" };
+        const output = stepItem("runs/r1/s1/output/a.csv");
+        const files = [{ path: output.path, version: "v1", sizeBytes: output.sizeBytes, fileKey: "named-key" }];
+        (await ensureIndexRootRow(pool, place.indexRootId))._unsafeUnwrap();
+        (await upsertStepItems(pool, owner, [output]))._unsafeUnwrap();
+        (
+            await upsertListedItems(pool, { kind: "index_root", indexRootId: place.indexRootId }, [listed(output.path, "v1", { fileKey: "listed-key" })])
+        )._unsafeUnwrap();
+        const keyOf = async () =>
+            (await pool.query<{ file_id: string | null }>("SELECT file_id FROM cortex_items WHERE owner_id = $1", [owner.analysisId])).rows;
+
+        (await recordStoredFiles(pool, place, files))._unsafeUnwrap();
+        expect(await keyOf()).toEqual([{ file_id: "named-key" }]);
+        (await copyStoredKeys(pool, place.indexRootId, [place]))._unsafeUnwrap();
+        expect(await keyOf()).toEqual([{ file_id: "listed-key" }]);
+        (await recordStoredFiles(pool, place, files))._unsafeUnwrap();
+        expect(await keyOf()).toEqual([{ file_id: "named-key" }]);
     });
 
     it("records 2,500 versions in pages and sends no statement for an empty list", async () => {
@@ -1645,6 +1668,113 @@ describe("the key of a file", () => {
         expect((await recordStoredFiles(pool, place, files("k")))._unsafeUnwrap()).toBe(0);
 
         expect((await keysOf("key-stored")).map((row) => row.file_id)).toEqual(["k", "k", "k"]);
+    });
+
+    const HOST_ORDERS = [
+        ["the listing, then the record", "listing-first"],
+        ["the record, then the listing", "record-first"],
+    ] as const;
+
+    it.each(HOST_ORDERS)("scenario: a host that stores an output and names no key, with %s", async (_label, order) => {
+        const owner = analysis(`key-copy-${order}`);
+        const indexRootId = `key-copy-root-${order}`;
+        const place = { analysisId: owner.analysisId, indexRootId, folder: "out" };
+        const paths = ["runs/r1/s1/output/a.csv", "runs/r1/synthesis.json"] as const;
+        (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
+        (await upsertStepItems(pool, owner, [stepItem(paths[0])]))._unsafeUnwrap();
+        (
+            await upsertSynthesisItem(pool, owner, {
+                path: paths[1],
+                sizeBytes: 10,
+                format: "json",
+                columns: null,
+                origin: { by: "run", runId: "r1", role: "synthesis" },
+            })
+        )._unsafeUnwrap();
+        const list = async (): Promise<void> => {
+            (
+                await upsertListedItems(
+                    pool,
+                    { kind: "index_root", indexRootId },
+                    paths.map((path, at) => listed(`out/${path}`, "v1", { fileKey: `k${at + 1}` })),
+                )
+            )._unsafeUnwrap();
+            (await copyStoredKeys(pool, indexRootId, [place]))._unsafeUnwrap();
+        };
+        const record = async (): Promise<void> => {
+            const files = paths.map((path) => ({ path, sizeBytes: 10, version: "v1", fileKey: null }));
+            (await recordStoredFiles(pool, place, files))._unsafeUnwrap();
+        };
+
+        for (const step of order === "listing-first" ? [list, record] : [record, list]) await step();
+
+        expect((await keysOf(owner.analysisId)).map((row) => row.file_id)).toEqual(["k1", "k2"]);
+    });
+
+    it("takes the key only from the listed file at the stored place, with the stored version and size", async () => {
+        const owner = analysis("key-match");
+        const indexRootId = "key-match-root";
+        const place = { analysisId: owner.analysisId, indexRootId, folder: "" };
+        const names = ["ok", "version", "size", "nokey", "elsewhere"];
+        const paths = names.map((name) => `runs/r1/s1/output/${name}.csv`);
+        (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
+        (
+            await upsertStepItems(
+                pool,
+                owner,
+                paths.map((path) => stepItem(path)),
+            )
+        )._unsafeUnwrap();
+        const files = paths.map((path) => ({ path, sizeBytes: 10, version: "v1", fileKey: null }));
+        (await recordStoredFiles(pool, place, files))._unsafeUnwrap();
+        const [ok = "", version = "", size = "", nokey = "", elsewhere = ""] = paths;
+        (
+            await upsertListedItems(pool, { kind: "index_root", indexRootId }, [
+                listed(ok, "v1", { fileKey: "k-ok" }),
+                listed(version, "v2", { fileKey: "k-version" }),
+                listed(size, "v1", { fileKey: "k-size", sizeBytes: 11 }),
+                listed(nokey),
+                listed(`below/${elsewhere}`, "v1", { fileKey: "k-elsewhere" }),
+            ])
+        )._unsafeUnwrap();
+
+        expect((await copyStoredKeys(pool, indexRootId, [place]))._unsafeUnwrap()).toBe(1);
+        expect((await copyStoredKeys(pool, indexRootId, [place]))._unsafeUnwrap()).toBe(0);
+
+        const keys = Object.fromEntries((await keysOf(owner.analysisId)).map((row) => [row.path, row.file_id]));
+        expect(keys).toEqual({ [ok]: "k-ok", [version]: null, [size]: null, [nokey]: null, [elsewhere]: null });
+    });
+
+    it("keeps the key that a record names over the key of the listing", async () => {
+        const owner = analysis("key-named");
+        const indexRootId = "key-named-root";
+        const place = { analysisId: owner.analysisId, indexRootId, folder: "" };
+        const path = "runs/r1/s1/output/a.csv";
+        (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
+        (await upsertStepItems(pool, owner, [stepItem(path)]))._unsafeUnwrap();
+        (await upsertListedItems(pool, { kind: "index_root", indexRootId }, [listed(path, "v1", { fileKey: "old" })]))._unsafeUnwrap();
+
+        (await recordStoredFiles(pool, place, [{ path, sizeBytes: 10, version: "v1", fileKey: "new" }]))._unsafeUnwrap();
+
+        expect((await keysOf(owner.analysisId)).map((row) => row.file_id)).toEqual(["new"]);
+    });
+
+    it("finds the outputs of a list of keys, and no listed item", async () => {
+        const owner = analysis("key-find");
+        const drive = { kind: "index_root", indexRootId: "key-find-root" } as const;
+        const path = "runs/r1/s1/output/a.csv";
+        (await ensureIndexRootRow(pool, drive.indexRootId))._unsafeUnwrap();
+        (await upsertStepItems(pool, owner, [stepItem(path)]))._unsafeUnwrap();
+        (
+            await recordStoredFiles(pool, { ...drive, analysisId: owner.analysisId, folder: "" }, [{ path, sizeBytes: 10, version: "v1", fileKey: "find-1" }])
+        )._unsafeUnwrap();
+        (await upsertListedItems(pool, drive, [listed("b.csv", "v1", { fileKey: "find-2" })]))._unsafeUnwrap();
+        (await upsertListedItems(pool, owner, [listed("input.csv", "v1", { fileKey: "find-3" })]))._unsafeUnwrap();
+        const absent = Array.from({ length: ITEM_PAGE_ROWS }, (_, at) => `absent-${at}`);
+
+        const found = (await findOutputsByKey(pool, [...absent, "find-1", "find-1", "find-2", "find-3", "a\u0000b"]))._unsafeUnwrap();
+
+        expect(found).toEqual([{ analysisId: owner.analysisId, path, fileKey: "find-1" }]);
     });
 
     it("finds an item by its key with an index", async () => {

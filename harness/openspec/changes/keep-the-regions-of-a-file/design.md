@@ -15,7 +15,24 @@
 11. **The part `data-file-region` is transient.** The region is in the store, and the part only tells an open view to read it again.
 12. **A region of an agent has no version tag.** The app compares its own tag of a file. On a disk, the version that a tool reads has another form, and the app would call each new region old.
 
+## Measurements (2026-12-26, one Mac, Postgres 18 in a container with `fsync=off`)
+
+| What | Time | Memory |
+|---|---|---|
+| A look over 100,000 files with keys, nothing moved | 0.6 s | +8 MiB |
+| A look with 1 renamed file of 100,000 | 0.7 s | +0 MiB |
+| A look with 100,000 renamed files | 3.4 s | +4 MiB |
+| `followFileKeys`: 100,000 moves in 1,000,000 items, 50,000 notes with an embedding, 1,000 outputs with findings, 5,000 states of 20 KB | 8.1 s, of which the commit with the deferred checks 1.2 to 1.3 s | 444 MiB |
+| `followFileKeys`: 1 move in the same database | 0.23 s | 121 MiB |
+| One finding in 1,000,000 links, with the index on the target | 0.4 ms, and 79 ms without it | |
+| The build of that index on 1,000,000 links | 1.3 s under `SHARE` | |
+| The migration on 1,000,000 items with no key (today) | 43 ms under `SHARE`, 1 ms under `ACCESS EXCLUSIVE` | |
+| The migration on 1,000,000 items with a key each | 668 ms under `SHARE`, 2 ms under `ACCESS EXCLUSIVE` | |
+
 ## Risks
+
+- A drawing at the same moment as a look that joins two keys, and the join itself, can put more than 200 regions on a file. All stay, because a region of a person does not come again.
+- Two looks that move files between their drives at one time can deadlock. One of them fails, changes nothing, and runs again.
 
 - A file that goes to another index root with the same key keeps its regions. Its note and the link of a finding do not follow. The next profile writes the note again.
 - A look reads the states of all workbenches when it found a moved file.

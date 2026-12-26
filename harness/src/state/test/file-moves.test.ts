@@ -3,6 +3,8 @@
  * `file-key` or the `workbench-state` capability.
  */
 
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
@@ -11,8 +13,9 @@ import { writeDownloads } from "../downloads.js";
 import { followFileKeys, type FileMoves } from "../file-moves.js";
 import { upsertNotes } from "../file-notes.js";
 import { listFileRegions, makeFileRegion, type NewRegionWrite } from "../file-regions.js";
+import { deleteIndexRootProfiles } from "../index-root-profiles.js";
 import { recordStoredFiles, upsertListedItems, upsertStepItems, type AnalysisOwner, type ListedItem, type WriteOwner } from "../items.js";
-import { readWorkbenchState, writeWorkbenchState } from "../workbench-states.js";
+import { MAX_WORKBENCH_STATE_BYTES, readWorkbenchState, writeWorkbenchState } from "../workbench-states.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -195,6 +198,18 @@ describe("a look follows a known key to its new path", () => {
         expect(await notesOf("src1")).toEqual({ "a.csv": "B", "b.csv": "A" });
         expect(await targetsOf("e2")).toEqual(["/project/src1/b.csv"]);
         expect((await stateOf("A"))?.revision).toBe(2);
+    });
+
+    it("changes a path with characters of JSON and of a pattern in a state", async () => {
+        const from = 'raw/a "b" (1).csv';
+        await list(SRC1, { [from]: "ka" });
+        await state("A", "u1", { open: [`/project/src1/${from}`], other: "/project/src1/kept.csv" });
+        await state("B", "u1", { open: ["/project/src1/kept.csv"] });
+
+        await follow({ moved: [moved("ka", from, "b.csv")] });
+
+        expect((await stateOf("A"))?.state).toEqual({ open: ["/project/src1/b.csv"], other: "/project/src1/kept.csv" });
+        expect((await stateOf("B"))?.revision).toBe(1);
     });
 
     it("moves a chain of files, where a new path is the old path of another file", async () => {
@@ -438,6 +453,32 @@ describe("a previous key joins two keys of one file", () => {
         expect(await notesOf("src2")).toEqual({ "in/a.csv": "new words" });
     });
 
+    const samePath = { rekeyed: [{ previousKey: "k1", fileKey: "k2", to: "a.csv" }] };
+
+    it("keeps the item at its path and its note when only the key changes", async () => {
+        await list(SRC1, { "a.csv": "k1" });
+        await note(SRC1, "a.csv", "A");
+
+        await follow(samePath);
+
+        expect(await itemsOf("src1")).toEqual({ "a.csv": "k2" });
+        expect(await notesOf("src1")).toEqual({ "a.csv": "A" });
+    });
+
+    it("keeps the note at the path over the note of a mount of the previous key in another index root", async () => {
+        await list(SRC1, { "a.csv": "k1" });
+        await note(SRC1, "a.csv", "at the path");
+        await list(SRC2, { "in/a.csv": "k1" });
+        await note(SRC2, "in/a.csv", "of the mount");
+
+        await follow(samePath);
+
+        expect(await itemsOf("src1")).toEqual({ "a.csv": "k2" });
+        expect(await notesOf("src1")).toEqual({ "a.csv": "at the path" });
+        expect(await itemsOf("src2")).toEqual({});
+        expect(await notesOf("src2")).toEqual({});
+    });
+
     it("takes one note of two mounts of the previous key, and removes each old item", async () => {
         await list(SRC1, { "a.csv": "old", "mirror/a.csv": "old" });
         await note(SRC1, "mirror/a.csv", "A");
@@ -484,6 +525,24 @@ describe("the paths of a state move with their files", () => {
         expect(write._unsafeUnwrapErr()).toEqual({ type: "stale_revision", revision: 4 });
     });
 
+    it("leaves a state whose new text is past the limit of a write", async () => {
+        const padded = (bytes: number) => {
+            const value = { file: "/project/src1/a.csv", pad: "" };
+            return { ...value, pad: "x".repeat(bytes - Buffer.byteLength(JSON.stringify(value))) };
+        };
+        await list(SRC1, { "a.csv": "ka" });
+        await state("A", "u1", padded(MAX_WORKBENCH_STATE_BYTES));
+        // The new path is one byte longer, thus this state is at the limit after the look.
+        await state("A", "u2", padded(MAX_WORKBENCH_STATE_BYTES - 1));
+
+        await follow({ moved: [moved("ka", "a.csv", "ab.csv")] });
+
+        expect(await stateOf("A")).toEqual({ revision: 1, state: padded(MAX_WORKBENCH_STATE_BYTES) });
+        const atLimit = await stateOf("A", "u2");
+        expect(atLimit?.revision).toBe(2);
+        expect(atLimit?.state.file).toBe("/project/src1/ab.csv");
+    });
+
     it("changes the states of each page", async () => {
         await list(SRC1, { "a.csv": "ka" });
         await pool.query(`INSERT INTO cortex_workbench_states (analysis_id, user_id, revision, format, state)
@@ -501,6 +560,58 @@ describe("the paths of a state move with their files", () => {
         await state("A", "u1", value);
         for (const revision of [1, 2]) (await writeWorkbenchState(pool, { analysisId: "A", userId: "u1", revision, format: 1, state: value }))._unsafeUnwrap();
     }
+});
+
+describe("a look and the removal of its index root", () => {
+    it("lets a removal that holds the profile row end, then changes nothing", async () => {
+        await list(SRC1, { "a.csv": "ka", "b.csv": "kb" });
+        const removal = await pool.connect();
+        try {
+            await removal.query("BEGIN");
+            await removal.query("SELECT FROM cortex_index_root_profiles WHERE index_root_id = 'src1' FOR UPDATE");
+            const { rows } = await removal.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+            // Two files change places, thus the look writes each row two times.
+            const look = followFileKeys(pool, {
+                indexRootId: "src1",
+                moved: [moved("ka", "a.csv", "b.csv"), moved("kb", "b.csv", "a.csv")],
+                rekeyed: [],
+                places: [],
+            }).match(
+                () => "ok",
+                (error) => error,
+            );
+            const waits = () => pool.query("SELECT FROM pg_stat_activity WHERE pg_blocking_pids(pid) @> ARRAY[$1]::int[]", [rows[0]?.pid]);
+            for (let tries = 0; tries < 500 && (await waits()).rowCount === 0; tries++) await sleep(10);
+
+            expect((await deleteIndexRootProfiles(removal, ["src1"]))._unsafeUnwrap()).toBe(1);
+            await removal.query("COMMIT");
+
+            expect(await look).toBe("ok");
+        } finally {
+            await removal.query("ROLLBACK");
+            removal.release();
+        }
+    });
+
+    it("changes nothing for an index root with no profile row", async () => {
+        await list(SRC2, { "in/a.csv": "k1" });
+        await note(SRC2, "in/a.csv", "A");
+        (await deleteIndexRootProfiles(pool, ["src1"]))._unsafeUnwrap();
+
+        await follow({ rekeyed: [{ previousKey: "k1", fileKey: "k2", to: "a.csv" }] });
+
+        expect(await itemsOf("src2")).toEqual({ "in/a.csv": "k1" });
+        expect(await notesOf("src2")).toEqual({ "in/a.csv": "A" });
+    });
+});
+
+describe("the links that name a file", () => {
+    it("have an index on their target", async () => {
+        const { rows } = await pool.query<{ indexdef: string }>(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_cortex_memory_links_file_target'",
+        );
+        expect(rows[0]?.indexdef).toContain("(target) WHERE (relation = ANY (ARRAY['file'::text, 'deliverable'::text]))");
+    });
 });
 
 describe("a look that stops in the middle", () => {
@@ -534,7 +645,23 @@ describe("a look that stops in the middle", () => {
                 },
             )
         )._unsafeUnwrap();
-        const tables = ["cortex_items", "cortex_file_notes", "cortex_memory_links", "cortex_workbench_states", "cortex_file_regions"];
+        (
+            await writeDownloads(pool, [
+                {
+                    indexRootId: "src1",
+                    path: "b.csv",
+                    version: "v1",
+                    sizeBytes: 1,
+                    requestKey: "k",
+                    requestPath: "b.csv",
+                    requestFiles: 1,
+                    source: { kind: "url", url: "https://example.org/b.csv" },
+                    analysisId: "A",
+                    reason: "why",
+                },
+            ])
+        )._unsafeUnwrap();
+        const tables = ["cortex_items", "cortex_file_notes", "cortex_downloads", "cortex_memory_links", "cortex_workbench_states", "cortex_file_regions"];
         const snapshot = async (): Promise<unknown[][]> =>
             Promise.all(tables.map(async (table) => (await pool.query<{ row: unknown }>(`SELECT to_jsonb(t) AS row FROM ${table} t ORDER BY 1`)).rows));
         const before = await snapshot();
@@ -559,6 +686,7 @@ describe("a look that stops in the middle", () => {
         expect(await notesOf("src1")).toEqual({ "d.csv": "B" });
         expect(await itemsOf("src1")).toEqual({ "out/A/a.csv": "ka", "d.csv": "kb", "e.csv": "new" });
         expect(await targetsOf("e1")).toEqual(["a.csv", "/project/src1/d.csv"]);
+        expect((await pool.query("SELECT path FROM cortex_downloads")).rows).toEqual([{ path: "d.csv" }]);
     });
 
     it("sends no statement for a look with no move", async () => {
