@@ -28,6 +28,8 @@ A file that moves also loses what the harness knows about it, because the path i
 - `workbench-state`: a look changes the paths of the open tabs.
 - `host-hooks`: the question for the right of the person.
 - `tool-call-values`: what the two tools show in a chat.
+- `artifact-manifest`: `file_id` is the key of the file, and `updateFileIds` goes.
+- `project-items`: a new key of a file is a difference too.
 
 ## Impact
 
