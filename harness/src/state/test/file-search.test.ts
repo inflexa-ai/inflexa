@@ -757,7 +757,7 @@ describe("one file gives one hit, at its place now", () => {
 
         expect(await found(ofP)).toEqual([]);
         expect(await found(ofP, "step")).toEqual([]);
-        expect(await found(ofP, "de.csv")).toEqual([[DE, "", "r1", "de"]]);
+        expect(await found(ofP, "de.csv")).toEqual([[DE, "", null, null]]);
     });
 
     it("takes another file at the own place as another hit", async () => {
@@ -1341,6 +1341,107 @@ describe("the rights on the words of a file come from the drives that list it no
         expect((await search({ reach: atD1 }))._unsafeUnwrap().hits).toEqual([]);
         // An open file of the group gets no words of the group, which speak for the protected file too.
         expect(await found(atD1, "de.csv")).toEqual([[analysis("A"), DE, null, ""]]);
+    });
+
+    const entriesOf = async (view: FileSearchReach, text: string): Promise<string[]> => (await entries(text, { reach: view })).sort();
+
+    it("gives no group and no dimension of an open drive with a file that a protected drive lists too", async () => {
+        const open: FileSearchReach = { ...reach, namesOnly: ALL_OPEN };
+        await listed("d1", ["g/a.csv", "g/b.csv", "other.csv"]);
+        const generation = await driveNotes("d1", [
+            groupNote("g", { note: { description: "treated plots", kind: "figure" } }),
+            dimensionNote("dimension/treated", "treated"),
+        ]);
+        const groups = ["g/a.csv", "g/b.csv"].map((path) => ({ path, key: "g" }));
+        (await setListedGroups(pool, "d1", groups, generation))._unsafeUnwrap();
+
+        // A protected file outside the group speaks against the dimension only.
+        await listed("d2", ["other-copy.csv"], { fileKey: keyIn("d1", "other.csv") });
+        expect(await entriesOf(reach, "treated")).toEqual(["g"]);
+        expect((await search({ reach }))._unsafeUnwrap().hits.map((hit) => hit.entry)).toEqual(["g"]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, "treated plots"]]);
+
+        await listed("d2", ["copy.csv"], { fileKey: keyIn("d1", "g/a.csv") });
+
+        expect(await entriesOf(reach, "treated")).toEqual([]);
+        expect((await search({ reach }))._unsafeUnwrap().hits).toEqual([]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, ""]]);
+        expect(await entriesOf(open, "treated")).toEqual(["dimension/treated", "g"]);
+    });
+
+    it("gives no run, no step, no title of a step, and no thread for a hit that is not open", async () => {
+        const report = "session/report.csv";
+        await output(A, DE);
+        const origin = { by: "thread", threadId: "t1", hash: "h" } as const;
+        (await upsertSessionOutput(pool, A, { path: report, sizeBytes: 10, format: "csv", columns: null, origin }))._unsafeUnwrap();
+        await stored("A", "d2", [DE, report]);
+        const originsOf = async (view: FileSearchReach): Promise<Record<string, unknown>> =>
+            Object.fromEntries((await search({ reach: view, vector: null, text: "csv" }))._unsafeUnwrap().hits.map((hit) => [hit.entry, hit.origin]));
+        const none = { runId: null, stepId: null, stepTitle: null, threadId: null };
+
+        // The outputs at their places, and then the listed rows of a reach with no place.
+        expect(await originsOf(atD2)).toEqual({ [DE]: none, [report]: none });
+        expect(await originsOf(reach)).toEqual({ [`out/${DE}`]: none, [`out/${report}`]: none });
+        expect(await originsOf({ ...atD2, namesOnly: ALL_OPEN })).toEqual({
+            [DE]: { runId: "r1", stepId: "de", stepTitle: "Differential expression", threadId: null },
+            [report]: { runId: null, stepId: null, stepTitle: null, threadId: "t1" },
+        });
+    });
+
+    it("lets the protected drive win over the open drive by meaning, and on each page of a search by words", async () => {
+        await treatedFile("d1");
+        await listed("d1", ["c.csv"]);
+        await driveNotes("d1", [fileNote(keyIn("d1", "c.csv"), "treated", FAR)]);
+        await listed("d2", ["b.csv"], { fileKey: KEY });
+
+        const byMeaning = (await search({ reach }))._unsafeUnwrap().hits;
+        expect(byMeaning.map((hit) => [hit.entry, hit.words, hit.score])).toEqual([["c.csv", "treated", 0]]);
+
+        const pages: [string, string][] = [];
+        let after: FileSearchPosition | undefined;
+        do {
+            const page = (await searchFiles(pool, { reach, vector: null, ...searchedText("csv"), limit: 1, after }))._unsafeUnwrap();
+            pages.push(...page.hits.map((hit): [string, string] => [hit.entry, hit.words]));
+            after = page.last ?? undefined;
+        } while (after !== undefined);
+        expect(pages).toEqual([
+            ["a.csv", ""],
+            ["b.csv", ""],
+            ["c.csv", "treated"],
+        ]);
+    });
+
+    it("hides the title, the note, the columns, the group, and the dimension of a drive that becomes protected, and shows each again", async () => {
+        const shut: FileSearchReach = { ...reach, namesOnly: { analysisIds: [], indexRootIds: ["d1", "d2"] } };
+        const open: FileSearchReach = { ...reach, namesOnly: ALL_OPEN };
+        await listed("d1", ["raw/a.csv", "raw/p1.csv"], { columns: ["padj"] });
+        const generation = await driveNotes("d1", [
+            fileNote(keyIn("d1", "raw/a.csv"), "treated cells", NEAR, "Volcano"),
+            groupNote("g", { name: "cohort", note: { description: "plots of each sample", kind: "figure" } }),
+            dimensionNote("dimension/cohort", "cohort"),
+        ]);
+        (await setListedGroups(pool, "d1", [{ path: "raw/p1.csv", key: "g" }], generation))._unsafeUnwrap();
+        const read = async (view: FileSearchReach): Promise<unknown[]> => {
+            const answers: unknown[] = [];
+            for (const word of ["treated", "padj", "cohort"]) answers.push(await entriesOf(view, word));
+            const byMeaning = (await search({ reach: view }))._unsafeUnwrap().hits;
+            answers.push(byMeaning.map((hit) => [hit.entry, hit.title]).sort());
+            return answers;
+        };
+        const whenOpen = [
+            ["raw/a.csv"],
+            ["raw/a.csv", "raw/p1.csv"],
+            ["dimension/cohort", "g"],
+            [
+                ["dimension/cohort", null],
+                ["g", null],
+                ["raw/a.csv", "Volcano"],
+            ],
+        ];
+
+        expect(await read(open)).toEqual(whenOpen);
+        expect(await read(shut)).toEqual([[], [], [], []]);
+        expect(await read(open)).toEqual(whenOpen);
     });
 });
 

@@ -18,13 +18,14 @@
 
 import { okAsync, type ResultAsync } from "neverthrow";
 
-import type { DataProfileResult } from "../contracts/data-profile.js";
+import type { DataProfileItem, DataProfileResult } from "../contracts/data-profile.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { presentFirst } from "../lib/present.js";
 import { storedJson } from "../lib/stored-json.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
 import { deleteOlderProfileNotes, outsideFoldersSql } from "./file-notes.js";
+import { queryShutParts, type AskedItem, type ShutParts, type ViewRoot } from "./word-rights.js";
 
 export type IndexRootProfileLifecycleStatus = "pending" | "running" | "completed" | "failed";
 
@@ -471,8 +472,10 @@ export type BoundedIndexRootProfile = {
     readonly completedAt: string | null;
     /** Whether the row holds a result, within the bound of the read or past it. */
     readonly hasResult: boolean;
-    /** The result of a row within the bound of the read, else `null`. */
+    /** The result of a row within the bound of the read, else `null`. It holds no words that `shut` names. */
     readonly result: DataProfileResult | null;
+    /** The parts of the result whose words the view does not read, because a protected index root of the view holds a file of them. */
+    readonly shut: ShutParts;
     /** The count of the files of the result, or `null` when the row holds no result. */
     readonly fileCount: number | null;
 };
@@ -482,17 +485,83 @@ type BoundedRow = Omit<ProfileRow, "workflow_id" | "requested"> & {
     kept_files: number | null;
 };
 
+const NOTHING_SHUT: ShutParts = { overview: false, items: new Set() };
+
+/** The error of a failed profile can hold words of the agent about the files. */
+const PROTECTED_ERROR = "The last profile of this protected drive failed.";
+
+/** The items of a result, as the rule of the words asks for them. A stored path starts with `/project/{indexRootId}/`. */
+function askedItems(indexRootId: string, { items }: DataProfileResult): AskedItem[] {
+    const root = `/project/${indexRootId}/`;
+    return items.flatMap(({ id, target }): AskedItem[] => {
+        if (target.kind === "unclassified") return [];
+        if (target.kind === "group") return [{ id, kind: "group" }];
+        return [{ id, kind: "file", path: target.path.startsWith(root) ? target.path.slice(root.length) : target.path, fileKey: target.fileKey }];
+    });
+}
+
 /**
- * The rows of the given index roots in one statement, in the order of the ids. A index root with no row is absent. Only the
- * first `fullResults` rows that hold a result give it. Each other row gives only the parts of its result that state
- * its file count, thus the bytes of the read stay bounded when the ids name many index roots.
+ * A result with the paths and the counts of each item, and with no words and no columns of the parts that are shut. An
+ * agent gave the name of a group, and the id comes from the name, thus a shut group takes its pattern and a new id.
+ */
+function withoutShutWords(result: DataProfileResult, shut: ShutParts): { readonly result: DataProfileResult; readonly shut: ShutParts } {
+    const newIds = new Map(
+        result.items.flatMap(({ id, target }, index) => (target.kind === "group" && shut.items.has(id) ? [[id, `protected/${index + 1}`] as const] : [])),
+    );
+    const idNow = (id: string): string => newIds.get(id) ?? id;
+    const items = result.items.map((item): DataProfileItem => {
+        const { id, target, facts } = item;
+        const within = item.within === null ? null : idNow(item.within);
+        const isShut = target.kind === "unclassified" ? shut.overview : shut.items.has(id);
+        if (!isShut) return { ...item, within };
+        const named = target.kind === "group" ? { ...target, name: facts.pattern } : target;
+        return { ...item, id: idNow(id), target: named, facts: { ...facts, header: null }, note: null, within };
+    });
+    return { result: { ...result, items, overview: shut.overview ? null : result.overview }, shut: { ...shut, items: new Set([...shut.items].map(idNow)) } };
+}
+
+/**
+ * The rows of the given index roots in the order of the ids, for a reader whose view holds `viewRoots`. A index root with
+ * no row is absent. Only the first `fullResults` rows that hold a result give it. Each other row gives only the parts of
+ * its result that state its file count, thus the bytes of the read stay bounded when the ids name many index roots.
+ *
+ * The rights are those of the search (`word-rights.ts`): a file that a protected index root of the view lists has its name
+ * and its counts only, also when the profile of an open index root describes it. The stored result keeps the words, thus
+ * they are there again when the index root is open again.
  */
 export function readBoundedIndexRootProfiles(
     pool: Querier,
     indexRootIds: readonly string[],
     fullResults: number,
+    viewRoots: readonly ViewRoot[],
 ): ResultAsync<BoundedIndexRootProfile[], DbError> {
     if (indexRootIds.length === 0) return okAsync([]);
+    const protectedIds = new Set(viewRoots.flatMap((viewRoot) => (viewRoot.protected ? [viewRoot.indexRootId] : [])));
+    return readBoundedRows(pool, indexRootIds, fullResults).andThen((rows) => {
+        const asked = rows.flatMap(({ index_root_id, result }) =>
+            result === null ? [] : [{ indexRootId: index_root_id, items: askedItems(index_root_id, result) }],
+        );
+        const shutParts = asked.length === 0 ? okAsync<ReadonlyMap<string, ShutParts>, DbError>(new Map()) : queryShutParts(pool, viewRoots, asked);
+        return shutParts.map((parts) =>
+            rows.map((row): BoundedIndexRootProfile => {
+                const read = row.result === null ? null : withoutShutWords(row.result, parts.get(row.index_root_id) ?? NOTHING_SHUT);
+                return {
+                    indexRootId: row.index_root_id,
+                    status: row.status,
+                    error: row.error !== null && protectedIds.has(row.index_root_id) ? PROTECTED_ERROR : row.error,
+                    startedAt: row.started_at?.toISOString() ?? null,
+                    completedAt: row.completed_at?.toISOString() ?? null,
+                    hasResult: row.has_result,
+                    result: read?.result ?? null,
+                    shut: read?.shut ?? NOTHING_SHUT,
+                    fileCount: row.kept_files,
+                };
+            }),
+        );
+    });
+}
+
+function readBoundedRows(pool: Querier, indexRootIds: readonly string[], fullResults: number): ResultAsync<BoundedRow[], DbError> {
     return tryQuery("indexRootProfiles.readBounded", async () => {
         const { rows } = await pool.query<BoundedRow>({
             text: `SELECT p.index_root_id, ${STATUS_READ}, p.started_at, p.completed_at,
@@ -509,16 +578,7 @@ export function readBoundedIndexRootProfiles(
                    ORDER BY asked.ord`,
             values: [[...indexRootIds], fullResults],
         });
-        return rows.map((row) => ({
-            indexRootId: row.index_root_id,
-            status: row.status,
-            error: row.error,
-            startedAt: row.started_at?.toISOString() ?? null,
-            completedAt: row.completed_at?.toISOString() ?? null,
-            hasResult: row.has_result,
-            result: row.result,
-            fileCount: row.kept_files,
-        }));
+        return rows;
     });
 }
 

@@ -496,7 +496,10 @@ describe("the ledger of the index root profiles", () => {
                 const row = await read("s1");
                 expect(row).toMatchObject({ status: "failed", result: RESULT });
                 expect(row?.error).toContain("stopped before");
-                expect((await readBoundedIndexRootProfiles(pool, ["s1"], 1))._unsafeUnwrap()[0]).toMatchObject({ status: "failed", error: row?.error });
+                expect((await readBoundedIndexRootProfiles(pool, ["s1"], 1, [{ indexRootId: "s1", protected: false }]))._unsafeUnwrap()[0]).toMatchObject({
+                    status: "failed",
+                    error: row?.error,
+                });
                 expect(await stored("s1")).toEqual(before);
                 expect(await claim("s1", "wf-3")).toEqual({ kind: "claimed", deadWorkflowId: "wf-2" });
             },

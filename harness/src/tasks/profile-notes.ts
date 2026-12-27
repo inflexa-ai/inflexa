@@ -18,7 +18,7 @@ import type { EmbeddingProvider } from "../providers/types.js";
 import type { Querier } from "../state/db.js";
 import { hasUnembeddedNote, queryEmbeddedDigests, readProfileWords, replaceProfileNotes, setListedGroups, type ProfileNote } from "../state/file-notes.js";
 import { isItemPath } from "../state/file-rows.js";
-import { writeListedColumns } from "../state/listed-files.js";
+import { writeListedColumns, writeListedKeys } from "../state/listed-files.js";
 import { isTableFile, readColumnsOf, type ReadColumns } from "../workspace/table-columns.js";
 import type { ReadAccess } from "../workspace/read-access.js";
 import type { WordsOnFile } from "./data-profile-absorb.js";
@@ -121,6 +121,16 @@ function tablesOf({ result, memberPaths }: Exclude<NotedProfile, "empty">, below
         const members = memberPaths.get(item.id) ?? [];
         if (groupKeyOf(item, members, below) !== undefined) return headerPathOf(item, members) ?? [];
         return item.target.kind === "file" && item.note !== null ? [item.target.path] : [];
+    });
+}
+
+/** The key of each file and dataset of a profile that has one, by its path below the index root. */
+function keysOf(profile: NotedProfile, below: Below): { readonly path: string; readonly fileKey: string }[] {
+    if (profile === "empty") return [];
+    return profile.result.items.flatMap(({ target }) => {
+        if ((target.kind !== "file" && target.kind !== "dataset") || target.fileKey === null) return [];
+        const path = below(target.path);
+        return path === undefined ? [] : [{ path, fileKey: target.fileKey }];
     });
 }
 
@@ -240,6 +250,8 @@ export async function writeProfileNotes(args: {
     const { notes, groups } = profileNotes(profile, below, columns);
 
     const ignore = (): void => undefined;
+    // The host made some of these keys for this profile, and a search finds the words of a file by the key of its listed row.
+    (await writeListedKeys(pool, indexRootId, keysOf(profile, below))).match(ignore, failed("keys"));
     (await writeListedColumns(pool, indexRootId, [...columns.values()])).match(ignore, failed("columns"));
     // With no digests, each note would go to the embedding provider again. The next attempt writes the notes.
     const digests = notes.length === 0 ? ok(new Map<string, string>()) : await queryEmbeddedDigests(pool, indexRootId);

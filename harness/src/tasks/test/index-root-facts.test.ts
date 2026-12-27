@@ -50,7 +50,12 @@ const META = file("meta.csv", "csv");
 
 function scanOf(files: readonly ScannedFile[], headers: readonly HeaderReadout[] = []) {
     const detected = detectSets(files);
-    return { detected, menu: buildSetMenu(detected, { headers: new Map(headers.map((header) => [header.path, header])) }), columns: new Map(), fileKeys: new Map() };
+    return {
+        detected,
+        menu: buildSetMenu(detected, { headers: new Map(headers.map((header) => [header.path, header])) }),
+        columns: new Map(),
+        fileKeys: new Map(),
+    };
 }
 
 function facts(files: readonly ScannedFile[], prior: DataProfileResult | null, headers: readonly HeaderReadout[] = []): DataProfileResult {

@@ -11,7 +11,7 @@ import { isItemPath } from "../file-rows.js";
 import { deleteIndexRootProfiles, ensureIndexRootRow } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
 import { queryDatasets } from "../outputs.js";
-import { deleteListedFiles, readListedPage, upsertListedFiles, writeListedColumns, type ListedFile } from "../listed-files.js";
+import { deleteListedFiles, readListedPage, upsertListedFiles, writeListedColumns, writeListedKeys, type ListedFile } from "../listed-files.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -334,6 +334,35 @@ describe("the key of a file", () => {
         )._unsafeUnwrap();
 
         expect((await keyRows(owner)).map((row) => row.file_key)).toEqual([null, null, null]);
+    });
+});
+
+describe("writeListedKeys", () => {
+    it("sets a key only on a listed file that has none, keeps the time of the change, and deletes the marks of the keys", async () => {
+        await look("src1", listed("a.csv"), listed("b.csv", "v1", { fileKey: "kb" }));
+        await pool.query(
+            "INSERT INTO cortex_gone_files (organization_id, file_key) SELECT o, k FROM unnest('{o1,o2}'::text[]) AS o, unnest('{ka,kn,other}'::text[]) AS k",
+        );
+        const before = await keyRows("src1");
+
+        const keys = [
+            { path: "a.csv", fileKey: "ka" },
+            { path: "b.csv", fileKey: "new" },
+            { path: "none.csv", fileKey: "kn" },
+        ];
+        (await writeListedKeys(pool, "src1", keys))._unsafeUnwrap();
+        (await writeListedKeys(pool, "absent", keys))._unsafeUnwrap();
+
+        expect(await keyRows("src1")).toEqual([{ ...presentAt(before, 0, "a.csv"), file_key: "ka" }, presentAt(before, 1, "b.csv")]);
+        expect((await pool.query("SELECT DISTINCT file_key FROM cortex_gone_files")).rows).toEqual([{ file_key: "other" }]);
+    });
+
+    it("takes no key that no file can have as a key", async () => {
+        await look("src1", listed("a.csv"));
+
+        (await writeListedKeys(pool, "src1", [{ path: "a.csv", fileKey: "a\u0000b" }]))._unsafeUnwrap();
+
+        expect((await keyRows("src1")).map((row) => row.file_key)).toEqual([null]);
     });
 });
 

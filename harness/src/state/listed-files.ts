@@ -4,7 +4,7 @@
  * index root.
  *
  * Order of the row locks of a write: the profile row of the index root (a key share), its listed rows by path, then the
- * marks of the cleanup.
+ * marks of the cleanup, by key and organization.
  */
 
 import type { ResultAsync } from "neverthrow";
@@ -15,6 +15,7 @@ import {
     cleanColumns,
     eachPage,
     factsRecord,
+    isFileKey,
     ITEM_PAGE_ROWS,
     keyOrNull,
     PAGE_FIELDS,
@@ -45,6 +46,20 @@ export const ROOT_SHARE = "SELECT FROM cortex_index_root_profiles WHERE index_ro
 /** {@link ROOT_SHARE} as a condition of a write, which holds also when the profile is gone. */
 export const ROOT_HELD = `(SELECT count(*) FROM (${ROOT_SHARE}) AS root) >= 0`;
 
+/**
+ * The delete of the marks of the cleanup of the keys that the query `keys` gives, as the common table expressions
+ * `marked` and `unmarked` of a write. It locks the marks by key and organization before it deletes them, the order of
+ * each writer of marks. PostgreSQL promises no order of the data-changing parts of a statement, thus `marked` reads a
+ * count of `after`, the part whose row locks come first.
+ */
+export function unmarkSql(keys: string, after: string): string {
+    return `marked AS (
+        SELECT file_key FROM cortex_gone_files
+        WHERE file_key = ANY(ARRAY(${keys})) AND (SELECT count(*) FROM ${after}) >= 0
+        ORDER BY file_key COLLATE "C", organization_id FOR UPDATE),
+    unmarked AS (DELETE FROM cortex_gone_files WHERE file_key = ANY(ARRAY(SELECT file_key FROM marked)) RETURNING 1)`;
+}
+
 /** The next page of the listed files of an index root after the path `after`, in the byte order of the paths. */
 export function readListedPage(q: Querier, indexRootId: string, after: string | null): ResultAsync<StoredListedFile[], DbError> {
     return tryQuery("listedFiles.readPage", async () => {
@@ -70,7 +85,7 @@ export function readListedPage(q: Querier, indexRootId: string, after: string | 
 const UPSERT_LISTED_FILES = `WITH input AS (
         SELECT * FROM json_to_recordset($2::json)
             AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, version text, modified_at timestamptz, file_key text)),
-    unmarked AS (DELETE FROM cortex_gone_files WHERE file_key IN (SELECT file_key FROM input))
+    written AS (
     INSERT INTO cortex_listed_files AS l (index_root_id, path, shape, members, any_slice_name, size_bytes, format, columns, version, modified_at, file_key)
     SELECT $1, r.path, r.shape, r.members, r.any_slice_name, r.size_bytes, r.format,
            COALESCE(r.columns, CASE WHEN r.file_key IS NOT NULL THEN COALESCE(
@@ -90,7 +105,10 @@ const UPSERT_LISTED_FILES = `WITH input AS (
         changed_at = CASE WHEN l.version IS DISTINCT FROM EXCLUDED.version THEN clock_timestamp() ELSE l.changed_at END
     WHERE l.version IS DISTINCT FROM EXCLUDED.version
        OR l.modified_at IS DISTINCT FROM EXCLUDED.modified_at
-       OR (EXCLUDED.file_key IS NOT NULL AND l.file_key IS DISTINCT FROM EXCLUDED.file_key)`;
+       OR (EXCLUDED.file_key IS NOT NULL AND l.file_key IS DISTINCT FROM EXCLUDED.file_key)
+    RETURNING 1),
+    ${unmarkSql("SELECT file_key FROM input", "written")}
+    SELECT count(*)::int AS written FROM written`;
 
 /**
  * Write the files that a listing of an index root gave. Only a new file, and a file with another version, key, or time
@@ -108,8 +126,8 @@ export function upsertListedFiles(q: Querier, indexRootId: string, files: readon
                 modified_at: file.modifiedAt,
                 file_key: keyOrNull(file.fileKey),
             }));
-            const { rowCount } = await q.query({ text: UPSERT_LISTED_FILES, values: [indexRootId, JSON.stringify(rows)] });
-            return rowCount ?? 0;
+            const { rows: counts } = await q.query<{ written: number }>({ text: UPSERT_LISTED_FILES, values: [indexRootId, JSON.stringify(rows)] });
+            return counts[0]?.written ?? 0;
         }),
     ).map((counts) => ({ written: sumOf(counts), refused }));
 }
@@ -125,6 +143,36 @@ export function deleteListedFiles(q: Querier, indexRootId: string, paths: readon
             return rowCount ?? 0;
         }),
     ).map(sumOf);
+}
+
+const WRITE_LISTED_KEYS = `WITH input AS (SELECT * FROM json_to_recordset($2::json) AS r(path text, file_key text)),
+    held AS (
+        SELECT l.path, r.file_key FROM cortex_listed_files l JOIN input r ON r.path = l.path
+        WHERE l.index_root_id = $1 AND l.file_key IS NULL AND ${ROOT_HELD}
+        ORDER BY l.path FOR NO KEY UPDATE OF l),
+    written AS (
+        UPDATE cortex_listed_files AS l SET file_key = h.file_key FROM held h
+        WHERE l.index_root_id = $1 AND l.path = h.path RETURNING 1),
+    ${unmarkSql("SELECT file_key FROM input", "written")}
+    SELECT count(*)::int AS written FROM written`;
+
+/**
+ * Write the key that the host gave a listed file, only on a row that has none. The time of the last change stays. The
+ * marks of the cleanup of the keys go, because a listed key is not gone.
+ */
+export function writeListedKeys(
+    q: Querier,
+    indexRootId: string,
+    keys: readonly { readonly path: string; readonly fileKey: string }[],
+): ResultAsync<void, DbError> {
+    // One statement can change a row only once.
+    const lastOfPath = [...new Map(keys.filter(({ fileKey }) => isFileKey(fileKey)).map((key) => [key.path, key] as const)).values()];
+    return eachPage(lastOfPath, (page) =>
+        tryMutation("listedFiles.writeKeys", async () => {
+            const rows = page.map(({ path, fileKey }) => ({ path, file_key: fileKey }));
+            await q.query({ text: WRITE_LISTED_KEYS, values: [indexRootId, JSON.stringify(rows)] });
+        }),
+    ).map(() => undefined);
 }
 
 /** Write the columns that a read of a header gave, only to the file that still has the version of the read. */

@@ -302,7 +302,11 @@ describe("a described file is found by its key first", () => {
     it("follows a path that a group names", () => {
         const item = PRIOR.items.find(({ id }) => id === "group/reads");
         if (item === undefined) throw new Error("no group");
-        const tables = { ...item, id: "group/tables", target: { kind: "group" as const, name: "tables", members: [{ kind: "paths" as const, paths: [SHEET.path] }] } };
+        const tables = {
+            ...item,
+            id: "group/tables",
+            target: { kind: "group" as const, name: "tables", members: [{ kind: "paths" as const, paths: [SHEET.path] }] },
+        };
         const keys = new Map([...KEYS].map(([path, key]) => [key === "k-sheet" ? DESIGN.path : path, key]));
 
         const replay = full(absorbed([...reads(4), DESIGN, README], { prior: { ...PRIOR, items: [...PRIOR.items, tables] }, keys }));

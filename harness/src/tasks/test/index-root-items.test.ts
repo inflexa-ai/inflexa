@@ -73,9 +73,10 @@ async function itemsOf(indexRootId: string): Promise<Row[]> {
 
 /** Postgres gives a row a new `xmin` on each write of it. */
 async function rowVersions(indexRootId: string): Promise<unknown[]> {
-    const { rows } = await pool.query<{ path: string; xmin: string }>("SELECT path, xmin::text FROM cortex_listed_files WHERE index_root_id = $1 ORDER BY path", [
-        indexRootId,
-    ]);
+    const { rows } = await pool.query<{ path: string; xmin: string }>(
+        "SELECT path, xmin::text FROM cortex_listed_files WHERE index_root_id = $1 ORDER BY path",
+        [indexRootId],
+    );
     return rows;
 }
 
@@ -663,7 +664,12 @@ describe("the outputs of a known analysis in a drive", () => {
         await registerOutput("an-1", "outputs", "out/an-1");
 
         const path = `out/an-1/${OUTPUT}`;
-        const { described, summary } = await sync("outputs", { "raw/a.csv": "x", [path]: "gene,padj", "out/other/b.csv": "x" }, { [path]: "stored" }, { [path]: "key of an-1" });
+        const { described, summary } = await sync(
+            "outputs",
+            { "raw/a.csv": "x", [path]: "gene,padj", "out/other/b.csv": "x" },
+            { [path]: "stored" },
+            { [path]: "key of an-1" },
+        );
 
         expect((await itemsOf("outputs")).map((row) => [row.path, row.columns])).toEqual([
             [`out/an-1/${OUTPUT}`, ["gene", "padj"]],
@@ -681,7 +687,11 @@ describe("the outputs of a known analysis in a drive", () => {
 
         const { described } = (await syncOver("cut-outputs", endlessHost({}, "out/an-4/cells")).result)._unsafeUnwrap();
 
-        expect(described).toMatchObject({ files: [], datasets: [], unlisted: [{ path: "/project/cut-outputs/raw/a.csv", size: 1, version: "1", fileKey: null }] });
+        expect(described).toMatchObject({
+            files: [],
+            datasets: [],
+            unlisted: [{ path: "/project/cut-outputs/raw/a.csv", size: 1, version: "1", fileKey: null }],
+        });
         expect(await pathsOf("cut-outputs")).toEqual(["out/an-4/cells", path, "raw/a.csv"]);
     });
 

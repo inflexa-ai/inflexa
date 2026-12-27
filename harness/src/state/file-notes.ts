@@ -29,6 +29,7 @@ import type { Querier } from "./db.js";
 import { cleanColumns, cleanText, eachPage, isFileKey, isItemPath, ITEM_PAGE_ROWS, pagesOf, sumOf, type AnalysisOwner, type Written } from "./file-rows.js";
 import { ROOT_SHARE } from "./listed-files.js";
 import { RECORD_OF_ANALYSIS } from "./outputs.js";
+import { rightsSql, type ListingSql } from "./word-rights.js";
 
 export type StepRef = { readonly runId: string; readonly stepId: string; readonly stepTitle: string };
 
@@ -618,33 +619,6 @@ export function setOutputGroups(
         { table: "cortex_outputs", condition: "t.analysis_id = $1 AND t.run_id = $2 AND t.step_id = $3", values: [analysisId, step.runId, step.stepId] },
         groups,
     );
-}
-
-/** Whether the index roots of a view open a file, as SQL over one row. */
-export type ListingSql = {
-    /** The file key of the row, `NULL` for an output with no key. */
-    readonly key: string;
-    /** Whether an open, and whether a protected index root of the view lists the key. */
-    readonly openListed: string;
-    readonly protectedListed: string;
-    /** For a row with no key: whether the outputs of its analysis are open in the view. */
-    readonly openWithNoKey: string;
-};
-
-/**
- * The rights on words, the one rule of the search and of {@link queryFileNotes}, as a condition on one row. With no
- * `writer` it says whether the view reads the file, thus its columns. With `writer`, the alias of a row of
- * `cortex_file_notes` and the `text[]` of the analyses that the view names, it says whether the view reads those words.
- */
-export function rightsSql({ key, openListed, protectedListed, openWithNoKey }: ListingSql, writer?: { readonly note: string; readonly named: string }): string {
-    const file = `CASE WHEN ${key} IS NULL THEN ${openWithNoKey} ELSE ${openListed} AND NOT ${protectedListed} END`;
-    if (writer === undefined) return `(${file})`;
-    const conditions = [
-        file,
-        // Card C100: the words of an analysis need a view that names it. A person can remove this line, and no data changes.
-        `${writer.note}.analysis_id IS NULL OR ${writer.note}.analysis_id = ANY(${writer.named})`,
-    ];
-    return conditions.map((condition) => `(${condition})`).join(" AND ");
 }
 
 /** What a host gives with a read of the notes of an analysis: what the project view of the reader says at this time. */

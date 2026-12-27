@@ -332,6 +332,7 @@ function profilesOf(result: DataProfileResult): ProfiledIndexRoot[] {
             startedAt: null,
             completedAt: null,
             hasResult: true,
+            shut: { overview: false, items: new Set() },
             result,
             fileCount: result.partition.keptFiles,
         },

@@ -1838,6 +1838,41 @@ describe("the words about one file hang on its key", () => {
         expect(await wordsOn(indexRootId, "samples")).toEqual({});
     }, 30_000);
 
+    it("A file gets its key from the profile: a search finds its words directly after the profile", async () => {
+        const indexRootId = rig.nextWorkflowId("src-made-");
+        held.add(indexRootId);
+        const { host } = memoryHost({ ...READS_OF("raw"), "meta/samples.csv": SHEET });
+        const made = new Set<string>();
+        const keyOf = (path: string): string => `made-${indexRootId}-${path}`;
+        const workspaceFs = createWorkspaceFilesystem({
+            files: {
+                ...host,
+                list: (session, query) =>
+                    host
+                        .list(session, query)
+                        .map((page) =>
+                            page.kind === "ok"
+                                ? { ...page, files: page.files.map((file) => ({ ...file, fileKey: made.has(file.path) ? keyOf(file.path) : null })) }
+                                : page,
+                        ),
+                fileKeysOf: (_session, _root, paths, { make }) => {
+                    if (make) for (const path of paths) made.add(path);
+                    return okAsync({
+                        kind: "ok",
+                        files: paths.map((path) => (made.has(path) ? ({ status: "key", fileKey: keyOf(path) } as const) : ({ status: "none" } as const))),
+                    });
+                },
+            },
+            resolveProjectView,
+        });
+        caseOf(indexRootId, [submission(indexRootId, (await setOf(indexRootId, "raw/", workspaceFs)).id), reply([text("done")])]);
+
+        expect((await profileOver(indexRootId, workspaceFs)).status).toBe("completed");
+
+        expect([...made]).toEqual(["meta/samples.csv"]);
+        expect(await wordsOn(indexRootId, "samples")).toEqual({ "meta/samples.csv": "The samples." });
+    }, 30_000);
+
     it("keeps the words of a described file that moves into an analysis folder", async () => {
         const { indexRootId, sheetKey } = await describedDrive();
         const moved = `out/${await knownAnalysis()}/samples.csv`;

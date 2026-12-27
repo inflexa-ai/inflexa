@@ -20,7 +20,13 @@ import { canonicalRootOf, movedIn } from "./listed-items.js";
 type DatasetShape = FolderShape | { readonly dataset: "indexed" };
 
 /** A stored dataset. Its path starts with the root of the listing. */
-type StoredDataset = DatasetShape & { readonly path: string; readonly members: number; readonly size: number; readonly version: string; readonly fileKey: string | null };
+type StoredDataset = DatasetShape & {
+    readonly path: string;
+    readonly members: number;
+    readonly size: number;
+    readonly version: string;
+    readonly fileKey: string | null;
+};
 
 /** The items that a listing does not prove gone. A data file with its index is here only when the listing does not name the two. */
 type StoredPart = { readonly files: readonly UnlistedFile[]; readonly datasets: readonly StoredDataset[] };
@@ -147,11 +153,7 @@ function joinStored(listing: TreeListing, stored: StoredPart): TreeListing {
 }
 
 /** The listing of an index root with what the stored items add to it. A whole listing whose datasets are clear needs nothing. */
-export async function withStoredItems(
-    pool: Querier,
-    indexRootId: string,
-    listing: TreeListing,
-): Promise<Result<TreeListing | "too_large", DbError>> {
+export async function withStoredItems(pool: Querier, indexRootId: string, listing: TreeListing): Promise<Result<TreeListing | "too_large", DbError>> {
     if (!listing.truncated && listing.unreadCandidates.length === 0) return ok(listing);
     const stored = await readStoredPart(pool, indexRootId, listing);
     return stored.map((part) => (part === "too_large" ? part : joinStored(listing, part)));

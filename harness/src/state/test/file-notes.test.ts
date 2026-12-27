@@ -160,6 +160,15 @@ describe("replaceProfileNotes", () => {
         expect(await wordsOnly()).toEqual(["dataset", "deep", "moved"]);
     });
 
+    it("gives to a profile no words that a step wrote on a listed key", async () => {
+        await list("src1", listed("a.csv", "k-step"));
+        await seedStepItem(pool, "a1", PATH);
+        await pool.query("UPDATE cortex_outputs SET file_key = 'k-step'");
+        (await upsertStepNotes(pool, ANALYSIS, [stepNote(PATH, "of a step")]))._unsafeUnwrap();
+
+        expect((await readProfileWords(pool, "src1"))._unsafeUnwrap()).toEqual([]);
+    });
+
     it("gives the words and the digests of the listed keys, and keeps a vector of an equal digest", async () => {
         await list("src1", listed("a.csv", "k1"));
         await replace("src2", [fileNote("k1", "from src2", "d1"), fileNote("k2", "not listed in src1", "d2")]);
@@ -262,6 +271,28 @@ describe("queryFileNotes", () => {
         expect(await read({ output: null })).toEqual(["local", "open"]);
         await list("src2", listed("copy.csv", "k-open"));
         expect(await read()).toEqual(["local"]);
+    });
+
+    it("follows a file from an open drive to a protected drive and back, and to both and to neither", async () => {
+        const at = async (path: string, ...indexRootIds: string[]): Promise<string[]> => {
+            await pool.query("DELETE FROM cortex_listed_files");
+            for (const indexRootId of indexRootIds) await list(indexRootId, listed(path, "k-open"));
+            return read({ outputsProtected: true });
+        };
+        await stored("src1", OPEN, "k-open");
+
+        expect(await at("a.csv", "src1")).toEqual(["open"]);
+        expect(await at("b.csv", "src2")).toEqual([]);
+        expect(await at("c.csv", "src1")).toEqual(["open"]);
+        expect(await at("d.csv", "src1", "src2")).toEqual([]);
+        expect(await at("e.csv")).toEqual([]);
+    });
+
+    it("takes an index root that the call names as open and as protected as protected", async () => {
+        await stored("src1", OPEN, "k-open");
+        const indexRoots = [...access.indexRoots, { indexRootId: "src1", protected: true }];
+
+        expect(await read({ indexRoots })).toEqual([]);
     });
 
     it("gives the words of a profile on the key, and no words of an analysis that the call does not name", async () => {

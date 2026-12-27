@@ -12,10 +12,12 @@
  * hit: the listed rows are. An output whose key no index root of the reach lists is a hit by its name and its path. An
  * output with no key is a hit, and it hides a listed row at its own place.
  *
- * `rightsSql` says who reads the words, the title, the kind, and the columns of a file. A file that it does not open
- * matches by its name and its path only. A group note of an analysis is open when the analysis is open in the view and no
- * output of the group is protected, and a dimension note when no output of the analysis is. A note of an index root is
- * open when the index root is.
+ * `rightsSql` (`word-rights.ts`) says who reads the words, the title, the kind, and the columns of a file. A file that
+ * it does not open matches by its name and its path only, and its hit gives no run, no step, no title of a step, and no
+ * thread. A group note of an analysis is open when the analysis is open in the view and no output of the group is
+ * protected, and a dimension note when no output of the analysis is. A group note of an index root is open when the index
+ * root is open and no protected index root of the reach lists the key of a file of the group, and a dimension note when
+ * none lists the key of a file of the index root.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -27,9 +29,9 @@ import { tryQuery, type DbError } from "../lib/db-result.js";
 import { presentAt, presentFirst } from "../lib/present.js";
 import { HARNESS_PRIVATE_DIR } from "../lib/private-dir.js";
 import type { Querier } from "./db.js";
-import { rightsSql, type ListingSql } from "./file-notes.js";
 import type { DatasetKind, ItemOwner } from "./file-rows.js";
 import { findWord, sentenceAround, type SearchWord } from "./search-words.js";
+import { keySetSql as keySet, rightsSql, type ListingSql } from "./word-rights.js";
 
 export const FILE_HIT_TYPES = ["output", "output-group", "summary", "synthesis", "project-file", "project-file-group", "dimension"] as const;
 export type FileHitType = (typeof FILE_HIT_TYPES)[number];
@@ -182,7 +184,7 @@ function lowerSql(text: string): string {
  * reads the other side of a join one time for each row of the set. Thus the two large joins, of the listed files with
  * the outputs and of these rows with their words, are full joins, which are a hash or a merge and never a nested loop.
  * The protected keys (`shut`), the keys of the outputs that no index root of the reach lists (`unlisted`), and the
- * shielded notes are each one `jsonb` object, and the test of a row is one key lookup with `?`. Two sets meet by
+ * shielded notes (`shielded`, `shielded_roots`) are each one `jsonb` object, and the test of a row is one key lookup with `?`. Two sets meet by
  * `EXCEPT` or `UNION`, which are a hash or a sort and never a nested loop. Each other partner of a join is a table with
  * an index on the joined columns.
  *
@@ -218,8 +220,6 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
     // A key splits one way, because at most its last part can hold a line break: the tables and the checked project view
     // bar it from each other part. A part that is NULL gives no key.
     const keyOf = (...parts: string[]): string => `(${parts.join(" || chr(10) || ")})`;
-    const keySet = (key: string, from: string): string =>
-        `SELECT COALESCE(jsonb_object_agg(${key}, 1) FILTER (WHERE ${key} IS NOT NULL), '{}') AS keys FROM ${from}`;
     const inSet = (set: string, key: string): string => `(SELECT keys FROM ${set}) ? ${key}`;
 
     if (shutRootIds.length > 0) {
@@ -256,25 +256,36 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
         protectedListed: isShut("o.file_key"),
         openWithNoKey: `o.analysis_id = ANY(${openAnalyses})`,
     };
-    // A note row holds no listing, thus the outputs give the keys of the protected notes of an analysis.
-    if (openAnalysisIds.length > 0) {
-        withs.push(`shielded_items AS (
-            SELECT o.analysis_id, o.group_key FROM outs o WHERE o.analysis_id = ANY(${openAnalyses}) AND NOT ${rightsSql(ofOutput)})`);
-        withs.push(`shielded AS MATERIALIZED (
+    // A note row holds no listing, thus the protected files of an owner give its protected notes: the group of each one,
+    // and each dimension of an owner that has one.
+    const shieldOf = (set: string, files: string, kind: ItemOwner["kind"]): string => `${set} AS MATERIALIZED (
             ${keySet(
                 keyOf("k.owner_id", "k.target", "k.key"),
-                `(SELECT analysis_id AS owner_id, 'group' AS target, group_key AS key FROM shielded_items
+                `(SELECT owner_id, 'group' AS target, group_key AS key FROM ${files}
                   UNION
                   SELECT d.owner_id, d.target, d.key FROM cortex_group_notes d
-                  WHERE d.owner_kind = 'analysis' AND d.target = 'dimension'
-                    AND d.owner_id = ANY(ARRAY(SELECT DISTINCT analysis_id FROM shielded_items))) AS k`,
-            )})`);
+                  WHERE d.owner_kind = '${kind}' AND d.target = 'dimension'
+                    AND d.owner_id = ANY(ARRAY(SELECT DISTINCT owner_id FROM ${files}))) AS k`,
+            )})`;
+    if (openAnalysisIds.length > 0) {
+        withs.push(`shielded_items AS (
+            SELECT o.analysis_id AS owner_id, o.group_key FROM outs o WHERE o.analysis_id = ANY(${openAnalyses}) AND NOT ${rightsSql(ofOutput)})`);
+        withs.push(shieldOf("shielded", "shielded_items", "analysis"));
+    }
+    // With no protected index root in the reach, no file of an open one is protected, and the statement reads none.
+    if (shutRootIds.length > 0) {
+        withs.push(`shielded_files AS (
+            SELECT f.index_root_id AS owner_id, f.group_key FROM cortex_listed_files f
+            WHERE f.index_root_id = ANY(${openRoots}) AND ${isShut("f.file_key")})`);
+        withs.push(shieldOf("shielded_roots", "shielded_files", "index_root"));
     }
     const openGroup = (alias: string): string => {
-        const ofRoot = `(${alias}.owner_kind = 'index_root' AND ${alias}.owner_id = ANY(${openRoots}))`;
+        const noteKey = keyOf(`${alias}.owner_id`, `${alias}.target`, `${alias}.key`);
+        const shielded = shutRootIds.length === 0 ? "" : ` AND NOT ${inSet("shielded_roots", noteKey)}`;
+        const ofRoot = `(${alias}.owner_kind = 'index_root' AND ${alias}.owner_id = ANY(${openRoots})${shielded})`;
         if (openAnalysisIds.length === 0) return ofRoot;
         return `(${ofRoot} OR (${alias}.owner_kind = 'analysis' AND ${alias}.owner_id = ANY(${openAnalyses})
-                  AND NOT ${inSet("shielded", keyOf(`${alias}.owner_id`, `${alias}.target`, `${alias}.key`))}))`;
+                  AND NOT ${inSet("shielded", noteKey)}))`;
     };
 
     const types = query.types === undefined ? null : `${param([...query.types])}::text[]`;
@@ -445,11 +456,13 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
         SELECT c.items, h.owner_id, h.owner_kind, h.scope, h.key, h.rank, h.places, 1 - h.distance AS score,
                CASE WHEN l.path IS NULL THEN o.origin ELSE 'listed' END AS origin, o.role,
                COALESCE(o.shape, l.shape) AS shape, COALESCE(o.members, l.members) AS members, COALESCE(o.format, l.format) AS format,
-               COALESCE(o.size_bytes, l.size_bytes)::text AS size_bytes, l.version, o.thread_id,
+               COALESCE(o.size_bytes, l.size_bytes)::text AS size_bytes, l.version,
+               CASE WHEN h.is_open THEN o.thread_id END AS thread_id,
                CASE WHEN h.is_open THEN COALESCE(o.columns, l.columns) END AS columns,
                COALESCE(o.created_at, l.modified_at) AS file_time,
-               COALESCE(o.run_id, w.run_id, gn.run_id) AS run_id, COALESCE(o.step_id, w.step_id, gn.step_id) AS step_id,
-               COALESCE(o.step_title, w.step_title, gn.step_title) AS step_title,
+               CASE WHEN h.is_open THEN COALESCE(o.run_id, w.run_id, gn.run_id) END AS run_id,
+               CASE WHEN h.is_open THEN COALESCE(o.step_id, w.step_id, gn.step_id) END AS step_id,
+               CASE WHEN h.is_open THEN COALESCE(o.step_title, w.step_title, gn.step_title) END AS step_title,
                ${first("kind")} AS kind, COALESCE(n.title, u.title) AS title, gn.name, gn.pattern, gn.files, gn.seen_in, gn.header_path, gn.header_columns,
                concat_ws(chr(10), ${first("words")}, ${first("watch_out")}) AS note,
                ${cut(first("words"), first("watch_out"))} AS words, g.kind AS group_kind, ${cut("g.words", "g.watch_out")} AS group_words
