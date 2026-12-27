@@ -153,7 +153,7 @@ The harness SHALL open a path without a block. On Linux, it SHALL then read the 
 
 ### Requirement: The records of the harness stay hidden under each root
 
-A read of a path under `.sandbox/` of any root SHALL give `out_of_scope`, and each sibling mount SHALL shadow `.sandbox/` of the sibling with an empty read-only mount when the tree of the sibling holds `.sandbox/`. A sandbox SHALL NOT mount a sibling whose tree is absent, whose `.sandbox` is a symlink, whose id names a top-level entry of the sandbox image, or whose id starts with a dot.
+A read of a path under `.sandbox/` of any root SHALL give `out_of_scope`, and each sibling mount SHALL shadow `.sandbox/` of the sibling with an empty read-only mount. When the tree of the sibling holds no `.sandbox/`, the host SHALL make it before the mount, because the sibling can start its first sandbox later. A sandbox SHALL NOT mount a sibling whose tree is absent, whose `.sandbox` is a symlink, whose id names a top-level entry of the sandbox image, or whose id starts with a dot.
 
 #### Scenario: The records of a sibling stay hidden
 
@@ -161,11 +161,12 @@ A read of a path under `.sandbox/` of any root SHALL give `out_of_scope`, and ea
 - **WHEN** a read tool of `A` reads `/B/.sandbox/exec-records/x.json`, or a script of `A` lists `/B/.sandbox`
 - **THEN** the read tool gives `out_of_scope`, and the script sees an empty directory
 
-#### Scenario: A sibling with no records mounts with no shadow
+#### Scenario: The later records of a sibling stay hidden
 
 - **GIVEN** a view of analysis `A` that names the sibling `B`, whose tree holds no `.sandbox/`, and the sibling `C`, whose tree is absent
 - **WHEN** a machine of `A` starts
-- **THEN** the machine mounts `/B` read-only with no mount over `/B/.sandbox`, and it does not mount `/C`
+- **THEN** the machine mounts `/B` read-only with the empty mount over `/B/.sandbox`, and it does not mount `/C`
+- **AND** a script of `A` sees an empty `/B/.sandbox` after `B` started a sandbox
 
 #### Scenario: A sibling id does not cover an entry of the image
 

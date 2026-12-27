@@ -1117,7 +1117,7 @@ describe("docker createSandbox — mounts and platform", () => {
 
 describe("docker createSandbox — the sources and the sibling analyses", () => {
     const SOURCE = { indexRootId: "src-1", hostPath: "/staged/src-1" };
-    const SIBLING = { analysisId: "an-2", hostPath: "/sessions/an-2", hasPrivateDir: true };
+    const SIBLING = { analysisId: "an-2", hostPath: "/sessions/an-2" };
 
     async function sandboxWith(readMounts: Pick<SandboxReadMounts, "indexRoots" | "siblings">): Promise<CreatedContainer> {
         const { docker, created } = stubDocker();
@@ -1146,13 +1146,6 @@ describe("docker createSandbox — the sources and the sibling analyses", () => 
 
         expect(sandbox.binds).toContain("/staged/src-1:/project/src-1:ro");
         expect(sandbox.tmpfs).toBeUndefined();
-    });
-
-    test("a sibling with no .sandbox binds read-only and gets no tmpfs, because its read-only tree has no mountpoint for one", async () => {
-        const sandbox = await sandboxWith({ indexRoots: [], siblings: [{ analysisId: "an-3", hostPath: "/sessions/an-3", hasPrivateDir: false }, SIBLING] });
-
-        expect(sandbox.binds).toContain("/sessions/an-3:/an-3:ro");
-        expect(sandbox.tmpfs).toEqual({ "/an-2/.sandbox": "ro,size=4k" });
     });
 });
 

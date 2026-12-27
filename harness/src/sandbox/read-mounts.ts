@@ -4,6 +4,9 @@
  * attaches during a step reaches the next machine.
  */
 
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+
 import { ResultAsync } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
@@ -46,7 +49,8 @@ async function stagedIndexRootsOf(indexRoots: readonly ProjectIndexRoot[]): Prom
 
 /**
  * The mount of a listed sibling, or `undefined` when its tree is absent (Docker would make an absent bind source) or
- * when its `.sandbox` is a symlink, which a mount over it would follow inside the container.
+ * when its `.sandbox` is a symlink, which a mount over it would follow inside the container. An absent `.sandbox` is
+ * made here: a mount needs a directory to hide, and the sibling can start its first sandbox while this machine runs.
  */
 async function siblingMountOf(deps: ReadMountsDeps, analysisId: string, logger: Logger): Promise<SandboxReadMounts["siblings"][number] | undefined> {
     const hostPath = await deps.resolveWorkspaceRoot(analysisId);
@@ -56,12 +60,14 @@ async function siblingMountOf(deps: ReadMountsDeps, analysisId: string, logger: 
         return undefined;
     }
     if (tree.value.kind !== "ok") return undefined;
+    // A failure shows in the check below: another process made the directory first, or nothing is there to hide it.
+    await mkdir(join(hostPath, HARNESS_PRIVATE_DIR)).catch(() => undefined);
     const privateDir = await openBelow(hostPath, HARNESS_PRIVATE_DIR, "directory", () => Promise.resolve());
-    if (privateDir.isErr() || privateDir.value.kind === "out_of_scope") {
+    if (privateDir.isErr() || privateDir.value.kind !== "ok") {
         logger.warn("a sibling is not mounted: its .sandbox cannot be hidden", { siblingId: analysisId });
         return undefined;
     }
-    return { analysisId, hostPath, hasPrivateDir: privateDir.value.kind === "ok" };
+    return { analysisId, hostPath };
 }
 
 /** The read mounts of a machine whose own tree is at `ownRoot`, from the view of its session now. */

@@ -430,7 +430,7 @@ describe("k8s createSandbox — the sources and the sibling analyses", () => {
     const RUNNING: V1Pod[] = [{ status: { phase: "Running", podIP: "10.0.0.5" }, metadata: { name: "sbx-project" } }];
     const OWN_ROOT = `${SESSION_PVC_ROOT}/an-1`;
     const SOURCE = { indexRootId: "src-1", hostPath: `${SESSION_PVC_ROOT}/sources/src-1` };
-    const SIBLING = { analysisId: "an-2", hostPath: `${SESSION_PVC_ROOT}/an-2`, hasPrivateDir: true };
+    const SIBLING = { analysisId: "an-2", hostPath: `${SESSION_PVC_ROOT}/an-2` };
 
     async function podSpecOf(readMounts: SandboxReadMounts) {
         const { stub, result } = await spawnSandbox(RUNNING, { spawn: { readMounts } });
@@ -452,7 +452,7 @@ describe("k8s createSandbox — the sources and the sibling analyses", () => {
         });
         expect(presentFind(mounts, (m) => m.mountPath === "/an-2")).toEqual({ name: "session", mountPath: "/an-2", subPath: "an-2", readOnly: true });
         expect(presentFind(mounts, (m) => m.mountPath === "/an-2/.sandbox")).toEqual({ name: "shadow", mountPath: "/an-2/.sandbox", readOnly: true });
-        expect(presentFind(volumes, (v) => v.name === "shadow").emptyDir).toEqual({ sizeLimit: "1Ki" });
+        expect(presentFind(volumes, (v) => v.name === "shadow").emptyDir).toEqual({ medium: "Memory", sizeLimit: "4Ki" });
         // The session claim takes a write only inside the own tree and at the exec records of the lease.
         expect(mounts.filter((m) => m.name === "session" && m.readOnly === false).map((m) => ({ mountPath: m.mountPath, subPath: m.subPath }))).toEqual([
             { mountPath: "/an-1/runs/run-1/step-a/work", subPath: "an-1/runs/run-1/step-a/work" },
@@ -466,18 +466,6 @@ describe("k8s createSandbox — the sources and the sibling analyses", () => {
                 spawn: { readMounts: { ownRoot: OWN_ROOT, indexRoots: [{ indexRootId: "src-1", hostPath: "/elsewhere/src-1" }], siblings: [] } },
             });
         await expect(attempt()).rejects.toThrow("k8s sandbox: the index root src-1 does not live under sessionPvcRoot (/sessions)");
-    });
-
-    test("a sibling with no .sandbox mounts read-only with no shadow, because its read-only tree has no mountpoint for one", async () => {
-        const { volumes, mounts } = await podSpecOf({
-            ownRoot: OWN_ROOT,
-            indexRoots: [],
-            siblings: [{ analysisId: "an-3", hostPath: `${SESSION_PVC_ROOT}/an-3`, hasPrivateDir: false }],
-        });
-
-        expect(presentFind(mounts, (m) => m.mountPath === "/an-3")).toEqual({ name: "session", mountPath: "/an-3", subPath: "an-3", readOnly: true });
-        expect(mounts.some((m) => m.name === "shadow")).toBe(false);
-        expect(volumes.map((v) => v.name)).toEqual(["session"]);
     });
 
     test("a read volume of the host lies over the own tree, and under the local folders and the writable folder", async () => {

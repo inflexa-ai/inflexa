@@ -337,9 +337,10 @@ function buildJobSpec(
                 readOnly: true,
             });
             // The exec records of another analysis stay hidden under an empty read-only directory.
-            if (sibling.privatePath !== undefined) volumeMounts.push({ name: SHADOW_VOLUME_NAME, mountPath: sibling.privatePath, readOnly: true });
+            volumeMounts.push({ name: SHADOW_VOLUME_NAME, mountPath: sibling.privatePath, readOnly: true });
         }
-        if (plan.siblingMounts.some((sibling) => sibling.privatePath !== undefined)) volumes.push({ name: SHADOW_VOLUME_NAME, emptyDir: { sizeLimit: "1Ki" } });
+        // In memory: on a disk, an empty directory can use a block of 4 KiB, and the kubelet ends a pod whose volume is above its limit.
+        if (plan.siblingMounts.length > 0) volumes.push({ name: SHADOW_VOLUME_NAME, emptyDir: { medium: "Memory", sizeLimit: "4Ki" } });
     }
 
     if (config.libStorePvc && plan.libsPath) {

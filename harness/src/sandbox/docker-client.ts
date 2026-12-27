@@ -458,9 +458,7 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                         ...plan.siblingMounts.map((sibling) => `${sibling.hostPath}:${sibling.containerPath}:ro`),
                     ];
                     // The exec records of another analysis stay hidden under an empty read-only directory.
-                    const shadows = Object.fromEntries(
-                        plan.siblingMounts.flatMap((sibling) => (sibling.privatePath === undefined ? [] : [[sibling.privatePath, "ro,size=4k"]])),
-                    );
+                    const shadows = Object.fromEntries(plan.siblingMounts.map(({ privatePath }) => [privatePath, "ro,size=4k"]));
 
                     const createFailed = (status: number | undefined, cause: unknown): SandboxError => ({
                         type: "container_create_failed",

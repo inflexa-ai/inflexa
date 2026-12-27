@@ -277,7 +277,7 @@ describe("sandboxWriteTail", () => {
 
 describe("buildMountPlan read mounts", () => {
     const source = (indexRootId: string) => ({ indexRootId, hostPath: `/host/sources/${indexRootId}/files` });
-    const sibling = (analysisId: string) => ({ analysisId, hostPath: `/host/analyses/${analysisId}`, hasPrivateDir: true });
+    const sibling = (analysisId: string) => ({ analysisId, hostPath: `/host/analyses/${analysisId}` });
 
     test("mounts each source under /project and each sibling at its id, in the order of the view", () => {
         const plan = buildMountPlan(COORDS, { libs: false }, { indexRoots: [source("s-2"), source("s-1")], siblings: [sibling("an-3"), sibling("an-2")] });
@@ -290,11 +290,6 @@ describe("buildMountPlan read mounts", () => {
             { analysisId: "an-2", hostPath: "/host/analyses/an-2", containerPath: "/an-2", privatePath: "/an-2/.sandbox" },
         ]);
         expect(plan.env.PROVENANCE_WATCH_DIRS).toBe("/an-1,/project,/an-3,/an-2");
-    });
-
-    test("gives no private path to a sibling whose tree holds no .sandbox", () => {
-        const plan = buildMountPlan(COORDS, { libs: false }, { indexRoots: [], siblings: [{ ...sibling("an-2"), hasPrivateDir: false }] });
-        expect(plan.siblingMounts).toEqual([{ analysisId: "an-2", hostPath: "/host/analyses/an-2", containerPath: "/an-2" }]);
     });
 
     test("mounts no sibling that is the own analysis or the project root, and each id once", () => {
@@ -375,7 +370,7 @@ describe("buildMountPlan with a read volume of the host", () => {
     test("refuses an index root or a sibling of the session volume beside it", () => {
         const volume = { volume: { emptyDir: {} }, mounts: [], localFolders: [] };
         const indexRoots = [{ indexRootId: "ir-1", hostPath: "/host/ir-1" }];
-        const siblings = [{ analysisId: "an-2", hostPath: "/host/an-2", hasPrivateDir: false }];
+        const siblings = [{ analysisId: "an-2", hostPath: "/host/an-2" }];
         expect(() => buildMountPlan(COORDS, { libs: false }, { indexRoots, siblings: [], volume })).toThrow("come from the volume");
         expect(() => buildMountPlan(COORDS, { libs: false }, { indexRoots: [], siblings, volume })).toThrow("come from the volume");
     });

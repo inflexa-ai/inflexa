@@ -335,10 +335,10 @@ export type SandboxReadMounts = {
     /** Each index root to mount at `/project/{indexRootId}`: the host directory of its staged files, which exists. */
     readonly indexRoots: readonly { readonly indexRootId: string; readonly hostPath: string }[];
     /**
-     * Each other analysis to mount at `/{analysisId}`, with the host root of its tree, which exists. `hasPrivateDir`
-     * tells whether the tree holds `.sandbox`: only then is there a mountpoint for the mount that hides it.
+     * Each other analysis to mount at `/{analysisId}`, with the host root of its tree. The root holds the directory
+     * `.sandbox`, thus the mount that hides it has a mountpoint.
      */
-    readonly siblings: readonly { readonly analysisId: string; readonly hostPath: string; readonly hasPrivateDir: boolean }[];
+    readonly siblings: readonly { readonly analysisId: string; readonly hostPath: string }[];
     /** The volume of the host with the index roots, the siblings, and the stored outputs. With it, the two lists are empty. */
     readonly volume?: SandboxReadVolume;
 };
