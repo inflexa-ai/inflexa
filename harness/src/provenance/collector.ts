@@ -406,6 +406,16 @@ export class ProvenanceCollector {
     }
 
     /**
+     * A command with an unknown list of writes ran: it can have replaced each file of the step, thus no file keeps its
+     * writer. {@link keepUnchangedFileToolWrite} gives the writer back to a file that a tool wrote and that did not change.
+     */
+    supersedeAll(): void {
+        for (const outputPath of [...this.fileToolRecords.keys(), ...this.commandRecords.keys()]) this.supersede(outputPath);
+        this.fileToolRecords.clear();
+        this.commandRecords.clear();
+    }
+
+    /**
      * A read of a file of this step, with the hash of the latest version that a tool wrote at that path. A read of a
      * path that no record holds, or whose latest version has no hash yet, stays as it is.
      */
@@ -427,7 +437,7 @@ export class ProvenanceCollector {
      * bytes on disk after the step.
      */
     keepUnchangedFileToolWrite(outputPath: string, hash: string): void {
-        if (!this.commandRecords.has(outputPath)) return;
+        if (this.fileToolRecords.has(outputPath)) return;
         let at = this.supersededRecords.length - 1;
         while (at >= 0 && this.supersededRecords[at]?.outputPath !== outputPath) at--;
         const version = this.supersededRecords[at];

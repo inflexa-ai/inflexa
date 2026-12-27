@@ -147,6 +147,8 @@ export type ProvenanceFrameEntry = z.infer<typeof ProvenanceFrameEntrySchema>;
  */
 export const ProvenanceFrameSchema = z.object({
     disabled: z.boolean().default(false),
+    /** The host dropped the list, because the answer of the sandbox passed the limit. The command ran to its end. */
+    truncated: z.boolean().optional(),
     reads: z.array(ProvenanceFrameEntrySchema).default([]),
     writes: z.array(ProvenanceFrameEntrySchema).default([]),
     /**

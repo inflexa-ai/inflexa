@@ -24,6 +24,7 @@ import { err, ok, Result } from "neverthrow";
 import { untracedFetch } from "../lib/otel-spans.js";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { presentFirst } from "../lib/present.js";
+import { readBodyUpTo } from "../lib/read-body.js";
 import { toThrowable, unwrapOrThrow } from "../lib/result.js";
 import { EXEC_STREAM_BYTE_CAP } from "../tools/workspace/result-bounds.js";
 import { createEscalationPolicy, probeLiveness, syntheticFailureReason, syntheticFailureResult } from "./liveness.js";
@@ -31,6 +32,15 @@ import { PollResponseSchema, type ExecEmit, type ExecRequest, type ExecResult, t
 
 const SUBMIT_HTTP_TIMEOUT_MS = 30_000;
 const POLL_HTTP_TIMEOUT_MS = 10_000;
+
+const MIB = 1024 * 1024;
+/**
+ * The most that the host reads of the answer to one poll. A command decides how many files its answer names, and all
+ * commands share the memory of the host. A list of 100,000 reads and 100,000 writes has about 37 MB.
+ */
+const MAX_ANSWER_BYTES = 64 * MIB;
+/** The most that the host reads of an answer that carries no result. */
+const MAX_NOTE_BYTES = 64 * 1024;
 
 /**
  * Two-phase poll cadence: 1.5 s for the first 40 polls (about the first minute
@@ -268,11 +278,11 @@ async function submitExec(fetchImpl: typeof fetch, ref: SandboxRef, body: Submit
             return { kind: "unreachable", cause };
         }
         if (res.status !== 202) {
-            const text = await res.text().catch(() => "");
+            const { text } = await readBodyUpTo(res, MAX_NOTE_BYTES).catch(() => ({ text: "" }));
             throw Object.assign(new Error(`submitExec: sandbox-server returned ${res.status} for execId=${body.execId}: ${text}`), { statusCode: res.status });
         }
         // Read and discard the ack, so the socket is released.
-        await res.text().catch(() => "");
+        await readBodyUpTo(res, MAX_NOTE_BYTES).catch(() => undefined);
         return { kind: "accepted" };
     } finally {
         clearTimeout(timer);
@@ -286,7 +296,12 @@ async function submitExec(fetchImpl: typeof fetch, ref: SandboxRef, body: Submit
  * 401 is `unavailable` and the loop keeps waiting (bounded by the deadline).
  * A 401 is `refused`: the server refused the exec token.
  */
-type PolledSnapshot = { readonly kind: "ok"; readonly raw: string } | { readonly kind: "unavailable"; readonly detail: string } | { readonly kind: "refused" };
+type PolledSnapshot =
+    | { readonly kind: "ok"; readonly raw: string; readonly whole: boolean }
+    /** The answer has more than the limit, and events were asked for. It keeps no text: the next request can need the same memory. */
+    | { readonly kind: "cut" }
+    | { readonly kind: "unavailable"; readonly detail: string }
+    | { readonly kind: "refused" };
 
 async function pollOnce(fetchImpl: typeof fetch, ref: SandboxRef, execId: string, cursor: number, authorization: string): Promise<PolledSnapshot> {
     const controller = new AbortController();
@@ -299,14 +314,16 @@ async function pollOnce(fetchImpl: typeof fetch, ref: SandboxRef, execId: string
             signal: controller.signal,
         });
         if (res.status === 401) {
-            await res.text().catch(() => "");
+            await readBodyUpTo(res, MAX_NOTE_BYTES).catch(() => undefined);
             return { kind: "refused" };
         }
         if (!res.ok) {
-            await res.text().catch(() => "");
+            await readBodyUpTo(res, MAX_NOTE_BYTES).catch(() => undefined);
             return { kind: "unavailable", detail: `status ${res.status}` };
         }
-        return { kind: "ok", raw: await res.text() };
+        const { text, whole } = await readBodyUpTo(res, MAX_ANSWER_BYTES);
+        if (!whole && cursor !== PAST_EACH_EVENT) return { kind: "cut" };
+        return { kind: "ok", raw: text, whole };
     } catch (cause) {
         return { kind: "unavailable", detail: errorMessageOf(cause) ?? textOf(cause) };
     } finally {
@@ -347,13 +364,22 @@ async function pollExec(
 
     for (;;) {
         pollAttempt += 1;
-        const polled = await pollOnce(fetchImpl, ref, execId, cursor, authorization);
+        let polled = await pollOnce(fetchImpl, ref, execId, cursor, authorization);
+        // The events come before the result and can push it past the limit. The second request asks for no event, and the
+        // warning about a hole in the sequence then reports them.
+        if (polled.kind === "cut") {
+            await output.confirm();
+            polled = await pollOnce(fetchImpl, ref, execId, PAST_EACH_EVENT, authorization);
+        }
         await output.confirm();
         // The token of a machine does not change, thus a refusal does not pass with time.
         if (polled.kind === "refused") return err(new Error(`exec[${execId}]: sandbox-server refused the exec token of machine ${ref.sandboxId}`));
 
         if (polled.kind === "ok") {
-            const parsed = parsePoll(polled.raw);
+            const raw = polled.whole ? polled.raw : withoutFileList(polled.raw);
+            if (raw === undefined) return err(new Error(`exec[${execId}]: the answer of the sandbox passed ${MAX_ANSWER_BYTES / MIB} MiB before its result`));
+            if (!polled.whole) warn(`exec[${execId}]: the list of the files of the command passed ${MAX_ANSWER_BYTES / MIB} MiB and is dropped`);
+            const parsed = parsePoll(raw);
             if (parsed.isErr()) return err(parsed.error);
             const resp = parsed.value;
             // Each event is emitted at most once, whatever `since` the server applied.
@@ -364,9 +390,7 @@ async function pollExec(
             const nextSeq = newEvents.length > 0 ? presentFirst(newEvents, "the new sandbox event").seq : resp.cursor > cursor ? resp.cursor + 1 : cursor + 1;
             const lost = nextSeq - cursor - 1;
             if (lost > 0) {
-                warn(
-                    `exec[${execId}]: ${lost} progress event(s) (seq ${cursor + 1}-${cursor + lost}) shed by the sandbox ring before delivery; the terminal result is unaffected`,
-                );
+                warn(`exec[${execId}]: ${lost} progress event(s) (seq ${cursor + 1}-${cursor + lost}) lost before delivery; the terminal result is unaffected`);
             }
             // Forwarded before the return, thus trailing progress lands ahead of the result.
             await output.give({ payloads: newEvents.map((ev) => ev.payload), chars: polled.raw.length });
@@ -397,6 +421,21 @@ async function pollExec(
         const intervalMs = pollAttempt <= FAST_POLL_ATTEMPTS ? FAST_POLL_INTERVAL_MS : SLOW_POLL_INTERVAL_MS;
         await wait(Math.min(intervalMs, remainingMs, output.validForMs()));
     }
+}
+
+/** The cursor of a request that asks for no event. */
+const PAST_EACH_EVENT = Number.MAX_SAFE_INTEGER;
+
+const FILE_LIST_FIELD = ',"provenance":';
+
+/**
+ * The start of a poll answer, as a whole answer with no list of files. The server writes the list after the exit code and
+ * the output, and JSON escapes each quote of a text, thus the last field name outside a text is the one of the list.
+ * `undefined`: the answer was cut before the list.
+ */
+function withoutFileList(start: string): string | undefined {
+    const at = start.lastIndexOf(FILE_LIST_FIELD);
+    return at === -1 ? undefined : `${start.slice(0, at)}${FILE_LIST_FIELD}{"truncated":true}}}`;
 }
 
 const parsePoll = Result.fromThrowable((raw: string) => parseJsonAs(raw, PollResponseSchema), toThrowable);

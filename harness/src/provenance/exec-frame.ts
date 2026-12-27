@@ -76,12 +76,16 @@ export function feedExecFrame(args: FeedExecFrameArgs): void {
     // `?.` through every diagnostic.
     const logger = (args.logger ?? createNoopLogger()).named("exec-frame");
 
-    if (!provenance || provenance.disabled) {
+    if (!provenance || provenance.disabled || provenance.truncated === true) {
         // The sandbox failed to start its tracker, so this command's file
         // operations were never captured. The record below is empty rather than
         // complete, and downstream nothing distinguishes the two — say so here or
         // the gap ships looking like a command that touched no files.
         if (provenance?.disabled) logger.warn("sandbox reported provenance disabled — no file operations captured for this command", { command: cmd });
+        if (provenance?.truncated === true) {
+            logger.warn("the list of the files of this command passed the limit — the lineage of the step is incomplete", { command: cmd });
+            collector.supersedeAll();
+        }
         collector.recordCommandExecution(cmd, [...cmdArgs], code, duration, [], scriptPath, []);
         return;
     }

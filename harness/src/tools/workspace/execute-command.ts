@@ -102,7 +102,7 @@ type ExecCallRecord = {
 type ExecuteCommandResult = { readonly status: "ok"; readonly note?: string } & BoundedExecResult;
 
 /** What the agent must know about a result that is not a plain exit: a timeout, a dropped end of a stream, or an ended sandbox. */
-export function execNote(result: BoundedExecResult): string | undefined {
+export function execNote(result: BoundedExecResult, provenance?: ProvenanceFrame): string | undefined {
     const notes: string[] = [];
     if (result.syntheticFailure?.reason === "sandbox-no-exec-token") {
         notes.push("The sandbox of the lease is from before the exec token, thus the command did not run. The next command runs on a new sandbox.");
@@ -117,6 +117,11 @@ export function execNote(result: BoundedExecResult): string | undefined {
     if (result.timedOut) notes.push("The timeout stopped the command.");
     if (result.stdoutTruncated || result.stderrTruncated) {
         notes.push(`A stream passed the cap of ${EXEC_STREAM_BYTE_CAP / (1024 * 1024)} MiB, and its end was dropped. Write long output to a log file.`);
+    }
+    if (provenance?.truncated === true) {
+        notes.push(
+            "The command touched too many files, thus the list of the files that it read and wrote is incomplete. Its output files are on the disk and stay outputs of the step.",
+        );
     }
     return notes.length === 0 ? undefined : notes.join(" ");
 }
@@ -204,7 +209,7 @@ export function createExecuteCommandTool(
             const result = ran.value;
 
             const execResult = boundExecResult(result);
-            const note = execNote(execResult);
+            const note = execNote(execResult, result.provenance);
             const bounded: ExecuteCommandResult = note === undefined ? { status: "ok", ...execResult } : { status: "ok", ...execResult, note };
             if (!lineageCollector || !mountRoot) return ok(bounded);
             const record: ExecCallRecord = {

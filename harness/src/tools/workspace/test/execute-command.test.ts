@@ -291,6 +291,25 @@ describe("execute_command with no lease", () => {
     });
 });
 
+describe("a command whose list of files passed the limit", () => {
+    it("ends well, and its result says that the list is incomplete", async () => {
+        const provenance = { disabled: false, truncated: true, reads: [], writes: [], deletes: [] };
+        const client = makeFakeClient({ result: { execId: "wf1:7", exitCode: 0, stdout: "done", stderr: "", durationMs: 5, timedOut: false, provenance } });
+        const lineageCollector = new ProvenanceCollector({ stepId: "step1", runId: "run-abc" });
+        const tool = createExecuteCommandTool({
+            lease: leaseOverClient(client, makeSandboxRef()),
+            defaultCwd: DEFAULT_CWD,
+            lineageCollector,
+            mountRoot: "/analysis-001",
+        });
+
+        const output = await awaitOk(tool.execute({ command: ["python3", "many.py"] }, makeToolContext().ctx));
+
+        expect(output).toMatchObject({ status: "ok", exitCode: 0, stdout: "done" });
+        expect(JSON.stringify(output)).toContain("the list of the files that it read and wrote is incomplete");
+    });
+});
+
 describe("execNote — a machine with no exec token", () => {
     it("says that the command did not run, not that the sandbox ended under it", () => {
         const note = execNote({

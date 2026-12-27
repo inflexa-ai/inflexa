@@ -30,6 +30,8 @@ import type { Connectable } from "../lib/db-result.js";
 import { passGate } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { recordLeaseWait, recordMachineReplaced, recordMachineStart, type MachineReplacementCause } from "../lib/metrics.js";
+import { safeParseJsonAs } from "../lib/parse-json.js";
+import { readBodyUpTo } from "../lib/read-body.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
@@ -97,6 +99,8 @@ const HEALTH_TIMEOUT_MS = 10_000;
  * The health answer of sandbox-server. An image that predates the count answers with no count, and the module then
  * reads the machine as busy: an idle removal on a guess could stop a command that runs.
  */
+/** The most that the host reads of a health answer. */
+const MAX_HEALTH_BYTES = 64 * 1024;
 const HealthSchema = z.object({ runningExecs: z.number().int().nonnegative().optional() });
 
 /** The spawn settings of a consumer, beside the size. */
@@ -379,7 +383,9 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         try {
             const response = await fetchImpl(`http://${machine.host}:${machine.port}/health`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
             if (!response.ok) return "unreachable";
-            const health = HealthSchema.safeParse(await response.json());
+            const { text, whole } = await readBodyUpTo(response, MAX_HEALTH_BYTES);
+            if (!whole) return "unreachable";
+            const health = safeParseJsonAs(text, HealthSchema);
             return health.success ? (health.data.runningExecs ?? 1) : 1;
         } catch {
             return "unreachable";
