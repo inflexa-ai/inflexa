@@ -253,7 +253,7 @@ describe("palette provenance export", () => {
     /** A client whose server answers each request with `status` and `body`, recording the URL and the JSON body of each request. */
     function answering(status: number, body: unknown, seen: { url: string; body: unknown }[]): ClientOpts {
         return {
-            discover: () => ok({ baseUrl: "http://server.test", token: "t" }),
+            discover: () => okAsync({ baseUrl: "http://server.test", token: "t" }),
             fetch: (url, init) =>
                 Promise.try(() => {
                     seen.push({ url, body: parsedJson(requestBodyText(init), z.json()) });
@@ -433,7 +433,7 @@ describe("analysis delete (client)", () => {
 describe("view.status", () => {
     test("resolves the folder of the workspace with no sighting", async () => {
         const bodies: unknown[] = [];
-        const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => ok({ baseUrl: "http://server.test", token: "t" }));
+        const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => okAsync({ baseUrl: "http://server.test", token: "t" }));
         const fetch = spyOn(DEFAULT_CLIENT_OPTS, "fetch").mockImplementation((_url, init) =>
             Promise.try(() => {
                 bodies.push(parsedJson(requestBodyText(init), z.json()));
@@ -467,7 +467,7 @@ describe("view.status", () => {
 describe("the busy read before a delete", () => {
     test("analysis.rename opens its dialog with no read of the server", async () => {
         const urls: string[] = [];
-        const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => ok({ baseUrl: "http://server.test", token: "t" }));
+        const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => okAsync({ baseUrl: "http://server.test", token: "t" }));
         const fetch = spyOn(DEFAULT_CLIENT_OPTS, "fetch").mockImplementation((url) => {
             urls.push(url);
             return Promise.resolve(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
@@ -493,7 +493,7 @@ describe("the busy read before a delete", () => {
 
     test("analysis.delete reads GET {A} with touch=false", async () => {
         const urls: string[] = [];
-        const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => ok({ baseUrl: "http://server.test", token: "t" }));
+        const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => okAsync({ baseUrl: "http://server.test", token: "t" }));
         const fetch = spyOn(DEFAULT_CLIENT_OPTS, "fetch").mockImplementation((url) => {
             urls.push(url);
             return Promise.resolve(

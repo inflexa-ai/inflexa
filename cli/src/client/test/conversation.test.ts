@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ok } from "neverthrow";
+import { okAsync } from "neverthrow";
 import type { ClientOpts } from "../api.ts";
 import type { AgentList } from "../../api/conversation.ts";
 import {
@@ -24,7 +24,7 @@ function withFetch(respond: () => Response): { opts: ClientOpts; urls: string[] 
     const urls: string[] = [];
     return {
         opts: {
-            discover: () => ok({ baseUrl: BASE, token: "tok" }),
+            discover: () => okAsync({ baseUrl: BASE, token: "tok" }),
             fetch: (url) => {
                 urls.push(url);
                 return Promise.resolve(respond());
@@ -42,7 +42,7 @@ function recording(respond: () => Response): { opts: ClientOpts; sent: Sent[] } 
     const sent: Sent[] = [];
     return {
         opts: {
-            discover: () => ok({ baseUrl: BASE, token: "tok" }),
+            discover: () => okAsync({ baseUrl: BASE, token: "tok" }),
             fetch: (url, init) => {
                 sent.push({
                     method: init.method ?? "GET",

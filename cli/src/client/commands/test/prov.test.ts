@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test, type Mock } from "bun:test";
-import { ok } from "neverthrow";
+import { okAsync } from "neverthrow";
 
 import type { ProvRunList, ProvRunSummaryView } from "../../../api/provenance.ts";
 import type { ClientOpts } from "../../api.ts";
@@ -10,7 +10,7 @@ const ANALYSIS = { id: "a1", name: "liver" } as const;
 function serverOf(routes: Record<string, unknown>): { opts: ClientOpts; requests: string[] } {
     const requests: string[] = [];
     const opts: ClientOpts = {
-        discover: () => ok({ baseUrl: "http://server.test", token: "t" }),
+        discover: () => okAsync({ baseUrl: "http://server.test", token: "t" }),
         fetch: (url, init) => {
             const { pathname, search } = new URL(url);
             const key = `${init.method ?? "GET"} ${pathname}`;

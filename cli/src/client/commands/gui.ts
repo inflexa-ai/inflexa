@@ -1,9 +1,9 @@
-import { ok, type ResultAsync } from "neverthrow";
+import type { ResultAsync } from "neverthrow";
 
 import { NONCE_LIFETIME_MS } from "../../api/browser_session.ts";
 import { fail } from "../../lib/cli.ts";
 import { openUrl, signInOpenHint, type OpenExternalError } from "../../lib/open_external.ts";
-import { DEFAULT_CLIENT_OPTS, describeClientError, type ClientOpts } from "../api.ts";
+import { DEFAULT_CLIENT_OPTS, describeClientError, proveServer, type ClientOpts } from "../api.ts";
 import { requestSessionNonce } from "../browser_session.ts";
 
 /** What `inflexa gui` reads, prints, and opens. Tests replace each one. */
@@ -26,11 +26,11 @@ export const DEFAULT_GUI_OPTS: GuiOpts = {
  * opener starts, not when a browser shows the page.
  */
 export async function gui(opts: GuiOpts = DEFAULT_GUI_OPTS): Promise<void> {
-    const endpoint = opts.discover().match(
+    const endpoint = await opts.discover().match(
         (found) => found,
         (e) => fail(describeClientError(e)),
     );
-    const { nonce } = (await requestSessionNonce({ ...opts, discover: () => ok(endpoint) })).match(
+    const { nonce } = (await requestSessionNonce({ ...opts, discover: (signal) => proveServer(endpoint, opts.fetch, signal) })).match(
         (found) => found,
         (e) => fail(describeClientError(e)),
     );

@@ -2020,7 +2020,7 @@ describe("POST {A}/run/:runId/retry", () => {
     test("the client of the terminal UI starts the retry through this route, and reads the message of a refusal", async () => {
         const analysisId = seedAnalysis();
         const optsOf = (app: Hono<ServerEnv<Runtime>>): ClientOpts => ({
-            discover: () => ok({ baseUrl: "http://127.0.0.1", token: "t" }),
+            discover: () => okAsync({ baseUrl: "http://127.0.0.1", token: "t" }),
             fetch: (url, init) => Promise.resolve(app.request(url, init)),
         });
         const { app, inputs } = retryApp(() => okAsync(retried));

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ok } from "neverthrow";
+import { okAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { FarmLinkView } from "../../../api/store.ts";
@@ -14,7 +14,7 @@ describe("store link", () => {
         const sent: { url: string; body: unknown }[] = [];
         const linked: FarmLinkView = { linked: ["igraph==0.11.8"], storeDirs: 3 };
         const opts: ClientOpts = {
-            discover: () => ok({ baseUrl: "http://store.test", token: "t" }),
+            discover: () => okAsync({ baseUrl: "http://store.test", token: "t" }),
             fetch: (url, init) =>
                 Promise.try(() => {
                     sent.push({ url, body: parsedJson(requestBodyText(init), z.json()) });

@@ -25,6 +25,7 @@ import {
     instanceLockHolder,
     instanceLockPath,
     isProcessAlive,
+    processIdentity,
     releaseInstanceLock,
     SERVER_SPAWN_LOCK_KEY,
     SETUP_RUN_LOCK_KEY,
@@ -32,7 +33,17 @@ import {
     type ProcessIdentity,
 } from "../lib/lock.ts";
 import { ownInstall } from "../modules/update/channel.ts";
-import { DEFAULT_CLIENT_OPTS, describeClientError, readServerDiscovery, request, serverBaseUrl, type ClientError, type ClientOpts } from "./api.ts";
+import {
+    DEFAULT_CLIENT_OPTS,
+    describeClientError,
+    proveServer,
+    readServerDiscovery,
+    request,
+    serverBaseUrl,
+    unprovenMessage,
+    type ClientError,
+    type ClientOpts,
+} from "./api.ts";
 
 /** The upper bound of one probe of a server. A local listener answers in milliseconds. */
 const PROBE_TIMEOUT_MS = 2_000;
@@ -98,6 +109,8 @@ export type ServerError =
     | { readonly type: "discovery_unreadable"; readonly path: string; readonly cause: unknown }
     /** A listener on the port of the file answered the probe with an error, for example a token that does not match. */
     | { readonly type: "refused"; readonly discovery: ServerDiscovery; readonly error: ClientError }
+    /** The port of the file answers, and the listener did not prove that it is the server of the file. It got no token. */
+    | { readonly type: "unproven"; readonly discovery: ServerDiscovery }
     /** No server answers, and this client does not start one (`INFLEXA_SERVER_FILE` names the server). */
     | { readonly type: "not_running"; readonly path: string }
     /** The discovery file names a server on a different host, which shares this data folder. */
@@ -130,10 +143,8 @@ export const DEFAULT_SERVER_LOOKUP_OPTS: ServerLookupOpts = {
 /** The client options of the server that `discovery` names, with an upper bound on each request. */
 export function serverClient(discovery: ServerDiscovery, fetchFn: ServerLookupOpts["fetch"], timeoutMs: number): ClientOpts {
     const endpoint = { baseUrl: serverBaseUrl(discovery.port), token: discovery.token };
-    return {
-        discover: () => ok(endpoint),
-        fetch: (url, init) => fetchFn(url, { ...init, signal: init.signal ?? AbortSignal.timeout(timeoutMs) }),
-    };
+    const bounded: ClientOpts["fetch"] = (url, init) => fetchFn(url, { ...init, signal: init.signal ?? AbortSignal.timeout(timeoutMs) });
+    return { discover: (signal) => proveServer(endpoint, bounded, signal), fetch: bounded };
 }
 
 /** The process that a discovery file names, for the same liveness rule as a lock file. */
@@ -142,16 +153,18 @@ export function discoveryProcess(discovery: ServerDiscovery): ProcessIdentity {
 }
 
 /**
- * Read the discovery file, and probe the server that it names with `GET /api/v1/server`. An answer that accepts
- * the token proves a server of this machine, whatever machine id the file names. With no such answer, a file of
- * a different machine names the server of that host, and on this machine a dead or a reused pid is a stale file.
- * This writes nothing, thus a read-only command can call it.
+ * Read the discovery file, and probe the server that it names with `GET /api/v1/server`. On this machine, a dead or a
+ * reused pid is a stale file, and its port gets no request: a different program can hold it. A listener that proves
+ * itself is a server of this machine, whatever machine id the file names. With no proof, a file of a different machine
+ * names the server of that host. This writes nothing, thus a read-only command can call it.
  */
 export async function lookupServer(opts: ServerLookupOpts = DEFAULT_SERVER_LOOKUP_OPTS): Promise<Result<ServerLookup, ServerError>> {
     const read = opts.readDiscovery(opts.discoveryPath);
     if (read.isErr()) return err({ type: "discovery_unreadable", path: opts.discoveryPath, cause: read.error.cause });
     const discovery = read.value;
     if (discovery === null) return ok({ kind: "none" });
+    // A file of a different host counts as alive here.
+    if (!opts.isProcessAlive(discoveryProcess(discovery))) return ok({ kind: "stale", discovery });
     // The probe limit is the signal of the request, thus a port that takes the probe and does not answer gives `aborted`.
     const probe = await fetchServerState(serverClient(discovery, opts.fetch, opts.probeTimeoutMs), AbortSignal.timeout(opts.probeTimeoutMs));
     if (probe.isOk()) return ok({ kind: "answering", discovery, state: probe.value });
@@ -160,11 +173,14 @@ export async function lookupServer(opts: ServerLookupOpts = DEFAULT_SERVER_LOOKU
     const host = foreignHost(discoveryProcess(discovery));
     if (host !== null) return err({ type: "other_host", path: opts.discoveryPath, discovery, host });
     switch (probe.error.type) {
+        case "unproven":
+            return err({ type: "unproven", discovery });
         case "http":
         case "bad_json":
             return err({ type: "refused", discovery, error: probe.error });
         case "unreachable":
         case "aborted":
+            // The process can end during the probe.
             return ok(opts.isProcessAlive(discoveryProcess(discovery)) ? { kind: "silent", discovery, probe: probe.error.type } : { kind: "stale", discovery });
         default: {
             const exhaustive: never = probe.error;
@@ -204,6 +220,8 @@ export type ServerStopOpts = ServerLookupOpts & {
     /** The interval of the liveness read of the process while a stop waits for the exit. */
     readonly exitPollMs: number;
     readonly stopWaitMs: Record<ShutdownMode, number>;
+    /** Ask the process of the file to stop with a signal. False when the process is not proven, or does not take it. */
+    readonly signalStop: (discovery: ServerDiscovery) => boolean;
     readonly logPath: string;
 };
 
@@ -230,6 +248,7 @@ export const DEFAULT_ENSURE_SERVER_OPTS: EnsureServerOpts = {
     startWaitMs: SERVER_START_WAIT_MS,
     exitPollMs: 250,
     stopWaitMs: SERVER_STOP_WAIT_MS,
+    signalStop: signalServer,
     logPath: env.serverLogPath,
     autoStart: env.serverAutoStart,
     acquireSpawnLock: () => acquireInstanceLock(SERVER_SPAWN_LOCK_KEY),
@@ -371,7 +390,35 @@ export async function stopServer(
             ? ` It waits up to ${SHUTDOWN_DRAIN_LIMIT_MS / 1000} s for ${turns} running chat turn${turns === 1 ? "" : "s"}.`
             : "";
     say(`Stopping the Inflexa server (pid ${discovery.pid}).${waitTurns}`);
-    const waitMs = opts.stopWaitMs[mode];
+    return waitForExit(discovery, opts.stopWaitMs[mode], opts);
+}
+
+/**
+ * Stop a server that cannot prove itself, for example one of an older version: with a signal to the process of the
+ * discovery file, thus the listener on the port gets nothing. The signal starts the same stop as the mode `now`.
+ */
+export async function stopUnprovenServer(discovery: ServerDiscovery, opts: ServerStopOpts, say: (line: string) => void): Promise<Result<void, string>> {
+    if (!opts.signalStop(discovery)) {
+        return err(
+            `The program at ${serverBaseUrl(discovery.port)} did not prove that it is your Inflexa server, thus it got no stop request. ` +
+                `If process ${discovery.pid} is an Inflexa server, end it. If not, remove ${printable(opts.discoveryPath)}.`,
+        );
+    }
+    say(`Stopping the Inflexa server (pid ${discovery.pid}) with a signal, because it cannot prove itself on its port.`);
+    return waitForExit(discovery, opts.stopWaitMs.now, opts);
+}
+
+/** Send SIGTERM to the process of `discovery`, when its start time proves that it is the process that wrote the file. */
+export function signalServer(discovery: ServerDiscovery): boolean {
+    const own = discoveryProcess(discovery);
+    if (own.start === null || foreignHost(own) !== null || processIdentity(own.pid).start !== own.start) return false;
+    return Result.fromThrowable(
+        () => process.kill(own.pid, "SIGTERM"),
+        () => false,
+    )().unwrapOr(false);
+}
+
+async function waitForExit(discovery: ServerDiscovery, waitMs: number, opts: ServerStopOpts): Promise<Result<void, string>> {
     const start = opts.now();
     while (opts.isProcessAlive(discoveryProcess(discovery))) {
         if (opts.now() - start >= waitMs) {
@@ -463,6 +510,8 @@ export function describeServerError(e: ServerError): string {
             return `Could not read the server discovery file ${printable(e.path)} (${describeCause(e.cause)}).`;
         case "refused":
             return `The Inflexa server at ${serverBaseUrl(e.discovery.port)} (pid ${e.discovery.pid}) refused the request: ${describeClientError(e.error)}`;
+        case "unproven":
+            return unprovenMessage(serverBaseUrl(e.discovery.port));
         case "not_running":
             return `No Inflexa server runs: ${printable(e.path)} names none. Start the server with \`inflexa server start\`, then try again.`;
         case "other_host":
@@ -540,16 +589,12 @@ export function describeActivity(activity: ServerActivity): string {
     return activity.stopping === null ? work : `${work} (stopping: ${activity.stopping})`;
 }
 
-/**
- * The discovery record of a live server, or `null`. A server that refuses the probe lives only when its process lives:
- * a different listener can hold the port that a stale file names.
- */
+/** The discovery record of a live server, or `null`. A server of an older version cannot prove itself, and it lives too. */
 async function liveServer(opts: ServerLookupOpts): Promise<Result<ServerDiscovery | null, ServerError>> {
     const found = await lookupServer(opts);
     if (found.isErr()) {
         const e = found.error;
-        if (e.type !== "refused") return err(e);
-        return ok(opts.isProcessAlive(discoveryProcess(e.discovery)) ? e.discovery : null);
+        return e.type === "refused" || e.type === "unproven" ? ok(e.discovery) : err(e);
     }
     const lookup = found.value;
     return ok(lookup.kind === "answering" || lookup.kind === "silent" ? lookup.discovery : null);
@@ -617,8 +662,7 @@ export async function claimSetupRun(command: string, opts: ServerLookupOpts = DE
         instanceLockHolder(SETUP_RUN_LOCK_KEY) === process.pid
             ? (await lookupServer(opts)).match(
                   (lookup) => setupRunRefusal(command, lookup),
-                  // A listener that refuses the probe is no server of this data home when the pid of the file is gone.
-                  (e) => (e.type === "refused" && !opts.isProcessAlive(discoveryProcess(e.discovery)) ? null : describeServerError(e)),
+                  (e) => describeServerError(e),
               )
             : `The marker of the setup run, ${printable(instanceLockPath(SETUP_RUN_LOCK_KEY))}, does not hold this run: the write failed, or the file held a process that is gone. ` +
               `Without the marker, a boot of the server can read the settings that \`${command}\` writes. Run \`${command}\` again.`;
@@ -630,7 +674,7 @@ export async function claimSetupRun(command: string, opts: ServerLookupOpts = DE
 /**
  * Why a setup run must not write now, from the lookup of the server, or `null`. A server in `starting` reads the settings
  * now, and a server that runs a setup step writes them. A server of a different API version reads no marker. A silent
- * server can be in `starting`. A lookup error refuses for the same reason, except a refused probe of a dead pid.
+ * server can be in `starting`. A lookup error refuses for the same reason.
  */
 function setupRunRefusal(command: string, lookup: ServerLookup): string | null {
     switch (lookup.kind) {

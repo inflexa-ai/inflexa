@@ -9,6 +9,7 @@ import { z } from "zod";
 import pkg from "../../../../package.json";
 import { API_VERSION, type ServerActivity, type ServerDiscovery, type ServerState, type ShutdownMode } from "../../../api/server.ts";
 import { bootServerAfterUp, serverLogs, serverStatus, serverStop, stopServerAfterUpgrade, type ServerCommandOpts } from "../server.ts";
+import { SERVER_PROOF_PATH, serverProof } from "../../../lib/server_proof.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { requestBodyText } from "../../../test_support/request_body.ts";
 
@@ -47,6 +48,11 @@ class CommandFailed extends Error {}
 type MachineWorld = {
     file: ServerDiscovery | null;
     answering: boolean;
+    /** False: a server of an older version, or a different program, answers on the port. */
+    proven: boolean;
+    /** Whether the process of the file takes a stop signal. */
+    takesSignal: boolean;
+    signals: number[];
     live: boolean;
     activity: ServerActivity | null;
     stops: ShutdownMode[];
@@ -68,6 +74,9 @@ function machine(): { opts: ServerCommandOpts; out: () => string; world: Machine
     const world: MachineWorld = {
         file: null,
         answering: false,
+        proven: true,
+        takesSignal: true,
+        signals: [],
         live: false,
         activity: IDLE,
         stops: [],
@@ -93,7 +102,11 @@ function machine(): { opts: ServerCommandOpts; out: () => string; world: Machine
         fetch: (url, init) =>
             Promise.try(() => {
                 if (!world.answering) throw new Error("ECONNREFUSED");
-                const path = new URL(url).pathname;
+                const { pathname: path, port, searchParams } = new URL(url);
+                if (path === SERVER_PROOF_PATH && world.proven && world.file !== null) {
+                    return new Response(serverProof(world.file.token, Number(port), searchParams.get("nonce") ?? ""));
+                }
+                if (!world.proven) return Response.json({ error: "unauthorized", message: "Send the token." }, { status: 401 });
                 if (path === "/api/v1/server") return Response.json(world.state);
                 if (path === "/api/v1/server/boot") {
                     world.boots += 1;
@@ -131,6 +144,12 @@ function machine(): { opts: ServerCommandOpts; out: () => string; world: Machine
             return Promise.resolve();
         },
         now: () => clock,
+        signalStop: ({ pid }) => {
+            if (!world.takesSignal) return false;
+            world.signals.push(pid);
+            world.live = false;
+            return true;
+        },
         exitPollMs: 250,
         stopWaitMs: { now: 60_000, drain: 120_000 },
         followPollMs: 500,
@@ -358,6 +377,26 @@ describe("inflexa server stop", () => {
         world.live = true;
         await expect(serverStop({ mode: "now" }, opts)).rejects.toThrow(`End process ${DISCOVERY.pid} to stop it.`);
         expect(world.stops).toEqual([]);
+    });
+
+    test("a server that cannot prove itself, as one of an older version, stops with a signal and gets no request", async () => {
+        const { opts, out, world } = machine();
+        running(world);
+        world.proven = false;
+        await serverStop({ mode: "now" }, opts);
+        expect(world.signals).toEqual([DISCOVERY.pid]);
+        expect(world.stops).toEqual([]);
+        expect(out()).toContain(`Stopped the Inflexa server (pid ${DISCOVERY.pid}).`);
+    });
+
+    test("with no proof, `--drain` fails, and a process that is not proven gets no signal", async () => {
+        const { opts, world } = machine();
+        running(world);
+        world.proven = false;
+        await expect(serverStop({ mode: "drain" }, opts)).rejects.toThrow("Run `inflexa server stop`.");
+        world.takesSignal = false;
+        await expect(serverStop({ mode: "now" }, opts)).rejects.toThrow(`If process ${DISCOVERY.pid} is an Inflexa server, end it.`);
+        expect([world.signals, world.stops]).toEqual([[], []]);
     });
 });
 

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 // reason the query layer imports it rather than spelling it out.
 import { DATA_PROFILE_RUN_LITERAL } from "@inflexa-ai/harness/contracts/data-profile.js";
 import { Hono } from "hono";
-import { ok } from "neverthrow";
+import { okAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { ClientOpts } from "../../../client/api.ts";
@@ -24,7 +24,7 @@ const app = new Hono<ServerEnv>().route("/api/v1/analyses/:analysisId/usage", us
 
 /** The client options of a command that runs in this process against `app`, with no port. */
 const opts: ClientOpts = {
-    discover: () => ok({ baseUrl: "http://server.test", token: "t" }),
+    discover: () => okAsync({ baseUrl: "http://server.test", token: "t" }),
     fetch: (url, init) => Promise.resolve(app.request(url, init)),
 };
 

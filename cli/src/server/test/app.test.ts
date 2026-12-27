@@ -743,7 +743,7 @@ describe("the client against the app (no port)", () => {
     const state: ServerBootState = { ...identity, phase: "ready", connection: { provider: "openai", mode: "direct", model: "gpt-test" } };
     const app = buildApp(idleAppDeps(TOKEN, { boot: heldBoot(state).boot }));
     const clientWith = (token: string): ClientOpts => ({
-        discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token }),
+        discover: () => okAsync({ baseUrl: "http://127.0.0.1:8436", token }),
         fetch: async (url, init) => await app.request(url, init),
     });
 
@@ -774,7 +774,7 @@ describe("the setup client against the app (no port)", () => {
         const fake = heldBoot({ ...identity, phase: "setup_required", missing: ["engine", "postgres"], postgresJob: null });
         const app = buildApp(idleAppDeps(TOKEN, { boot: fake.boot, setup: service }));
         return {
-            opts: { discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token: TOKEN }), fetch: async (url, init) => await app.request(url, init) },
+            opts: { discover: () => okAsync({ baseUrl: "http://127.0.0.1:8436", token: TOKEN }), fetch: async (url, init) => await app.request(url, init) },
             starts: fake.starts,
         };
     }

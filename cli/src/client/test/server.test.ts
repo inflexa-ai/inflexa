@@ -3,14 +3,16 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { err, ok, type Result } from "neverthrow";
+import { err, ok, okAsync, type Result } from "neverthrow";
 
 import pkg from "../../../package.json";
 import { API_VERSION, type ServerActivity, type ServerDiscovery, type ServerState } from "../../api/server.ts";
 import { describeCause } from "../../lib/cause.ts";
 import { env, printable } from "../../lib/env.ts";
+import { SERVER_PROOF_PATH, serverProof } from "../../lib/server_proof.ts";
 import {
     acquireInstanceLock,
+    foreignHost,
     instanceLockPath,
     isProcessAlive,
     machineId,
@@ -83,6 +85,8 @@ type MachineWorld = {
     file: ServerDiscovery | null;
     activity: ServerActivity;
     stops: number[];
+    /** The path of each request that a listener got. */
+    requests: string[];
     /** `hangs`: the port takes the probe and gives no answer until the probe limit aborts it. */
     listening: Map<number, { state: ServerState; status?: number; hangs?: true }>;
     live: Set<number>;
@@ -105,6 +109,7 @@ function machine(): { opts: EnsureServerOpts; world: MachineWorld } {
         file: null,
         activity: IDLE,
         stops: [],
+        requests: [],
         listening: new Map<number, { state: ServerState; status?: number; hangs?: true }>(),
         live: new Set<number>(),
         lockHeldBy: null,
@@ -121,14 +126,20 @@ function machine(): { opts: EnsureServerOpts; world: MachineWorld } {
     const opts: EnsureServerOpts = {
         discoveryPath: "/test/server.dev.json",
         readDiscovery: () => ok(world.file),
-        isProcessAlive: (process) => world.live.has(process.pid),
+        // As the real rule: this machine cannot probe a process of a different one, thus it counts as alive.
+        isProcessAlive: (process) => foreignHost(process) !== null || world.live.has(process.pid),
         fetch: (url, init) => {
-            const { port: portText, pathname } = new URL(url);
+            const { port: portText, pathname, searchParams } = new URL(url);
             const port = Number(portText);
             const listener = world.listening.get(port);
             if (listener === undefined) return Promise.reject(new Error("ECONNREFUSED"));
+            world.requests.push(pathname);
             if (listener.hangs === true) {
                 return new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+            }
+            // A `status` is the answer of a different program to each request, the proof too.
+            if (pathname === SERVER_PROOF_PATH && listener.status === undefined && world.file !== null) {
+                return Promise.resolve(new Response(serverProof(world.file.token, port, searchParams.get("nonce") ?? "")));
             }
             if (pathname === "/api/v1/server/activity") return Promise.resolve(Response.json(world.activity));
             if (pathname === "/api/v1/server/shutdown") {
@@ -156,6 +167,7 @@ function machine(): { opts: EnsureServerOpts; world: MachineWorld } {
         now: () => clock,
         pollMs: 200,
         startWaitMs: 30_000,
+        signalStop: () => false,
         exitPollMs: 250,
         stopWaitMs: { now: 60_000, drain: 120_000 },
         logPath: "/test/logs/server.dev.log",
@@ -193,13 +205,14 @@ describe("ensureServer: connect", () => {
         }
     });
 
-    test("a listener that answers with an error is refused, and nothing starts", async () => {
+    test("a listener with no proof is not used, it gets no other request, and nothing starts", async () => {
         const { opts, world } = machine();
         runServer(world);
         world.listening.set(DISCOVERY.port, { state: STARTING, status: 401 });
         const e = (await ensureServer(opts))._unsafeUnwrapErr();
-        expect(e).toMatchObject({ type: "refused" });
-        expect(describeServerError(e)).toContain("wrong token");
+        expect(e).toMatchObject({ type: "unproven" });
+        expect(describeServerError(e)).toContain("run `inflexa server stop`, then start it again");
+        expect(world.requests).toEqual([SERVER_PROOF_PATH]);
         expect(world.starts).toBe(0);
     });
 });
@@ -912,7 +925,7 @@ describe("the text of the server that a client prints (scenario: A discovery fil
 
     test("the version of the server state is clean after the read (scenario: A server state with an escape sequence)", async () => {
         const opts = {
-            discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token: "tok" }),
+            discover: () => okAsync({ baseUrl: "http://127.0.0.1:8436", token: "tok" }),
             fetch: () => Promise.resolve(Response.json({ ...STARTING, version: "0.1.0\u009b2J" })),
         };
         expect((await fetchServerState(opts))._unsafeUnwrap().version).toBe("0.1.02J");
@@ -923,7 +936,7 @@ describe("the text of the server that a client prints (scenario: A discovery fil
             ...FAILED,
             bootError: { code: "embedding_probe_failed", message: "probe failed — response body: \u001b[2Jok\u202e", detailLines: ["at \u009b31mendpoint"] },
         };
-        const opts = { discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token: "tok" }), fetch: () => Promise.resolve(Response.json(failed)) };
+        const opts = { discover: () => okAsync({ baseUrl: "http://127.0.0.1:8436", token: "tok" }), fetch: () => Promise.resolve(Response.json(failed)) };
         const state = (await fetchServerState(opts))._unsafeUnwrap();
         expect(state.phase === "failed" ? state.bootError : null).toEqual({
             code: "embedding_probe_failed",
@@ -934,7 +947,7 @@ describe("the text of the server that a client prints (scenario: A discovery fil
 
     test("the state of a boot request is clean after the read", async () => {
         const opts = {
-            discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token: "tok" }),
+            discover: () => okAsync({ baseUrl: "http://127.0.0.1:8436", token: "tok" }),
             fetch: () => Promise.resolve(Response.json({ ...STARTING, version: "0.1.0\u009b2J\u202e" }, { status: 202 })),
         };
         expect((await requestServerBoot(opts))._unsafeUnwrap().version).toBe("0.1.02J");
@@ -945,7 +958,7 @@ describe("the text of the server that a client prints (scenario: A discovery fil
             ...FAILED,
             bootError: { code: "embedding_probe_failed", message: "The embedder did not answer.\r\nRun \u001b[2Jinflexa setup.", detailLines: [] },
         };
-        const opts = { discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token: "tok" }), fetch: () => Promise.resolve(Response.json(failed)) };
+        const opts = { discover: () => okAsync({ baseUrl: "http://127.0.0.1:8436", token: "tok" }), fetch: () => Promise.resolve(Response.json(failed)) };
         const state = (await fetchServerState(opts))._unsafeUnwrap();
         expect(state.phase === "failed" ? state.bootError.message : null).toBe("The embedder did not answer.\nRun [2Jinflexa setup.");
     });
@@ -959,7 +972,7 @@ describe("the text of the server that a client prints (scenario: A discovery fil
             connection: { provider: "open\u202eai", mode: "direct", model: "gpt-\u001b[2J\u202e5" },
             stopping: null,
         };
-        const opts = { discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token: "tok" }), fetch: () => Promise.resolve(Response.json(ready)) };
+        const opts = { discover: () => okAsync({ baseUrl: "http://127.0.0.1:8436", token: "tok" }), fetch: () => Promise.resolve(Response.json(ready)) };
         const state = (await fetchServerState(opts))._unsafeUnwrap();
         expect(state.phase === "ready" ? [state.connection.provider, state.connection.model] : null).toEqual(["openai", "gpt-[2J5"]);
     });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ok } from "neverthrow";
+import { okAsync } from "neverthrow";
 
 import { readSessionUsage, usageBreakdown, type SessionUsageSnapshot } from "../usage_dialog.tsx";
 import type { UsageGrouping, UsageTotals, UsageView } from "../../../../api/usage.ts";
@@ -163,7 +163,7 @@ describe("usageBreakdown", () => {
  */
 function serverWith(views: Partial<Record<UsageGrouping, UsageView>>, seen: string[]): ClientOpts {
     return {
-        discover: () => ok({ baseUrl: "http://server.test", token: "t" }),
+        discover: () => okAsync({ baseUrl: "http://server.test", token: "t" }),
         fetch: (url) =>
             Promise.try(() => {
                 seen.push(url);

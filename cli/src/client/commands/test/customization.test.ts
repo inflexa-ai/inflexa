@@ -140,7 +140,7 @@ describe("inflexa mcp auth", () => {
         const lines: string[] = [];
         const opened: string[] = [];
         const opts: McpAuthOpts = {
-            discover: () => ok({ baseUrl: "http://server.test", token: "t" }),
+            discover: () => okAsync({ baseUrl: "http://server.test", token: "t" }),
             fetch: () => Promise.resolve(new Response(body, { headers: { "Content-Type": "text/event-stream" } })),
             write: (line) => {
                 lines.push(line);
@@ -181,7 +181,7 @@ describe("inflexa mcp auth", () => {
         });
         const lines: string[] = [];
         const opts: McpAuthOpts = {
-            discover: () => ok({ baseUrl: "http://server.test", token: "t" }),
+            discover: () => okAsync({ baseUrl: "http://server.test", token: "t" }),
             fetch: () => Promise.resolve(new Response(body, { headers: { "Content-Type": "text/event-stream" } })),
             write: (line) => lines.push(line),
             open: () => errAsync({ type: "no_display", reason: "disabled" }),

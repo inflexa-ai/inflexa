@@ -32,7 +32,9 @@ import {
     removeStaleDiscovery,
     requestServerBoot,
     SERVER_STOP_WAIT_MS,
+    signalServer,
     stopServer,
+    stopUnprovenServer,
     serverClient,
     type ServerLookup,
     type ServerLookupOpts,
@@ -50,6 +52,7 @@ export type ServerCommandOpts = ServerLookupOpts & {
     /** The interval of the liveness read of the pid while a stop waits for the exit. */
     readonly exitPollMs: number;
     readonly stopWaitMs: Record<ShutdownMode, number>;
+    readonly signalStop: (discovery: ServerDiscovery) => boolean;
     readonly followPollMs: number;
     /** Ends `--follow`. Real: a signal that never aborts, because Ctrl+C ends the process. */
     readonly followSignal: AbortSignal;
@@ -69,6 +72,7 @@ export const DEFAULT_SERVER_COMMAND_OPTS: ServerCommandOpts = {
     now: () => Date.now(),
     exitPollMs: 250,
     stopWaitMs: SERVER_STOP_WAIT_MS,
+    signalStop: signalServer,
     followPollMs: 500,
     followSignal: new AbortController().signal,
     write: (text) => void process.stdout.write(text),
@@ -212,9 +216,10 @@ function renderStatus(view: ServerStatusView, lookup: ServerLookup): string {
  * says so and succeeds. A run is a durable workflow: it continues at the next start of a server.
  */
 export async function serverStop(flags: { mode: ShutdownMode }, opts: ServerCommandOpts = DEFAULT_SERVER_COMMAND_OPTS): Promise<void> {
+    const say = (line: string): void => opts.write(`${line}\n`);
     const lookup = (await lookupServer(opts)).match(
         (found) => found,
-        (e) => opts.fail(describeServerError(e)),
+        (e) => (e.type === "unproven" ? { kind: "unproven" as const, discovery: e.discovery } : opts.fail(describeServerError(e))),
     );
     switch (lookup.kind) {
         case "none":
@@ -229,6 +234,9 @@ export async function serverStop(flags: { mode: ShutdownMode }, opts: ServerComm
                 `The Inflexa server (pid ${lookup.discovery.pid}) does not answer at port ${lookup.discovery.port}, thus it cannot take the stop request. ` +
                     `End process ${lookup.discovery.pid} to stop it.`,
             );
+        case "unproven":
+            if (flags.mode === "drain") return opts.fail("This server cannot prove itself, thus it takes no `--drain`. Run `inflexa server stop`.");
+            break;
         case "answering":
             break;
         default: {
@@ -236,9 +244,10 @@ export async function serverStop(flags: { mode: ShutdownMode }, opts: ServerComm
             throw new Error(`unhandled server lookup: ${JSON.stringify(exhaustive)}`);
         }
     }
-    const stopped = await stopServer(lookup.discovery, flags.mode, opts, (line) => opts.write(`${line}\n`));
+    const { kind, discovery } = lookup;
+    const stopped = kind === "unproven" ? await stopUnprovenServer(discovery, opts, say) : await stopServer(discovery, flags.mode, opts, say);
     stopped.match(
-        () => opts.write(`Stopped the Inflexa server (pid ${lookup.discovery.pid}).\n`),
+        () => say(`Stopped the Inflexa server (pid ${discovery.pid}).`),
         (message) => opts.fail(message),
     );
 }
