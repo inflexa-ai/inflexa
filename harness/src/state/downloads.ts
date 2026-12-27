@@ -185,10 +185,14 @@ export function writeDownloads(pool: Connectable, rows: readonly DownloadRow[]):
 /**
  * The place of the file of the row `d` now: a place where an index root of `$1` lists its key, the placement first. No
  * row: no index root of `$1` lists the key.
+ *
+ * The `OFFSET 0` keeps the index roots out of the choice of the index: with no statistics, the primary key would read each
+ * row of the index roots for each file.
  */
 const LISTED_NOW = `LEFT JOIN LATERAL (
-        SELECT f.index_root_id, f.path FROM cortex_listed_files f
-        WHERE f.file_key = d.file_key AND f.index_root_id = ANY($1::text[])
+        SELECT f.index_root_id, f.path
+        FROM (SELECT index_root_id, path FROM cortex_listed_files WHERE file_key = d.file_key OFFSET 0) f
+        WHERE f.index_root_id = ANY($1::text[])
         ORDER BY (f.index_root_id = d.index_root_id AND f.path = d.path) DESC, array_position($1::text[], f.index_root_id), f.path
         LIMIT 1) AS l ON true`;
 
@@ -246,13 +250,14 @@ async function filesOfRequests(q: Querier, indexRootIds: readonly string[], chos
             version: string;
             size_bytes: string;
         }>({
-            // The keyset follows the index of the request key, thus each page reads only its own rows.
+            // The subquery cuts the page before the probes of the listed files, thus only the files of the page are probed.
             text: `SELECT d.index_root_id AS row_root, d.path AS placed, d.file_key, d.request_path, d.request_files,
                           COALESCE(l.path, d.path) AS path, d.version, d.size_bytes::text AS size_bytes
-                   FROM cortex_downloads d ${LISTED_NOW}
-                   WHERE md5(d.request_key) = md5($5) AND d.request_key = $5 AND (d.index_root_id, d.path, d.file_key) > ($6, $7, $8)
-                     AND (d.index_root_id, d.request_path, d.request_files) IN (SELECT * FROM unnest($2::text[], $3::text[], $4::int[]))
-                   ORDER BY d.index_root_id, d.path, d.file_key LIMIT ${ITEM_PAGE_ROWS}`,
+                   FROM (SELECT * FROM cortex_downloads d
+                         WHERE md5(d.request_key) = md5($5) AND d.request_key = $5 AND (d.index_root_id, d.path, d.file_key) > ($6, $7, $8)
+                           AND (d.index_root_id, d.request_path, d.request_files) IN (SELECT * FROM unnest($2::text[], $3::text[], $4::int[]))
+                         ORDER BY d.index_root_id, d.path, d.file_key LIMIT ${ITEM_PAGE_ROWS}) AS d ${LISTED_NOW}
+                   ORDER BY d.index_root_id, d.path, d.file_key`,
             values: [
                 indexRootIds,
                 chosen.map((row) => row.row_root),

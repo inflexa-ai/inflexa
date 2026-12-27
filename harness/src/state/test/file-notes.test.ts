@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
+import { planRecording, workOf } from "../../__tests__/setup/plan-work.js";
 import { completeEmpty } from "../__fixtures__/index-root-profiles.js";
 import { seedStepItem } from "../__fixtures__/items.js";
 import {
@@ -329,4 +330,82 @@ describe("the order of the locks of the end of a replace", () => {
 
         expect((await deleted)._unsafeUnwrap()).toBe(2);
     });
+});
+
+describe("the work of a write of the groups", () => {
+    // The table holds more rows than the scope, thus the planner can use an index at each size of the scope.
+    const others = 30_000;
+    const sizes = [4_000, 16_000] as const;
+    const name = "'f' || lpad(g::text, 6, '0')";
+
+    const newGroups = (count: number) => Array.from({ length: count }, (_, i) => ({ path: `f${String(i + 1).padStart(6, "0")}`, key: "new" }));
+
+    /** A read of the whole table for each page has the same ratio at the two sizes, thus the rows also have a limit. */
+    function expectSameSmallWork(rowsOfEach: readonly number[]): void {
+        const [small, large] = rowsOfEach;
+        expect(large).toBeLessThanOrEqual(1.5 * (small ?? 0));
+        expect(Math.max(...rowsOfEach)).toBeLessThanOrEqual(4);
+    }
+
+    async function withNoStatistics(table: string): Promise<void> {
+        await pool.query(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+    }
+
+    it("reads the same rows for each listed file of a drive at two sizes, with no statistics", async () => {
+        await withNoStatistics("cortex_listed_files");
+        const fill = async (indexRootId: string, count: number): Promise<void> => {
+            await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ($1, 'pending')", [indexRootId]);
+            await pool.query(
+                `INSERT INTO cortex_listed_files (index_root_id, path, version, size_bytes, shape, modified_at, group_key)
+                 SELECT $1, ${name}, 'v1', 1, 'file', now(), 'g' FROM generate_series(1, $2::int) g`,
+                [indexRootId, count],
+            );
+        };
+        for (const [at, count] of sizes.entries()) await fill(`r${at}`, count);
+        // Below this size of the table the planner reads the whole drive for each page.
+        await fill("other", 4 * others);
+
+        const rowsOfClear: number[] = [];
+        const rowsOfSet: number[] = [];
+        for (const [at, count] of sizes.entries()) {
+            const { querier, statements } = planRecording(pool);
+            expect((await setListedGroups(querier, `r${at}`, [], "0"))._unsafeUnwrap()).toBe(count);
+            rowsOfClear.push(workOf(statements).rows / count);
+            const { querier: again, statements: written } = planRecording(pool);
+            expect((await setListedGroups(again, `r${at}`, newGroups(count), "0"))._unsafeUnwrap()).toBe(count);
+            rowsOfSet.push(workOf(written).rows / count);
+        }
+
+        expectSameSmallWork(rowsOfClear);
+        expectSameSmallWork(rowsOfSet);
+    }, 120_000);
+
+    it("writes the outputs of a step with the same rows for each one at two sizes, with no statistics", async () => {
+        await withNoStatistics("cortex_outputs");
+        const fill = async (analysisId: string, count: number): Promise<void> => {
+            await pool.query(
+                `INSERT INTO cortex_outputs
+                     (analysis_id, path, origin, shape, size_bytes, hash, run_id, step_id, step_title, role, artifact_type, group_key)
+                 SELECT $1, ${name}, 'step', 'file', 1, 'h', 'r1', 's1', 'S', 'output', 'table', 'g' FROM generate_series(1, $2::int) g`,
+                [analysisId, count],
+            );
+        };
+        for (const [at, count] of sizes.entries()) await fill(`an${at}`, count);
+        await fill("other", others);
+
+        const rowsOfClear: number[] = [];
+        const rowsOfSet: number[] = [];
+        for (const [at, count] of sizes.entries()) {
+            const { querier, statements } = planRecording(pool);
+            expect((await setOutputGroups(querier, `an${at}`, { runId: "r1", stepId: "s1" }, []))._unsafeUnwrap()).toBe(count);
+            // The read of a page is not in the count: no index holds the path after the step, thus it reads the step.
+            rowsOfClear.push(workOf(statements.filter(({ text }) => text.includes("UPDATE"))).rows / count);
+            const { querier: again, statements: written } = planRecording(pool);
+            expect((await setOutputGroups(again, `an${at}`, { runId: "r1", stepId: "s1" }, newGroups(count)))._unsafeUnwrap()).toBe(count);
+            rowsOfSet.push(workOf(written.filter(({ text }) => text.includes("UPDATE"))).rows / count);
+        }
+
+        expectSameSmallWork(rowsOfClear);
+        expectSameSmallWork(rowsOfSet);
+    }, 120_000);
 });

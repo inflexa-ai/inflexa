@@ -10,6 +10,7 @@ import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
+import { planRecording, workOf } from "../../__tests__/setup/plan-work.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { completeEmpty } from "../__fixtures__/index-root-profiles.js";
 import { fileItem, profileResult } from "../../contracts/__fixtures__/data-profile.js";
@@ -1459,6 +1460,35 @@ describe("the ledger of the index root profiles", () => {
             expect(page).toHaveLength(INDEX_ROOT_ID_PAGE_MAX);
             expect((await listIndexRootProfileIds(pool, page.at(-1) ?? null, INDEX_ROOT_ID_PAGE_MAX))._unsafeUnwrap()).toEqual(["r01001"]);
         });
+
+        it("reads the same rows for each id over all the pages at two sizes, with no statistics", async () => {
+            await pool.query("ALTER TABLE cortex_index_root_profiles SET (autovacuum_enabled = false)");
+            const rows: number[] = [];
+            let filled = 0;
+            for (const count of [30_000, 60_000]) {
+                await pool.query(
+                    `INSERT INTO cortex_index_root_profiles (index_root_id, status)
+                     SELECT 'r' || lpad(n::text, 6, '0'), 'pending' FROM generate_series($1::int, $2::int) AS n`,
+                    [filled + 1, count],
+                );
+                filled = count;
+                const { querier, statements } = planRecording(pool);
+                let given = 0;
+                let after: string | null = null;
+                for (;;) {
+                    const page: string[] = (await listIndexRootProfileIds(querier, after, INDEX_ROOT_ID_PAGE_MAX))._unsafeUnwrap();
+                    given += page.length;
+                    after = page.at(-1) ?? null;
+                    if (page.length < INDEX_ROOT_ID_PAGE_MAX) break;
+                }
+                // The rig starts with the rows of its own index roots.
+                expect(given).toBeGreaterThanOrEqual(count);
+                rows.push(workOf(statements).rows / count);
+            }
+
+            const [small, large] = rows;
+            expect(large).toBeLessThanOrEqual(1.5 * (small ?? 0));
+        }, 60_000);
 
         it("gives an empty page for a table with no row", async () => {
             expect((await listIndexRootProfileIds(pool, null, 10))._unsafeUnwrap()).toEqual([]);

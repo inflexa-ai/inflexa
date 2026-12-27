@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { okAsync, type ResultAsync } from "neverthrow";
 import type { Pool, QueryConfig } from "pg";
 
+import { planRecording, rowsRead } from "../../__tests__/setup/plan-work.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { DbError } from "../../lib/db-result.js";
 import { presentAt } from "../../lib/present.js";
@@ -524,42 +525,11 @@ describe("the plan of a page", () => {
         );
     }
 
-    type PlanNode = {
-        "Relation Name"?: string;
-        "Actual Rows": number;
-        "Actual Loops": number;
-        "Rows Removed by Filter"?: number;
-        "Rows Removed by Index Recheck"?: number;
-        Plans?: PlanNode[];
-    };
-    const nodesOf = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
-
     /** Run a read, and give the count of the listed rows that each of its statements read. */
     async function listedRowsRead(read: (q: Querier) => ResultAsync<unknown, DbError>): Promise<number[]> {
-        const sent: QueryConfig[] = [];
-        const recording: Querier = {
-            query: (config) => {
-                if (typeof config !== "string") sent.push(config);
-                return pool.query(config);
-            },
-        };
-        (await read(recording))._unsafeUnwrap();
-        const counts: number[] = [];
-        for (const statement of sent.filter(({ text }) => text.includes("cortex_listed_files"))) {
-            const { rows } = await pool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${statement.text}`, statement.values);
-            counts.push(
-                rows
-                    .flatMap((row) => nodesOf(row["QUERY PLAN"][0].Plan))
-                    .filter((node) => node["Relation Name"] === "cortex_listed_files")
-                    .reduce(
-                        (sum, node) =>
-                            sum +
-                            (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0) + (node["Rows Removed by Index Recheck"] ?? 0)) * node["Actual Loops"],
-                        0,
-                    ),
-            );
-        }
-        return counts;
+        const { querier, statements } = planRecording(pool);
+        (await read(querier))._unsafeUnwrap();
+        return statements.filter(({ text }) => text.includes("cortex_listed_files")).map(({ plan }) => rowsRead(plan, "cortex_listed_files"));
     }
 
     async function mostListedRows(read: (q: Querier) => ResultAsync<unknown, DbError>): Promise<number> {

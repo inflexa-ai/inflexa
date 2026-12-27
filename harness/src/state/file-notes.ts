@@ -536,7 +536,12 @@ export function hasUnembeddedNote(q: Querier, indexRootId: string, generation: s
 /** The files that a call of a group write speaks about, in one table. `values` are `$1` and up of `condition`. */
 type GroupScope = {
     readonly table: "cortex_listed_files" | "cortex_outputs";
+    /** The condition of the read of a page of the grouped files. */
     readonly condition: string;
+    /** The paths of that read after the parameter `at`, with its order. */
+    readonly after: (at: number) => { readonly where: string; readonly order: string };
+    /** The condition of a write, which must let no index but the primary key find a path. */
+    readonly written: string;
     readonly values: readonly unknown[];
     /** A condition of each update, with its value, or none. */
     readonly guard?: { readonly sql: (at: number) => string; readonly value: unknown };
@@ -547,10 +552,13 @@ type GroupScope = {
  * Only a row whose group differs is written. The files that lose their group come from a read of the grouped files in
  * pages, thus no statement holds all the paths. Each update locks its rows in the order of the paths first. Gives the
  * count of the rows written.
+ *
+ * A write finds each path of its page by the primary key, also with no statistics: the lateral subquery locks them one at
+ * a time, and the array gives the update the same key.
  */
 function setGroups(
     q: Querier,
-    { table, condition, values, guard }: GroupScope,
+    { table, condition, after: pageAfter, written, values, guard }: GroupScope,
     groups: readonly { readonly path: string; readonly key: string }[],
 ): ResultAsync<number, DbError> {
     const keys = new Map(groups.map((group) => [group.path, group.key] as const));
@@ -558,11 +566,14 @@ function setGroups(
     const update = async (paths: readonly string[], names: readonly (string | null)[]): Promise<number> => {
         const { rowCount } = await q.query({
             text: `WITH wanted AS (SELECT * FROM unnest($${next}::text[], $${next + 1}::text[]) AS r(path, key)),
-                   locked AS (
-                       SELECT t.path, w.key FROM ${table} t JOIN wanted w ON w.path = t.path
-                       WHERE ${condition} AND t.group_key IS DISTINCT FROM w.key ${guard === undefined ? "" : `AND ${guard.sql(next + 2)}`}
-                       ORDER BY t.path FOR NO KEY UPDATE OF t)
-                   UPDATE ${table} AS t SET group_key = l.key FROM locked l WHERE ${condition} AND t.path = l.path`,
+                   locked AS MATERIALIZED (
+                       SELECT b.path, w.key FROM (SELECT path, key FROM wanted ORDER BY path COLLATE "C") AS w
+                       CROSS JOIN LATERAL (
+                           SELECT t.path FROM ${table} t
+                           WHERE ${written} AND t.path = w.path AND t.group_key IS DISTINCT FROM w.key ${guard === undefined ? "" : `AND ${guard.sql(next + 2)}`}
+                           FOR NO KEY UPDATE OF t) AS b)
+                   UPDATE ${table} AS t SET group_key = l.key FROM locked l
+                   WHERE ${written} AND t.path = ANY(ARRAY(SELECT path FROM locked)) AND t.path = l.path`,
             values: [...values, paths, names, ...(guard === undefined ? [] : [guard.value])],
         });
         return rowCount ?? 0;
@@ -572,10 +583,11 @@ function setGroups(
         let cleared = 0;
         // The check of the table refuses an empty path, and `''` sorts before each other text.
         let after = "";
+        const { where, order } = pageAfter(next);
         for (;;) {
             const { rows } = await q.query<{ path: string }>({
-                text: `SELECT t.path FROM ${table} t WHERE ${condition} AND t.group_key IS NOT NULL AND t.path > $${next}
-                       ORDER BY t.path LIMIT ${ITEM_PAGE_ROWS}`,
+                text: `SELECT t.path FROM ${table} t WHERE ${condition} AND t.group_key IS NOT NULL AND ${where}
+                       ORDER BY ${order} LIMIT ${ITEM_PAGE_ROWS}`,
                 values: [...values, after],
             });
             const gone = rows.map((row) => row.path).filter((path) => !keys.has(path));
@@ -618,7 +630,10 @@ export function setListedGroups(
         q,
         {
             table: "cortex_listed_files",
-            condition: `t.index_root_id = $1 AND EXISTS (${ROOT_SHARE})`,
+            condition: `EXISTS (${ROOT_SHARE})`,
+            // As in `AFTER_PATH`: the pair gives the walk of the primary key, and the upper bound stops it at the drive.
+            after: (at) => ({ where: `(t.index_root_id, t.path) > ($1, $${at}) AND t.index_root_id <= $1`, order: "t.index_root_id, t.path" }),
+            written: `t.index_root_id = $1 AND EXISTS (${ROOT_SHARE})`,
             values: [indexRootId],
             guard: { sql: (at) => generationHeld(`$${at}::bigint`), value: generation },
         },
@@ -635,7 +650,15 @@ export function setOutputGroups(
 ): ResultAsync<number, DbError> {
     return setGroups(
         q,
-        { table: "cortex_outputs", condition: "t.analysis_id = $1 AND t.run_id = $2 AND t.step_id = $3", values: [analysisId, step.runId, step.stepId] },
+        {
+            table: "cortex_outputs",
+            condition: "t.analysis_id = $1 AND t.run_id = $2 AND t.step_id = $3",
+            // No index holds the path after the step, thus each page reads each output of the step.
+            after: (at) => ({ where: `t.path > $${at}`, order: "t.path" }),
+            // `IS NOT DISTINCT FROM` uses no index, thus a write does not read each output of the step for its paths.
+            written: "t.analysis_id = $1 AND t.run_id IS NOT DISTINCT FROM $2 AND t.step_id IS NOT DISTINCT FROM $3",
+            values: [analysisId, step.runId, step.stepId],
+        },
         groups,
     );
 }

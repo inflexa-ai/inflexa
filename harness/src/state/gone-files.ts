@@ -42,10 +42,16 @@ function probe(table: string, key: string, name: string): string {
     return `LEFT JOIN LATERAL (SELECT true AS hit FROM ${table} p WHERE p.file_key = ${key} LIMIT 1) AS ${name} ON true`;
 }
 
-/** The first keys of a table after `$1` that no index root lists. */
+/**
+ * The first keys of a table after `$1` that no index root lists. With no statistics the planner expects few keys to pass,
+ * and can read and sort the whole table for each page. Thus the probe is a scalar subquery with `IS NOT TRUE`, not the
+ * join of {@link probe}, and the limit is a subquery: for a limit with no known value, the planner plans for a tenth of
+ * the rows, and walks the key index.
+ */
 function unlistedKeysOf(table: "cortex_file_notes" | "cortex_downloads" | "cortex_left_files"): string {
-    return `(SELECT t.file_key FROM ${table} t ${probe("cortex_listed_files", "t.file_key", "listed")}
-        WHERE t.file_key > $1 AND listed.hit IS NULL ORDER BY t.file_key LIMIT ${ITEM_PAGE_ROWS})`;
+    return `(SELECT t.file_key FROM ${table} t
+        WHERE t.file_key > $1 AND (SELECT true FROM cortex_listed_files p WHERE p.file_key = t.file_key LIMIT 1) IS NOT TRUE
+        ORDER BY t.file_key LIMIT (SELECT ${ITEM_PAGE_ROWS}))`;
 }
 
 const UNLISTED_KEYS = `SELECT k.file_key

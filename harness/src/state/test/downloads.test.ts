@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
+import { planRecording, rowsRead, workOf } from "../../__tests__/setup/plan-work.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { DownloadSource } from "../../downloads/source.js";
 import { findDownloads, readDownloadSources, writeDownloads, type DownloadRow } from "../downloads.js";
@@ -186,4 +187,51 @@ describe("the order of the locks of a write", () => {
 
         expect((await written).isOk()).toBe(true);
     });
+});
+
+describe("the work of findDownloads", () => {
+    // The table holds more rows than the request, thus the planner can use an index at each size of the request.
+    const others = 30_000;
+    const sizes = [4_000, 16_000] as const;
+
+    /** One request of `count` files in an index root, with each file listed at its place. */
+    async function fill(indexRootId: string, count: number): Promise<void> {
+        (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
+        const name = "'dl/f' || lpad(g::text, 6, '0')";
+        await pool.query(
+            `INSERT INTO cortex_listed_files (index_root_id, path, version, size_bytes, shape, modified_at, file_key)
+             SELECT $1, ${name}, 'v1', 1, 'file', now(), $1 || '-' || g FROM generate_series(1, $2::int) g`,
+            [indexRootId, count],
+        );
+        await pool.query(
+            `INSERT INTO cortex_downloads (file_key, index_root_id, path, version, size_bytes, request_key, request_path, request_files, source, analysis_id)
+             SELECT $1 || '-' || g, $1, ${name}, 'v1', 1, 'url:' || $1, 'dl', $2::int, '{}', 'a1' FROM generate_series(1, $2::int) g`,
+            [indexRootId, count],
+        );
+    }
+
+    it("reads the same listed rows and buffers for each file of a request at two sizes, with no statistics", async () => {
+        for (const table of ["cortex_listed_files", "cortex_downloads"]) await pool.query(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+        for (const [at, count] of sizes.entries()) await fill(`r${at}`, count);
+        await fill("other", others);
+
+        const work: { rows: number; buffers: number }[] = [];
+        for (const [at, count] of sizes.entries()) {
+            const { querier, statements } = planRecording(pool);
+            const found = (await findDownloads(querier, [`r${at}`], `url:r${at}`))._unsafeUnwrap();
+            expect(found.map((download) => [download.indexRootId, download.requestPath, download.files.length])).toEqual([[`r${at}`, "dl", count]]);
+            // The rows of the downloads are not in the count: each page of the files still reads each row of the request key.
+            const listed = statements.reduce((sum, { plan }) => sum + rowsRead(plan, "cortex_listed_files"), 0);
+            work.push({ rows: listed / count, buffers: workOf(statements).buffers / count });
+        }
+
+        const [small, large] = work;
+        expect(large?.rows).toBeLessThanOrEqual(1.5 * (small?.rows ?? 0));
+        expect(large?.buffers).toBeLessThanOrEqual(1.5 * (small?.buffers ?? 0));
+        // A read of the whole table for each file or each page also has the same ratio at the two sizes.
+        for (const { rows, buffers } of work) {
+            expect(rows).toBeLessThanOrEqual(3);
+            expect(buffers).toBeLessThanOrEqual(10);
+        }
+    }, 120_000);
 });

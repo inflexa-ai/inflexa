@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
+import { planRecording, workOf } from "../../__tests__/setup/plan-work.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { readUnlistedKeys, recordGoneAnswer } from "../gone-files.js";
 import { ensureIndexRootRow } from "../index-root-profiles.js";
@@ -208,4 +209,52 @@ describe("recordGoneAnswer", () => {
         expect(await keysIn("cortex_file_notes")).toEqual(["k1"]);
         expect(await keysIn("cortex_downloads")).toEqual(["k1"]);
     });
+});
+
+describe("the work of the gone keys", () => {
+    const sizes = [30_000, 60_000] as const;
+
+    /** Words, a download row, and a left file for each key from `first` to `last`, with no index root that lists it. */
+    async function fill(first: number, last: number): Promise<void> {
+        const keys = "(SELECT 'k' || lpad(g::text, 6, '0') AS k FROM generate_series($1::int, $2::int) g) AS s";
+        await pool.query(
+            `INSERT INTO cortex_file_notes (file_key, index_root_id, generation, target, kind, words)
+             SELECT k, 'src1', 1, 'item', 'document', 'w' FROM ${keys}`,
+            [first, last],
+        );
+        await pool.query(
+            `INSERT INTO cortex_downloads (file_key, index_root_id, path, version, size_bytes, request_key, request_path, request_files, source, analysis_id)
+             SELECT k, 'src1', k, 'v1', 1, 'url:x', '', 1, '{}', 'a1' FROM ${keys}`,
+            [first, last],
+        );
+        await pool.query(`INSERT INTO cortex_left_files (index_root_id, file_key, any_group) SELECT 'src1', k, false FROM ${keys}`, [first, last]);
+    }
+
+    it("reads the same rows for each key over all the pages at two sizes, with no statistics", async () => {
+        for (const table of ["cortex_listed_files", "cortex_file_notes", "cortex_downloads", "cortex_left_files"])
+            await pool.query(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+
+        const rows: number[] = [];
+        let filled = 0;
+        for (const count of sizes) {
+            await fill(filled + 1, count);
+            filled = count;
+            const { querier, statements } = planRecording(pool);
+            let given = 0;
+            let after: string | null = null;
+            for (;;) {
+                const page: string[] = (await readUnlistedKeys(querier, after))._unsafeUnwrap();
+                given += page.length;
+                after = page.at(-1) ?? null;
+                if (after === null) break;
+            }
+            expect(given).toBe(count);
+            rows.push(workOf(statements).rows / count);
+        }
+
+        const [small, large] = rows;
+        expect(large).toBeLessThanOrEqual(1.5 * (small ?? 0));
+        // A walk of the key index reads one row of each table for each key. A table that a page reads whole gives many more.
+        expect(Math.max(...rows)).toBeLessThanOrEqual(6);
+    }, 120_000);
 });
