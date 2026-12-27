@@ -7,7 +7,7 @@ tables, DBOS workflow state, and pgvector embeddings for workspace search. There
 is no LibSQL, SQLite, or separate vector database.
 
 The application tables are **thin ledgers**, not document stores — `cortex_runs`,
-`cortex_step_executions`, `cortex_items`, `messages`,
+`cortex_step_executions`, `cortex_listed_files`, `cortex_outputs`, `messages`,
 `cortex_working_memory`, and the plan/state tables hold identifiers,
 status, and lineage. The rich payloads (step summaries, run synthesis) live in the
 session filesystem, and the words of an agent about a file live in

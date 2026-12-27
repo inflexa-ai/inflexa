@@ -42,6 +42,10 @@ function poolOptions(config: PoolConfig): pg.PoolConfig {
         keepAlive: true,
         keepAliveInitialDelayMillis: APP_POOL_KEEPALIVE_DELAY_MS,
         query_timeout: APP_POOL_QUERY_TIMEOUT_MS,
+        // PostgreSQL compiles a statement by its estimated cost. With no statistics, for example directly after a mass
+        // write, that estimate is high for each page of 1,000 rows, and the compile then takes longer than the statement.
+        // The driver reads `PGOPTIONS` only when this field is absent. The last value of a setting wins.
+        options: ["-c jit=off", process.env.PGOPTIONS ?? ""].join(" ").trim(),
         // `pg` accepts `ssl: false` to disable entirely, or an object with
         // `rejectUnauthorized` to tune TLS. We map sslmode to those forms.
         ssl:

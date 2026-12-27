@@ -67,6 +67,38 @@ describe("createPool", () => {
         expect(ofDbos).toHaveProperty("DatabaseError", pg.DatabaseError);
     });
 
+    /** The settings of a connection of a pool on the test database. */
+    async function settings(...names: readonly string[]): Promise<string[]> {
+        const { host, port, database = "", user = "", password } = new pg.Client((await getTestPool()).options);
+        const pool = createPool({ host, port: String(port), database, user, password: String(password), sslMode: "disable" });
+        try {
+            const { rows } = await pool.query<{ value: string }>(
+                "SELECT current_setting(name) AS value FROM unnest($1::text[]) WITH ORDINALITY AS n(name, at) ORDER BY at",
+                [names],
+            );
+            return rows.map(({ value }) => value);
+        } finally {
+            await pool.end();
+        }
+    }
+
+    it("compiles no statement, on each connection", async () => {
+        expect(await settings("jit")).toEqual(["off"]);
+    });
+
+    it("keeps the options that the environment gives the driver, and they win", async () => {
+        const before = process.env.PGOPTIONS;
+        try {
+            process.env.PGOPTIONS = "-c work_mem=7MB";
+            expect(await settings("work_mem", "jit")).toEqual(["7MB", "off"]);
+            process.env.PGOPTIONS = "-c jit=on";
+            expect(await settings("jit")).toEqual(["on"]);
+        } finally {
+            if (before === undefined) delete process.env.PGOPTIONS;
+            else process.env.PGOPTIONS = before;
+        }
+    });
+
     it("bounds connection acquisition", async () => {
         const pool = createPool({
             host: "127.0.0.1",
