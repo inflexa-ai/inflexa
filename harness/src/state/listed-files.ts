@@ -62,24 +62,24 @@ export function readListedPage(q: Querier, indexRootId: string, after: string | 
  * The delete of the marks of the cleanup runs in the statement of the write, because a listed key is not gone. A row
  * changes for another version, another key, and another time, which replaces the row of a stored output.
  *
- * `carried`: a look writes the row of a moved file before it deletes the old one, thus a written row with no columns
- * takes those of a listed row with its key and version, else those of the output whose stored copy it is. A row with no
- * key asks for none.
+ * A look writes the row of a moved file before it deletes the old one, thus a written row with no columns takes those of
+ * a listed row with its key and version, else those of the output whose stored copy it is. A row with no key asks for
+ * none. Each row reads them in place: with no statistics, a join of these reads with the input can become a nested loop,
+ * which reads the columns of the whole page one time for each row.
  */
 const UPSERT_LISTED_FILES = `WITH input AS (
         SELECT * FROM json_to_recordset($2::json)
             AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, version text, modified_at timestamptz, file_key text)),
-    unmarked AS (DELETE FROM cortex_gone_files WHERE file_key IN (SELECT file_key FROM input)),
-    carried AS (
-        SELECT r.path, COALESCE(
-                   (SELECT f.columns FROM cortex_listed_files f
-                    WHERE f.file_key = r.file_key AND f.version = r.version AND f.columns IS NOT NULL LIMIT 1),
-                   (SELECT o.columns FROM cortex_outputs o
-                    WHERE o.file_key = r.file_key AND o.stored_version = r.version AND o.columns IS NOT NULL LIMIT 1)) AS columns
-        FROM input r WHERE r.file_key IS NOT NULL AND r.columns IS NULL)
+    unmarked AS (DELETE FROM cortex_gone_files WHERE file_key IN (SELECT file_key FROM input))
     INSERT INTO cortex_listed_files AS l (index_root_id, path, shape, members, any_slice_name, size_bytes, format, columns, version, modified_at, file_key)
-    SELECT $1, r.path, r.shape, r.members, r.any_slice_name, r.size_bytes, r.format, COALESCE(r.columns, c.columns), r.version, r.modified_at, r.file_key
-    FROM input r LEFT JOIN carried c ON c.path = r.path
+    SELECT $1, r.path, r.shape, r.members, r.any_slice_name, r.size_bytes, r.format,
+           COALESCE(r.columns, CASE WHEN r.file_key IS NOT NULL THEN COALESCE(
+               (SELECT f.columns FROM cortex_listed_files f
+                WHERE f.file_key = r.file_key AND f.version = r.version AND f.columns IS NOT NULL LIMIT 1),
+               (SELECT o.columns FROM cortex_outputs o
+                WHERE o.file_key = r.file_key AND o.stored_version = r.version AND o.columns IS NOT NULL LIMIT 1)) END),
+           r.version, r.modified_at, r.file_key
+    FROM input r
     WHERE ${ROOT_HELD}
     ORDER BY r.path COLLATE "C"
     ON CONFLICT (index_root_id, path) DO UPDATE SET

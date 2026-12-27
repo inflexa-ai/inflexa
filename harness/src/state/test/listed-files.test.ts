@@ -1,10 +1,11 @@
 /** The listed files: what a written row takes from the row or the output of its key. */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { Pool } from "pg";
+import type { Pool, QueryConfig } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { presentAt } from "../../lib/present.js";
+import type { Querier } from "../db.js";
 import { setListedGroups } from "../file-notes.js";
 import { isItemPath } from "../file-rows.js";
 import { deleteIndexRootProfiles, ensureIndexRootRow } from "../index-root-profiles.js";
@@ -334,4 +335,64 @@ describe("the key of a file", () => {
 
         expect((await keyRows(owner)).map((row) => row.file_key)).toEqual([null, null, null]);
     });
+});
+
+describe("the plan of a write", () => {
+    it("compares no set of rows with each file directly after a mass write, before the statistics know the index root", async () => {
+        const count = 40_000;
+        const page = 1000;
+        for (const table of ["cortex_listed_files", "cortex_outputs"]) {
+            await pool.query(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+        }
+        await pool.query(
+            `INSERT INTO cortex_outputs (analysis_id, path, origin, shape, size_bytes, columns, hash, thread_id, file_key, stored_version)
+             SELECT 'a1', 'o/' || g || '.csv', 'thread', 'file', 1, '{gene}', 'h', 't1', 'other' || g, 'v1' FROM generate_series(1, $1::int) g`,
+            [count],
+        );
+        await pool.query(
+            `INSERT INTO cortex_listed_files (index_root_id, path, version, size_bytes, shape, modified_at)
+             SELECT 'src1', g || '.csv', 'v1', 1, 'file', now() FROM generate_series(1, $1::int) g`,
+            [count],
+        );
+        const sent: QueryConfig[] = [];
+        const recording: Querier = {
+            query: (config) => {
+                if (typeof config !== "string") sent.push(config);
+                return Promise.resolve({ rows: [], rowCount: 0 });
+            },
+        };
+        const paths = Array.from({ length: page }, (_, i) => `${i + 1}.csv`);
+        // The first look at new files with no key, then the look that gives listed files their first key.
+        (
+            await upsertListedFiles(
+                recording,
+                "src2",
+                paths.map((path) => listed(path)),
+            )
+        )._unsafeUnwrap();
+        (
+            await upsertListedFiles(
+                recording,
+                "src1",
+                paths.map((path) => listed(path, "v1", { fileKey: `k${path}` })),
+            )
+        )._unsafeUnwrap();
+        type PlanNode = { "Rows Removed by Filter"?: number; "Rows Removed by Join Filter"?: number; "Actual Loops": number; Plans?: PlanNode[] };
+        const nodesOf = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
+
+        const thrownAway: number[] = [];
+        for (const statement of sent) {
+            const { rows } = await pool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${statement.text}`, statement.values);
+            const nodes = rows.flatMap((row) => nodesOf(row["QUERY PLAN"][0].Plan));
+            thrownAway.push(
+                nodes.reduce(
+                    (sum, node) => sum + ((node["Rows Removed by Filter"] ?? 0) + (node["Rows Removed by Join Filter"] ?? 0)) * node["Actual Loops"],
+                    0,
+                ),
+            );
+        }
+
+        expect(thrownAway).toHaveLength(2);
+        expect(thrownAway.filter((rows) => rows >= 10 * page)).toEqual([]);
+    }, 30_000);
 });
