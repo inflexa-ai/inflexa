@@ -366,6 +366,7 @@ export const StepSummaryPartSchema = z.object({
     stepId: z.string(),
     agentId: z.string(),
     markdown: z.string(),
+    resultLine: z.string().optional(),
 });
 
 // ── Step Usage ──────────────────────────────────────────────────────

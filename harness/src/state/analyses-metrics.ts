@@ -224,6 +224,30 @@ export function queryLatestRunsByAnalyses(pool: Querier, analysisIds: string[]):
 }
 
 /**
+ * The line of each analysis of a list, in one statement: the line of its newest run that has one, by the order of
+ * {@link queryLatestRunsByAnalyses}. An analysis with no such run has no entry. The `LATERAL` subquery reads the partial
+ * index `idx_cortex_runs_about_line`, thus an analysis with no line costs no read of its run history.
+ */
+export function queryAboutLinesByAnalyses(pool: Querier, analysisIds: string[]): ResultAsync<{ analysisId: string; aboutLine: string }[], DbError> {
+    if (analysisIds.length === 0) return okAsync([]);
+    return tryQuery("analysesMetrics.queryAboutLinesByAnalyses", async () => {
+        const result = await pool.query<{ analysis_id: string; about_line: string }>({
+            text: `SELECT r.analysis_id, r.about_line
+             FROM unnest($1::text[]) AS a(id)
+             CROSS JOIN LATERAL (
+                 SELECT analysis_id, about_line
+                 FROM cortex_runs
+                 WHERE analysis_id = a.id AND about_line IS NOT NULL
+                 ORDER BY started_at DESC, run_id DESC
+                 LIMIT 1
+             ) r`,
+            values: [analysisIds],
+        });
+        return result.rows.map((row) => ({ analysisId: row.analysis_id, aboutLine: row.about_line }));
+    });
+}
+
+/**
  * The progress of each run of a list of run ids, in one statement. An id with
  * no run row has no entry. The entries come newest first by `started_at`, and
  * `run_id` breaks a tie in descending order. The plan title and the step counts

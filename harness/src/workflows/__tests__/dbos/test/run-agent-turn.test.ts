@@ -667,6 +667,25 @@ describe("the reply of a run agent to a chat", () => {
 });
 
 describe("the outcome of a run agent", () => {
+    it.each([
+        ["scenario: A synthesis with a line", "Interferon response of treated fibroblasts", "Interferon response of treated fibroblasts"],
+        ["scenario: A line that is too long", "a".repeat(101), undefined],
+    ])("%s", async (_name, aboutLine, sent) => {
+        const run = await runOf(FIXED);
+        const summaryPath = join(workspaceRoot, stepSummaryPaths(run.runId, "T2S1")[0]);
+        await mkdir(dirname(summaryPath), { recursive: true });
+        await writeFile(summaryPath, "# T2S1\n\n- 42 DE genes at FDR 0.05.");
+        await stepsEnded(run, ["T2S1"]);
+
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [callTools(toolCall("s1", "submit", { synthesis: { findings: [], limitations: [], aboutLine } }))]),
+        ).getResult();
+
+        const outcome = await outcomeOf(run);
+        expect(outcome.status).toBe("produced");
+        expect(outcome.aboutLine).toBe(sent);
+    });
+
     it("persists an accepted synthesis with its item and its note, and sends produced", async () => {
         const run = await runOf(FIXED);
         const [relative] = stepSummaryPaths(run.runId, "T2S1");

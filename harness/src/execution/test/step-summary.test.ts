@@ -118,6 +118,36 @@ describe("generateStepSummary", () => {
         });
     });
 
+    async function lineOf(summary: string, resultLine: string | undefined) {
+        const { provider, calls } = scriptedModel([callTools(toolCall("sum", "submit", { summary, resultLine }))]);
+        const out = await generateStepSummary(options(provider));
+        expect(out?.markdown).toBe(summary);
+        expect(calls).toHaveLength(1);
+        return out?.resultLine;
+    }
+
+    it("scenario: A step with a result", async () => {
+        expect(await lineOf("# QC\n\n2,300 of 2,710 cells stay.", " 2300 cells after\nthe filter ")).toBe("2300 cells after the filter");
+        expect(await lineOf("ISG15 changes most, at padj 1.2e-30.", "ISG15 changes most, padj 1.2e-30")).toBe("ISG15 changes most, padj 1.2e-30");
+        expect(await lineOf("No gene passes 0.05.", "No gene passes the threshold.")).toBe("No gene passes the threshold.");
+    });
+
+    it.each([
+        ["scenario: A number that the summary does not have", "2,300 cells stay.", "2,400 cells after the filter"],
+        ["a part of a number", "12,300 cells stay.", "300 cells after the filter"],
+        ["a rounded number", "The share is 12.4%.", "12% of the cells"],
+        ["an empty line", "2,300 cells stay.", "  "],
+        ["a line of 101 characters", "Done.", "a".repeat(101)],
+    ])("%s gives the summary and no line", async (_name, summary, line) => {
+        expect(await lineOf(summary, line)).toBeUndefined();
+    });
+
+    it("scenario: A step with nothing to say", async () => {
+        const { provider } = scriptedModel([textMessage("The files are in Parquet now.")]);
+
+        expect((await generateStepSummary(options(provider)))?.resultLine).toBeUndefined();
+    });
+
     it("declares the tools of the agent, and its messages start with the transcript and the metadata messages", async () => {
         const { provider, calls } = scriptedModel([textMessage("summary")]);
         const agent = stepAgent(NOOP_FS, STEP_DIR);

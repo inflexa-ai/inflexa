@@ -714,6 +714,7 @@ export type {
 export {
     queryDatasetTotalsByAnalyses,
     queryLatestRunsByAnalyses,
+    queryAboutLinesByAnalyses,
     queryRunProgressByRuns,
     queryRunsEndedSince,
     queryRunsInFlightByAnalyses,

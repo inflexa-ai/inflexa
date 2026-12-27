@@ -401,6 +401,8 @@ export type StepSummaryPart = {
     agentId: string;
     /** Free-form markdown body. Render with a markdown renderer. */
     markdown: string;
+    /** One line with the result of the step, for a list. Absent when there is nothing to say, and then show nothing in its place. */
+    resultLine?: string;
 };
 
 // ── Step Usage (persistent, once per step) ──────────────────────────

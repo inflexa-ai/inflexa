@@ -65,6 +65,8 @@ export type Trial = {
     readonly unscripted?: readonly string[];
     /** A sandbox trial of a case with `summary`: the markdown of the step summary that the agent wrote after the task. */
     readonly summary?: string;
+    /** The result line of that summary, as an app gets it. */
+    readonly resultLine?: string;
     /** The warnings of a step summary that gave no markdown. */
     readonly summaryError?: string;
     /** A profiler trial: the orientation that a planner or a step reads from the last accepted profile. */
@@ -269,7 +271,7 @@ export function trialOf(
     asks: readonly TrialAsk[],
     text: string,
     finishReason: string,
-    extra: Pick<Trial, "files" | "unscripted" | "summary" | "summaryError" | "orientation" | "described"> & {
+    extra: Pick<Trial, "files" | "unscripted" | "summary" | "resultLine" | "summaryError" | "orientation" | "described"> & {
         readonly maxSteps?: number;
         readonly scriptCalls?: ScriptCallInputs;
     } = {},
@@ -344,6 +346,7 @@ export function trialOf(
         files: extra.files,
         unscripted: extra.unscripted,
         summary: extra.summary,
+        resultLine: extra.resultLine,
         summaryError: extra.summaryError,
         orientation: extra.orientation,
         described: extra.described,
@@ -571,6 +574,15 @@ export function inSummary(grader: Grader): Grader {
             };
         const grade = grader({ ...trial, text: trial.summary });
         return { pass: grade.pass, detail: `summary: ${grade.detail}` };
+    };
+}
+
+/** The step has a summary, and its result line matches `pattern`. With `null`, it has no line. */
+export function hasResultLine(pattern: RegExp | null): Grader {
+    return ({ summary, resultLine }) => {
+        if (summary === undefined) return { pass: false, detail: "no step summary" };
+        const pass = pattern === null ? resultLine === undefined : resultLine !== undefined && pattern.test(resultLine);
+        return { pass, detail: resultLine === undefined ? "no result line" : `the result line: ${resultLine}` };
     };
 }
 

@@ -84,6 +84,7 @@ export type TrialResult =
           readonly unscripted?: readonly string[];
           /** A sandbox trial of a case with `summary`: the step summary. */
           readonly summary?: string;
+          readonly resultLine?: string;
           readonly summaryError?: string;
           readonly orientation?: string;
           readonly described?: readonly DescribedFiles[];
@@ -672,6 +673,7 @@ export async function runTrial(
         }
         const trial = trialOf(result.steps, asks, text, result.finish.reason, {
             summary: summary?.markdown,
+            resultLine: summary?.resultLine,
             summaryError: summaryRecords.length === 0 ? undefined : summaryRecords.join("; "),
             maxSteps: evalCase.maxSteps,
             files: await sandbox?.files(),
@@ -696,6 +698,7 @@ export async function runTrial(
                     ? undefined
                     : [...trial.unscripted],
             summary: trial.summary,
+            resultLine: trial.resultLine,
             summaryError: trial.summaryError,
             orientation: trial.orientation,
             described: trial.described,

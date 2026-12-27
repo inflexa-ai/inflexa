@@ -37,11 +37,35 @@ describe("runs: synthesis outcome", () => {
 
     it("round-trips a synthesis status + reason through queryRun", async () => {
         (await insertRun(pool, { runId: "run-synth", analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
-        (await setRunSynthesisOutcome(pool, "run-synth", "skipped_blocker", "some reason"))._unsafeUnwrap();
+        (await setRunSynthesisOutcome(pool, "run-synth", { status: "skipped_blocker", reason: "some reason", aboutLine: null }))._unsafeUnwrap();
 
         const row = (await queryRun(pool, "run-synth"))._unsafeUnwrap();
         expect(row?.synthesisStatus).toBe("skipped_blocker");
         expect(row?.synthesisReason).toBe("some reason");
+    });
+
+    it("A synthesis with a line: the row of the run holds this line", async () => {
+        (await insertRun(pool, { runId: "run-line", analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
+        const aboutLine = "Interferon response of treated fibroblasts";
+
+        (await setRunSynthesisOutcome(pool, "run-line", { status: "produced", reason: null, aboutLine }))._unsafeUnwrap();
+
+        const { rows } = await pool.query("SELECT about_line, synthesis_status FROM cortex_runs WHERE run_id = 'run-line'");
+        expect(rows).toEqual([{ about_line: aboutLine, synthesis_status: "produced" }]);
+    });
+
+    it("refuses an empty line and a line of 101 characters, and takes a line of 100", async () => {
+        (await insertRun(pool, { runId: "run-bound", analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
+        const write = (aboutLine: string) => setRunSynthesisOutcome(pool, "run-bound", { status: "produced", reason: null, aboutLine });
+
+        for (const aboutLine of ["", "x".repeat(101)]) {
+            expect((await write(aboutLine))._unsafeUnwrapErr()).toMatchObject({
+                type: "constraint_violation",
+                constraint: "cortex_runs_about_line_check",
+            });
+        }
+        // A character outside the basic plane counts as one in `char_length`.
+        (await write("\u{1F9EC}".repeat(100)))._unsafeUnwrap();
     });
 
     it("reads null status + reason on a freshly inserted run", async () => {

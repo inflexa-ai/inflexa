@@ -28,6 +28,7 @@ import { agentSnapshotOf, pinnedCatalog, RunSetupSnapshotSchema, type RunSetupSn
 import { ownerOf } from "../catalog/owner.js";
 import type { AgentBuild } from "../catalog/sign-in.js";
 import { buildPausing, viewWhenHostAnswers, type BuildPause } from "../workflows/pause.js";
+import { shortLineOf } from "../execution/short-line.js";
 import { loadStepSummaries, persistSynthesis, formatSynthesisEmbeddingText } from "../execution/run-synthesis.js";
 import { putItem } from "../inbox/items.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -96,6 +97,8 @@ export type RunAgentOutcome = {
     readonly text: string;
     /** The path of `synthesis.json` in the analysis, for a synthesis. */
     readonly synthesisPath?: string;
+    /** What the analysis is about, in one line. Absent when the synthesis does not say it. */
+    readonly aboutLine?: string;
 };
 
 export const RunAgentOutcomeSchema = z.object({
@@ -104,6 +107,7 @@ export const RunAgentOutcomeSchema = z.object({
     findings: z.array(z.object({ title: z.string(), confidence: z.enum(["high", "medium", "low"]) })),
     text: z.string(),
     synthesisPath: z.string().optional(),
+    aboutLine: z.string().optional(),
 });
 
 /** The salvage request of a synthesis turn that ended with no outcome. */
@@ -463,6 +467,7 @@ async function deliver(
                 status: "produced",
                 findings,
                 synthesisPath: path,
+                aboutLine: shortLineOf(synthesis.aboutLine),
                 text: `The synthesis is ready. ${summary} The full synthesis is at ${path}.`,
             });
         },

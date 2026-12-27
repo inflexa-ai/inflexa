@@ -239,8 +239,8 @@ export type StepOutputs = {
     readonly files: readonly StepFileEntry[];
     /** Each file on the disk, the members of a dataset too, because the tree is the step directory. */
     readonly tree: readonly StepTreeFile[];
-    /** Generated step summary markdown (empty when none produced). */
-    readonly summaryMarkdown: string;
+    /** Absent when the step has no summary. */
+    readonly summary: StepSummary | undefined;
 };
 
 /**
@@ -1085,14 +1085,15 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                 files: buildFileTree(stepOutputs.tree),
             });
         }
-        if (stepOutputs.summaryMarkdown.trim().length > 0) {
+        if (stepOutputs.summary !== undefined) {
             await safeEmit({
                 type: "data-step-summary",
                 id: stepPartId("step-summary", input.runId, input.stepId),
                 runId: input.runId,
                 stepId: input.stepId,
                 agentId: input.agentId,
-                markdown: stepOutputs.summaryMarkdown,
+                markdown: stepOutputs.summary.markdown,
+                resultLine: stepOutputs.summary.resultLine,
             });
         }
         if (stepOutputs.files.length > 0) {

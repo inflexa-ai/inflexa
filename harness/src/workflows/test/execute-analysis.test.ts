@@ -178,6 +178,7 @@ function scriptRunAgent(script: RunAgentScript): void {
                   findings: [{ title: "FOXP3 marks the response", confidence: "high" }],
                   text: "The synthesis is ready.",
                   synthesisPath: "runs/run-test/synthesis.json",
+                  aboutLine: "Interferon response of treated fibroblasts",
               }
             : script.kind === "failed"
               ? { status: "failed", reason: script.reason, findings: [], text: "" }
@@ -1310,7 +1311,7 @@ describe("executeAnalysis body", () => {
     //
     // The parent captures the synthesizer's classified outcome and records it on
     // `cortex_runs` via `setRunSynthesisOutcome` — a focused
-    // `UPDATE cortex_runs SET synthesis_status = $1, synthesis_reason = $2`. The
+    // `UPDATE cortex_runs SET synthesis_status = $1, synthesis_reason = $2, about_line = $3`. The
     // reads and writes of the synthesis are stubbed at the DBOS boundary, and a
     // scripted synthesizer gives the outcome (`scriptSynthesis`), so these assert the
     // workflow's persistence wiring: the recorded query text + values, and that
@@ -1319,7 +1320,7 @@ describe("executeAnalysis body", () => {
     const synthesisWrites = (pool: FakePool): Array<{ text: string; values?: readonly unknown[] }> =>
         pool.queries.filter((q) => SYNTHESIS_STATUS_WRITE.test(q.text));
 
-    it("produced synthesis → records synthesis_status 'produced' with a null reason; run completed", async () => {
+    it("produced synthesis → records synthesis_status 'produced' with a null reason and the line about the analysis; run completed", async () => {
         const pool = makeFakePool();
         const { deps } = makeDeps({
             pool,
@@ -1332,7 +1333,7 @@ describe("executeAnalysis body", () => {
         expect(result.status).toBe("completed");
         const writes = synthesisWrites(pool);
         expect(writes.length).toBe(1);
-        expect(presentAt(writes, 0).values).toEqual(["produced", null, "run-test"]);
+        expect(presentAt(writes, 0).values).toEqual(["produced", null, "Interferon response of treated fibroblasts", "run-test"]);
     });
 
     it("blocker synthesis → records synthesis_status 'skipped_blocker' with the reason; run still completed", async () => {
@@ -1350,7 +1351,7 @@ describe("executeAnalysis body", () => {
         expect(result.status).toBe("completed");
         const writes = synthesisWrites(pool);
         expect(writes.length).toBe(1);
-        expect(presentAt(writes, 0).values).toEqual(["skipped_blocker", BLOCKER_REASON, "run-test"]);
+        expect(presentAt(writes, 0).values).toEqual(["skipped_blocker", BLOCKER_REASON, null, "run-test"]);
     });
 
     it("a run agent that failed before the end of the steps → records synthesis_status 'failed' with its reason before the throw", async () => {
@@ -1367,7 +1368,7 @@ describe("executeAnalysis body", () => {
         // throws afterward to drive the workflow record to ERROR.
         const writes = synthesisWrites(pool);
         expect(writes.length).toBe(1);
-        expect(presentAt(writes, 0).values).toEqual(["failed", "synth boom", "run-test"]);
+        expect(presentAt(writes, 0).values).toEqual(["failed", "synth boom", null, "run-test"]);
     });
 
     it("synthesis disabled → no synthesis_status write (ledger columns stay NULL) even when a step completed", async () => {

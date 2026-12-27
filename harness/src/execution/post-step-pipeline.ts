@@ -341,9 +341,6 @@ export function collectStepOutputs(artifacts: PostStepArtifacts): StepOutputs | 
     }));
     const tree = ofAgent.flatMap((entry) => (entry.kind === "file" ? [entry.file] : entry.members)).map(({ path, size }) => ({ path, size }));
 
-    const summaryMarkdown = summary?.markdown ?? "";
-    if (files.length === 0 && summaryMarkdown.trim().length === 0) {
-        return undefined;
-    }
-    return { files, tree, summaryMarkdown };
+    if (files.length === 0 && summary === undefined) return undefined;
+    return { files, tree, summary };
 }

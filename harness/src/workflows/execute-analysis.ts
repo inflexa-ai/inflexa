@@ -120,6 +120,7 @@ import {
     queryStepsByRun,
     seedStepExecutions,
     setRunSynthesisOutcome,
+    type SynthesisOutcome,
     sweepPendingStepExecutions,
     updateRunStatus,
     updateStepExecution,
@@ -1459,13 +1460,13 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
     let synthesisError: string | null = null;
     let synthesisFindings: readonly RunFinding[] = [];
     // Null when the run has no synthesis (an ad hoc run): the ledger columns stay NULL, and no row was seeded.
-    let synthesisOutcome: { status: SynthesisStatus; reason: string | null } | null = null;
+    let synthesisOutcome: SynthesisOutcome | null = null;
     if (outcome.status === "failed") {
         synthesisError = stripNulCharacters(outcome.reason ?? "The run agent failed.");
-        if (synthesisEnabled) synthesisOutcome = { status: "failed", reason: synthesisError };
+        if (synthesisEnabled) synthesisOutcome = { status: "failed", reason: synthesisError, aboutLine: null };
     } else if (synthesisEnabled) {
         if (outcome.status === "produced") {
-            synthesisOutcome = { status: "produced", reason: null };
+            synthesisOutcome = { status: "produced", reason: null, aboutLine: outcome.aboutLine ?? null };
             synthesisFindings = outcome.findings;
             let part: RunSynthesisPart | null = null;
             try {
@@ -1516,7 +1517,7 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
             }
         } else {
             const status = ended.summaries ? "skipped_blocker" : "skipped_no_summaries";
-            synthesisOutcome = { status, reason: outcome.reason ?? null };
+            synthesisOutcome = { status, reason: outcome.reason ?? null, aboutLine: null };
             logger.named("run-agent").warn("the run ended with no synthesis", { runId, reason: ended.summaries ? (outcome.reason ?? null) : "no-summaries" });
         }
     }
@@ -2013,7 +2014,7 @@ type CollectAndCompleteArgs = {
      * Classified synthesis outcome to record on the run ledger. Null when
      * synthesis never ran — the columns stay NULL ("unknown").
      */
-    readonly synthesisOutcome: { status: SynthesisStatus; reason: string | null } | null;
+    readonly synthesisOutcome: SynthesisOutcome | null;
     readonly deps: ExecuteAnalysisDeps;
     /** True when the deps carry the inbox of the threads. */
     readonly itemsOn: boolean;
@@ -2184,7 +2185,7 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
     const outcome = args.synthesisOutcome;
     if (outcome !== null) {
         await ledgerStep(logger.with({ synthesisStatus: outcome.status }), "persist-synthesis-outcome", () =>
-            setRunSynthesisOutcome(deps.pool, runId, outcome.status, outcome.reason),
+            setRunSynthesisOutcome(deps.pool, runId, outcome),
         );
     }
 

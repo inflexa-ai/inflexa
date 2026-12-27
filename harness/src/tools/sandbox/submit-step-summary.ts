@@ -16,7 +16,14 @@ export const SUBMIT_STEP_SUMMARY_TOOL_ID = "submit";
 
 const SubmitStepSummaryInputSchema = z.object({
     summary: z.string().trim().min(1).describe("The summary of the step in markdown: what the step found, with the numbers and the files that hold them."),
+    resultLine: z
+        .string()
+        .optional()
+        .describe(
+            "The one result that a person wants to know before they open the step, in at most 12 words, for example `2,300 cells after the filter`. Copy each number from the summary as it stands there. Leave it out when the step has no such result.",
+        ),
 });
+export type SubmittedStepSummary = z.infer<typeof SubmitStepSummaryInputSchema>;
 
 export function createSubmitStepSummaryTool(): Tool {
     return defineTool({
@@ -32,14 +39,14 @@ export function createSubmitStepSummaryTool(): Tool {
     });
 }
 
-/** The markdown of the last accepted `submit` of the recorded calls, or `undefined` when no call submitted a summary. */
-export function submittedSummaryOf(steps: readonly LoopStep[]): string | undefined {
-    let summary: string | undefined;
+/** The last accepted `submit` of the recorded calls, or `undefined` when no call submitted a summary. */
+export function submittedSummaryOf(steps: readonly LoopStep[]): SubmittedStepSummary | undefined {
+    let summary: SubmittedStepSummary | undefined;
     for (const step of steps) {
         for (const call of step.calls) {
             if (call.toolName !== SUBMIT_STEP_SUMMARY_TOOL_ID || call.output?.outcome !== "ok") continue;
             const input = recordedInputOf(SubmitStepSummaryInputSchema, call.input);
-            if (input !== undefined) summary = input.summary;
+            if (input !== undefined) summary = input;
         }
     }
     return summary;

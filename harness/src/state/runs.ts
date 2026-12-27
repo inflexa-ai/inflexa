@@ -373,23 +373,22 @@ export function queryRunsByThread(
     });
 }
 
+export type SynthesisOutcome = { readonly status: SynthesisStatus; readonly reason: string | null; readonly aboutLine: string | null };
+
 /**
- * Record the run-level synthesis outcome on the run ledger. `synthesisReason`
- * carries operator-facing detail for a skipped/failed outcome; it stays null
- * for the "produced" case.
+ * Record the run-level synthesis outcome on the run ledger. `reason` carries
+ * operator-facing detail for a skipped/failed outcome; it stays null for the
+ * "produced" case. `aboutLine` is the line about the analysis, of 1 to 100
+ * characters: the check of the column refuses the whole write for any other
+ * text, thus a caller gives null for a line that it does not keep.
  */
-export function setRunSynthesisOutcome(
-    pool: Querier,
-    runId: string,
-    synthesisStatus: SynthesisStatus,
-    synthesisReason?: string | null,
-): ResultAsync<void, DbError> {
+export function setRunSynthesisOutcome(pool: Querier, runId: string, { status, reason, aboutLine }: SynthesisOutcome): ResultAsync<void, DbError> {
     return tryMutation("runs.setRunSynthesisOutcome", async () => {
         await pool.query({
             text: `UPDATE cortex_runs
-            SET synthesis_status = $1, synthesis_reason = $2
-            WHERE run_id = $3`,
-            values: [synthesisStatus, synthesisReason ?? null, runId],
+            SET synthesis_status = $1, synthesis_reason = $2, about_line = $3
+            WHERE run_id = $4`,
+            values: [status, reason, aboutLine, runId],
         });
     });
 }

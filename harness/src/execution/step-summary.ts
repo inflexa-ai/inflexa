@@ -7,7 +7,7 @@
  *   - Sends the step agent's system prompt and tools, masked to `submit`, `read_file`
  *     and `grep` in the step's output tree plus `read_tool_output`. The agent gives the markdown
  *     summary with `submit`.
- *   - Returns `{ stepId, agentId, markdown }` from the last accepted `submit`;
+ *   - Returns `{ stepId, agentId, markdown }`, and the result line when there is one, from the last accepted `submit`;
  *     `undefined` with no accepted `submit`, on a throw, or when the request cap is hit
  *     before a submit. Non-fatal.
  *   - `Session` is taken explicitly (see the harness-durable-runtime spec).
@@ -31,6 +31,7 @@ import type { ChatProvider } from "../providers/types.js";
 import { stepSummaryPrompt } from "../prompts/execute-analysis/step-summary.js";
 import { StepSummarySchema, type StepSummary } from "../schemas/step-summary.js";
 
+import { resultLineOf } from "./short-line.js";
 import { incrementSummaryNullCount } from "./step-summary-metrics.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
@@ -96,8 +97,8 @@ export async function generateStepSummary(opts: GenerateStepSummaryOptions): Pro
         return undefined;
     }
 
-    const markdown = submittedSummaryOf(result.steps);
-    if (markdown === undefined || markdown.trim().length === 0) {
+    const submitted = submittedSummaryOf(result.steps);
+    if (submitted === undefined) {
         logger.warn("no submitted summary");
         incrementSummaryNullCount(opts.agentId, "empty");
         return undefined;
@@ -106,6 +107,7 @@ export async function generateStepSummary(opts: GenerateStepSummaryOptions): Pro
     return StepSummarySchema.parse({
         stepId: opts.stepId,
         agentId: opts.agentId,
-        markdown,
+        markdown: submitted.summary,
+        resultLine: resultLineOf(submitted.resultLine, submitted.summary),
     });
 }
