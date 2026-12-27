@@ -666,7 +666,7 @@ describe("assembleMessages — context records", () => {
         // On resume, replacing credential + identity via turnCredentials.put updates liveIdentity immediately
         // so memoryOrgGuard strips stale preferences from the opening tenant on the next model call.
         const resumeThread = "thread-resume-tenant-swap";
-        turnCredentials.put(resumeThread, guardSessionOrgA.auth, { user: "user-1", org: "org-a" });
+        turnCredentials.put(resumeThread, { auth: guardSessionOrgA.auth, identity: { user: "user-1", org: "org-a" } });
         try {
             const liveSession = {
                 ...guardSessionOrgA,
@@ -681,7 +681,7 @@ describe("assembleMessages — context records", () => {
             await wrappedLive.doStream({ prompt: basePrompt });
             expect(JSON.stringify(liveScripted.calls[0]?.prompt)).toContain("Live Org A pref");
 
-            turnCredentials.put(resumeThread, guardSessionOrgB.auth, { user: "user-1", org: "org-b" });
+            turnCredentials.put(resumeThread, { auth: guardSessionOrgB.auth, identity: { user: "user-1", org: "org-b" } });
             await wrappedLive.doStream({ prompt: basePrompt });
             expect(JSON.stringify(liveScripted.calls[1]?.prompt)).not.toContain("Live Org A pref");
             expect(JSON.stringify(liveScripted.calls[1]?.prompt)).not.toContain("Recalled Org A pref");

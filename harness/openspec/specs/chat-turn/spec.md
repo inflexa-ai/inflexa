@@ -745,7 +745,7 @@ An outage of the host in the hook is no refusal. The turn MUST wait in place, an
 
 ### Requirement: The function of the host gives the credential of a thread, also async
 
-`credentialFor` MUST be able to give a promise. The claim of a wake turn, the start of a turn, and the start of a sub-agent child MUST await it, and they MUST put a credential that it gives into the cache of the process. A wake turn MUST ask the host before the cache. When the host gives no credential for a wake, the wake MUST NOT use the cache, and it MUST NOT bring back an entry that the cache lost during the read. A credential that a person puts during the read MUST win over each answer of the host. The cache MUST keep its entry, because the turn of a person can run in the thread. A sync function MUST work as before.
+`credentialFor` MUST give the credential together with its `identity`, the person and the organization that it belongs to. A turn that this process did not open MUST run as that identity. `credentialFor` MUST be able to give a promise. The claim of a wake turn, the start of a turn, and the start of a sub-agent child MUST await it, and they MUST put a credential that it gives into the cache of the process. A wake turn MUST ask the host before the cache. When the host gives no credential for a wake, the wake MUST NOT use the cache, and it MUST NOT bring back an entry that the cache lost during the read. A credential that a person puts during the read MUST win over each answer of the host. The cache MUST keep its entry, because the turn of a person can run in the thread. A sync function MUST work as before.
 
 When the function meets an outage of the host at the start of a turn, the turn MUST wait and ask again until the host answers. Before the answer it MUST make no model request, write no row of the conversation, and call no start hook. The wait is a wait in place (`work-pause`), and it is a part of the read: a credential that a person puts during the wait wins, also when the host still does not answer. A sub-agent child that meets the outage MUST wait in the same way before its first model request. A stop of a turn that waits before its open MUST end the turn with no record of the turn. It MUST withdraw the message of a person that the turn did not take, and the items of a wake MUST wait for the next turn of a person. Each other failure of the function counts as no credential.
 
@@ -754,6 +754,12 @@ When the function meets an outage of the host at the start of a turn, the turn M
 - **GIVEN** a function of the host that gives the credential after 10 ms
 - **WHEN** a wake item starts a turn
 - **THEN** the turn runs, and a function that gives no credential leaves the thread waiting for a person
+
+#### Scenario: A wake turn after a restart
+
+- **GIVEN** a process that holds no credential of a thread, and a host that gives the credential of the person `u1` in `org-7`
+- **WHEN** a wake item starts a turn
+- **THEN** each session of the turn has the identity `{ user: "u1", org: "org-7" }`
 
 #### Scenario: The host took the credential away
 

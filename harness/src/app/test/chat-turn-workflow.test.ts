@@ -34,7 +34,7 @@ import { CONTINUE_REQUEST, finalText, runLoop } from "../../loop/run-loop.js";
 import { compactionMarkerOf, withRequestInputTokens } from "../../memory/ai-sdk-message-storage.js";
 import { registerSubAgent } from "../../loop/sub-agent.js";
 import { TOOL_RESULT_CAP } from "../../loop/tool-output.js";
-import { turnCredentials } from "../../loop/turn-credentials.js";
+import { turnCredentials, type ThreadCredential } from "../../loop/turn-credentials.js";
 import type { Querier } from "../../state/db.js";
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
@@ -68,6 +68,8 @@ import { AGENT_INSTANCES_PATCH, createAgentInstances, type AgentInstances } from
 import { runAgentHandleOf } from "../../agents/run-agent.js";
 import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
 import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
+import { ownerOf } from "../../catalog/owner.js";
+import type { CatalogOwner } from "../../catalog/types.js";
 import { createPlannerRole } from "../../tools/research/generate-plan.js";
 import { createAgentTools, type AgentRole } from "../../tools/agents.js";
 import { ViewTurnReferenceSchema } from "../../contracts/turn-references.js";
@@ -108,7 +110,9 @@ let credentialAfterRestart: AuthContext | undefined = makeLocalAuth();
 let credentialThrows = false;
 let credentialAsync = false;
 /** Gives the answer of one read of the credential in place of the other variables. */
-let credentialReads: (() => AuthContext | undefined)[] = [];
+let credentialReads: (() => ThreadCredential | undefined)[] = [];
+/** The credential of the person of `sessionWithSecret`, over `auth`. */
+const ofPerson = (auth: AuthContext): ThreadCredential => ({ auth, identity: { user: "user-1", org: "org-1" } });
 let refuseTurnStart = false;
 let turnStarted: (() => Promise<void>) | undefined;
 let dropCredentialBeforeChild = false;
@@ -548,6 +552,8 @@ function turnPool(): Querier & Connectable {
 /** The compaction rules of the agent of a test that compacts. Absent: the agent never compacts. */
 let compactionRules: CompactionRules | undefined;
 
+/** The owner of the personal catalog of each build of the chat agent. */
+const chatOwners: CatalogOwner[] = [];
 /** The catalog service of the host: while it is down, each build of the chat agent fails and counts. */
 const catalogService = { down: false, failures: 0 };
 
@@ -557,7 +563,8 @@ const agents: ThreadAgentResolver = {
         const fixed = fixedTurnAgent(compactionRules === undefined ? agent : { ...agent, compaction: compactionRules });
         return ok({
             ...fixed,
-            forTurn: (turn) => {
+            forTurn: async (turn) => {
+                chatOwners.push(ownerOf("chat", turn.session));
                 if (!catalogService.down) return fixed.forTurn(turn);
                 catalogService.failures += 1;
                 return Promise.reject(new HostOutage("the catalog service restarts"));
@@ -588,7 +595,7 @@ const turns = registerChatTurns({
         const read = credentialReads.shift();
         if (read !== undefined) return read();
         if (credentialThrows) throw new Error("the host lost its keys");
-        const credential = credentialAfterRestart;
+        const credential = credentialAfterRestart === undefined ? undefined : ofPerson(credentialAfterRestart);
         return credentialAsync ? Bun.sleep(credentialDelayMs).then(() => credential) : credential;
     },
     onTurnStarted: (turn) => {
@@ -4091,6 +4098,30 @@ describe("the hooks of the host at the start of a turn", () => {
         }
     });
 
+    it("runs a wake turn after a restart as the person and the organization of the credential of the host", async () => {
+        const seen: unknown[] = [];
+        const scripted = scriptedModel([reply([text("Seen.")])], {
+            resolveRequestHeaders: (session) => {
+                seen.push({ user: session.identity.user, org: session.identity.org });
+                return okAsync({});
+            },
+        });
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        expect(turnCredentials.identityOf(threadId)).toBeUndefined();
+        const callId = `${threadId}-restarted`;
+        (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+        const ofTheHost = { auth: makeLocalAuth(), identity: { user: "person-of-the-host", org: "org-7" } };
+        credentialReads = [() => ofTheHost, () => ofTheHost];
+        chatOwners.length = 0;
+        await turns.background.wake(threadId);
+
+        expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(wakeTurnIdOf(`call.done:${callId}`)).getResult()).toMatchObject({ status: "done" });
+        expect(seen).toEqual([ofTheHost.identity]);
+        expect(chatOwners).toEqual([{ kind: "user", orgId: "org-7", userId: "person-of-the-host", analysisId: ANALYSIS }]);
+    });
+
     it("runs a wake turn with the credential of the host, and not with the credential of the last open in the cache", async () => {
         const fromHost = "token-of-the-host";
         credentialAfterRestart = Object.assign(makeLocalAuth(), { token: fromHost });
@@ -4100,7 +4131,7 @@ describe("the hooks of the host at the start of a turn", () => {
             provider = scripted.provider;
             const threadId = `thread-${rig.nextWorkflowId()}`;
             await newThreadOf(threadId);
-            turnCredentials.put(threadId, Object.assign(makeLocalAuth(), { token: "token-of-the-last-open" }));
+            turnCredentials.put(threadId, ofPerson(Object.assign(makeLocalAuth(), { token: "token-of-the-last-open" })));
             const callId = `${threadId}-cached`;
             (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
             await turns.background.wake(threadId);
@@ -4133,7 +4164,7 @@ describe("the hooks of the host at the start of a turn", () => {
         const threadId = `thread-${rig.nextWorkflowId()}`;
         await newThreadOf(threadId);
         const ofTheLastOpen = makeLocalAuth();
-        turnCredentials.put(threadId, ofTheLastOpen);
+        turnCredentials.put(threadId, ofPerson(ofTheLastOpen));
         (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-late`)))._unsafeUnwrap();
         credentialReads = [() => undefined];
         await turns.background.wake(threadId);
@@ -4149,15 +4180,15 @@ describe("the hooks of the host at the start of a turn", () => {
         const threadId = `thread-${rig.nextWorkflowId()}`;
         await newThreadOf(threadId);
         const opened = Object.assign(makeLocalAuth(), { token: "token-of-the-open" });
-        turnCredentials.put(threadId, Object.assign(makeLocalAuth(), { token: "token-of-an-earlier-open" }));
+        turnCredentials.put(threadId, ofPerson(Object.assign(makeLocalAuth(), { token: "token-of-an-earlier-open" })));
         const callId = `${threadId}-opened`;
         (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
         credentialReads = [
             () => {
-                turnCredentials.put(threadId, opened);
+                turnCredentials.put(threadId, ofPerson(opened));
                 return undefined;
             },
-            () => opened,
+            () => ofPerson(opened),
         ];
         await turns.background.wake(threadId);
 
@@ -4186,7 +4217,7 @@ describe("the hooks of the host at the start of a turn", () => {
         await newThreadOf(threadId);
         const callId = `${threadId}-ended`;
         (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
-        credentialReads = [() => makeLocalAuth(), secondRead];
+        credentialReads = [() => ofPerson(makeLocalAuth()), secondRead];
         await turns.background.wake(threadId);
         const turnId = wakeTurnIdOf(`call.done:${callId}`);
 
@@ -4214,10 +4245,10 @@ describe("the hooks of the host at the start of a turn", () => {
         provider = scripted.provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
         await newThreadOf(threadId);
-        turnCredentials.put(threadId, Object.assign(makeLocalAuth(), { token: "token-of-the-last-open" }));
+        turnCredentials.put(threadId, ofPerson(Object.assign(makeLocalAuth(), { token: "token-of-the-last-open" })));
         const callId = `${threadId}-outage`;
         (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
-        credentialReads = [outage, outage, () => Object.assign(makeLocalAuth(), { token: "token-after-the-outage" })];
+        credentialReads = [outage, outage, () => ofPerson(Object.assign(makeLocalAuth(), { token: "token-after-the-outage" }))];
         await turns.background.wake(threadId);
         const turnId = wakeTurnIdOf(`call.done:${callId}`);
         await waitUntil(() => credentialReads.length <= 1);
@@ -4235,13 +4266,13 @@ describe("the hooks of the host at the start of a turn", () => {
         provider = scripted.provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
         await newThreadOf(threadId);
-        turnCredentials.put(threadId, Object.assign(makeLocalAuth(), { token: "token-of-the-last-open" }));
+        turnCredentials.put(threadId, ofPerson(Object.assign(makeLocalAuth(), { token: "token-of-the-last-open" })));
         const callId = `${threadId}-resumed`;
         (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
         credentialReads = Array.from({ length: 20 }, () => outage);
         await turns.background.wake(threadId);
         await waitUntil(() => credentialReads.length <= 18);
-        turnCredentials.put(threadId, Object.assign(makeLocalAuth(), { token: "token-of-the-resume" }));
+        turnCredentials.put(threadId, ofPerson(Object.assign(makeLocalAuth(), { token: "token-of-the-resume" })));
 
         const ended = DBOS.retrieveWorkflow<ChatTurnEnd>(wakeTurnIdOf(`call.done:${callId}`)).getResult();
         expect(await Promise.race([ended, Bun.sleep(12_000).then(() => "still waits")])).toMatchObject({ status: "done" });
@@ -4578,6 +4609,29 @@ describe("the hooks of the host at the start of a turn", () => {
 });
 
 describe("the credential of a sub-agent child", () => {
+    it("runs the child as the person and the organization of the credential that the host gives", async () => {
+        const seen: unknown[] = [];
+        const ofTheHost = { auth: makeLocalAuth(), identity: { user: "person-of-the-host", org: "org-7" } };
+        dropCredentialBeforeChild = true;
+        credentialReads = [() => ofTheHost];
+        try {
+            childProvider = scriptedModel([reply([text("a report")])], {
+                resolveRequestHeaders: (session) => {
+                    seen.push({ user: session.identity.user, org: session.identity.org });
+                    return okAsync({});
+                },
+            }).provider;
+            provider = scriptedModel([callTools(toolCall("cr0", "research", { brief: "read" })), reply([text("Done.")])]).provider;
+            const turnId = await startTurn(`thread-${rig.nextWorkflowId()}`);
+
+            expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(turnId).getResult()).toMatchObject({ status: "done" });
+            expect(seen).toEqual([ofTheHost.identity]);
+        } finally {
+            dropCredentialBeforeChild = false;
+            credentialReads = [];
+        }
+    });
+
     it("reads the credential from an async function of the host when the cache of its process holds none", async () => {
         credentialAfterRestart = makeLocalAuth();
         credentialAsync = true;

@@ -125,8 +125,11 @@ export type AgentCatalog = {
     readonly credential: (name: string) => Promise<string | undefined>;
 };
 
-/** The catalog of the person of the session. `analysisId` names the analysis that the person works in. */
-export type UserOwner = { readonly kind: "user"; readonly userId: string; readonly analysisId: string };
+/**
+ * The catalog of the person of the session in the organization of the session: one person can work in more than one
+ * organization, and each organization has its own credentials. `analysisId` names the analysis that the person works in.
+ */
+export type UserOwner = { readonly kind: "user"; readonly orgId: string; readonly userId: string; readonly analysisId: string };
 
 /** The catalog of the analysis of the session, and of its run for the work inside a run. */
 export type AnalysisOwner = { readonly kind: "analysis"; readonly analysisId: string; readonly runId?: string };

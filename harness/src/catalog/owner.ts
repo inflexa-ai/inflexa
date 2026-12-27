@@ -1,8 +1,8 @@
 /**
  * The levels of the customization. Each catalog belongs to one of them:
  *
- * - `user`: the person. The chat agent and the analogy agent read the catalog of the person of the session, because
- *   a chat belongs to the person who owns its thread.
+ * - `user`: the person in one organization. The chat agent and the analogy agent read the catalog of the person of the
+ *   session, because a chat belongs to the person who owns its thread.
  * - `analysis`: the analysis. The planner, the executors, the profiler, the run agent, and the reporter read the
  *   catalog of the analysis of the session, because their output belongs to the analysis. Work inside a run also
  *   names the run.
@@ -14,6 +14,7 @@
 
 import { analysisScopeOf } from "../auth/types.js";
 import type { CredentialOwnerLevel } from "../contracts/chat-parts.js";
+import { CredentialRefused } from "./sign-in.js";
 import type { AgentCatalog, AgentCatalogs, AgentRole, AnalysisOwner, CatalogOwner, CatalogSession, UserOwner } from "./types.js";
 
 /** The roles that read the catalog of the person. Each other role reads the catalog of the analysis. */
@@ -25,7 +26,11 @@ export function isUserRole(role: AgentRole): boolean {
 
 function userOwnerOf(session: CatalogSession): UserOwner {
     const { analysisId } = analysisScopeOf(session.scope);
-    return { kind: "user", userId: session.identity.user, analysisId };
+    const { user: userId, org: orgId } = session.identity;
+    // Two organizations with no name would share the connections and the tokens of the person. Only a session with no
+    // credential names none, thus the work waits for a credential.
+    if (orgId.trim() === "") throw new CredentialRefused("the session names no organization");
+    return { kind: "user", orgId, userId, analysisId };
 }
 
 function analysisOwnerOf(session: CatalogSession): AnalysisOwner {
@@ -45,15 +50,15 @@ export function ownersOf(session: CatalogSession): { readonly user: UserOwner; r
     return { user: userOwnerOf(session), analysis: analysisOwnerOf(session) };
 }
 
-/** The key of the credentials of an owner: the person, the analysis, or the index root. A connection of one key never serves another. */
+/** The key of the credentials of an owner: the person in an organization, the analysis, or the index root. A connection of one key never serves another. */
 export function credentialOwnerKey(owner: CatalogOwner): string {
     switch (owner.kind) {
         case "user":
-            return `user:${owner.userId}`;
+            return JSON.stringify(["user", owner.orgId, owner.userId]);
         case "analysis":
-            return `analysis:${owner.analysisId}`;
+            return JSON.stringify(["analysis", owner.analysisId]);
         case "index_root":
-            return `index_root:${owner.indexRootId}`;
+            return JSON.stringify(["index_root", owner.indexRootId]);
         default: {
             const exhaustive: never = owner;
             throw new Error(`unknown catalog owner: ${String(exhaustive)}`);

@@ -684,7 +684,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 return { kind: "queued", turnId: holder, itemId };
             }
 
-            turnCredentials.put(request.threadId, session.auth, session.identity);
+            turnCredentials.put(request.threadId, session);
             const input: ChatTurnInput = {
                 turnId,
                 analysisId: request.analysisId,

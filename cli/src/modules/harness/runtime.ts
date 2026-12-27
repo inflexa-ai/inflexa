@@ -1521,7 +1521,7 @@ async function bootHarnessRuntimeOnce(
                 provenance,
                 // One person owns a local install, and the local credential holds no secret, thus a turn
                 // that a recovery runs after a restart gets the same credential as a new turn.
-                credentialFor: () => makeLocalAuth(),
+                credentialFor: () => ({ auth: makeLocalAuth(), identity: { user: "local", org: "local" } }),
                 onTurnStarted: nameFromGoalAfterTurn(assembled.promise),
                 // The conversation agent and each step agent get `download`. Its files land in the download folder of the project.
                 projectDownloads:

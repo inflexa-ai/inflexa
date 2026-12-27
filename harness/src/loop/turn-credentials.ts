@@ -22,13 +22,16 @@ import { errorNameOf } from "../lib/thrown.js";
 /** What a credential is for: a thread, and the turn of the thread that asks, when one asks. */
 export type CredentialKey = { readonly threadId: string; readonly turnId?: string };
 
+/** The credential of a thread, and the person and the organization that it belongs to. */
+export type ThreadCredential = { readonly auth: AuthContext; readonly identity: Identity };
+
 /**
  * The function of the host that gives the credential of a thread that this process holds none for. An async function
  * serves the reads that await it: the claim of a wake turn and the start of a turn. Each other read takes the
  * credential that such a read put into the cache of the process. A host that throws `HostOutage` makes the work wait, and
  * the harness asks again. Each other throw counts as no credential.
  */
-export type CredentialFor = (key: CredentialKey) => AuthContext | undefined | Promise<AuthContext | undefined>;
+export type CredentialFor = (key: CredentialKey) => ThreadCredential | undefined | Promise<ThreadCredential | undefined>;
 
 /**
  * The threads whose credential this process keeps. A thread past the bound loses its entry, the least recent first,
@@ -36,49 +39,43 @@ export type CredentialFor = (key: CredentialKey) => AuthContext | undefined | Pr
  */
 const KEPT_THREAD_CREDENTIALS = 1_000;
 
-const credentials = new Map<string, AuthContext>();
-const identities = new Map<string, Identity>();
+const credentials = new Map<string, ThreadCredential>();
 let hostCredential: CredentialFor | undefined;
 let logger: Logger = createNoopLogger();
 const rootTurn = new AsyncLocalStorage<string>();
 
 export const turnCredentials = {
-    /** Keep the credential (and optional live identity) of a request for its thread. A later put of the thread replaces it. */
-    put(threadId: string, auth: AuthContext, identity?: Identity): void {
+    /** Keep the credential of a request for its thread. A later put of the thread replaces it. */
+    put(threadId: string, { auth, identity }: ThreadCredential): void {
         credentials.delete(threadId);
-        credentials.set(threadId, auth);
-        if (identity !== undefined) {
-            identities.delete(threadId);
-            identities.set(threadId, identity);
-        }
+        credentials.set(threadId, { auth, identity });
         if (credentials.size > KEPT_THREAD_CREDENTIALS) {
             const oldest = credentials.keys().next();
-            if (oldest.done !== true) {
-                credentials.delete(oldest.value);
-                identities.delete(oldest.value);
-            }
+            if (oldest.done !== true) credentials.delete(oldest.value);
         }
     },
     drop(threadId: string): void {
         credentials.delete(threadId);
-        identities.delete(threadId);
     },
-    /** The live identity kept for this thread, if a request opened or resumed it in this process. */
+    /** The person and the organization of the credential that this process holds for the thread. */
     identityOf(threadId: string): Identity | undefined {
-        return identities.get(threadId);
+        return credentials.get(threadId)?.identity;
     },
     /**
      * The credential of a thread: the live one of this process, else the one that a sync function of the host gives.
-     * An async function of the host gives nothing here, and its result fills the cache for a later read.
+     * An async function of the host gives nothing here. Each result of the host fills the cache for a later read.
      */
     of(key: CredentialKey): AuthContext | undefined {
         const live = credentials.get(key.threadId);
-        if (live !== undefined) return live;
+        if (live !== undefined) return live.auth;
         const given = hostCredential?.(key);
-        if (!(given instanceof Promise)) return given;
+        if (!(given instanceof Promise)) {
+            if (given !== undefined) turnCredentials.put(key.threadId, given);
+            return given?.auth;
+        }
         void given.then(
-            (auth) => {
-                if (auth !== undefined && !credentials.has(key.threadId)) turnCredentials.put(key.threadId, auth);
+            (credential) => {
+                if (credential !== undefined && !credentials.has(key.threadId)) turnCredentials.put(key.threadId, credential);
             },
             (error: unknown) => logger.warn("the credential of a thread could not be read", { threadId: key.threadId, ...logger.errorFields(error) }),
         );
@@ -102,14 +99,14 @@ export const turnCredentials = {
         const atStart = credentials.get(key.threadId);
         return async () => {
             const live = credentials.get(key.threadId);
-            if (live !== undefined && (options.hostFirst !== true || live !== atStart)) return live;
+            if (live !== undefined && (options.hostFirst !== true || live !== atStart)) return live.auth;
             const readHost = hostCredential;
             const given = await readHost?.(key);
             const now = credentials.get(key.threadId);
-            if (now !== undefined && now !== atStart) return now;
-            if (given === undefined) return readHost === undefined ? now : undefined;
+            if (now !== undefined && now !== atStart) return now.auth;
+            if (given === undefined) return readHost === undefined ? now?.auth : undefined;
             turnCredentials.put(key.threadId, given);
-            return given;
+            return given.auth;
         };
     },
     /** The function of the host for a thread that this process holds no credential for, and the log of its failures. */

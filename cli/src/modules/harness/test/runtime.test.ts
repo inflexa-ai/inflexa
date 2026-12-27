@@ -1430,7 +1430,10 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
     test("a turn that a recovery runs after a restart gets the local credential", async () => {
         await awaitOk(bootHarnessRuntime({ seams: recordingSeams([]), config: testConfig() }));
 
-        expect(lastCore?.credentialFor?.({ threadId: "thread-after-a-restart", turnId: "turn-after-a-restart" })).toEqual(makeLocalAuth());
+        expect(lastCore?.credentialFor?.({ threadId: "thread-after-a-restart", turnId: "turn-after-a-restart" })).toEqual({
+            auth: makeLocalAuth(),
+            identity: { user: "local", org: "local" },
+        });
     });
 
     /** The analysis `a1` with no name of its own, thus a turn in it waits for the runtime to read its goal. */

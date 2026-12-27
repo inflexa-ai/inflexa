@@ -250,13 +250,13 @@ Each step MUST record the agent id, the agent name and the SHA-256 hash of the p
 
 ### Requirement: The role selects the owner of the catalog
 
-The customization has two levels: the person (`user`) and the analysis (`analysis`). The harness MUST read each agent from `catalogs.for(owner, session)`, with the session of the work that builds the agent. `ownerOf(role, session)` MUST select the owner from the role and build it from the session. The roles `chat` and `analogy` MUST use `{ kind: "user", userId, analysisId }`, with the person of the session as the user. Each other role MUST use `{ kind: "analysis", analysisId, runId? }`, with the run of the session when the session has a run. A host and a caller MUST NOT name the ids of an owner.
+The customization has two levels: the person (`user`) and the analysis (`analysis`). The harness MUST read each agent from `catalogs.for(owner, session)`, with the session of the work that builds the agent. `ownerOf(role, session)` MUST select the owner from the role and build it from the session. The roles `chat` and `analogy` MUST use `{ kind: "user", orgId, userId, analysisId }`, with the person and the organization of the session. A session that names no organization MUST give no owner of a person, and the work MUST pause with the cause `credential`. Each other role MUST use `{ kind: "analysis", analysisId, runId? }`, with the run of the session when the session has a run. A host and a caller MUST NOT name the ids of an owner.
 
 #### Scenario: A chat turn reads the catalog of the person
 
-- **GIVEN** a thread that `u1` owns in the analysis `a1`
+- **GIVEN** a thread that `u1` owns in the analysis `a1` of the organization `org-1`
 - **WHEN** a turn of the thread builds the chat agent
-- **THEN** the harness reads `catalogs.for({ kind: "user", userId: "u1", analysisId: "a1" }, session)` with the session of the turn
+- **THEN** the harness reads `catalogs.for({ kind: "user", orgId: "org-1", userId: "u1", analysisId: "a1" }, session)` with the session of the turn
 
 #### Scenario: The planner reads the catalog of the analysis
 

@@ -416,7 +416,7 @@ describe("the catalogs of a chat turn", () => {
         }).forTurn(testTurnScope("a1", "u1"));
 
         expect(owners).toEqual([
-            { kind: "user", userId: "u1", analysisId: "a1" },
+            { kind: "user", orgId: "org-1", userId: "u1", analysisId: "a1" },
             { kind: "analysis", analysisId: "a1" },
         ]);
     });
@@ -437,7 +437,10 @@ describe("the host tools of a turn", () => {
         expect(turns).toEqual([
             {
                 session: scope.session,
-                owners: { user: { kind: "user", userId: "user-7", analysisId: "analysis-7" }, analysis: { kind: "analysis", analysisId: "analysis-7" } },
+                owners: {
+                    user: { kind: "user", orgId: "org-1", userId: "user-7", analysisId: "analysis-7" },
+                    analysis: { kind: "analysis", analysisId: "analysis-7" },
+                },
             },
         ]);
     });

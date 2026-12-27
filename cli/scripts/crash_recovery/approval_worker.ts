@@ -110,7 +110,7 @@ const turns = registerChatTurns({
     usageRecorder: { record: () => okAsync(undefined) },
     askGateway,
     askWaitSeconds: args.askWaitSeconds,
-    credentialFor: () => Promise.resolve(makeLocalAuth()),
+    credentialFor: () => Promise.resolve({ auth: makeLocalAuth(), identity: { user: "local", org: "local" } }),
 });
 
 await launchDbos({

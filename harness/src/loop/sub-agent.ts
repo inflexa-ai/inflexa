@@ -45,7 +45,7 @@ import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { addChatUsage, type AgentRunUsage } from "./metrics.js";
 import { readAfterOutage, type BuildPause } from "../workflows/pause.js";
 import type { LoopOptions } from "./run-loop.js";
-import { credentialGuard, currentRootTurn, liveAuth, turnCredentials, withRootTurn } from "./turn-credentials.js";
+import { credentialGuard, currentRootTurn, liveAuth, liveIdentity, turnCredentials, withRootTurn } from "./turn-credentials.js";
 
 /** The options of the loop of a sub-agent that the place where it runs decides. */
 export type SubAgentLoopOptions = Pick<LoopOptions, "signal" | "emit" | "toolWriter" | "invocationId" | "turnUsage" | "modelMiddleware" | "pause">;
@@ -181,7 +181,8 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
             const key = input.rootTurnId === undefined || threadId === undefined ? undefined : { threadId, turnId: input.rootTurnId };
             const authOf = (): AuthContext | undefined => input.auth ?? (key === undefined ? undefined : turnCredentials.of(key));
             const session: AgentSession = {
-                identity: input.identity,
+                // The person and the organization belong to the credential, thus both come from the same entry of the cache.
+                identity: key === undefined ? input.identity : liveIdentity(() => turnCredentials.identityOf(key.threadId) ?? input.identity),
                 scope: input.scope,
                 provenance: input.provenance,
                 runFrame: input.runFrame,

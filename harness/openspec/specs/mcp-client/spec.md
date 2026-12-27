@@ -159,7 +159,7 @@ The harness MUST take the auth of an HTTP server from its config: an `OAuthClien
 
 ### Requirement: The harness keeps a bounded pool of connections for each owner
 
-The harness MUST key each connection on the URL or the command of the server, its headers or env, and the credential owner. A connection of one owner MUST NOT serve the call of a different owner. The pool MUST have a fixed size and evict the least recently used idle connection. The harness MUST close each connection at shutdown. The pool MUST give the last start failure of each server of one owner (`failuresOf(owner)`), and of each owner (`allFailures()`).
+The harness MUST key each connection on the URL or the command of the server, its headers or env, and the credential owner. A person in two organizations is two owners. A connection of one owner MUST NOT serve the call of a different owner. The pool MUST have a fixed size and evict the least recently used idle connection. The harness MUST close each connection at shutdown. The pool MUST give the last start failure of each server of one owner (`failuresOf(owner)`), and of each owner (`allFailures()`).
 
 #### Scenario: A config change
 
@@ -172,6 +172,12 @@ The harness MUST key each connection on the URL or the command of the server, it
 - **GIVEN** a personal server of `u1` and a personal server of `u2` at the same URL, each with its own provider
 - **WHEN** the chat agents of `u1` and `u2` each call a tool of the server
 - **THEN** each call goes through its own connection and its own provider
+
+#### Scenario: One person in two organizations
+
+- **GIVEN** a person in `org-1` and in `org-2`, and one server URL that each organization connects with its own token
+- **WHEN** the chat agent of the person calls a tool of the server in an analysis of `org-1`, and then in an analysis of `org-2`
+- **THEN** each call carries the token of the organization of its analysis, and a start failure in `org-1` is not in `failuresOf` of the person in `org-2`
 
 #### Scenario: A full pool
 
